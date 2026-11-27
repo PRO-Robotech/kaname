@@ -24,8 +24,11 @@ func TestResourceFinalAuthorityErrorPreservesNonAuthorityFailures(t *testing.T) 
 		"source proof":   &pgconn.PgError{Code: "42501", Message: "registration final owner evidence omitted"},
 		"backend":        &pgconn.PgError{Code: "08006"},
 		"wrong SQLSTATE": &pgconn.PgError{Code: "XX000", ConstraintName: "resource_registration_authority_denied"},
-		"cancel":         context.Canceled,
-		"unknown":        errors.New("private SQL detail"),
+		"Apply on wrong SQLSTATE": &pgconn.PgError{
+			Code: "XX000", ConstraintName: "resource_registration_initial_labels_apply_denied",
+		},
+		"cancel":  context.Canceled,
+		"unknown": errors.New("private SQL detail"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := stage.finalAuthorityError(input)
@@ -55,6 +58,10 @@ func TestResourceFinalAuthorityErrorPreservesPermanentBindingRefusalOnlyForDenia
 	stage := &resourceRegistrationStage{registration: prepared}
 	denial := &pgconn.PgError{Code: "42501", ConstraintName: "resource_registration_authority_denied"}
 	require.ErrorIs(t, stage.finalAuthorityError(denial), iamerr.ErrObjectBoundToOtherProject)
+	apply := &pgconn.PgError{Code: "42501", ConstraintName: "resource_registration_initial_labels_apply_denied", Message: "private diagnostic"}
+	mapped := stage.finalAuthorityError(fmt.Errorf("driver: %w", apply))
+	require.Equal(t, codes.PermissionDenied, status.Code(mapped))
+	require.Equal(t, "permission denied", status.Convert(mapped).Message())
 	backend := &pgconn.PgError{Code: "08006"}
 	require.Same(t, backend, stage.finalAuthorityError(backend))
 }

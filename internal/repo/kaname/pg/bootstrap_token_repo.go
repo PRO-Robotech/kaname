@@ -1,75 +1,65 @@
 // Copyright (c) PRO-Robotech
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// bootstrap_token_repo.go — BootstrapStore adapter for the
-// InternalBootstrapTokenService use-case (#58). Provisions the singleton
-// bootstrap SA's OAuth-client mapping (service_account_oauth_clients row),
-// serialising concurrent first-callers with a transaction-scoped advisory lock so
-// the mapping is provisioned at most once (IBT-03); UNIQUE(sva_id) on
-// the mapping is the DB backstop. pgx stays confined to this package.
 package pg
 
 import (
 	"context"
 	"errors"
-	"fmt"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
-// bootstrapSvaID — the deterministic bootstrap ServiceAccount id, byte-identical
-// to migration 0058's `'sva' || substr(md5('kacho-bootstrap-admin'),1,17)` — свод
-// вывел идентификатор из ПРЕЖНЕГО имени, и после перевода (kacho#2554) он остаётся тем
-// же: идентификатор пиннут литералом, имя строки теперь `bootstrap-admin` — and to
-// bootstrap_token.DeriveIdentity().SvaID (cross-checked by an integration test).
-const bootstrapSvaID = "svab91854890de887e6d"
-
-// bootstrapProvisionLockName — the advisory-lock namespace string; hashtext()'d to
-// the lock key. Distinct string ⇒ collision-free with any other advisory lock.
-const bootstrapProvisionLockName = "kaname_bootstrap_sa_provision"
-
-// BootstrapStore is the pg adapter implementing
-// bootstrap_token.BootstrapStore.
+// BootstrapStore is the pg adapter implementing bootstrap_token.BootstrapStore.
 type BootstrapStore struct {
 	pool *pgxpool.Pool
 }
 
-// NewBootstrapStore constructs the adapter.
 func NewBootstrapStore(pool *pgxpool.Pool) *BootstrapStore { return &BootstrapStore{pool: pool} }
 
-// LockAndGet takes the transaction-scoped bootstrap provisioning advisory lock
-// (released on commit/rollback), then returns the existing bootstrap OAuth-client
-// mapping (found=false when not yet provisioned).
-func (s *BootstrapStore) LockAndGet(ctx context.Context, txh service.Tx) (domain.ServiceAccountOAuthClient, bool, error) {
+// EnsureMapping verifies the fixed bootstrap mapping before every protected
+// mint. The table lock keeps owner enrollment from crossing either path.
+func (s *BootstrapStore) EnsureMapping(ctx context.Context, txh service.Tx, c domain.ServiceAccountOAuthClient) error {
 	tx := txAsPgx(txh)
-	// Serialise concurrent first-callers so only the winner provisions the
-	// mapping; losers block here until the winner commits, then read the row.
-	// The no-orphan guarantee relies on the repo-wide READ COMMITTED isolation: a
-	// loser's post-lock SELECT runs on a fresh snapshot that sees the winner's
-	// committed mapping (found=true → skip create). UNIQUE(sva_id) is the backstop.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, bootstrapProvisionLockName); err != nil {
-		return domain.ServiceAccountOAuthClient{}, false, mapErr(err, "", "")
+	if _, err := tx.Exec(ctx, `LOCK TABLE ONLY kaname.service_account_oauth_clients IN ROW EXCLUSIVE MODE`); err != nil {
+		return mapErr(err, "", "")
 	}
-	row := tx.QueryRow(ctx,
-		fmt.Sprintf(`SELECT %s FROM service_account_oauth_clients WHERE sva_id = $1`, socCols),
-		bootstrapSvaID)
-	out, err := scanSAOAuthClient(row)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.ServiceAccountOAuthClient{}, false, nil
+	var protected bool
+	if err := tx.QueryRow(ctx, `SELECT t.tgenabled<>'D' OR EXISTS(
+		SELECT FROM pg_catalog.pg_proc f JOIN pg_catalog.pg_namespace n ON n.oid=f.pronamespace
+		WHERE f.oid=pg_catalog.to_regprocedure('kaname.authority_sa_key_bootstrap_v1(text,text)')
+		  AND n.nspowner<>session_user::regrole AND pg_catalog.has_function_privilege(session_user,f.oid,'EXECUTE'))
+		FROM pg_catalog.pg_trigger t
+		WHERE t.tgrelid='kaname.service_account_oauth_clients'::regclass AND t.tgname='authority_sa_key_insert'`).Scan(&protected); err != nil {
+		return mapErr(err, "", "")
 	}
-	if err != nil {
-		return domain.ServiceAccountOAuthClient{}, false, mapErr(err, "", "")
+	if protected {
+		_, err := tx.Exec(ctx, `SELECT kaname.authority_sa_key_bootstrap_v1($1,$2)`, c.PublicKeyPEM, newAuditEventID())
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && (pgErr.Code == "42501" || pgErr.Code == "55000") {
+			return errors.Join(iamerr.ErrUnavailable, err)
+		}
+		return mapErr(err, "", "")
 	}
-	return out, true, nil
-}
 
-// InsertMapping persists the bootstrap OAuth-client mapping row within tx, reusing
-// the shared service_account_oauth_clients INSERT (public key only).
-func (s *BootstrapStore) InsertMapping(ctx context.Context, txh service.Tx, c domain.ServiceAccountOAuthClient) error {
+	// Pre-enrollment clients share the same provisioning lock and identify the
+	// mapping by its fixed credential and service-account IDs.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('kaname_bootstrap_sa_provision'))`); err != nil {
+		return mapErr(err, "", "")
+	}
+	var found bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.service_account_oauth_clients
+		WHERE id=$1 AND sva_id=$2)`, c.ID, c.SvaID).Scan(&found); err != nil {
+		return mapErr(err, "", "")
+	}
+	if found {
+		return nil
+	}
 	r := &SAOAuthClientRepo{pool: s.pool}
 	_, err := r.Insert(ctx, txh, c)
 	return err

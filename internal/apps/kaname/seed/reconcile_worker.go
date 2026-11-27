@@ -11,8 +11,9 @@ package seed
 //	FAST (event-driven, Q1=(c)) — drain resource_reconcile_outbox: every
 //	  RegisterResource/UnregisterResource enqueued a "this object's mirror state
 //	  changed" event; the worker re-evaluates the bindings that reference it
-//	  (ReconcileObject) and marks the event sent only after the reconcile commits
-//	  (at-least-once; the reconcile is idempotent). Дренаж пробуждается по
+//	  (ReconcileObject). A binding upsert also reconciles the binding's own grant
+//	  (ReconcileBinding). The worker marks the event sent after all required passes
+//	  succeed (at-least-once; the passes are idempotent). Дренаж пробуждается по
 //	  LISTEN/NOTIFY (NotifyWatcher, паритет с fga_outbox drainer): событие в очереди
 //	  шлет pg_notify, worker просыпается и дренажит в пределах одного прохода. Poll
 //	  по DrainInterval остается fallback'ом на случай пропущенного NOTIFY.
@@ -30,11 +31,15 @@ package seed
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/reconcile_outbox"
 )
 
@@ -49,6 +54,7 @@ type ReconcileEngine interface {
 type ReconcileQueue interface {
 	ClaimReconcileEvents(ctx context.Context, limit int) ([]reconcile_outbox.Event, error)
 	MarkReconcileEventSent(ctx context.Context, id int64) error
+	DeferReconcileEvent(ctx context.Context, id int64) error
 	// RecordReconcileEventFailure учитывает ОДИН отказ сверки по строке:
 	// увеличивает счётчик попыток, записывает причину и возвращает число попыток
 	// ПОСЛЕ учёта.
@@ -132,9 +138,9 @@ func NewReconcileWorker(engine ReconcileEngine, queue ReconcileQueue, cfg Reconc
 // Term enforcement runs on its OWN goroutine (runExpiry), not in this loop. See
 // runExpiry for why that is a correctness property and not a scheduling nicety.
 //
-// РЕПЛИКИ: клейм — дренаж берёт события клеймом с пропуском занятых (ClaimReconcileEvents),
-// а сверка берёт на каждую выдачу её собственный исключающий замок, поэтому
-// конкурирующие проходы сериализуются в базе, а не наперегонки.
+// Клейм пропускает строки, заблокированные текущими SELECT. После выхода
+// из клейма одна выдача может прийти на две реплики. Их изменения
+// сериализуют блокировки самого пересчёта.
 func (w *ReconcileWorker) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -158,10 +164,21 @@ func (w *ReconcileWorker) Run(ctx context.Context) error {
 	if w.notify != nil {
 		go w.notify.Watch(ctx, wakeup)
 	}
+	drainBetweenBindings := func() {
+		select {
+		case <-ctx.Done():
+		case <-wakeup:
+			w.drain(ctx)
+		case <-drainTick.C:
+			w.drain(ctx)
+		default:
+		}
+	}
 
 	// Immediate sweep on boot (converge memberships against the current mirror
-	// before the first interval elapses).
-	w.sweep(ctx)
+	// before the first interval elapses). Yield to a queued drain between bindings.
+	// Both passes share this loop, so steady traffic still leaves time for the sweep.
+	w.sweep(ctx, drainBetweenBindings)
 
 	for {
 		select {
@@ -172,7 +189,7 @@ func (w *ReconcileWorker) Run(ctx context.Context) error {
 		case <-drainTick.C:
 			w.drain(ctx)
 		case <-sweepTick.C:
-			w.sweep(ctx)
+			w.sweep(ctx, drainBetweenBindings)
 		}
 	}
 }
@@ -186,7 +203,13 @@ func (w *ReconcileWorker) drain(ctx context.Context) {
 		return
 	}
 	for _, e := range events {
-		if err := w.engine.ReconcileObject(ctx, e.ObjectType, e.ObjectID); err != nil {
+		if err, deferEvent := w.reconcileEvent(ctx, e); err != nil {
+			if deferEvent {
+				if deferErr := w.queue.DeferReconcileEvent(ctx, e.ID); deferErr != nil {
+					w.logger.WarnContext(ctx, "reconcile event deferral failed", slog.Int64("event_id", e.ID), slog.Any("err", deferErr))
+				}
+				continue
+			}
 			w.recordFailure(ctx, e, err)
 			continue // leave event unsent → re-delivered next drain (idempotent)
 		}
@@ -195,6 +218,41 @@ func (w *ReconcileWorker) drain(ctx context.Context) {
 				slog.Int64("event_id", e.ID), slog.Any("err", err))
 		}
 	}
+}
+
+func (w *ReconcileWorker) reconcileEvent(ctx context.Context, e reconcile_outbox.Event) (err error, deferEvent bool) {
+	var bindingErr error
+	if e.EventType == reconcile_outbox.EventUpsert && e.ObjectType == "iam.accessBinding" {
+		// Create commits this event with the binding, giving the detached forward
+		// pass a durable fallback. ReconcileBinding reads live state and treats
+		// a deleted or revoked binding as a no-op.
+		if err := w.engine.ReconcileBinding(ctx, domain.AccessBindingID(e.ObjectID)); err != nil {
+			bindingErr = fmt.Errorf("reconcile own binding membership: %w", err)
+		}
+	}
+	// Reconcile the binding as an object even if its own membership failed:
+	// other grants can refer to this object independently of its own grant.
+	var objectErr error
+	if e.EventType == reconcile_outbox.EventDelete && shared.IsRegistryRemovalType(e.ObjectType) {
+		removal, ok := w.engine.(shared.RegistryRemovalReconciler)
+		if !ok {
+			objectErr = shared.ErrRegistryRemovalReconcilerAbsent
+		} else {
+			objectErr = removal.ReconcileRegistryRemoval(ctx, e.ObjectType, e.ObjectID)
+		}
+	} else if e.EventType == reconcile_outbox.EventDelete && shared.IsExternalRemovalType(e.ObjectType) {
+		removal, ok := w.engine.(shared.ExternalRemovalReconciler)
+		if !ok {
+			objectErr = shared.ErrExternalRemovalReconcilerAbsent
+		} else {
+			objectErr = removal.ReconcileExternalRemoval(ctx, e.ObjectType, e.ObjectID)
+		}
+	} else {
+		objectErr = w.engine.ReconcileObject(ctx, e.ObjectType, e.ObjectID)
+	}
+	bindingCanWait := bindingErr == nil || errors.Is(bindingErr, kaname.ErrBindingStageEpochChanged)
+	objectCanWait := objectErr == nil || errors.Is(objectErr, kaname.ErrAccessLabelReconcilePending)
+	return errors.Join(bindingErr, objectErr), bindingCanWait && objectCanWait
 }
 
 // recordFailure учитывает один отказ сверки по строке очереди и говорит вслух,
@@ -229,7 +287,7 @@ func (w *ReconcileWorker) recordFailure(ctx context.Context, e reconcile_outbox.
 			slog.Any("err", cause))
 		return
 	}
-	w.logger.WarnContext(ctx, "reconcile object failed, will retry",
+	w.logger.WarnContext(ctx, "reconcile event failed, will retry",
 		slog.String("object_type", e.ObjectType), slog.String("object_id", e.ObjectID),
 		slog.Int("attempts", attempts), slog.Any("err", cause))
 }
@@ -239,12 +297,16 @@ func (w *ReconcileWorker) recordFailure(ctx context.Context, e reconcile_outbox.
 // Term expiry is NOT here any more — it is its own loop (runExpiry). It used to be
 // the last step of this pass, which meant the end of a grant waited on a
 // re-reconcile of every selector binding in the cluster.
-func (w *ReconcileWorker) sweep(ctx context.Context) {
+func (w *ReconcileWorker) sweep(ctx context.Context, drainBetweenBindings func()) {
 	selectorIDs, err := w.queue.ListSelectorBindingIDs(ctx)
 	if err != nil {
 		w.logger.WarnContext(ctx, "reconcile sweep: list selector bindings failed", slog.Any("err", err))
 	}
 	for _, id := range selectorIDs {
+		drainBetweenBindings()
+		if ctx.Err() != nil {
+			return
+		}
 		if err := w.engine.ReconcileBinding(ctx, id); err != nil {
 			w.logger.WarnContext(ctx, "reconcile sweep: reconcile binding failed",
 				slog.String("binding_id", string(id)), slog.Any("err", err))

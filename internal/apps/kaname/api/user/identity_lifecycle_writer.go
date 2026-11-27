@@ -90,7 +90,9 @@ func (h *Handler) WithIdentityLifecycleWriter(f kaname.IdentityLifecycleWriterFa
 	h.update.WithIdentityLifecycleWriter(f)
 	h.delete.WithIdentityLifecycleWriter(f)
 	h.block.WithIdentityLifecycleWriter(f)
-	h.unblock.WithIdentityLifecycleWriter(f)
+	if h.unblock != nil {
+		h.unblock.WithIdentityLifecycleWriter(f)
+	}
 	if h.remove != nil {
 		h.remove.WithIdentityLifecycleWriter(f)
 	}

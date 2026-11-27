@@ -1,0 +1,162 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg
+
+import (
+	"context"
+	"errors"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// EnrolledRoleMutationWriter exposes the finite Role command on a separate LOGIN.
+type EnrolledRoleMutationWriter struct {
+	entry enrolledRoleMutations
+}
+
+// RoleGen1MutationRequired reads the durable owner opt-in through its fixed
+// probe. Revoking a seat leaves this bit set until the schema is rolled back.
+func (r *Repository) RoleGen1MutationRequired(ctx context.Context) (bool, error) {
+	if r == nil || r.master == nil || r.fullContract != nil {
+		return false, kaname.ErrInvalidAuthorityFencePlan
+	}
+	var verified bool
+	if err := r.master.QueryRow(ctx, roleGen1InstallationContractSQL).Scan(&verified); err != nil {
+		return false, err
+	}
+	if !verified {
+		return false, kaname.ErrSemanticIdentityUnavailable
+	}
+	var required bool
+	err := r.master.QueryRow(ctx, `SELECT kaname.authority_role_gen1_installation_required_v1()`).Scan(&required)
+	return required, err
+}
+
+// NewEnrolledRoleMutationWriter uses the same restricted actor LOGIN and
+// immutable semantic bundle already attested by Gen1 Binding metadata.
+func NewEnrolledRoleMutationWriter(ctx context.Context, seat *EnrolledBindingMetadataWriter) (*EnrolledRoleMutationWriter, error) {
+	if seat == nil || seat.policy == nil || seat.policy.repo == nil {
+		return nil, kaname.ErrSemanticIdentityUnavailable
+	}
+	required, err := seat.policy.repo.RoleGen1MutationRequired(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !required {
+		return nil, kaname.ErrSemanticIdentityUnavailable
+	}
+	var ready bool
+	err = seat.policy.repo.master.QueryRow(ctx, roleGen1EnrollmentSQL, seat.runtimeOID, seat.runtimeName).Scan(&ready)
+	if err != nil {
+		return nil, err
+	}
+	if !ready {
+		return nil, kaname.ErrSemanticIdentityUnavailable
+	}
+	return &EnrolledRoleMutationWriter{entry: enrolledRoleMutations{
+		policy: seat.policy, runtimeOID: seat.runtimeOID, runtimeName: seat.runtimeName,
+	}}, nil
+}
+
+func (w *EnrolledRoleMutationWriter) ApplyRoleMutation(ctx context.Context, request kaname.RoleMutationRequest) (domain.Role, error) {
+	if w == nil || w.entry.policy == nil {
+		return domain.Role{}, kaname.ErrSemanticIdentityUnavailable
+	}
+	role, err := w.entry.execute(ctx, request)
+	if errors.Is(err, kaname.ErrSemanticIdentityUnavailable) || errors.Is(err, kaname.ErrSourceUnconfirmed) {
+		return domain.Role{}, errors.Join(iamerr.ErrUnavailable, err)
+	}
+	var failure *pgconn.PgError
+	if errors.As(err, &failure) {
+		switch {
+		case failure.Code == "54000":
+			err = errors.Join(kaname.ErrSourceReadLimit, err)
+		case failure.Code == "42883" || (failure.Code == "42501" && failure.Routine == "aclcheck_error"):
+			err = errors.Join(iamerr.ErrUnavailable, err)
+		}
+	}
+	return role, err
+}
+
+func (w *EnrolledRoleMutationWriter) SupportsRoleAccessLabels() bool {
+	return w != nil && w.entry.policy != nil
+}
+
+var _ kaname.RoleMutationCommand = (*EnrolledRoleMutationWriter)(nil)
+
+const roleGen1OwnerSQL = `
+WITH authority_owner AS (
+    SELECT n.oid AS namespace,n.nspowner AS owner
+    FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid
+    WHERE n.nspname='kaname' AND c.relname='authority_writer_protocol' AND c.relowner=n.nspowner
+      AND c.relkind='r' AND c.relpersistence='p'
+)`
+
+const roleGen1InstallationContractSQL = roleGen1OwnerSQL + `
+SELECT EXISTS(SELECT FROM authority_owner o JOIN pg_catalog.pg_proc p ON p.pronamespace=o.namespace AND p.proowner=o.owner
+    JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+    WHERE p.oid=pg_catalog.to_regprocedure('kaname.authority_role_gen1_installation_required_v1()')
+      AND l.lanname='sql' AND p.prokind='f' AND p.prosecdef AND p.provolatile='s'
+      AND p.prorettype='boolean'::regtype AND NOT p.proretset
+      AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+      AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='2d46668e4e308425e4ea040de43f3197cba57ed68d9b282a72dc035a435ae9b8'
+      AND EXISTS(SELECT FROM pg_catalog.aclexplode(p.proacl) a WHERE a.grantee=0 AND a.grantor=p.proowner
+        AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)
+      AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(p.proacl) a WHERE a.grantee NOT IN (0,p.proowner)))
+ AND EXISTS(SELECT FROM authority_owner o JOIN pg_catalog.pg_class c ON c.relnamespace=o.namespace AND c.relowner=o.owner
+    WHERE c.relname='authority_role_gen1_installation' AND c.relkind='r' AND c.relpersistence='p'
+      AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(c.relacl,pg_catalog.acldefault('r',c.relowner))) a
+        WHERE a.grantee<>c.relowner AND a.privilege_type<>'SELECT')
+      AND NOT EXISTS(SELECT FROM pg_catalog.pg_attribute col CROSS JOIN LATERAL pg_catalog.aclexplode(col.attacl) a
+        WHERE col.attrelid=c.oid AND col.attnum>0 AND a.grantee<>c.relowner AND a.privilege_type<>'SELECT'))
+ AND EXISTS(SELECT FROM authority_owner o JOIN pg_catalog.pg_proc p ON p.pronamespace=o.namespace AND p.proowner=o.owner
+    JOIN pg_catalog.pg_trigger t ON t.tgfoid=p.oid
+    WHERE p.oid=pg_catalog.to_regprocedure('kaname._authority_role_gen1_root_guard_v1()')
+      AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+      AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='432dd14fd8adcf60068326b819cef13135c07be9cb0d6bfe70d38241a36878e1'
+      AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a WHERE a.grantee<>p.proowner)
+      AND t.tgrelid='kaname.roles'::regclass AND t.tgname='roles_000_gen1_enrolled_command'
+      AND t.tgenabled='A' AND t.tgtype=21 AND NOT t.tgisinternal AND t.tgconstraint=0
+      AND t.tgnargs=0 AND t.tgqual IS NULL
+      AND ARRAY(SELECT n FROM unnest(t.tgattr::smallint[]) n ORDER BY n)=
+          ARRAY(SELECT col.attnum FROM pg_catalog.pg_attribute col
+              WHERE col.attrelid=t.tgrelid AND NOT col.attisdropped
+              AND col.attname IN ('id','account_id','project_id','cluster_id','is_system','owner_module',
+                  'name','description','rules','permissions','labels','access_labels','updated_at') ORDER BY col.attnum))`
+
+const roleGen1FacadeCatalogSQL = `, expected(signature,digest,result,returns_set) AS (VALUES
+    ('kaname._authority_role_gen1_fence_v1(jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,text,text,text,oid,text,text,integer,integer,jsonb)',
+     'c5e8dfe2ea632717d6d38122ef042df5d8b933e6bf160944697c774ae312b0ac','record',true),
+    ('kaname._authority_role_gen1_decision_clock_v1(jsonb,jsonb,oid,text,timestamptz,integer)',
+     '3527e8d6a826e781e816a850299bb3bd27d2978bbc034c5674f7e0d08e5c705a','record',true),
+    ('kaname._authority_role_gen1_apply_v1(jsonb,jsonb,oid,text,timestamptz)',
+     '19e98419896032e7945df5e78380a3c8a0898d1112c5e956345b11626d65dd74','jsonb',false)
+), verified AS (
+    SELECT p.oid FROM expected e JOIN pg_catalog.pg_proc p ON p.oid=pg_catalog.to_regprocedure(e.signature)
+    JOIN authority_owner o ON p.pronamespace=o.namespace AND p.proowner=o.owner
+    JOIN pg_catalog.pg_language l ON l.oid=p.prolang AND l.lanname='plpgsql'
+    CROSS JOIN executor e_acl
+    WHERE p.prokind='f' AND p.prosecdef AND p.provolatile='v' AND p.proparallel='u'
+      AND p.prorettype=pg_catalog.to_regtype(e.result) AND p.proretset=e.returns_set
+      AND NOT (p.proisstrict OR p.proleakproof) AND p.pronargdefaults=0 AND p.provariadic=0
+      AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+      AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=e.digest
+      AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc other WHERE other.pronamespace=p.pronamespace AND other.proname=p.proname AND other.oid<>p.oid)
+      AND (NOT e_acl.require_grant OR EXISTS(SELECT FROM pg_catalog.aclexplode(p.proacl) a WHERE a.grantee=e_acl.oid
+        AND a.grantor=p.proowner AND a.privilege_type='EXECUTE' AND NOT a.is_grantable))
+      AND NOT EXISTS(SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+        WHERE a.grantee<>p.proowner AND (a.grantee IS DISTINCT FROM e_acl.oid OR a.grantor<>p.proowner
+          OR a.privilege_type<>'EXECUTE' OR a.is_grantable))
+)
+SELECT (SELECT count(*) FROM verified)=(SELECT count(*) FROM expected)`
+
+const roleGen1EnrollmentSQL = roleGen1OwnerSQL + `, executor(oid,require_grant) AS (VALUES (session_user::regrole::oid,true))` +
+	roleGen1FacadeCatalogSQL + ` AND current_user=session_user AND kaname.authority_role_actor_pair_ready_v1($1,$2)
+ AND kaname.authority_staged_contract_validate_v3()
+ AND has_table_privilege(session_user,'kaname.roles','INSERT')
+ AND has_table_privilege(session_user,'kaname.roles','UPDATE')
+ AND kaname.authority_role_gen1_installation_required_v1()`

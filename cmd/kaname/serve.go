@@ -33,6 +33,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	moduleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/module"
 	registrytokenuc "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registry_token"
+	serviceaccountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/service_account"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleroles"
@@ -45,6 +46,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/handler/ceremonyhttp"
 	"github.com/PRO-Robotech/kaname/internal/handler/clienttokenhttp"
 	"github.com/PRO-Robotech/kaname/internal/handler/diagnostics"
@@ -202,6 +204,14 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		publication = fullStartup.publication
 	}
 
+	rolePool, roleWriters, err := prepareRolePolicyPool(ctx, cfg, pool, fullStartup)
+	if err != nil {
+		return startupFailureAt(err)
+	}
+	if rolePool != nil {
+		defer rolePool.Close()
+	}
+
 	if err := projectOwnCeilings(ctx, logger, kanamepg.NewOwnCeilingRepo(pool), cfg.OwnCeilings); err != nil {
 		return startupFailureAt(err)
 	}
@@ -304,6 +314,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// pool="replica" и есть честный ответ на «есть ли отдельный пул чтений».
 	metricsReg.RegisterPoolStats("primary", pool)
 	metricsReg.RegisterPoolStats("replica", slavePool)
+	metricsReg.RegisterPoolStats("role-writer", rolePool)
 
 	// КАТАЛОГ МОДУЛЯ: одно чтение, страж паритета и снимок — в таком порядке и
 	// ДО сборки служб (задача kacho#1816).
@@ -641,6 +652,11 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 
 	}
 
+	enrolledBindingMetadata, err := prepareEnrolledBindingMetadata(ctx, kanameRepo, rolePool, fullStartup, preparedModel)
+	if err != nil {
+		return startupFailureAt(err)
+	}
+
 	// Подключаем Prometheus-Recorder и логгер к default-registry LRO-worker'а и
 	// поднимаем его dispatcher ДО приема трафика. Без этого default-registry держит
 	// NopRecorder (live terminal-write/inflight метрики мертвы), а operations.Ready()
@@ -680,19 +696,87 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	var inviteDecisions *kanamepg.InviteDecisions
 	var clusterAdminParticipant *kanamepg.ClusterAdminParticipant
 	var resourceParticipant *kanamepg.ResourceObjectParticipant
+	var resourceBundle *granteffect.Bundle
 	var resourceObjectParticipant *reconcile.Reconciler
 	var groupObjectParticipant *reconcile.Reconciler
 	var bindingStageParticipant reconcile.StagedBindingReconciler
+	var gen1BindingStage *kanamepg.BindingStageParticipant
+	var stagedMetadataWriters *kanamepg.MetadataMutationWriters
+	var stagedUserMetadata kanamerepo.UserAccessLabelsWriter
+	var stagedGroupCreation kanamerepo.GroupCreationWriter
+	var stagedAccountCreation kanamerepo.AccountCreationCommand
+	var stagedServiceAccountCreation serviceaccountapp.ServiceAccountCreateCommand
+	var stagedCredentialBundle *granteffect.Bundle
+	var gen1ServiceAccountState kanamerepo.ServiceAccountStateWriterFactory
+	var legacyLabelAuthorityRequired bool
+	var legacyLabelWriters interface {
+		kanamerepo.AccountMetadataWriterFactory
+		kanamerepo.ProjectMetadataWriterFactory
+		kanamerepo.ServiceAccountMetadataWriterFactory
+	}
+	if !cfg.AuthorityProtocol.Participant() && fullStartup == nil {
+		writers, required, loadErr := kanameRepo.LoadLegacyLabelAuthority(ctx, preparedModel.text, preparedModel.report.KeyTerms...)
+		legacyLabelAuthorityRequired = required
+		if loadErr != nil {
+			logger.Warn("правки меток и включение сервисной учётки недоступны", slog.Any("error", loadErr))
+		} else if writers != nil {
+			legacyLabelWriters = writers
+			state, stateErr := writers.WithInstalledServiceAccountState(ctx)
+			if stateErr != nil {
+				logger.Warn("включение сервисной учётки недоступно", slog.Any("error", stateErr))
+			} else {
+				gen1ServiceAccountState = state
+			}
+		}
+	}
 	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
 		bundle, loadErr := loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, kanameRepo, preparedModel)
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
+		stagedCredentialBundle = bundle
+		stagedGroupCreation, loadErr = kanamepg.NewStagedGroupCreation(ctx, kanameRepo, kanamepg.New(rolePool, nil), bundle)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("group creation authority participant: %w", loadErr))
+		}
+		stagedAccountCreation, loadErr = kanamepg.NewStagedAccountCreation(ctx, kanameRepo, kanamepg.New(rolePool, nil), bundle)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("account creation authority participant: %w", loadErr))
+		}
+		command, loadErr := kanamepg.NewStagedServiceAccountCreation(ctx, kanameRepo, kanamepg.New(rolePool, nil), bundle)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("service account creation authority participant: %w", loadErr))
+		}
+		if command != nil {
+			stagedServiceAccountCreation = command
+		}
+		// Тот же installed handoff: boot model и actual catalog уже сверены
+		// LoadAuthorityBundle. Staged не создаёт identity и не выбирает raw
+		// writer при ошибке защищённой metadata-фабрики.
+		stagedMetadataWriters, loadErr = kanamepg.NewStagedMetadataMutationWriters(ctx, kanameRepo, bundle)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("metadata authority participant: %w", loadErr))
+		}
+		if stagedMetadataWriters == nil {
+			return startupFailureAt(fmt.Errorf("metadata authority participant is absent"))
+		}
+		stagedUserMetadata, loadErr = kanamepg.NewStagedUserMetadataWriter(ctx, kanameRepo, kanamepg.New(rolePool, nil), bundle)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("user metadata authority participant: %w", loadErr))
+		}
+		state, loadErr := stagedMetadataWriters.WithInstalledServiceAccountState(ctx)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("service account state authority participant: %w", loadErr))
+		}
+		gen1ServiceAccountState = state
 		clusterAdminParticipant, loadErr = kanamepg.NewClusterAdminParticipant(ctx, kanameRepo, bundle)
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
 		admissionParticipant, loadErr = kanamepg.NewHumanAdmissionParticipant(ctx, kanameRepo, bundle)
+		if loadErr == nil {
+			admissionParticipant, loadErr = admissionParticipant.WithPersonalBootstrapExecutor(ctx, kanamepg.New(rolePool, nil))
+		}
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
@@ -704,6 +788,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
+		resourceBundle = bundle
 		resourceObjectParticipant, loadErr = resourceParticipant.NewObjectReconciler(logger)
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
@@ -712,10 +797,11 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
-		bindingStageParticipant, loadErr = membershipParticipant.NewBindingStageParticipant(ctx, logger)
+		gen1BindingStage, loadErr = membershipParticipant.NewBindingStageParticipant(ctx, logger)
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
+		bindingStageParticipant = gen1BindingStage
 		groupObjectParticipant, loadErr = membershipParticipant.NewGroupObjectReconciler(logger)
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
@@ -776,6 +862,20 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		// и для снимка: третьего чтения каталога на старте не заводится.
 		catalogRepo,
 		metricsReg, cfg, moduleRoster, tokenSigner, logger, preparedModel.plans)
+	if enrolledBindingMetadata != nil {
+		svcs.accessBindingHandler.WithEnrolledBindingMetadata(enrolledBindingMetadata)
+	} else if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
+		svcs.accessBindingHandler.WithEnrolledBindingMetadata(nil)
+	}
+	if err := wireGen1BindingCreation(ctx, svcs.accessBindingHandler, enrolledBindingMetadata); err != nil {
+		return startupFailureAt(err)
+	}
+	if err := wireGen1GroupMetadata(ctx, svcs.groupHandler, kanameRepo, enrolledBindingMetadata, fullStartup); err != nil {
+		return startupFailureAt(err)
+	}
+	if err := wireGen1RoleMutations(ctx, svcs.roleHandler, kanameRepo, enrolledBindingMetadata, fullStartup); err != nil {
+		return startupFailureAt(err)
+	}
 	if publication != nil && presentedReader != nil {
 		const manifestMaxBytes = 2 * 1024 * 1024
 		checker := authzcascade.WrapAdmitted(relverdict.NewAsker(pool), personmarks.New(pool))
@@ -785,31 +885,75 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		}
 		svcs.catalogPublicationHandler = moduleapp.NewPublicationHandler(uc)
 	}
+	if legacyLabelAuthorityRequired {
+		// Ошибка установленного handoff закрывает только путь с правкой меток.
+		// Маски без меток остаются на обычном контракте записи.
+		svcs.accountMetadataUpdate.WithAccountLabelAuthorityWriter(legacyLabelWriters)
+		svcs.projectMetadataUpdate.WithProjectLabelAuthorityWriter(legacyLabelWriters)
+		svcs.serviceAccountMetadataUpdate.WithServiceAccountLabelAuthorityWriter(legacyLabelWriters)
+	}
+	if legacyLabelAuthorityRequired || gen1ServiceAccountState != nil {
+		// Enable требует доказательства даже при ошибке загрузки Gen1.
+		svcs.serviceAccountEnable.WithServiceAccountStateWriter(gen1ServiceAccountState)
+	}
+	if gen1ServiceAccountState != nil {
+		svcs.serviceAccountDisable.WithServiceAccountStateWriter(gen1ServiceAccountState)
+	}
 	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
-		resourceBeginner, participantErr := resourceParticipant.RegistrationTxBeginner(pool)
-		if participantErr != nil {
-			return startupFailureAt(participantErr)
+		if err := svcs.wireGen1ProjectCreation(kanameRepo, rolePool, stagedCredentialBundle); err != nil {
+			return startupFailureAt(err)
 		}
-		svcs.resourceRegistrar.WithResourceTxBeginner(resourceBeginner)
+		if svcs.accountMetadataUpdate == nil || svcs.projectMetadataUpdate == nil || svcs.serviceAccountMetadataUpdate == nil {
+			return startupFailureAt(fmt.Errorf("metadata authority participant public handlers are absent"))
+		}
+		if svcs.serviceAccountCreate == nil {
+			return startupFailureAt(fmt.Errorf("service account creation authority participant public handler is absent"))
+		}
+		if svcs.accountCreate == nil {
+			return startupFailureAt(fmt.Errorf("account creation authority participant public handler is absent"))
+		}
+		svcs.accountCreate.WithAccountCreationCommand(stagedAccountCreation)
+		svcs.serviceAccountCreate.WithServiceAccountCreateCommand(stagedServiceAccountCreation)
+		// Это те же UC, что получили публичные handlers в buildServices.
+		// Ordinary repository, маски и operation lifecycle остаются прежними.
+		metadataPorts, metadataErr := stagedMetadataWriters.WithInstalledAccessLabels(ctx)
+		if metadataErr != nil {
+			return startupFailureAt(fmt.Errorf("metadata access label installation: %w", metadataErr))
+		}
+		svcs.accountMetadataUpdate.WithAccountMetadataWriter(metadataPorts)
+		svcs.projectMetadataUpdate.WithProjectMetadataWriter(metadataPorts)
+		svcs.serviceAccountMetadataUpdate.WithServiceAccountMetadataWriter(metadataPorts)
+		if err := svcs.wireGen1ResourceRegistration(ctx, kanameRepo, resourceBundle, resourceParticipant, pool, rolePool); err != nil {
+			return startupFailureAt(err)
+		}
 		resourceObjectParticipant.WithSizeRecorder(svcs.bindingSizeRecorder)
 		if err := svcs.bindingReconciler.WithObjectReconciler(resourceObjectParticipant); err != nil {
 			return startupFailureAt(err)
 		}
 		svcs.internalClusterHandler.WithAdminTxBeginner(clusterAdminParticipant)
-		svcs.userHandler.WithIdentityLifecycleWriter(admissionParticipant)
+		svcs.userHandler.WithIdentityLifecycleWriter(admissionParticipant).WithUserAccessLabelsWriter(stagedUserMetadata)
+		svcs.wireGen1UserUnblock(kanameRepo, opsRepo, rolePool, stagedCredentialBundle)
 		// UserService.Invite и MembershipService.Create уже делят этот UC.
 		// TTL, ограничение писем и post-commit callbacks заданы при его сборке.
 		svcs.userInvite.WithInviteDecisions(inviteDecisions)
-		svcs.groupHandler.WithMembershipWriter(membershipParticipant).WithLifecycleWriter(membershipParticipant)
-		if err := svcs.bindingReconciler.WithStagedBindingReconciler(bindingStageParticipant); err != nil {
+		svcs.groupHandler.WithMembershipWriter(membershipParticipant).WithLifecycleWriter(membershipParticipant).WithGroupCreationWriter(stagedGroupCreation)
+		if err := svcs.wireGen1BindingLifecycle(gen1BindingStage); err != nil {
 			return startupFailureAt(err)
 		}
 		if err := svcs.bindingReconciler.WithGroupObjectReconciler(groupObjectParticipant); err != nil {
 			return startupFailureAt(err)
 		}
 	}
+	var metadataWriters resourceMetadataUpdateInstaller
+	if stagedMetadataWriters != nil {
+		metadataWriters = stagedMetadataWriters
+	}
 	if fullStartup != nil {
-		participants, composeErr := wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool)
+		var roleDependencies []*kanamepg.RolePolicyWriters
+		if roleWriters != nil {
+			roleDependencies = append(roleDependencies, roleWriters)
+		}
+		participants, composeErr := wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool, roleDependencies...)
 		if composeErr != nil {
 			return startupFailureAt(fmt.Errorf("authority-protocol full public composition: %w", composeErr))
 		}
@@ -818,6 +962,20 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		admissionParticipant = participants.admission
 		resourceObjectParticipant = participants.objects
 		groupObjectParticipant, bindingStageParticipant = participants.groups, participants.bindings
+		if publication != nil {
+			metadataWriters = publication.writers
+		} else if participants.metadata != nil {
+			metadataWriters = participants.metadata
+		}
+	}
+	if err := svcs.wireSAKeyIssueAdmission(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
+		return startupFailureAt(fmt.Errorf("SA key issue admission: %w", err))
+	}
+	if err := svcs.wireUserTokenIssueAdmission(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
+		return startupFailureAt(fmt.Errorf("user token issue admission: %w", err))
+	}
+	if err := svcs.wireResourceMetadataUpdate(ctx, permRegistry, metadataWriters, opsRepo); err != nil {
+		logger.Warn("обновление меток внешних ресурсов недоступно", slog.Any("error", err))
 	}
 
 	// Полоса входа паролем, регистрация и наша сессия (Ф3 kacho#1269, Ф4
@@ -846,10 +1004,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// `InternalHumanSessionService.Resolve` — внутренний слушатель, исполнитель
 	// от полосы (Ф3-45).
 	svcs.humanSessionHandler = lane.resolveHandler()
-	// `UserService/ResetSecondFactor` (Ф12 Р10) — теми же хранилищами, что
-	// полоса (Ф12-37).
-	if reset := lane.resetSecondFactorUseCase(kanameRepo, opsRepo); reset != nil {
-		svcs.userHandler.WithResetSecondFactor(reset)
+	svcs.wireResetSecondFactor(kanameRepo, opsRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle)
+	if fullStartup != nil {
+		svcs.wireFullUserUnblock(kanameRepo, opsRepo, fullStartup, roleWriters)
 	}
 	// `UserService/ResetAccessKeys` (kaname#638) — теми же хранилищами, что
 	// полоса: ключи и их испытания, отсечка личности.
@@ -861,6 +1018,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	svcs.accessKeyHandler, err = lane.accessKeyHandler(cfg, opsRepo, metricsReg, logger)
 	if err != nil {
 		return startupFailureAt(err)
+	}
+	if err := svcs.wireAccessKeyRegistration(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
+		return startupFailureAt(fmt.Errorf("access key registration admission: %w", err))
 	}
 
 	// Серверы gRPC. Перехватчик PrincipalExtract читает
@@ -2225,12 +2385,13 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	reconcileAdapter := kanamepg.NewReconcileAdapter(pool, catalogSnapshot)
 	reconcileEngine := reconcile.New(reconcileAdapter,
 		logger.With(slog.String("component", "rsab_reconciler")), catalogSnapshot)
-	if publication != nil {
-		if err := wireObjectAndBindingAuthorityParticipants(reconcileEngine, bindingStageParticipant, resourceObjectParticipant); err != nil {
+	if publication != nil || cfg.AuthorityProtocol.Participant() {
+		if err := wireBackgroundAuthorityParticipants(reconcileEngine, bindingStageParticipant, resourceObjectParticipant, groupObjectParticipant); err != nil {
 			return startupFailureAt(err)
 		}
-	} else if cfg.AuthorityProtocol.Participant() {
-		if err := wireBackgroundAuthorityParticipants(reconcileEngine, bindingStageParticipant, resourceObjectParticipant, groupObjectParticipant); err != nil {
+	}
+	if resourceParticipant != nil {
+		if err := svcs.wireGen1RoleOrBindingGenerationWorker(reconcileEngine); err != nil {
 			return startupFailureAt(err)
 		}
 	}
@@ -2333,10 +2494,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// ограничены потолком прогона. Ключи замков РАЗНЫЕ ("OSSW" против "OMSW") —
 	// два разных прохода не вправе исключать друг друга.
 	//
-	// Почему на старте, а не по расписанию: осиротевшая строка не лечится сама и
-	// не лечится арендатором — она просто невидима материализации, и чем дольше
-	// живёт, тем дольше владелец не видит своего ресурса. Старт — момент, когда
-	// проход заведомо никому не мешает.
+	// Стартовый проход только называет строки. Изменения, выводимые из
+	// сохранённой цепи, проводит владелец базы через отдельную команду migrator.
 	orphanMirrorSweeper := seed.NewOrphanMirrorSweeper(kanamepg.NewOrphanMirrorAdapter(pool),
 		seed.OrphanMirrorConfig{Logger: logger.With(slog.String("component", "orphan_mirror_sweep"))})
 	// Проход по строкам зеркала, чей проект НАЗВАН и не резолвится (стадия S2

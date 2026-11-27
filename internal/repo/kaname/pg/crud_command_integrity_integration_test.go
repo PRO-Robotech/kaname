@@ -34,35 +34,36 @@ func TestSevenCRUDPrivateCommandCannotCommitOmittedPartialReplayedOrWrongEffects
 		t.Run(probe, func(t *testing.T) {
 			f := sevenCRUDPublicFixture(t, "project.create", "")
 			before := sevenCRUDCommandSnapshot(t, f.r)
-			writer, err := f.factory.ProjectCreateWriter(f.ctx, f.project, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(f.actor)})
+			ctx := declarerCtx(f.ctx, f.owner)
+			writer, err := f.factory.ProjectCreateWriter(ctx, f.project, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(f.owner)})
 			require.NoError(t, err)
-			defer writer.Rollback(f.ctx)
+			defer writer.Rollback(ctx)
 			switch probe {
 			case "omitted":
-				err = kanamepg.CRUDCommandProbeForTest(f.ctx, writer, "commit")
+				err = kanamepg.CRUDCommandProbeForTest(ctx, writer, "commit")
 			case "partial", "replay":
-				_, err = writer.ProjectsW().Insert(f.ctx, f.project)
+				_, err = writer.ProjectsW().Insert(ctx, f.project)
 				require.NoError(t, err)
 				if probe == "partial" {
-					err = kanamepg.CRUDCommandProbeForTest(f.ctx, writer, "commit")
+					err = kanamepg.CRUDCommandProbeForTest(ctx, writer, "commit")
 				} else {
-					_, err = writer.ProjectsW().Insert(f.ctx, f.project)
+					_, err = writer.ProjectsW().Insert(ctx, f.project)
 				}
 			case "wrong-request":
 				changed := f.project
 				changed.Name += "_different"
-				_, err = writer.ProjectsW().Insert(f.ctx, changed)
+				_, err = writer.ProjectsW().Insert(ctx, changed)
 			case "out-of-order":
-				err = writer.EmitFGARelationWrite(f.ctx, []service.RelationTuple{})
+				err = writer.EmitFGARelationWrite(ctx, []service.RelationTuple{})
 			default:
-				err = kanamepg.CRUDCommandProbeForTest(f.ctx, writer, probe)
+				err = kanamepg.CRUDCommandProbeForTest(ctx, writer, probe)
 			}
 			var pe *pgconn.PgError
 			require.ErrorAs(t, err, &pe)
 			require.Equal(t, "42501", pe.Code)
 			// Ошибка statement оставляет TX aborted; явный rollback обязателен перед
 			// внешним снимком. Deferred commit уже откатил TX, повторный rollback harmless.
-			_ = writer.Rollback(f.ctx)
+			_ = writer.Rollback(ctx)
 			require.Equal(t, before, sevenCRUDCommandSnapshot(t, f.r), "ни доменный, ни journal/audit/fold эффект не переживает отказ")
 		})
 	}

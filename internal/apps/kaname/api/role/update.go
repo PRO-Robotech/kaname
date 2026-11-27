@@ -40,18 +40,23 @@ type UpdateRoleInput struct {
 	// Labels — own-resource tenant-facing метки самого ресурса Role (НЕ путать с
 	// Rule.MatchLabels, отбирающим объекты под грантом). mutable; делают Role
 	// label-selectable наравне с account/project (iam-direct ARM_LABELS).
-	Labels     domain.Labels
-	UpdateMask []string
-	// ResourceVersion — xmin OCC token echoed from a prior Get/List; when set on a
-	// rules-changing Update it guards against a concurrent edit (A-08/OCC).
+	Labels       domain.Labels
+	AccessLabels domain.Labels
+	UpdateMask   []string
+	// ResourceVersion is the xmin token from Get/List. The client version guards
+	// rule changes and writes to the protected map.
 	ResourceVersion string
+	// SelectorMoves задаёт явный перенос из прочитанной версии роли.
+	// Содержимое предлагаемых правил вычисляется из исходного снимка.
+	SelectorMoves []domain.AccessLabelSelectorMove
 }
 
 var roleMutableFields = map[string]struct{}{
-	"name":        {},
-	"description": {},
-	"rules":       {},
-	"labels":      {},
+	"name":          {},
+	"description":   {},
+	"rules":         {},
+	"labels":        {},
+	"access_labels": {},
 }
 
 var roleImmutableFields = map[string]string{
@@ -146,8 +151,42 @@ func (u *UpdateRoleUseCase) Execute(ctx context.Context, in UpdateRoleInput) (*o
 	if err := shared.ValidateResourceID(string(in.ID), domain.PrefixRole, "role"); err != nil {
 		return nil, err
 	}
+	protected := in.AccessLabels
+	if len(protected) == 0 {
+		protected = nil
+	}
+	mask, protected, applyAccessLabels := shared.ResolveAccessLabelsUpdate(in.UpdateMask, protected)
+	if applyAccessLabels && !u.policy.accessLabelsAvailable() {
+		return nil, status.Error(codes.FailedPrecondition, "Protected accessLabels writer unavailable")
+	}
+	if applyAccessLabels && len(mask) == 0 {
+		mask = []string{"access_labels"}
+		if in.Name != nil {
+			mask = append(mask, "name")
+		}
+		if in.Description != nil {
+			mask = append(mask, "description")
+		}
+		if in.Rules != nil {
+			mask = append(mask, "rules")
+		}
+		if in.Labels != nil {
+			mask = append(mask, "labels")
+		}
+	}
+	in.UpdateMask = mask
 	if err := shared.ValidateUpdateMask(in.UpdateMask, roleMutableFields, roleImmutableFields); err != nil {
 		return nil, err
+	}
+
+	if len(in.SelectorMoves) != 0 {
+		if !slices.Equal(in.UpdateMask, []string{"rules"}) || in.ResourceVersion == "" ||
+			in.Rules != nil || in.Name != nil || in.Description != nil || in.Labels != nil || in.AccessLabels != nil {
+			return nil, status.Error(codes.InvalidArgument, "Selector move requires an exact rules mask, role version and positions")
+		}
+		if u.policy.mutationWriterFactory() == nil || u.policy.command != nil || u.reconciler == nil {
+			return nil, status.Error(codes.Unavailable, "Prepared selector move unavailable")
+		}
 	}
 
 	rd, err := u.repo.Reader(ctx)
@@ -186,6 +225,7 @@ func (u *UpdateRoleUseCase) Execute(ctx context.Context, in UpdateRoleInput) (*o
 
 	target := current
 	var changed []string
+	var moves []domain.AccessLabelSelectorMove
 	if in.Name != nil && shared.MaskAllows(in.UpdateMask, "name") && *in.Name != current.Name {
 		target.Name = *in.Name
 		changed = append(changed, "name")
@@ -202,6 +242,19 @@ func (u *UpdateRoleUseCase) Execute(ctx context.Context, in UpdateRoleInput) (*o
 	// ниже строится проекция глаголов: обе стороны правила обязаны судиться
 	// согласованным множеством, а не двумя моментами времени.
 	facts := authzsnapshot.FactsForRequest(ctx, u.cat)
+	if len(in.SelectorMoves) != 0 {
+		if in.ResourceVersion != version {
+			return nil, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrFailedPrecondition, "Role was modified concurrently, retry"))
+		}
+		moves, err = roleSelectorMoveFingerprints(current.Rules, in.SelectorMoves)
+		if err != nil {
+			return nil, err
+		}
+		in.Rules, err = current.Rules.MoveAccessLabelSelectors(moves, domain.PolicyOfRole(current.IsSystem, current.OwnerModule), facts)
+		if err != nil {
+			return nil, shared.MapValidationErr(err)
+		}
+	}
 	if in.Rules != nil && shared.MaskAllows(in.UpdateMask, "rules") {
 		// Validate the new rules first (specific cardinality/wildcard/feed errors),
 		// then compile (enforces the ≤1024 compiled-cap).
@@ -217,7 +270,7 @@ func (u *UpdateRoleUseCase) Execute(ctx context.Context, in UpdateRoleInput) (*o
 		if verr := validateRuleCatalog(in.Rules, current.IsSystem, facts); verr != nil {
 			return nil, shared.MapValidationErr(verr)
 		}
-		projection, cerr := facts.ProjectGrantRules(in.Rules, domain.PolicyOfRole(current.IsSystem, current.OwnerModule))
+		projection, cerr := u.policy.projectAdmissionRules(facts, in.Rules, domain.PolicyOfRole(current.IsSystem, current.OwnerModule))
 		if cerr != nil {
 			return nil, shared.MapValidationErr(cerr)
 		}
@@ -236,6 +289,10 @@ func (u *UpdateRoleUseCase) Execute(ctx context.Context, in UpdateRoleInput) (*o
 	if newLabels, apply := shared.ResolveLabelsUpdate(in.UpdateMask, in.Labels); apply && !shared.LabelsEqual(newLabels, current.Labels) {
 		target.Labels = newLabels
 		changed = append(changed, "labels")
+	}
+	if applyAccessLabels && !shared.LabelsEqual(protected, current.AccessLabels) {
+		target.AccessLabels = protected
+		changed = append(changed, "access_labels")
 	}
 	if err := target.Validate(facts); err != nil {
 		return nil, shared.MapValidationErr(err)
@@ -262,13 +319,14 @@ func (u *UpdateRoleUseCase) Execute(ctx context.Context, in UpdateRoleInput) (*o
 		}
 	}
 
-	// OCC: when the caller supplies a resource_version AND the rules are
-	// changing, it must match the version read on the sync path; a stale token →
-	// FAILED_PRECONDITION (the role was edited concurrently). When omitted, the
-	// xmin worker-tx CAS below is the sole guard (last-writer, back-compat).
-	if in.ResourceVersion != "" && slices.Contains(changed, "rules") && in.ResourceVersion != version {
+	// Rule and protected map writes also check the optional client version.
+	// The worker still compares the version captured by this request's read.
+	if in.ResourceVersion != "" && (slices.Contains(changed, "rules") || applyAccessLabels) && in.ResourceVersion != version {
 		return nil, shared.MapRepoErr(
 			iamerr.Wrapf(iamerr.ErrFailedPrecondition, "Role was modified concurrently, retry"))
+	}
+	if err := u.policy.checkMutationWriter(); err != nil {
+		return nil, err
 	}
 
 	// Bound-check: a rules change fans out a per-binding reconcile over
@@ -311,24 +369,21 @@ func (u *UpdateRoleUseCase) Execute(ctx context.Context, in UpdateRoleInput) (*o
 	principal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
-		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy, version)
+		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy, version, moves)
 	})
 	return &op, nil
 }
 
-func (u *UpdateRoleUseCase) doUpdate(ctx context.Context, r domain.Role, mask []string, actor string, changed []string, expectedVersion string) (*anypb.Any, error) {
-	updated, err := u.policy.runUpdate(ctx, u.repo, r, slices.Contains(changed, "rules"), mask, expectedVersion,
+func (u *UpdateRoleUseCase) doUpdate(ctx context.Context, r domain.Role, mask []string, actor string, changed []string,
+	expectedVersion string, moves []domain.AccessLabelSelectorMove) (*anypb.Any, error) {
+	updated, err := u.policy.runUpdate(ctx, u.repo, r, slices.Contains(changed, "rules"), mask, expectedVersion, moves,
 		func(ctx context.Context, w Writer) (domain.Role, error) {
 			var projection catalog.GrantProjection
 			if slices.Contains(changed, "rules") {
 				var err error
-				facts, ferr := writerRoleFacts(ctx, w, u.cat)
-				if ferr != nil {
-					return domain.Role{}, ferr
-				}
-				projection, err = facts.ProjectGrantRules(r.Rules, domain.PolicyOfRole(r.IsSystem, r.OwnerModule))
+				projection, err = projectWriterRoleRules(ctx, w, r, u.cat)
 				if err != nil {
-					return domain.Role{}, shared.MapValidationErr(err)
+					return domain.Role{}, err
 				}
 				if err = checkGrantReferences(ctx, w, r, projection.Capabilities, false, u.referencePlans); err != nil {
 					return domain.Role{}, err
@@ -421,7 +476,7 @@ func (u *UpdateRoleUseCase) doUpdate(ctx context.Context, r domain.Role, mask []
 			// в ЭТОЙ writer-tx (ban #10, паритет с user/SA Update) — reconciler ре-оценит
 			// затронутые iam.role selector-биндинги (≤2s): label add → грант появляется,
 			// label remove/change → eager fall-out. Только при изменении labels.
-			if slices.Contains(changed, "labels") {
+			if roleOwnLabelsChanged(changed) {
 				if rerr := w.EmitReconcileEvent(ctx, shared.ReconcileEventUpsert, "iam.role", string(upd.ID)); rerr != nil {
 					return domain.Role{}, rerr
 				}
@@ -458,7 +513,7 @@ func (u *UpdateRoleUseCase) doUpdate(ctx context.Context, r domain.Role, mask []
 	// that the role row is durable, never that its tuples converged. The co-committed
 	// reconcile event and the periodic sweep stay the at-least-once backstop, so this
 	// changes WHEN the revoke is observed, not WHETHER it happens.
-	if slices.Contains(changed, "labels") && u.objects != nil {
+	if roleOwnLabelsChanged(changed) && u.objects != nil {
 		id := string(updated.ID)
 		shared.GoPostCommit(ctx, u.logger, "role label re-materialization", func(ctx context.Context) {
 			if rerr := u.objects.ReconcileObjectForward(ctx, "iam.role", id); rerr != nil && u.logger != nil {
@@ -504,6 +559,10 @@ func (u *UpdateRoleUseCase) doUpdate(ctx context.Context, r domain.Role, mask []
 	// вернул бы превью, собранное другим источником, чем последующий `Get`.
 	updated.TypeVerbs = authzsnapshot.FactsForRequest(ctx, u.cat).RolePreviewLookup()
 	return marshalRole(updated)
+}
+
+func roleOwnLabelsChanged(fields []string) bool {
+	return slices.Contains(fields, "labels") || slices.Contains(fields, "access_labels")
 }
 
 // requireRulesGrantAuthority — проверка Р2. Непровязанный порт — отказ, а не

@@ -9,8 +9,8 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
-// WithResourceTxBeginner меняет только двери этого UC: emitAttempt, publish
-// и отдельный отказный аудит RecordRefusal. Действительные admission/catalog/parent проверки остаются на месте.
+// WithResourceTxBeginner подключает транзакции для действий, которые обслуживает
+// участник регистрации. В них действуют проверки admission, каталога и родителей.
 // Явный nil не возвращает legacy beginner, переданный исходному constructor.
 func (uc *RegisterResourceUseCase) WithResourceTxBeginner(beginner service.TxBeginner) *RegisterResourceUseCase {
 	if beginner == nil {

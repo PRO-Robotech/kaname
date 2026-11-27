@@ -93,6 +93,7 @@ func ctAssertion(t *testing.T, key ctClientKey, clientID, jti string, now time.T
 type ctContour struct {
 	pool     *pgxpool.Pool
 	endpoint *clienttokenhttp.Handler
+	keys     *signingkeys.Keystore
 	// externalCalls — сколько раз за прогон был позван внешний сервер.
 	//
 	// Утверждение «мы туда не ходим» без счётчика измеряет НАМЕРЕНИЕ, а не
@@ -105,8 +106,12 @@ type ctContour struct {
 
 func ctBuild(t *testing.T, f assertionFixture, now time.Time) ctContour {
 	t.Helper()
+	return ctBuildWithClock(t, f, func() time.Time { return now })
+}
+
+func ctBuildWithClock(t *testing.T, f assertionFixture, clock func() time.Time) ctContour {
+	t.Helper()
 	ctx := context.Background()
-	clock := func() time.Time { return now }
 
 	var calls atomic.Int64
 	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -168,7 +173,7 @@ func ctBuild(t *testing.T, f assertionFixture, now time.Time) ctContour {
 	}, signer, claims)
 	require.NoError(t, err)
 
-	return ctContour{pool: f.pool, endpoint: h, externalCalls: &calls, externalURL: external.URL}
+	return ctContour{pool: f.pool, endpoint: h, keys: ks, externalCalls: &calls, externalURL: external.URL}
 }
 
 // ── адаптеры портов состава утверждений ─────────────────────────────────────

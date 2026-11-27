@@ -37,7 +37,7 @@ type accountReader struct {
 	tx pgx.Tx
 }
 
-const accountCols = "id, name, description, labels, owner_user_id, created_at"
+const accountCols = "id, name, description, labels, owner_user_id, created_at, access_labels"
 
 // accountUpdateQ — оператор записи аккаунта. СТАТИЧЕСКИЙ: набор колонок известен
 // компилятору, применимость поля приезжает параметром (kacho#2065; разбор —
@@ -60,6 +60,26 @@ func (r *accountReader) Get(ctx context.Context, id domain.AccountID) (domain.Ac
 	return a, nil
 }
 
+// AccountCreationCompletion checks the account and its operation-generated
+// default project in one primary snapshot. The signed create stamps both rows
+// with the same transaction time.
+func (r *Repository) AccountCreationCompletion(ctx context.Context, accountID domain.AccountID, projectID domain.ProjectID, ownerID domain.UserID) (domain.Account, error) {
+	const query = `SELECT ` + accountCols + ` FROM ONLY kaname.accounts a
+		WHERE a.id = $1 AND a.owner_user_id = $3
+		AND EXISTS (
+			SELECT 1 FROM ONLY kaname.projects p
+			WHERE p.id = $2 AND p.account_id = a.id AND p.created_at = a.created_at
+		)`
+	a, err := scanAccount(r.master.QueryRow(ctx, query, string(accountID), string(projectID), string(ownerID)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Account{}, iamerr.ErrNotFound
+	}
+	if err != nil {
+		return domain.Account{}, mapErr(err, "", string(accountID))
+	}
+	return a, nil
+}
+
 // List — cursor-based pagination + опционально filter по name (минимальный фильтр).
 // Простой List без полного filter-парсера (он живет в corelib и нужен для
 // API-уровня; здесь — внутренняя CQRS-iface).
@@ -73,16 +93,12 @@ func (r *accountReader) List(ctx context.Context, f account.ListFilter) ([]domai
 	args := []any{}
 	argIdx := 1
 	if f.Filter != "" {
-		// Whitelist `name="value"`; anything else is refused by name, never
-		// accepted-and-ignored (kacho#445). The predicate is built from the parsed
-		// expression, so the column follows the whitelist instead of being
-		// restated here and drifting from it.
 		ast, ferr := parseListFilter(f.Filter, "name")
 		if ferr != nil {
 			return nil, "", ferr
 		}
 		if ast != nil {
-			frag, fargs := ast.ToSQL(argIdx)
+			frag, fargs := listFilterSQL(ast, argIdx)
 			conditions = append(conditions, frag)
 			args = append(args, fargs...)
 			argIdx += len(fargs)
@@ -490,8 +506,8 @@ type scanner interface {
 
 func scanAccount(row scanner) (domain.Account, error) {
 	var (
-		a          domain.Account
-		labelsJSON []byte
+		a                            domain.Account
+		labelsJSON, accessLabelsJSON []byte
 	)
 	err := row.Scan(
 		(*string)(&a.ID),
@@ -500,11 +516,16 @@ func scanAccount(row scanner) (domain.Account, error) {
 		&labelsJSON,
 		(*string)(&a.OwnerUserID),
 		&a.CreatedAt,
+		&accessLabelsJSON,
 	)
 	if err != nil {
 		return domain.Account{}, err
 	}
 	a.Labels, err = unmarshalLabels(labelsJSON)
+	if err != nil {
+		return domain.Account{}, err
+	}
+	a.AccessLabels, err = unmarshalLabels(accessLabelsJSON)
 	if err != nil {
 		return domain.Account{}, err
 	}

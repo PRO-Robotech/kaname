@@ -33,13 +33,8 @@ func childStageFixture(t *testing.T) (protocolRig, *kanamepg.Repository, registr
 	return childStageFixtureWithPolicy(t, catalog.ChildRegistrationRule{Verb: "registerchild", ParentSegments: 1, MaxChildren: 24, MaxCreates: 4, WindowSeconds: 60}, "container-one")
 }
 
-func childStageFixtureWithPolicy(t *testing.T, rule catalog.ChildRegistrationRule, parentIDs ...string) (protocolRig, *kanamepg.Repository, registrationscene.Scene, operations.Principal) {
-	t.Helper()
-	require.Equal(t, "registerchild", rule.Verb)
-	require.EqualValues(t, 1, rule.ParentSegments)
-	require.NotEmpty(t, parentIDs)
-	r, owner := writerProtocolRigBeforePreparation(t)
-	declaration := fmt.Sprintf(`apiVersion: iam/v1
+func childStageManifest(rule catalog.ChildRegistrationRule) []byte {
+	return []byte(fmt.Sprintf(`apiVersion: iam/v1
 module: childstage
 resources:
   - name: container
@@ -58,8 +53,16 @@ resources:
     containerVerbs:
       - {name: registerChild, parent: parent, relation: child_registrar}
     childRegistration: {verb: registerChild, parentSegments: 1, maxChildren: %d, maxCreates: %d, windowSeconds: %d}
-`, rule.MaxChildren, rule.MaxCreates, rule.WindowSeconds)
-	m, err := manifest.LoadWithReferent([]byte(declaration), manifest.ReferentCanon)
+`, rule.MaxChildren, rule.MaxCreates, rule.WindowSeconds))
+}
+
+func childStageFixtureWithPolicy(t *testing.T, rule catalog.ChildRegistrationRule, parentIDs ...string) (protocolRig, *kanamepg.Repository, registrationscene.Scene, operations.Principal) {
+	t.Helper()
+	require.Equal(t, "registerchild", rule.Verb)
+	require.EqualValues(t, 1, rule.ParentSegments)
+	require.NotEmpty(t, parentIDs)
+	r, owner := writerProtocolRigBeforePreparation(t)
+	m, err := manifest.LoadWithReferent(childStageManifest(rule), manifest.ReferentCanon)
 	require.NoError(t, err)
 	model, report, err := modelcompose.Compose(authzmodel.DSL, []*manifest.Manifest{m})
 	require.NoError(t, err)
@@ -93,6 +96,9 @@ resources:
 	facts, err := catalog.NewFacts(halves)
 	require.NoError(t, err)
 	scene := registrationscene.Seed(t, r.ctx, r.admin)
+	_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
+ VALUES ('project',$1,'account','account:'||$2::text) ON CONFLICT DO NOTHING`, scene.Project, scene.Account)
+	require.NoError(t, err)
 	version := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 	for _, parentID := range parentIDs {
 		_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.resource_mirror(object_type,object_id,parent_account_id,parent_project_id,source_version)

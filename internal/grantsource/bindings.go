@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -22,10 +23,25 @@ import (
 // Role отсутствует у системной формы GrantedRelation. Семантику роли и модели
 // проверяет будущий компилятор; сырая выдача не является разрешением.
 type BindingSource struct {
+	BindingSnapshot kaname.CapturedAccessLabelBindingSource
+	// Только observed role image после полного checkpoint; не held DB proof.
+	RoleSnapshot      *kaname.RoleProjectionSourceSnapshot
 	Binding           domain.AccessBinding
 	Role              *domain.Role
 	Recipient         domain.Subject
 	CapabilityVersion int
+}
+
+type bindingSourceReader interface {
+	kaname.Reader
+	BindingCapabilityVersions(context.Context, []domain.AccessBindingID) (map[domain.AccessBindingID]int, error)
+}
+
+// RestorePopulation is an observation, including groups with no
+// bindings. The state writer may use it only after checking its held population.
+type RestorePopulation struct {
+	Groups   []domain.Group
+	Bindings []BindingSource
 }
 
 var (
@@ -47,18 +63,70 @@ func CollectBindings(ctx context.Context, w kaname.AuthorityWriter, actor domain
 	return collectBindings(ctx, w, actor, &sourceBudget{})
 }
 
+// CaptureServiceAccountRestorePopulation uses one explicit clock for both the
+// discovery and the post-wait comparison. Eligibility at the final decision
+// clock is checked separately by Grant while the same population is held.
+func CaptureServiceAccountRestorePopulation(ctx context.Context, r bindingSourceReader, target domain.Subject, cutoff time.Time) (RestorePopulation, error) {
+	if target.Type != domain.SubjectTypeServiceAccount {
+		return RestorePopulation{}, ErrBindingSourceInvalid
+	}
+	return captureRestorePopulation(ctx, r, target, cutoff)
+}
+
+// CaptureUserUnblockPopulation collects direct and group carriers using the
+// same named-recipient reads. The caller holds the user's global identity frame.
+func CaptureUserUnblockPopulation(ctx context.Context, r bindingSourceReader, target domain.Subject, cutoff time.Time) (RestorePopulation, error) {
+	if target.Type != domain.SubjectTypeUser {
+		return RestorePopulation{}, ErrBindingSourceInvalid
+	}
+	return captureRestorePopulation(ctx, r, target, cutoff)
+}
+
+func captureRestorePopulation(ctx context.Context, r bindingSourceReader, target domain.Subject, cutoff time.Time) (RestorePopulation, error) {
+	budget := restoreBindingReadBudget(r)
+	var result RestorePopulation
+	found, err := collectBindingsAt(ctx, r, target, cutoff, budget, &result.Groups)
+	if err != nil {
+		return RestorePopulation{}, err
+	}
+	result.Bindings = found
+	return result, nil
+}
+
+// CaptureUserUnblockClassBindings enumerates the two canonical native shared
+// speakers. The caller holds both the physical carrier and projection surfaces.
+func CaptureUserUnblockClassBindings(ctx context.Context, r bindingSourceReader, cutoff time.Time) ([]BindingSource, error) {
+	return collectBindingsForRecipients(ctx, r, []domain.Subject{
+		{Type: domain.SubjectTypeSystemClass, ID: domain.ClassAuthenticated},
+		{Type: domain.SubjectTypeSystemClass, ID: domain.ClassAnonymous},
+	}, cutoff, restoreBindingReadBudget(r), true)
+}
+
+func restoreBindingReadBudget(r bindingSourceReader) *sourceBudget {
+	budget := &sourceBudget{}
+	if shared, ok := r.(interface {
+		ChargeSourceRead(kaname.SourceReadCost) error
+	}); ok {
+		budget.shared = shared.ChargeSourceRead
+	}
+	return budget
+}
+
 // Один бюджет может обслуживать несколько классов источников semantic writer.
 func collectBindings(ctx context.Context, w kaname.AuthorityWriter, actor domain.Subject, budget *sourceBudget) ([]BindingSource, error) {
+	if w == nil || w.AuthorityFence() == nil {
+		return nil, fmt.Errorf("%w: missing fence", ErrBindingSourceInvalid)
+	}
+	return collectBindingsAt(ctx, w, actor, w.AuthorityFence().DecisionAt(), budget, nil)
+}
+
+func collectBindingsAt(ctx context.Context, w bindingSourceReader, actor domain.Subject, at time.Time, budget *sourceBudget, restoreGroups *[]domain.Group) ([]BindingSource, error) {
 	if err := actor.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: actor: %v", ErrBindingSourceInvalid, err)
 	}
 	if (actor.Type != domain.SubjectTypeUser && actor.Type != domain.SubjectTypeServiceAccount) || actor.ID == "*" {
 		return nil, fmt.Errorf("%w: actor must be a named user or service account", ErrBindingSourceInvalid)
 	}
-	if w == nil || w.AuthorityFence() == nil {
-		return nil, fmt.Errorf("%w: missing fence", ErrBindingSourceInvalid)
-	}
-	at := w.AuthorityFence().DecisionAt()
 	if at.IsZero() {
 		return nil, fmt.Errorf("%w: zero decision time", ErrBindingSourceInvalid)
 	}
@@ -83,7 +151,11 @@ func collectBindings(ctx context.Context, w kaname.AuthorityWriter, actor domain
 		if err != nil {
 			return nil, fmt.Errorf("list actor groups: %w", err)
 		}
-		if err := charge(len(gs)); err != nil {
+		physical := len(gs)
+		if restoreGroups != nil && next != "" {
+			physical++
+		}
+		if err := charge(physical); err != nil {
 			return nil, err
 		}
 		for _, g := range gs {
@@ -94,6 +166,9 @@ func collectBindings(ctx context.Context, w kaname.AuthorityWriter, actor domain
 			if !seenRecipients[s] {
 				seenRecipients[s] = true
 				recipients = append(recipients, s)
+				if restoreGroups != nil {
+					*restoreGroups = append(*restoreGroups, g)
+				}
 			}
 		}
 		if next == "" {
@@ -105,12 +180,27 @@ func collectBindings(ctx context.Context, w kaname.AuthorityWriter, actor domain
 		seenTokens[next] = true
 		token = next
 	}
+	return collectBindingsForRecipients(ctx, w, recipients, at, budget, restoreGroups != nil)
+}
+
+func collectBindingsForRecipients(ctx context.Context, w bindingSourceReader, recipients []domain.Subject,
+	at time.Time, budget *sourceBudget, restore bool,
+) ([]BindingSource, error) {
+	if at.IsZero() {
+		return nil, fmt.Errorf("%w: zero decision time", ErrBindingSourceInvalid)
+	}
+	charge := func(n int) error {
+		if !budget.charge(n) {
+			return ErrBindingSourceLimit
+		}
+		return nil
+	}
 	bindings := make(map[domain.AccessBindingID]domain.AccessBinding)
 	carriers := make(map[domain.AccessBindingID][]domain.Subject)
 	ids := []domain.AccessBindingID{}
 	for _, recipient := range recipients {
-		token = ""
-		seenTokens = map[string]bool{"": true}
+		token := ""
+		seenTokens := map[string]bool{"": true}
 		seenBindings := make(map[domain.AccessBindingID]bool)
 		for {
 			if err := ctx.Err(); err != nil {
@@ -123,7 +213,11 @@ func collectBindings(ctx context.Context, w kaname.AuthorityWriter, actor domain
 			if err != nil {
 				return nil, fmt.Errorf("list binding source: %w", err)
 			}
-			if err := charge(len(bs)); err != nil {
+			physical := len(bs)
+			if restore && next != "" {
+				physical++
+			}
+			if err := charge(physical); err != nil {
 				return nil, err
 			}
 			for _, b := range bs {
@@ -245,7 +339,8 @@ func collectBindings(ctx context.Context, w kaname.AuthorityWriter, actor domain
 		if err := b.Validate(); err != nil {
 			return nil, fmt.Errorf("%w: binding %s: %v", ErrBindingSourceInvalid, id, err)
 		}
-		if b.Status != domain.AccessBindingStatusActive || b.RevokedAt != nil || (b.ExpiresAt != nil && !b.ExpiresAt.After(at)) {
+		effectiveStatus := b.Status == domain.AccessBindingStatusActive || (restore && b.Status == domain.AccessBindingStatusPending)
+		if !effectiveStatus || b.RevokedAt != nil || (b.ExpiresAt != nil && !b.ExpiresAt.After(at)) {
 			continue
 		}
 		var r *domain.Role

@@ -51,9 +51,13 @@ func preparedEntryFailure(cause, cleanup error) error {
 	}
 	return &preparedCleanupFailure{cause, cleanup}
 }
-func preparedRetryable(err error, commitStarted bool) bool {
+func preparedCleanupFailed(err error) bool {
 	var cleanup interface{ PreparedCleanupFailed() bool }
-	if errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed() {
+	return errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed()
+}
+
+func preparedRetryable(err error, commitStarted bool) bool {
+	if preparedCleanupFailed(err) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

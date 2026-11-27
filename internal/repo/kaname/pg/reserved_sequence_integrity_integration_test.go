@@ -95,6 +95,7 @@ func TestBindingAuthorizationModeCannotMutateAndMutationCannotOmitSelectedEffect
 			seed := stageBinding(t, r, r.a, false)
 			proposal := bindingRow(t, r, seed)
 			actor := policyActor(t, r, r.a)
+			seedBindingUpdateMethod(t, r, string(actor.ID), seed)
 			_, _ = fullContractActivate(t, r)
 			full, observed := sequenceObservedFullRepo(t, r)
 			factory, err := kanamepg.NewGrantPolicyWriters(r.ctx, full, r.bundle)

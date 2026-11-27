@@ -9,14 +9,18 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	corevalidate "github.com/PRO-Robotech/corelib/validate"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -50,11 +54,19 @@ type ObjectReconciler interface {
 	ReconcileObject(ctx context.Context, objectType, objectID string) error
 }
 
+// ServiceAccountCreateCommand commits the account, audit, hierarchy and
+// reconcile events in the transaction that verifies the issuer and grant.
+type ServiceAccountCreateCommand interface {
+	CreateServiceAccount(context.Context, domain.ServiceAccount, domain.Subject) (domain.ServiceAccount, error)
+}
+
 type CreateServiceAccountUseCase struct {
-	crudConfigured bool
-	crudFactory    kanamerepo.ServiceAccountCreateWriterFactory
-	repo           Repo
-	opsRepo        operations.Repo
+	createCommandSelected bool
+	createCommand         ServiceAccountCreateCommand
+	crudConfigured        bool
+	crudFactory           kanamerepo.ServiceAccountCreateWriterFactory
+	repo                  Repo
+	opsRepo               operations.Repo
 	// Optional FGA hierarchy-tuple writer. Writes
 	// `iam_service_account:<id>#account@account:<acc>` after a successful
 	// INSERT so iam_service_account-scoped authz cascades resolve.
@@ -65,6 +77,16 @@ type CreateServiceAccountUseCase struct {
 
 func NewCreateServiceAccountUseCase(r Repo, opsRepo operations.Repo) *CreateServiceAccountUseCase {
 	return &CreateServiceAccountUseCase{repo: r, opsRepo: opsRepo}
+}
+
+// WithServiceAccountCreateCommand selects the signed command at composition.
+func (u *CreateServiceAccountUseCase) WithServiceAccountCreateCommand(command ServiceAccountCreateCommand) *CreateServiceAccountUseCase {
+	if value := reflect.ValueOf(command); value.Kind() == reflect.Pointer && value.IsNil() {
+		command = nil
+	}
+	u.createCommandSelected = true
+	u.createCommand = command
+	return u
 }
 
 // WithRelationStore wires the service-account→account hierarchy-tuple writer.
@@ -101,6 +123,9 @@ func (u *CreateServiceAccountUseCase) Execute(ctx context.Context, sa domain.Ser
 	if err := sa.Validate(); err != nil {
 		return nil, shared.MapValidationErr(err)
 	}
+	if len(sa.AccessLabels) > 0 && u.createCommand == nil {
+		return nil, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrFailedPrecondition, "Protected accessLabels writer unavailable"))
+	}
 	op, err := operations.NewFromContext(ctx,
 		domain.PrefixOperationIAM,
 		fmt.Sprintf("Create service account %s", sa.Name),
@@ -119,17 +144,46 @@ func (u *CreateServiceAccountUseCase) Execute(ctx context.Context, sa domain.Ser
 	// (анти-подмена): каким бы путём ни пришло право создавать, создатель тот,
 	// кто вызвал. Ведение по роли создателя получает только учётка, но факт
 	// пишется на каждом создании.
-	sa.CreatedBy = creatorOf(operations.PrincipalFromContext(ctx))
-	crudPrincipal := operations.PrincipalFromContext(ctx)
+	principal := operations.PrincipalFromContext(ctx)
+	sa.CreatedBy = creatorOf(principal)
+	snapshot, hasSnapshot := authzsnapshot.FromContext(ctx)
 	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		ctx = operations.WithPrincipal(ctx, crudPrincipal)
+		ctx = operations.WithPrincipal(ctx, principal)
+		if u.createCommandSelected && hasSnapshot {
+			pinned, err := authzsnapshot.WithContext(ctx, snapshot)
+			if err != nil {
+				return nil, err
+			}
+			ctx = pinned
+		}
 		return u.doCreate(ctx, sa, actor)
 	})
 	return &op, nil
 }
 
 func (u *CreateServiceAccountUseCase) doCreate(ctx context.Context, sa domain.ServiceAccount, actor string) (*anypb.Any, error) {
-	created, err := shared.DoWithWriteTx(ctx, u.crudRepo(sa),
+	var created domain.ServiceAccount
+	var err error
+	if u.createCommandSelected {
+		if u.createCommand == nil {
+			return nil, shared.MapRepoErrAt(ctx, iamerr.ErrUnavailable)
+		}
+		sa.Enabled = true
+		created, err = u.createCommand.CreateServiceAccount(ctx, sa, grantpolicy.Actor(ctx))
+		err = shared.MapRepoErrAt(ctx, err)
+	} else {
+		created, err = u.createWithWriter(ctx, sa, actor)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	u.reconcileObject(ctx, "iam.serviceAccount", string(created.ID))
+	return marshalSA(created)
+}
+
+func (u *CreateServiceAccountUseCase) createWithWriter(ctx context.Context, sa domain.ServiceAccount, actor string) (domain.ServiceAccount, error) {
+	return shared.DoWithWriteTx(ctx, u.crudRepo(sa),
 		func(ctx context.Context, w Writer) (domain.ServiceAccount, error) {
 			inserted, ierr := w.ServiceAccountsW().Insert(ctx, sa)
 			if ierr != nil {
@@ -169,30 +223,6 @@ func (u *CreateServiceAccountUseCase) doCreate(ctx context.Context, sa domain.Se
 			}
 			return inserted, nil
 		})
-	if err != nil {
-		return nil, err
-	}
-
-	// rbac-contract-a-fix (forward-mat, C-01b): SYNCHRONOUSLY materialize the
-	// per-object access on the just-committed service account so the owner /
-	// account-admin per-object tuple is observable when the Operation reports done —
-	// closing the GET-after-create race the async event drain would otherwise lose
-	// under the flat model. Best-effort/non-fatal: the SA is durably created and the
-	// co-committed reconcile event + periodic sweep are the at-least-once backstop.
-	//
-	// IAM-FMB throughput fix: the sync post-commit materialization takes the ADDITIVE
-	// forward (ReconcileObjectForward, NO advisory lock at all, single-object — the SA is
-	// brand-new so there is NOTHING stale to delete) instead of the FULL EXCLUSIVE
-	// ReconcileObject, whose per-binding advisory lock + O(scope) recompute serialized on
-	// the SINGLE owner/account binding every service account of an account shares → the
-	// owner-tuple materialization lagged past the client read-your-writes retry budget
-	// under a parallel SA-create burst. The forward delegates to the FULL path on a
-	// re-materialization with existing members (delete-stale guard); the FULL
-	// ReconcileObject REMAINS the async at-least-once backstop, driven by the co-committed
-	// reconcile event.
-	u.reconcileObject(ctx, "iam.serviceAccount", string(created.ID))
-
-	return marshalSA(created)
 }
 
 // reconcileObject runs the post-commit synchronous per-object materialization via the

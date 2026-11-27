@@ -76,14 +76,15 @@ func keySpellingOf(s string) string {
 // по имени поля, и совпадающие значения сделали бы её вакуумной.
 func filledRule() Rule {
 	return Rule{
-		Module:        "vpc",
-		Resources:     []string{"network"},
-		Classes:       []string{"get"},
-		ResourceNames: []string{"ntw000000000000001"},
-		MatchLabels:   map[string]string{"env": "prod"},
+		Module:            "vpc",
+		Resources:         []string{"network"},
+		Classes:           []string{"get"},
+		ResourceNames:     []string{"ntw000000000000001"},
+		MatchLabels:       map[string]string{"env": "prod"},
+		MatchAccessLabels: map[string]string{"access": "owner"},
 		// Вложенное правило (kaname#874) — тоже часть права роли, и перевод
 		// обязан его донести.
-		Children: []ChildRule{{Resources: []string{"subnet"}, Classes: []string{"get"}}},
+		Children: []ChildRule{{Resources: []string{"subnet"}, Classes: []string{"get"}, MatchAccessLabels: map[string]string{"access": "child"}}},
 		// Селектор создателя (kaname#1003) — часть права роли: перевод обязан его
 		// донести. Сочетание с соседними селекторами здесь не судится — предмет
 		// пробы перевод, а не форма.

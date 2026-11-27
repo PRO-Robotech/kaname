@@ -115,6 +115,7 @@ func TestCapturedProducerUnknownRestagesWholeAttemptWithBoundedBudget(t *testing
 	seed := stageBinding(t, r, r.a, false)
 	proposal := bindingRow(t, r, seed)
 	actor := policyActor(t, r, r.a)
+	seedBindingUpdateMethod(t, r, string(actor.ID), seed)
 	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
 	cfg := r.runtime.Config()
 	cfg.MaxConns = 1

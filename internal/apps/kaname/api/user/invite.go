@@ -58,6 +58,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
@@ -541,11 +542,9 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in InviteUs
 		mailAsked  bool
 		mailQueued bool
 	}
-	body := func(ctx context.Context, w InviteMutationWriter, prepared PreparedInvite) (inviteTxResult, error) {
-		deadline := uc.inviteDeadline()
-		if prepared != nil && uc.inviteTTL > 0 {
-			deadline = prepared.DecisionAt().Add(uc.inviteTTL)
-		}
+	body := func(ctx context.Context, w kanamerepo.InviteMutationEffects, prepared PreparedInvite,
+		insertPending func(context.Context, domain.User) (domain.User, bool, error),
+	) (inviteTxResult, error) {
 		var out inviteTxResult
 		// ОПЕРАТОР ВСТАВКИ — ОДИН НА КАЖДОЙ ВЕТВИ, и строка, которая уже есть
 		// в этом аккаунте, проходит через него так же, как новая и как строка
@@ -562,14 +561,14 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in InviteUs
 		// Признак заведения — несущий: с глобальным ключом идентичности
 		// конфликт означает «человек уже есть в платформе», и для такой
 		// строки указатель на предка и материализация не эмитятся.
-		ins, insertedNow, err := w.UsersW().InsertPending(ctx, domain.User{
+		ins, insertedNow, err := insertPending(ctx, domain.User{
 			ID:           candidateID,
 			AccountID:    in.AccountID,
 			Email:        in.Email,
 			DisplayName:  dn,
 			InviteStatus: domain.InviteStatusPending,
 			InvitedBy:    invitedBy,
-		}, deadline)
+		})
 		if err != nil {
 			return inviteTxResult{}, err
 		}
@@ -772,17 +771,21 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in InviteUs
 			return inviteOutcome{}, err
 		}
 		p := operations.PrincipalFromContext(ctx)
-		intent := InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectType(p.Type), ID: domain.SubjectID(p.ID)}, CandidateUserID: candidateID, AccountID: in.AccountID, Email: in.Email, ProjectID: in.ProjectID, RoleID: in.RoleID, InvitedBy: adm.invitedBy, GrantedBy: adm.grantedBy}
+		intent := InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectType(p.Type), ID: domain.SubjectID(p.ID)}, CandidateUserID: candidateID, AccountID: in.AccountID, Email: in.Email, ProjectID: in.ProjectID, RoleID: in.RoleID, InvitedBy: adm.invitedBy, GrantedBy: adm.grantedBy, InviteTTL: uc.inviteTTL}
 		if in.ProjectID != "" {
 			intent.BindingID = domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding))
 		}
 		err = uc.inviteDecisions.RunInviteDecision(ctx, intent, func(ctx context.Context, w InviteMutationWriter, p PreparedInvite) error {
 			var e error
-			res, e = body(ctx, w, p)
+			res, e = body(ctx, w, p, w.InsertPendingInvitee)
 			return e
 		})
 	} else {
-		res, err = shared.DoWithWriteTx(ctx, uc.repo, func(ctx context.Context, w Writer) (inviteTxResult, error) { return body(ctx, w, nil) })
+		res, err = shared.DoWithWriteTx(ctx, uc.repo, func(ctx context.Context, w Writer) (inviteTxResult, error) {
+			return body(ctx, w, nil, func(ctx context.Context, candidate domain.User) (domain.User, bool, error) {
+				return w.UsersW().InsertPending(ctx, candidate, uc.inviteDeadline())
+			})
+		})
 	}
 	if err != nil {
 		// Runner сохраняет ошибки для whole-attempt retry; публичную полосу

@@ -17,6 +17,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -101,16 +102,35 @@ type fullStartupParticipants struct {
 	objects    *reconcile.Reconciler
 	groups     *reconcile.Reconciler
 	bindings   reconcile.StagedBindingReconciler
+	metadata   *kanamepg.MetadataMutationWriters
 }
 
 // Единственная production composition полного public контракта. Каждая фабрика
 // получает tagged repository; immutable profile сам не является DB authority.
-func wireFullStartupServices(ctx context.Context, profile *fullStartupProfile, repo *kanamepg.Repository, svcs *services, pool *pgxpool.Pool) (*fullStartupParticipants, error) {
+func wireFullStartupServices(ctx context.Context, profile *fullStartupProfile, repo *kanamepg.Repository, svcs *services, pool *pgxpool.Pool, roleDependencies ...*kanamepg.RolePolicyWriters) (*fullStartupParticipants, error) {
 	if profile == nil || profile.contract == nil || repo == nil || svcs == nil || pool == nil {
 		return nil, fmt.Errorf("authority-protocol full service composition is incomplete")
 	}
 	if svcs.internalIAMHandler == nil {
 		return nil, fmt.Errorf("authority-protocol full internal IAM handler is absent")
+	}
+	// Отдельная role-зависимость необязательна. Ошибка явно переданной
+	// зависимости не разрешает тихий возврат к общему runtime LOGIN.
+	if len(roleDependencies) > 1 {
+		return nil, fmt.Errorf("authority-protocol role dependency is ambiguous")
+	}
+	var roleWriters *kanamepg.RolePolicyWriters
+	var userLabels kaname.UserAccessLabelsWriter
+	if len(roleDependencies) == 1 {
+		roleWriters = roleDependencies[0]
+		if err := roleWriters.ValidateFor(repo, profile.bundle); err != nil {
+			return nil, fmt.Errorf("authority-protocol role dependency: %w", err)
+		}
+		var err error
+		userLabels, err = roleWriters.InstalledUserAccessLabels(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("authority-protocol user access labels installation: %w", err)
+		}
 	}
 	if svcs.accessBindingHandler == nil || svcs.roleHandler == nil || svcs.groupHandler == nil ||
 		svcs.grantDelegationCreate == nil || svcs.grantDelegationUpdate == nil || svcs.grantDelegationRevoke == nil || svcs.fullModuleHandler == nil ||
@@ -153,7 +173,7 @@ func wireFullStartupServices(ctx context.Context, profile *fullStartupProfile, r
 	if err != nil {
 		return nil, err
 	}
-	resourceDecisions, err := kanamepg.NewResourceDecisionRunner(ctx, repo, profile.bundle, svcs.resourceGate)
+	resourceDecisions, err := newFullResourceDecisionRunner(ctx, repo, profile.bundle, svcs.resourceGate, roleWriters)
 	if err != nil {
 		return nil, err
 	}
@@ -211,10 +231,31 @@ func wireFullStartupServices(ctx context.Context, profile *fullStartupProfile, r
 	if err != nil {
 		return nil, err
 	}
-	// Metadata и CRUD получают разные закрытые prepared порты.
-	svcs.accountMetadataUpdate.WithAccountMetadataWriter(metadata)
-	svcs.projectMetadataUpdate.WithProjectMetadataWriter(metadata)
-	svcs.serviceAccountMetadataUpdate.WithServiceAccountMetadataWriter(metadata)
+	metadataPorts, err := metadata.WithInstalledAccessLabels(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("metadata access label installation: %w", err)
+	}
+	groupAccessLabels, err := metadata.WithInstalledGroupAccessLabels(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("group metadata access label installation: %w", err)
+	}
+	var groupCreation kaname.GroupCreationWriter
+	if roleWriters != nil {
+		groupCreation, err = roleWriters.InstalledGroupCreation(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	svcs.groupHandler.WithGroupCreationWriter(groupCreation).WithGroupAccessLabelsWriter(groupAccessLabels)
+	if svcs.userHandler != nil {
+		svcs.userHandler.WithUserAccessLabelsWriter(userLabels)
+	} else if userLabels != nil {
+		return nil, fmt.Errorf("authority-protocol user handler is absent")
+	}
+	// Правка метаданных и CRUD используют разные программы записи.
+	svcs.accountMetadataUpdate.WithAccountMetadataWriter(metadataPorts)
+	svcs.projectMetadataUpdate.WithProjectMetadataWriter(metadataPorts)
+	svcs.serviceAccountMetadataUpdate.WithServiceAccountMetadataWriter(metadataPorts)
 	state, err := kanamepg.NewServiceAccountStateWriters(ctx, repo, profile.bundle)
 	if err != nil {
 		return nil, err
@@ -229,11 +270,19 @@ func wireFullStartupServices(ctx context.Context, profile *fullStartupProfile, r
 	svcs.accountDelete.WithAccountDeleteWriter(crud)
 	svcs.projectCreate.WithProjectCreateWriter(crud)
 	svcs.projectDelete.WithProjectDeleteWriter(crud)
-	svcs.serviceAccountCreate.WithServiceAccountCreateWriter(crud)
+	serviceAccountCreation, err := prepareFullServiceAccountCreation(ctx, repo, roleWriters)
+	if err != nil {
+		return nil, err
+	}
+	svcs.serviceAccountCreate.WithServiceAccountCreateCommand(serviceAccountCreation)
 	svcs.serviceAccountDelete.WithServiceAccountDeleteWriter(crud)
 	svcs.roleDelete.WithRoleDeleteWriter(crud)
 	svcs.accessBindingHandler.WithBindingDecisions(writers).WithBindingWithdrawal(stages)
-	svcs.roleHandler.WithRoleAuthorityWriter(writers)
+	if roleWriters == nil {
+		svcs.roleHandler.WithRoleAuthorityWriter(writers)
+	} else {
+		svcs.roleHandler.WithRoleAuthorityWriter(roleWriters)
+	}
 	svcs.groupHandler.WithGroupAdditionAuthorityWriter(writers)
 	svcs.grantDelegationCreate.WithAuthorityWriter(delegated)
 	svcs.grantDelegationUpdate.WithAuthorityWriter(delegated)
@@ -244,11 +293,16 @@ func wireFullStartupServices(ctx context.Context, profile *fullStartupProfile, r
 	// Закрытие родителя получает тот же FULL runner только на внутренней службе.
 	svcs.internalIAMHandler.WithChildParentClose(resourceDecisions)
 	return &fullStartupParticipants{membership: membership, admission: admission, invites: invites,
-		cluster: cluster, resources: resources, objects: objects, groups: groups, bindings: stages}, nil
+		cluster: cluster, resources: resources, objects: objects, groups: groups, bindings: stages, metadata: metadata}, nil
 }
 
 func wirePublishedFullStartupServices(ctx context.Context, publication *publishedStartupProfile, svcs *services) (*fullStartupParticipants, error) {
 	writers := publication.writers
+	if writers.rolePool == nil {
+		if _, err := prepareFullServiceAccountCreation(ctx, writers.repo, nil); err != nil {
+			return nil, err
+		}
+	}
 	if err := writers.installResourceGate(ctx, svcs.resourceGate); err != nil {
 		return nil, err
 	}
@@ -267,16 +321,31 @@ func wirePublishedFullStartupServices(ctx context.Context, publication *publishe
 	svcs.userHandler.WithIdentityLifecycleWriter(writers)
 	svcs.userInvite.WithInviteDecisions(writers)
 	svcs.groupHandler.WithMembershipWriter(writers).WithLifecycleWriter(writers).WithGroupAdditionAuthorityWriter(writers)
-	svcs.accountMetadataUpdate.WithAccountMetadataWriter(writers)
-	svcs.projectMetadataUpdate.WithProjectMetadataWriter(writers)
-	svcs.serviceAccountMetadataUpdate.WithServiceAccountMetadataWriter(writers)
+	_, generation, err := writers.resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var metadata publishedMetadataPorts = writers
+	if _, ok := generation.metadataPorts.(kaname.AccountAccessLabelsWriterFactory); ok {
+		metadata = publishedAccessLabels{writers}
+	}
+	if _, ok := generation.metadataPorts.(kaname.ServiceAccountAccessLabelsWriterFactory); ok {
+		metadata = publishedServiceAccountAccessLabels{publishedAccessLabels{writers}}
+	}
+	svcs.groupHandler.WithGroupCreationWriter(writers)
+	if generation.groupLabels != nil {
+		svcs.groupHandler.WithGroupAccessLabelsWriter(writers)
+	}
+	svcs.accountMetadataUpdate.WithAccountMetadataWriter(metadata)
+	svcs.projectMetadataUpdate.WithProjectMetadataWriter(metadata)
+	svcs.serviceAccountMetadataUpdate.WithServiceAccountMetadataWriter(metadata)
 	svcs.serviceAccountEnable.WithServiceAccountStateWriter(writers)
 	svcs.serviceAccountDisable.WithServiceAccountStateWriter(writers)
 	svcs.accountCreate.WithAccountCreateWriter(writers)
 	svcs.accountDelete.WithAccountDeleteWriter(writers)
 	svcs.projectCreate.WithProjectCreateWriter(writers)
 	svcs.projectDelete.WithProjectDeleteWriter(writers)
-	svcs.serviceAccountCreate.WithServiceAccountCreateWriter(writers)
+	svcs.serviceAccountCreate.WithServiceAccountCreateCommand(writers)
 	svcs.serviceAccountDelete.WithServiceAccountDeleteWriter(writers)
 	svcs.roleDelete.WithRoleDeleteWriter(writers)
 	svcs.accessBindingHandler.WithBindingDecisions(writers).WithBindingWithdrawal(writers)
@@ -286,7 +355,12 @@ func wirePublishedFullStartupServices(ctx context.Context, publication *publishe
 	svcs.grantDelegationRevoke.WithRevokeAuthorityWriter(writers)
 	svcs.childRegistrationHandler = childregistrationapp.NewHandler(internaliamapp.NewUserChildRegistration(writers))
 	svcs.internalIAMHandler.WithChildParentClose(writers)
-	return &fullStartupParticipants{objects: objects, bindings: writers}, nil
+	if svcs.userHandler != nil {
+		svcs.userHandler.WithUserAccessLabelsWriter(writers)
+	} else if generation.userLabels != nil {
+		return nil, fmt.Errorf("published user handler is absent")
+	}
+	return &fullStartupParticipants{objects: objects, groups: objects, bindings: writers}, nil
 }
 
 // Общая настоящая провязка фоновой очереди. Вызывается serve и native holder;
@@ -299,7 +373,7 @@ func wireBackgroundAuthorityParticipants(engine *reconcile.Reconciler, bindings 
 	if err := wireObjectAndBindingAuthorityParticipants(engine, bindings, objects); err != nil {
 		return err
 	}
-	return engine.WithGroupObjectReconciler(groups)
+	return engine.WithBackgroundGroupObjectReconciler(groups)
 }
 
 func wireObjectAndBindingAuthorityParticipants(engine *reconcile.Reconciler, bindings reconcile.StagedBindingReconciler,

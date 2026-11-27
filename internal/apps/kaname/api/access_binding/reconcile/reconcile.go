@@ -32,6 +32,7 @@ import (
 	"log/slog"
 	"sort"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	abrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -328,7 +329,8 @@ type ReconcileStore interface {
 	// MatchDescendants — объекты типов `types`, у которых среди предков есть
 	// контейнер типа `containerType` с идентификатором из `containerIDs`, на любой
 	// глубине (kaname#874): кандидаты вложенного правила на полном проходе.
-	MatchDescendants(ctx context.Context, types []string, containerType string, containerIDs []string) ([]domain.MirrorObject, error)
+	// Для защищённой ветви требуется подтверждённый родитель собственного проекта.
+	MatchDescendants(ctx context.Context, types []string, containerType string, containerIDs []string, protected bool, containerAccessLabels map[string]string) ([]domain.MirrorObject, error)
 
 	// GetIAMDirectObject возвращает проекцию СОБСТВЕННОЙ таблицы той же БД (родители
 	// включения + метки) ОДНОГО родного объекта iam (iam.project / iam.account + типы
@@ -479,13 +481,15 @@ type TxRunner interface {
 
 // Reconciler — сценарий сведения селекторов и включения в область.
 type Reconciler struct {
-	objectDecisions  ObjectDecisionRunner
-	stagedBindings   StagedBindingReconciler
-	groupObjects     *Reconciler
-	objectObjects    *Reconciler
-	objectConfigured bool
-	tx               TxRunner
-	logger           *slog.Logger
+	objectDecisions          ObjectDecisionRunner
+	stagedBindings           StagedBindingReconciler
+	groupObjects             *Reconciler
+	groupGenerations         groupGenerationRunner
+	roleOrBindingGenerations roleOrBindingGenerationRunner
+	objectObjects            *Reconciler
+	objectConfigured         bool
+	tx                       TxRunner
+	logger                   *slog.Logger
 	// cat — источник КАТАЛОЖНОГО ФАКТА: какие глаголы объявлены живым типом.
 	//
 	// Обязателен, а не опционален, как `size` ниже: без него проход не может
@@ -784,7 +788,27 @@ func (r *Reconciler) fullPass(ctx context.Context, bindingID domain.AccessBindin
 // поэтому весь желаемый набор действительно нужно вывести заново. Они также остаются
 // страховкой доставки хотя бы один раз, сводящей всё, что мог пропустить пообъектный проход.
 func (r *Reconciler) ReconcileObject(ctx context.Context, objectType, objectID string) error {
+	if r.roleOrBindingGenerations != nil {
+		sizes, handled, err := r.roleOrBindingGenerations.RunPendingRoleOrBindingGeneration(ctx, objectType, objectID)
+		if err != nil {
+			return err
+		}
+		if handled {
+			recordObjectDecisionSizes(r.size, sizes)
+			return nil
+		}
+	}
 	if objectType == "iam.group" && r.groupObjects != nil {
+		if r.groupGenerations != nil {
+			sizes, handled, err := r.groupGenerations.RunPendingGroupGeneration(ctx, objectID)
+			if err != nil {
+				return err
+			}
+			if handled {
+				recordObjectDecisionSizes(r.size, sizes)
+				return nil
+			}
+		}
 		return r.groupObjects.ReconcileObject(ctx, objectType, objectID)
 	}
 	if r.objectConfigured {
@@ -838,6 +862,14 @@ func (r *Reconciler) ReconcileObject(ctx context.Context, objectType, objectID s
 		}
 		if err != nil {
 			return fmt.Errorf("get object %s:%s: %w", objectType, objectID, err)
+		}
+		if !objPresent && shared.IsExternalRemovalType(objectType) {
+			if held, ok := s.(HeldExternalRemovalStore); ok {
+				// An older upsert may arrive after withdrawal. A rejected member
+				// can still select a live nested binding for whole-scope work.
+				// Stay in the same writer transaction and retire this coordinate.
+				return reconcileRegistryRemoval(ctx, held.ExternalRemovalStoreFor(MemberCoord{ObjectType: objectType, ObjectID: objectID}))
+			}
 		}
 		// Предки объекта — не более ОДНОГО раза на веер и лишь по спросу выдачи с
 		// вложенным правилом (kaname#874): по ним каждая такая выдача решает свои
@@ -1207,11 +1239,22 @@ func (r *Reconciler) reconcileBindingForObject(
 // противоречит пообъектной выдаче минимальных привилегий).
 func desiredMembersForObject(cat *catalog.Facts, bs BindingScope, o domain.MirrorObject,
 	ancestors []domain.MirrorObject) ([]DesiredMember, error) {
-	compiled, err := resourceeffect.CompileObjectDesired(cat, resourceeffect.ObjectBinding{
+	return desiredMembersForProjection(cat, bs, o, ancestors, nil)
+}
+
+func desiredMembersForProjection(cat *catalog.Facts, bs BindingScope, o domain.MirrorObject, ancestors []domain.MirrorObject, project *resourceeffect.ProjectGraphProjection) ([]DesiredMember, error) {
+	binding := resourceeffect.ObjectBinding{
 		BindingID: bs.BindingID, Scope: bs.Scope, Subjects: bs.Subjects,
 		RoleID: bs.RoleID, Policy: bs.Policy, Selectors: bs.Selectors,
 		ScopeSelfVerbs: bs.ScopeSelfVerbs, Target: bs.Target, Active: bs.Active,
-	}, o, ancestors)
+	}
+	var compiled []resourceeffect.ObjectDesiredMember
+	var err error
+	if project != nil {
+		compiled, err = resourceeffect.CompileProjectObjectDesired(cat, binding, o, *project)
+	} else {
+		compiled, err = resourceeffect.CompileObjectDesired(cat, binding, o, ancestors)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1275,6 +1318,12 @@ func (r *Reconciler) matchSelectorObjects(ctx context.Context, s ReconcileStore,
 	return matched, nil
 }
 
+// protectedSelectorReader требуется только для выдач с accessLabels. Store без
+// этого порта не может объявить защищённый селектор пустым совпадением.
+type protectedSelectorReader interface {
+	MatchAccessLabelObjects(context.Context, []string, map[string]string, bool) ([]domain.MirrorObject, error)
+}
+
 // matchByArm направляет отбор ветви к нужному источнику (зеркало или iam-direct).
 // Ветвь ANCHOR передаёт `scope` выдачи для сужения области в SQL; ветви NAMES/LABELS
 // уже узкие (конкретные id / метки), И совпадение чужой области нужно для
@@ -1296,7 +1345,13 @@ func (r *Reconciler) matchByArm(ctx context.Context, sel domain.RuleSelector, ty
 			return s.MatchIAMDirect(ctx, types, sel.MatchLabels)
 		}
 		return s.MatchSelector(ctx, types, sel.MatchLabels)
-	default: // ArmAnchor (все).
+	case domain.ArmAccessLabels:
+		reader, ok := s.(protectedSelectorReader)
+		if !ok {
+			return nil, fmt.Errorf("protected selector %s has no access label reader", sel.RuleFP)
+		}
+		return reader.MatchAccessLabelObjects(ctx, types, sel.MatchAccessLabels, iamDirect)
+	case domain.ArmAnchor:
 		if len(target.Resources) > 0 {
 			// Пообъектная цель: находим кандидатов якоря по id цели этих
 			// типов (никогда не читаем всю область). Пусто ⇒ кандидатов этих типов нет.
@@ -1313,6 +1368,8 @@ func (r *Reconciler) matchByArm(ctx context.Context, sel domain.RuleSelector, ty
 			return s.MatchAllInScopeIAMDirect(ctx, types, scope)
 		}
 		return s.MatchAllInScope(ctx, types, scope)
+	default:
+		return nil, fmt.Errorf("неподдерживаемая ветвь селектора роли: %d", sel.Arm)
 	}
 }
 
@@ -1486,7 +1543,7 @@ func (r *Reconciler) desiredRuleMembers(ctx context.Context, s ReconcileStore, b
 			return nil, err
 		}
 		for _, o := range matched {
-			if complete && (!selectorMatchesObject(sel, o) || (perObject && !bs.Target.Contains(o.ObjectType, o.ObjectID))) {
+			if complete && (!sel.MatchesObject(o) || (perObject && !bs.Target.Contains(o.ObjectType, o.ObjectID))) {
 				continue
 			}
 			// Пообъектное решение ОБЩЕЕ с быстрым прямым путём

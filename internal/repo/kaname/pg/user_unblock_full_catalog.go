@@ -1,0 +1,61 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg
+
+// The FULL and Gen1 manifests share the same custody rules. The FULL
+// readiness port verifies the remaining private owner graph.
+const userUnblockFullCatalogSQL = `
+WITH expected(signature,digest,result,args,definer,volatility,exported,language) AS (VALUES
+ ('kaname._authority_user_unblock_enrollment_profile_v1(text,text,text,bigint,text)',
+  '23c8020929595f34a44eff5d93a9935f78a7b036b531f50f8e839cb272e0610e','boolean',
+  ARRAY['p_model','p_catalog','p_projector','p_revision','p_digest'],false,'s',false,'sql'),
+ ('kaname._authority_user_unblock_enrollment_storage_v1()',
+  'fe3348728096ccdc584e6120b17af9663d1643620c7910ca0a0ae4dcb7247357','boolean',
+  NULL::text[],false,'s',false,'sql'),
+ ('kaname._authority_user_unblock_full_profile_v1(text,text,text,bigint,text)',
+  '383b128332bf2d028ab33e3931fb6fe9ae5c25c9a631b93aa2cf6294c0b62ef5','boolean',
+  ARRAY['p_model','p_catalog','p_projector','p_revision','p_digest'],false,'s',false,'sql'),
+ ('kaname._authority_user_unblock_full_ports_v1()',
+  '9296841cca7c83f8d353ef56c7d65edad63383ffb697fde830f78afec06e3051','regprocedure[]',
+  NULL::text[],false,'s',false,'sql'),
+ ('kaname.authority_user_unblock_full_ready_v1(oid,text,text,text,text,bigint,text)',
+  '20764a9895c243d44d332329e0ee172305f186eaf1cd6309a8a3ce8d63a785ee','boolean',
+  ARRAY['p_runtime','p_runtime_name','p_model','p_catalog','p_projector','p_revision','p_digest'],true,'s',true,'plpgsql'),
+ ('kaname.authority_user_unblock_full_prepare_v1(text,text,text,text,text,text,text,jsonb,oid,text,bigint,text)',
+  'ab94c21a3f583ded7bd334c579ce0dfce53d882037211cb1fab1677a870719c7','timestamptz',
+  ARRAY['p_request','p_actor_type','p_actor','p_target','p_model','p_catalog','p_projector','p_population','p_runtime','p_runtime_name','p_revision','p_digest'],
+  true,'v',true,'plpgsql'),
+ ('kaname._authority_user_unblock_full_request_frame_v1(boolean)',
+  '6626273737a9a2206977d485d684b2c2fe41fa4dcf7a7c11349d030b31accbbf','jsonb',
+  ARRAY['p_final'],false,'v',false,'plpgsql'),
+ ('kaname._authority_user_unblock_full_effect_frame_v1(uuid,boolean)',
+  '35a77b5f0a69efeb63d5b84397709b06b25cb56509d9acb31e6f825aa5413f21','jsonb',
+  ARRAY['p_nonce','p_final'],false,'v',false,'plpgsql'),
+ ('kaname._authority_user_unblock_signed_request_frame_v1()',
+  '59e48af0af9fd3bfd733f26ca0b57d08a43d8d748dc2bd9f008f58b982f73f89','jsonb',
+  NULL::text[],false,'v',false,'plpgsql'),
+ ('kaname._authority_user_unblock_signed_effect_frame_v1(uuid,boolean)',
+  '9c6c5e60749ad3891a7f6ba7918b16994a820983db9a1a9b6abe6fa466948445','jsonb',
+  ARRAY['p_nonce','p_final'],false,'v',false,'plpgsql'),
+ ('kaname.authority_user_unblock_full_hold_v1()',
+  '5582ce72d7eff4b34b8face757b89e009eabdb518980eb35a7a7af9d4b772d94','jsonb',
+  NULL::text[],true,'v',true,'plpgsql'),
+ ('kaname.authority_user_unblock_full_readback_v1(text,text,text,text)',
+  'b44ac85ac0297852b282dfc433ce76a9b10148f40bb2796cea1e5e5dc2297d4e','jsonb',
+  ARRAY['p_request','p_actor_type','p_actor','p_target'],true,'v',true,'plpgsql'),
+ ('kaname.authority_user_unblock_full_reserve_v1(text)',
+  'f8038ede531969ce116a460a23b6c5c23ee69c3ee9e6268f4faafcb5a3c1f96e','void',
+  ARRAY['p_audit'],true,'v',true,'plpgsql'),
+ ('kaname.authority_user_unblock_full_apply_source_v1(text,text,text,text,text,uuid,timestamptz,text,text,text,text,text,text,text,text,text,integer,integer,text,text,text)',
+  'f05d47aba93d39538bbc347e5917ac691fc0f3a38641601101bd55efd139e976','jsonb',
+  ARRAY['p_target','p_actor_type','p_actor_id','p_scope_kind','p_scope_id','p_definition','p_at','p_binding','p_recipient_type','p_recipient_id',
+        'p_rule_fp','p_role','p_binding_xmin','p_binding_ctid','p_role_xmin','p_role_ctid','p_rows','p_reads','p_wanted_binding','p_wanted_role','p_wanted_origin'],
+  true,'v',true,'plpgsql'),
+ ('kaname.authority_user_unblock_full_execute_v1(bytea)',
+  '541d169e642abf9d40fa747712b169c0e538bca022490e8564f2a2b698e254a0','timestamptz',
+  ARRAY['p_response'],true,'v',true,'plpgsql'),
+ ('kaname.authority_user_unblock_full_install_v1(regrole,regrole,text,text,text,bigint,text)',
+  '6a0d30d7d850ebc1b7129a31efa4a17833431c7f1570246acb3f22bd7a071034','void',
+  ARRAY['p_runtime','p_seat','p_model','p_catalog','p_projector','p_revision','p_digest'],false,'v',false,'plpgsql')
+` + userUnblockGen1CatalogChecks

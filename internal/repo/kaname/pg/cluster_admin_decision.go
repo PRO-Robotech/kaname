@@ -32,6 +32,10 @@ func (p *ClusterAdminParticipant) validateDecisionModel() error {
 	if err != nil {
 		return err
 	}
+	return validateSystemAdminDecisionModel(model)
+}
+
+func validateSystemAdminDecisionModel(model *authzplan.Model) error {
 	typ := model.Type("cluster")
 	if typ == nil {
 		return kaname.ErrSourceUnconfirmed
@@ -98,7 +102,11 @@ func (p *ClusterAdminParticipant) runAdminAttempt(ctx context.Context, in cluste
 	}
 	tx.owner.fence.decisionAt = tx.owner.fence.decisionAt.UTC()
 	tx.finalDecision = true
-	checker := newLiveAdministrativeChecker(tx.owner, p.bundle)
+	verify := (*nativeAdministrativeSources).verify
+	if in.Action == clusterapp.AdminActionGrant {
+		verify = (*nativeAdministrativeSources).verifyClusterAdminGrant
+	}
+	checker := newAdministrativeSourceChecker(tx.owner, p.bundle, verify)
 	if err = authzguard.RequireClusterAdmin(ctx, checker); err != nil {
 		return result, err
 	}

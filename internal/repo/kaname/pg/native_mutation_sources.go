@@ -78,7 +78,7 @@ func (s *nativeAdministrativeSources) producerFact(ctx context.Context, fact rel
 			return false, known, err
 		}
 		page, next, e := readProducerSources(ctx, s.transaction(), s.bundle, s.requireAccountCoverage,
-			kaname.CanonicalSourceFilter{Actor: actor, After: cursor, Limit: 1}, nil, &fact)
+			kaname.CanonicalSourceFilter{Actor: actor, After: cursor, Limit: 1}, nil, &fact, true)
 		if e != nil {
 			return false, known, e
 		}

@@ -107,10 +107,11 @@ func (r *grantReq) GetObject() string    { return r.object }
 func (r *grantReq) GetSourceVersion() *timestamppb.Timestamp {
 	return timestamppb.New(r.version)
 }
-func (r *grantReq) GetLabels() map[string]string { return r.labels }
-func (r *grantReq) GetParentProjectId() string   { return r.parentProject }
-func (r *grantReq) GetParentAccountId() string   { return "" }
-func (r *grantReq) GetParentChain() []string     { return nil }
+func (r *grantReq) GetLabels() map[string]string       { return r.labels }
+func (r *grantReq) GetAccessLabels() map[string]string { return nil }
+func (r *grantReq) GetParentProjectId() string         { return r.parentProject }
+func (r *grantReq) GetParentAccountId() string         { return "" }
+func (r *grantReq) GetParentChain() []string           { return nil }
 
 const publicGrantObject = "registry_repository:reg53eeeg3578y4ah0q9/team/app"
 

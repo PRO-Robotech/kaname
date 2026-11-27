@@ -256,14 +256,24 @@ type Operation struct {
 	Metadata json.RawMessage `json:"metadata"`
 }
 
+type terminalOperationError struct {
+	code   int
+	polled bool
+}
+
+func (e *terminalOperationError) Error() string {
+	return fmt.Sprintf("normal Operation completed with code %d", e.code)
+}
+
 func (w *Wire) AwaitOperation(ctx context.Context, bearer string, op Operation) (Operation, error) {
 	if op.ID == "" {
 		return op, errors.New("normal API did not return an Operation ID")
 	}
+	polled := false
 	for {
 		if op.Done {
 			if op.Error != nil {
-				return op, fmt.Errorf("normal Operation completed with code %d", op.Error.Code)
+				return op, &terminalOperationError{code: op.Error.Code, polled: polled}
 			}
 			if len(op.Response) == 0 {
 				return op, errors.New("normal Operation completed without a response")
@@ -286,6 +296,7 @@ func (w *Wire) AwaitOperation(ctx context.Context, bearer string, op Operation) 
 			return op, errors.New("normal Operation poll rejected or changed identity")
 		}
 		op = next
+		polled = true
 	}
 }
 

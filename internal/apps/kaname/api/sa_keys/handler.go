@@ -33,6 +33,12 @@ func NewHandler(issue *IssueSAKeyUseCase, revoke *RevokeSAKeyUseCase, list *List
 	return &Handler{issue: issue, revoke: revoke, list: list}
 }
 
+// RequireIssueWriter selects the protected issuance command before serving.
+func (h *Handler) RequireIssueWriter(w IssueWriter) {
+	h.issue.requiresIssueWriter = true
+	h.issue.issueWriter = w
+}
+
 // Issue implements SAKeyService.Issue.
 //
 // Identity-spoofing guard: `created_by_user_id` MUST come from the

@@ -13,6 +13,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
@@ -24,8 +25,9 @@ import (
 var errCRUDAttemptCleanup = errors.New("CRUD attempt cleanup failed")
 
 type CRUDWriters struct {
-	runner *ResourceDecisionRunner
-	facts  *catalog.Facts
+	accountLogin *RolePolicyWriters
+	runner       *ResourceDecisionRunner
+	facts        *catalog.Facts
 }
 
 func NewCRUDWriters(ctx context.Context, repo *Repository, bundle *granteffect.Bundle) (*CRUDWriters, error) {
@@ -53,13 +55,19 @@ func NewCRUDWriters(ctx context.Context, repo *Repository, bundle *granteffect.B
 	return &CRUDWriters{runner: &ResourceDecisionRunner{repo: repo, bundle: bundle, facts: facts}, facts: facts}, nil
 }
 func (p *CRUDWriters) AccountCreateWriter(ctx context.Context, r kaname.AccountCreateAuthority, a domain.Subject) (kaname.SemanticAuthorityWriter, error) {
+	if a != grantpolicy.Actor(ctx) {
+		return nil, iamerr.ErrUnauthenticated
+	}
+	if !r.HasIssuedIDOrigin() {
+		return nil, iamerr.ErrPermissionDenied
+	}
 	return p.openCRUD(ctx, "account.create", r, a)
 }
 func (p *CRUDWriters) AccountDeleteWriter(ctx context.Context, id domain.AccountID, a domain.Subject) (kaname.SemanticAuthorityWriter, error) {
 	return p.openCRUD(ctx, "account.delete", id, a)
 }
 func (p *CRUDWriters) ProjectCreateWriter(ctx context.Context, r domain.Project, a domain.Subject) (kaname.SemanticAuthorityWriter, error) {
-	return p.openCRUD(ctx, "project.create", r, a)
+	return p.openFullProjectCreation(ctx, r, a)
 }
 func (p *CRUDWriters) ProjectDeleteWriter(ctx context.Context, id domain.ProjectID, a domain.Subject) (kaname.SemanticAuthorityWriter, error) {
 	return p.openCRUD(ctx, "project.delete", id, a)
@@ -92,6 +100,7 @@ type crudCapture struct {
 	LogicalReads int                        `json:"logical_reads"`
 }
 type crudStage struct {
+	account       *accountCreationReview
 	capture       crudCapture
 	intent        crudIntent
 	encodedIntent json.RawMessage
@@ -100,14 +109,31 @@ type crudStage struct {
 	questions     *nativePolicyQuestions
 }
 
-func (p *CRUDWriters) stageCRUD(ctx context.Context, tx pgx.Tx, in crudIntent, budget *relverdict.AdministrativeReadBudget) (*crudStage, error) {
+func (stage *crudStage) envelope() ([]byte, error) {
+	return json.Marshal(struct {
+		ABI          int             `json:"abi"`
+		Intent       json.RawMessage `json:"intent"`
+		Capture      crudCapture     `json:"crud_capture"`
+		NativeEpochs json.RawMessage `json:"native_epochs"`
+	}{2, stage.encodedIntent, stage.capture, stage.epochs})
+}
+
+func (p *CRUDWriters) stageCRUD(ctx context.Context, tx pgx.Tx, in crudIntent, budget *relverdict.AdministrativeReadBudget, lifetime *resourceAttemptLifetime) (*crudStage, error) {
 	encoded, err := json.Marshal(in)
 	if err != nil {
 		return nil, err
 	}
 	stage := &crudStage{intent: in, encodedIntent: encoded, epochs: json.RawMessage("{}"), questions: newNativePolicyQuestions()}
 	var captured []byte
-	if err = tx.QueryRow(ctx, `SELECT kaname.authority_resource_crud_capture_v3($1::jsonb,$2,$3)`, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&captured); err != nil {
+	if p.accountLogin != nil {
+		if in.Command != "account.create" {
+			return nil, kaname.ErrInvalidAuthorityFencePlan
+		}
+		err = tx.QueryRow(ctx, `SELECT kaname.authority_account_create_capture_v1($1::jsonb,$2,$3,$4::oid,$5)`, encoded, budget.RemainingRows(), budget.RemainingReads(), p.accountLogin.runtimeOID, p.accountLogin.runtimeName).Scan(&captured)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT kaname.authority_resource_crud_capture_v3($1::jsonb,$2,$3)`, encoded, budget.RemainingRows(), budget.RemainingReads()).Scan(&captured)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err = json.Unmarshal(captured, &stage.capture); err != nil {
@@ -134,6 +160,16 @@ func (p *CRUDWriters) stageCRUD(ctx context.Context, tx pgx.Tx, in crudIntent, b
 		}
 		if request.IDSource == "supplied" {
 			err = stage.questions.add(actor, "system_admin", "cluster", domain.ClusterSingletonID)
+		}
+		if err == nil {
+			stage.account, err = p.captureAccountCreation(ctx, tx, lifetime, request, actor, budget)
+		}
+		if err == nil && stage.account.plan != nil {
+			if stage.capture.Plan.Mode != kaname.AuthorityFenceGlobal || !stage.account.plan.global {
+				return nil, kaname.ErrSourceUnconfirmed
+			}
+			stage.native, stage.epochs = stage.account.plan.native, stage.account.plan.epochs
+			return stage, nil
 		}
 	case "project.create":
 		actor, err = crudActor(in.Actor)
@@ -210,7 +246,11 @@ func (p *CRUDWriters) openCRUD(ctx context.Context, command string, input any, a
 		// Только подтверждённое изменение preclock source требует нового RR.
 		// Native deny, body/commit и SQL deadlock здесь не маскируются retry.
 		var pgerr *pgconn.PgError
-		if preparedSingleEntry(ctx) || errors.Is(attemptErr, errCRUDAttemptCleanup) || !errors.As(attemptErr, &pgerr) || pgerr.Code != "P1034" {
+		changed := errors.As(attemptErr, &pgerr) && pgerr.Code == "P1034"
+		if command == "account.create" && errors.Is(attemptErr, kaname.ErrAuthorityClassificationChanged) {
+			changed = true
+		}
+		if preparedSingleEntry(ctx) || errors.Is(attemptErr, errCRUDAttemptCleanup) || !changed {
 			return nil, attemptErr
 		}
 	}
@@ -228,18 +268,18 @@ func (p *CRUDWriters) openCRUDAttempt(ctx context.Context, intent crudIntent, ac
 			lease.Release()
 		}
 	}()
+	lifetime, err := newResourceAttemptLifetime(lease.Conn(), p.runner.bundle)
+	if err != nil {
+		return nil, err
+	}
 	snapshot, err := lease.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
-	stage, err := p.stageCRUD(ctx, snapshot, intent, budget)
+	stage, err := p.stageCRUD(ctx, snapshot, intent, budget, lifetime)
 	if cleanup := policyRollback(ctx, snapshot); cleanup != nil {
 		return nil, errors.Join(errCRUDAttemptCleanup, err, cleanup)
 	}
-	if err != nil {
-		return nil, err
-	}
-	lifetime, err := newResourceAttemptLifetime(lease.Conn(), p.runner.bundle)
 	if err != nil {
 		return nil, err
 	}
@@ -251,47 +291,26 @@ func (p *CRUDWriters) openCRUDAttempt(ctx context.Context, intent crudIntent, ac
 	writer, err := p.runner.enterResource(ctx, tx, lifetime, footprint)
 	var result kaname.SemanticAuthorityWriter
 	if err == nil {
-		payload, encodeErr := json.Marshal(struct {
-			ABI          int             `json:"abi"`
-			Intent       json.RawMessage `json:"intent"`
-			Capture      crudCapture     `json:"crud_capture"`
-			NativeEpochs json.RawMessage `json:"native_epochs"`
-		}{2, stage.encodedIntent, stage.capture, stage.epochs})
+		payload, encodeErr := stage.envelope()
 		err = encodeErr
 		proposal := &resourceDecisionProposal{intent: stage.encodedIntent, payload: payload, lifetime: lifetime}
+		if err == nil && stage.account != nil {
+			err = stage.account.hold(ctx, writer)
+		}
 		if err == nil {
 			err = proposal.prewait(ctx, writer, budget)
+		}
+		if err == nil {
+			if stage.account != nil {
+				err = stage.account.recheck(ctx, writer)
+			}
 		}
 		if err == nil {
 			err = proposal.finalize(ctx, writer, lifetime, budget)
 		}
 		if err == nil {
-			writer.producerBudget = budget
-			if stage.native != nil {
-				writer.nativeRead = &protectedNativeRead{boundary: stage.native, global: stage.capture.Plan.Mode == kaname.AuthorityFenceGlobal, budget: budget}
-			}
-			semantic := newSemanticAuthorityWriter(writer, p.runner.bundle)
-			// Самообслуживание Account.Create не выдумывает native permission, но
-			// всё равно повторяет канонический допуск typed actor после final wait.
-			var actorCost kaname.SourceReadCost
-			actorCost, err = semantic.AdmitSourceActor(ctx, actor)
-			if budgetErr := chargeNativePolicyBudget(budget, actorCost.Rows, actorCost.Reads); budgetErr != nil {
-				err = errors.Join(err, budgetErr)
-			}
-			// Право спрашивается по OLD после последнего physical wait и единственного final clock.
-			for q := range stage.questions.roots {
-				if err != nil {
-					break
-				}
-				var allowed bool
-				allowed, err = semantic.SemanticRelationChecker().Check(ctx, q.subject, q.relation, q.objectType+":"+q.objectID)
-				if err == nil && !allowed {
-					err = iamerr.Wrapf(iamerr.ErrPermissionDenied, "CRUD authority denied")
-				}
-				if err != nil {
-					break
-				}
-			}
+			var semantic *semanticAuthorityWriteTx
+			semantic, err = stage.authorize(ctx, writer, p.runner.bundle, actor, budget)
 			if err == nil {
 				result, err = newPreparedCRUDWriter(ctx, semantic, lifetime, stage.encodedIntent)
 			}
@@ -310,6 +329,43 @@ func (p *CRUDWriters) openCRUDAttempt(ctx context.Context, intent crudIntent, ac
 	writer.tx = &policyLeaseTx{Tx: tx, conn: lease}
 	transferred = true
 	return result, nil
+}
+
+func (stage *crudStage) authorize(ctx context.Context, writer *authorityWriteTx, bundle *granteffect.Bundle, actor domain.Subject, budget *relverdict.AdministrativeReadBudget) (*semanticAuthorityWriteTx, error) {
+	var err error
+	writer.producerBudget = budget
+	if stage.native != nil {
+		writer.nativeRead = &protectedNativeRead{boundary: stage.native, global: stage.capture.Plan.Mode == kaname.AuthorityFenceGlobal, budget: budget}
+	}
+	semantic := newSemanticAuthorityWriter(writer, bundle)
+	// Самообслуживание Account.Create не выдумывает native permission, но
+	// всё равно повторяет канонический допуск typed actor после final wait.
+	var actorCost kaname.SourceReadCost
+	actorCost, err = semantic.AdmitSourceActor(ctx, actor)
+	if budgetErr := chargeNativePolicyBudget(budget, actorCost.Rows, actorCost.Reads); budgetErr != nil {
+		err = errors.Join(err, budgetErr)
+	}
+	// Право спрашивается по OLD после последнего physical wait и единственного final clock.
+	for q := range stage.questions.roots {
+		if err != nil {
+			break
+		}
+		var allowed bool
+		allowed, err = semantic.SemanticRelationChecker().Check(ctx, q.subject, q.relation, q.objectType+":"+q.objectID)
+		if err == nil && !allowed {
+			err = iamerr.Wrapf(iamerr.ErrPermissionDenied, "CRUD authority denied")
+		}
+		if err != nil {
+			break
+		}
+	}
+	if err == nil && stage.account != nil {
+		err = stage.account.authorize(ctx, semantic)
+		if errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
+			err = iamerr.Wrapf(iamerr.ErrPermissionDenied, "Grant authority denied")
+		}
+	}
+	return semantic, err
 }
 
 func crudActor(key string) (domain.Subject, error) {

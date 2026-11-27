@@ -185,6 +185,9 @@ func routeAnyCall(n ast.Node, predicate func(*ast.CallExpr) bool) bool {
 	return routeAny(n, func(node ast.Node) bool { c, ok := node.(*ast.CallExpr); return ok && predicate(c) })
 }
 func routeFunction(file *ast.File, name string) *ast.FuncDecl {
+	if file == nil {
+		return nil
+	}
 	var result *ast.FuncDecl
 	for _, d := range file.Decls {
 		if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == name {
@@ -197,6 +200,9 @@ func routeFunction(file *ast.File, name string) *ast.FuncDecl {
 	return result
 }
 func routeMethod(file *ast.File, receiver, name string) *ast.FuncDecl {
+	if file == nil {
+		return nil
+	}
 	var result *ast.FuncDecl
 	for _, d := range file.Decls {
 		fn, ok := d.(*ast.FuncDecl)
@@ -338,19 +344,7 @@ func routeProductionProof(files map[string]*ast.File, wire, registration, handle
 	if returns != 1 || executableReturns != 1 || returned == nil {
 		return false
 	}
-	var handlerName string
-	for _, elt := range returned.Elts {
-		if kv, ok := elt.(*ast.KeyValueExpr); ok && routeIdent(kv.Key, "internalIAMHandler") {
-			if handlerName != "" {
-				return false
-			}
-			id, ok := routeUnparen(kv.Value).(*ast.Ident)
-			if !ok {
-				return false
-			}
-			handlerName = id.Name
-		}
-	}
+	handlerName := routeLiteralIdentifier(returned, "internalIAMHandler")
 	if handlerName == "" {
 		return false
 	}
@@ -358,7 +352,7 @@ func routeProductionProof(files map[string]*ast.File, wire, registration, handle
 	if handlerInit == nil {
 		return false
 	}
-	var ucName string
+	var ucName, gateName string
 	handlerBase, ok := routeUnwrapChain(files, wire, handlerInit.Rhs[0], appDir, "Handler", "registrar", true, func(c *ast.CallExpr) bool {
 		sel, ok := routeUnparen(c.Fun).(*ast.SelectorExpr)
 		if !ok || sel.Sel.Name != "WithResourceRegistrar" {
@@ -368,34 +362,41 @@ func routeProductionProof(files map[string]*ast.File, wire, registration, handle
 			return false
 		}
 		id, ok := routeUnparen(c.Args[0]).(*ast.Ident)
-		if !ok {
+		gate, boundGate := routeUnparen(c.Args[1]).(*ast.Ident)
+		if !ok || !boundGate {
 			return false
 		}
 		ucName = id.Name
+		gateName = gate.Name
 		return true
 	})
-	if !ok || !routeImportedCall(wire, handlerBase, app, "NewHandler") || ucName == "" || ucName == handlerName {
+	if !ok || !routeImportedCall(wire, handlerBase, app, "NewHandler") || ucName == "" || ucName == handlerName ||
+		routeLiteralIdentifier(returned, "resourceRegistrar") != ucName || routeLiteralIdentifier(returned, "resourceGate") != gateName ||
+		routeLocalBindings(build)[gateName] != 1 || !childAuthorityStatements(build, ucName+".WithRegistrationAuthority("+gateName+")") {
 		return false
 	}
 	ucInit := routeDirectDefinition(build, ucName)
 	if ucInit == nil || ucInit.Pos() >= handlerInit.Pos() {
 		return false
 	}
-	ucBase, ok := routeUnwrapChain(files, wire, ucInit.Rhs[0], appDir, "RegisterResourceUseCase", "mirror", false, nil)
-	if !ok || !routeImportedCall(wire, ucBase, app, "NewRegisterResourceUseCase") || len(ucBase.Args) < 2 {
+	required := 0
+	ucBase, ok := routeUnwrapChain(files, wire, ucInit.Rhs[0], appDir, "RegisterResourceUseCase", "resourceDecision", false, func(call *ast.CallExpr) bool {
+		if routeUnparen(call.Fun).(*ast.SelectorExpr).Sel.Name == "RequireSignedResourceDecisions" {
+			required++
+			return len(call.Args) == 0
+		}
+		return true
+	})
+	if !ok || required != 1 || !routeImportedCall(wire, ucBase, app, "NewRegisterResourceUseCase") {
 		return false
 	}
-	mirror, ok := routeUnparen(ucBase.Args[1]).(*ast.CallExpr)
-	if !ok || !routeImportedCall(wire, mirror, pg, "NewResourceMirrorEmitter") || len(mirror.Args) != 0 {
+	if !routeLaterAssignments(files, wire, build, ucInit, handlerInit, ucName, appDir, "RegisterResourceUseCase", "resourceDecision") || !routeLaterAssignments(files, wire, build, handlerInit, nil, handlerName, appDir, "Handler", "registrar") {
 		return false
 	}
-	if !routeLaterAssignments(files, wire, build, ucInit, handlerInit, ucName, appDir, "RegisterResourceUseCase", "mirror") || !routeLaterAssignments(files, wire, build, handlerInit, nil, handlerName, appDir, "Handler", "registrar") {
+	if !routeConstructor(adapter, "NewResourceMirrorEmitter", "ResourceMirrorEmitter", "", -1) || !routeConstructor(usecase, "NewRegisterResourceUseCase", "RegisterResourceUseCase", "", -1) || !routeConstructor(handler, "NewHandler", "Handler", "", -1) {
 		return false
 	}
-	if !routeConstructor(adapter, "NewResourceMirrorEmitter", "ResourceMirrorEmitter", "", -1) || !routeConstructor(usecase, "NewRegisterResourceUseCase", "RegisterResourceUseCase", "mirror", 1) || !routeConstructor(handler, "NewHandler", "Handler", "", -1) {
-		return false
-	}
-	if !routeFieldType(wire, "services", "internalIAMHandler", app, "Handler") || !routeFieldType(handler, "Handler", "registrar", "", "resourceRegistrar") || !routeFieldType(usecase, "RegisterResourceUseCase", "mirror", "", "resourceMirrorEmitter") {
+	if !routeFieldType(wire, "services", "internalIAMHandler", app, "Handler") || !routeFieldType(wire, "services", "resourceRegistrar", app, "RegisterResourceUseCase") || !routeFieldType(handler, "Handler", "registrar", "", "resourceRegistrar") {
 		return false
 	}
 	rpc := routeMethod(handler, "Handler", "RegisterResource")
@@ -406,10 +407,13 @@ func routeProductionProof(files map[string]*ast.File, wire, registration, handle
 		return false
 	}
 	receiver := routeReceiver(rpc)
-	if receiver == "" || !routeExecutableCall(rpc.Body, func(c *ast.CallExpr) bool { return routeNestedSelector(c.Fun, receiver, "registrar", "Register") }) {
+	if receiver == "" || !routeExecutableCall(rpc.Body, func(c *ast.CallExpr) bool {
+		return routeNestedSelector(c.Fun, receiver, "registrar", "Register") &&
+			len(c.Args) == 2 && routeIdent(c.Args[0], "ctx") && routeIdent(c.Args[1], "req")
+	}) {
 		return false
 	}
-	if !routeMethodsPreserve(files, appDir, "RegisterResourceUseCase", "Register", "mirror", map[string]bool{}) || !routeMethodPath(files, appDir, "RegisterResourceUseCase", "Register", "mirror", "UpsertTx", map[string]bool{}) {
+	if !routeSignedRegisterDecision(files, usecase, appDir) || !routeRegisterStartup(files, pg) || !routePreparedRegistration(files) {
 		return false
 	}
 	adapterMethod := routeMethod(adapter, "ResourceMirrorEmitter", "UpsertTx")
@@ -417,8 +421,367 @@ func routeProductionProof(files map[string]*ast.File, wire, registration, handle
 		return false
 	}
 	return routeExecutableCall(adapterMethod.Body, func(c *ast.CallExpr) bool {
-		return routeImportedCall(adapter, c, "github.com/PRO-Robotech/kaname/"+EdgeProducerImport, EdgeProducerCall)
+		return routeImportedCall(adapter, c, "github.com/PRO-Robotech/kaname/"+EdgeProducerImport, EdgeProducerCall) &&
+			len(c.Args) == 3 && routeIdent(c.Args[0], "ctx") && childAuthorityText(c.Args[1]) == "txAsPgx(tx)"
 	})
+}
+
+func routeLiteralIdentifier(lit *ast.CompositeLit, field string) string {
+	var result string
+	for _, elt := range lit.Elts {
+		if kv, ok := elt.(*ast.KeyValueExpr); ok && routeIdent(kv.Key, field) {
+			id, ok := routeUnparen(kv.Value).(*ast.Ident)
+			if !ok || result != "" {
+				return ""
+			}
+			result = id.Name
+		}
+	}
+	return result
+}
+
+// The signed requirement and configured runner are held by the same registrar
+// the handler invokes. Only the signed branch can produce a registration.
+func routeSignedRegisterDecision(files map[string]*ast.File, usecase *ast.File, appDir string) bool {
+	const ucType = "RegisterResourceUseCase"
+	file := files[appDir+"/resource_decision.go"]
+	if file == nil || !directBooleanLiteralsUnshadowed(usecase) || !directBooleanLiteralsUnshadowed(file) ||
+		!childAuthorityImports(usecase, map[string]string{"kanamerepo": "internal/repo/kaname"}) ||
+		!childAuthorityImports(file, map[string]string{"kaname": "internal/repo/kaname"}) ||
+		!routeFieldType(usecase, ucType, "resourceDecision", "", "resourceDecisionRoute") ||
+		!routeFieldType(usecase, ucType, "signedResourceDecisionsRequired", "", "bool") ||
+		!routeFieldType(file, "resourceDecisionRoute", "runner", "", "ResourceDecisionRunner") {
+		return false
+	}
+	for _, field := range []string{"resourceDecision", "signedResourceDecisionsRequired"} {
+		if !routeMethodsPreserve(files, appDir, ucType, "Register", field, map[string]bool{}) {
+			return false
+		}
+	}
+	register := routeMethod(usecase, ucType, "Register")
+	receiver := routeReceiver(register)
+	if receiver == "" || !routeExecutableCall(register.Body, func(call *ast.CallExpr) bool {
+		return routeSelector(call.Fun, receiver, "emit") && len(call.Args) == 5 &&
+			routeIdent(call.Args[0], "ctx") && routeIdent(call.Args[3], "true")
+	}) {
+		return false
+	}
+	emit := routeMethod(usecase, ucType, "emit")
+	if !childAuthorityStatements(emit,
+		"action := kanamerepo.ResourceDecisionUnregister",
+		"if write { action = kanamerepo.ResourceDecisionRegister }",
+		`if decision := uc.resourceDecisionFor(action, false); decision != nil {
+			result, err := decision.run(ctx, kanamerepo.ResourceDecisionIntent{Action: action,
+				Tuple: service.RelationTuple{User: t.subject, Relation: t.relation, Object: t.object},
+				Mirror: row, InitialAccessLabels: initialAccessLabels})
+			return result.CatalogType, result.Changed, result.ProjectionUnchanged, err
+		}`,
+	) {
+		return false
+	}
+	choose := routeMethod(file, ucType, "resourceDecisionFor")
+	if choose == nil || choose.Body == nil || len(choose.Body.List) != 4 ||
+		!childAuthoritySame(choose.Body.List[0], "if uc.resourceDecision != nil { return uc.resourceDecision }") ||
+		!childAuthoritySame(choose.Body.List[2], "if uc.signedResourceDecisionsRequired { return &resourceDecisionRoute{} }") ||
+		!routeSwitchCase(choose, "action", "kaname.ResourceDecisionRegister") {
+		return false
+	}
+	bind := routeMethod(file, ucType, "WithResourceDecisionRunner")
+	run := routeMethod(file, "resourceDecisionRoute", "run")
+	return childAuthorityStatements(bind,
+		"uc.resourceDecision = &resourceDecisionRoute{runner: runner}",
+		"return uc.resourceDecision.validate()",
+	) && routeLocalBindings(bind)["runner"] == 1 && routeLocalBindings(bind)["uc"] == 1 &&
+		routeBindingUntouched(run, "r", "runner") && childAuthorityStatements(run,
+		`if r.runner == nil { return kaname.ResourceDecisionResult{}, iamerr.Wrapf(iamerr.ErrUnavailable, "iam datastore unavailable") }`,
+		"result, err := r.runner.RunResourceDecision(ctx, in.Snapshot())",
+	)
+}
+
+func routeRegisterStartup(files map[string]*ast.File, pg string) bool {
+	serveFile := files["cmd/kaname/serve.go"]
+	gen1File := files["cmd/kaname/resource_gen1_startup.go"]
+	fullFile := files["cmd/kaname/full_startup.go"]
+	pubFile := files["cmd/kaname/catalog_publication_reconcile.go"]
+	generationFile := files["cmd/kaname/catalog_publication_runner.go"]
+	for _, file := range []*ast.File{serveFile, gen1File, fullFile, pubFile, generationFile} {
+		if file == nil || routeImport(file, "kanamepg") != pg || !routeAliasUnshadowed(file, "kanamepg") {
+			return false
+		}
+	}
+	serve := routeFunction(serveFile, "runServe")
+	if serve == nil || serve.Body == nil || routeLocalBindings(serve)["svcs"] != 1 || routeLocalBindings(serve)["buildServices"] != 0 ||
+		routeLocalBindings(serve)["wireFullStartupServices"] != 0 || routeLocalBindings(serve)["registerInternalServices"] != 0 {
+		return false
+	}
+	build := routeDirectDefinition(serve, "svcs")
+	if build == nil {
+		return false
+	}
+	call, ok := routeUnparen(build.Rhs[0]).(*ast.CallExpr)
+	mount := childAuthorityStatementIndex(serve, "registerInternalServices(admission.internalRegistrar(internalSrv), svcs, pool, cfg, logger)")
+	if !ok || !routeIdent(call.Fun, "buildServices") || mount < 0 {
+		return false
+	}
+	gen1 := routeStartupBranch(serve, "cfg.AuthorityProtocol.Participant() && fullStartup == nil",
+		"if err := svcs.wireGen1ResourceRegistration(ctx, kanameRepo, resourceBundle, resourceParticipant, pool, rolePool); err != nil { return startupFailureAt(err) }")
+	full := routeStartupBranch(serve, "fullStartup != nil",
+		"participants, composeErr := wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool, roleDependencies...)",
+		`if composeErr != nil { return startupFailureAt(fmt.Errorf("authority-protocol full public composition: %w", composeErr)) }`)
+	if gen1 == nil || full == nil || build.End() > gen1.Pos() || build.End() > full.Pos() ||
+		gen1.End() > serve.Body.List[mount].Pos() || full.End() > serve.Body.List[mount].Pos() {
+		return false
+	}
+	gen1Setup := routeMethod(gen1File, "services", "wireGen1ResourceRegistration")
+	fullSetup := routeFunction(fullFile, "wireFullStartupServices")
+	pubSetup := routeFunction(fullFile, "wirePublishedFullStartupServices")
+	fullRunner := routeFunction(pubFile, "newFullResourceDecisionRunner")
+	if !childAuthorityStatements(gen1Setup,
+		"runner, err := kanamepg.NewResourceDecisionRunner(ctx, repo, bundle, s.resourceGate)",
+		`if err != nil { return fmt.Errorf("Gen1 signed resource decisions: %w", err) }`,
+		`if len(seats) == 1 && seats[0] != nil {
+			runner, err = runner.WithGen1PublicationExecutor(ctx, kanamepg.New(seats[0], nil))
+			if err != nil { return fmt.Errorf("Gen1 signed publication writer: %w", err) }
+		}`,
+	) || !childAuthorityStatements(gen1Setup, "if err := s.resourceRegistrar.WithResourceDecisionRunner(runner); err != nil { return err }") ||
+		routeLocalBindings(gen1Setup)["runner"] != 2 || !routeBindingUntouched(gen1Setup, "s", "resourceRegistrar") ||
+		!childAuthorityStatements(fullSetup, "if profile.publication != nil { return wirePublishedFullStartupServices(ctx, profile.publication, svcs) }") ||
+		!childAuthorityStatements(fullSetup, "resourceDecisions, err := newFullResourceDecisionRunner(ctx, repo, profile.bundle, svcs.resourceGate, roleWriters)", "if err != nil { return nil, err }") ||
+		!childAuthorityStatements(fullSetup, "if err = svcs.resourceRegistrar.WithResourceDecisionRunner(resourceDecisions); err != nil { return nil, err }") ||
+		routeLocalBindings(fullSetup)["resourceDecisions"] != 1 || routeLocalBindings(fullSetup)["svcs"] != 1 ||
+		!childAuthorityStatements(fullRunner,
+			"runner, err := kanamepg.NewResourceDecisionRunner(ctx, repo, bundle, gate)",
+			"if err != nil { return nil, err }",
+			"runner, err = runner.WithInstalledFirstRegistration(ctx, role)",
+			"if err != nil { return nil, err }",
+			"return runner.WithFullPublicationExecutor(ctx, role)",
+		) {
+		return false
+	}
+	install := routeMethod(pubFile, "publishedWriterGenerations", "installResourceGate")
+	dispatch := routeMethod(pubFile, "publishedWriterGenerations", "RunResourceDecision")
+	generate := routeMethod(generationFile, "publishedWriterGenerations", "generationFor")
+	gateAt := childAuthorityStatementIndex(pubSetup, "if err := writers.installResourceGate(ctx, svcs.resourceGate); err != nil { return nil, err }")
+	bindAt := childAuthorityStatementIndex(pubSetup, "if err := svcs.resourceRegistrar.WithResourceDecisionRunner(writers); err != nil { return nil, err }")
+	return childAuthorityStatements(pubSetup, "writers := publication.writers") && gateAt >= 0 && bindAt > gateAt &&
+		routeLocalBindings(pubSetup)["writers"] == 1 && routeBindingUntouched(pubSetup, "svcs", "resourceRegistrar") &&
+		routeFieldType(generationFile, "publishedWriterGeneration", "resource", pg, "ResourceDecisionRunner") &&
+		childAuthorityStatements(install, "resource, err := newFullResourceDecisionRunner(pinned, generation.repo, generation.bundle, gate, role)", "if err != nil { return err }") &&
+		childAuthorityStatements(install, "completed := *generation", "completed.resource = resource", "r.resourceGate = gate", "r.current = &completed", "return nil") &&
+		childAuthorityStatements(generate, `if r.resourceGate != nil {
+			resource, err = newFullResourceDecisionRunner(ctx, repo, publication.Bundle, r.resourceGate, roleWriters)
+			if err != nil { return nil, err }
+		}`) &&
+		routeReturnedGenerationResource(generate) &&
+		childAuthorityStatements(dispatch, "pinned, generation, err := r.resolve(ctx)", "if err != nil { return kaname.ResourceDecisionResult{}, err }",
+			"if generation.resource == nil { return kaname.ResourceDecisionResult{}, authzsnapshot.ErrUnconfirmed }",
+			"return generation.resource.RunResourceDecision(pinned, in)")
+}
+
+func routeStartupBranch(fn *ast.FuncDecl, condition string, expected ...string) *ast.IfStmt {
+	if fn == nil || fn.Body == nil {
+		return nil
+	}
+	for _, stmt := range fn.Body.List {
+		branch, ok := stmt.(*ast.IfStmt)
+		if ok && branch.Init == nil && childAuthorityText(branch.Cond) == condition &&
+			childAuthorityStatements(&ast.FuncDecl{Body: branch.Body}, expected...) {
+			return branch
+		}
+	}
+	return nil
+}
+
+func routeReturnedGenerationResource(fn *ast.FuncDecl) bool {
+	if fn == nil || fn.Body == nil || routeLocalBindings(fn)["generation"] != 1 || routeLocalBindings(fn)["resource"] != 2 {
+		return false
+	}
+	definition := routeDirectDefinition(fn, "generation")
+	if definition == nil {
+		return false
+	}
+	lit := routeReturnedLiteral(definition.Rhs[0], "publishedWriterGeneration")
+	return lit != nil && routeLiteralIdentifier(lit, "resource") == "resource" &&
+		childAuthorityStatements(fn, "r.current = generation", "return generation, nil")
+}
+
+// This bounded case witness never searches nested closures or unrelated switches.
+func routeSwitchCase(fn *ast.FuncDecl, tag, key string, expected ...string) bool {
+	if fn == nil || fn.Body == nil {
+		return false
+	}
+	for _, stmt := range fn.Body.List {
+		sw, ok := stmt.(*ast.SwitchStmt)
+		if !ok || sw.Init != nil || (sw.Tag == nil && tag != "") || (sw.Tag != nil && childAuthorityText(sw.Tag) != tag) {
+			continue
+		}
+		for _, item := range sw.Body.List {
+			clause, ok := item.(*ast.CaseClause)
+			if ok && (key == "" && len(clause.List) == 0 || len(clause.List) == 1 && childAuthorityText(clause.List[0]) == key) {
+				if len(expected) == 0 {
+					return len(clause.Body) == 0
+				}
+				return childAuthorityStatements(&ast.FuncDecl{Body: &ast.BlockStmt{List: clause.Body}}, expected...)
+			}
+		}
+	}
+	return false
+}
+
+// A positive witness is the runtime seat's prepared ordinary "mirror" step.
+// Enrolled initial or expansion seats may also write, but they are no substitute
+// for this source recheck, owner body, and canonical command.
+func routePreparedRegistration(files map[string]*ast.File) bool {
+	const dir = "internal/repo/kaname/pg/"
+	constructor := routeFunction(files[dir+"resource_decision_runner.go"], "NewResourceDecisionRunner")
+	if !childAuthorityStatements(constructor, "return &ResourceDecisionRunner{repo: repo, bundle: bundle, gate: gate, facts: facts}, nil") {
+		return false
+	}
+	runFile := files[dir+"resource_decision_run.go"]
+	run := routeMethod(runFile, "ResourceDecisionRunner", "RunResourceDecision")
+	onPool := routeMethod(runFile, "ResourceDecisionRunner", "runResourceDecisionOnPool")
+	once := routeMethod(runFile, "ResourceDecisionRunner", "runResourceDecisionOnce")
+	rrAt := childAuthorityStatementIndex(once, "rr, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})",
+		"if err != nil { return result, resourceFailedAttempt(resourceOpenError(ctx, err), nil, false) }", "active = rr")
+	staged := routeStartupBranch(once, "in.Action == kaname.ResourceDecisionRecordRefusal",
+		"refusal, err = prepareResourceRefusal(ctx, parents, in)")
+	closedAt := childAuthorityStatementIndex(once,
+		"if err = source.seal(); err != nil { return result, err }",
+		"if err = rollbackResourceAttempt(ctx, rr); err != nil { return result, err }", "active = nil")
+	rcAt := childAuthorityStatementIndex(once, "rc, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})",
+		"if err != nil { return result, resourceFailedAttempt(resourceOpenError(ctx, err), nil, false) }", "active = rc")
+	sourceAt := childAuthorityStatementIndex(once, "if err = source.recheck(ctx, writer); err != nil { return result, err }",
+		"if err = proposal.recheckCatalogs(ctx, writer, parents); err != nil { return result, err }")
+	finalAt := childAuthorityStatementIndex(once, `if publication != nil {
+		if err = publication.recheck(ctx, writer); err != nil { return result, err }
+		err = publication.finalize(ctx, writer, proposal)
+	} else if ordinary != nil {
+		if err = ordinary.recheck(ctx, writer, proposal); err != nil { return result, err }
+		err = ordinary.finalize(ctx, writer, proposal)
+	} else {
+		err = proposal.finalize(ctx, writer, lifetime, budget)
+	}`, "if err != nil { return result, registration.finalAuthorityError(err) }")
+	decisionAt := childAuthorityStatementIndex(once, "decision := &resourceDecisionTx{Tx: rc, lifetime: lifetime, owner: writer}",
+		`if registration != nil && initial == nil && ordinary == nil {
+			if err = registration.authorize(ctx, r.gate, writer); err != nil { return result, err }
+		}`)
+	commitAt := childAuthorityStatementIndex(once, "commitStarted = true", "if err = decision.Commit(ctx); err != nil { return result, err }")
+	if !routeRuntimeRegisterAttempt(run, routeFunction(files[dir+"resource_attempt_retry.go"], "runResourceAttempts")) ||
+		!childAuthorityStatements(onPool, "lease, err := r.repo.master.Acquire(ctx)", "if err != nil { return kaname.ResourceDecisionResult{}, resourceOpenError(ctx, err) }",
+			"defer lease.Release()", "return r.runResourceDecisionOnce(ctx, lease.Conn(), in, budget, seat)") ||
+		rrAt < 0 || closedAt <= rrAt+3 || rcAt <= closedAt+3 || staged == nil ||
+		staged.Pos() <= once.Body.List[rrAt+2].End() || staged.End() >= once.Body.List[closedAt].Pos() ||
+		!routeRegistrationCapture(staged) || sourceAt <= rcAt+3 || finalAt <= sourceAt || decisionAt <= finalAt || commitAt <= decisionAt+2 ||
+		!routeSwitchCase(&ast.FuncDecl{Body: &ast.BlockStmt{List: once.Body.List[rcAt+3 : sourceAt]}},
+			"", "", "writer, err = r.enterResource(ctx, rc, lifetime, footprint)") ||
+		!routeSwitchCase(&ast.FuncDecl{Body: &ast.BlockStmt{List: once.Body.List[decisionAt+2 : commitAt]}},
+			"", "in.Action == kaname.ResourceDecisionRegister", "result, err = registration.registration.applyRegister(ctx, decision)") {
+		return false
+	}
+	bodyFile := files[dir+"resource_registration_body.go"]
+	body := routeMethod(bodyFile, "resourceRegistrationPreparation", "applyRegister")
+	assert := routeMethod(bodyFile, "resourceRegistrationPreparation", "assertBody")
+	if !childAuthorityStatements(body, "if err := p.assertBody(ctx, tx); err != nil { return out, err }", "return p.applyPreparedDirect(ctx, tx)") ||
+		!childAuthorityStatements(assert,
+			"intent, err := json.Marshal(p.input)", "if err != nil { return err }", "var admitted bool",
+			"if err = tx.QueryRow(ctx, `SELECT kaname.authority_resource_assert_body_v2($1::jsonb)`, intent).Scan(&admitted); err != nil { return err }",
+			"if !admitted { return kaname.ErrSourceUnconfirmed }", "tx.registrationBody = p", "return nil") {
+		return false
+	}
+	executor := files[dir+"resource_registration_executor.go"]
+	direct := routeMethod(executor, "resourceRegistrationPreparation", "applyPreparedDirect")
+	command := routeMethod(executor, "resourceRegistrationPreparation", "applyDirectCommand")
+	return childAuthorityStatements(direct,
+		"if err := tx.QueryRow(ctx, `SELECT kaname.authority_resource_registration_body_values_v2()`).Scan(&encoded); err != nil { return values.Result, err }",
+		"if err := json.Unmarshal(encoded, &values); err != nil { return values.Result, err }",
+	) && childAuthorityStatements(direct, `for i := range values.Commands {
+		if err := ctx.Err(); err != nil { return kaname.ResourceDecisionResult{}, err }
+		if err := tx.QueryRow(ctx, `+"`SELECT kaname.authority_resource_registration_step_v2($1)`"+`, i+1).Scan(&encoded); err != nil { return kaname.ResourceDecisionResult{}, err }
+		var command resourceRegistrationCommand
+		if err := json.Unmarshal(encoded, &command); err != nil { return kaname.ResourceDecisionResult{}, err }
+		command.Encoded = encoded
+		if command.Kind != values.Commands[i].Kind { return kaname.ResourceDecisionResult{}, kaname.ErrSourceUnconfirmed }
+		if err := p.applyDirectCommand(ctx, tx, command, values.TransactionAt); err != nil { return kaname.ResourceDecisionResult{}, err }
+	}`) &&
+		routeSwitchCase(command, "c.Kind", `"mirror"`,
+			"if p.input.Action != kaname.ResourceDecisionRegister || c.Applied == nil || c.ProjectionUnchanged == nil { return kaname.ErrSourceUnconfirmed }",
+			"applied, unchanged, err := NewResourceMirrorEmitter().UpsertTx(ctx, tx, p.row)",
+			"if err != nil { return err }",
+			"if applied != *c.Applied || unchanged != *c.ProjectionUnchanged { return kaname.ErrSourceUnconfirmed }",
+			"return nil",
+		) && routeLocalBindings(command)["NewResourceMirrorEmitter"] == 0 &&
+		routeCanonicalRegistrationCommand(files[dir+"resource_mirror/emitter.go"])
+}
+
+func routeRegistrationCapture(branch *ast.IfStmt) bool {
+	body, ok := branch.Else.(*ast.BlockStmt)
+	return ok && childAuthorityStatements(&ast.FuncDecl{Body: body},
+		"module, err = resourceIdentityFromGate(ctx, r.gate)", "if err != nil { return result, err }",
+		"registration, err = r.stageRegistration(ctx, rr, lifetime, module, in, budget)", "if err != nil { return result, err }",
+		"parents, source, footprint = registration.registration.parents, registration.source, registration.footprint")
+}
+
+func routeRuntimeRegisterAttempt(run, retry *ast.FuncDecl) bool {
+	if run == nil || run.Body == nil || len(run.Body.List) == 0 || routeLocalBindings(run)["r"] != 1 ||
+		routeLocalBindings(run)["runResourceAttempts"] != 0 || retry == nil || retry.Body == nil ||
+		routeLocalBindings(retry)["once"] != 1 {
+		return false
+	}
+	last, ok := run.Body.List[len(run.Body.List)-1].(*ast.ReturnStmt)
+	if !ok || len(last.Results) != 1 {
+		return false
+	}
+	call, ok := routeUnparen(last.Results[0]).(*ast.CallExpr)
+	if !ok || !routeIdent(call.Fun, "runResourceAttempts") || len(call.Args) != 2 || !routeIdent(call.Args[0], "ctx") {
+		return false
+	}
+	attempt, ok := routeUnparen(call.Args[1]).(*ast.FuncLit)
+	if !ok || !childAuthorityStatements(&ast.FuncDecl{Body: attempt.Body},
+		"if protected { return enrolled.runResourceDecisionOnPool(ctx, in, budget, resourceInitialSeat) }",
+		"result, err := r.runResourceDecisionOnPool(ctx, in, budget, resourceRuntimeSeat)",
+	) {
+		return false
+	}
+	for _, stmt := range retry.Body.List {
+		if loop, ok := stmt.(*ast.ForStmt); ok && childAuthorityStatements(&ast.FuncDecl{Body: loop.Body},
+			"result, err := once()", "if err == nil { return result, nil }") {
+			return true
+		}
+	}
+	return false
+}
+
+func routeCanonicalRegistrationCommand(file *ast.File) bool {
+	upsert := routeFunction(file, "UpsertTx")
+	if !routeBindingUntouched(upsert, "tx", "") || routeLocalBindings(upsert)["StmtRegistrationCommand"] != 0 ||
+		!childAuthorityStatements(upsert, `if err = tx.QueryRow(ctx, StmtRegistrationCommand,
+		row.ObjectType, row.ObjectID, row.ParentProjectID, row.ParentAccountID,
+		payload, versionOr(row.SourceVersion), row.ParentChain,
+	).Scan(&typeLive, &modelType, &outcome.Applied, &outcome.ProjectionUnchanged); err != nil {
+		return Outcome{}, fmt.Errorf("resource_mirror: registration command: %w", err)
+	}`) {
+		return false
+	}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			value := spec.(*ast.ValueSpec)
+			if len(value.Names) != 1 || value.Names[0].Name != "StmtRegistrationCommand" || len(value.Values) != 1 {
+				continue
+			}
+			if literal, ok := value.Values[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
+				sql, err := strconv.Unquote(literal.Value)
+				return err == nil && strings.Join(strings.Fields(sql), " ") ==
+					"INSERT INTO kaname.resource_registration_command (dotted_type, object_id, parent_project_id, parent_account_id, labels, source_version, parent_chain) "+
+						"VALUES ($1, $2, $3, $4, $5::jsonb, $6::timestamptz, $7::text[]) RETURNING type_live, model_type, applied, projection_unchanged"
+			}
+			return false
+		}
+	}
+	return false
 }
 
 func routeExecutableCall(node ast.Node, predicate func(*ast.CallExpr) bool) bool {
@@ -566,6 +929,11 @@ func routeFluentPreserves(files map[string]*ast.File, dir, typ, method, protecte
 	if bindings[receiver] != 1 {
 		return false
 	}
+	signed := typ == "RegisterResourceUseCase" && protected == "resourceDecision"
+	if signed && method == "RequireSignedResourceDecisions" {
+		return fn.Type.Params.NumFields() == 0 && len(fn.Body.List) == 2 &&
+			childAuthorityStatements(fn, receiver+".signedResourceDecisionsRequired = true", "return "+receiver)
+	}
 	params := map[string]bool{}
 	for _, f := range fn.Type.Params.List {
 		for _, id := range f.Names {
@@ -590,6 +958,9 @@ func routeFluentPreserves(files map[string]*ast.File, dir, typ, method, protecte
 		}
 		field, ok := routeUnparen(a.Lhs[0]).(*ast.SelectorExpr)
 		if !ok || !routeIdent(field.X, receiver) {
+			return false
+		}
+		if signed && field.Sel.Name == "signedResourceDecisionsRequired" {
 			return false
 		}
 		param, ok := routeUnparen(a.Rhs[0]).(*ast.Ident)
@@ -823,24 +1194,6 @@ func routeMethodsPreserve(files map[string]*ast.File, dir, typ, method, protecte
 		return false
 	})
 	return valid
-}
-func routeMethodPath(files map[string]*ast.File, dir, typ, method, protected, target string, seen map[string]bool) bool {
-	if seen[method] {
-		return false
-	}
-	seen[method] = true
-	fn := routeMethodIn(files, dir, typ, method)
-	receiver := routeReceiver(fn)
-	if fn == nil || !routeBindingUntouched(fn, receiver, protected) {
-		return false
-	}
-	return routeExecutableCall(fn.Body, func(c *ast.CallExpr) bool {
-		if routeNestedSelector(c.Fun, receiver, protected, target) {
-			return true
-		}
-		sel, ok := routeUnparen(c.Fun).(*ast.SelectorExpr)
-		return ok && routeIdent(sel.X, receiver) && routeMethodPath(files, dir, typ, sel.Sel.Name, protected, target, seen)
-	})
 }
 
 // routeBoundObserverCall допускает только unshadowed package observer с одним

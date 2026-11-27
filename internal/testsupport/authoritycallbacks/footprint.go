@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,7 +23,7 @@ import (
 // проверка входящих писателей и точных trigger definitions остаются у вызывающих тестов.
 // BEFORE/AFTER guards могут менять private TEMP receipts. Epoch/pending callbacks
 // меняют metadata, catalog_changed закрывает identity.phase, signed folds пишут
-// relation_fact; canonical command пишет mirror/parent, legacy fence — свой witness.
+// relation_fact. Canonical registration runs the selected mirror step.
 // Deferred forward completion удаляет только завершённый persistent receipt.
 // Owner/ACL контракты storage guards проверяются отдельно и здесь не ослабляются.
 // Новое тело, callee, язык либо search_path требует нового разбора графа.
@@ -45,27 +46,30 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"authority_protocol_attestation", "130a504f7da2b6780cd4e91a2c7103f9fabe765541f0f2611f900ce679ddd502", "v"},
 		{"authority_protocol_catalog_changed", "974332f1dc2c6f42d12d35c49c89c201ac5deecf153f46070746ca0fcef6fbbb", "v"},
 		{"authority_protocol_row_account", "36453c01ccca68634dcf0aac077f00cb17a82cb6fe9bb2406ac633380c4b4a9e", "s"},
-		{"authority_protocol_row_guard", "cb90a95df9b7105f053ae0c8652407335ef82745a2e749dc395b1c82e8435d12", "v"},
+		// The row guard checks held Binding.Create receipts and signed registration writes.
+		{"authority_protocol_row_guard", "43bf452261ebb05360cd97b73603d8d728b3be85135f881b2d0767e99169222d", "v"},
 		{"authority_protocol_row_scopes", "e45ac0e22f60f4dfee2d813f29a43a63d9859dc2c3551a3f4eeacf1103ee5d1d", "s"},
 		{"authority_protocol_row_scopes_before_binding", "635a0ee4afa8490d61d3023caa6e15c5fc57f244e2ae4b66a2466b1714062f63", "s"},
-		{"authority_protocol_statement_guard", "7608e2d0a1b1ce2bb11182a349150e5369e2bd97c5fb8abc3da84b3d2e0c229a", "v"},
+		{"authority_protocol_statement_guard", "045e79b520dac37f179f133a8f93bca7d29dd0e29a38db5dea469c8327d071e7", "v"},
 	} {
 		var source, language, volatility, settings string
 		var definer bool
 		var count int
 		require.NoError(t, q.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_proc p WHERE p.pronamespace='kaname'::regnamespace AND p.proname=$1`, f.name).Scan(&count))
-		require.Equal(t, 1, count, "неоднозначная authority callback function: "+f.name)
+		if !assert.Equal(t, 1, count, "неоднозначная authority callback function: "+f.name) {
+			continue
+		}
 		require.NoError(t, q.QueryRow(ctx, `SELECT p.prosrc,l.lanname,p.prosecdef,p.provolatile::text,array_to_string(p.proconfig,';') FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid=p.prolang WHERE p.pronamespace='kaname'::regnamespace AND p.proname=$1`, f.name).Scan(&source, &language, &definer, &volatility, &settings))
-		require.Equal(t, f.digest, fmt.Sprintf("%x", sha256.Sum256([]byte(source))), "непрочитанное тело callback: "+f.name)
-		require.Equal(t, "plpgsql", language)
-		require.True(t, definer)
-		require.Equal(t, f.volatility, volatility)
-		require.Equal(t, "search_path=pg_catalog,pg_temp", strings.ReplaceAll(settings, " ", ""))
+		assert.Equal(t, f.digest, fmt.Sprintf("%x", sha256.Sum256([]byte(source))), "непрочитанное тело callback: "+f.name)
+		assert.Equal(t, "plpgsql", language)
+		assert.True(t, definer)
+		assert.Equal(t, f.volatility, volatility)
+		assert.Equal(t, "search_path=pg_catalog,pg_temp", strings.ReplaceAll(settings, " ", ""))
 	}
 	// Resource callbacks и общий signed fold сохраняют точные body/metadata pins.
 	// AFTER-consumption подтверждает actual effects в private TEMP; fold пишет
-	// relation_fact только после consumed journal. Canonical command остаётся
-	// входящим писателем mirror/parent с прежним legacy fallback.
+	// relation_fact только после consumed journal. Canonical command is the signed
+	// mirror/parent writer after the authority bundle is prepared.
 	for _, f := range []struct {
 		name, digest, volatility, settings string
 		definer                            bool
@@ -73,34 +77,34 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"_authority_protocol_attestation_v1_body", "2c6a618c91d3b7fff8a5e23734d8d7815d6c38cb9b82adacd2e472202584fc54", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_compare_legacy_write_allowed_v2", "03256f78ee7927bdaf33de3e3253638159353d55866f315ab0517f5e3f0ecbcc", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_producer_resource_v2", "eb65f305291505ff8cd3400b5aa9257d86613f97a71aa83326524e82ee3b151b", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_resource_manifest_v2", "a80529dcdf4cb68395a9311f2f7b737fb467f0768c5b8a7e4488679bd5f3c63f", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_manifest_v2", "f1a145d022c58cd8ec8ca1403fcb5476ef49ee5d2f6670b7a844c91bb159846b", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_row_image_v2", "f6c7bdc6437dd7e32592f53af7795438fc97164a8ed1d33f7d9522e659548e42", "i", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_key_array_v2", "ec975c9c1dd185c9582596cbc96c7916c26f93b20d91c7c9eefb5ef22755d7a1", "i", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_preheld_key_v2", "77d85a114d79fb9d60470f0bdd63e2f688d5164fd5a225c5cebef10e43da78ea", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_validate_write_v2", "5822cc5ce9bb836e9537eae96472a55918d99d9f66a48ebea277320d7f661dd6", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_write_v2", "cdb26211660f6fc89ee193516c9bc7cfa3e3bdcd427d3cf71c17c4a047272c2f", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_resource_side_v2", "09f8a713bf8e2a59ec0051910a49f5df93dec5bc5c776271c2f1a54dbb1eb8f1", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_side_v2", "a38b14726e06f500616f101649fc89da7be25a3a609a522aa8553cb84ead15b6", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_consume_outbox_v2", "d91f9262b60ef7014532419fa24fd2531ed590212e37586aa32099dbd12c53f1", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_consume_required_v2", "3072f2d4cb1c9b0991af2998f7317fd710f9ad86886b02ee146e3a74eefc51ba", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_resource_require_completion_v2", "e1c6b94cd3542ce6e1055c70a7ef067675ebbd3826084e24c04d21b3df29f203", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_require_completion_v2", "8047f0ba0196eb1cff0b51a18a0ed35003cc7a9e09f8f3639cb087a63b29263d", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_effect_applied_v2", "759a821396ab5850fd5aac25756c0403129d685aec1aa7e7f63bf95c8126f136", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_policy_epoch_monotonic_v2", "c8b62494628d305d0bc031154f07f1aef6dd3df936801a387e593ca4eb1f2d94", "v", "search_path=pg_catalog", false},
-		{"authority_audit_id_guard_v2", "a349a4a051b336afdec4cb5422edf5738fe4e354acec98163abc0d4a2c70d8f2", "v", "search_path=pg_catalog,pg_temp", true},
+		{"authority_audit_id_guard_v2", "0cf104b6afeca23dd8ab6932ae5d48383132b08ce8feccf7a4cf320eac2fdc84", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_audit_applied_v2", "b43a45a017d3b646301d3b0eb746d46ae7ee7d3a0539b2c8b91600c5a4c697a3", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_audit_statement_guard_v2", "cc9fd152b1c8fa68a65eb6451baf977a12b0866cc52668254280265f10f9271c", "v", "search_path=pg_catalog,pg_temp", true},
-		{"authority_reconcile_id_guard_v2", "6e414e43962580748f91ca1cbd9ba4f1a842baa0d3f7d004967444aaea9f85f9", "v", "search_path=pg_catalog,pg_temp", true},
+		{"authority_reconcile_id_guard_v2", "65a082068a1279c640a8c57d002ef4ef31c4e8dd4a146006ce70bbdcc86c558b", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_reconcile_applied_v2", "9c8514fc851017709d8dc63db0b71599df6681f04091dd7672cdc12f99045482", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_reconcile_statement_guard_v2", "d4a7e5cdc6f1a9d5e1734b6483fe8625a3372b665212fec285f034229fbcb587", "v", "search_path=pg_catalog,pg_temp", true},
-		{"authority_registration_binding_guard_v2", "3419906be522c12cb827ee2ae9a7a76a86062643efc34f4148b2e15b9537f95f", "v", "search_path=pg_catalog,pg_temp", true},
+		{"authority_registration_binding_guard_v2", "bf6427e04e1ea50d3f56d18dbaa54d9b9b9c35abdc07d71be989c84e4d28f777", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_registration_binding_applied_v2", "1848605707d774cab3b13d47753021747798c3cf6feb61bb41a7eeed27bbbe30", "v", "search_path=pg_catalog,pg_temp", true},
-		{"authority_subject_change_id_guard_v2", "aa4bc39730f137bdf11491afaf41d9c8451c88e2cda40358fc0e33be2f29cb53", "v", "search_path=pg_catalog,pg_temp", true},
+		{"authority_subject_change_id_guard_v2", "8b19ee8ca58cf3e45db754945528aeab15f31d9e85edb1d93074102a2fd0decd", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_subject_change_applied_v2", "fa776df6d3b95dadb13fa1684424b2db105b21f5b8862bd045680fb8129d094e", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_subject_change_statement_guard_v2", "600129602604e3cac17840ff155738e5c886677cd8be781b62b9b29f2fe785b0", "v", "search_path=pg_catalog,pg_temp", true},
-		{"authority_resource_registration_command_values_v2", "ba55237e2826a2f425437d0993210204ab578a04decf5f7bbdf91fbf3c45aa3b", "v", "search_path=pg_catalog,pg_temp", true},
-		{"resource_registration_command_apply", "164e53f2d7b9c9aff2b0c474a9782ef278c4b0cfd0aa1a2b101f9a7f9c2553fe", "v", "search_path=pg_catalog,kaname", false},
+		{"authority_resource_registration_command_values_v2", "210edfbfd20748e3c006b5b6b800626cd230dc169bbf873bd73ac9d1089b5135", "v", "search_path=pg_catalog,pg_temp", true},
+		{"resource_registration_command_apply", "9d82c377dc275738517e703241d8245234c6aaa896a1e2c2d7f1c8f66c8344ed", "v", "search_path=pg_catalog,kaname", false},
 		{"resource_registration_locks_writers", "296db8b4f26f47e0189ce71b01295d5e2ff8e5a8f40b8cdf9807fac347a787c0", "v", "search_path=pg_catalog,pg_temp", true},
 		{"relation_fact_fold_row", "d22d72ceba1dabe7edc7ff3c197c42ed92beacd87aed68add50aa99150a1d067", "v", "", false},
-		{"authority_resource_fold_body_v2", "6be8def5de6ed9a89e95f50764835b8da6baa06ca26a053b84bb4d6279b38282", "v", "search_path=pg_catalog,pg_temp", true},
+		{"authority_resource_fold_body_v2", "09f123a5e078b9056093c369c50507d0c7886f48151c450a36f5e0ec1f83ca5a", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_unregistration_operation_acl_v2", "075c20b7bb9f2d06dec73df64186da0b9d4bcc500b99fcbc28ef9b4f21ce7fea", "i", "search_path=pg_catalog,pg_temp", true},
 	} {
 		var source, language, volatility string
@@ -108,17 +112,19 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		var definer bool
 		var count int
 		require.NoError(t, q.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace='kaname'::regnamespace AND proname=$1`, f.name).Scan(&count))
-		require.Equal(t, 1, count, "неоднозначный Resource callback: "+f.name)
+		if !assert.Equal(t, 1, count, "неоднозначный Resource callback: "+f.name) {
+			continue
+		}
 		require.NoError(t, q.QueryRow(ctx, `SELECT p.prosrc,l.lanname,p.prosecdef,p.provolatile::text,array_to_string(p.proconfig,';') FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid=p.prolang WHERE p.pronamespace='kaname'::regnamespace AND p.proname=$1`, f.name).Scan(&source, &language, &definer, &volatility, &settings))
-		require.Equal(t, f.digest, fmt.Sprintf("%x", sha256.Sum256([]byte(source))), "непрочитанное тело Resource callback: "+f.name)
-		require.Equal(t, "plpgsql", language)
-		require.Equal(t, f.definer, definer, "режим callback: "+f.name)
-		require.Equal(t, f.volatility, volatility)
+		assert.Equal(t, f.digest, fmt.Sprintf("%x", sha256.Sum256([]byte(source))), "непрочитанное тело Resource callback: "+f.name)
+		assert.Equal(t, "plpgsql", language)
+		assert.Equal(t, f.definer, definer, "режим callback: "+f.name)
+		assert.Equal(t, f.volatility, volatility)
 		actualSettings := ""
 		if settings != nil {
 			actualSettings = strings.ReplaceAll(*settings, " ", "")
 		}
-		require.Equal(t, f.settings, actualSettings, "search_path callback: "+f.name)
+		assert.Equal(t, f.settings, actualSettings, "search_path callback: "+f.name)
 	}
 
 	// Дополнительные private callees и новые trigger roots актуальной схемы.
@@ -131,17 +137,23 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 	// проверяет точную active audit row/preheld key, затем потребляет эту row.
 	// Ordinary audit не получает нового admission; UPDATE/DELETE/TRUNCATE
 	// при binding program запрещены. Старый Resource exact-step guard сохранён.
+	// Role completion сверяет итоговые селекторы и закрывает их в private TEMP.
+	// Binding DELETE записывает witness только для удержанного поколения при
+	// обычном signed withdrawal или подготовленном удалении области.
 	for _, f := range []struct {
 		name, signature, digest, language, volatility, settings string
 		definer                                                 bool
 	}{
+		{"access_labels_immutable_v1", "access_labels_immutable_v1()", "e872f1c0170be6633afd5909c634d06cc298132318b8df4cd33bc09addd2e50a", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"_authority_resource_first_registration_mirror_origin_v1", "_authority_resource_first_registration_mirror_origin_v1()", "83e17aa04292b13f4c7dfe8eb11474b2c2149730ef0a17f335f881b7e15ff781", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"_authority_resource_first_registration_mirror_step_v1", "_authority_resource_first_registration_mirror_step_v1()", "a70cbd5452a9b6f35364a5113fe803e2a082434169fc435e4f2a7b8af2030b7a", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_audit_binding_store_v3", "_authority_audit_binding_store_v3()", "77412a99e3ea64432ee6ffe551d84ae7eae02bc2e0be1cbbe8e15941b407f595", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_binding_mirror_before_write_v3", "_authority_binding_mirror_before_write_v3(text,text,jsonb,jsonb)", "91ee46ad24bb6267178100747185c18546bd1f01566e7b2780403f60c8995854", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_binding_mirror_store_v3", "_authority_binding_mirror_store_v3()", "94398fb5e832f685ced7c84e6975e21e04729db15a39893977cce3dc32809b61", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_aux_statement_v3", "_authority_crud_aux_statement_v3()", "8d2c6a5f46066b400d9c42c158a337eb784a405c895145beedc7205133be7bc6", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_aux_write_v3", "_authority_crud_aux_write_v3()", "5b549be379610152a2c2efc86836606fb82c298d885be0125cee3b535cf8cd32", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_crud_intent_v3", "_authority_crud_intent_v3(jsonb)", "e62f470c0c69a980308bec36a35f515609cb8fea56c79ec7632ac654a43e0f49", "plpgsql", "i", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_crud_manifest_domain_v3", "_authority_crud_manifest_domain_v3(jsonb)", "72c12f24e9c426b44fcc41b7690423a30675175589cd2ea6554beb48ad555387", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_crud_intent_v3", "_authority_crud_intent_v3(jsonb)", "7990d1ff3d4c15a3192a703b5a95ff8d21d55e431a6e8723a7436ad4667d762a", "plpgsql", "i", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_crud_manifest_domain_v3", "_authority_crud_manifest_domain_v3(jsonb)", "afbe1277600f8ec9aefc282bc668cf98b6d31a865b0c884dbce689b93d44d01e", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_require_completion_v3", "_authority_crud_require_completion_v3(jsonb)", "9a9d56a95bbb255d52eeddf6c07a6f5e5663490ded6d8a558d097848a885d75c", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_step_complete_v3", "_authority_crud_step_complete_v3(jsonb,integer)", "6a1951e0f4eb8b4dcd3a417f68938ac5e4771f04b1cf085938994dc45130e146", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_unique_key_v3", "_authority_crud_unique_key_v3(text,jsonb)", "b7407a60f467821e6fe19c697ea37079807dbd5bed88c51a4ad645de731cf5b3", "plpgsql", "i", "search_path=pg_catalog,pg_temp", true},
@@ -160,7 +172,11 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"_authority_protocol_snapshot_v3", "_authority_protocol_snapshot_v3()", "f994c63975e86be78b2854a4f51aed55e615ad2c380b0f58fc1e0390662fc30a", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_before_write_v3", "_authority_resource_before_write_v3(jsonb,text,text,jsonb,jsonb)", "10cfd5fcbe108b1f0b62f688d7ae80b72e34a536593fae3343c730cc0cb82da5", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_protocol_catalog_changed_v3", "_authority_protocol_catalog_changed_v3()", "974332f1dc2c6f42d12d35c49c89c201ac5deecf153f46070746ca0fcef6fbbb", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_sequence_complete_v3", "_authority_sequence_complete_v3()", "c9f728c4492acf65f92ea6a6f411b3af85e63e765c5226bbf3ea1e80fd9291d1", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_role_actor_login_current_v1", "_authority_role_actor_login_current_v1()", "3b4de3896eb2537e092a47d6ab826e9945fc8f06d7daf5298d397a27fdfe4376", "plpgsql", "s", "search_path=pg_catalog,pg_temp", false},
+		{"_authority_binding_gen1_create_frame_v1", "_authority_binding_gen1_create_frame_v1(jsonb)", "676b41f1a858596c7a32392018b71864eee84f2185076e869dde3643f0e5b30c", "plpgsql", "s", "search_path=pg_catalog,pg_temp", false},
+		{"_authority_role_retention_projection_closed_v1", "_authority_role_retention_projection_closed_v1()", "a790b0d1a62561c9aa926e9d0b6be19ff72e65a2b0ecbff1fd1e1118bd114ee5", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_role_retention_projection_complete_v1", "_authority_role_retention_projection_complete_v1(uuid)", "8302a539a6da1c6b9df8af3b2bbfe25d742ce8f8857f9b3e045df52959f9fca4", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"_authority_sequence_complete_v3", "_authority_sequence_complete_v3()", "39271297da7c5d22b69c974ef765e8b7d4963147eff28bf6f54bc5b3e84efe46", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_sequence_excluded_v3", "_authority_sequence_excluded_v3(oid)", "eb4872a7f8c5bb7c40564e17fcc1928eac64bdbd8ac2e5609d261bd9ad36594b", "sql", "s", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_sequence_expected_v3", "_authority_sequence_expected_v3()", "e318cafb455438dd9a40e3c2cec7cc2d88daedf4307dd1e43248175005ab045b", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_native_delete_batch_read_v4", "authority_native_delete_batch_read_v4()", "79e71a95aac2ded09885f8c65165ad8ac169ef3b7f09bbda82a11ce1baec80f9", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
@@ -171,6 +187,9 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"_authority_native_write_closure_v4", "_authority_native_write_closure_v4()", "a6da6a23e1899bf23d71ba4c5969f66cdfe15a4038fb9a89223df803b74c0e14", "plpgsql", "s", "search_path=pg_catalog,pg_temp", true},
 		{"authority_native_write_arm_v4", "authority_native_write_arm_v4(uuid)", "ec1e1600c2673f4d02947f7dca7b4a719abc794a91d0045bad38fc2c642e5638", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_native_write_read_v4", "authority_native_write_read_v4()", "f6a0242967e246de3f3d305655783afd29ed8bef4f4e8d95a8821c965aa33e9c", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_metadata_mirror_command_v1", "_authority_metadata_mirror_command_v1()", "519e6044189b001f6a6b3d94b9e68690ae6491a9fb2e5d309f6b9ca717d14e5a", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"_authority_metadata_mirror_ordinary_command_v1", "_authority_metadata_mirror_ordinary_command_v1()", "e1fc6d44aa691e22291ce90c09b739465c863e04e644b50f9367ae20e88b2088", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"_authority_role_move_root_trigger_v1", "_authority_role_move_root_trigger_v1(oid,jsonb,jsonb,text,text)", "347ce6b789b9a8334216f7a202949fd833ead9154bf0178371536078ccf9f523", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_sequence_header_v3", "_authority_sequence_header_v3()", "375b51310e57a7016673ba26f5b9925d59e67a2599ba74fe9c11d3f5bf9c70f5", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_sequence_probe_v3", "_authority_sequence_probe_v3()", "2e2a3266993eadee820fba438960cde53cf25cd05a4e806661e8d62664f075c3", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_sequence_store_v3", "_authority_sequence_store_v3()", "adca627a6c7ce9b1ee755a231793134d5ebcc372f370c694cbac3f067fb471d2", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
@@ -182,8 +201,8 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"authority_group_add_fold_v3", "authority_group_add_fold_v3(text,jsonb,timestamptz)", "cb582cd47c5e210fa7f4c4a4c0a211ba1b120b455ce9a868a453d05335a2d1ef", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_resource_catalog_held_v2", "authority_resource_catalog_held_v2(text,text)", "253b7e0162038d53d4541789d1f69cbf8945123c865a4133966b713fffe9f4f2", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_sequence_expectation_complete_v3", "authority_sequence_expectation_complete_v3()", "aef5c1e0bfa60d5587aa8c0f342b3f5df1166a1a699af56019f5bdf36e856c99", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
-		{"authority_sequence_origin_v3", "authority_sequence_origin_v3()", "d1b7a54b0cf83d53d416b6cc2bbcb1c20e60d985356931a45a6804ebf2f27df3", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
-		{"authority_sequence_program_applied_v3", "authority_sequence_program_applied_v3()", "6ccad306aa7cd3524f1d2f5e172efdac14f2df3fdde38569d022b5a95a555ccc", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
+		{"authority_sequence_origin_v3", "authority_sequence_origin_v3()", "ac51b64c573842e4bb8ff517e80c6de65923729eaaa33a8abfebf01140d61afd", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
+		{"authority_sequence_program_applied_v3", "authority_sequence_program_applied_v3()", "672de8289e428fbad854310431c5165d497ab44a263f8e16d7e7360de2eaef1a", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_sequence_program_completion_v3", "authority_sequence_program_completion_v3()", "055164a539031177a7605113484f5667702c9074b84d03ab1a827cd614b66e35", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"registration_catalog_fence_ensure", "registration_catalog_fence_ensure(text,text)", "b14e6b304459d37dfe0add18ce5e592dc859097d48f2be56957ff505b79f802a", "plpgsql", "v", "search_path=pg_catalog,kaname", false},
 	} {
@@ -192,17 +211,22 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		var definer bool
 		var count int
 		require.NoError(t, q.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace='kaname'::regnamespace AND proname=$1`, f.name).Scan(&count))
-		require.Equal(t, 1, count, "неоднозначный callback актуальной схемы: "+f.name)
+		if !assert.Equal(t, 1, count, "неоднозначный callback актуальной схемы: "+f.name) {
+			continue
+		}
 		require.NoError(t, q.QueryRow(ctx, `SELECT p.prosrc,l.lanname,p.prosecdef,p.provolatile::text,array_to_string(p.proconfig,';') FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid=p.prolang WHERE p.oid=pg_catalog.to_regprocedure('kaname.'||$1)`, f.signature).Scan(&source, &language, &definer, &volatility, &settings))
-		require.Equal(t, f.digest, fmt.Sprintf("%x", sha256.Sum256([]byte(source))), "непрочитанное тело callback актуальной схемы: "+f.name)
-		require.Equal(t, f.language, language, "язык callback: "+f.name)
-		require.Equal(t, f.definer, definer, "режим callback: "+f.name)
-		require.Equal(t, f.volatility, volatility, "volatility callback: "+f.name)
+		assert.Equal(t, f.digest, fmt.Sprintf("%x", sha256.Sum256([]byte(source))), "непрочитанное тело callback актуальной схемы: "+f.name)
+		assert.Equal(t, f.language, language, "язык callback: "+f.name)
+		assert.Equal(t, f.definer, definer, "режим callback: "+f.name)
+		assert.Equal(t, f.volatility, volatility, "volatility callback: "+f.name)
 		actualSettings := ""
 		if settings != nil {
 			actualSettings = strings.ReplaceAll(*settings, " ", "")
 		}
-		require.Equal(t, f.settings, actualSettings, "search_path callback: "+f.name)
+		assert.Equal(t, f.settings, actualSettings, "search_path callback: "+f.name)
 	}
-
+	// Finish the read-only footprint before accepting any registration evidence.
+	if t.Failed() {
+		t.FailNow()
+	}
 }

@@ -191,6 +191,35 @@ func TestCapturedProducerExactCurrentRereadIgnoresNewForeignReceipt(t *testing.T
 		})
 	}
 }
+func TestPreclockReceiptPagesRequireCapturedPopulationAndSharedBudget(t *testing.T) {
+	ctx := t.Context()
+	tx, empty := capturedFixture(t, 0)
+	w := capturedWriter(tx, empty).authorityWriteTx
+	queries := tx.queries
+	require.NoError(t, empty.recheckReceiptPages(ctx, w))
+	require.Equal(t, queries, tx.queries)
+	require.ErrorIs(t, (*producerPopulationCapture)(nil).recheckReceiptPages(ctx, w), kaname.ErrSourceUnconfirmed)
+
+	tx, c := capturedFixture(t, kaname.MaxCanonicalSourcePage+1)
+	w = capturedWriter(tx, c).authorityWriteTx
+	queries = tx.queries
+	reads, rows := c.budget.RemainingReads(), c.budget.RemainingRows()
+	require.NoError(t, c.recheckReceiptPages(ctx, w))
+	require.Equal(t, 2, tx.queries-queries)
+	require.Len(t, tx.selected, len(c.receipts))
+	require.Equal(t, 2, reads-c.budget.RemainingReads())
+	require.Equal(t, len(c.receipts), rows-c.budget.RemainingRows())
+	last := c.receipts[len(c.receipts)-1]
+	delete(tx.current, last.key)
+	require.ErrorIs(t, c.recheckReceiptPages(ctx, w), kaname.ErrAuthorityClassificationChanged)
+	other, _ := capturedFixture(t, 0)
+	require.ErrorIs(t, c.recheckReceiptPages(ctx, capturedWriter(other, c).authorityWriteTx), kaname.ErrSourceUnconfirmed)
+	require.NoError(t, c.budget.Charge(0, c.budget.RemainingReads()))
+	queries = tx.queries
+	require.ErrorIs(t, c.recheckReceiptPages(ctx, w), kaname.ErrSourceReadLimit)
+	require.Equal(t, queries, tx.queries)
+}
+
 func TestCapturedProducerTokenCannotEscapeAttemptWriterOrFinalClock(t *testing.T) {
 	tx, c := capturedFixture(t, 1)
 	w := capturedWriter(tx, c)

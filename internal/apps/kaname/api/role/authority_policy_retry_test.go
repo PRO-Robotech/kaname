@@ -21,7 +21,7 @@ import (
 func TestRoleMutationAttemptsRestartAfterReturnedWriterConflict(t *testing.T) {
 	for _, failure := range []error{
 		&pgconn.PgError{Code: "40P01"}, &pgconn.PgError{Code: "40001"},
-		kaname.ErrAuthorityClassificationChanged, iamerr.Wrapf(iamerr.ErrAborted, "retry"),
+		kaname.ErrAuthorityClassificationChanged, kaname.ErrCapturedProducerInsufficient, iamerr.Wrapf(iamerr.ErrAborted, "retry"),
 	} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			calls := 0

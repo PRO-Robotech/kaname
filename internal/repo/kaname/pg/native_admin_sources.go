@@ -72,7 +72,16 @@ func (c *liveAdministrativeChecker) Check(ctx context.Context, subject, relation
 	return allowed, err
 }
 func newLiveAdministrativeChecker(w *authorityWriteTx, bundle *granteffect.Bundle) kaname.RelationChecker {
-	if w == nil || w.tx == nil || bundle.Validate() != nil {
+	return newAdministrativeSourceChecker(w, bundle, (*nativeAdministrativeSources).verify)
+}
+
+// Проверка происхождения получает ту же TX и тот же бюджет, что и native form.
+func newAdministrativeSourceChecker(
+	w *authorityWriteTx,
+	bundle *granteffect.Bundle,
+	verify func(*nativeAdministrativeSources, context.Context, relverdict.AdministrativeFact, *relverdict.AdministrativeReadBudget) (bool, error),
+) kaname.RelationChecker {
+	if w == nil || w.writeTx == nil || w.tx == nil || bundle.Validate() != nil || verify == nil {
 		return &liveAdministrativeChecker{}
 	}
 	var halves catalog.Halves
@@ -80,7 +89,9 @@ func newLiveAdministrativeChecker(w *authorityWriteTx, bundle *granteffect.Bundl
 		return &liveAdministrativeChecker{}
 	}
 	sources := &nativeAdministrativeSources{w: w, bundle: bundle, catalogRelations: mutationCatalogRelations(halves)}
-	form := relverdict.NewAdministrativeAsker(w.tx, bundle, func() time.Time { return w.fence.decisionAt }, sources.verify)
+	form := relverdict.NewAdministrativeAsker(w.tx, bundle, func() time.Time { return w.fence.decisionAt }, func(ctx context.Context, f relverdict.AdministrativeFact, budget *relverdict.AdministrativeReadBudget) (bool, error) {
+		return verify(sources, ctx, f, budget)
+	})
 	if w.nativeRead != nil {
 		form.BindReadBoundary(w.nativeRead, w.nativeRead.budget)
 	} else if w.producerBudget != nil {
@@ -91,11 +102,12 @@ func newLiveAdministrativeChecker(w *authorityWriteTx, bundle *granteffect.Bundl
 }
 
 type nativeAdministrativeSources struct {
-	w                *authorityWriteTx
-	snapshot         pgx.Tx
-	snapshotAt       time.Time
-	bundle           *granteffect.Bundle
-	catalogRelations map[[2]string]bool
+	w                   *authorityWriteTx
+	snapshot            pgx.Tx
+	snapshotAt          time.Time
+	bundle              *granteffect.Bundle
+	catalogRelations    map[[2]string]bool
+	restoreMaterialized bool
 }
 
 func (s *nativeAdministrativeSources) transaction() pgx.Tx {
@@ -382,7 +394,7 @@ func (s *nativeAdministrativeSources) bindingProduces(ctx context.Context, id do
 		return false, nil
 	}
 	role.Lifecycle.State = domain.RoleLifecycleDeclared
-	checkpoint, cost, err := readRoleProjectionCheckpoint(ctx, s.transaction(), s.bundle, role.ID)
+	checkpoint, cost, err := readRoleProjectionCheckpoint(ctx, s.transaction(), s.bundle, role.ID, budget, nil)
 	if charge := budget.Charge(cost.Rows, cost.Reads); charge != nil {
 		return false, charge
 	}
@@ -426,6 +438,9 @@ func (s *nativeAdministrativeSources) bindingProduces(ctx context.Context, id do
 	}
 	store := &reconcileStore{tx: s.transaction(), cat: facts, decisionAt: s.decisionAt()}
 	dotted, ok := s.objectDotted(f)
+	if !ok && s.restoreMaterialized {
+		dotted, ok = serviceAccountRestoreMirrorDotted(halves.Live.Resources, f.ObjectType)
+	}
 	if !ok {
 		return false, relverdict.ErrAdministrativeSourceUnconfirmed
 	}
@@ -438,12 +453,18 @@ func (s *nativeAdministrativeSources) bindingProduces(ctx context.Context, id do
 			return false, err
 		}
 	}
+	bs := bindingScopeFrom(facts, b, role)
+	tuple := domain.MembershipTuple{User: f.Subject, Relation: f.Relation, Object: f.ObjectType + ":" + f.ObjectID}
+	if s.restoreMaterialized && dotted == domain.ScopeTypeProjectDotted && bindingCanSelectNativeOwner(bs, object) {
+		if nested, protected := bindingProjectSelectors(bs.Selectors); nested {
+			return serviceAccountRestoreProjectProduces(ctx, store, bs, object, tuple, protected, budget)
+		}
+	}
 	ancestors, err := s.currentAncestors(ctx, dotted, f.ObjectID, budget)
 	if err != nil {
 		return false, err
 	}
-	bs := bindingScopeFrom(facts, b, role)
-	return reconcile.ProducesObjectTuple(facts, bs, object, ancestors, domain.MembershipTuple{User: f.Subject, Relation: f.Relation, Object: f.ObjectType + ":" + f.ObjectID})
+	return reconcile.ProducesObjectTuple(facts, bs, object, ancestors, tuple)
 }
 
 // IAM берётся из собственной таблицы; внешний тип — из текущего mirror,
@@ -477,7 +498,7 @@ func (s *nativeAdministrativeSources) currentAncestors(ctx context.Context, dott
 			return nil, err
 		}
 		rows, err := s.transaction().Query(ctx, `SELECT pe.depth,m.object_type,m.object_id,m.parent_project_id,
- COALESCE(NULLIF(m.parent_account_id,''),pj.account_id,''),m.labels
+ COALESCE(NULLIF(m.parent_account_id,''),pj.account_id,''),m.labels,m.access_labels
  FROM kaname.catalog_resource co
  JOIN kaname.resource_parent_edge pe ON pe.object_type=co.object_type AND pe.object_id=$2
  JOIN kaname.catalog_resource cp ON cp.object_type=pe.parent_type AND cp.live
@@ -493,14 +514,17 @@ func (s *nativeAdministrativeSources) currentAncestors(ctx context.Context, dott
 		for rows.Next() {
 			var o domain.MirrorObject
 			var account string
-			var labels []byte
-			if err = rows.Scan(&depth, &o.ObjectType, &o.ObjectID, &o.ParentProjectID, &account, &labels); err != nil {
+			var labels, accessLabels []byte
+			if err = rows.Scan(&depth, &o.ObjectType, &o.ObjectID, &o.ParentProjectID, &account, &labels, &accessLabels); err != nil {
 				break
 			}
 			if err = budget.Charge(1, 0); err != nil {
 				break
 			}
 			if err = json.Unmarshal(labels, &o.Labels); err != nil {
+				break
+			}
+			if err = json.Unmarshal(accessLabels, &o.AccessLabels); err != nil {
 				break
 			}
 			if account != "" {
@@ -531,8 +555,8 @@ func (s *nativeAdministrativeSources) currentAncestors(ctx context.Context, dott
 // до накопления, а не после неограниченного ARRAY в единственной SQL-строке.
 func (s *nativeAdministrativeSources) currentUserObject(ctx context.Context, id string, budget *relverdict.AdministrativeReadBudget) (domain.MirrorObject, bool, error) {
 	o := domain.MirrorObject{ObjectType: "iam.user", ObjectID: id}
-	var labels []byte
-	err := s.transaction().QueryRow(ctx, `SELECT labels FROM kaname.users WHERE id=$1`, id).Scan(&labels)
+	var labels, accessLabels []byte
+	err := s.transaction().QueryRow(ctx, `SELECT labels,access_labels FROM kaname.users WHERE id=$1`, id).Scan(&labels, &accessLabels)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return o, false, nil
 	}
@@ -540,6 +564,9 @@ func (s *nativeAdministrativeSources) currentUserObject(ctx context.Context, id 
 		return o, false, err
 	}
 	if err = json.Unmarshal(labels, &o.Labels); err != nil {
+		return o, false, err
+	}
+	if err = json.Unmarshal(accessLabels, &o.AccessLabels); err != nil {
 		return o, false, err
 	}
 	cursor := ""

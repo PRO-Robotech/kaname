@@ -178,3 +178,20 @@ func TestRoleStagePriorBudgetIsNotReset(t *testing.T) {
 	s = &roleMutationStage{rows: policyDiscoveryRows}
 	require.ErrorIs(t, s.read(1), kaname.ErrSourceReadLimit)
 }
+
+func TestRoleGen1EnrolledBudgetAcrossRetryAndFinalLocks(t *testing.T) {
+	budget := &relverdict.AdministrativeReadBudget{}
+	ctx := context.WithValue(context.Background(), preparedReadBudgetKey{}, budget)
+	stage := func() *roleMutationStage {
+		return &roleMutationStage{enrolled: &roleGen1Sources{budget: preparedAdministrativeReadBudget(ctx)}}
+	}
+	first := stage()
+	require.NoError(t, first.read(3))
+	require.NoError(t, first.chargeEnrolledLockWork(5, 3))
+	second := stage()
+	require.NoError(t, second.charge(2))
+	require.Equal(t, 99990, budget.RemainingRows())
+	require.Equal(t, 4092, budget.RemainingReads())
+	require.ErrorIs(t, second.chargeEnrolledLockWork(99991, 0), kaname.ErrSourceReadLimit)
+	require.ErrorIs(t, second.chargeEnrolledLockWork(0, 4093), kaname.ErrSourceReadLimit)
+}

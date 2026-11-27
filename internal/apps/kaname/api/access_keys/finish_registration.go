@@ -58,8 +58,10 @@ type FinishRegistrationInput struct {
 
 // FinishRegistrationUseCase — приём результата церемонии.
 type FinishRegistrationUseCase struct {
-	deps Deps
-	ops  operations.Repo
+	deps           Deps
+	ops            operations.Repo
+	writer         ProtectedRegistrationWriter
+	writerRequired bool
 }
 
 // NewFinishRegistrationUseCase — построение с проверкой зависимостей.
@@ -97,6 +99,14 @@ func (uc *FinishRegistrationUseCase) Execute(ctx context.Context, in FinishRegis
 	}
 	if len(in.AttestationObject) == 0 {
 		return nil, fieldRequired("credential.attestation_object")
+	}
+	if uc.writerRequired {
+		if uc.writer == nil {
+			return nil, storeUnavailable()
+		}
+		if in.Actor != "" && in.Actor != in.UserID {
+			return nil, status.Error(codes.PermissionDenied, "access key registration requires the credential owner")
+		}
 	}
 	now := uc.deps.Now().UTC()
 	if err := requireFresh(ctx, uc.deps, LaneRegistration, in.Actor, now); err != nil {
@@ -168,12 +178,37 @@ func (uc *FinishRegistrationUseCase) Execute(ctx context.Context, in FinishRegis
 	if err := uc.ops.Create(ctx, op); err != nil {
 		return nil, err
 	}
-	actor := string(in.Actor)
-	challenge := ch.Challenge
 	operations.Run(ctx, uc.ops, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		return uc.commit(ctx, key, user, challenge, actor, now)
+		if uc.writerRequired {
+			return uc.commitProtected(ctx, key, user, ch, in.Actor)
+		}
+		return uc.commit(ctx, key, user, ch.Challenge, string(in.Actor), now)
 	})
 	return &op, nil
+}
+
+func (uc *FinishRegistrationUseCase) commitProtected(ctx context.Context, key domain.AccessKey, user domain.User,
+	challenge domain.AccessKeyChallenge, actor domain.UserID) (*anypb.Any, error) {
+	if uc.writer == nil {
+		return nil, storeUnavailable()
+	}
+	persisted, err := uc.writer.RegisterAccessKey(ctx, RegistrationCommand{
+		Actor: actor, Key: key, Account: user.AccountID, Challenge: challenge, Freshness: uc.deps.FreshnessWindow,
+	})
+	switch {
+	case errors.Is(err, ErrRegistrationChallengeConsumed):
+		uc.deps.Observer.AccessKeyRefusalObserved(LaneRegistration, RefusalChallengeConsumed)
+		return nil, withReason(codes.FailedPrecondition, ReasonChallengeConsumed, TextChallengeConsumed)
+	case errors.Is(err, ErrRegistrationChallengeExpired):
+		uc.deps.Observer.AccessKeyRefusalObserved(LaneRegistration, RefusalChallengeExpired)
+		return nil, withReason(codes.FailedPrecondition, ReasonChallengeExpired, TextChallengeExpired)
+	case errors.Is(err, ErrRegistrationSessionStale):
+		uc.deps.Observer.AccessKeyRefusalObserved(LaneRegistration, RefusalSessionNotFresh)
+		return nil, sessionNotFresh()
+	case err != nil:
+		return nil, mapStoreErr(uc.deps, "access_keys.FinishRegistration.protected", err)
+	}
+	return uc.registrationResponse(persisted)
 }
 
 // commit — ОДНА транзакция: рукоятка человека, потребление испытания, строка,
@@ -221,6 +256,10 @@ func (uc *FinishRegistrationUseCase) commit(ctx context.Context, key domain.Acce
 	if err := w.Commit(ctx); err != nil {
 		return nil, mapStoreErr(uc.deps, "access_keys.FinishRegistration.commit", err)
 	}
+	return uc.registrationResponse(persisted)
+}
+
+func (uc *FinishRegistrationUseCase) registrationResponse(persisted domain.AccessKey) (*anypb.Any, error) {
 	uc.deps.Observer.AccessKeyEventObserved(EventRegistered)
 	pb, err := KeyToProto(persisted)
 	if err != nil {

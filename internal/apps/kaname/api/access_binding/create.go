@@ -104,6 +104,7 @@ type SelectorReconciler interface {
 }
 
 type CreateAccessBindingUseCase struct {
+	enrolled  ProtectedBindingCreation
 	decisions kanamerepo.BindingDecisionRunner
 	repo      Repo
 	opsRepo   operations.Repo
@@ -260,6 +261,9 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 	if err := b.Validate(); err != nil {
 		return nil, shared.MapValidationErr(err)
 	}
+	if len(b.AccessLabels) != 0 && u.decisions == nil && u.enrolled == nil {
+		return nil, status.Error(codes.FailedPrecondition, "Protected access binding creation requires an enrolled writer")
+	}
 	// Lifetime floor — sync, before any Operation is minted. Access materialises
 	// asynchronously (bounded, seconds), so a binding that elapses sooner than
 	// MinExpiresIn could be revoked before it ever becomes usable: the caller
@@ -281,7 +285,15 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 	// every member, so an admin/editor-tier binding with a GROUP subject must be
 	// authored by a grant-authority holder on the scope. Enforced for EVERY Create,
 	// so the guard holds by construction.
-	if u.decisions != nil {
+	if u.enrolled != nil && len(b.AccessLabels) != 0 {
+		actor, err := bindingDecisionActor(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err = u.enrolled.CheckProtectedBindingCreation(ctx, actor, b, buildSubjectsDecisionTuples); err != nil {
+			return nil, bindingDecisionError(err)
+		}
+	} else if u.decisions != nil {
 		id, err := u.checkBindingDecision(ctx, b)
 		if err != nil {
 			return nil, err
@@ -406,8 +418,14 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 }
 
 func (u *CreateAccessBindingUseCase) doCreate(ctx context.Context, b domain.AccessBinding, actor string) (*anypb.Any, error) {
+	if u.enrolled != nil && len(b.AccessLabels) != 0 {
+		return u.doEnrolledCreate(ctx, b)
+	}
 	if u.decisions != nil {
 		return u.doCreateDecision(ctx, b, actor)
+	}
+	if len(b.AccessLabels) != 0 {
+		return nil, status.Error(codes.FailedPrecondition, "Protected access binding creation requires an enrolled writer")
 	}
 	w, err := u.repo.Writer(ctx)
 	if err != nil {
@@ -564,10 +582,9 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 	// (and any other ARM_ANCHOR/ARM_NAMES) binding materializes its per-object
 	// admin/v_* tuple on iam_access_binding:<id> — under the flat model (Contract-A)
 	// the `from account` ACCESS cascade on iam_access_binding is gone, so without this
-	// a grant-owner gets 403 on GET of the binding they just created. This event is
-	// about the binding-AS-OBJECT (iam.accessBinding), distinct from the post-commit
-	// ReconcileBinding(created.ID) below which materializes THIS binding's own grant
-	// membership. Drained → ReconcileObject("iam.accessBinding", id).
+	// a grant-owner gets 403 on GET of the binding they just created. The worker
+	// also uses this event to retry THIS binding's own grant membership via
+	// ReconcileBinding(created.ID) if the detached forward pass fails.
 	if err := w.EmitReconcileEvent(ctx, shared.ReconcileEventUpsert, "iam.accessBinding", string(created.ID)); err != nil {
 		return domain.AccessBinding{}, domain.Role{}, shared.MapRepoErr(err)
 	}
@@ -580,8 +597,8 @@ func (u *CreateAccessBindingUseCase) afterCreatedBinding(ctx context.Context, cr
 	// post-commit reconcile to materialize the per-object membership — the reconciler
 	// is the SINGLE materialization path now (binding-time scope_grant emission is
 	// removed, D-4). The reconcile runs in its OWN writer-tx (it reads the
-	// just-committed binding). nil-safe: the periodic sweep materializes it
-	// otherwise. Non-fatal to Create — the binding is durably created; log + proceed.
+	// just-committed binding). The co-committed event drives a retry independently
+	// of this pass. Non-fatal to Create — the binding is durably created; log + proceed.
 	//
 	// IAM-FMB throughput fix: the create-path takes the ADDITIVE forward
 	// (ReconcileBindingForward, NO advisory lock at all, no delete-stale) instead of the FULL

@@ -6,9 +6,11 @@ package pg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -35,6 +37,8 @@ func resourceObjectRouteFrom(in reconcile.ObjectDecisionRoute) (resourceObjectRo
 		return resourceObjectForward, nil
 	case reconcile.ObjectDecisionForwardNoStale:
 		return resourceObjectForwardNoStale, nil
+	case reconcile.ObjectDecisionRegistryRemoval:
+		return resourceObjectRegistryRemoval, nil
 	default:
 		return 0, kaname.ErrInvalidAuthorityFencePlan
 	}
@@ -43,6 +47,36 @@ func resourceObjectRouteFrom(in reconcile.ObjectDecisionRoute) (resourceObjectRo
 // Каждая попытка владеет одной lease от RR до завершения RC. Cleanup и Release
 // заканчиваются до следующего Acquire; контекст и read budget общие для цикла.
 func (r *ResourceDecisionRunner) RunObjectDecision(ctx context.Context, typ, id string, requested reconcile.ObjectDecisionRoute) ([]reconcile.ObjectDecisionSize, error) {
+	route, err := resourceObjectRouteFrom(requested)
+	if err != nil {
+		return nil, err
+	}
+	return r.runObjectDecision(ctx, typ, id, route)
+}
+
+var errNoObjectGeneration = errors.New("no matching generation in the object snapshot")
+
+// Чистый RR возвращает управление штатному membership participant. Во всех
+// остальных случаях этот runner владеет полным результатом попытки.
+func (r *ResourceDecisionRunner) RunPendingGroupGeneration(ctx context.Context, id string) ([]reconcile.ObjectDecisionSize, bool, error) {
+	return r.runPendingObjectGeneration(ctx, "iam.group", id, resourceObjectPendingGroup)
+}
+
+// RunPendingRoleOrBindingGeneration selects signed generation processing in the same snapshot
+// that captures the dirty facts of the queued object.
+func (r *ResourceDecisionRunner) RunPendingRoleOrBindingGeneration(ctx context.Context, typ, id string) ([]reconcile.ObjectDecisionSize, bool, error) {
+	return r.runPendingObjectGeneration(ctx, typ, id, resourceObjectPendingRoleOrBinding)
+}
+
+func (r *ResourceDecisionRunner) runPendingObjectGeneration(ctx context.Context, typ, id string, route resourceObjectRoute) ([]reconcile.ObjectDecisionSize, bool, error) {
+	sizes, err := r.runObjectDecision(ctx, typ, id, route)
+	if err == errNoObjectGeneration {
+		return nil, false, nil
+	}
+	return sizes, true, err
+}
+
+func (r *ResourceDecisionRunner) runObjectDecision(ctx context.Context, typ, id string, route resourceObjectRoute) ([]reconcile.ObjectDecisionSize, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -52,16 +86,13 @@ func (r *ResourceDecisionRunner) RunObjectDecision(ctx context.Context, typ, id 
 	if err := r.bundle.Validate(); err != nil {
 		return nil, err
 	}
-	route, err := resourceObjectRouteFrom(requested)
-	if err != nil {
-		return nil, err
-	}
-	if !nativeQuestionToken(typ) || !nativeQuestionToken(id) {
+	if !nativeQuestionToken(typ) || !nativeQuestionToken(id) ||
+		(route == resourceObjectRegistryRemoval && !shared.IsExternalRemovalType(typ)) {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
 	budget := &relverdict.AdministrativeReadBudget{}
 	var sizes []reconcile.ObjectDecisionSize
-	_, err = runResourceAttempts(ctx, func() (kaname.ResourceDecisionResult, error) {
+	_, err := runResourceAttempts(ctx, func() (kaname.ResourceDecisionResult, error) {
 		// Ни одна неудачная попытка не оставляет наблюдение следующей попытке.
 		sizes = nil
 		lease, err := r.repo.master.Acquire(ctx)
@@ -123,6 +154,16 @@ func (r *ResourceDecisionRunner) runResourceObjectOnce(ctx context.Context, conn
 	if err != nil {
 		return nil, err
 	}
+	if prepared == nil {
+		if !route.pendingGeneration() {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
+		if err = rollbackResourceAttempt(ctx, rr); err != nil {
+			return nil, err
+		}
+		active = nil
+		return nil, errNoObjectGeneration
+	}
 	empty, err := prepared.emptySnapshot(ctx, parents)
 	if err != nil {
 		return nil, err
@@ -137,6 +178,13 @@ func (r *ResourceDecisionRunner) runResourceObjectOnce(ctx context.Context, conn
 		return nil, ctx.Err()
 	}
 	footprint := newResourceFootprint()
+	footprint.global = prepared.generation.requiresGlobal
+	if prepared.route == resourceObjectRegistryRemoval {
+		footprint.global = true
+		if err = footprint.addObject(prepared.root.object); err != nil {
+			return nil, err
+		}
+	}
 	for _, output := range prepared.outputs {
 		if err = output.addFootprint(ctx, parents, footprint); err != nil {
 			return nil, err
@@ -202,19 +250,32 @@ func (r *ResourceDecisionRunner) runResourceObjectOnce(ctx context.Context, conn
 		return nil, err
 	}
 	active = nil
+	// Подтверждаем событие только после успешного COMMIT. Открытые факты
+	// остаются для следующего прохода очереди без повтора этой транзакции.
+	if decision.accessLabelPending > 0 {
+		return nil, kaname.ErrAccessLabelReconcilePending
+	}
 	return sizes, nil
 }
 
+func (p *resourceObjectPreparation) intent() (json.RawMessage, error) {
+	return json.Marshal(struct {
+		Kind                  string              `json:"kind"`
+		Type                  string              `json:"object_type"`
+		ID                    string              `json:"object_id"`
+		Route                 resourceObjectRoute `json:"route"`
+		GenerationFingerprint *string             `json:"generation_fingerprint,omitempty"`
+	}{"object", p.root.object.Type, p.root.object.ID, p.route, p.generation.fingerprint})
+}
+
 func makeResourceObjectProposal(prepared *resourceObjectPreparation, parents *resourceParentCapture, footprint resourceFenceFootprint) (*resourceDecisionProposal, error) {
-	if prepared == nil || prepared.root == nil || parents == nil || parents.source == nil || prepared.source != parents.source || prepared.lifetime != parents.source.lifetime || prepared.route < resourceObjectFull || prepared.route > resourceObjectForwardNoStale {
+	if prepared == nil || prepared.root == nil || parents == nil || parents.source == nil || prepared.source != parents.source || prepared.lifetime != parents.source.lifetime || !prepared.route.signed() {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
-	intent, err := json.Marshal(struct {
-		Kind  string              `json:"kind"`
-		Type  string              `json:"object_type"`
-		ID    string              `json:"object_id"`
-		Route resourceObjectRoute `json:"route"`
-	}{"object", prepared.root.object.Type, prepared.root.object.ID, prepared.route})
+	if prepared.route == resourceObjectRegistryRemoval && footprint.plan.Mode != kaname.AuthorityFenceGlobal {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	intent, err := prepared.intent()
 	if err != nil {
 		return nil, err
 	}

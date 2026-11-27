@@ -177,6 +177,9 @@ func (w *humanSessionWriter) PresentVerificationCode(ctx context.Context, userID
 		}
 		return humansession.CodeMismatched, "", nil
 	}
+	if w.personal != nil && w.personal.branch == "verification" && w.personal.user == userID {
+		w.personal.credential = digest
+	}
 	return humansession.CodeMatched, domain.Email(email), nil
 }
 

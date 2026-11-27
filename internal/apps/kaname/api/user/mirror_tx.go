@@ -33,6 +33,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	abrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
@@ -61,24 +62,17 @@ type BootstrapResult struct {
 	OwnerBindingID domain.AccessBindingID
 }
 
-// BootstrapPersonalResourcesTx — заведение зеркала ОДНИМ writer'ом вызывающего
-// (RC-5). Идемпотентно на уровне транзакции: под транзакционной блокировкой
-// по идентификатору человека повторно читается число собственных аккаунтов, и
-// при ненулевом — возвращается существующая строка без второго заведения.
-//
-//   - NewIdentity=true  — genuinely-new identity: INSERT user-row первым (FK на
-//     account отложен, DEFERRABLE chicken-and-egg), затем personal Account/Project.
-//     Emits iam.user.created audit.
-//   - NewIdentity=false — invited+activated user: user-row УЖЕ существует
-//     (ActivateInvite сохранил id) — повторный InsertActive вызвал бы 23505 на
-//     UNIQUE(external_id). Поэтому загружаем существующий row через Get, НЕ
-//     вставляем повторно; создаем только personal Account/Project/AB/tuples для
-//     существующего user-id. iam.user.created НЕ эмитится (user-identity не нова —
-//     активация уже эмитировала iam.user.updated).
-//
-// Кластерное право администратора этот путь не эмитит вовсе: его ставит отдельный
-// реконсайлер старта (`seed.RunBootstrapAdmin`) по адресу почты из настроек.
-func BootstrapPersonalResourcesTx(ctx context.Context, w Writer, in BootstrapInput) (BootstrapResult, error) {
+// personalBootstrapPlan fixes all resource identities and both permitted names
+// before the user transition. Verification and recovery reuse this exact plan.
+type personalBootstrapPlan struct {
+	account        domain.AccountID
+	project        domain.ProjectID
+	names          [personalAccountNameAttempts]domain.AccountName
+	ownerBinding   domain.AccessBinding
+	projectBinding domain.AccessBinding
+}
+
+func planPersonalBootstrap(in BootstrapInput) personalBootstrapPlan {
 	userID := domain.UserID(in.CandidateUserID)
 	accID := domain.AccountID(ids.NewID(domain.PrefixAccount))
 	prjID := domain.ProjectID(ids.NewID(domain.PrefixProject))
@@ -121,6 +115,50 @@ func BootstrapPersonalResourcesTx(ctx context.Context, w Writer, in BootstrapInp
 		// F8: whole-project grant (explicit allInScope).
 		Target: domain.AccessTarget{AllInScope: true},
 	}
+	return personalBootstrapPlan{
+		account: accID, project: prjID,
+		names:        [personalAccountNameAttempts]domain.AccountName{personalAccountName(accID, 0), personalAccountName(accID, 1)},
+		ownerBinding: ownerAB, projectBinding: projectAB,
+	}
+}
+
+func (p personalBootstrapPlan) prepare(ctx context.Context, w Writer, in BootstrapInput, previous domain.AccountID) error {
+	authority, ok := w.(kaname.PersonalBootstrapWriter)
+	if !ok {
+		return nil
+	}
+	return authority.PreparePersonalBootstrap(ctx, kaname.PersonalBootstrapIntent{
+		Fresh: in.NewIdentity, UserID: domain.UserID(in.CandidateUserID), Email: in.Email,
+		ExternalID: in.ExternalID, PreviousAccount: previous, AccountID: p.account, ProjectID: p.project,
+		OwnerBindingID: p.ownerBinding.ID, ProjectBindingID: p.projectBinding.ID, Names: p.names, Actor: in.Actor,
+	})
+}
+
+// BootstrapPersonalResourcesTx — заведение зеркала ОДНИМ writer'ом вызывающего
+// (RC-5). Идемпотентно на уровне транзакции: под транзакционной блокировкой
+// по идентификатору человека повторно читается число собственных аккаунтов, и
+// при ненулевом — возвращается существующая строка без второго заведения.
+//
+//   - NewIdentity=true  — genuinely-new identity: INSERT user-row первым (FK на
+//     account отложен, DEFERRABLE chicken-and-egg), затем personal Account/Project.
+//     Emits iam.user.created audit.
+//   - NewIdentity=false — invited+activated user: user-row УЖЕ существует
+//     (ActivateInvite сохранил id) — повторный InsertActive вызвал бы 23505 на
+//     UNIQUE(external_id). Поэтому загружаем существующий row через Get, НЕ
+//     вставляем повторно; создаем только personal Account/Project/AB/tuples для
+//     существующего user-id. iam.user.created НЕ эмитится (user-identity не нова —
+//     активация уже эмитировала iam.user.updated).
+//
+// Кластерное право администратора этот путь не эмитит вовсе: его ставит отдельный
+// реконсайлер старта (`seed.RunBootstrapAdmin`) по адресу почты из настроек.
+func BootstrapPersonalResourcesTx(ctx context.Context, w Writer, in BootstrapInput) (BootstrapResult, error) {
+	return bootstrapPersonalPlan(ctx, w, in, planPersonalBootstrap(in), false)
+}
+
+func bootstrapPersonalPlan(ctx context.Context, w Writer, in BootstrapInput, plan personalBootstrapPlan, admitted bool) (BootstrapResult, error) {
+	userID := domain.UserID(in.CandidateUserID)
+	accID, prjID := plan.account, plan.project
+	ownerAB, projectAB := plan.ownerBinding, plan.projectBinding
 	// Self-validating-domain (parity with account/create.go): the internally-built
 	// owner-binding must be well-formed BEFORE Insert. A failure means field drift,
 	// not bad input — fail-closed (the caller's tx rolls back).
@@ -153,6 +191,12 @@ func BootstrapPersonalResourcesTx(ctx context.Context, w Writer, in BootstrapInp
 			return BootstrapResult{}, gerr
 		}
 		return BootstrapResult{User: existing}, nil
+	}
+
+	if !admitted {
+		if err := plan.prepare(ctx, w, in, ""); err != nil {
+			return BootstrapResult{}, err
+		}
 	}
 
 	// 1. Resolve the user-row.
@@ -210,10 +254,10 @@ func BootstrapPersonalResourcesTx(ctx context.Context, w Writer, in BootstrapInp
 	// занятости солгал бы о нём (Ф4 Р9, Р3). Занятое имя личного аккаунта
 	// регистрацию свободного адреса НЕ заканчивает.
 	allocated := false
-	for attempt := 0; attempt < personalAccountNameAttempts; attempt++ {
+	for _, name := range plan.names {
 		_, insErr := w.AccountsW().Insert(ctx, domain.Account{
 			ID:          accID,
-			Name:        personalAccountName(accID, attempt),
+			Name:        name,
 			OwnerUserID: userID,
 			Labels:      domain.Labels{},
 		})
@@ -527,15 +571,23 @@ func RegisterMirrorTx(ctx context.Context, w Writer, in MirrorInput) (MirrorResu
 // приглашение истекло либо снято; ErrNotFound — строка уже не PENDING. Функция
 // НЕ коммитит и НЕ откатывает: транзакция принадлежит вызывающему.
 func ActivateInviteOnVerificationTx(ctx context.Context, w Writer, pending domain.User, actor string) (BootstrapResult, error) {
-	externalID := domain.NewOwnLaneSubject()
-	activated, err := ActivateInviteTx(ctx, w, pending, externalID, "", actor)
+	in := BootstrapInput{
+		CandidateUserID: string(pending.ID), ExternalID: domain.NewOwnLaneSubject(),
+		Email: pending.Email, DisplayName: pending.DisplayName, Actor: actor,
+	}
+	plan := planPersonalBootstrap(in)
+	if err := plan.prepare(ctx, w, in, pending.AccountID); err != nil {
+		return BootstrapResult{}, err
+	}
+	activated, err := ActivateInviteTx(ctx, w, pending, in.ExternalID, "", actor)
 	if err != nil {
 		return BootstrapResult{}, err
 	}
-	return BootstrapPersonalResourcesTx(ctx, w, BootstrapInput{
-		CandidateUserID: string(activated.ID), ExternalID: externalID, Email: activated.Email,
-		DisplayName: activated.DisplayName, Actor: actor, NewIdentity: false,
-	})
+	if activated.ID != pending.ID || activated.AccountID != pending.AccountID || activated.Email != pending.Email {
+		return BootstrapResult{}, iamerr.ErrUnavailable
+	}
+	in.DisplayName = activated.DisplayName
+	return bootstrapPersonalPlan(ctx, w, in, plan, true)
 }
 
 // ActivateInviteForLane — активация приглашения на полосе формы одним writer'ом

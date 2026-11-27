@@ -81,18 +81,25 @@ func TestBuildRunner_AcceptsADSNWithAHost(t *testing.T) {
 //
 // Проба заведена ПОСЛЕ наблюдения: первая редакция отказа печатала DSN целиком,
 // и в журнале init-контейнера стоял пароль открытым текстом.
+// Проверка отсутствующего хоста в DSNNamesAHost относится к URL PostgreSQL.
 func TestBuildRunner_RefusalDoesNotEchoTheDBPassword(t *testing.T) {
 	const password = "s3cret-never-in-a-log"
-	opts := &rootOptions{dialect: defaultDialect, dsn: "postgres://iam:" + password + "@:5432/kaname"}
-
-	_, err := buildRunner(opts, fstest.MapFS{})
-	if err == nil {
-		t.Fatal("buildRunner() = nil error, want refusal for a hostless DSN")
-	}
-	if strings.Contains(err.Error(), password) {
-		t.Fatalf("текст отказа несёт пароль базы — он уезжает в журнал пода: %q", err.Error())
-	}
-	if !strings.Contains(err.Error(), "host") {
-		t.Fatalf("обеззараживание не должно съедать причину, получено: %q", err.Error())
+	for _, tc := range []struct{ name, dsn string }{
+		{"uri-userinfo", "postgres://iam:" + password + "@:5432/kaname"},
+		{"uri-query", "postgres:///kaname?user=iam&password=" + password},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := &rootOptions{dialect: defaultDialect, dsn: tc.dsn}
+			_, err := buildRunner(opts, fstest.MapFS{})
+			if err == nil {
+				t.Fatal("buildRunner() = nil error, want refusal for a hostless DSN")
+			}
+			if strings.Contains(err.Error(), password) {
+				t.Fatal("hostless DSN refusal disclosed a test password")
+			}
+			if !strings.Contains(err.Error(), "host") {
+				t.Fatal("hostless DSN refusal did not preserve the cause")
+			}
+		})
 	}
 }

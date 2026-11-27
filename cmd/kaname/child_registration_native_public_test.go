@@ -10,16 +10,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/PRO-Robotech/corelib/schemaguard"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/assert"
@@ -51,59 +49,68 @@ func runChildRegistrationNative(t *testing.T, published bool) {
 		t.Skip("child registration requires an explicit native stand")
 	}
 	delivery := childNativePublicDelivery(t)
-	f := newInstallationNativeWorldConfigured(t, 7200, "", true, true, nativeWorldOptions{boundedPostgres: published})
-	// Второй человек — тот же начальный Given церемонии до FULL. Права
-	// не сеются: read-only привязку ниже выдаёт обычный публичный API.
-	readerGiven := &ceremonyWorld{t: t, id: "CHILD-PUBLIC-READER", ctx: f.given.ctx, pool: f.given.pool, logs: &lockedBuffer{}}
-	readerGiven.seedPerson()
-	readerGiven.markPerson()
-	readerGiven.session = readerGiven.seedSession("2")
-	f.secrets = append(f.secrets, readerGiven.session.bearer.CookieValue())
+	var readerGiven, recipientGiven *ceremonyWorld
+	given := &nativeAccessLabelGiven{
+		nested: true,
+		preparePeople: func(t *testing.T, f *installationNativeWorld) {
+			seedNativeAccessLabelAccountFacts(t, f)
+			var owner, cluster bool
+			require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT
+				count(*) FILTER (WHERE relation='owner' AND subject='user:'||$2::text)=1,
+				count(*) FILTER (WHERE relation='cluster' AND subject='cluster:cluster_root')=1
+				FROM ONLY kaname.relation_fact WHERE object_type='account' AND object_id=$1
+				AND condition_name='' AND condition_params='{}'::jsonb`, f.tenantID, string(f.given.user)).Scan(&owner, &cluster))
+			require.True(t, owner && cluster, "tenant account must have both canonical structural facts before enrollment")
+			readerGiven = childNativePerson(t, f, "CHILD-PUBLIC-READER")
+			recipientGiven = childNativePerson(t, f, "CHILD-PUBLIC-RECIPIENT")
+		},
+	}
+	f := newInstallationNativeWorldConfigured(t, 7200, "", true, true,
+		nativeWorldOptions{boundedPostgres: true, accessLabelGiven: given})
 	plan := installruntime.RegistryRegistrationWriterPlan([]string{f.tenantID})
 	input := installruntime.DeliveryInput{RegistrationWriters: plan, Manifests: delivery, CredentialFile: f.creator.CredentialFile}
-	process := f.apply(t, input)
-	rid09AwaitBaseRoleProjections(t, f.given.ctx, process)
-	startChildNativeFull(t, f, process, input, published)
+	startChildNativeFull(t, f, given.authority, input, published)
 	// Bearer действительно выдан ceremony после FULL запуска и принят /me.
 	f.renewOperator(t, f.given.ctx)
-	reader, err := f.wire.ExchangeOperator(f.given.ctx, installruntime.OperatorGiven{
-		UserID: string(readerGiven.user), SessionBearer: readerGiven.session.bearer.CookieValue(),
-		ClientID: f.given.ic1.rec.ClientID, ClientSecret: f.given.ic1.secret, RedirectURI: lineA1R,
-	})
-	require.NoError(t, err)
-	f.secrets = append(f.secrets, reader.Bearer())
+	reader := exchangeChildNativePerson(t, f, readerGiven)
+	recipient := exchangeChildNativePerson(t, f, recipientGiven)
 	require.NotEqual(t, f.operator.UserID(), reader.UserID())
+	require.NotEqual(t, reader.UserID(), recipient.UserID())
 	requireNativeAuthority(t, f.given, "user", reader.UserID(), 0)
+	requireNativeAuthority(t, f.given, "user", recipient.UserID(), 0)
+	moduleID := authzguard.ServiceAccountIDForService("registry")
+	requireNativeAuthority(t, f.given, "service_account", moduleID, 0)
+	var tenantWriter int
+	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT count(*) FROM ONLY kaname.relation_fact
+ WHERE (object_type,object_id,relation,subject)=('account',$1,$2,$3)
+ AND condition_name='' AND condition_params='{}'::jsonb`,
+		f.tenantID, authzguard.RelationWriteRelation, "service_account:"+moduleID).Scan(&tenantWriter))
+	require.Equal(t, 1, tenantWriter, "Registry delivery must fold the tenant's installation writer")
+
 	scenes := []nativeRegisteredChild{{parent: "public-parent"}, {parent: "other-parent"}}
-	moduleConn, err := f.wire.ModuleWriter(filepath.Join(f.session.Root, "pki"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = moduleConn.Close() })
-	module := iamv1.NewInternalIAMServiceClient(moduleConn)
-	var targetParents []map[string]any
-	var parentIDs []string
 	for i := range scenes {
 		scene := &scenes[i]
 		scene.project = ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(),
 			map[string]any{"accountId": f.tenantID, "name": "project-" + scene.parent}, 0))
-		scene.child = scene.parent + "/candidate"
-		scene.parentVersion = time.Now().UTC().Truncate(time.Microsecond)
-		_, err = module.RegisterResource(f.given.ctx, &iamv1.RegisterResourceRequest{
-			SubjectId: "project:" + scene.project, Relation: "project", Object: "registry_child_probe_container:" + scene.parent,
-			ParentProjectId: scene.project, ParentAccountId: f.tenantID,
-			ParentChain: []string{"project:" + scene.project, "account:" + f.tenantID}, SourceVersion: timestamppb.New(scene.parentVersion),
-		})
-		require.NoError(t, err)
-		parentIDs = append(parentIDs, scene.parent)
-		targetParents = append(targetParents, map[string]any{"type": "registry.childProbeContainers", "id": scene.parent})
+		requireNativeChildProjectStructure(t, f, scene.project)
 	}
 	require.NotEqual(t, scenes[0].project, scenes[1].project)
-	var roleID, readerRoleID string
+
+	var roleID, readerRoleID, effectRoleID, tenantAdminRoleID string
 	for _, raw := range f.ridList(t, "/iam/v1/roles", "roles", nil) {
 		var role iamv1.Role
 		require.NoError(t, protojson.Unmarshal(raw, &role))
 		if role.Name == "registry.child_public_reader" {
 			require.Empty(t, readerRoleID)
 			readerRoleID = role.Id
+		}
+		if role.Name == "iam.account.admin" {
+			require.Empty(t, tenantAdminRoleID)
+			tenantAdminRoleID = role.Id
+		}
+		if role.Name == "registry.child_public_effect" {
+			require.Empty(t, effectRoleID)
+			effectRoleID = role.Id
 		}
 		if role.Name == "registry.child_public_registrar" {
 			require.Empty(t, roleID)
@@ -112,6 +119,42 @@ func runChildRegistrationNative(t *testing.T, published bool) {
 	}
 	require.NotEmpty(t, roleID)
 	require.NotEmpty(t, readerRoleID)
+	require.NotEmpty(t, effectRoleID)
+	require.NotEmpty(t, tenantAdminRoleID)
+	grantNativeChildRegistryAccountAdmin(t, f, tenantAdminRoleID, moduleID)
+
+	moduleConn, err := f.wire.ModuleWriter(filepath.Join(f.session.Root, "pki"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = moduleConn.Close() })
+	module := iamv1.NewInternalIAMServiceClient(moduleConn)
+	cluster, err := module.Check(f.given.ctx, &iamv1.CheckRequest{
+		SubjectId: "service_account:" + moduleID, Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID,
+		Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, cluster)
+	require.False(t, cluster.GetAllowed(), "Registry must have no cluster administration authority")
+	var targetParents []map[string]any
+	var parentIDs []string
+	for i := range scenes {
+		scene := &scenes[i]
+		scene.child = scene.parent + "/candidate"
+		scene.parentVersion = time.Now().UTC().Truncate(time.Microsecond)
+		_, err = module.RegisterResource(f.given.ctx, &iamv1.RegisterResourceRequest{
+			SubjectId: "project:" + scene.project, Relation: "project", Object: "registry_child_probe_container:" + scene.parent,
+			ParentProjectId: scene.project, ParentAccountId: f.tenantID,
+			ParentChain: []string{"project:" + scene.project, "account:" + f.tenantID}, SourceVersion: timestamppb.New(scene.parentVersion),
+		})
+		if err != nil {
+			capture, cancel := context.WithTimeout(context.WithoutCancel(f.given.ctx), 5*time.Second)
+			recordNativePostgresFailure(t, capture, f, "child-parent-registration-postgres.log")
+			cancel()
+		}
+		require.NoError(t, err)
+		parentIDs = append(parentIDs, scene.parent)
+		targetParents = append(targetParents, map[string]any{"type": "registry.childProbeContainers", "id": scene.parent})
+	}
+
 	binding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": f.operator.UserID(), "roleId": roleID,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
@@ -164,7 +207,7 @@ func runChildRegistrationNative(t *testing.T, published bool) {
 	}
 
 	// Прямой публичный gRPC предъявляет только настоящий bearer.
-	publicConn := childNativePublicGRPC(t, filepath.Join(f.session.Root, "pki"))
+	publicConn := nativePublicGRPC(t, filepath.Join(f.session.Root, "pki"), installruntime.DefaultNativePorts().PublicGRPC)
 	ctx := metadata.AppendToOutgoingContext(f.given.ctx, "authorization", "Bearer "+f.operator.Bearer())
 	replayed, err := iamv1.NewChildRegistrationServiceClient(publicConn).Register(ctx,
 		&iamv1.RegisterChildRequest{ResourceType: "registry.childProbeChildren", ResourceId: first.child})
@@ -172,9 +215,63 @@ func runChildRegistrationNative(t *testing.T, published bool) {
 	require.True(t, first.version.Equal(replayed.GetVersion().AsTime()))
 	requireNativeRegisteredChild(t, f, first)
 	requireNativeChildReadOnlyDenials(t, f, reader, readerRoleID, scenes)
+	children := iamv1.NewChildRegistrationServiceClient(publicConn)
+	requireNativeChildHeldGrant(t, f, children, reader, recipient, roleID, effectRoleID, first)
+	requireNativeChildTenantCascadeGrant(t, f, children, reader, recipient, tenantAdminRoleID, first)
 	if published {
 		requireNativeChildPublicationChange(t, f, ctx, iamv1.NewChildRegistrationServiceClient(publicConn), module, first)
 	}
+}
+
+func grantNativeChildRegistryAccountAdmin(t *testing.T, f *installationNativeWorld, roleID, moduleID string) {
+	t.Helper()
+	ctx := f.given.ctx
+	binding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
+		"subjects":  []map[string]string{{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": moduleID}},
+		"roleId":    roleID,
+		"scopeType": "iam.account",
+		"scopeId":   f.tenantID,
+		"target":    map[string]any{"allInScope": struct{}{}},
+	}, 0))
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		read, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		var held bool
+		require.NoError(c, f.given.pool.QueryRow(read, `SELECT EXISTS(
+ SELECT FROM ONLY kaname.access_bindings b
+ JOIN ONLY kaname.access_binding_subjects s ON s.binding_id=b.id AND (s.resource_type,s.resource_id)=(b.resource_type,b.resource_id)
+ JOIN ONLY kaname.access_binding_target_members m ON m.binding_id=b.id AND m.role_id=b.role_id
+ JOIN ONLY kaname.access_binding_emitted_tuples e ON e.binding_id=m.binding_id
+  AND (e.member_object_type,e.member_object_id)=(m.object_type,m.object_id)
+ JOIN ONLY kaname.relation_fact f ON (f.object_type,f.object_id,f.relation,f.subject)=('account',b.resource_id,e.relation,e.fga_user)
+ WHERE b.id=$1 AND b.role_id=$2 AND (b.resource_type,b.resource_id)=('account',$3)
+  AND b.status='ACTIVE' AND b.revoked_at IS NULL AND b.expires_at IS NULL AND b.target='{"allInScope":true}'::jsonb
+  AND (s.subject_type,s.subject_id)=('service_account',$4)
+  AND (m.object_type,m.object_id,m.verification_status)=('iam.account',$3,'ACTIVE')
+  AND e.source='member' AND e.object='account:'||$3 AND e.relation='admin' AND e.fga_user='service_account:'||$4
+  AND f.condition_name='' AND f.condition_params='{}'::jsonb)`, binding, roleID, f.tenantID, moduleID).Scan(&held))
+		require.True(c, held, "the public tenant binding must materialize its own Registry admin member and fact")
+	}, 30*time.Second, 50*time.Millisecond)
+	requireNativeAuthority(t, f.given, "service_account", moduleID, 0)
+}
+
+func requireNativeChildProjectStructure(t *testing.T, f *installationNativeWorld, id string) {
+	t.Helper()
+	project := domain.Project{ID: domain.ProjectID(id), AccountID: domain.AccountID(f.tenantID)}
+	expected := project.StructuralFacts()
+	var relations, want []string
+	for _, fact := range expected {
+		relations = append(relations, fact.Relation)
+		want = append(want, fact.Relation+"="+fact.User)
+	}
+	var total int
+	var folded []string
+	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT count(*),
+ coalesce(array_agg(relation||'='||subject) FILTER (WHERE condition_name='' AND condition_params='{}'::jsonb),'{}'::text[])
+ FROM ONLY kaname.relation_fact WHERE object_type='project' AND object_id=$1 AND relation=ANY($2::text[])`,
+		id, relations).Scan(&total, &folded))
+	require.Equal(t, len(expected), total, "public Project.Create must fold exactly its structural pointers")
+	require.ElementsMatch(t, want, folded, "project ancestry must be unconditional and match its tenant and cluster")
 }
 
 func childNativeAuthorityAction(t *testing.T, f *installationNativeWorld, action string, source ...string) {
@@ -391,78 +488,30 @@ func requireNativeRegisteredChild(t *testing.T, f *installationNativeWorld, scen
 
 // Начальный запуск доставляет каталог. Отдельный операторский переход
 // активирует его на той же базе до запуска службы под ограниченным LOGIN.
-func startChildNativeFull(t *testing.T, f *installationNativeWorld, staged *installruntime.Process, input installruntime.DeliveryInput, published bool) {
+func startChildNativeFull(t *testing.T, f *installationNativeWorld, authority nativeAccessLabelAuthority, input installruntime.DeliveryInput, published bool) {
 	t.Helper()
-	var config struct {
-		Manifests struct {
-			Dir string `yaml:"dir"`
-		} `yaml:"manifests"`
-	}
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(staged.StdoutPath), "..", "config.yaml"))
-	require.NoError(t, err)
-	require.NoError(t, yaml.Unmarshal(raw, &config))
-	require.True(t, filepath.IsAbs(config.Manifests.Dir))
-	require.Equal(t, f.session.Root, filepath.Dir(config.Manifests.Dir))
-
-	ctx, cancel := context.WithTimeout(f.given.ctx, 20*time.Second)
-	err = f.session.Stop(ctx)
-	cancel()
-	require.NoError(t, err)
-
-	runtimePool := fullStartupRuntimePool(t, f.given.ctx, f.given.pool)
-	runtime := runtimePool.Config().ConnConfig
-	f.secrets = append(f.secrets, runtime.Password)
-	// Воспроизводим права оператора из штатного rollout на том же LOGIN.
-	owner := f.given.pool.Config().ConnConfig
-	// #nosec G204 -- используется локальный psql и штатный SQL из точного чекаута.
-	grant := exec.CommandContext(f.given.ctx, "psql", "-X", "--no-password",
-		"--set=runtime_role="+runtime.User, "--set=migration_role="+owner.User,
-		"--file="+filepath.Join(f.stand.Root, "deploy", "sql", "authority-runtime-role.sql"))
-	grant.Env = []string{
-		"PGHOST=" + owner.Host, "PGPORT=" + strconv.Itoa(int(owner.Port)),
-		"PGDATABASE=" + owner.Database, "PGUSER=" + owner.User,
-		"PGPASSWORD=" + owner.Password, "PGSSLMODE=require",
-	}
-	grantOut, err := grant.CombinedOutput()
-	require.NoError(t, os.WriteFile(filepath.Join(f.session.Root, "native-runtime-grants.log"), grantOut, 0600))
-	require.NoError(t, err, "штатная настройка ограниченного LOGIN, см. закрытый журнал стенда")
-	require.NoError(t, schemaguard.CheckFromFS(migrations.FS, schemaguard.PgxVersionReader(runtimePool))(f.given.ctx),
-		"runtime LOGIN должен читать применённую версию")
-	var journalReadAll, journalWrite bool
-	require.NoError(t, runtimePool.QueryRow(f.given.ctx, `SELECT
- has_table_privilege(current_user,'goose_db_version','SELECT'),
- has_table_privilege(current_user,'goose_db_version','INSERT,UPDATE,DELETE,TRUNCATE')`).
-		Scan(&journalReadAll, &journalWrite))
-	require.False(t, journalReadAll)
-	require.False(t, journalWrite)
-	t.Cleanup(func() {
-		stop, close := context.WithTimeout(context.Background(), 20*time.Second)
-		defer close()
-		require.NoError(t, f.session.Stop(stop))
-	})
+	// Базовая выдача C уже использовала удержанное решение Gen1. Владелец
+	// подготавливает именно тот каталог, с которым запустится FULL.
+	dir := authority.prepareGen1Delivery(t, f, input.Manifests)
 	if published {
-		childNativeAuthorityAction(t, f, "bootstrap-publication", "--manifest-dir", config.Manifests.Dir)
+		childNativeAuthorityAction(t, f, "bootstrap-publication", "--manifest-dir", dir)
 	} else {
+		// Delivery activated the Gen1 bundle. Close it through the owner command
+		// before staging the same delivered model under the FULL contract.
+		childNativeAuthorityAction(t, f, "close")
 		for _, action := range []string{"stage-full", "activate-full", "verify-full"} {
-			childNativeAuthorityAction(t, f, action, "--manifest-dir", config.Manifests.Dir)
+			childNativeAuthorityAction(t, f, action, "--manifest-dir", dir)
 		}
 	}
 
-	for i, entry := range f.session.Environment {
-		name, _, _ := strings.Cut(entry, "=")
-		switch name {
-		case "KANAME_DB_USER":
-			f.session.Environment[i] = name + "=" + runtime.User
-		case "KANAME_DB_PASSWORD":
-			f.session.Environment[i] = name + "=" + runtime.Password
-		}
-	}
-	input.ExtraConfig = map[string]any{"authority-protocol": map[string]any{
-		"participation":  "participant",
-		"full-semantics": true,
-	}}
+	const appName = "child-native-full"
+	f.session.Environment = nativeAccessLabelEnvironment(
+		authority.gen1Environment(f.session.Environment, appName),
+		map[string]string{"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "true"},
+	)
 	process := f.apply(t, input)
 	rid09AwaitBaseRoleProjections(t, f.given.ctx, process)
+	authority.requireProcessLogins(t, f, appName)
 }
 
 // Сохраняем существующий независимый registry fixture и добавляем только
@@ -472,6 +521,9 @@ func childNativePublicDelivery(t *testing.T) installruntime.RIDDeliveryFixture {
 	delivery := ridLifecycleDelivery(t, false)
 	var doc, extra map[string]any
 	require.NoError(t, yaml.Unmarshal(delivery.First, &doc))
+	// The native enrollment installs the module identity and scoped writer.
+	// Child uses its own roles and does not use the RID issuer or delegation.
+	delete(doc, "seed")
 	require.NoError(t, yaml.Unmarshal([]byte(`resources:
   - name: childProbeContainers
     objectType: registry_child_probe_container
@@ -480,8 +532,24 @@ func childNativePublicDelivery(t *testing.T) installruntime.RIDDeliveryFixture {
     verbs: [get]
     relations:
       - {name: child_registrar, definition: "[user]"}
+      - {name: child_probe_supervisor, definition: "[user]"}
   - name: childProbeChildren
     objectType: registry_child_probe_child
+    parents:
+      - {name: parent, type: registry_child_probe_container}
+    cascade: [{relation: child_probe_supervisor, from: parent}]
+    producer: authored
+    verbs: [get]
+    containerVerbs:
+      - {name: registerChild, parent: parent, relation: child_registrar}
+    childRegistration:
+      verb: registerChild
+      parentSegments: 1
+      maxChildren: 4
+      maxCreates: 4
+      windowSeconds: 60
+  - name: childProbeTenantChildren
+    objectType: registry_child_probe_tenant_child
     parents:
       - {name: parent, type: registry_child_probe_container}
     producer: authored
@@ -495,6 +563,13 @@ func childNativePublicDelivery(t *testing.T) installruntime.RIDDeliveryFixture {
       maxCreates: 4
       windowSeconds: 60
 roles:
+  - id: registry.child_public_effect
+    description: Read child resources after their exact registration
+    tier: {tierType: iam.cluster, tierId: cluster_root}
+    rules:
+      - module: registry
+        resources: [childProbeChildren, childProbeTenantChildren]
+        classes: [get]
   - id: registry.child_public_reader
     description: Read-only parent permission without child registration
     tier: {tierType: iam.cluster, tierId: cluster_root}
@@ -510,7 +585,7 @@ roles:
         resources: [childProbeContainers]
         classes: [get]
         children:
-          - resources: [childProbeChildren]
+          - resources: [childProbeChildren, childProbeTenantChildren]
             classes: [registerChild]
 `), &extra))
 	for _, key := range []string{"resources", "roles"} {
@@ -528,7 +603,7 @@ roles:
 	return delivery
 }
 
-func childNativePublicGRPC(t *testing.T, pki string) *grpc.ClientConn {
+func nativePublicGRPC(t *testing.T, pki string, port int) *grpc.ClientConn {
 	t.Helper()
 	ca, err := os.ReadFile(filepath.Join(pki, "ca.crt"))
 	require.NoError(t, err)
@@ -536,7 +611,7 @@ func childNativePublicGRPC(t *testing.T, pki string) *grpc.ClientConn {
 	require.True(t, roots.AppendCertsFromPEM(ca))
 	leaf, err := tls.LoadX509KeyPair(filepath.Join(pki, "srv.crt"), filepath.Join(pki, "srv.key"))
 	require.NoError(t, err)
-	conn, err := grpc.NewClient("localhost:9090", grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+	conn, err := grpc.NewClient("localhost:"+strconv.Itoa(port), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
 		RootCAs: roots, Certificates: []tls.Certificate{leaf}, ServerName: "localhost", MinVersion: tls.VersionTLS12,
 	})))
 	require.NoError(t, err)

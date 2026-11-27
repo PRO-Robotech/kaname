@@ -84,6 +84,33 @@ func TestProjectionCanonicalFormKeepsCreatorAndStoredContainer(t *testing.T) {
 	require.NotEqual(t, string(first), string(third))
 }
 
+func TestProjectionCheckpointOfLegacyPermissionsOnlyRole(t *testing.T) {
+	b, err := NewBundle(context.Background(), authzmodel.DSL, bundleRows(), ProjectorVersion)
+	require.NoError(t, err)
+	role := domain.Role{Permissions: domain.Permissions{"iam.account.*.get"}}
+	old, err := b.Projection(role)
+	require.NoError(t, err)
+	require.Empty(t, old.Modules)
+	require.Empty(t, old.Selectors)
+	require.Empty(t, old.Verbs)
+	require.Empty(t, old.Capabilities)
+	role.Rules = domain.Rules{}
+	stored, err := b.Projection(role)
+	require.NoError(t, err)
+	require.Equal(t, old.Checkpoint, stored.Checkpoint)
+	role.Permissions = domain.Permissions{"iam.account.*.update"}
+	changed, err := b.Projection(role)
+	require.NoError(t, err)
+	require.NotEqual(t, old.Checkpoint.AuthoredID, changed.Checkpoint.AuthoredID)
+	require.Equal(t, old.Checkpoint.ProjectionID, changed.Checkpoint.ProjectionID)
+	role.Permissions = domain.Permissions{"invalid"}
+	_, err = b.Projection(role)
+	require.Error(t, err)
+	role.Permissions = nil
+	_, err = b.Projection(role)
+	require.Error(t, err)
+}
+
 func TestProjectionCheckpointIncludesAllMetaRowsAndCopies(t *testing.T) {
 	rows := bundleRows()
 	rows.Live.Resources = append(rows.Live.Resources, catalog.ResourceRow{Module: "iam", Resource: "role", ObjectType: "iam_role"}, catalog.ResourceRow{Module: "iam", Resource: "accessBinding", ObjectType: "iam_access_binding"})

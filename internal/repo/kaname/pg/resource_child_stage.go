@@ -22,6 +22,7 @@ import (
 // остаётся кандидат на отказ без области записи.
 type resourceChildStage struct {
 	authorization    *resourceChildAuthorization
+	grant            *childRegistrationGrantInventory
 	catalog          resourceCatalogRow
 	parents          *resourceParentCapture
 	source           *resourceSourceCapture

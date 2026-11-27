@@ -10,9 +10,11 @@ package service_account
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 
@@ -70,10 +72,11 @@ func TestUpdateServiceAccount_LabelClearViaMask(t *testing.T) {
 // ── compact fake repo (ServiceAccounts + Accounts; capture written labels) ──────
 
 type lcsRepo struct {
-	sa       domain.ServiceAccount
-	written  domain.Labels
-	gotLbl   bool
-	reconcil []string
+	sa         domain.ServiceAccount
+	written    domain.Labels
+	gotLbl     bool
+	writeMasks [][]string
+	reconcil   []string
 }
 
 func newLcsRepo(initial domain.Labels) *lcsRepo {
@@ -165,12 +168,14 @@ func (w *lcsSaWtr) Insert(_ context.Context, sa domain.ServiceAccount) (domain.S
 	return sa, nil
 }
 func (w *lcsSaWtr) Update(_ context.Context, sa domain.ServiceAccount, mask []string) (domain.ServiceAccount, error) {
-	for _, m := range mask {
-		if m == "labels" {
-			w.parent.written = sa.Labels
-			w.parent.gotLbl = true
-			w.parent.sa.Labels = sa.Labels
-		}
+	w.parent.writeMasks = append(w.parent.writeMasks, slices.Clone(mask))
+	if shared.MaskAllows(mask, "labels") {
+		w.parent.written = sa.Labels
+		w.parent.gotLbl = true
+		w.parent.sa.Labels = sa.Labels
+	}
+	if shared.MaskAllows(mask, "description") {
+		w.parent.sa.Description = sa.Description
 	}
 	return w.parent.sa, nil
 }

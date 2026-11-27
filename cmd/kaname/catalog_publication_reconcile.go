@@ -15,9 +15,22 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 )
+
+func newFullResourceDecisionRunner(ctx context.Context, repo *kanamepg.Repository, bundle *granteffect.Bundle, gate *authzguard.RelationWriteGate, role *kanamepg.RolePolicyWriters) (*kanamepg.ResourceDecisionRunner, error) {
+	runner, err := kanamepg.NewResourceDecisionRunner(ctx, repo, bundle, gate)
+	if err != nil {
+		return nil, err
+	}
+	runner, err = runner.WithInstalledFirstRegistration(ctx, role)
+	if err != nil {
+		return nil, err
+	}
+	return runner.WithFullPublicationExecutor(ctx, role)
+}
 
 // Страж модуля появляется при сборке API. Достраиваем первое поколение до
 // запуска слушателей, рабочие поколения собираются целиком в generationFor.
@@ -34,7 +47,8 @@ func (r *publishedWriterGenerations) installResourceGate(ctx context.Context, ga
 	if r.resourceGate != nil || r.current != generation {
 		return fmt.Errorf("поколение для настройки стража регистрации ресурсов изменилось")
 	}
-	resource, err := kanamepg.NewResourceDecisionRunner(pinned, generation.repo, generation.bundle, gate)
+	role, _ := generation.roles.(*kanamepg.RolePolicyWriters)
+	resource, err := newFullResourceDecisionRunner(pinned, generation.repo, generation.bundle, gate, role)
 	if err != nil {
 		return err
 	}
@@ -59,6 +73,15 @@ func (r *publishedWriterGenerations) RunResourceDecision(ctx context.Context, in
 	return generation.resource.RunResourceDecision(pinned, in)
 }
 
+func (r *publishedWriterGenerations) CanRegisterInitialAccessLabels() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.current != nil && r.current.resource.CanRegisterInitialAccessLabels()
+}
+
 func (r *publishedWriterGenerations) RunUserChildRegistration(ctx context.Context, in kaname.UserChildRegistrationInput, principal operations.Principal) (time.Time, error) {
 	pinned, generation, err := r.resolve(ctx)
 	if err != nil {
@@ -79,6 +102,18 @@ func (r *publishedWriterGenerations) RunChildParentClose(ctx context.Context, in
 		return time.Time{}, authzsnapshot.ErrUnconfirmed
 	}
 	return generation.resource.RunChildParentClose(pinned, in)
+}
+
+// Проверку открытого подписанного поколения вызывает только фоновый reconciler.
+func (r *publishedWriterGenerations) RunPendingGroupGeneration(ctx context.Context, id string) ([]reconcile.ObjectDecisionSize, bool, error) {
+	pinned, generation, err := r.resolve(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	if generation.resource == nil {
+		return nil, false, authzsnapshot.ErrUnconfirmed
+	}
+	return generation.resource.RunPendingGroupGeneration(pinned, id)
 }
 
 func (r *publishedWriterGenerations) RunObjectDecision(ctx context.Context, typ, id string, route reconcile.ObjectDecisionRoute) ([]reconcile.ObjectDecisionSize, error) {

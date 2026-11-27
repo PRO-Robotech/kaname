@@ -13,8 +13,11 @@ import (
 	corevalidate "github.com/PRO-Robotech/corelib/validate"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -52,9 +55,11 @@ type ObjectReconciler interface {
 }
 
 type CreateGroupUseCase struct {
-	lifecycleWriter lifecycleWriterSelection
-	repo            Repo
-	opsRepo         operations.Repo
+	fullCreationSelected bool
+	fullCreation         kaname.GroupCreationWriter
+	lifecycleWriter      lifecycleWriterSelection
+	repo                 Repo
+	opsRepo              operations.Repo
 	// Optional FGA hierarchy-tuple writer. When non-nil, a successful Group
 	// INSERT also writes `iam_group:<id>#account@account:<acc>` so FGA
 	// `<rel> from account` cascades resolve for the per-RPC authz middleware
@@ -66,6 +71,19 @@ type CreateGroupUseCase struct {
 
 func NewCreateGroupUseCase(r Repo, opsRepo operations.Repo) *CreateGroupUseCase {
 	return &CreateGroupUseCase{repo: r, opsRepo: opsRepo}
+}
+
+// WithGroupCreationWriter selects FULL exactly once at composition. A missing
+// installed executor keeps Create unavailable until its owner enrolls a login.
+func (u *CreateGroupUseCase) WithGroupCreationWriter(w kaname.GroupCreationWriter) *CreateGroupUseCase {
+	u.fullCreationSelected = true
+	u.fullCreation = w
+	return u
+}
+
+func (h *Handler) WithGroupCreationWriter(w kaname.GroupCreationWriter) *Handler {
+	h.create.WithGroupCreationWriter(w)
+	return h
 }
 
 // WithRelationStore wires the group→account hierarchy-tuple writer.
@@ -114,15 +132,38 @@ func (u *CreateGroupUseCase) Execute(ctx context.Context, g domain.Group) (*oper
 	if err := u.opsRepo.Create(ctx, op); err != nil {
 		return nil, err
 	}
-	actor := authzguard.PrincipalUserID(ctx)
+	principal := operations.PrincipalFromContext(ctx)
+	snapshot, hasSnapshot := authzsnapshot.FromContext(ctx)
 	g.ID = domain.GroupID(grpID)
 	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
-		return u.doCreate(ctx, g, actor)
+		ctx = operations.WithPrincipal(ctx, principal)
+		if hasSnapshot {
+			pinned, err := authzsnapshot.WithContext(ctx, snapshot)
+			if err != nil {
+				return nil, err
+			}
+			ctx = pinned
+		}
+		return u.doCreate(ctx, g, authzguard.PrincipalUserID(ctx))
 	})
 	return &op, nil
 }
 
 func (u *CreateGroupUseCase) doCreate(ctx context.Context, g domain.Group, actor string) (*anypb.Any, error) {
+	if u.fullCreationSelected {
+		if u.fullCreation == nil {
+			return nil, shared.MapRepoErrAt(ctx, iamerr.Wrapf(iamerr.ErrUnavailable, "group creation writer unavailable"))
+		}
+		created, err := u.fullCreation.CreateGroup(ctx, g, grantpolicy.Actor(ctx))
+		if err != nil {
+			return nil, shared.MapRepoErrAt(ctx, err)
+		}
+		u.reconcileObject(ctx, "iam.group", string(created.ID))
+		return marshalGroup(created)
+	}
+	if len(g.AccessLabels) != 0 {
+		return nil, shared.MapRepoErrAt(ctx, iamerr.Wrapf(iamerr.ErrUnavailable, "Protected group creation writer unavailable"))
+	}
 	created, err := withGroupLifecycleTx(ctx, u.lifecycleWriter, u.repo, kaname.GroupCreate, g,
 		func(ctx context.Context, w Writer) (domain.Group, error) {
 			inserted, ierr := w.GroupsW().Insert(ctx, g)

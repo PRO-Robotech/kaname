@@ -18,6 +18,7 @@ import (
 // сверяет их с полным captured/current graph и закрытым intent; ни before,
 // ни сохранённая hierarchy, ни binding_refuses сами не удостоверяют допуска.
 type resourceRegistrationEffectProposal struct {
+	WithdrawalRegistry []resourceWithdrawalRegistryProposal  `json:"withdrawal_registry,omitempty"`
 	WithdrawalAuditIDs []string                              `json:"withdrawal_audit_ids,omitempty"`
 	AuditID            string                                `json:"audit_id"`
 	Row                service.ResourceMirrorRow             `json:"row"`
@@ -95,6 +96,7 @@ func makeResourceRegistrationEffectProposal(stage *resourceRegistrationStage) (*
 			return nil, kaname.ErrSourceUnconfirmed
 		}
 		out.Withdrawal = &u.withdrawal.plan
+		out.WithdrawalRegistry = u.withdrawal.registry
 		// Полный набор ID резервируется в RR; SQL заново выводит число и
 		// порядок audit effects, а prewait удостоверяет каждый unique key.
 		for _, step := range u.withdrawal.plan.Steps {

@@ -99,12 +99,13 @@ func TestGrantDelegationCreateMutationPreflightWait(t *testing.T) {
 // Actual metadata Update не выдаёт cap v1 и повторно судит обычного admin.
 // Sequence DDL законен при strict и не требует запрещённого source UPDATE.
 func TestBindingMetadataMutationPreflightWait(t *testing.T) {
-	for _, surface := range []string{"table", "sequence", "subject_sequence"} {
+	for _, surface := range []string{"table", "sequence", "subject_sequence", "binding_epoch_account", "binding_epoch_root", "policy_epoch_subject"} {
 		for _, expired := range []bool{false, true} {
 			t.Run(surface+map[bool]string{false: "_live", true: "_expired"}[expired], func(t *testing.T) {
 				w := delegationUCFixture(t)
-				id := stageBinding(t, w.r, w.r.a, false)
+				id := stageBinding(t, w.r, w.r.a, surface == "binding_epoch_root")
 				authority := w.grantAdmin(t)
+				seedBindingUpdateMethod(t, w.r, w.member, id)
 				writers, err := kanamepg.NewGrantPolicyWriters(w.r.ctx, w.r.repo, w.r.bundle)
 				require.NoError(t, err)
 				deadline := grantPreflightDeadline(t, w, authority, expired)
@@ -115,6 +116,8 @@ func TestBindingMetadataMutationPreflightWait(t *testing.T) {
 				}
 				require.NoError(t, err)
 				table := "kaname.access_bindings"
+				var epochLocked string
+				rowLock := false
 				switch surface {
 				case "table":
 					_, err = blocker.Exec(w.r.ctx, `LOCK TABLE kaname.access_bindings IN SHARE MODE`)
@@ -124,6 +127,24 @@ func TestBindingMetadataMutationPreflightWait(t *testing.T) {
 				case "subject_sequence":
 					table = "kaname.subject_change_outbox_id_seq"
 					_, err = blocker.Exec(w.r.ctx, `ALTER SEQUENCE kaname.subject_change_outbox_id_seq CACHE 1`)
+				case "binding_epoch_account", "binding_epoch_root":
+					rowLock = true
+					scope := w.r.a
+					if surface == "binding_epoch_root" {
+						scope = ""
+					}
+					var actualScope string
+					require.NoError(t, blocker.QueryRow(w.r.ctx, `SELECT kaname.authority_binding_epoch_scope('access_bindings',to_jsonb(b))
+						FROM kaname.access_bindings b WHERE b.id=$1`, id).Scan(&actualScope))
+					require.Equal(t, scope, actualScope, "fixture must invalidate this binding epoch")
+					err = blocker.QueryRow(w.r.ctx, `SELECT scope
+						FROM kaname.authority_binding_epoch WHERE scope=$1 FOR SHARE`, scope).Scan(&epochLocked)
+				case "policy_epoch_subject":
+					rowLock = true
+					subject := bindingRow(t, w.r, id)
+					err = blocker.QueryRow(w.r.ctx, `SELECT key
+						FROM kaname.authority_policy_epoch WHERE key=$1 FOR SHARE`,
+						string(subject.SubjectType)+":"+string(subject.SubjectID)).Scan(&epochLocked)
 				}
 				require.NoError(t, err)
 				var pid int32
@@ -134,7 +155,19 @@ func TestBindingMetadataMutationPreflightWait(t *testing.T) {
 					op, e := uc.Execute(declarerCtx(w.r.ctx, w.member), id, []string{"labels"}, false, domain.Labels{"preflight": "applied"})
 					result <- grantPreflightResult{op: op, err: e}
 				}()
-				roleFinalTableWait(t, w, table, pid)
+				if rowLock {
+					require.Eventually(t, func() bool {
+						var waiting bool
+						err := w.r.admin.QueryRow(w.r.ctx, `SELECT EXISTS (
+						 SELECT FROM pg_catalog.pg_stat_activity a
+						 WHERE a.datname=current_database() AND a.wait_event_type='Lock'
+						   AND a.query='SELECT kaname.authority_binding_sequence_prepare_v3($1,$2::jsonb)'
+						   AND $1=ANY(pg_catalog.pg_blocking_pids(a.pid)))`, pid).Scan(&waiting)
+						return err == nil && waiting
+					}, 4*time.Second, 10*time.Millisecond)
+				} else {
+					roleFinalTableWait(t, w, table, pid)
+				}
 				grantPreflightPassDeadline(t, w, deadline, expired)
 				require.NoError(t, blocker.Rollback(w.r.ctx))
 				requireGrantPreflightResult(t, w, result, expired)

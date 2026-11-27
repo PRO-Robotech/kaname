@@ -25,6 +25,7 @@ import (
 type resourceWithdrawalBody struct {
 	preparation *resourceRegistrationPreparation
 	outputs     []*resourceOutputCapture
+	registry    []resourceWithdrawalRegistryProposal
 	plan        resourceeffect.WithdrawalPlan
 	retained    map[resourceWithdrawalRoleStep][]domain.GrantCapabilityRule
 }
@@ -174,7 +175,7 @@ func prepareResourceWithdrawalBody(ctx context.Context, p *resourceRegistrationP
 		}
 		return nil, err
 	}
-	outputs, err := capture.captureOutputs(ctx, p.parents, p.footprint)
+	outputs, err := capture.captureOutputs(ctx, p.parents, p.footprint, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -182,5 +183,9 @@ func prepareResourceWithdrawalBody(ctx context.Context, p *resourceRegistrationP
 	if err != nil {
 		return nil, err
 	}
-	return &resourceWithdrawalBody{preparation: p, plan: plan, retained: retained, outputs: outputs}, nil
+	registry, err := compileWithdrawalRegistryProposals(ctx, p.parents, facts, plan, outputs)
+	if err != nil {
+		return nil, err
+	}
+	return &resourceWithdrawalBody{preparation: p, plan: plan, retained: retained, outputs: outputs, registry: registry}, nil
 }

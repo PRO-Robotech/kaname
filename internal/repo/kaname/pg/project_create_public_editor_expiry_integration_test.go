@@ -31,7 +31,13 @@ import (
 // только для bootstrap: она НЕ выдаёт member системный editor и НЕ вызывает UC.
 // Более пяти минут проходят вне UC и вне транзакции; часы или expires_at не меняются.
 func TestProjectCreatePublicEditorGrantExpiresAfterActualPreclockWait(t *testing.T) {
-	w := sevenCRUDPublicFixture(t, "account.create", "")
+	var pool *pgxpool.Pool
+	var diagnostic *roleMutationDiagnostic
+	w := sevenCRUDPublicFixture(t, "account.create", "", func(w *sevenCRUDPublicWorld) {
+		projectCreationSeedOwnerProjection(t, w.r)
+		pool, _, diagnostic = roleActorFiniteLogin(t, w.r)
+	})
+	roleWriters := groupCreationRoleWriters(t, w.r, w.full, pool)
 	base := context.WithoutCancel(w.ctx)
 	setup, stopSetup := context.WithTimeout(base, 30*time.Second)
 	defer stopSetup()
@@ -65,7 +71,8 @@ func TestProjectCreatePublicEditorGrantExpiresAfterActualPreclockWait(t *testing
 
 	role := domain.Role{AccountID: domain.AccountID(w.r.a), Name: "public_expiring_editor",
 		Rules: domain.Rules{{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get", "list", "update"}}}}
-	roleUC := roleapp.NewCreateRoleUseCase(w.full, w.ops, source).WithRoleAuthorityWriter(writers)
+	roleUC := roleapp.NewCreateRoleUseCase(w.full, w.ops, source).
+		WithRoleAuthorityWriter(&finiteRoleWriterDiagnostic{RolePolicyWriters: roleWriters, diagnostic: diagnostic})
 	t.Log("PUBLIC_EDITOR_PRECONDITION stage=actual_role_create")
 	op, err := roleUC.Execute(declarerCtx(setup, w.owner), role)
 	sevenCRUDResult(t, w, op, err, codes.OK)
@@ -123,8 +130,14 @@ func TestProjectCreatePublicEditorGrantExpiresAfterActualPreclockWait(t *testing
 	defer stopLive()
 	w.ctx = liveCtx
 	live := domain.Project{AccountID: domain.AccountID(w.r.a), Name: "editor-expiry-live", Labels: domain.Labels{}}
-	projectUC := projectapp.NewCreateProjectUseCase(w.full, w.ops).WithProjectCreateWriter(w.factory)
+	projectUC := projectapp.NewCreateProjectUseCase(w.full, w.ops).
+		WithProjectCreateWriter(tracedProjectCreation{ProjectCreateWriterFactory: w.factory, test: t})
+	beforeLive := sevenCRUDSnapshot(t, w)
 	op, err = projectUC.Execute(declarerCtx(liveCtx, w.actor), live)
+	grantDenied := sevenCRUDResult(t, w, op, err, codes.PermissionDenied)
+	require.Contains(t, grantDenied.Error.Message, "Grant authority denied", "живой editor уже прошёл проверку метода")
+	require.Equal(t, beforeLive, sevenCRUDSnapshot(t, w))
+	op, err = projectUC.Execute(declarerCtx(liveCtx, w.owner), live)
 	positive := sevenCRUDResult(t, w, op, err, codes.OK)
 	require.NotNil(t, positive.Metadata)
 	var liveMeta iamv1.CreateProjectMetadata
@@ -133,7 +146,9 @@ func TestProjectCreatePublicEditorGrantExpiresAfterActualPreclockWait(t *testing
 	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.projects WHERE id=$1 AND account_id=$2 AND name=$3`, liveMeta.GetProjectId(), w.r.a, string(live.Name)))
 	sevenCRUDFact(t, w, "account:"+w.r.a, "account", "project:"+liveMeta.GetProjectId(), true)
 	sevenCRUDFact(t, w, "cluster:"+domain.ClusterSingletonID, "cluster", "project:"+liveMeta.GetProjectId(), true)
-	sevenCRUDCommitted(t, w, "iam.project.created", "project", "iam.project", liveMeta.GetProjectId())
+	ownerWorld := w
+	ownerWorld.actor = w.owner
+	sevenCRUDCommitted(t, ownerWorld, "iam.project.created", "project", "iam.project", liveMeta.GetProjectId())
 	t.Logf("PUBLIC_EDITOR_PRECONDITIONS_CONFIRMED role=%s binding=%s positive_project=%s expiry=%s", role.ID, binding.ID, liveMeta.GetProjectId(), expires.Format(time.RFC3339Nano))
 	stopLive()
 
@@ -191,7 +206,8 @@ func TestProjectCreatePublicEditorGrantExpiresAfterActualPreclockWait(t *testing
 	require.NoError(t, err)
 	require.True(t, allowed)
 	expiring := domain.Project{AccountID: domain.AccountID(w.r.a), Name: "editor-expiry-denied", Labels: domain.Labels{}}
-	pending, err = projectapp.NewCreateProjectUseCase(w.full, w.ops).WithProjectCreateWriter(factory).
+	pending, err = projectapp.NewCreateProjectUseCase(w.full, w.ops).
+		WithProjectCreateWriter(tracedProjectCreation{ProjectCreateWriterFactory: factory, test: t}).
 		Execute(declarerCtx(dedicatedCtx, w.actor), expiring)
 	require.NoError(t, err)
 	require.NotNil(t, pending)
@@ -253,6 +269,9 @@ func TestProjectCreatePublicEditorGrantExpiresAfterActualPreclockWait(t *testing
 		t.Logf("PROJECT_CREATE_PUBLIC_EDITOR_EXPIRY operation=%s terminal=%t code=%s response_present=%t", pending.ID, done.Done, actual, done.Response != nil)
 		assert.True(t, done.Done)
 		assert.Equal(t, codes.PermissionDenied, actual)
+		if assert.NotNil(t, done.Error) {
+			assert.Contains(t, done.Error.Message, "CRUD authority denied")
+		}
 		assert.Nil(t, done.Response)
 	}
 	// Отдельный прежний observer budget сохраняет снимок даже при ошибке Check/LRO.

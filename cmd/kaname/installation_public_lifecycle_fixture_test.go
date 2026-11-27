@@ -109,6 +109,9 @@ func (f *installationNativeWorld) ridOperation(t *testing.T, method, path, beare
 		require.Equal(t, previous, op.ID)
 	}
 	if wantCode == 0 {
+		if op.Error != nil {
+			recordNativeAccessLabelMutationFailure(t, f, method+" "+path, op.ID)
+		}
 		require.Nil(t, op.Error)
 		require.NotEmpty(t, op.Response)
 	} else {

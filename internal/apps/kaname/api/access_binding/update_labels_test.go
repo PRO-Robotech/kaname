@@ -91,3 +91,57 @@ func TestAccessBinding_Update_T33IMM01_DeletionProtectionStillMutable(t *testing
 	repo.mu.Unlock()
 	assert.False(t, got, "deletion_protection cleared (still mutable alongside labels)")
 }
+
+type bindingUpdateOperations struct {
+	*fakeOpsRepo
+	beforeCreate func()
+}
+
+func (r *bindingUpdateOperations) Create(ctx context.Context, op operations.Operation) error {
+	r.beforeCreate()
+	return r.fakeOpsRepo.Create(ctx, op)
+}
+
+func TestAccessBindingUpdateUsesLabelsFromWriter(t *testing.T) {
+	const owner, account, role = "usr_acct_owner------", "acc_t33_lbl---------", "rol_viewer_test_001-"
+	for _, tc := range []struct {
+		name          string
+		initial       domain.Labels
+		concurrent    domain.Labels
+		wantReconcile bool
+	}{
+		{name: "changed after matching preflight", concurrent: domain.Labels{"stage": "prod"}, wantReconcile: true},
+		{name: "already cleared after preflight", initial: domain.Labels{"stage": "prod"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newABFakeRepo(owner, account, "", role, "kaname.view", nil)
+			id := seedAccountBinding(repo, account, role, false)
+			repo.ab.Labels = tc.initial
+			ops := &bindingUpdateOperations{fakeOpsRepo: newFakeOpsRepo(), beforeCreate: func() {
+				repo.mu.Lock()
+				defer repo.mu.Unlock()
+				repo.ab.Labels = tc.concurrent
+			}}
+			uc := NewUpdateAccessBindingUseCase(repo, ops).WithRelationStore(newRecordingFGA(), nil)
+			op, err := uc.Execute(newOwnerContext(owner), id, []string{"labels"}, false, nil)
+			require.NoError(t, err)
+			wait, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			require.NoError(t, operations.Wait(wait))
+			done, err := ops.Get(wait, op.ID)
+			require.NoError(t, err)
+			require.True(t, done.Done)
+			require.Nil(t, done.Error)
+
+			repo.mu.Lock()
+			labels := repo.ab.Labels
+			repo.mu.Unlock()
+			require.Empty(t, labels)
+			if tc.wantReconcile {
+				require.Equal(t, []string{string(id)}, repo.drainReconcileObjects())
+			} else {
+				require.Empty(t, repo.drainReconcileObjects())
+			}
+		})
+	}
+}

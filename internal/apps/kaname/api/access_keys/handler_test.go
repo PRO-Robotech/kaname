@@ -125,6 +125,31 @@ func TestAccessKeyHandler_F7_01_RegistrationRoundTripThroughTheTransport(t *test
 	require.Equal(t, "рабочий", list.GetAccessKeys()[0].GetDescription())
 }
 
+func TestAccessKeyHandler_SignedFinishRequiresAnEnrolledWriter(t *testing.T) {
+	h := newHarness(t)
+	hd := h.handler()
+	request := &iamv1.FinishAccessKeyRegistrationRequest{
+		UserId: string(alice),
+		Credential: &iamv1.RegistrationCredential{
+			Id: []byte{1}, ClientDataJson: []byte{1}, AttestationObject: []byte{1},
+		},
+	}
+	hd.RequireRegistrationWriter(nil)
+	op, err := hd.FinishRegistration(asUser(alice), request)
+	require.Nil(t, op)
+	requireCode(t, err, codes.Unavailable)
+
+	hd.RequireRegistrationWriter(unusedRegistrationWriter{})
+	request.UserId = string(bob)
+	op, err = hd.FinishRegistration(asUser(alice), request)
+	require.Nil(t, op)
+	requireCode(t, err, codes.PermissionDenied)
+}
+
+type unusedRegistrationWriter struct {
+	access_keys.ProtectedRegistrationWriter
+}
+
 // TestAccessKeyHandler_CredentialIsRequired — результат церемонии без
 // удостоверения — отказ формы, называющий поле, до чтения хранилища.
 func TestAccessKeyHandler_CredentialIsRequired(t *testing.T) {

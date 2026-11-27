@@ -40,9 +40,13 @@ func readInvitePhase(ctx context.Context, tx pgx.Tx, protected bool) (invitePhas
 // Полный exact snapshot identity/membership. Future identity не попадает в Reader
 // и никогда не становится actor/source; отсутствие защищается GLOBAL+preflight.
 type inviteIdentityPlan struct {
-	recipient domain.UserID
-	existing  bool
-	state     string
+	recipient   domain.UserID
+	existing    bool
+	status      domain.InviteStatus
+	expiresAt   time.Time
+	hasDeadline bool
+	membership  domain.MembershipState
+	state       string
 }
 
 const inviteIdentitySnapshotSQL = `WITH person AS (SELECT * FROM kaname.users WHERE lower(email)=lower($1::text)), selected AS (SELECT coalesce((SELECT id FROM person),$2::text) id)
@@ -59,19 +63,86 @@ func readInviteIdentity(ctx context.Context, tx pgx.Tx, in kaname.InviteDecision
 		return out, err
 	}
 	var facts struct {
+		Person *struct {
+			ID        domain.UserID       `json:"id"`
+			Status    domain.InviteStatus `json:"invite_status"`
+			ExpiresAt *time.Time          `json:"invite_expires_at"`
+		} `json:"person"`
+		Membership *struct {
+			UserID    domain.UserID          `json:"user_id"`
+			AccountID domain.AccountID       `json:"account_id"`
+			State     domain.MembershipState `json:"state"`
+		} `json:"membership"`
 		Candidate json.RawMessage `json:"candidate"`
 		Issued    bool            `json:"issued"`
 	}
 	if err = json.Unmarshal([]byte(out.state), &facts); err != nil {
 		return out, err
 	}
+	if (facts.Person != nil) != out.existing {
+		return out, kaname.ErrCanonicalSourceInvalid
+	}
+	// The candidate may already belong to a different email. Its membership
+	// does not describe the invitee selected by this request.
 	if !out.existing && string(facts.Candidate) != "null" {
 		return out, iamerr.ErrAlreadyExists
+	}
+	if person := facts.Person; person != nil {
+		if person.ID != out.recipient || person.Status.Validate() != nil {
+			return out, kaname.ErrCanonicalSourceInvalid
+		}
+		out.status = person.Status
+		if person.ExpiresAt != nil {
+			out.expiresAt = person.ExpiresAt.UTC()
+			out.hasDeadline = true
+		}
+	}
+	if m := facts.Membership; m != nil {
+		if !out.existing || m.UserID != out.recipient || m.AccountID != in.AccountID ||
+			(m.State != domain.MembershipStatePending && m.State != domain.MembershipStateActive) {
+			return out, kaname.ErrCanonicalSourceInvalid
+		}
+		out.membership = m.State
 	}
 	if !out.existing && facts.Issued {
 		return out, iamerr.Wrapf(iamerr.ErrFailedPrecondition, "User %s not found", in.CandidateUserID)
 	}
 	return out, nil
+}
+
+// The PostgreSQL upsert preserves existing identity and membership state.
+// The activation deadline belongs to the global person. An account-local
+// PENDING resend can therefore extend eligibility for every held membership.
+type invitePostimage struct {
+	status     domain.InviteStatus
+	expiresAt  time.Time
+	membership domain.MembershipState
+}
+
+func (p inviteIdentityPlan) postimage(issuedExpiry time.Time) invitePostimage {
+	image := invitePostimage{status: p.status, expiresAt: p.expiresAt, membership: p.membership}
+	if !p.existing {
+		image.status = domain.InviteStatusPending
+	}
+	if image.status == domain.InviteStatusPending && !issuedExpiry.IsZero() && issuedExpiry.After(image.expiresAt) {
+		image.expiresAt = issuedExpiry
+	}
+	if image.membership == "" {
+		image.membership = domain.MembershipStateActive
+		if image.status == domain.InviteStatusPending {
+			image.membership = domain.MembershipStatePending
+		}
+	}
+	return image
+}
+
+// An extension opens an additional activation interval for the global person,
+// regardless of which of its memberships the current request addresses.
+// A NULL old deadline allowed activation indefinitely. A NULL proposed deadline
+// leaves a finite one in place under the upsert's GREATEST.
+func (p inviteIdentityPlan) extendsFiniteDeadline(issuedExpiry time.Time) bool {
+	return p.existing && p.status == domain.InviteStatusPending && p.hasDeadline &&
+		p.postimage(issuedExpiry).expiresAt.After(p.expiresAt)
 }
 
 // Только private результат той же попытки. Наружу возвращаются копии subjects.

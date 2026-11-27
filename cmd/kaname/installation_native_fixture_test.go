@@ -91,6 +91,7 @@ type nativeWorldOptions struct {
 	settleIssuedKeys    bool
 	boundedPostgres     bool
 	watchRID11Admission bool
+	accessLabelGiven    *nativeAccessLabelGiven
 }
 
 func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL string, moduleWriter, earlyLifecycle bool, options nativeWorldOptions) *installationNativeWorld {
@@ -208,6 +209,21 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	f.given, f.session, f.wire = w, session, wire
 	f.baseline, f.tenantID = baseline, tenantID
 	f.secrets = append(f.secrets, w.ic1.secret, w.session.bearer.CookieValue())
+	if moduleWriter {
+		beforeBase := readRIDStockPremise(t, w)
+		f.stockLegacyGroup = append(json.RawMessage{}, beforeBase.LegacyGroup...)
+		writeRIDStockPremise(t, evidence, "before-base", beforeBase, nil)
+		require.JSONEq(t, string(f.stockCatalog), string(beforeBase.Catalog), "Given must preserve the migration catalog")
+		requireRIDNoDeliveredIdentities(t, beforeBase, 0)
+		require.Equal(t, 1, beforeBase.AdminGrants, "O not bootstrapped before base")
+	}
+	givenWriters := 0
+	if options.accessLabelGiven != nil {
+		options.accessLabelGiven.prepare(t, f)
+		if options.accessLabelGiven.nested {
+			givenWriters = 1
+		}
+	}
 	if !earlyLifecycle {
 		t.Cleanup(func() {
 			stop, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -220,15 +236,12 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 			}
 		})
 	}
-	if moduleWriter {
-		beforeBase := readRIDStockPremise(t, w)
-		f.stockLegacyGroup = append(json.RawMessage{}, beforeBase.LegacyGroup...)
-		writeRIDStockPremise(t, evidence, "before-base", beforeBase, nil)
-		require.JSONEq(t, string(f.stockCatalog), string(beforeBase.Catalog), "Given must preserve the migration catalog")
-		requireRIDNoDeliveredIdentities(t, beforeBase, 0)
-		require.Equal(t, 1, beforeBase.AdminGrants, "O not bootstrapped before base")
+	var base *installruntime.Process
+	if options.accessLabelGiven != nil {
+		base, err = options.accessLabelGiven.authority.startBase(t, f)
+	} else {
+		base, err = session.StartBase(ctx, f.writerPlan)
 	}
-	base, err := session.StartBase(ctx, f.writerPlan)
 	require.NoError(t, err)
 	require.NoError(t, base.OwnsListeners(9090, 9091, 9095, 9096, 9097, 9098, 9099, 9100))
 	f.base = base
@@ -238,10 +251,24 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	cancelAuthority()
 	require.NoError(t, err, "actual asynchronous bootstrap must grant O before provisioning C")
 	requireNativeAuthority(t, w, "user", string(w.user), 1)
-	baseline.requirePreserved(t, w, 0, 1)
+	baseline.requirePreserved(t, w, givenWriters, 1)
 	requireNativeNoDelivery(t, w)
 	if moduleWriter {
-		f.requireRIDBasePremise(t, "base-before-C", 0)
+		f.requireRIDBasePremise(t, "base-before-C", 0, givenWriters)
+	}
+	if options.accessLabelGiven != nil {
+		// The signed writer verifies these structural account inputs before it can
+		// provision the standing service account on the native base.
+		var owner, parent bool
+		require.NoError(t, pool.QueryRow(ctx, `SELECT
+			count(*) FILTER (WHERE f.relation='owner' AND f.subject='user:'||a.owner_user_id
+				AND f.condition_name='' AND f.condition_params='{}'::jsonb)=1,
+			count(*) FILTER (WHERE f.relation='cluster' AND f.subject='cluster:'||$2
+				AND f.condition_name='' AND f.condition_params='{}'::jsonb)=1
+			FROM ONLY kaname.accounts a LEFT JOIN ONLY kaname.relation_fact f
+				ON f.object_type='account' AND f.object_id=a.id
+			WHERE a.id=$1`, system, domain.ClusterSingletonID).Scan(&owner, &parent))
+		t.Logf("standing creator system-account structural facts: canonical owner=%t, cluster pointer=%t", owner, parent)
 	}
 	if earlyLifecycle {
 		f.creator, err = wire.ProvisionStandingCreatorWithKeyTTL(ctx, f.operator, string(system), filepath.Join(evidence, "standing-creator.json"), keyTTL, func(secret string) { f.secrets = append(f.secrets, secret) })
@@ -266,7 +293,7 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	require.NotContains(t, baseline.ServiceAccounts, f.creator.ID)
 	require.Equal(t, baseline.SystemID, f.creator.AccountID)
 	requireNativeAuthority(t, w, "service_account", f.creator.ID, 1)
-	baseline.requirePreserved(t, w, 1, 2)
+	baseline.requirePreserved(t, w, 1+givenWriters, 2)
 	requireNativeNoDelivery(t, w)
 	operations := []installruntime.Operation{f.creator.CreateOperation, f.creator.GrantOperation, f.creator.KeyOperation}
 	seen := map[string]bool{}
@@ -278,7 +305,7 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 		require.Nil(t, op.Error)
 	}
 	if moduleWriter {
-		f.requireRIDBasePremise(t, "base-after-C", 1)
+		f.requireRIDBasePremise(t, "base-after-C", 1, givenWriters)
 	}
 	return f
 }

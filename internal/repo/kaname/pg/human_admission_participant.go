@@ -16,8 +16,9 @@ import (
 // Глобальная личность заранее требует GLOBAL Identity; это не fallback для
 // account writers и не право на новый grant. Bootstrap policy остаётся в UC.
 type HumanAdmissionParticipant struct {
-	repo   *Repository
-	bundle *granteffect.Bundle
+	repo     *Repository
+	bundle   *granteffect.Bundle
+	personal *Repository
 }
 
 func NewHumanAdmissionParticipant(ctx context.Context, repo *Repository, bundle *granteffect.Bundle) (*HumanAdmissionParticipant, error) {

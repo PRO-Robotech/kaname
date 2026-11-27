@@ -52,6 +52,76 @@ func TestInviteDecisionIntentIsBoundToAuthenticatedActor(t *testing.T) {
 		})
 	}
 }
+
+func TestInviteeWriteUsesPreparedIdentityAndAccount(t *testing.T) {
+	ctx := context.Background()
+	intent := kaname.InviteDecisionIntent{
+		CandidateUserID: "usr_candidate",
+		AccountID:       "acc_invitation",
+		Email:           "new@example.invalid",
+		InvitedBy:       "usr_inviter",
+	}
+	candidate := domain.User{
+		ID: intent.CandidateUserID, AccountID: intent.AccountID, Email: intent.Email,
+		InvitedBy: intent.InvitedBy, InviteStatus: domain.InviteStatusPending,
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*domain.User)
+	}{
+		{"другая личность", func(u *domain.User) { u.ID = "usr_other" }},
+		{"другой аккаунт", func(u *domain.User) { u.AccountID = "acc_other" }},
+		{"другая почта", func(u *domain.User) { u.Email = "other@example.invalid" }},
+		{"другой приглашающий", func(u *domain.User) { u.InvitedBy = "usr_other" }},
+		{"иной статус", func(u *domain.User) { u.InviteStatus = domain.InviteStatusActive }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := inviteMutationFacade{intent: intent, insertPending: func(context.Context, domain.User, time.Time) (domain.User, bool, error) {
+				t.Fatal("запись вне подготовленного приглашения не дошла бы до writer")
+				return domain.User{}, false, nil
+			}}
+			request := candidate
+			tc.change(&request)
+			_, _, err := w.InsertPendingInvitee(ctx, request)
+			require.ErrorIs(t, err, kaname.ErrInvalidAuthorityFencePlan)
+			_, _, err = w.InsertPendingInvitee(ctx, candidate)
+			require.ErrorIs(t, err, kaname.ErrInvalidAuthorityFencePlan)
+		})
+	}
+	for _, tc := range []struct {
+		name        string
+		plan        inviteIdentityPlan
+		returnedID  domain.UserID
+		inserted    bool
+		wantRestage bool
+	}{
+		{"новая личность", inviteIdentityPlan{recipient: candidate.ID}, candidate.ID, true, false},
+		{"существующая глобальная личность", inviteIdentityPlan{recipient: "usr_existing", existing: true, status: domain.InviteStatusActive}, "usr_existing", false, false},
+		{"идентичность изменилась", inviteIdentityPlan{recipient: candidate.ID}, "usr_other", true, true},
+		{"глобальная строка появилась", inviteIdentityPlan{recipient: candidate.ID}, candidate.ID, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deadline := time.Unix(1800000000, 0)
+			w := inviteMutationFacade{intent: intent, identity: tc.plan, expiresAt: deadline, insertPending: func(_ context.Context, in domain.User, expiry time.Time) (domain.User, bool, error) {
+				require.Equal(t, candidate, in)
+				require.Equal(t, deadline, expiry)
+				out := tc.plan.postimage(deadline)
+				return domain.User{ID: tc.returnedID, InviteStatus: out.status, InviteExpiresAt: out.expiresAt}, tc.inserted, nil
+			}}
+			user, inserted, err := w.InsertPendingInvitee(ctx, candidate)
+			if tc.wantRestage {
+				require.ErrorIs(t, err, kaname.ErrAuthorityClassificationChanged)
+				require.ErrorIs(t, w.inviteeErr, kaname.ErrAuthorityClassificationChanged)
+				require.Empty(t, user.ID)
+				require.False(t, inserted)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.returnedID, user.ID)
+			require.Equal(t, tc.inserted, inserted)
+		})
+	}
+}
 func TestInviteDecisionRootsDeclareOptionalCapabilityBeforeDiscovery(t *testing.T) {
 	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor"}
 	q := newNativePolicyQuestions()
@@ -331,6 +401,55 @@ func TestInviteDecisionPreparedBindingCannotChangeAxes(t *testing.T) {
 			}
 			_, err := writer.Insert(context.Background(), b)
 			require.ErrorIs(t, err, kaname.ErrInvalidAuthorityFencePlan)
+		})
+	}
+}
+
+func TestInvitePostimagePreservesGlobalStatusAndDeadline(t *testing.T) {
+	clock := time.Date(2026, 11, 26, 12, 0, 0, 123456000, time.UTC)
+	deadline := clock.Add(time.Hour)
+	later := deadline.Add(time.Hour)
+	require.True(t, inviteExpiryAt(clock, 0).IsZero())
+	require.Equal(t, deadline, inviteExpiryAt(clock, time.Hour+time.Nanosecond))
+	for _, tc := range []struct {
+		name string
+		old  inviteIdentityPlan
+		want invitePostimage
+	}{
+		{"new", inviteIdentityPlan{}, invitePostimage{domain.InviteStatusPending, deadline, domain.MembershipStatePending}},
+		{"pending renewal", inviteIdentityPlan{existing: true, status: domain.InviteStatusPending, expiresAt: clock, membership: domain.MembershipStatePending}, invitePostimage{domain.InviteStatusPending, deadline, domain.MembershipStatePending}},
+		{"pending longer", inviteIdentityPlan{existing: true, status: domain.InviteStatusPending, expiresAt: later}, invitePostimage{domain.InviteStatusPending, later, domain.MembershipStatePending}},
+		{"active", inviteIdentityPlan{existing: true, status: domain.InviteStatusActive, expiresAt: clock}, invitePostimage{domain.InviteStatusActive, clock, domain.MembershipStateActive}},
+		{"blocked", inviteIdentityPlan{existing: true, status: domain.InviteStatusBlocked}, invitePostimage{domain.InviteStatusBlocked, time.Time{}, domain.MembershipStateActive}},
+		{"stored membership", inviteIdentityPlan{existing: true, status: domain.InviteStatusActive, membership: domain.MembershipStatePending}, invitePostimage{domain.InviteStatusActive, time.Time{}, domain.MembershipStatePending}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, tc.old.postimage(deadline))
+		})
+	}
+}
+
+func TestInviteFiniteDeadlineExtension(t *testing.T) {
+	deadline := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	pending := inviteIdentityPlan{existing: true, status: domain.InviteStatusPending, expiresAt: deadline, hasDeadline: true}
+	for _, tc := range []struct {
+		name     string
+		old      inviteIdentityPlan
+		proposed time.Time
+		extends  bool
+	}{
+		{"later", pending, deadline.Add(time.Microsecond), true},
+		{"same", pending, deadline, false},
+		{"shorter", pending, deadline.Add(-time.Microsecond), false},
+		{"null proposed", pending, time.Time{}, false},
+		{"null old", inviteIdentityPlan{existing: true, status: domain.InviteStatusPending}, deadline, false},
+		{"new", inviteIdentityPlan{}, deadline, false},
+		{"active", inviteIdentityPlan{existing: true, status: domain.InviteStatusActive, expiresAt: deadline, hasDeadline: true}, deadline.Add(time.Hour), false},
+		{"blocked", inviteIdentityPlan{existing: true, status: domain.InviteStatusBlocked, expiresAt: deadline, hasDeadline: true}, deadline.Add(time.Hour), false},
+		{"finite zero timestamp", inviteIdentityPlan{existing: true, status: domain.InviteStatusPending, hasDeadline: true}, deadline, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.extends, tc.old.extendsFiniteDeadline(tc.proposed))
 		})
 	}
 }

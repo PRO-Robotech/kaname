@@ -178,10 +178,13 @@ func sevenCRUDPublicFixture(t *testing.T, command, variant string, beforeActivat
 	for _, prepare := range beforeActivation {
 		prepare(&w)
 	}
+	if command == "project.create" {
+		projectCreationSeedOwnerProjection(t, r)
+	}
 	require.NoError(t, ownerRepo.PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, contract := fullContractActivate(t, r)
 	// Тот же ordinary LOGIN и full contract; наблюдатель не меняет запросы.
-	if command == "account.create" || command == "account.delete" {
+	if command == "account.create" || command == "account.delete" || command == "project.create" {
 		full, w.observer = sequenceObservedFullRepo(t, r)
 		contract, err = kanamepg.NewFullWriterContract(r.ctx, full, r.bundle)
 		require.NoError(t, err)
@@ -391,9 +394,14 @@ func TestFullSevenCRUDAccountCreatePublic(t *testing.T) {
 func TestFullSevenCRUDProjectCreatePublic(t *testing.T) {
 	w := sevenCRUDPublicFixture(t, "project.create", "")
 	call := func(ctx context.Context, f kaname.CRUDWriterFactory) (*operations.Operation, error) {
-		return projectapp.NewCreateProjectUseCase(w.full, w.ops).WithProjectCreateWriter(f).Execute(ctx, w.project)
+		var writer kaname.ProjectCreateWriterFactory
+		if f != nil {
+			writer = tracedProjectCreation{ProjectCreateWriterFactory: f, test: t}
+		}
+		return projectapp.NewCreateProjectUseCase(w.full, w.ops).WithProjectCreateWriter(writer).Execute(ctx, w.project)
 	}
 	sevenCRUDDeniedAndMissing(t, w, call)
+	w.actor = w.owner
 	op, err := call(declarerCtx(w.ctx, w.actor), w.factory)
 	done := sevenCRUDResult(t, w, op, err, codes.OK)
 	require.NotNil(t, done.Metadata)

@@ -37,6 +37,45 @@ func (h *Handler) WithBindingDecisions(p kaname.BindingDecisionRunner) *Handler 
 	h.update.WithBindingDecisions(p)
 	return h
 }
+
+func (h *Handler) WithEnrolledBindingMetadata(writer EnrolledBindingMetadata) {
+	h.update.WithEnrolledBindingMetadata(writer)
+}
+
+// ProtectedBindingCreation is the closed signed command provided by the Gen1 seat.
+type ProtectedBindingCreation interface {
+	CheckProtectedBindingCreation(context.Context, domain.Subject, domain.AccessBinding,
+		func(domain.AccessBinding, domain.Role) []ab.RelationTuple) error
+	CreateProtectedBinding(context.Context, domain.Subject, domain.AccessBinding,
+		func(domain.AccessBinding, domain.Role) []ab.RelationTuple,
+		func(context.Context, kaname.Reader, domain.Role, domain.AccessBinding) error) (domain.AccessBinding, domain.Role, error)
+}
+
+func (u *CreateAccessBindingUseCase) WithEnrolledBindingCreation(writer ProtectedBindingCreation) *CreateAccessBindingUseCase {
+	u.enrolled = writer
+	return u
+}
+
+func (h *Handler) WithEnrolledBindingCreation(writer ProtectedBindingCreation) {
+	h.create.WithEnrolledBindingCreation(writer)
+}
+
+func (u *CreateAccessBindingUseCase) doEnrolledCreate(ctx context.Context, b domain.AccessBinding) (*anypb.Any, error) {
+	actor, err := bindingDecisionActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	created, role, err := u.enrolled.CreateProtectedBinding(ctx, actor, b, buildSubjectsDecisionTuples,
+		func(ctx context.Context, r kaname.Reader, role domain.Role, binding domain.AccessBinding) error {
+			return u.validateStructuralGatesIn(ctx, r, role, binding)
+		})
+	if err != nil {
+		return nil, bindingDecisionError(err)
+	}
+	u.afterCreatedBinding(ctx, created, role)
+	return marshalAB(created)
+}
+
 func bindingDecisionActor(ctx context.Context) (domain.Subject, error) {
 	s, ok := authzguard.PrincipalSubject(ctx)
 	if !ok {
@@ -75,7 +114,7 @@ func (u *CreateAccessBindingUseCase) checkBindingDecision(ctx context.Context, b
 		return "", nil
 	}
 	// Только отказ в праве; ошибка backend/admission/budget не превращается в D5.
-	if !errors.Is(err, iamerr.ErrPermissionDenied) && !isPermissionDenied(err) {
+	if len(b.AccessLabels) != 0 || (!errors.Is(err, iamerr.ErrPermissionDenied) && !isPermissionDenied(err)) {
 		return "", bindingDecisionError(err)
 	}
 	runner, ok := u.decisions.(kaname.BindingAuthorizationDecisionRunner)
@@ -161,24 +200,22 @@ func (u *UpdateAccessBindingUseCase) checkUpdateDecision(ctx context.Context, b 
 	})
 	return bindingDecisionError(err)
 }
-func (u *UpdateAccessBindingUseCase) updateDecision(ctx context.Context, id domain.AccessBindingID, applyDP, deletionProtection, labelsChanged bool, labels domain.Labels) (domain.AccessBinding, error) {
+func (u *UpdateAccessBindingUseCase) updateDecision(ctx context.Context, request kaname.BindingMetadataDecision) (bindingMetadataUpdate, error) {
 	actor, err := bindingDecisionActor(ctx)
 	if err != nil {
-		return domain.AccessBinding{}, err
+		return bindingMetadataUpdate{}, err
 	}
-	var updated domain.AccessBinding
+	var updated bindingMetadataUpdate
 	runner, ok := u.decisions.(kaname.BindingMetadataDecisionRunner)
 	if !ok {
-		return domain.AccessBinding{}, authzguard.PermissionDenied()
+		return bindingMetadataUpdate{}, authzguard.PermissionDenied()
 	}
-	request := kaname.BindingMetadataDecision{ID: id, ApplyDeletionProtection: applyDP,
-		DeletionProtection: deletionProtection, ApplyLabels: labelsChanged, Labels: labels}
 	err = runner.RunBindingMetadataDecision(ctx, actor, request, func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, _ domain.Role) error {
 		if err := grantpolicy.RequireScopeAdministration(ctx, w, actor, domain.ScopeAnchor{Type: string(current.ResourceType), ID: current.ResourceID}); err != nil {
 			return err
 		}
 		var err error
-		updated, err = u.writeBindingMetadata(ctx, w, id, applyDP, deletionProtection, labelsChanged, labels)
+		updated, err = u.writeBindingMetadata(ctx, w, current, request)
 		return err
 	})
 	return updated, bindingDecisionError(err)

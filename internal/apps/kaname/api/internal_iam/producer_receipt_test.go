@@ -40,7 +40,7 @@ func TestProducerReceiptOwnerAppliedReplayAndTypedPair(t *testing.T) {
 	uc := NewRegisterResourceUseCase(smEmitter{}, newVersionedMirror(), txb, deliveredRegistryTypes{}, &recordingPublisher{}, &recordingWithdrawal{}, noAudit{}, scopes).WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "registry"})
 	at := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
 	call := func(subject string, v time.Time) {
-		_, _, _, err := uc.emit(ctx, tupleIntent{subject: subject, relation: "owner", object: "registry_registry:receipt"}, service.ResourceMirrorRow{ObjectType: "registry_registry", ObjectID: "receipt", ParentProjectID: unitProject, ParentAccountID: unitAccount, ParentChain: []string{"project:" + unitProject, "account:" + unitAccount}, SourceVersion: v}, true)
+		_, _, _, err := uc.emit(ctx, tupleIntent{subject: subject, relation: "owner", object: "registry_registry:receipt"}, service.ResourceMirrorRow{ObjectType: "registry_registry", ObjectID: "receipt", ParentProjectID: unitProject, ParentAccountID: unitAccount, ParentChain: []string{"project:" + unitProject, "account:" + unitAccount}, SourceVersion: v}, true, nil)
 		require.NoError(t, err)
 	}
 	call("user:same", at)
@@ -58,7 +58,7 @@ func TestProducerReceiptOwnerAppliedReplayAndTypedPair(t *testing.T) {
 	require.Len(t, scopes.saves, 3)
 	require.True(t, scopes.saves[2].SourceVersion.IsZero())
 	scopes.fail = errors.New("receipt failed")
-	_, _, _, err := uc.emit(ctx, tupleIntent{subject: "user:other", relation: "owner", object: "registry_registry:receipt"}, service.ResourceMirrorRow{ObjectType: "registry_registry", ObjectID: "receipt", ParentProjectID: unitProject, ParentAccountID: unitAccount, ParentChain: []string{"project:" + unitProject, "account:" + unitAccount}, SourceVersion: at.Add(2 * time.Second)}, true)
+	_, _, _, err := uc.emit(ctx, tupleIntent{subject: "user:other", relation: "owner", object: "registry_registry:receipt"}, service.ResourceMirrorRow{ObjectType: "registry_registry", ObjectID: "receipt", ParentProjectID: unitProject, ParentAccountID: unitAccount, ParentChain: []string{"project:" + unitProject, "account:" + unitAccount}, SourceVersion: at.Add(2 * time.Second)}, true, nil)
 	require.ErrorIs(t, err, scopes.fail)
 	require.False(t, txb.tx.committed)
 }

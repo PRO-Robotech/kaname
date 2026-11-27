@@ -42,12 +42,16 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
 // orphanMirrorSingletonLockKey — известный ключ общего замка прохода. Отличен от
@@ -57,8 +61,9 @@ const orphanMirrorSingletonLockKey int64 = 0x4F_4D_53_57 // "OMSW"
 
 // OrphanMirrorAdapter — адаптер прохода по зеркалу.
 type OrphanMirrorAdapter struct {
-	pool   *pgxpool.Pool
-	logger *slog.Logger
+	pool        *pgxpool.Pool
+	logger      *slog.Logger
+	ownerRepair bool
 }
 
 // NewOrphanMirrorAdapter собирает адаптер над пулом. Логгер nil-безопасен.
@@ -71,38 +76,50 @@ var _ seed.OrphanMirrorStore = (*OrphanMirrorAdapter)(nil)
 // TryAcquireSingletonOrphanMirrorLock берёт СЕССИОННЫЙ pg_try_advisory_lock по
 // известному ключу. Выделяет ОДНО соединение пула на весь прогон, чтобы
 // сессионный замок пережил отдельные стейтменты.
-func (a *OrphanMirrorAdapter) TryAcquireSingletonOrphanMirrorLock(ctx context.Context) (bool, func(context.Context), error) {
+func (a *OrphanMirrorAdapter) TryAcquireSingletonOrphanMirrorLock(ctx context.Context) (seed.OrphanMirrorSession, func(context.Context), error) {
 	conn, err := a.pool.Acquire(ctx)
 	if err != nil {
-		return false, nil, fmt.Errorf("orphan-mirror sweep: acquire conn for singleton lock: %w", err)
+		return nil, nil, fmt.Errorf("orphan-mirror sweep: acquire conn for singleton lock: %w", err)
 	}
 	var ok bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, orphanMirrorSingletonLockKey).Scan(&ok); err != nil {
 		conn.Release()
-		return false, nil, fmt.Errorf("orphan-mirror sweep: pg_try_advisory_lock: %w", err)
+		return nil, nil, fmt.Errorf("orphan-mirror sweep: pg_try_advisory_lock: %w", err)
 	}
 	if !ok {
 		conn.Release()
-		return false, nil, nil
+		return nil, nil, nil
 	}
-	release := func(rctx context.Context) {
-		// Отвязываемся от возможно отменённого ctx вызывающего: на отменённом
-		// Exec стал бы no-op и сессионный замок протёк бы до утилизации
-		// соединения.
-		uctx := context.WithoutCancel(rctx)
-		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock($1)`, orphanMirrorSingletonLockKey); err != nil {
-			a.logger.WarnContext(uctx, "orphan-mirror sweep: singleton advisory-unlock failed (released on conn recycle)",
-				slog.Any("err", err))
+	release := func(ctx context.Context) {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(cleanup, `SELECT pg_advisory_unlock($1)`, orphanMirrorSingletonLockKey); err != nil {
+			a.logger.WarnContext(cleanup, "orphan-mirror sweep: closing connection after singleton unlock failed", slog.Any("err", err))
+			_ = conn.Hijack().Close(cleanup)
+			return
 		}
 		conn.Release()
 	}
-	return true, release, nil
+	reader := orphanMirrorReader{conn: conn}
+	if a.ownerRepair {
+		return orphanMirrorOwnerSession{orphanMirrorReader: reader, pool: a.pool}, release, nil
+	}
+	return reader, release, nil
+}
+
+type orphanMirrorReader struct {
+	conn *pgxpool.Conn
+}
+
+type orphanMirrorOwnerSession struct {
+	orphanMirrorReader
+	pool *pgxpool.Pool
 }
 
 // CountMirrorRows — знаменатель переписи.
-func (a *OrphanMirrorAdapter) CountMirrorRows(ctx context.Context) (int, error) {
+func (r orphanMirrorReader) CountMirrorRows(ctx context.Context) (int, error) {
 	var n int
-	if err := a.pool.QueryRow(ctx,
+	if err := r.conn.QueryRow(ctx,
 		`SELECT count(*) FROM kaname.resource_mirror`).Scan(&n); err != nil {
 		return 0, fmt.Errorf("orphan-mirror sweep: count mirror rows: %w", err)
 	}
@@ -110,16 +127,28 @@ func (a *OrphanMirrorAdapter) CountMirrorRows(ctx context.Context) (int, error) 
 }
 
 // ListOrphanMirrorRows — строки, у которых пусты ВСЕ ТРИ носителя родителя.
-//
-// Порядок детерминирован (тип, затем идентификатор), чтобы потолок прогона
-// отрезал одно и то же место, а не случайное.
-func (a *OrphanMirrorAdapter) ListOrphanMirrorRows(ctx context.Context, limit int) ([]seed.OrphanMirrorRow, error) {
-	rows, err := a.pool.Query(ctx,
+func (r orphanMirrorReader) ListOrphanMirrorRows(ctx context.Context, limit int) ([]seed.OrphanMirrorRow, error) {
+	return r.listOrphanMirrorRows(ctx, limit, false)
+}
+
+func (r orphanMirrorOwnerSession) ListOrphanMirrorRows(ctx context.Context, limit int) ([]seed.OrphanMirrorRow, error) {
+	return r.orphanMirrorReader.listOrphanMirrorRows(ctx, limit, true)
+}
+
+func (r orphanMirrorReader) listOrphanMirrorRows(ctx context.Context, limit int, prioritizeRepair bool) ([]seed.OrphanMirrorRow, error) {
+	order := "m.object_type, m.object_id"
+	if prioritizeRepair {
+		// Orphans without an ancestor survive the sweep. Let later invocations
+		// advance to repairable rows even when the report has a small limit.
+		order = "repairable DESC, " + order
+	}
+	rows, err := r.conn.Query(ctx,
 		`SELECT m.object_type,
 		        m.object_id,
 		        EXISTS (SELECT 1 FROM kaname.resource_parent_edge e
-		                 WHERE e.object_type = m.object_type
-		                   AND e.object_id   = m.object_id) AS repairable
+		                 WHERE e.object_type = `+orphanMirrorEdgeTypeSQL+`
+		                   AND e.object_id   = m.object_id
+		                   AND e.parent_type IN ('project', 'account')) AS repairable
 		   FROM kaname.resource_mirror m
 		  WHERE m.parent_project_id = ''
 		    -- Второй носитель. Джойна на projects здесь НЕТ намеренно: при пустом
@@ -130,7 +159,7 @@ func (a *OrphanMirrorAdapter) ListOrphanMirrorRows(ctx context.Context, limit in
 		    -- видна пути решения о доступе и ПОЧИНИМА той же базой, — но пустые
 		    -- колонки всё равно делают её невидимой материализации, поэтому она
 		    -- возвращается с признаком, а не отсеивается.
-		  ORDER BY m.object_type ASC, m.object_id ASC
+		  ORDER BY `+order+`
 		  LIMIT $1`,
 		limit,
 	)
@@ -153,51 +182,95 @@ func (a *OrphanMirrorAdapter) ListOrphanMirrorRows(ctx context.Context, limit in
 	return out, nil
 }
 
-// RepairMirrorParentFromChain выводит колонки родителя из цепи предков и
-// записывает их ОДНИМ оператором.
-//
-// ОДИН оператор, а не «прочитать цепь → записать колонки»: пара чтение-запись
-// есть software check-then-act (запрет #10), и между её половинами снятие
-// регистрации успело бы убрать цепь — колонки записались бы от предка, которого
-// уже нет.
-//
-// Идемпотентность держит `WHERE`, а не вызывающий: строка, у которой колонки уже
-// непусты, оператором не затрагивается, и повтор меняет ноль строк.
-//
-// Из цепи берётся БЛИЖАЙШИЙ предок каждого вида (`depth` по возрастанию):
-// цепь идёт от ближайшего к дальнему, и проект ресурса — тот, что ближе, а не
-// тот, что первым лёг в таблицу.
-func (a *OrphanMirrorAdapter) RepairMirrorParentFromChain(ctx context.Context, objectType, objectID string) (bool, error) {
-	tag, err := a.pool.Exec(ctx,
-		`WITH chain AS (
-		     SELECT
-		       (SELECT e.parent_id FROM kaname.resource_parent_edge e
-		         WHERE e.object_type = $1 AND e.object_id = $2
-		           AND e.parent_type = 'project'
-		         ORDER BY e.depth ASC LIMIT 1) AS project_id,
-		       (SELECT e.parent_id FROM kaname.resource_parent_edge e
-		         WHERE e.object_type = $1 AND e.object_id = $2
-		           AND e.parent_type = 'account'
-		         ORDER BY e.depth ASC LIMIT 1) AS account_id
-		 )
-		 UPDATE kaname.resource_mirror m
-		    SET parent_project_id = COALESCE((SELECT project_id FROM chain), ''),
-		        parent_account_id = COALESCE((SELECT account_id FROM chain), ''),
-		        updated_at        = now()
-		  FROM chain
-		  WHERE m.object_type = $1
-		    AND m.object_id   = $2
-		    -- Идемпотентность: починенную строку оператор не трогает.
-		    AND m.parent_project_id = ''
-		    AND m.parent_account_id = ''
-		    -- Выводить должно быть ИЗ ЧЕГО: цепь без предков вида project/account
-		    -- родителя не даёт, и запись пустых колонок поверх пустых была бы
-		    -- ложным «починено».
-		    AND (chain.project_id IS NOT NULL OR chain.account_id IS NOT NULL)`,
-		objectType, objectID,
-	)
+// Edges use the model type, while a live external mirror uses the catalog
+// dotted type. The fallback keeps legacy mirror keys stored in model form.
+const orphanMirrorEdgeTypeSQL = `COALESCE((SELECT c.object_type FROM ONLY kaname.catalog_resource c
+ WHERE c.dotted=m.object_type AND c.live),m.object_type)`
+
+// ForOwnerRepair returns the same census with repair enabled for the genuine
+// migration-owner login. Startup obtains neither this adapter nor its writer.
+func (a *OrphanMirrorAdapter) ForOwnerRepair(ctx context.Context) (*OrphanMirrorAdapter, error) {
+	if err := requireOrphanMirrorOwner(ctx, a.pool); err != nil {
+		return nil, err
+	}
+	return &OrphanMirrorAdapter{pool: a.pool, logger: a.logger, ownerRepair: true}, nil
+}
+
+func requireOrphanMirrorOwner(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) error {
+	var genuineLogin bool
+	if err := db.QueryRow(ctx, `SELECT session_user=current_user AND current_setting('role') IN ('none',session_user)
+ FROM kaname.authority_protocol_require_owner()`).Scan(&genuineLogin); err != nil {
+		return fmt.Errorf("orphan-mirror repair requires the migration owner: %w", err)
+	}
+	if !genuineLogin {
+		return fmt.Errorf("orphan-mirror repair requires the migration owner LOGIN")
+	}
+	return nil
+}
+
+func (r orphanMirrorOwnerSession) RepairMirrorParentFromChain(ctx context.Context, objectType, objectID string) (repaired bool, err error) {
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return false, fmt.Errorf("orphan-mirror sweep: repair parent from chain: %w", err)
+		return false, err
+	}
+	defer func() { err = errors.Join(err, rollbackInstallation(ctx, tx)) }()
+	if err := requireOrphanMirrorOwner(ctx, tx); err != nil {
+		return false, err
+	}
+	var phase, model, catalog, projector string
+	var contract int
+	if err := tx.QueryRow(ctx, `SELECT i.phase,COALESCE(i.model_id,''),COALESCE(i.catalog_id,''),
+ COALESCE(i.projector_version,''),c.required_contract
+ FROM ONLY kaname.authority_semantic_identity i CROSS JOIN ONLY kaname.authority_writer_contract c
+ WHERE i.singleton AND c.singleton`).Scan(&phase, &model, &catalog, &projector, &contract); err != nil {
+		return false, err
+	}
+	switch phase {
+	case "uninitialized":
+		// Keep the compatibility barrier ahead of the registration writer lock.
+		if _, err := tx.Exec(ctx, `SELECT kaname.authority_protocol_attestation()`); err != nil {
+			return false, err
+		}
+	case "prepared", "active":
+		enter := `SELECT kaname.authority_protocol_enter_typed_v2(
+ 'global',ARRAY[]::text[],'[]'::jsonb,'resource',$1,$2,$3,'participant')`
+		if contract == 2 {
+			enter = `SELECT kaname.authority_protocol_enter_typed_v3(
+ 'global',ARRAY[]::text[],'[]'::jsonb,'resource',$1,$2,$3,'participant')`
+		}
+		if _, err := tx.Exec(ctx, enter, model, catalog, projector); err != nil {
+			return false, err
+		}
+	default:
+		return false, kaname.ErrSemanticIdentityUnavailable
+	}
+	if _, err := tx.Exec(ctx, registrationWriterLockSQL); err != nil {
+		return false, err
+	}
+	// Read the closest stored project and account in the same statement as
+	// the conditional UPDATE. The operation changes only the missing columns.
+	tag, err := tx.Exec(ctx, `WITH chain AS (
+ SELECT
+  (SELECT e.parent_id FROM ONLY kaname.resource_parent_edge e
+   WHERE e.object_type=`+orphanMirrorEdgeTypeSQL+` AND e.object_id=m.object_id AND e.parent_type='project'
+   ORDER BY e.depth LIMIT 1) AS project_id,
+  (SELECT e.parent_id FROM ONLY kaname.resource_parent_edge e
+   WHERE e.object_type=`+orphanMirrorEdgeTypeSQL+` AND e.object_id=m.object_id AND e.parent_type='account'
+   ORDER BY e.depth LIMIT 1) AS account_id
+ FROM ONLY kaname.resource_mirror m WHERE m.object_type=$1 AND m.object_id=$2
+ )
+ UPDATE ONLY kaname.resource_mirror m
+ SET parent_project_id=COALESCE(chain.project_id,''),parent_account_id=COALESCE(chain.account_id,''),updated_at=now()
+ FROM chain WHERE m.object_type=$1 AND m.object_id=$2
+ AND m.parent_project_id='' AND m.parent_account_id=''
+ AND (chain.project_id IS NOT NULL OR chain.account_id IS NOT NULL)`, objectType, objectID)
+	if err != nil {
+		return false, fmt.Errorf("orphan-mirror repair: %w", err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
 }

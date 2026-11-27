@@ -148,6 +148,9 @@ func (w *humanSessionWriter) ConsumeRecoveryCode(ctx context.Context, userID dom
 		return domain.RecoveryCode{}, false, mapErr(err, "RecoveryCode.Consume", string(userID))
 	}
 	out.ConsumedAt = &consumedAt
+	if w.personal != nil && w.personal.branch == "recovery" && w.personal.user == userID {
+		w.personal.credential = digest
+	}
 	return out, true, nil
 }
 

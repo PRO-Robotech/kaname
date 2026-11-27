@@ -7,34 +7,74 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
+	"slices"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
 type resourceChildBodyValues struct {
-	Outcome       string            `json:"outcome"`
-	SourceVersion time.Time         `json:"source_version"`
-	TransactionAt time.Time         `json:"transaction_at"`
-	DecisionAt    time.Time         `json:"decision_at"`
-	Commands      []json.RawMessage `json:"commands"`
-	Certificate   struct {
-		Action     int                   `json:"action"`
-		ModelType  string                `json:"model_type"`
-		ObjectType string                `json:"object_type"`
-		ObjectID   string                `json:"object_id"`
-		Tuple      service.RelationTuple `json:"tuple"`
-		Command    struct {
-			DottedType      string            `json:"dotted_type"`
-			ObjectID        string            `json:"object_id"`
-			ParentProjectID string            `json:"parent_project_id"`
-			ParentAccountID string            `json:"parent_account_id"`
-			ParentChain     []string          `json:"parent_chain"`
-			Labels          map[string]string `json:"labels"`
-			SourceVersion   time.Time         `json:"source_version"`
-		} `json:"command"`
-	} `json:"certificate"`
+	Outcome       string                         `json:"outcome"`
+	SourceVersion time.Time                      `json:"source_version"`
+	TransactionAt time.Time                      `json:"transaction_at"`
+	DecisionAt    time.Time                      `json:"decision_at"`
+	Commands      []json.RawMessage              `json:"commands"`
+	Certificate   resourceChildCreateCertificate `json:"certificate"`
+}
+
+type resourceChildCreateCertificate struct {
+	Action              int                      `json:"action"`
+	ModelType           string                   `json:"model_type"`
+	ObjectType          string                   `json:"object_type"`
+	ObjectID            string                   `json:"object_id"`
+	Tuple               service.RelationTuple    `json:"tuple"`
+	Hierarchies         []domain.ParentHierarchy `json:"hierarchies"`
+	OldScopes           []domain.ContainerScope  `json:"old_scopes"`
+	NewScopes           []domain.ContainerScope  `json:"new_scopes"`
+	InitialAccessLabels map[string]string        `json:"initial_access_labels"`
+	Command             struct {
+		DottedType      string            `json:"dotted_type"`
+		ObjectID        string            `json:"object_id"`
+		ParentProjectID string            `json:"parent_project_id"`
+		ParentAccountID string            `json:"parent_account_id"`
+		ParentChain     []string          `json:"parent_chain"`
+		Labels          map[string]string `json:"labels"`
+		AccessLabels    map[string]string `json:"access_labels"`
+		SourceVersion   time.Time         `json:"source_version"`
+	} `json:"command"`
+}
+
+func (s *resourceChildStage) checkCreateCertificate(c resourceChildCreateCertificate, intent resourceChildRegistrationIntent, version time.Time) error {
+	target, row := s.authorization.target, c.Command
+	if version.IsZero() || c.Action != int(kaname.ResourceDecisionRegister) || c.ModelType != s.catalog.identity.ObjectType ||
+		c.ObjectType != intent.ResourceType || c.ObjectID != intent.ResourceID ||
+		c.Tuple.User != target.ParentObject || c.Tuple.Relation != "parent" || c.Tuple.Object != target.ChildObject ||
+		row.DottedType != intent.ResourceType || row.ObjectID != intent.ResourceID || !row.SourceVersion.Equal(version) ||
+		len(row.ParentChain) == 0 || row.ParentChain[0] != target.ParentObject {
+		return kaname.ErrSourceUnconfirmed
+	}
+	return s.checkCreateProjection(c)
+}
+
+// Bind the selected SQL program to every branch and scope held by this
+// attempt. The first branch determines the physical mirror's scope and chain.
+func (s *resourceChildStage) checkCreateProjection(c resourceChildCreateCertificate) error {
+	if s == nil || !s.parentRegistered || s.childRegistered || len(s.hierarchies) == 0 || len(s.newScopes) == 0 ||
+		c.OldScopes == nil || !slices.Equal(c.OldScopes, s.oldScopes) || !slices.Equal(c.NewScopes, s.newScopes) ||
+		!slices.EqualFunc(c.Hierarchies, s.hierarchies, func(a, b domain.ParentHierarchy) bool {
+			return a.ProjectID == b.ProjectID && a.AccountID == b.AccountID && slices.Equal(a.Links, b.Links)
+		}) {
+		return kaname.ErrSourceUnconfirmed
+	}
+	first, row := s.hierarchies[0], c.Command
+	if row.ParentProjectID != first.ProjectID || row.ParentAccountID != first.AccountID || !slices.Equal(row.ParentChain, first.Links) ||
+		row.Labels == nil || len(row.Labels) != 0 || len(row.AccessLabels) != 0 || len(c.InitialAccessLabels) != 0 {
+		return kaname.ErrSourceUnconfirmed
+	}
+	return nil
 }
 
 // Тело принадлежит одной закрытой попытке. Последний пользовательский допуск
@@ -68,13 +108,26 @@ func (s *resourceChildStage) applyChildBody(ctx context.Context, tx *resourceDec
 	if !allowed {
 		return time.Time{}, childFinalDenied
 	}
+	selected, err := s.readChildGrantProjection(ctx, proposal, tx.owner, nil, true)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if selected.Outcome == "create" {
+		if err := s.grant.requireGrant(ctx, proposal, tx.owner, selected); err != nil {
+			return time.Time{}, err
+		}
+	}
 	var encoded []byte
-	if err := tx.QueryRow(ctx, `SELECT kaname.authority_child_registration_begin_body_v1($1::jsonb)`, proposal.intent).Scan(&encoded); err != nil {
+	if err := tx.QueryRow(ctx, childRegistrationEntryQuery, proposal.intent).Scan(&encoded); err != nil {
 		return time.Time{}, err
 	}
 	var values resourceChildBodyValues
 	if err := json.Unmarshal(encoded, &values); err != nil {
 		return time.Time{}, err
+	}
+	if values.Outcome != selected.Outcome || !values.DecisionAt.Equal(selected.DecisionAt) ||
+		!values.SourceVersion.Equal(selected.SourceVersion) {
+		return time.Time{}, kaname.ErrSourceUnconfirmed
 	}
 	switch values.Outcome {
 	case "create", "replay":
@@ -96,17 +149,16 @@ func (s *resourceChildStage) applyChildBody(ctx context.Context, tx *resourceDec
 		return time.Time{}, kaname.ErrSourceUnconfirmed
 	}
 	if values.Outcome == "replay" {
-		if len(values.Commands) != 0 {
+		if !s.childRegistered || len(values.Commands) != 0 {
 			return time.Time{}, kaname.ErrSourceUnconfirmed
 		}
 	} else {
 		certificate, row := values.Certificate, values.Certificate.Command
-		if certificate.Action != int(kaname.ResourceDecisionRegister) || certificate.ModelType != s.catalog.identity.ObjectType ||
-			certificate.ObjectType != intent.ResourceType || certificate.ObjectID != intent.ResourceID ||
-			certificate.Tuple.User != target.ParentObject || certificate.Tuple.Relation != "parent" || certificate.Tuple.Object != target.ChildObject ||
-			row.DottedType != intent.ResourceType || row.ObjectID != intent.ResourceID || !row.SourceVersion.Equal(values.SourceVersion) ||
-			len(row.ParentChain) == 0 || row.ParentChain[0] != target.ParentObject || len(row.Labels) != 0 || len(values.Commands) == 0 {
+		if len(values.Commands) == 0 || selected.Certificate == nil || !reflect.DeepEqual(certificate, *selected.Certificate) {
 			return time.Time{}, kaname.ErrSourceUnconfirmed
+		}
+		if err := s.checkCreateCertificate(certificate, intent, values.SourceVersion); err != nil {
+			return time.Time{}, err
 		}
 		// Register обозначает только набор существующих direct-адаптеров.
 		// SQL intent остаётся child_registration с удостоверенным человеком.

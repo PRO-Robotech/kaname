@@ -41,6 +41,7 @@ func TestNativeBoundaryActualBindingCreateAndMissingQuestion(t *testing.T) {
 	allowed, err := (delegationNativeDoor{r: r}).Check(r.ctx, "user:"+actorID, "admin", "account:"+r.a)
 	require.NoError(t, err)
 	require.True(t, allowed)
+	seedBindingUpdateMethod(t, r, actorID, seed)
 	writers, err := kanamepg.NewGrantPolicyWriters(r.ctx, r.repo, r.bundle)
 	require.NoError(t, err)
 	ops := operations.NewRepo(r.runtime, "kaname")

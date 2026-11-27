@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -21,8 +22,11 @@ func TestInviteDecisionConfiguredNilDoesNotUseLegacyWriter(t *testing.T) {
 	for _, runner := range []InviteDecisionRunner{nil, typed} {
 		uc := NewInviteUserUseCase(nil, nil, nil).WithInviteDecisions(runner)
 		// Selection отказывает до repo/authz/operation даже при пустом вводе.
-		_, err := uc.Execute(context.Background(), InviteUserInput{})
+		inv, err := uc.Execute(t.Context(), InviteUserInput{})
 		require.Equal(t, codes.Unavailable, status.Code(err))
+		require.Nil(t, inv)
+		join, err := uc.CreateMembership(t.Context(), membershipapp.CreateInput{})
+		require.Equal(t, codes.Unavailable, status.Code(err))
+		require.Nil(t, join)
 	}
-	require.NoError(t, NewInviteUserUseCase(nil, nil, nil).validateInviteDecisionSelection())
 }

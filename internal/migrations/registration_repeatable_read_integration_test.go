@@ -187,7 +187,7 @@ func TestRegistrationRepeatableRead_CatalogGateHasNoSemanticEffects(t *testing.T
 	ctx, observer, raw, _ := registrationRRDB(t)
 	authoritycallbacks.AssertReviewedGraph(t, ctx, observer)
 	var before, after string
-	const snapshot = `SELECT jsonb_build_object('catalog',(SELECT to_jsonb(cr) FROM kaname.catalog_resource cr WHERE dotted='registry.registries'),'audit',(SELECT count(*) FROM kaname.audit_outbox),'reconcile',(SELECT count(*) FROM kaname.resource_reconcile_outbox),'authority',(SELECT to_jsonb(a) FROM kaname.authority_semantic_identity a),'protocol',(SELECT to_jsonb(p) FROM kaname.authority_writer_protocol p),'handoff',(SELECT count(*) FROM kaname.authority_bundle_handoff),'receipts',(SELECT count(*) FROM kaname.producer_source_receipt),'journal',(SELECT count(*) FROM kaname.fga_outbox))::text`
+	const snapshot = `SELECT jsonb_build_object('catalog',(SELECT to_jsonb(cr) FROM kaname.catalog_resource cr WHERE dotted='registry.registries'),'audit',(SELECT count(*) FROM kaname.audit_outbox),'reconcile',(SELECT count(*) FROM kaname.resource_reconcile_outbox),'authority',(SELECT to_jsonb(a) FROM kaname.authority_semantic_identity a),'protocol',(SELECT to_jsonb(p) FROM kaname.authority_writer_protocol p),'handoff',(SELECT count(*) FROM kaname.authority_bundle_handoff),'receipts',(SELECT count(*) FROM kaname.producer_source_receipt),'journal',(SELECT count(*) FROM kaname.fga_outbox),'binding_deletion',(SELECT count(*) FROM ONLY kaname.authority_binding_generation_deletion))::text`
 	require.NoError(t, observer.QueryRow(ctx, snapshot).Scan(&before))
 	_, err := raw.Exec(ctx, registrationRREdge, "rr-catalog-only", "registrationRR-P")
 	require.NoError(t, err)

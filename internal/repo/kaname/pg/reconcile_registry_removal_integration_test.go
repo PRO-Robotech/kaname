@@ -1,0 +1,154 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	"github.com/PRO-Robotech/kaname/internal/clients"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/fga_outbox"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+)
+
+func TestReconcileRegistryRemovalGen1UsesExactActiveClaims(t *testing.T) {
+	f := newResourceParticipantFixture(t, false)
+	ctx, pool := f.ctx, f.r.admin
+	const typ = "registry.repositories"
+	const id = "reg53eeeg3578y4ah0q9/team/app"
+	const ledgerOnlyID = "reg53eeeg3578y4ah0q9/team/ledger-only"
+	object, ledgerOnlyObject := "registry_repository:"+id, "registry_repository:"+ledgerOnlyID
+	subject := "user:" + f.member
+	revoked := domain.AccessBindingID(ids.NewID("acb"))
+
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { policyFixtureRollback(tx) })
+	_, err = tx.Exec(ctx, bindingset.With(`
+		INSERT INTO kaname.access_bindings
+			(id, subject_type, subject_id, role_id, resource_type, resource_id, scope, status, revoked_at, revocation_reason)
+		SELECT $2, subject_type, subject_id, role_id, resource_type, resource_id, scope, 'REVOKED', now(), 'REVOKE'
+		FROM kaname.access_bindings WHERE id=$1`), f.binding, revoked)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `
+		INSERT INTO kaname.access_binding_target_members (binding_id, role_id, rule_fp, object_type, object_id, verification_status)
+		SELECT b.id, b.role_id, x.rule_fp, x.typ, $4, x.status
+		FROM (VALUES ($1::text,'first',$3::text,'ACTIVE'), ($1,'second',$3,'ACTIVE'),
+			($1,'pending',$3,'PENDING_VERIFICATION'), ($1,'other-type','registry.registries','ACTIVE'),
+			($2::text,'history',$3,'ACTIVE')) AS x(binding_id, rule_fp, typ, status)
+		JOIN kaname.access_bindings b ON b.id=x.binding_id`, f.binding, revoked, typ, id)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `
+		INSERT INTO kaname.access_binding_emitted_tuples
+			(binding_id, source, member_object_type, member_object_id, fga_user, relation, object)
+		VALUES ($1,'member',$3,$4,$5,'viewer',$6), ($1,'member',$3,$4,$5,'editor',$6),
+			($1,'member',$3,$4,$5,'admin',$6), ($1,'member','registry.registries',$4,$5,'viewer',$6),
+			($1,'binding','','',$5,'editor',$6), ($2,'member',$3,$4,$5,'admin',$6),
+			($1,'member',$3,$7,$5,'viewer',$8)`, f.binding, revoked, typ, id, subject, object, ledgerOnlyID, ledgerOnlyObject)
+	require.NoError(t, err)
+	require.NoError(t, fga_outbox.EmitWriteTx(ctx, tx, []clients.RelationTuple{
+		{User: subject, Relation: "viewer", Object: object},
+		{User: subject, Relation: "editor", Object: object},
+		{User: subject, Relation: "admin", Object: object},
+		{User: subject, Relation: "viewer", Object: ledgerOnlyObject},
+	}))
+	require.NoError(t, tx.Commit(ctx))
+	seedMirrorRow(t, ctx, pool, "registry.registries", id, f.scene.Project, f.scene.Account, nil, time.Now())
+	require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(ctx, f.r.bundle))
+
+	engine := reconcile.New(kanamepg.NewReconcileAdapter(f.r.runtime, f.source), nil, f.source)
+	require.NoError(t, engine.WithObjectReconciler(f.engine))
+	count := func(query string, args ...any) int {
+		t.Helper()
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, query, args...).Scan(&n))
+		return n
+	}
+	removedMemberCount := func() int {
+		return count(`SELECT count(*) FROM kaname.access_binding_target_members
+			WHERE binding_id=$1 AND object_type=$2 AND object_id=$3 AND verification_status='ACTIVE'`, f.binding, typ, id)
+	}
+	removedClaimCount := func() int {
+		return count(`SELECT count(*) FROM kaname.access_binding_emitted_tuples
+			WHERE binding_id=$1 AND member_object_type=$2 AND member_object_id=$3`, f.binding, typ, id)
+	}
+	journalCount := func(eventType string) int {
+		return count(`SELECT count(*) FROM kaname.fga_outbox
+			WHERE event_type=$1 AND payload->>'object'=ANY($2)`, eventType, []string{object, ledgerOnlyObject})
+	}
+	require.Equal(t, 2, removedMemberCount())
+	require.Equal(t, 3, removedClaimCount())
+	require.Equal(t, 3, factsOn(t, ctx, pool, subject, "registry_repository", id))
+	writes, deletes := journalCount(fga_outbox.EventTypeWrite), journalCount(fga_outbox.EventTypeDelete)
+
+	// A re-registration owns GLOBAL while its new mirror is uncommitted. The
+	// deletion pass must wait and read the live mirror after that commit.
+	writer, err := f.beginner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { policyFixtureRollback(writer) })
+	_, err = writer.(pgx.Tx).Exec(ctx, `INSERT INTO kaname.resource_mirror
+		(object_type, object_id, parent_project_id, parent_account_id, source_version)
+		VALUES ($1,$2,$3,$4,statement_timestamp())`, typ, id, f.scene.Project, f.scene.Account)
+	require.NoError(t, err)
+	waitCtx, stopWait := context.WithTimeout(ctx, 10*time.Second)
+	defer stopWait()
+	outcome := make(chan error, 1)
+	go func() {
+		outcome <- engine.ReconcileRegistryRemoval(waitCtx, typ, id)
+	}()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS(
+			SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+			WHERE a.usename=$1 AND l.locktype='advisory' AND l.classid=1262569283::oid
+			  AND l.objid=0::oid AND NOT l.granted)`, f.r.role).Scan(&waiting)
+		return err == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, writer.Commit(ctx))
+	select {
+	case err := <-outcome:
+		require.NoError(t, err)
+	case <-waitCtx.Done():
+		t.Fatal(waitCtx.Err())
+	}
+	require.Equal(t, 2, removedMemberCount())
+	require.Equal(t, 3, removedClaimCount())
+	require.Equal(t, 3, factsOn(t, ctx, pool, subject, "registry_repository", id))
+	require.Equal(t, writes, journalCount(fga_outbox.EventTypeWrite))
+	require.Equal(t, deletes, journalCount(fga_outbox.EventTypeDelete))
+
+	withdrawal, err := f.beginner.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { policyFixtureRollback(withdrawal) })
+	_, err = withdrawal.(pgx.Tx).Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type=$1 AND object_id=$2`, typ, id)
+	require.NoError(t, err)
+	require.NoError(t, withdrawal.Commit(ctx))
+
+	require.NoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
+	require.Zero(t, removedMemberCount())
+	require.Zero(t, removedClaimCount())
+	require.Equal(t, 2, factsOn(t, ctx, pool, subject, "registry_repository", id), "the sibling and structural claim still hold their facts")
+	require.Zero(t, count(`SELECT count(*) FROM kaname.relation_fact
+		WHERE object_type='registry_repository' AND object_id=$1 AND subject=$2 AND relation='admin'`, id, subject))
+	require.Equal(t, 2, count(`SELECT count(*) FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_id=$2`, f.binding, id), "pending and sibling members remain")
+	require.Equal(t, 1, count(`SELECT count(*) FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_id=$2`, revoked, id))
+	require.Equal(t, 1, ledgerRowsOn(t, ctx, pool, revoked, object), "historical claims remain")
+
+	require.NoError(t, engine.ReconcileRegistryRemoval(ctx, typ, ledgerOnlyID))
+	require.Zero(t, ledgerRowsOn(t, ctx, pool, f.binding, ledgerOnlyObject))
+	require.Zero(t, factsOn(t, ctx, pool, subject, "registry_repository", ledgerOnlyID))
+	require.Equal(t, writes, journalCount(fga_outbox.EventTypeWrite))
+	require.Equal(t, deletes+2, journalCount(fga_outbox.EventTypeDelete))
+
+	require.NoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
+	require.NoError(t, engine.ReconcileRegistryRemoval(ctx, typ, ledgerOnlyID))
+	require.Equal(t, deletes+2, journalCount(fga_outbox.EventTypeDelete), "duplicate delivery has no effects")
+}

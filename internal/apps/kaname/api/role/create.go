@@ -14,6 +14,8 @@ import (
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
@@ -107,6 +109,9 @@ func (u *CreateRoleUseCase) Execute(ctx context.Context, r domain.Role) (*operat
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return nil, err
 	}
+	if len(r.AccessLabels) != 0 && !u.policy.accessLabelsAvailable() {
+		return nil, status.Error(codes.FailedPrecondition, "Protected accessLabels writer unavailable")
+	}
 	// kacho-iam#212: a custom role is EXACTLY ONE scope — account XOR project. System
 	// roles are seeded via migration, never via this RPC. The DB CHECK
 	// roles_definition_tier_xor is the backstop; this gives a friendly sync error first.
@@ -166,13 +171,16 @@ func (u *CreateRoleUseCase) Execute(ctx context.Context, r domain.Role) (*operat
 	if verr := validateRuleCatalog(r.Rules, r.IsSystem, facts); verr != nil {
 		return nil, shared.MapValidationErr(verr)
 	}
-	projection, cerr := facts.ProjectGrantRules(r.Rules, domain.PolicyOfRole(r.IsSystem, r.OwnerModule))
+	projection, cerr := u.policy.projectAdmissionRules(facts, r.Rules, domain.PolicyOfRole(r.IsSystem, r.OwnerModule))
 	if cerr != nil {
 		return nil, shared.MapValidationErr(cerr)
 	}
 	r.Permissions = projection.Permissions
 	if err := r.Validate(facts); err != nil {
 		return nil, shared.MapValidationErr(err)
+	}
+	if err := u.policy.checkMutationWriter(); err != nil {
+		return nil, err
 	}
 	held, err := heldNamesOf(ctx, u.keys, r.Rules)
 	if err != nil {
@@ -207,13 +215,9 @@ func (u *CreateRoleUseCase) Execute(ctx context.Context, r domain.Role) (*operat
 func (u *CreateRoleUseCase) doCreate(ctx context.Context, r domain.Role, actor string) (*anypb.Any, error) {
 	created, err := u.policy.run(ctx, u.repo, r, true, true,
 		func(ctx context.Context, w Writer) (domain.Role, error) {
-			facts, ferr := writerRoleFacts(ctx, w, u.cat)
-			if ferr != nil {
-				return domain.Role{}, ferr
-			}
-			projection, perr := facts.ProjectGrantRules(r.Rules, domain.PolicyOfRole(r.IsSystem, r.OwnerModule))
+			projection, perr := projectWriterRoleRules(ctx, w, r, u.cat)
 			if perr != nil {
-				return domain.Role{}, shared.MapValidationErr(perr)
+				return domain.Role{}, perr
 			}
 			if perr = checkGrantReferences(ctx, w, r, projection.Capabilities, true, u.referencePlans); perr != nil {
 				return domain.Role{}, perr
@@ -279,17 +283,8 @@ func (u *CreateRoleUseCase) doCreate(ctx context.Context, r domain.Role, actor s
 			}); aerr != nil {
 				return domain.Role{}, aerr
 			}
-			// FGA role→account hierarchy parent-pointer intent co-committed in the
-			// SAME writer-tx (запрет #10). Under the FLAT rights model (Contract-A)
-			// this `account:<acc>#account@iam_role:<id>` pointer no longer grants
-			// access by itself — the `<rel> from account` ACCESS cascade on iam_role
-			// was removed. It is retained as the hierarchy/ownership lineage edge; the
-			// owner's (and creator's) ACTUAL admin/v_* access on this role is
-			// MATERIALIZED per-object by the reconciler (see the reconcile-event emit
-			// below), not derived from this pointer.
-			//
-			// kacho-iam#212: ONLY account-scoped roles get this pointer (the iam_role type has a
-			// single `account` hierarchy relation, no `project` ancestor).
+			// The canonical iam_role model derives super_admin from account.admin.
+			// Account-scoped roles acquire this edge atomically with their row.
 			if inserted.AccountID != "" {
 				if ferr := w.EmitFGARelationWrite(ctx, []service.RelationTuple{
 					{User: "account:" + string(inserted.AccountID), Relation: "account", Object: "iam_role:" + string(inserted.ID)},
@@ -297,16 +292,7 @@ func (u *CreateRoleUseCase) doCreate(ctx context.Context, r domain.Role, actor s
 					return domain.Role{}, ferr
 				}
 			}
-			// rbac-contract-a-fix (forward-mat, C-01b): co-commit a reconcile event in
-			// the SAME writer-tx (ban #10) so the γ reconciler re-evaluates the owner
-			// `*.*` (and any other ARM_ANCHOR/ARM_NAMES) binding against this brand-new
-			// role and materializes the per-object admin/v_* tuple on iam_role:<id> —
-			// the access the flat model's removed `from account` cascade no longer
-			// derives. The event re-uses the mirror.upsert literal (the worker keys on
-			// object_type/object_id, not the event type). nil-safe by construction
-			// (EmitReconcileEvent is a plain outbox INSERT). Drained worker →
-			// ReconcileObject("iam.role", id) → IAMDirectSelectorBindingsMatchingObject
-			// finds the owner binding (arm='anchor') → full recompute materializes it.
+			// The reconcile worker also materializes existing object selectors on the new role.
 			if rerr := w.EmitReconcileEvent(ctx, shared.ReconcileEventUpsert, "iam.role", string(inserted.ID)); rerr != nil {
 				return domain.Role{}, rerr
 			}

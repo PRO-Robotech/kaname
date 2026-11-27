@@ -1,0 +1,204 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg_test
+
+import (
+	"context"
+	"log/slog"
+	"testing"
+
+	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
+	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/service"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func TestFullProjectCreatePublicHeldGrant(t *testing.T) {
+	var pool *pgxpool.Pool
+	var diagnostic *roleMutationDiagnostic
+	w := sevenCRUDPublicFixture(t, "project.create", "", func(w *sevenCRUDPublicWorld) {
+		pool, _, diagnostic = roleActorFiniteLogin(t, w.r)
+	})
+	roleWriters := groupCreationRoleWriters(t, w.r, w.full, pool)
+	source := rolePolicyCatalog(t, w.r)
+	policy, err := kanamepg.NewGrantPolicyWriters(w.ctx, w.full, w.r.bundle)
+	require.NoError(t, err)
+	engine := projectCreationGrantReconciler(t, w)
+
+	role := domain.Role{AccountID: domain.AccountID(w.r.a), Name: "project_prospective_reader",
+		Rules: domain.Rules{{Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}, MatchLabels: map[string]string{"team": "blue"}}}}
+	roleUC := roleapp.NewCreateRoleUseCase(w.full, w.ops, source).
+		WithRoleAuthorityWriter(&finiteRoleWriterDiagnostic{RolePolicyWriters: roleWriters, diagnostic: diagnostic})
+	owner := declarerCtx(w.ctx, w.owner)
+	roleOp, err := roleUC.Execute(owner, role)
+	roleDone := sevenCRUDResult(t, w, roleOp, err, codes.OK)
+	var roleMetadata iamv1.CreateRoleMetadata
+	require.NoError(t, roleDone.Metadata.UnmarshalTo(&roleMetadata))
+	require.NotEmpty(t, roleMetadata.GetRoleId())
+
+	holder := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.actor)}
+	bindingUC := bindingapp.NewCreateAccessBindingUseCase(w.full, w.ops, source).
+		WithBindingDecisions(policy).WithReconciler(engine).WithRelationStore(w.door, slog.Default())
+	bindingOp, err := bindingUC.Execute(owner, domain.AccessBinding{
+		RoleID: domain.RoleID(roleMetadata.GetRoleId()), Scope: domain.ScopeAccount, ResourceType: "account", ResourceID: w.r.a,
+		Subjects: []domain.Subject{holder}, Target: domain.AccessTarget{AllInScope: true},
+	})
+	sevenCRUDResult(t, w, bindingOp, err, codes.OK)
+	var bindingID domain.AccessBindingID
+	require.NoError(t, w.r.runtime.QueryRow(w.ctx, `SELECT id FROM kaname.access_bindings
+		WHERE role_id=$1 AND resource_type='account' AND resource_id=$2 AND status='ACTIVE' AND grant_capability_version=1`,
+		roleMetadata.GetRoleId(), w.r.a).Scan(&bindingID))
+
+	// Both callers reach the method. The held account owner can approve the
+	// new project effects, including the selected reader and inheritance.
+	for _, actor := range []string{w.actor, w.owner} {
+		allowed, err := w.door.Check(w.ctx, "user:"+actor, "editor", "account:"+w.r.a)
+		require.NoError(t, err)
+		require.True(t, allowed)
+	}
+	req := &iamv1.CreateProjectRequest{AccountId: w.r.a, Name: "held-project-grant", Labels: map[string]string{"team": "blue"}}
+	before := sevenCRUDSnapshot(t, w)
+	denied := createProjectWithHeldGrant(t, w, req, w.actor, codes.PermissionDenied)
+	require.Equal(t, before, sevenCRUDSnapshot(t, w))
+	require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.projects WHERE id=$1`, denied))
+
+	id := createProjectWithHeldGrant(t, w, req, w.owner, codes.OK)
+	w.actor = w.owner
+	sevenCRUDCommitted(t, w, "iam.project.created", "project", "iam.project", id)
+	sevenCRUDFact(t, w, "account:"+w.r.a, "account", "project:"+id, true)
+	sevenCRUDFact(t, w, "cluster:"+domain.ClusterSingletonID, "cluster", "project:"+id, true)
+	assertProjectCreationHolder(t, w, engine, bindingID, id, string(holder.ID))
+}
+
+func TestFullProjectCreatePublicClusterHeldGrant(t *testing.T) {
+	var clusterBinding domain.AccessBindingID
+	cluster := domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}
+	w := sevenCRUDPublicFixture(t, "project.create", "", func(world *sevenCRUDPublicWorld) {
+		r := world.r
+		// Bootstrap the cluster source and built-in role before the runtime
+		// LOGIN is activated. The requests under test run on the signed login.
+		seedClusterAdmin(t, r.ctx, r.admin, domain.UserID(world.actor))
+		seed, err := lifecycleOwner(r).Writer(r.ctx)
+		require.NoError(t, err)
+		defer policyFixtureRollback(seed)
+		require.NoError(t, seed.EmitFGARelationWrite(r.ctx, []service.RelationTuple{
+			{User: "user:" + world.actor, Relation: "system_admin", Object: "cluster:" + cluster.ID},
+		}))
+		require.NoError(t, seed.Commit(r.ctx))
+		clusterBinding = scopedGroupLifecycleBinding(t, r, cluster, world.outsider, "project-creation-cluster-reader", domain.Rule{
+			Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}, MatchLabels: map[string]string{"team": "blue"},
+		})
+	})
+	for _, actor := range []string{w.owner, w.actor} {
+		allowed, err := w.door.Check(w.ctx, "user:"+actor, "editor", "account:"+w.r.a)
+		require.NoError(t, err)
+		require.True(t, allowed)
+	}
+	matching := &iamv1.CreateProjectRequest{AccountId: w.r.a, Name: "held-cluster-project-grant", Labels: map[string]string{"team": "blue"}}
+	before := sevenCRUDSnapshot(t, w)
+	denied := createProjectWithHeldGrant(t, w, matching, w.owner, codes.PermissionDenied)
+	require.Equal(t, before, sevenCRUDSnapshot(t, w))
+	require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.projects WHERE id=$1`, denied))
+
+	// Once the selector is out of scope, the account owner can authorize the
+	// existing ancestor effects. The same matching shape needs cluster Grant.
+	nonmatching := &iamv1.CreateProjectRequest{AccountId: w.r.a, Name: "held-cluster-project-nonmatch", Labels: map[string]string{"team": "green"}}
+	withoutHolder := createProjectWithHeldGrant(t, w, nonmatching, w.owner, codes.OK)
+	allowed, err := w.door.Check(w.ctx, "user:"+w.outsider, "v_get", "project:"+withoutHolder)
+	require.NoError(t, err)
+	require.False(t, allowed)
+	id := createProjectWithHeldGrant(t, w, matching, w.actor, codes.OK)
+	sevenCRUDCommitted(t, w, "iam.project.created", "project", "iam.project", id)
+	assertProjectCreationHolder(t, w, projectCreationGrantReconciler(t, w), clusterBinding, id, w.outsider)
+}
+
+func createProjectWithHeldGrant(t *testing.T, w sevenCRUDPublicWorld, req *iamv1.CreateProjectRequest, actor string, code codes.Code) string {
+	t.Helper()
+	handler := projectapp.NewHandler(projectapp.NewCreateProjectUseCase(w.full, w.ops).
+		WithProjectCreateWriter(tracedProjectCreation{ProjectCreateWriterFactory: w.factory, test: t}), nil, nil, nil, nil)
+	op, err := handler.Create(declarerCtx(w.ctx, actor), req)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	done := awaitOperation(t, w.ctx, w.ops, op.GetId())
+	var metadata iamv1.CreateProjectMetadata
+	require.NoError(t, done.Metadata.UnmarshalTo(&metadata))
+	require.NotEmpty(t, metadata.GetProjectId())
+	if code == codes.OK {
+		require.Nil(t, done.Error)
+		require.NotNil(t, done.Response)
+	} else {
+		require.NotNil(t, done.Error)
+		require.Equal(t, code, status.FromProto(done.Error).Code())
+		require.Contains(t, done.Error.Message, "Grant authority denied")
+		require.Nil(t, done.Response)
+	}
+	return metadata.GetProjectId()
+}
+
+type tracedProjectCreation struct {
+	kaname.ProjectCreateWriterFactory
+	test *testing.T
+}
+
+func (w tracedProjectCreation) ExecutePreparedWrite(ctx context.Context, open func(context.Context) (kaname.Writer, error), action func(context.Context, kaname.Writer) error) error {
+	executor, ok := w.ProjectCreateWriterFactory.(kaname.PreparedWriteExecutor)
+	if !ok {
+		w.test.Error("FULL Project.Create fixture requires a prepared transaction executor")
+		return kaname.ErrInvalidAuthorityFencePlan
+	}
+	err := executor.ExecutePreparedWrite(ctx, open, action)
+	if err != nil {
+		w.test.Logf("FULL Project.Create transaction: %v", err)
+	}
+	return err
+}
+
+// Project.Create holds the real built-in role projection of the owner binding
+// installed by sevenCRUDSeedAccount. Run the startup seed before activation.
+func projectCreationSeedOwnerProjection(t *testing.T, r protocolRig) {
+	t.Helper()
+	facts := rolePolicyCatalog(t, r).Facts()
+	require.NoError(t, seed.SyncAllSystemRoleSelectorsWithFacts(r.ctx, r.admin, facts))
+	census, err := seed.ReseedSystemRoleVerbs(r.ctx, lifecycleOwner(r), r.admin, facts, nil)
+	require.NoError(t, err)
+	require.True(t, census.Completed)
+}
+
+func projectCreationGrantReconciler(t *testing.T, w sevenCRUDPublicWorld) *reconcile.Reconciler {
+	t.Helper()
+	source := rolePolicyCatalog(t, w.r)
+	membership, err := kanamepg.NewGroupMembershipParticipant(w.ctx, w.full, w.r.bundle)
+	require.NoError(t, err)
+	stages, err := membership.NewBindingStageParticipant(w.ctx, slog.Default())
+	require.NoError(t, err)
+	resource, err := kanamepg.NewResourceObjectParticipant(w.ctx, w.full, w.r.bundle)
+	require.NoError(t, err)
+	objects, err := resource.NewObjectReconciler(slog.Default())
+	require.NoError(t, err)
+	engine := reconcile.New(kanamepg.NewReconcileAdapter(w.r.runtime, source), slog.Default(), source)
+	require.NoError(t, engine.WithStagedBindingReconciler(stages))
+	require.NoError(t, engine.WithObjectReconciler(objects))
+	return engine
+}
+
+func assertProjectCreationHolder(t *testing.T, w sevenCRUDPublicWorld, engine *reconcile.Reconciler, binding domain.AccessBindingID, id, holder string) {
+	t.Helper()
+	require.NoError(t, engine.ReconcileObjectForwardNoStale(w.ctx, "iam.project", id))
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.access_binding_emitted_tuples
+		WHERE binding_id=$1 AND member_object_type='iam.project' AND member_object_id=$2 AND fga_user=$3
+		AND relation='v_get' AND object='project:'||$2`, binding, id, "user:"+holder))
+	allowed, err := w.door.Check(w.ctx, "user:"+holder, "v_get", "project:"+id)
+	require.NoError(t, err)
+	require.True(t, allowed)
+}

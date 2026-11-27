@@ -3,11 +3,19 @@
 
 package shared
 
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
+)
+
 // reconcile_event.go — app-layer reconcile-event type literals.
 //
 // The γ reconciler-worker drains kaname.resource_reconcile_outbox and re-evaluates
-// the bindings that reference the changed object (ReconcileObject keys on
-// object_type/object_id — it does NOT branch on the event type). So an IAM-OWN
+// the bindings that reference the changed object. External mirror deletions use
+// the remove-only pass. An IAM-OWN
 // resource CHANGE (label-update OR a brand-new resource that must forward-materialize
 // under an owner `*.*` binding, rbac-contract-a-fix) re-uses the SAME "mirror.upsert"
 // literal the β mirror-change path uses — there is no separate "created" type.
@@ -24,3 +32,29 @@ const (
 	// of any materialized member referencing it.
 	ReconcileEventDelete = "mirror.delete"
 )
+
+// IsRegistryRemovalType identifies the two canonical Registry mirror types.
+func IsRegistryRemovalType(objectType string) bool {
+	return objectType == "registry.registries" || objectType == "registry.repositories"
+}
+
+var ErrRegistryRemovalReconcilerAbsent = errors.New("Registry removal reconciler is absent")
+
+// RegistryRemovalReconciler processes a Registry mirror deletion after commit.
+type RegistryRemovalReconciler interface {
+	ReconcileRegistryRemoval(ctx context.Context, objectType, objectID string) error
+}
+
+// IsExternalRemovalType recognizes an external mirror coordinate. The writer
+// resolves the exact catalog identity before applying signed effects.
+func IsExternalRemovalType(objectType string) bool {
+	module, resource, dotted := strings.Cut(objectType, ".")
+	return dotted && module != "" && resource != "" && !strings.Contains(resource, ".") &&
+		domain.FeedSourceForType(objectType) == domain.FeedMirror
+}
+
+var ErrExternalRemovalReconcilerAbsent = errors.New("external removal reconciler is absent")
+
+type ExternalRemovalReconciler interface {
+	ReconcileExternalRemoval(ctx context.Context, objectType, objectID string) error
+}

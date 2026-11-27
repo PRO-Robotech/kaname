@@ -7,6 +7,8 @@ package role
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -50,6 +52,9 @@ func (h *Handler) Create(ctx context.Context, req *iamv1.CreateRoleRequest) (*op
 	if len(req.GetPermissions()) > 0 { //nolint:staticcheck // A-02: deprecated field read solely to reject it
 		return nil, shared.InvalidArg("permissions", "Illegal argument permissions (compiled/output-only)")
 	}
+	if len(req.GetAccessLabels()) != 0 && (h.create == nil || !h.create.policy.accessLabelsAvailable()) {
+		return nil, shared.RejectAccessLabelsWrite(req.GetAccessLabels(), nil)
+	}
 	if err := refuseNestedRulesOnInput(req.GetRules()); err != nil {
 		return nil, err
 	}
@@ -65,12 +70,38 @@ func (h *Handler) Create(ctx context.Context, req *iamv1.CreateRoleRequest) (*op
 }
 
 func (h *Handler) Update(ctx context.Context, req *iamv1.UpdateRoleRequest) (*operationpb.Operation, error) {
+	paths := req.GetUpdateMask().GetPaths()
+	const movePath = "access_label_selector_move"
+	if move := req.GetAccessLabelSelectorMove(); move != nil || slices.Contains(paths, movePath) {
+		if !slices.Equal(paths, []string{movePath}) || req.GetResourceVersion() == "" ||
+			req.GetName() != "" || req.GetDescription() != "" || len(req.GetPermissions()) != 0 ||
+			len(req.GetRules()) != 0 || len(req.GetLabels()) != 0 || len(req.GetAccessLabels()) != 0 {
+			return nil, status.Error(codes.InvalidArgument, "Selector move requires its exact mask, role version and positions")
+		}
+		moves, err := roleSelectorMovePositions(move)
+		if err != nil {
+			return nil, err
+		}
+		op, err := h.update.Execute(ctx, UpdateRoleInput{
+			ID: domain.RoleID(req.GetRoleId()), UpdateMask: []string{"rules"},
+			ResourceVersion: req.GetResourceVersion(), SelectorMoves: moves,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return shared.OperationToProto(op), nil
+	}
+	if (shared.AccessLabelsMaskRequested(paths) || (len(paths) == 0 && len(req.GetAccessLabels()) != 0)) &&
+		(h.update == nil || !h.update.policy.accessLabelsAvailable()) {
+		return nil, shared.RejectAccessLabelsWrite(req.GetAccessLabels(), paths)
+	}
 	if err := refuseNestedRulesOnInput(req.GetRules()); err != nil {
 		return nil, err
 	}
 	in := UpdateRoleInput{
 		ID:              domain.RoleID(req.GetRoleId()),
 		ResourceVersion: req.GetResourceVersion(),
+		AccessLabels:    labelsFromProto(req.GetAccessLabels()),
 	}
 	if name := req.GetName(); name != "" {
 		n := domain.RoleName(name)
@@ -183,8 +214,9 @@ func roleFromCreateReq(req *iamv1.CreateRoleRequest) (domain.Role, error) {
 		Rules:       rulesFromProto(req.GetRules()),
 		// labels — own-resource метки самого ресурса Role (T3.3); НЕ путать с
 		// Rule.MatchLabels (object-selector внутри правила).
-		Labels:   labelsFromProto(req.GetLabels()),
-		IsSystem: false,
+		Labels:       labelsFromProto(req.GetLabels()),
+		AccessLabels: labelsFromProto(req.GetAccessLabels()),
+		IsSystem:     false,
 	}
 	// redesign-2026 F4: definitionTier is the canonical scope input; when set it
 	// supersedes the legacy account_id/project_id pair. Pre-Phase-0 tierType is
@@ -201,17 +233,17 @@ func roleFromCreateReq(req *iamv1.CreateRoleRequest) (domain.Role, error) {
 	return r, nil
 }
 
-// rulesFromProto maps the authored proto rules into domain.Rule, preserving the
-// selector arm (resource_names XOR match_labels). Empty input → empty slice.
+// rulesFromProto сохраняет обычный или защищённый селектор авторского правила.
 func rulesFromProto(in []*iamv1.Rule) domain.Rules {
 	out := make(domain.Rules, 0, len(in))
 	for _, r := range in {
 		out = append(out, domain.Rule{
-			Module:        r.GetModule(),
-			Resources:     append([]string(nil), r.GetResources()...),
-			Verbs:         append([]string(nil), r.GetVerbs()...),
-			ResourceNames: append([]string(nil), r.GetResourceNames()...),
-			MatchLabels:   r.GetMatchLabels(),
+			Module:            r.GetModule(),
+			Resources:         append([]string(nil), r.GetResources()...),
+			Verbs:             append([]string(nil), r.GetVerbs()...),
+			ResourceNames:     append([]string(nil), r.GetResourceNames()...),
+			MatchLabels:       r.GetMatchLabels(),
+			MatchAccessLabels: maps.Clone(r.GetMatchAccessLabels()),
 		})
 	}
 	return out
@@ -253,6 +285,7 @@ func refuseNestedRulesOnInput(rules []*iamv1.Rule) error {
 		// форме: объявляет его только манифест модуля, а роль аккаунта, несущая
 		// его, вела бы «созданное субъектом» по правилу, которое автор аккаунта мог
 		// не понять (§8 В6).
+		// Пустая подстановка селектора расширила бы правило до всей области.
 		if r.GetCreatedBySubject() {
 			return shared.InvalidArg(fmt.Sprintf("rules[%d].createdBySubject", i), textCreatorRulesNotOnInput)
 		}

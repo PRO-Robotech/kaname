@@ -42,6 +42,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,9 +56,12 @@ import (
 )
 
 // newOrphanMirrorSweeper собирает проход над пулом.
-func newOrphanMirrorSweeper(pool *pgxpool.Pool) *seed.OrphanMirrorSweeper {
+func newOrphanMirrorSweeper(t *testing.T, pool *pgxpool.Pool) *seed.OrphanMirrorSweeper {
+	t.Helper()
+	store, err := kanamepg.NewOrphanMirrorAdapter(pool).ForOwnerRepair(context.Background())
+	require.NoError(t, err)
 	return seed.NewOrphanMirrorSweeper(
-		kanamepg.NewOrphanMirrorAdapter(pool),
+		store,
 		seed.OrphanMirrorConfig{MaxRowsPerRun: 100},
 	)
 }
@@ -156,7 +160,7 @@ func TestOrphanMirrorSweep_01_NamesTheOrphanAndRepairsItFromTheChain(t *testing.
 	// положительный контроль: строка С родителем — проход её не трогает
 	insertMirrorRow(t, ctx, pool, "vpc_network", "net-healthy-01", "prj-healthy", "acc-healthy")
 
-	res, err := newOrphanMirrorSweeper(pool).RunOnce(ctx)
+	res, err := newOrphanMirrorSweeper(t, pool).RunOnce(ctx)
 	require.NoError(t, err)
 	t.Log(res.Census())
 
@@ -196,7 +200,7 @@ func TestOrphanMirrorSweep_02_RowWithoutAChainIsLeftToTheOwner(t *testing.T) {
 
 	insertMirrorRow(t, ctx, pool, "vpc_network", "net-orphan-02", "", "")
 
-	res, err := newOrphanMirrorSweeper(pool).RunOnce(ctx)
+	res, err := newOrphanMirrorSweeper(t, pool).RunOnce(ctx)
 	require.NoError(t, err)
 	t.Log(res.Census())
 
@@ -229,7 +233,7 @@ func TestOrphanMirrorSweep_03_RowWithProjectOnlyIsNotAnOrphan(t *testing.T) {
 	_, prjID := seedAccountProjectForMirror(t, ctx, pool, "om03")
 	insertMirrorRow(t, ctx, pool, "vpc_network", "net-project-only-03", prjID, "")
 
-	res, err := newOrphanMirrorSweeper(pool).RunOnce(ctx)
+	res, err := newOrphanMirrorSweeper(t, pool).RunOnce(ctx)
 	require.NoError(t, err)
 	t.Log(res.Census())
 
@@ -261,7 +265,7 @@ func TestOrphanMirrorSweep_04_RowWithAccountOnlyIsNotAnOrphan(t *testing.T) {
 	accID, _ := seedAccountProjectForMirror(t, ctx, pool, "om04")
 	insertMirrorRow(t, ctx, pool, "vpc_network", "net-account-only-04", "", accID)
 
-	res, err := newOrphanMirrorSweeper(pool).RunOnce(ctx)
+	res, err := newOrphanMirrorSweeper(t, pool).RunOnce(ctx)
 	require.NoError(t, err)
 	t.Log(res.Census())
 
@@ -289,7 +293,7 @@ func TestOrphanMirrorSweep_05_RepairIsIdempotent(t *testing.T) {
 	insertMirrorRow(t, ctx, pool, "vpc_network", "net-orphan-05", "", "")
 	insertParentEdge(t, ctx, pool, "vpc_network", "net-orphan-05", "project", "prj-idem", 1)
 
-	sweeper := newOrphanMirrorSweeper(pool)
+	sweeper := newOrphanMirrorSweeper(t, pool)
 
 	first, err := sweeper.RunOnce(ctx)
 	require.NoError(t, err)
@@ -306,4 +310,69 @@ func TestOrphanMirrorSweep_05_RepairIsIdempotent(t *testing.T) {
 
 	project, _ := mirrorParents(t, ctx, pool, "vpc_network", "net-orphan-05")
 	assert.Equal(t, "prj-idem", project, "значение не сдвинулось от повтора")
+}
+
+func TestOrphanMirrorSweepProtectedStartupNeedsOwnerRepair(t *testing.T) {
+	for _, mode := range []string{"gen1-prepared", "gen1-active", "full-static", "full-published"} {
+		t.Run(mode, func(t *testing.T) {
+			r, owner := writerProtocolRigBeforePreparation(t)
+			ctx := r.ctx
+			const dotted, model, id = "vpc.network", "vpc_network", "net-orphan-protected"
+			const withoutChain = "net-000-without-chain"
+			account, project := seedAccountProjectForMirror(t, ctx, r.admin, "mirror-protected")
+			insertMirrorRow(t, ctx, r.admin, dotted, withoutChain, "", "")
+			insertMirrorRow(t, ctx, r.admin, dotted, id, "", "")
+			insertParentEdge(t, ctx, r.admin, model, id, "project", project, 1)
+			insertParentEdge(t, ctx, r.admin, model, id, "account", account, 2)
+			switch mode {
+			case "gen1-prepared", "gen1-active":
+				require.NoError(t, owner.PrepareAuthorityBundle(ctx, r.bundle))
+				if mode == "gen1-active" {
+					require.NoError(t, owner.ActivateAuthorityBundle(ctx, r.bundle))
+				}
+			case "full-static":
+				require.NoError(t, owner.StageFullAuthorityBundle(ctx, r.bundle))
+				require.NoError(t, owner.ActivateFullAuthorityBundle(ctx, r.bundle))
+			case "full-published":
+				_, err := owner.BootstrapCatalogPublication(ctx, r.bundle, nil)
+				require.NoError(t, err)
+			}
+
+			reader := kanamepg.NewOrphanMirrorAdapter(r.runtime)
+			startup := seed.NewOrphanMirrorSweeper(reader, seed.OrphanMirrorConfig{})
+			report, err := startup.RunOnce(ctx)
+			require.NoError(t, err)
+			require.Contains(t, report.NeedsOwnerRepair, seed.OrphanMirrorRow{ObjectType: dotted, ObjectID: id, RepairableFromChain: true})
+			require.Contains(t, report.LeftToOwner, seed.OrphanMirrorRow{ObjectType: dotted, ObjectID: withoutChain})
+			require.Zero(t, report.Repaired)
+			foundProject, foundAccount := mirrorParents(t, ctx, r.admin, dotted, id)
+			require.Empty(t, foundProject)
+			require.Empty(t, foundAccount)
+			_, err = reader.ForOwnerRepair(ctx)
+			var denied *pgconn.PgError
+			require.ErrorAs(t, err, &denied)
+			require.Equal(t, "42501", denied.Code)
+
+			// The census releases its lease before the first signed repair.
+			config := r.admin.Config()
+			config.MaxConns, config.MinConns = 1, 0
+			ownerPool, err := pgxpool.NewWithConfig(ctx, config)
+			require.NoError(t, err)
+			pgtest.ClosePoolAtEnd(t, ownerPool)
+			store, err := kanamepg.NewOrphanMirrorAdapter(ownerPool).ForOwnerRepair(ctx)
+			require.NoError(t, err)
+			sweep := seed.NewOrphanMirrorSweeper(store, seed.OrphanMirrorConfig{MaxRowsPerRun: 1})
+			repaired, err := sweep.RunOnce(ctx)
+			require.NoError(t, err)
+			require.True(t, repaired.Truncated)
+			require.Equal(t, 1, repaired.Repaired)
+			foundProject, foundAccount = mirrorParents(t, ctx, r.admin, dotted, id)
+			require.Equal(t, project, foundProject)
+			require.Equal(t, account, foundAccount)
+			again, err := sweep.RunOnce(ctx)
+			require.NoError(t, err)
+			require.Zero(t, again.Repaired)
+			require.Contains(t, again.LeftToOwner, seed.OrphanMirrorRow{ObjectType: dotted, ObjectID: withoutChain})
+		})
+	}
 }

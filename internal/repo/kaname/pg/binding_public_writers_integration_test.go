@@ -92,6 +92,7 @@ func TestBindingPublicActualCreateMetadataUpdateRevokeDelete(t *testing.T) {
 	template := bindingRow(t, r, seed)
 	// Реальная роль доступа к объекту выдачи сохраняет прежний v_delete method gate.
 	groupLifecycleBinding(t, r, r.a, owner, "binding_public_method", domain.Rule{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"get", "delete"}})
+	seedBindingUpdateMethod(t, r, owner, seed)
 	writers, err := kanamepg.NewGrantPolicyWriters(r.ctx, r.repo, r.bundle)
 	require.NoError(t, err)
 	staged := withdrawalParticipant(t, r, nil)

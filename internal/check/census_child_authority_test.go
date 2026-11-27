@@ -21,10 +21,12 @@ func TestChildRegistrationQuestionRequiresBoundServingPath(t *testing.T) {
 	const pg = "internal/repo/kaname/pg/"
 	for _, tc := range []struct{ name, file, before, after string }{
 		{"слушатель не подключён к публичной регистрации", "cmd/kaname/serve.go", "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo)", "_ = grpcSrv"},
-		{"композиция заполняет другой набор служб", "cmd/kaname/serve.go", "wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool)", "wireFullStartupServices(ctx, fullStartup, kanameRepo, another, pool)"},
+		{"композиция заполняет другой набор служб", "cmd/kaname/serve.go", "wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool, roleDependencies...)", "wireFullStartupServices(ctx, fullStartup, kanameRepo, another, pool, roleDependencies...)"},
+		{"в FULL передана другая зависимость роли", "cmd/kaname/serve.go", "svcs, pool, roleDependencies...)", "svcs, pool, foreignDependencies...)"},
 		{"публичный mount снят", "cmd/kaname/grpc_register.go", "iamv1.RegisterChildRegistrationServiceServer(srv, svcs.childRegistrationHandler)", "_ = svcs.childRegistrationHandler"},
 		{"чужой import mount", "cmd/kaname/grpc_register.go", `"github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"`, `"example.invalid/iam/v1"`},
-		{"подменён runner", "cmd/kaname/full_startup.go", "kanamepg.NewResourceDecisionRunner(ctx, repo, profile.bundle, svcs.resourceGate)", "kanamepg.NewOtherRunner(ctx, repo, profile.bundle, svcs.resourceGate)"},
+		{"подменён runner", "cmd/kaname/catalog_publication_reconcile.go", "runner, err := kanamepg.NewResourceDecisionRunner(ctx, repo, bundle, gate)", "runner, err := kanamepg.NewOtherRunner(ctx, repo, bundle, gate)"},
+		{"FULL потерял стража ресурса", "cmd/kaname/full_startup.go", "newFullResourceDecisionRunner(ctx, repo, profile.bundle, svcs.resourceGate, roleWriters)", "newFullResourceDecisionRunner(ctx, repo, profile.bundle, nil, roleWriters)"},
 		{"публикация теряет capability", "cmd/kaname/full_startup.go", "internaliamapp.NewUserChildRegistration(writers)", "internaliamapp.NewUserChildRegistration(otherRunner)"},
 		{"публикация теряет закреплённую редакцию", "cmd/kaname/catalog_publication_reconcile.go", "generation.resource.RunUserChildRegistration(pinned, in, principal)", "generation.resource.RunUserChildRegistration(ctx, in, principal)"},
 		{"иной capability", "cmd/kaname/full_startup.go", "internaliamapp.NewUserChildRegistration(resourceDecisions)", "internaliamapp.NewUserChildRegistration(otherRunner)"},
@@ -47,6 +49,9 @@ func TestChildRegistrationQuestionRequiresBoundServingPath(t *testing.T) {
 		{"результат права игнорируется", pg + "resource_child_authorization.go", "if !allowed {\n\t\treturn nil, childPermissionDenied\n\t}", "_ = allowed"},
 		{"изменён вопрос FINAL", pg + "resource_child_body.go", "target.ParentAction, target.ParentObject)", "target.ParentAction, target.ChildObject)"},
 		{"отказ FINAL остаётся обязательным", pg + "resource_child_body.go", "if !allowed {", "if allowed {"},
+		{"потеряна сверка источника Grant", pg + "resource_child_run.go", "stage.grant.captureIssuer(ctx, r.repo)", "stage.grant.captureOtherIssuer(ctx, r.repo)"},
+		{"создание не проверяет Grant", pg + "resource_child_body.go", `if selected.Outcome == "create" {`, `if selected.Outcome == "replay" {`},
+		{"изменено тело SQL", pg + "resource_child_grant_hold.go", "SELECT kaname.authority_child_registration_begin_body_v1($1::jsonb)", "SELECT kaname.authority_child_registration_body_unconfirmed($1::jsonb)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := string(corpus[tc.file])

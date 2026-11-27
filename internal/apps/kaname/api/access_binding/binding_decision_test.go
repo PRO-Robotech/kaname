@@ -62,7 +62,8 @@ func TestBindingDecisionActualWorkersDoNotFallbackAndKeepTypedSubjects(t *testin
 	require.Equal(t, b.Subjects, failure.binding.Subjects)
 	// Нулевой repo намеренно не пригоден: silent legacy fallback дал бы panic.
 	update := handler.update
-	_, err = update.doUpdate(ctx, "acb00000000000000001", true, false, true, domain.Labels{"purpose": "metadata"})
+	_, err = update.doUpdateRequest(ctx, kaname.BindingMetadataDecision{ID: "acb00000000000000001", ApplyDeletionProtection: true,
+		ApplyLabels: true, Labels: domain.Labels{"purpose": "metadata"}})
 	require.Error(t, err)
 	require.Equal(t, 2, failure.called)
 	require.False(t, failure.create)

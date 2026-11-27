@@ -52,6 +52,12 @@ type CapturedProducerPopulationReader interface {
 	CapturedProducerPopulation(context.Context, domain.Subject) (CapturedProducerPopulation, error)
 }
 
+// RecheckedProducerPopulationReader verifies the same captured receipt against
+// a separately exhausted current cohort under the final writer fence.
+type RecheckedProducerPopulationReader interface {
+	CurrentProducerPopulation(context.Context, CapturedProducerPopulation, domain.Subject, time.Time) (bool, error)
+}
+
 // Недостаточные захваченные положительные свидетельства означают Unknown, а не отсутствие полномочий.
 // Существующие исполнители целых попыток распознают маркер классификации и ограничивают повторы.
 var ErrCapturedProducerInsufficient = fmt.Errorf("captured producer lower bound insufficient: %w", ErrAuthorityClassificationChanged)

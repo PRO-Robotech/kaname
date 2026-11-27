@@ -141,7 +141,11 @@ func (u *MintUseCase) Execute(ctx context.Context) (*Result, error) {
 // reconciled bootstrap identity.
 func (u *MintUseCase) provision(ctx context.Context) (Identity, error) {
 	id := DeriveIdentity()
-
+	publicPEM, err := publicKeyPEMFromPrivatePEM(u.cfg.SigningKeyPEM)
+	if err != nil {
+		u.logErr(ctx, "derive public key", err)
+		return Identity{}, status.Error(codes.Internal, "internal error")
+	}
 	tx, err := u.txb.Begin(ctx)
 	if err != nil {
 		u.logErr(ctx, "begin tx", err)
@@ -154,34 +158,18 @@ func (u *MintUseCase) provision(ctx context.Context) (Identity, error) {
 		}
 	}()
 
-	c, found, gerr := u.store.LockAndGet(ctx, tx)
-	if gerr != nil {
-		return Identity{}, u.mapErr(ctx, "lock-and-get", gerr)
+	mapping := domain.ServiceAccountOAuthClient{
+		ID:              domain.SAOAuthClientID(id.SocID),
+		SvaID:           domain.ServiceAccountID(id.SvaID),
+		Description:     domain.Description("bootstrap-admin token-mint client (#58)"),
+		CreatedByUserID: domain.UserID(id.CreatedByUserID),
+		PublicKeyPEM:    publicPEM,
+		KeyAlgorithm:    "ES256",
+		Labels:          domain.Labels{},
+		CredentialKind:  domain.CredentialKindKeypair,
 	}
-
-	if !found {
-		pubPEM, kerr := publicKeyPEMFromPrivatePEM(u.cfg.SigningKeyPEM)
-		if kerr != nil {
-			u.logErr(ctx, "derive public key", kerr)
-			return Identity{}, status.Error(codes.Internal, "internal error")
-		}
-		c = domain.ServiceAccountOAuthClient{
-			ID:              domain.SAOAuthClientID(id.SocID),
-			SvaID:           domain.ServiceAccountID(id.SvaID),
-			Description:     domain.Description("bootstrap-admin token-mint client (#58)"),
-			CreatedByUserID: domain.UserID(id.CreatedByUserID),
-			PublicKeyPEM:    pubPEM,
-			KeyAlgorithm:    "ES256",
-			Labels:          domain.Labels{},
-			// Вид ЗАПИСЫВАЕТСЯ каждым писателем и читателем не вычисляется
-			// (kacho#1142). Здесь чеканится ключевая пара — значит KEYPAIR.
-			// Неназванный вид отвергается закрытым словарём таблицы: это и
-			// есть предмет ограничения — писатель, который вида не назвал.
-			CredentialKind: domain.CredentialKindKeypair,
-		}
-		if ierr := u.store.InsertMapping(ctx, tx, c); ierr != nil {
-			return Identity{}, u.mapErr(ctx, "insert mapping", ierr)
-		}
+	if err := u.store.EnsureMapping(ctx, tx, mapping); err != nil {
+		return Identity{}, u.mapErr(ctx, "confirm bootstrap mapping", err)
 	}
 
 	if cerr := tx.Commit(ctx); cerr != nil {
@@ -190,10 +178,6 @@ func (u *MintUseCase) provision(ctx context.Context) (Identity, error) {
 	}
 	committed = true
 
-	// Reconcile from the committed mapping (loser-reuse path returns the
-	// winner-provisioned values).
-	id.SvaID = string(c.SvaID)
-	id.SocID = string(c.ID)
 	return id, nil
 }
 

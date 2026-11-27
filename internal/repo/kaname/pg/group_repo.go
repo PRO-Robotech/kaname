@@ -19,11 +19,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -34,7 +37,7 @@ type groupReader struct {
 	tx pgx.Tx
 }
 
-const groupCols = "id, account_id, name, description, labels, created_at"
+const groupCols = "id, account_id, name, description, labels, created_at, access_labels"
 
 // groupUpdateQ — оператор записи группы. СТАТИЧЕСКИЙ: набор колонок известен
 // компилятору, применимость поля приезжает параметром (kacho#2065; разбор —
@@ -81,16 +84,12 @@ func (r *groupReader) List(ctx context.Context, f group.ListFilter) ([]domain.Gr
 		argIdx += 2
 	}
 	if f.Filter != "" {
-		// Whitelist `name="value"`; anything else is refused by name, never
-		// accepted-and-ignored (kacho#445). The predicate is built from the parsed
-		// expression, so the column follows the whitelist instead of being
-		// restated here and drifting from it.
 		ast, ferr := parseListFilter(f.Filter, "name")
 		if ferr != nil {
 			return nil, "", ferr
 		}
 		if ast != nil {
-			frag, fargs := ast.ToSQL(argIdx)
+			frag, fargs := listFilterSQL(ast, argIdx)
 			conditions = append(conditions, frag)
 			args = append(args, fargs...)
 			argIdx += len(fargs)
@@ -353,6 +352,37 @@ func (w *groupWriter) Insert(ctx context.Context, g domain.Group) (domain.Group,
 	return out, nil
 }
 
+// UpdateOrdinaryMetadata uses the row that will actually be written to decide
+// the audit and reconcile effects. An empty field list is a read-only patch.
+func (w *groupWriter) UpdateOrdinaryMetadata(ctx context.Context, g domain.Group, fields []string) (domain.Group, []string, error) {
+	if len(fields) == 0 {
+		current, err := w.Get(ctx, g.ID)
+		return current, nil, err
+	}
+	current, err := scanGroup(w.tx.QueryRow(ctx, "SELECT "+groupCols+" FROM ONLY kaname.groups WHERE id=$1 FOR UPDATE", g.ID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Group{}, nil, iamerr.Wrapf(iamerr.ErrNotFound, "Group %s not found", g.ID)
+		}
+		return domain.Group{}, nil, mapErr(err, "Group.Update", string(g.Name))
+	}
+	var changed []string
+	if slices.Contains(fields, "name") && current.Name != g.Name {
+		changed = append(changed, "name")
+	}
+	if slices.Contains(fields, "description") && current.Description != g.Description {
+		changed = append(changed, "description")
+	}
+	if slices.Contains(fields, "labels") && !maps.Equal(current.Labels, g.Labels) {
+		changed = append(changed, "labels")
+	}
+	if len(changed) == 0 {
+		return current, nil, nil
+	}
+	updated, err := w.Update(ctx, g, changed)
+	return updated, changed, err
+}
+
 func (w *groupWriter) Update(ctx context.Context, g domain.Group, updateMask []string) (domain.Group, error) {
 	labelsJSON, err := marshalLabels(g.Labels)
 	if err != nil {
@@ -369,6 +399,10 @@ func (w *groupWriter) Update(ctx context.Context, g domain.Group, updateMask []s
 	row := w.tx.QueryRow(ctx, groupUpdateQ, args...)
 	out, err := scanGroup(row)
 	if err != nil {
+		var refusal *pgconn.PgError
+		if errors.As(err, &refusal) && refusal.Code == "42501" && refusal.ConstraintName == "group_gen1_metadata_grant" {
+			return domain.Group{}, iamerr.Wrapf(iamerr.ErrPermissionDenied, "Group labels require Grant authority")
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Group{}, iamerr.Wrapf(iamerr.ErrNotFound, "Group %s not found", g.ID)
 		}
@@ -513,8 +547,8 @@ func (w *groupWriter) RemoveMember(ctx context.Context, groupID domain.GroupID, 
 
 func scanGroup(row scanner) (domain.Group, error) {
 	var (
-		g          domain.Group
-		labelsJSON []byte
+		g                            domain.Group
+		labelsJSON, accessLabelsJSON []byte
 	)
 	err := row.Scan(
 		(*string)(&g.ID),
@@ -523,11 +557,16 @@ func scanGroup(row scanner) (domain.Group, error) {
 		(*string)(&g.Description),
 		&labelsJSON,
 		&g.CreatedAt,
+		&accessLabelsJSON,
 	)
 	if err != nil {
 		return domain.Group{}, err
 	}
 	g.Labels, err = unmarshalLabels(labelsJSON)
+	if err != nil {
+		return domain.Group{}, err
+	}
+	g.AccessLabels, err = unmarshalLabels(accessLabelsJSON)
 	if err != nil {
 		return domain.Group{}, err
 	}

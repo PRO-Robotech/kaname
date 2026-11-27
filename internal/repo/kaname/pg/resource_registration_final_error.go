@@ -14,12 +14,15 @@ import (
 // отказ. Общие ошибки SQL ACL и ошибки источников сохраняют исходную причину.
 func (s *resourceRegistrationStage) finalAuthorityError(err error) error {
 	var pgerr *pgconn.PgError
-	if s == nil || !errors.As(err, &pgerr) || pgerr.Code != "42501" || pgerr.ConstraintName != "resource_registration_authority_denied" {
+	if s == nil || !errors.As(err, &pgerr) || pgerr.Code != "42501" {
 		return err
 	}
-	denied := authzguard.PermissionDenied()
-	if s.registration != nil {
-		return s.registration.accountRefusal(denied)
+	switch pgerr.ConstraintName {
+	case "resource_registration_initial_labels_apply_denied":
+		return authzguard.PermissionDenied()
+	case "resource_registration_authority_denied":
+		return s.registration.accountRefusal(authzguard.PermissionDenied())
+	default:
+		return err
 	}
-	return denied
 }

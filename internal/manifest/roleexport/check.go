@@ -517,7 +517,7 @@ func withChildren(rule manifest.Rule) []manifest.Rule {
 	for _, c := range rule.Children {
 		out = append(out, manifest.Rule{
 			Module: rule.Module, Resources: c.Resources, Classes: c.Classes, Verbs: c.Verbs,
-			ResourceNames: c.ResourceNames, MatchLabels: c.MatchLabels,
+			ResourceNames: c.ResourceNames, MatchLabels: c.MatchLabels, MatchAccessLabels: c.MatchAccessLabels,
 		})
 	}
 	return out

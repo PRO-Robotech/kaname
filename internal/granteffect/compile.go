@@ -135,42 +135,63 @@ func bindingBytes(b Binding) ([]byte, error) {
 		b.Role.OwnerModule, b.Scope, b.Target, b.Recipient, b.Subjects, b.CapabilityVersion})
 }
 
-func (c *Compiler) Compile(b Binding) Set {
-	s := Set{identity: c.identity, obligations: append([]Obligation(nil), c.modelObligations...)}
-	p := Provenance{SourceID: b.SourceID, RoleID: b.Role.ID}
+func validateBindingInput(s *Set, b Binding, p Provenance) []byte {
 	fail := func(code, detail string) { s.obligations = append(s.obligations, Obligation{code, detail, p}) }
 	raw, err := bindingBytes(b)
 	if err != nil || len(raw) > MaxInputBytes {
 		fail("structural_limit", "binding input")
-		return s
+		return nil
 	}
 	if b.SourceID == "" || !domain.IsScopeAnchorKind(b.Scope.Type) || domain.DeriveFromResourceType(b.Scope.Type).ValidateAgainst(b.Scope.Type, b.Scope.ID) != nil {
 		fail("input", "source/scope")
-		return s
+		return nil
 	}
 	if b.CapabilityVersion != 0 && b.CapabilityVersion != 1 {
 		fail("capability_version", "unknown version")
-		return s
+		return nil
 	}
 	if err := b.Target.Validate(); err != nil {
 		fail("input", err.Error())
-		return s
+		return nil
 	}
 	if b.Recipient.Validate() != nil {
 		fail("input", "invalid recipient")
-		return s
+		return nil
 	}
 	switch b.Recipient.Type {
 	case domain.SubjectTypeUser, domain.SubjectTypeServiceAccount, domain.SubjectTypeGroup, domain.SubjectTypeSystemClass:
 	default:
 		fail("recipient_producer", "unsupported recipient type")
-		return s
+		return nil
 	}
 	if err := validateBindingSubjects(b); err != nil {
 		fail("recipient_input", err.Error())
+		return nil
+	}
+	return raw
+}
+
+func (c *Compiler) Compile(b Binding) Set {
+	return c.compileBinding(b, nil, "")
+}
+
+// focal доступен только порту сравнения метаданных. Обычный компилятор
+// не специализирует селектор по текущему перечню объектов или их меткам.
+// initialObjectType разрешает проверенную платформенную подстановку только
+// для результата, который вызывающий затем ограничивает точным новым объектом.
+func (c *Compiler) compileBinding(b Binding, focal *MetadataObject, initialObjectType string) Set {
+	s := Set{identity: c.identity, obligations: append([]Obligation(nil), c.modelObligations...)}
+	p := Provenance{SourceID: b.SourceID, RoleID: b.Role.ID}
+	fail := func(code, detail string) { s.obligations = append(s.obligations, Obligation{code, detail, p}) }
+	raw := validateBindingInput(&s, b, p)
+	if raw == nil {
 		return s
 	}
 	if len(b.Role.Rules) == 0 {
+		if focal != nil {
+			// Старые выдачи на область не зависят от метаданных account/project.
+			return s
+		}
 		if b.Recipient.IsSystemClass() && len(b.Role.Permissions) > 0 {
 			fail("recipient_legacy", "class legacy producer is not established")
 			return s
@@ -213,14 +234,24 @@ func (c *Compiler) Compile(b Binding) Set {
 			ep.AuthoredRuleFP = cap.RuleFP
 			ep.ProjectedRuleFP = cap.RuleFP
 			ep.Primitive = "explicit_meta"
-			k := CreateBinding
-			modelType, modelRelation := grantcapability.ScopeObjectType, grantcapability.CreateRelation
-			dotted, verb := "iam.accessBinding", "create"
-			if cap.Kind == domain.GrantCapabilityBindRole {
+			var k Kind
+			var modelType, modelRelation string
+			switch cap.Kind {
+			case domain.GrantCapabilityCreateBinding:
+				k = CreateBinding
+				modelType, modelRelation = grantcapability.ScopeObjectType, grantcapability.CreateRelation
+			case domain.GrantCapabilityBindRole:
 				k = BindRole
 				modelType, modelRelation = grantcapability.RoleObjectType, grantcapability.BindRelation
-				dotted, verb = "iam.role", "bind"
+			case domain.GrantCapabilityApplyAccessLabel:
+				k = ApplyAccessLabel
+				modelType, modelRelation = grantcapability.AccessLabelObjectType, grantcapability.ApplyAccessLabelRelation
+			default:
+				s.obligations = append(s.obligations, Obligation{"meta_model", string(cap.Kind), ep})
+				continue
 			}
+			ref, _ := cap.Kind.RuleRef()
+			dotted, verb := ref.Module+"."+ref.Resource, ref.Verb
 			if err := c.plans.GrantCapabilityPlan(modelType, modelRelation); err != nil {
 				s.obligations = append(s.obligations, Obligation{"meta_model", modelType + "." + modelRelation, ep})
 				continue
@@ -229,7 +260,9 @@ func (c *Compiler) Compile(b Binding) Set {
 				s.obligations = append(s.obligations, Obligation{"catalog_meta", dotted + "." + verb, ep})
 				continue
 			}
-			c.append(&s, Effect{Kind: k, Anchor: b.Scope, RoleID: cap.BoundRoleID, Provenance: ep})
+			if focal == nil {
+				c.append(&s, Effect{Kind: k, Anchor: b.Scope, RoleID: cap.BoundRoleID, DefinitionID: cap.DefinitionID, Provenance: ep})
+			}
 		}
 	}
 	// Каждая авторская строка проходит split отдельно: provenance остатка не
@@ -244,9 +277,22 @@ func (c *Compiler) Compile(b Binding) Set {
 			origins[sel.RuleFP] = r.Fingerprint()
 		}
 	}
+	roleFocal := focal != nil && focal.roleMutation && focal.CatalogType == "iam.role" && focal.Type == "iam_role"
+	wildcardFocalType := initialObjectType
+	if roleFocal {
+		wildcardFocalType = focal.CatalogType
+	}
+	platformWildcardFP := ""
+	if wildcardFocalType != "" {
+		if r, platform := PlatformRoleWildcard(b.Role); platform {
+			platformWildcardFP = r.Fingerprint()
+		}
+	}
 	for _, r := range rules {
 		projection := c.facts.MaterializedTypeProjection(r, domain.DeriveFromResourceType(b.Scope.Type))
-		if projection.WildcardKind != domain.RuleTypeWildcardNone {
+		resolvedPlatformWildcard := platformWildcardFP != "" && r.Fingerprint() == platformWildcardFP &&
+			(projection.WildcardSuppressed || contains(projection.ObjectTypes, wildcardFocalType))
+		if projection.WildcardKind != domain.RuleTypeWildcardNone && !resolvedPlatformWildcard {
 			// Живой каталог раскрывает нынешние типы либо подавляет подстановку.
 			// Авторская подстановка всё ещё требует доказательства полного будущего эффекта.
 			fail("wildcard_type_producer", "type expansion or suppressed wildcard requires a whole-effect proof")
@@ -254,7 +300,7 @@ func (c *Compiler) Compile(b Binding) Set {
 	}
 	selectors := c.facts.GrantSelectors(c.facts.MaterializingSelectorsInScope(rules, domain.DeriveFromResourceType(b.Scope.Type)), policy)
 	if b.Recipient.IsSystemClass() {
-		c.compilePublicReaders(&s, b, selectors, origins, p)
+		c.compilePublicReaders(&s, b, selectors, origins, p, focal)
 	}
 	roleVerbs := map[domain.RoleVerb]bool{}
 	for _, v := range c.facts.RoleVerbsFromSelectors(selectors, policy) {
@@ -265,16 +311,28 @@ func (c *Compiler) Compile(b Binding) Set {
 		ep.AuthoredRuleFP = origins[sel.RuleFP]
 		ep.ProjectedRuleFP = sel.RuleFP
 		ep.Primitive = "object_rule"
-		c.compileChildRegistration(&s, b, sel, ep)
+		if !roleFocal {
+			c.compileChildRegistration(&s, b, sel, ep)
+		} else if sel.Container != nil && sel.Container.Type == focal.CatalogType &&
+			b.Recipient.Type == domain.SubjectTypeUser && len(c.facts.ChildRegistrationActions(sel)) != 0 {
+			fail("role_focal_child_registration", "a registration effect requires its own parent proof")
+		}
 		for _, dotted := range sel.ObjectTypes {
+			if roleFocal && dotted != focal.CatalogType && (sel.Container == nil || sel.Container.Type != focal.CatalogType) {
+				continue
+			}
 			typ, ok := c.facts.FGAObjectType(dotted)
 			if !ok {
 				s.obligations = append(s.obligations, Obligation{"catalog_type", dotted, ep})
 				continue
 			}
-			for _, v := range sel.Verbs {
-				if v != "*" && !c.authored[dotted][domain.NormalizeVerb(v)] {
-					s.obligations = append(s.obligations, Obligation{"catalog_verb", dotted + "." + v, ep})
+			// A platform wildcard may name a verb available on other types.
+			// The current focal producer intersects those verbs with its catalog type.
+			if platformWildcardFP == "" || ep.AuthoredRuleFP != platformWildcardFP {
+				for _, v := range sel.Verbs {
+					if v != "*" && !c.authored[dotted][domain.NormalizeVerb(v)] {
+						s.obligations = append(s.obligations, Obligation{"catalog_verb", dotted + "." + v, ep})
+					}
 				}
 			}
 			for _, v := range sel.Grants[dotted] {
@@ -286,7 +344,7 @@ func (c *Compiler) Compile(b Binding) Set {
 			if len(recipientVerbs) == 0 {
 				continue
 			}
-			regions, err := c.selectorRegions(sel, dotted, typ, b)
+			regions, err := c.bindingSelectorRegions(sel, dotted, typ, b, focal)
 			if err != nil {
 				s.obligations = append(s.obligations, Obligation{"selector", err.Error(), ep})
 				continue
@@ -302,6 +360,9 @@ func (c *Compiler) Compile(b Binding) Set {
 						if !c.classDeclaration(&s, b.Recipient, typ, rel, ep) {
 							continue
 						}
+						if focal != nil && !c.metadataDeclaration(&s, b.Recipient, typ, rel, ep) {
+							continue
+						}
 						c.derive(&s, typ, rel, region, Condition{}, ep)
 					}
 					if contains(verbs, "*") {
@@ -312,7 +373,7 @@ func (c *Compiler) Compile(b Binding) Set {
 			}
 			// Контейнерный producer адресует собственный scope только для SA и без
 			// конечной цели; селектор объектов не подменяет эту семантику.
-			if sel.Container == nil && len(b.Target.Resources) == 0 && b.Recipient.Type == domain.SubjectTypeServiceAccount {
+			if focal == nil && sel.Container == nil && len(b.Target.Resources) == 0 && b.Recipient.Type == domain.SubjectTypeServiceAccount {
 				for _, v := range sel.Verbs {
 					if g, ok := c.facts.ContainerVerb(dotted, v); ok && g.ParentType == b.Scope.Type {
 						cp := ep
@@ -323,26 +384,34 @@ func (c *Compiler) Compile(b Binding) Set {
 			}
 		}
 	}
-	if len(b.Target.Resources) == 0 && b.Scope.Type != "cluster" {
-		verbs := domain.RecipientVerbs(b.Recipient, rules.ScopeSelfVerbs(b.Scope.Type, c.typeVerbs(b.Scope.Type)), false)
-		if len(verbs) > 0 {
-			ep := p
-			ep.Primitive = "scope_self"
-			ep.ProjectedRuleFP = "scope_self"
-			ep.AuthoredRuleFP = digest(raw)
-			if _, ok := c.facts.FGAObjectType("iam." + b.Scope.Type); !ok {
-				s.obligations = append(s.obligations, Obligation{"catalog_type", "iam." + b.Scope.Type, ep})
-				return s
-			}
-			for _, rel := range c.facts.ScopeSelfRelations(b.Scope.Type, verbs, c.typeVerbs(b.Scope.Type)) {
-				if !c.classDeclaration(&s, b.Recipient, b.Scope.Type, rel, ep) {
-					continue
-				}
-				c.derive(&s, b.Scope.Type, rel, exact(b.Scope.Type, b.Scope.ID), Condition{}, ep)
-			}
-		}
+	if focal == nil {
+		c.compileScopeSelf(&s, b, rules, raw, p)
 	}
 	return s
+}
+
+func (c *Compiler) compileScopeSelf(s *Set, b Binding, rules domain.Rules, raw []byte, p Provenance) {
+	typ := b.Scope.Type
+	if len(b.Target.Resources) != 0 || typ == "cluster" {
+		return
+	}
+	typeVerbs := c.typeVerbs(typ)
+	verbs := domain.RecipientVerbs(b.Recipient, rules.ScopeSelfVerbs(typ, typeVerbs), false)
+	if len(verbs) == 0 {
+		return
+	}
+	p.Primitive = "scope_self"
+	p.ProjectedRuleFP = "scope_self"
+	p.AuthoredRuleFP = digest(raw)
+	if _, ok := c.facts.FGAObjectType("iam." + typ); !ok {
+		s.obligations = append(s.obligations, Obligation{"catalog_type", "iam." + typ, p})
+		return
+	}
+	for _, rel := range c.facts.ScopeSelfRelations(typ, verbs, typeVerbs) {
+		if c.classDeclaration(s, b.Recipient, typ, rel, p) {
+			c.derive(s, typ, rel, exact(typ, b.Scope.ID), Condition{}, p)
+		}
+	}
 }
 
 func (c *Compiler) typeVerbs(typ string) []string {
@@ -395,6 +464,12 @@ func (c *Compiler) append(s *Set, e Effect) {
 func (c *Compiler) CompileDirect(d Direct) Set {
 	s := Set{identity: c.identity, obligations: append([]Obligation(nil), c.modelObligations...)}
 	p := Provenance{SourceID: d.SourceID, Primitive: "direct_fact"}
+	if d.ObjectType == grantcapability.AccessLabelObjectType {
+		// Источник права на ключ проходит проверку роли и привязки в своей
+		// области. Обычная строка relation_fact не удостоверяет эту цепочку.
+		s.obligations = append(s.obligations, Obligation{"direct_declaration", d.ObjectType, p})
+		return s
+	}
 	raw, _ := json.Marshal(d)
 	if len(raw) > MaxInputBytes || d.SourceID == "" || d.ObjectID == "" || d.Recipient.Validate() != nil {
 		s.obligations = append(s.obligations, Obligation{"input", "direct source", p})

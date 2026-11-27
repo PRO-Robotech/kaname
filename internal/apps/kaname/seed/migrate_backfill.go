@@ -35,7 +35,6 @@ package seed
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -384,17 +383,14 @@ func syncAllSystemRoleSelectorsWithFactsTx(ctx context.Context, tx pgxQuerierExe
 }
 
 // upsertRoleSelectorTx UPSERTs one materializing selector into role_rule_selectors,
-// arm-aware (anchor/names/labels), keyed by (role_id, rule_fp). Mirrors the pg
+// arm-aware (anchor/names/labels/access_labels), keyed by (role_id, rule_fp). Mirrors the pg
 // roleWriter.ReplaceRuleSelectors row shape (pgx encodes a nil []string as SQL NULL,
 // which violates NOT NULL — normalize to '{}'; a nil match_labels marshals to "null" —
 // normalize to '{}') so the seed and the custom-role path agree byte-for-byte.
 func upsertRoleSelectorTx(ctx context.Context, tx pgxExecer, roleID string, sel domain.RuleSelector) error {
-	labelsJSON, err := json.Marshal(sel.MatchLabels)
-	if err != nil {
-		return fmt.Errorf("sync system role selectors: marshal match_labels for %s: %w", roleID, err)
-	}
-	if string(labelsJSON) == "null" {
-		labelsJSON = []byte("{}")
+	arm := selectorArmText(sel.Arm)
+	if arm == "" {
+		return fmt.Errorf("sync system role selectors: unknown arm %d on %s/%s", sel.Arm, roleID, sel.RuleFP)
 	}
 	resourceNames := sel.ResourceNames
 	if resourceNames == nil {
@@ -419,20 +415,18 @@ func upsertRoleSelectorTx(ctx context.Context, tx pgxExecer, roleID string, sel 
 	// Очередь ставится ТЕМ ЖЕ оператором, что строка: прежний охват читается
 	// снимком оператора до записи.
 	var containerType, containerArm *string
-	containerNames, containerLabels := []string{}, []byte("{}")
+	containerNames := []string{}
+	var containerLabels, containerAccessLabels map[string]string
 	if c := sel.Container; c != nil {
-		typ, arm := c.Type, selectorArmText(c.Arm)
-		containerType, containerArm = &typ, &arm
+		name := selectorArmText(c.Arm)
+		if name == "" {
+			return fmt.Errorf("sync system role selectors: unknown container arm %d on %s/%s", c.Arm, roleID, sel.RuleFP)
+		}
+		containerType, containerArm = &c.Type, &name
 		if c.ResourceNames != nil {
 			containerNames = c.ResourceNames
 		}
-		if len(c.MatchLabels) > 0 {
-			raw, merr := json.Marshal(c.MatchLabels)
-			if merr != nil {
-				return fmt.Errorf("sync system role selectors: marshal container match_labels for %s: %w", roleID, merr)
-			}
-			containerLabels = raw
-		}
+		containerLabels, containerAccessLabels = c.MatchLabels, c.MatchAccessLabels
 	}
 	if _, err := tx.Exec(ctx,
 		`WITH prior AS (
@@ -441,18 +435,20 @@ func upsertRoleSelectorTx(ctx context.Context, tx pgxExecer, roleID string, sel 
 		   INSERT INTO kaname.role_rule_selectors
 		     (role_id, rule_fp, arm, object_types, resource_names, match_labels,
 		      container_type, container_arm, container_resource_names, container_match_labels,
-		      verbs_by_type, created_by_subject, created_at, updated_at)
+		      verbs_by_type, created_by_subject, match_access_labels, container_match_access_labels, created_at, updated_at)
 		   VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::jsonb,
-		           kaname.role_selector_verbs_upper_bound($4), $11, now(), now())
+		           kaname.role_selector_verbs_upper_bound($4), $11, $12::jsonb, $13::jsonb, now(), now())
 		   ON CONFLICT (role_id, rule_fp) DO UPDATE
 		      SET arm                      = EXCLUDED.arm,
 		          object_types             = EXCLUDED.object_types,
 		          resource_names           = EXCLUDED.resource_names,
 		          match_labels             = EXCLUDED.match_labels,
+		          match_access_labels      = EXCLUDED.match_access_labels,
 		          container_type           = EXCLUDED.container_type,
 		          container_arm            = EXCLUDED.container_arm,
 		          container_resource_names = EXCLUDED.container_resource_names,
 		          container_match_labels   = EXCLUDED.container_match_labels,
+		          container_match_access_labels = EXCLUDED.container_match_access_labels,
 		          created_by_subject       = EXCLUDED.created_by_subject,
 		          verbs_by_type            = CASE
 		              WHEN kaname.role_rule_selectors.object_types IS DISTINCT FROM EXCLUDED.object_types
@@ -466,13 +462,21 @@ func upsertRoleSelectorTx(ctx context.Context, tx pgxExecer, roleID string, sel 
 		  WHERE NOT EXISTS (SELECT 1 FROM prior)
 		     OR EXISTS (SELECT 1 FROM prior WHERE prior.object_types IS DISTINCT FROM $4::text[])
 		 ON CONFLICT (role_id) DO NOTHING`,
-		roleID, sel.RuleFP, selectorArmText(sel.Arm), sel.ObjectTypes, resourceNames, labelsJSON,
-		containerType, containerArm, containerNames, containerLabels,
-		sel.CreatedBySubject,
+		roleID, sel.RuleFP, arm, sel.ObjectTypes, resourceNames, selectorLabelMap(sel.MatchLabels),
+		containerType, containerArm, containerNames, selectorLabelMap(containerLabels),
+		sel.CreatedBySubject, selectorLabelMap(sel.MatchAccessLabels), selectorLabelMap(containerAccessLabels),
 	); err != nil {
 		return fmt.Errorf("sync system role selectors: upsert selector %s/%s: %w", roleID, sel.RuleFP, err)
 	}
 	return nil
+}
+
+// Пустой предикат хранится как JSON-объект и у обычных, и у защищённых меток.
+func selectorLabelMap(labels map[string]string) map[string]string {
+	if labels == nil {
+		return map[string]string{}
+	}
+	return labels
 }
 
 // selectorArmText maps a domain Arm to the role_rule_selectors.arm enum text.
@@ -482,8 +486,12 @@ func selectorArmText(a domain.Arm) string {
 		return "names"
 	case domain.ArmLabels:
 		return "labels"
-	default:
+	case domain.ArmAccessLabels:
+		return "access_labels"
+	case domain.ArmAnchor:
 		return "anchor"
+	default:
+		return ""
 	}
 }
 

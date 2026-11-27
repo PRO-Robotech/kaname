@@ -14,6 +14,7 @@ import (
 	"time"
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -46,6 +47,42 @@ func (w *Wire) createOperation(ctx context.Context, operator *VerifiedOperator, 
 	return w.AwaitOperation(ctx, operator.Bearer(), op)
 }
 
+// The base serve can change issuer policy while its startup projections run.
+// An exhausted Create ends with a durable Aborted status after the rollback.
+// A new Create gets its own server-assigned Operation and service account IDs.
+func (w *Wire) createStandingServiceAccount(ctx context.Context, operator *VerifiedOperator, accountID string) (Operation, error) {
+	const attempts = 4
+	delay := 500 * time.Millisecond
+	body := map[string]any{
+		"accountId": accountID, "name": "rid-native-standing-creator", "description": "Generic installation acceptance creator",
+	}
+	seen := make(map[string]struct{}, attempts)
+	var op Operation
+	var err error
+	for i := range attempts {
+		op, err = w.createOperation(ctx, operator, "/iam/v1/serviceAccounts", body)
+		if op.ID != "" {
+			if _, reused := seen[op.ID]; reused {
+				return op, errors.New("standing creator retry reused an Operation ID")
+			}
+			seen[op.ID] = struct{}{}
+		}
+		var terminal *terminalOperationError
+		if i == attempts-1 || !errors.As(err, &terminal) || !terminal.polled || terminal.code != int(codes.Aborted) {
+			break
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return op, errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
+		delay *= 2
+	}
+	return op, err
+}
+
 // ProvisionStandingCreator требует настоящего токена церемонии O. GrantAdmin идёт
 // через настоящий слушатель за шлюзом mTLS только с проверенными метаданными O;
 // этот слушатель должен независимо обеспечивать текущие полномочия и ACR.
@@ -62,10 +99,9 @@ func (w *Wire) ProvisionStandingCreatorWithKeyTTL(ctx context.Context, operator 
 	if operator == nil || operator.userID == "" || systemAccountID == "" || !filepath.IsAbs(credentialFile) {
 		return nil, errors.New("verified O, canonical system account and private absolute credential path are required")
 	}
-	create, err := w.createOperation(ctx, operator, "/iam/v1/serviceAccounts", map[string]any{
-		"accountId": systemAccountID, "name": "rid-native-standing-creator", "description": "Generic installation acceptance creator"})
+	create, err := w.createStandingServiceAccount(ctx, operator, systemAccountID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("standing creator ServiceAccount.Create: %w", err)
 	}
 	var sa struct {
 		ID        string `json:"id"`
@@ -94,12 +130,12 @@ func (w *Wire) ProvisionStandingCreatorWithKeyTTL(ctx context.Context, operator 
 	}
 	grant, err = w.AwaitOperation(ctx, operator.Bearer(), grant)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("standing creator Cluster.GrantAdmin: %w", err)
 	}
 	issued, err := w.createOperation(ctx, operator, "/iam/v1/serviceAccounts/"+sa.ID+"/keys", map[string]any{
 		issuedKindField: issuedKeypairKind, "description": "RID durable standing creator", "ttlSeconds": ttlSeconds})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("standing creator SAKey.Issue: %w", err)
 	}
 	var key struct {
 		ClientID      string `json:"clientId"`

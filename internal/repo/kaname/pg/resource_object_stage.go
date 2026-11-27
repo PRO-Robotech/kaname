@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -19,18 +20,30 @@ const (
 	resourceObjectFull resourceObjectRoute = iota + 1
 	resourceObjectForward
 	resourceObjectForwardNoStale
+	resourceObjectPendingGroup
+	resourceObjectRegistryRemoval
+	resourceObjectPendingRoleOrBinding
 )
 
+func (r resourceObjectRoute) signed() bool {
+	return r >= resourceObjectFull && r <= resourceObjectForwardNoStale || r == resourceObjectRegistryRemoval
+}
+
+func (r resourceObjectRoute) pendingGeneration() bool {
+	return r == resourceObjectPendingGroup || r == resourceObjectPendingRoleOrBinding
+}
+
 type resourceObjectPreparation struct {
-	lifetime *resourceAttemptLifetime
-	source   *resourceSourceCapture
-	route    resourceObjectRoute
-	root     *resourceOutputCapture
-	outputs  []*resourceOutputCapture
-	inputs   []reconcile.CapturedObjectDiff
-	commands []reconcile.BindingCommand
-	effects  *resourceObjectEffectProposal
-	additive bool
+	lifetime   *resourceAttemptLifetime
+	source     *resourceSourceCapture
+	route      resourceObjectRoute
+	root       *resourceOutputCapture
+	outputs    []*resourceOutputCapture
+	inputs     []reconcile.CapturedObjectDiff
+	commands   []reconcile.BindingCommand
+	effects    *resourceObjectEffectProposal
+	additive   bool
+	generation resourceGenerationProjection
 }
 
 // Маршруты сохраняют прежний выбор: обычный forward при standing members
@@ -38,15 +51,25 @@ type resourceObjectPreparation struct {
 // входит в protected source footprint, но сам по себе не выбирает выдачу для
 // materialization: кандидатами остаются members и selector match.
 func prepareResourceObject(ctx context.Context, parents *resourceParentCapture, facts *catalog.Facts, typ, id string, route resourceObjectRoute) (*resourceObjectPreparation, error) {
-	if parents == nil || parents.source == nil || parents.source.sealed || facts == nil || !nativeQuestionToken(typ) || !nativeQuestionToken(id) || route < resourceObjectFull || route > resourceObjectForwardNoStale {
+	if parents == nil || parents.source == nil || parents.source.sealed || facts == nil || !nativeQuestionToken(typ) || !nativeQuestionToken(id) || (!route.signed() && !route.pendingGeneration()) {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
-	object, present, err := parents.captureObjectProjection(ctx, typ, id)
-	if err != nil {
-		return nil, err
+	if route == resourceObjectRegistryRemoval {
+		return prepareResourceRegistryRemoval(ctx, parents, typ, id)
 	}
-	if !present {
-		object = domain.MirrorObject{ObjectType: typ, ObjectID: id}
+	var generation resourceGenerationProjection
+	if route == resourceObjectPendingGroup {
+		if typ != "iam.group" {
+			return nil, kaname.ErrInvalidAuthorityFencePlan
+		}
+		var err error
+		generation, err = captureResourceGeneration(ctx, parents, "iam_group", id, false)
+		if err != nil {
+			return nil, err
+		}
+		if !generation.directGroup && !generation.roleRoot {
+			return nil, nil
+		}
 	}
 	capture, err := parents.catalog(ctx, typ)
 	if err != nil {
@@ -56,9 +79,65 @@ func prepareResourceObject(ctx context.Context, parents *resourceParentCapture, 
 	if !known || cat.identity.Dotted != typ {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
+	if route == resourceObjectPendingGroup {
+		if cat.identity.ObjectType != "iam_group" || !cat.live {
+			return nil, kaname.ErrSourceUnconfirmed
+		}
+		// Подписанный RC prewait подтверждает полный снимок поколения и его hash.
+		route = resourceObjectFull
+	} else if route == resourceObjectFull || route == resourceObjectPendingRoleOrBinding {
+		generation, err = captureResourceGeneration(ctx, parents, cat.identity.ObjectType, id, route == resourceObjectPendingRoleOrBinding)
+		if err != nil {
+			return nil, err
+		}
+		if route == resourceObjectPendingRoleOrBinding && generation.fingerprint == nil {
+			return nil, nil
+		}
+		route = resourceObjectFull
+	}
+	object, present, err := parents.captureObjectProjection(ctx, typ, id)
+	if err != nil {
+		return nil, err
+	}
+	if present && typ == "iam.accessBinding" && object.ParentProjectID == "" && len(object.ParentAccountIDs) == 0 {
+		generation.requiresGlobal = true
+	}
+	if !present {
+		deletedBindingRoot := typ == "iam.accessBinding" && generation.absentBindingRoots[id]
+		if generation.fingerprint != nil && !deletedBindingRoot && !(generation.roleRoot && generation.requiresGlobal) {
+			// Отсутствующий выход чужого поколения не определяет область корня.
+			if !slices.Contains(generation.externalRoots, domain.ResourceRef{Type: typ, ID: id}) {
+				return nil, kaname.ErrAccessLabelReconcilePending
+			}
+			// Сохранённый scope нужен SQL для проверки жизненного цикла под
+			// оградами. Пустой предикат оставляет событие в очереди.
+			scopes, err := parents.source.read(ctx, parents.tx, resourceSourceKey{kind: resourceSourceRegistrationScopes, typ: cat.identity.ObjectType, id: id})
+			if err != nil {
+				return nil, err
+			}
+			if len(scopes) == 0 {
+				return nil, kaname.ErrAccessLabelReconcilePending
+			}
+		}
+		object = domain.MirrorObject{ObjectType: typ, ObjectID: id}
+	}
 	root, err := captureResourceOutput(ctx, parents, cat, id)
 	if err != nil {
 		return nil, err
+	}
+	if (route == resourceObjectFull || route == resourceObjectForward) && !present && shared.IsExternalRemovalType(typ) {
+		ledger := parents.source.entries[resourceSourceKey{kind: resourceSourceObjectLedger, typ: typ, id: id}]
+		if len(root.selected) > 0 || len(ledger) > 0 {
+			// A delivered upsert is only a coordinate. Signed removal rechecks
+			// this absence under GLOBAL. If a new mirror wins concurrently, the
+			// original upsert route is restaged against that new incarnation.
+			if route == resourceObjectForward {
+				// Ordinary forward does not observe a generation. The removal
+				// preparation captures and validates it before choosing effects.
+				return prepareResourceRegistryRemoval(ctx, parents, typ, id)
+			}
+			return prepareCapturedResourceRemoval(ctx, parents, root, generation)
+		}
 	}
 	existing := len(root.selected) > 0
 	additive := route != resourceObjectFull && (route == resourceObjectForwardNoStale || !existing)
@@ -69,7 +148,7 @@ func prepareResourceObject(ctx context.Context, parents *resourceParentCapture, 
 	if err = root.captureMatchingBindings(ctx, parents, object, present); err != nil {
 		return nil, err
 	}
-	result := &resourceObjectPreparation{lifetime: parents.source.lifetime, source: parents.source, route: route, root: root, outputs: []*resourceOutputCapture{root}, additive: additive}
+	result := &resourceObjectPreparation{lifetime: parents.source.lifetime, source: parents.source, route: route, root: root, outputs: []*resourceOutputCapture{root}, additive: additive, generation: generation}
 	var ancestors []domain.MirrorObject
 	if len(root.selected) > 0 {
 		// SQL certificate проверяет ancestry каждой выбранной координаты,

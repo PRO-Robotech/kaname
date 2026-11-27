@@ -232,5 +232,14 @@ func resourcePublicEntryCause(t *testing.T, err error) {
 	var cause *pgconn.PgError
 	if errors.As(err, &cause) {
 		t.Logf("Публичный вход SQLSTATE=%s сообщение=%s контекст=%s", cause.Code, cause.Message, cause.Where)
+		return
+	}
+	var attempt interface{ Unwrap() []error }
+	if errors.As(err, &attempt) {
+		for _, cause := range attempt.Unwrap() {
+			if cause != nil {
+				t.Logf("Публичный вход: %T %v", cause, cause)
+			}
+		}
 	}
 }

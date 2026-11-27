@@ -72,7 +72,11 @@ func publicReadRig(t *testing.T) (*internal_iam.RegisterResourceUseCase, *pgxpoo
 	pool, err := coredb.NewPool(ctx, setupTestDB(t))
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	uc := internal_iam.NewRegisterResourceUseCase(
+	return publicReadFixtureOver(pool), pool
+}
+
+func publicReadFixtureOver(pool *pgxpool.Pool) *internal_iam.RegisterResourceUseCase {
+	return internal_iam.NewRegisterResourceUseCase(
 		kanamepg.NewFGAOutboxEmitter(),
 		kanamepg.NewResourceMirrorEmitter(),
 		kanamepg.NewPoolTxBeginner(pool),
@@ -85,7 +89,6 @@ func publicReadRig(t *testing.T) (*internal_iam.RegisterResourceUseCase, *pgxpoo
 		WithReconcile(kanamepg.NewReconcileEventEmitter()).
 		WithAccountResolver(kanamepg.NewProjectAccountResolver()).
 		WithResidualTupleReader(kanamepg.NewResidualTupleReader(pool))
-	return uc, pool
 }
 
 const (

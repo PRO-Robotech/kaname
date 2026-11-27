@@ -17,6 +17,8 @@ import (
 type roleNativeRequest struct {
 	role            domain.Role
 	create, content bool
+	selectorMove    *accessLabelSelectorMoveCapture
+	grant           *roleMutationGrantCapture
 }
 
 // Весь список вопросов строится в RR ДО общего epoch token и coordinator.
@@ -33,9 +35,55 @@ func discoverRoleNativeQuestions(ctx context.Context, tx pgx.Tx, actor domain.Su
 	if !request.content {
 		role.Rules = nil
 	}
-	questions := newNativePolicyQuestions()
-	if err := questions.roleBase(actor, role, request.create); err != nil {
+	// У исходной роли и всех носителей одна и та же подтверждаемая форма правил.
+	_, capabilities, err := domain.SplitGrantCapabilityRules(role.Rules)
+	if err != nil {
 		return nil, 0, err
+	}
+	questions := newNativePolicyQuestions()
+	if err := questions.roleBase(actor, role, request.create, capabilities); err != nil {
+		return nil, 0, err
+	}
+	if request.selectorMove != nil {
+		move := request.selectorMove
+		if request.create || !request.content || role.ID == "" || move.Before.ID != role.ID || move.proof == nil || move.proof.role != role.ID {
+			return nil, 0, kaname.ErrInvalidAuthorityFencePlan
+		}
+		if err := move.declareNativeQuestions(ctx, tx, questions, actor, capabilities, budget); err != nil {
+			return nil, 0, err
+		}
+		return questions, 0, nil
+	}
+	if request.grant != nil {
+		grant := request.grant
+		if grant.source.stageTX != tx || grant.source.budget != budget || !grant.source.sealed ||
+			grant.actor != actor || grant.next.ID != role.ID {
+			return nil, 0, kaname.ErrSourceUnconfirmed
+		}
+		if g := grant.ancestors; g != nil {
+			if err := g.held.declareInitialObjectIssuer(ctx, actor, g.scopes, g.scopes[0], questions); err != nil {
+				return nil, 0, err
+			}
+		}
+		for _, carrier := range grant.carriers {
+			if err := ctx.Err(); err != nil {
+				return nil, 0, err
+			}
+			if err := chargeNativePolicyBudget(budget, 1, 0); err != nil {
+				return nil, 0, err
+			}
+			b := carrier.Binding
+			if carrier.focalChange && b.Role.ID != role.ID {
+				if err := questions.binding(actor, b.Scope, b.Role.ID); err != nil {
+					return nil, 0, err
+				}
+			}
+			if carrier.focalChange && b.Role.ID == role.ID && !request.content {
+				if err := questions.scopeAdmin(actor, b.Scope); err != nil {
+					return nil, 0, err
+				}
+			}
+		}
 	}
 	if request.create || !request.content {
 		return questions, 0, nil
@@ -78,7 +126,7 @@ func discoverRoleNativeQuestions(ctx context.Context, tx pgx.Tx, actor domain.Su
 				return nil, total, kaname.ErrCanonicalSourceInvalid
 			}
 			after = string(binding.ID)
-			if err = questions.roleCarrier(actor, binding); err != nil {
+			if err = questions.roleCarrier(actor, binding, capabilities); err != nil {
 				rows.Close()
 				return nil, total, err
 			}
@@ -95,4 +143,69 @@ func discoverRoleNativeQuestions(ctx context.Context, tx pgx.Tx, actor domain.Su
 			return questions, total, nil
 		}
 	}
+}
+
+// Перенос уже прочитал полную популяцию данной роли. Обычный повторный
+// role_id scan здесь не нужен. Для соседних ролей вопросы строятся из
+// их исходных правил, которые удерживаются тем же RR replay.
+func (move *accessLabelSelectorMoveCapture) declareNativeQuestions(
+	ctx context.Context, tx pgx.Tx, questions *nativePolicyQuestions, actor domain.Subject,
+	capabilities []domain.GrantCapabilityRule, budget *relverdict.AdministrativeReadBudget,
+) error {
+	source := move.proof.source
+	if source == nil || source.stageTX != tx || source.budget != budget || !source.sealed {
+		return kaname.ErrSourceUnconfirmed
+	}
+	if err := move.proof.updates.declare(ctx, questions, actor, budget); err != nil {
+		return err
+	}
+	for _, scope := range move.Carriers {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := budget.Charge(1, 0); err != nil {
+			return err
+		}
+		b := scope.Carrier.Binding
+		if b.ID == "" || b.RoleID != move.Before.ID {
+			return kaname.ErrSourceUnconfirmed
+		}
+		if err := questions.roleCarrier(actor, b, capabilities); err != nil {
+			return err
+		}
+	}
+	roles := make(map[domain.RoleID]domain.Role)
+	for _, scope := range move.Collateral {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := budget.Charge(1, 0); err != nil {
+			return err
+		}
+		b := scope.Carrier.Binding
+		if b.ID == "" || b.RoleID == "" || b.RoleID == move.Before.ID {
+			return kaname.ErrSourceUnconfirmed
+		}
+		role, found := roles[b.RoleID]
+		if !found {
+			key := resourceSourceKey{kind: resourceSourceRole, typ: "role", id: string(b.RoleID)}
+			rows := source.entries[key]
+			if len(rows) != 1 {
+				return kaname.ErrSourceUnconfirmed
+			}
+			var err error
+			role, err = resourceCapturedRole(rows[0].value)
+			if err != nil {
+				return err
+			}
+			if role.ID != b.RoleID {
+				return kaname.ErrSourceUnconfirmed
+			}
+			roles[b.RoleID] = role
+		}
+		if err := questions.bindingRole(actor, scopeAnchorFor(b), role); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }

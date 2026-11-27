@@ -27,6 +27,7 @@ const (
 	childParentUnavailable  resourceChildRefusal = "parent_type_unavailable"
 	childParentMissing      resourceChildRefusal = "parent_missing"
 	childFinalDenied        resourceChildRefusal = "final_permission_denied"
+	childGrantDenied        resourceChildRefusal = "grant_denied"
 	childParentClosed       resourceChildRefusal = "parent_closed"
 	childOccupied           resourceChildRefusal = "child_occupied"
 	childCapacity           resourceChildRefusal = "capacity"
@@ -39,7 +40,7 @@ func (e resourceChildRefusal) Unwrap() error { return domain.ErrUserChildRegistr
 func (e resourceChildRefusal) valid() bool {
 	switch e {
 	case childInvalidCoordinates, childPolicyUnavailable, childPermissionDenied, childTypeUnavailable,
-		childParentUnavailable, childParentMissing, childFinalDenied, childParentClosed, childOccupied, childCapacity, childRate:
+		childParentUnavailable, childParentMissing, childFinalDenied, childGrantDenied, childParentClosed, childOccupied, childCapacity, childRate:
 		return true
 	default:
 		return false

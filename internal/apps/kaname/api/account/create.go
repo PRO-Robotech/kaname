@@ -37,6 +37,8 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	abrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/service"
@@ -121,22 +123,19 @@ func ownerBindingLedgerTuples(a domain.Account, bindingID domain.AccessBindingID
 	}
 }
 
-// Источник идентификатора аккаунта в событии создания (приёмка, Р7): закрытая
-// пара, третьего значения нет.
-const (
-	idSourceSupplied  = "supplied"
-	idSourceGenerated = "generated"
-)
-
 // CreateAccountUseCase инициирует создание Account.
 //
 // Скоупный гэп с kacho-vpc-pattern: kaname НЕ имеет folder/parent peer-check
 // на request-path (Account — top-level), поэтому FolderClient-аналога нет.
 type CreateAccountUseCase struct {
-	crudConfigured bool
-	crudFactory    kanamerepo.AccountCreateWriterFactory
-	repo           Repo
-	opsRepo        operations.Repo
+	creationAuthorityRequired bool
+
+	commandConfigured bool
+	command           kanamerepo.AccountCreationCommand
+	crudConfigured    bool
+	crudFactory       kanamerepo.AccountCreateWriterFactory
+	repo              Repo
+	opsRepo           operations.Repo
 	// relations — порт модели прав. Создание спрашивает его ровно об одном:
 	// вправе ли вызывающий задать идентификатор аккаунта (администратор облака),
 	// и только когда идентификатор указан. Неподключённый порт — отказ права,
@@ -152,6 +151,25 @@ type CreateAccountUseCase struct {
 // NewCreateAccountUseCase создает use-case.
 func NewCreateAccountUseCase(r Repo, opsRepo operations.Repo) *CreateAccountUseCase {
 	return &CreateAccountUseCase{repo: r, opsRepo: opsRepo}
+}
+
+// RequireAccountCreationAuthority closes the RPC until a protected writer is wired.
+func (u *CreateAccountUseCase) RequireAccountCreationAuthority() *CreateAccountUseCase {
+	u.creationAuthorityRequired = true
+	return u
+}
+
+// WithAccountCreationCommand selects the enrolled Gen1 bootstrap operation.
+func (u *CreateAccountUseCase) WithAccountCreationCommand(command kanamerepo.AccountCreationCommand) *CreateAccountUseCase {
+	u.commandConfigured, u.command = true, command
+	return u
+}
+
+func (u *CreateAccountUseCase) hasAccountCreationAuthority() bool {
+	if u.commandConfigured {
+		return u.command != nil
+	}
+	return u.crudFactory != nil
 }
 
 // WithReconciler wires the owner-binding materialization reconciler (P6). nil-safe.
@@ -241,9 +259,8 @@ func (u *CreateAccountUseCase) Execute(ctx context.Context, a domain.Account) (*
 	// Идентификатор: присланный либо чеканный. Источник фиксируется ДО
 	// подстановки — он идёт в событие аудита и выводится из того, был ли
 	// идентификатор в запросе, а не сравнением результата.
-	idSource := idSourceGenerated
+	request := kanamerepo.NewAccountCreateAuthority(a)
 	if a.ID != "" {
-		idSource = idSourceSupplied
 		// ФОРМА — ровно форма генератора, без нормализации: регистр не
 		// сворачивается, пробелы не срезаются. Второго написания формы нет.
 		if !ids.IsValid(string(a.ID), domain.PrefixAccount) {
@@ -256,7 +273,7 @@ func (u *CreateAccountUseCase) Execute(ctx context.Context, a domain.Account) (*
 			return nil, err
 		}
 	} else {
-		a.ID = domain.AccountID(ids.NewID(domain.PrefixAccount))
+		a.ID = request.Account.ID
 	}
 	// Идентификатор назначен ДО проверки имени намеренно: пустое имя — законный
 	// вход создания и означает «назови сам», а умолчание производится ОТ
@@ -291,6 +308,9 @@ func (u *CreateAccountUseCase) Execute(ctx context.Context, a domain.Account) (*
 	if domain.IsPersonalAccountName(a.Name) {
 		return nil, shared.InvalidArg("name", reservedAccountNameRefusal)
 	}
+	if u.creationAuthorityRequired && !u.hasAccountCreationAuthority() {
+		return nil, shared.MapRepoErrAt(ctx, iamerr.ErrUnavailable)
+	}
 
 	op, err := operations.NewFromContext(ctx,
 		domain.PrefixOperationIAM,
@@ -309,10 +329,12 @@ func (u *CreateAccountUseCase) Execute(ctx context.Context, a domain.Account) (*
 	// the principal, so it is resolved here and passed into doCreate.
 	actor := authzguard.PrincipalUserID(ctx)
 
+	request.Account = a
+	request.DefaultProjectID = domain.ProjectID(defaultProjID)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, crudPrincipal)
-		return u.doCreate(ctx, a, domain.ProjectID(defaultProjID), actor, idSource)
+		return u.doCreate(ctx, request, actor)
 	})
 	return &op, nil
 }
@@ -324,10 +346,21 @@ func (u *CreateAccountUseCase) Execute(ctx context.Context, a domain.Account) (*
 // binding'а (scope-self verb-bearing tuples на account:<A> + ARM_ANCHOR forward
 // над содержимым — C-01/C-01b; единый materialization-путь). Возвращает anypb с
 // финальным state Account'а.
-func (u *CreateAccountUseCase) doCreate(ctx context.Context, a domain.Account, defaultProjID domain.ProjectID, actor, idSource string) (*anypb.Any, error) {
+func (u *CreateAccountUseCase) doCreate(ctx context.Context, request kanamerepo.AccountCreateAuthority, actor string) (*anypb.Any, error) {
 	// Идентификатор входит в prepared intent и затем единожды потребляется телом.
 	ownerBindingID := domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding))
-	request := kanamerepo.AccountCreateAuthority{Account: a, DefaultProjectID: defaultProjID, OwnerBindingID: ownerBindingID, IDSource: idSource}
+	request.OwnerBindingID = ownerBindingID
+	a := request.Account
+	if u.commandConfigured {
+		if u.command == nil {
+			return nil, shared.MapRepoErrAt(ctx, iamerr.ErrUnavailable)
+		}
+		created, err := u.command.CreateAccount(ctx, request, grantpolicy.Actor(ctx))
+		if err != nil {
+			return nil, shared.MapRepoErrAt(ctx, err)
+		}
+		return u.finishCreate(ctx, created, ownerBindingID)
+	}
 	type createdAccountAttempt struct {
 		account domain.Account
 		binding domain.AccessBinding
@@ -359,7 +392,7 @@ func (u *CreateAccountUseCase) doCreate(ctx context.Context, a domain.Account, d
 		// pointer + reconcile event) so the owner `*.*` ARM_ANCHOR forward
 		// (ReconcileBinding post-commit) materializes access to it.
 		defaultProject := domain.Project{
-			ID:        defaultProjID,
+			ID:        request.DefaultProjectID,
 			AccountID: inserted.ID,
 			Name:      domain.ProjectName("default"),
 			Labels:    domain.Labels{},
@@ -387,7 +420,7 @@ func (u *CreateAccountUseCase) doCreate(ctx context.Context, a domain.Account, d
 				"resource_type": "account",
 				"resource_id":   string(inserted.ID),
 				"name":          string(inserted.Name),
-				"id_source":     idSource,
+				"id_source":     request.IDSource,
 			},
 		}); aerr != nil {
 			return createdAccountAttempt{}, aerr
@@ -489,16 +522,19 @@ func (u *CreateAccountUseCase) doCreate(ctx context.Context, a domain.Account, d
 	if err != nil {
 		return nil, err
 	}
-	inserted, createdBinding := result.account, result.binding
+	return u.finishCreate(ctx, result.account, result.binding.ID)
+}
+
+func (u *CreateAccountUseCase) finishCreate(ctx context.Context, inserted domain.Account, bindingID domain.AccessBindingID) (*anypb.Any, error) {
 
 	// Post-commit: materialize the owner-binding's per-object membership (scope-self
 	// verb-bearing on account:<A> + ARM_ANCHOR over content). nil-safe; the periodic
 	// sweep retries otherwise. Non-fatal to Create — the account + binding are
 	// durably created.
 	if u.reconciler != nil {
-		if rerr := u.reconciler.ReconcileBinding(ctx, createdBinding.ID); rerr != nil && u.logger != nil {
+		if rerr := u.reconciler.ReconcileBinding(ctx, bindingID); rerr != nil && u.logger != nil {
 			u.logger.Error("account create: owner-binding reconcile failed (sweep will retry)",
-				"account_id", string(inserted.ID), "binding_id", string(createdBinding.ID), "err", rerr)
+				"account_id", string(inserted.ID), "binding_id", string(bindingID), "err", rerr)
 		}
 	}
 

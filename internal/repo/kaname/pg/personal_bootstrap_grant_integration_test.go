@@ -1,0 +1,462 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registration"
+	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/momentclock"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+)
+
+// Registration hides store errors from guests. Keep the exact native error
+// for the assertion, and let the same store execute the complete transaction.
+type personalBootstrapRegistrationObserver struct {
+	regStore
+	err error
+}
+
+func (s *personalBootstrapRegistrationObserver) RunRegistrationWrite(ctx context.Context, body func(context.Context, registration.Writer) error) error {
+	s.err = s.regStore.RunRegistrationWrite(ctx, body)
+	return s.err
+}
+
+func TestEnrolledPersonalBootstrapGrantThroughRegistration(t *testing.T) {
+	for _, phase := range []string{"prepared", "active"} {
+		t.Run(phase, func(t *testing.T) {
+			for _, tc := range []struct {
+				name string
+				deny bool
+			}{{name: "own-bootstrap"}, {name: "third-party-account-reader", deny: true}} {
+				t.Run(tc.name, func(t *testing.T) {
+					w, seat, _ := personalBootstrapTestRig(t, phase, tc.deny, nil)
+					r := w.r
+					store := personalBootstrapRegistrationStore(t, r, seat)
+					observed := &personalBootstrapRegistrationObserver{regStore: regStore{inner: store}}
+					registrar, _, _ := admissionRegistrar(t, r, observed)
+					email := "guest-" + ids.NewID("tst") + "@example.invalid"
+					before := personalBootstrapSnapshot(t, w)
+					out, err := registrar.Execute(r.ctx, registration.Input{Email: email, Password: "correct-horse-battery-staple-9"})
+					if tc.deny {
+						require.ErrorIs(t, err, humansession.ErrStoreUnavailable)
+						require.ErrorIs(t, observed.err, iamerr.ErrPermissionDenied)
+						require.Empty(t, out.View.User.ID)
+						require.Equal(t, before, personalBootstrapSnapshot(t, w))
+						return
+					}
+					require.NoError(t, observed.err)
+					require.NoError(t, err)
+					require.False(t, out.Invited)
+					require.False(t, out.View.EmailVerified)
+					requirePersonalBootstrapRegistration(t, w, out)
+				})
+			}
+		})
+	}
+}
+
+func TestEnrolledPersonalBootstrapRejectsCatalogViewerDrift(t *testing.T) {
+	for _, tc := range []struct {
+		name, sql string
+		arg       any
+	}{
+		{
+			name: "changed-lifetime",
+			sql:  `UPDATE kaname.access_bindings SET expires_at=clock_timestamp()+interval '1 hour' WHERE id=$1`,
+			arg:  "acbc5d32d66fc8dc4952",
+		},
+		{
+			name: "unrelated-class-fact",
+			sql: `INSERT INTO kaname.relation_fact (object_type,object_id,relation,subject,source_version)
+			      VALUES ('cluster',$1,'viewer','system_class:anonymous',clock_timestamp())`,
+			arg: domain.ClusterSingletonID,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, seat, _ := personalBootstrapTestRig(t, "prepared", false, nil)
+			r := w.r
+			require.True(t, factExists(t, r.ctx, r.admin, "cluster", domain.ClusterSingletonID, "viewer", domain.SpeakerAuthenticated))
+			tag, err := r.admin.Exec(r.ctx, tc.sql, tc.arg)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, tag.RowsAffected())
+
+			store := personalBootstrapRegistrationStore(t, r, seat)
+			observed := &personalBootstrapRegistrationObserver{regStore: regStore{inner: store}}
+			registrar, _, _ := admissionRegistrar(t, r, observed)
+			before := personalBootstrapSnapshot(t, w)
+			out, err := registrar.Execute(r.ctx, registration.Input{
+				Email: "guest-" + ids.NewID("tst") + "@example.invalid", Password: "correct-horse-battery-staple-9",
+			})
+			require.ErrorIs(t, err, humansession.ErrStoreUnavailable)
+			require.ErrorIs(t, observed.err, kaname.ErrSourceUnconfirmed)
+			require.Empty(t, out.View.User.ID)
+			require.Equal(t, before, personalBootstrapSnapshot(t, w))
+		})
+	}
+}
+
+type personalBootstrapVerificationObserver struct {
+	admissionVerificationStore
+	err error
+}
+
+func (s *personalBootstrapVerificationObserver) RunVerificationWrite(ctx context.Context, id domain.UserID, body func(context.Context, humansession.VerificationWriter) error) error {
+	s.err = s.admissionVerificationStore.RunVerificationWrite(ctx, id, body)
+	return s.err
+}
+
+type personalBootstrapRecoveryObserver struct {
+	*kanamepg.RecoveryCompletionStore
+	err error
+}
+
+func (s *personalBootstrapRecoveryObserver) RunRecoveryCompletionWrite(ctx context.Context, id domain.UserID, body func(context.Context, humansession.RecoveryCompletionWriter) error) error {
+	s.err = s.RecoveryCompletionStore.RunRecoveryCompletionWrite(ctx, id, body)
+	return s.err
+}
+
+func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
+	for _, phase := range []string{"prepared", "active"} {
+		t.Run(phase, func(t *testing.T) {
+			for _, scenario := range []struct {
+				name          string
+				accountReader bool
+				ownerBinding  bool
+				changedHolder bool
+			}{
+				{name: "own-bootstrap"},
+				{name: "third-party-account-reader", accountReader: true},
+				{name: "held-previous-account-owner-binding", ownerBinding: true},
+				{name: "changed-previous-account-owner-holder", ownerBinding: true, changedHolder: true},
+			} {
+				t.Run(scenario.name, func(t *testing.T) {
+					pending := make(map[string]domain.User)
+					var priorOwner, otherHolder string
+					var priorBinding domain.AccessBindingID
+					w, seat, _ := personalBootstrapTestRig(t, phase, scenario.accountReader, func(r protocolRig, repo *kanamepg.Repository) {
+						account, inviter := r.a, bindingPublicOwner(t, r)
+						if scenario.ownerBinding {
+							previous, binding := sevenCRUDSeedAccount(t, r, "personal-inviter")
+							account, inviter = string(previous.ID), string(previous.OwnerUserID)
+							priorOwner, priorBinding = inviter, binding
+							if scenario.changedHolder {
+								otherHolder = seedMemberUser(t, r.ctx, r.admin, r.b, "personal-owner-additional-holder")
+								_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, otherHolder)
+								require.NoError(t, err)
+								require.NoError(t, insertABSubjectRaw(r.ctx, r.admin, string(priorBinding), "user", otherHolder, 1))
+							}
+						}
+						seed, err := repo.Writer(r.ctx)
+						require.NoError(t, err)
+						defer policyFixtureRollback(seed)
+						for _, lane := range []string{"verification", "recovery"} {
+							user, _, err := seed.UsersW().InsertPending(r.ctx, domain.User{
+								ID:           domain.UserID(ids.NewID(domain.PrefixUser)),
+								AccountID:    domain.AccountID(account),
+								Email:        domain.Email("bootstrap-" + lane + "@example.invalid"),
+								InviteStatus: domain.InviteStatusPending,
+								InvitedBy:    domain.UserID(inviter),
+							}, time.Now().Add(time.Hour))
+							require.NoError(t, err)
+							if scenario.ownerBinding {
+								require.NoError(t, seed.EmitFGARelationWrite(r.ctx, []service.RelationTuple{{
+									User: "account:" + account, Relation: "account", Object: "iam_user:" + string(user.ID),
+								}}))
+							}
+							pending[lane] = user
+						}
+						require.NoError(t, seed.Commit(r.ctx))
+					})
+					r := w.r
+					participant := personalBootstrapAdmission(t, r, seat)
+					registrationStore := kanamepg.NewRegistrationStore(r.runtime).WithHumanAdmissionParticipant(participant)
+					registrar, hasher, rule := admissionRegistrar(t, r, regStore{inner: registrationStore})
+					sessions := kanamepg.NewHumanSessionRepo(r.runtime)
+					plans, err := authzmodel.New(r.bundle.ModelSource())
+					require.NoError(t, err)
+					door := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
+					deny := scenario.accountReader || scenario.changedHolder
+					for _, lane := range []string{"verification", "recovery"} {
+						t.Run(lane, func(t *testing.T) {
+							user := pending[lane]
+							if scenario.ownerBinding {
+								previous := "account:" + string(user.AccountID)
+								object := "iam_user:" + string(user.ID)
+								require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, priorBinding, "user:"+priorOwner, "owner", previous))
+								sevenCRUDFact(t, w, previous, "account", object, true)
+								held, err := door.Check(r.ctx, "user:"+priorOwner, "v_get", object)
+								require.NoError(t, err)
+								require.True(t, held, "the previous account owner already reads this pending user")
+								if scenario.changedHolder {
+									b := bindingRow(t, r, priorBinding)
+									require.Contains(t, b.Subjects, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(otherHolder)})
+									require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, priorBinding, "user:"+otherHolder, "owner", previous))
+								}
+							}
+							started, err := registrar.Execute(r.ctx, registration.Input{
+								Email: string(user.Email), Password: "correct-horse-battery-staple-9",
+							})
+							require.NoError(t, err)
+							require.True(t, started.Invited)
+							require.False(t, started.View.EmailVerified)
+							require.Equal(t, user.ID, started.View.User.ID)
+							require.Equal(t, domain.InviteStatusPending, started.View.User.InviteStatus)
+							require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.accounts WHERE owner_user_id=$1`, user.ID))
+
+							switch lane {
+							case "verification":
+								verifyStore := &personalBootstrapVerificationObserver{admissionVerificationStore: admissionVerificationStore{sessions, registrationStore}}
+								verify, err := humansession.NewConfirmVerificationUseCase(humansession.VerificationDeps{
+									RequirePreparedWrite: true, Store: verifyStore, Pace: admissionPace(),
+								})
+								require.NoError(t, err)
+								code := admissionLetter(t, r, user.ID, "mail.verification.send")
+								before := personalBootstrapSnapshot(t, w)
+								out, err := verify.Execute(r.ctx, humansession.ConfirmVerificationInput{Bearer: started.Bearer, Code: code})
+								if deny {
+									require.ErrorIs(t, err, humansession.ErrStoreUnavailable)
+									require.ErrorIs(t, verifyStore.err, iamerr.ErrPermissionDenied)
+									require.Equal(t, before, personalBootstrapSnapshot(t, w))
+									return
+								}
+								require.NoError(t, verifyStore.err)
+								require.NoError(t, err)
+								require.True(t, out.View.EmailVerified)
+								require.Equal(t, user.ID, out.View.User.ID)
+							case "recovery":
+								request, err := humansession.NewRequestRecoveryUseCase(humansession.RequestRecoveryDeps{
+									Store: sessions, CodeTTL: 30 * time.Minute, Dispatcher: humansession.SyncDispatcher{},
+									Sources: sessions, SourcePace: humansession.SourcePace{Limit: 10000, Window: time.Hour},
+									MailLimit: outboxtypes.InviteMailRateLimit{MaxPerWindow: 20, Window: time.Hour},
+								})
+								require.NoError(t, err)
+								require.NoError(t, request.Execute(r.ctx, humansession.RequestRecoveryInput{Email: string(user.Email)}))
+								recovery, err := kanamepg.NewRecoveryCompletionStore(r.runtime, userapp.ActivateInviteForLane)
+								require.NoError(t, err)
+								recoveryStore := &personalBootstrapRecoveryObserver{RecoveryCompletionStore: recovery.WithHumanAdmissionParticipant(participant)}
+								complete, err := humansession.NewCompleteRecoveryUseCase(humansession.CompleteRecoveryDeps{
+									RequirePreparedWrite: true, Store: sessions, Completion: recoveryStore, Hasher: hasher, Rule: rule,
+									Limits: humansession.Limits{AddressAttempts: 50, AddressWindow: time.Hour, SourceAttempts: 500, SourceWindow: time.Hour},
+									TTL:    24 * time.Hour, CutoffClock: momentclock.Func(time.Now),
+								})
+								require.NoError(t, err)
+								code := admissionLetter(t, r, user.ID, "mail.recovery.send")
+								before := personalBootstrapSnapshot(t, w)
+								out, err := complete.Execute(r.ctx, humansession.CompleteRecoveryInput{
+									Email: string(user.Email), Code: code, NewPassword: "different-correct-horse-battery-7",
+								})
+								if deny {
+									require.ErrorIs(t, err, humansession.ErrStoreUnavailable)
+									require.ErrorIs(t, recoveryStore.err, iamerr.ErrPermissionDenied)
+									require.Equal(t, before, personalBootstrapSnapshot(t, w))
+									return
+								}
+								require.NoError(t, recoveryStore.err)
+								require.NoError(t, err)
+								require.True(t, out.View.EmailVerified)
+								require.Equal(t, user.ID, out.View.User.ID)
+							}
+							require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.users
+								WHERE id=$1 AND account_id=$2 AND invite_status='ACTIVE' AND email_verified_at IS NOT NULL`, user.ID, user.AccountID))
+							var account string
+							require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM kaname.accounts WHERE owner_user_id=$1`, user.ID).Scan(&account))
+							require.NotEqual(t, string(user.AccountID), account)
+							requirePersonalBootstrapGraph(t, w, string(user.ID), account)
+							if scenario.ownerBinding {
+								allowed, err := door.Check(r.ctx, "user:"+priorOwner, "v_get", "account:"+account)
+								require.NoError(t, err)
+								require.False(t, allowed, "the previous owner cannot read the new personal account")
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func personalBootstrapTestRig(t *testing.T, phase string, carrier bool, prepare func(protocolRig, *kanamepg.Repository)) (sevenCRUDPublicWorld, *kanamepg.Repository, *pgxpool.Pool) {
+	t.Helper()
+	r, owner := writerProtocolRigBeforePreparation(t)
+	// Personal bootstrap consumes both persisted built-in role projections.
+	// Run the same selector and verb producers as service startup.
+	var halves catalog.Halves
+	require.NoError(t, json.Unmarshal(r.bundle.CanonicalCatalog(), &halves))
+	facts, err := catalog.NewFacts(halves)
+	require.NoError(t, err)
+	require.NoError(t, seed.SyncAllSystemRoleSelectorsWithFacts(r.ctx, r.admin, facts))
+	census, err := seed.ReseedSystemRoleVerbs(r.ctx, owner, r.admin, facts, nil)
+	require.NoError(t, err)
+	require.True(t, census.Completed)
+	require.Positive(t, census.Reseeded)
+
+	var reader domain.AccessBindingID
+	var witness domain.Account
+	var holder string
+	if carrier {
+		holder = seedMemberUser(t, r.ctx, r.admin, r.b, "personal-bootstrap-reader")
+		_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, holder)
+		require.NoError(t, err)
+		witness, _ = sevenCRUDSeedAccount(t, r, "personal-bootstrap-control")
+		reader = scopedGroupLifecycleBinding(t, r,
+			domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}, holder, "personal_bootstrap_reader",
+			domain.Rule{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}})
+	}
+	if prepare != nil {
+		prepare(r, owner)
+	}
+	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
+	seatPool, seatName, _ := roleActorFiniteLogin(t, r)
+	seat := kanamepg.New(seatPool, nil)
+	tx, err := r.admin.Begin(r.ctx)
+	require.NoError(t, err)
+	lifecycleRollback(t, tx)
+	_, err = tx.Exec(r.ctx, `SELECT kaname.authority_protocol_drain()`)
+	require.NoError(t, err)
+	_, err = tx.Exec(r.ctx, `SELECT kaname.authority_account_create_install_v1($1::regrole,$2::regrole)`, r.role, seatName)
+	require.NoError(t, err)
+	// Fresh, verification and recovery all run with the Project.Create guard active.
+	_, err = tx.Exec(r.ctx, `SELECT kaname.authority_project_create_gen1_install_v1($1::regrole,$2::regrole)`, r.role, seatName)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(r.ctx))
+	if phase == "active" {
+		require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
+	}
+	var currentPhase string
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT phase FROM kaname.authority_semantic_identity WHERE singleton`).Scan(&currentPhase))
+	require.Equal(t, phase, currentPhase)
+	command, err := kanamepg.NewStagedAccountCreation(r.ctx, r.repo, seat, r.bundle)
+	require.NoError(t, err)
+	require.NotNil(t, command, "the public Account.Create backstop is enrolled")
+
+	w := sevenCRUDPublicWorld{r: r, ctx: r.ctx}
+	if carrier {
+		require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*)
+			FROM kaname.access_bindings b JOIN kaname.role_rule_selectors s ON s.role_id=b.role_id
+			WHERE b.id=$1 AND b.status='ACTIVE' AND b.resource_type='cluster'
+			AND b.resource_id=$2 AND s.arm='anchor' AND s.object_types @> ARRAY['iam.account']::text[]`,
+			reader, domain.ClusterSingletonID))
+		// The exact selector grants get on another empty-label
+		// account, so it also matches the unborn personal account.
+		require.NoError(t, bindingStageEngine(t, r, nil).ReconcileBinding(r.ctx, reader))
+		object := "account:" + string(witness.ID)
+		require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, reader, "user:"+holder, "v_get", object))
+		plans, err := authzmodel.New(r.bundle.ModelSource())
+		require.NoError(t, err)
+		door := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
+		allowed, err := door.Check(r.ctx, "user:"+holder, "v_get", object)
+		require.NoError(t, err)
+		require.True(t, allowed, "enrolled reader must have the witness account's read permission")
+	}
+	return w, seat, seatPool
+}
+
+func personalBootstrapRegistrationStore(t *testing.T, r protocolRig, seat *kanamepg.Repository) *kanamepg.RegistrationStore {
+	t.Helper()
+	return kanamepg.NewRegistrationStore(r.runtime).WithHumanAdmissionParticipant(personalBootstrapAdmission(t, r, seat))
+}
+
+func personalBootstrapAdmission(t *testing.T, r protocolRig, seat *kanamepg.Repository) *kanamepg.HumanAdmissionParticipant {
+	t.Helper()
+	participant, err := kanamepg.NewHumanAdmissionParticipant(r.ctx, r.repo, r.bundle)
+	require.NoError(t, err)
+	participant, err = participant.WithPersonalBootstrapExecutor(r.ctx, seat)
+	require.NoError(t, err)
+	return participant
+}
+
+func requirePersonalBootstrapRegistration(t *testing.T, w sevenCRUDPublicWorld, out registration.Output) {
+	t.Helper()
+	user := string(out.View.User.ID)
+	account := string(out.View.User.AccountID)
+	require.NotEmpty(t, user)
+	require.NotEmpty(t, out.View.Session.ID)
+
+	requirePersonalBootstrapGraph(t, w, user, account)
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.user_login_methods WHERE user_id=$1 AND kind='password'`, user))
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.human_sessions WHERE id=$1 AND user_id=$2`, out.View.Session.ID, user))
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.email_verification_codes WHERE user_id=$1 AND consumed_at IS NULL`, user))
+	admissionLetter(t, w.r, out.View.User.ID, "mail.verification.send")
+}
+
+func requirePersonalBootstrapGraph(t *testing.T, w sevenCRUDPublicWorld, user, account string) {
+	t.Helper()
+	require.True(t, ids.IsValid(account, domain.PrefixAccount))
+
+	var name, project string
+	require.NoError(t, w.r.admin.QueryRow(w.ctx, `SELECT name FROM kaname.accounts
+		WHERE id=$1 AND owner_user_id=$2 AND labels='{}'::jsonb`, account, user).Scan(&name))
+	require.True(t, domain.IsPersonalAccountName(domain.AccountName(name)))
+	require.NoError(t, w.r.admin.QueryRow(w.ctx, `SELECT id FROM kaname.projects
+		WHERE account_id=$1 AND name='default' AND labels='{}'::jsonb`, account).Scan(&project))
+	require.True(t, ids.IsValid(project, domain.PrefixProject))
+
+	for _, b := range []struct {
+		kind, id, role, relation string
+		protected                bool
+	}{
+		{"account", account, domain.OwnerRoleID, "owner", true},
+		{"project", project, domain.ClusterAdminRoleID, "admin", false},
+	} {
+		var binding domain.AccessBindingID
+		require.NoError(t, w.r.admin.QueryRow(w.ctx, `SELECT b.id FROM kaname.access_bindings b
+			JOIN kaname.access_binding_subjects s ON s.binding_id=b.id
+			WHERE b.resource_type=$1 AND b.resource_id=$2 AND b.role_id=$3
+			AND b.deletion_protection=$4 AND b.status='ACTIVE' AND b.target='{"allInScope":true}'::jsonb
+			AND b.subject_type='user' AND b.subject_id=$5 AND s.subject_type='user' AND s.subject_id=$5`,
+			b.kind, b.id, b.role, b.protected, user).Scan(&binding))
+		require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.access_binding_subjects WHERE binding_id=$1`, binding))
+		require.Equal(t, 2, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.access_binding_emitted_tuples WHERE binding_id=$1`, binding))
+		object := b.kind + ":" + b.id
+		require.True(t, ledgerHasTuple(t, w.ctx, w.r.runtime, binding, "user:"+user, b.relation, object))
+		sevenCRUDFact(t, w, "user:"+user, b.relation, object, true)
+		sevenCRUDFact(t, w, object, b.kind, "iam_access_binding:"+string(binding), true)
+	}
+	sevenCRUDFact(t, w, "cluster:"+domain.ClusterSingletonID, "cluster", "account:"+account, true)
+	sevenCRUDFact(t, w, "account:"+account, "account", "project:"+project, true)
+	sevenCRUDFact(t, w, "cluster:"+domain.ClusterSingletonID, "cluster", "project:"+project, true)
+	sevenCRUDFact(t, w, "user:"+user, "subject", "iam_user:"+user, true)
+}
+
+func personalBootstrapSnapshot(t *testing.T, w sevenCRUDPublicWorld) struct {
+	accounts [2]string
+	human    string
+} {
+	t.Helper()
+	var human string
+	require.NoError(t, w.r.admin.QueryRow(w.ctx, `SELECT md5(jsonb_build_array(
+		(SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM kaname.issued_user_ids t),
+		(SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM kaname.human_sessions t),
+		(SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM kaname.human_first_authentications t),
+		(SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM kaname.user_login_methods t),
+		(SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM kaname.email_verification_codes t),
+		(SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM kaname.recovery_codes t),
+		(SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM kaname.recovery_completions t),
+		(SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM kaname.invite_mail_outbox t),
+		(SELECT jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text) FROM kaname.invite_mail_windows t))::text)`).Scan(&human))
+	return struct {
+		accounts [2]string
+		human    string
+	}{accounts: accountCreationGrantSnapshot(t, w), human: human}
+}

@@ -189,29 +189,6 @@ func laneWiringOf(l *loginLane) config.LaneWiring {
 	return config.LaneWiring{HumanCredentialsWired: l.wired(), HumanSessionsWired: l.wired()}
 }
 
-// resetSecondFactorUseCase — сброс второго фактора администратором облака (Ф12 Р10)
-// теми же хранилищами, что полоса: чтение строки способа — хранилище способов,
-// момент/снятие/отсечка/событие — писатель хранилища сессий под замком строки
-// личности (kaname#680); nil — полосы нет.
-func (l *loginLane) resetSecondFactorUseCase(repo kanamerepo.Repository, opsRepo operations.Repo) *userapp.ResetSecondFactorUseCase {
-	if !l.wired() {
-		return nil
-	}
-	return userapp.NewResetSecondFactorUseCase(repo, opsRepo, l.methods, secondFactorResetStore{sessions: l.sessions})
-}
-
-// secondFactorResetStore — адаптер хранилища сессий к порту сброса: соответствие
-// писателя сброса порту закрепляется здесь.
-type secondFactorResetStore struct{ sessions *kanamepg.HumanSessionRepo }
-
-func (s secondFactorResetStore) ResetWriter(ctx context.Context, userID domain.UserID) (userapp.SecondFactorResetWriter, error) {
-	w, err := s.sessions.SecondFactorResetWriter(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-	return w, nil
-}
-
 // resetAccessKeysUseCase — сброс ключей доступа администратором облака
 // (kaname#638) теми же хранилищами, что полоса: есть ли ключи — хранилище
 // способов, снятие испытаний и ключей, отсечка и событие — писатель хранилища
