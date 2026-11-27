@@ -60,6 +60,11 @@ func testRegistryPB06Reregistration(t *testing.T, published bool) {
 	cfg.Repository.Postgres.ReplicaBudget = 1
 	cfg.AuthorityProtocol = config.AuthorityProtocolConfig{Participation: "participant", FullSemantics: true}
 	ctx, runtime, profile, svcs, ops, trace := wireStartupRegistrationForRoster(t, ctx, cfg, owner, logger, roster)
+	t.Cleanup(func() {
+		if t.Failed() {
+			trace.report(t)
+		}
+	})
 	require.Equal(t, published, profile.publication != nil)
 	client := startupModuleRegistrationClient(t, cfg, svcs, runtime, profile, roster, "kacho-registry", trace.observeResourceRPC)
 	moduleID := authzguard.ServiceAccountIDForService("registry")
@@ -80,13 +85,17 @@ func testRegistryPB06Reregistration(t *testing.T, published bool) {
 		require.NoError(t, err)
 		require.Equal(t, want, got, "%s %s on %s:%s", module, relation, typ, id)
 	}
-	for _, scene := range []registrationscene.Scene{a, b} {
-		native(authzguard.RelationWriteRelation, "account", scene.Account, true)
+	assertGrantScope := func(destinationGrant bool) {
+		t.Helper()
+		for _, scene := range []registrationscene.Scene{a, b} {
+			native(authzguard.RelationWriteRelation, "account", scene.Account, true)
+		}
+		native("system_admin", "cluster", domain.ClusterSingletonID, false)
+		native("admin", "account", a.Account, true)
+		native("admin", "account", b.Account, destinationGrant)
 	}
-	native("system_admin", "cluster", domain.ClusterSingletonID, false)
 	grantRegistryPB06Account(t, ctx, owner, svcs, ops, a.Account, moduleID)
-	native("admin", "account", a.Account, true)
-	native("admin", "account", b.Account, false)
+	assertGrantScope(false)
 
 	id := ids.NewID("reg")
 	object := "registry_registry:" + id
@@ -132,18 +141,23 @@ func testRegistryPB06Reregistration(t *testing.T, published bool) {
 			request.ParentProjectId, request.ParentAccountId = "", ""
 		}
 		response, err := client.RegisterResource(ctx, request)
-		if status.Code(err) != want {
-			trace.report(t)
-		}
+		after := trace.signedCalls()
 		require.Equal(t, want, status.Code(err), "%v", err)
-		if want == codes.OK {
-			require.NotNil(t, response)
-			after := trace.signedCalls()
+		if s.Project == b.Project {
+			require.Greater(t, after.ordinaryPrepared, before.ordinaryPrepared, "transfer must prepare the named ordinary registration")
+			require.Greater(t, after.ordinaryClocked, before.ordinaryClocked, "transfer must reach the final ordinary decision clock")
+		}
+		if want == codes.PermissionDenied {
+			require.Nil(t, response)
+			require.Equal(t, before.ordinaryApply, after.ordinaryApply, "denied transfer must never enter the signed body")
+			return
+		}
+		require.NotNil(t, response)
+		if s.Project == b.Project {
+			require.Greater(t, after.ordinaryApply, before.ordinaryApply, "granted transfer must enter the same signed body")
+		} else {
 			require.Greater(t, after.enterV3, before.enterV3)
 			require.Greater(t, after.finalize, before.finalize)
-		} else {
-			require.Nil(t, response)
-			require.Contains(t, status.Convert(err).Message(), "Grant authority denied")
 		}
 	}
 	unregisterA := &iamv1.UnregisterResourceRequest{
@@ -179,12 +193,12 @@ func testRegistryPB06Reregistration(t *testing.T, published bool) {
 	requireRegistryPB06Retirement(t, withdrawn, a.Project, withdrawAt)
 	assertReaders(false, false)
 
+	assertGrantScope(false)
 	register(b, registerBAt, codes.PermissionDenied)
 	require.Equal(t, withdrawn, readRegistryPB06State(t, ctx, owner, id))
 	assertReaders(false, false)
 	grantRegistryPB06Account(t, ctx, owner, svcs, ops, b.Account, moduleID)
-	native("admin", "account", b.Account, true)
-	native("system_admin", "cluster", domain.ClusterSingletonID, false)
+	assertGrantScope(true)
 	register(b, registerBAt, codes.OK)
 	current := readRegistryPB06State(t, ctx, owner, id)
 	requireRegistryPB06Hierarchy(t, current, b, registerBAt, published)

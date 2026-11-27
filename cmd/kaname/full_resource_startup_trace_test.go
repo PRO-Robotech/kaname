@@ -68,6 +68,9 @@ type resourceStartupSignedCalls struct {
 	publicationPrepare uint64
 	publicationClock   uint64
 	publicationApply   uint64
+	ordinaryPrepared   uint64
+	ordinaryClocked    uint64
+	ordinaryApply      uint64
 }
 
 type resourceStartupQueryTrace struct {
@@ -219,6 +222,8 @@ func (q *resourceStartupQueryTrace) TraceQueryStart(ctx context.Context, conn *p
 			seat.ReadSnapshots++
 		case "write_begin":
 			seat.WriteTransactions++
+		case "ordinary_apply":
+			q.signed.ordinaryApply++
 		}
 	}
 	if meta.Family == "begin" || meta.Family == "commit" || meta.Family == "rollback" {
@@ -274,6 +279,12 @@ func (q *resourceStartupQueryTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Co
 		}
 	}
 	if data.Err == nil {
+		switch meta.Phase {
+		case "ordinary_prepare":
+			q.signed.ordinaryPrepared++
+		case "ordinary_clock":
+			q.signed.ordinaryClocked++
+		}
 		return
 	}
 	q.Errors++

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -121,7 +122,7 @@ func runChildRegistrationNative(t *testing.T, published bool) {
 	require.NotEmpty(t, readerRoleID)
 	require.NotEmpty(t, effectRoleID)
 	require.NotEmpty(t, tenantAdminRoleID)
-	grantNativeChildRegistryAccountAdmin(t, f, tenantAdminRoleID, moduleID)
+	grantNativeRegistryAccountAdmin(t, f, f.tenantID, tenantAdminRoleID, moduleID)
 
 	moduleConn, err := f.wire.ModuleWriter(filepath.Join(f.session.Root, "pki"))
 	require.NoError(t, err)
@@ -223,14 +224,14 @@ func runChildRegistrationNative(t *testing.T, published bool) {
 	}
 }
 
-func grantNativeChildRegistryAccountAdmin(t *testing.T, f *installationNativeWorld, roleID, moduleID string) {
+func grantNativeRegistryAccountAdmin(t *testing.T, f *installationNativeWorld, accountID, roleID, moduleID string) {
 	t.Helper()
 	ctx := f.given.ctx
 	binding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjects":  []map[string]string{{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": moduleID}},
 		"roleId":    roleID,
 		"scopeType": "iam.account",
-		"scopeId":   f.tenantID,
+		"scopeId":   accountID,
 		"target":    map[string]any{"allInScope": struct{}{}},
 	}, 0))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
@@ -249,8 +250,8 @@ func grantNativeChildRegistryAccountAdmin(t *testing.T, f *installationNativeWor
   AND (s.subject_type,s.subject_id)=('service_account',$4)
   AND (m.object_type,m.object_id,m.verification_status)=('iam.account',$3,'ACTIVE')
   AND e.source='member' AND e.object='account:'||$3 AND e.relation='admin' AND e.fga_user='service_account:'||$4
-  AND f.condition_name='' AND f.condition_params='{}'::jsonb)`, binding, roleID, f.tenantID, moduleID).Scan(&held))
-		require.True(c, held, "the public tenant binding must materialize its own Registry admin member and fact")
+  AND f.condition_name='' AND f.condition_params='{}'::jsonb)`, binding, roleID, accountID, moduleID).Scan(&held))
+		require.True(c, held, "the public account binding must materialize its own Registry admin member and fact")
 	}, 30*time.Second, 50*time.Millisecond)
 	requireNativeAuthority(t, f.given, "service_account", moduleID, 0)
 }
@@ -494,6 +495,7 @@ func startChildNativeFull(t *testing.T, f *installationNativeWorld, authority na
 	// подготавливает именно тот каталог, с которым запустится FULL.
 	dir := authority.prepareGen1Delivery(t, f, input.Manifests)
 	if published {
+		installChildNativeGen1Roles(t, f, authority, input)
 		childNativeAuthorityAction(t, f, "bootstrap-publication", "--manifest-dir", dir)
 	} else {
 		// Delivery activated the Gen1 bundle. Close it through the owner command
@@ -512,6 +514,40 @@ func startChildNativeFull(t *testing.T, f *installationNativeWorld, authority na
 	process := f.apply(t, input)
 	rid09AwaitBaseRoleProjections(t, f.given.ctx, process)
 	authority.requireProcessLogins(t, f, appName)
+}
+
+func installChildNativeGen1Roles(t *testing.T, f *installationNativeWorld, authority nativeAccessLabelAuthority, input installruntime.DeliveryInput) {
+	t.Helper()
+	// Publication activates the catalog. Install its delivered roles through Gen1 serve first.
+	const appName = "child-native-published-gen1-delivery"
+	previous := f.session.Environment
+	f.session.Environment = authority.gen1Environment(previous, appName)
+	defer func() { f.session.Environment = previous }()
+
+	ctx := f.given.ctx
+	process, err := f.session.StartCatalogOnly(ctx, input.Manifests, input.RegistrationWriters)
+	require.NoError(t, err)
+	require.NoError(t, process.OwnsListeners(installruntime.DefaultNativePorts().All()...))
+	ridAwaitRoleProjectionsAt(t, ctx, process, appName)
+	authority.requireProcessLogins(t, f, appName)
+	f.renewOperator(t, ctx)
+	f.requireRegistrationWriterPlan(t, input.RegistrationWriters)
+
+	want := []string{"registry.child_public_effect", "registry.child_public_reader", "registry.child_public_registrar"}
+	var delivered []string
+	for _, raw := range f.ridList(t, "/iam/v1/roles", "roles", nil) {
+		var role iamv1.Role
+		require.NoError(t, protojson.Unmarshal(raw, &role))
+		if slices.Contains(want, role.GetName()) {
+			require.NotEmpty(t, role.GetId())
+			delivered = append(delivered, role.GetName())
+		}
+	}
+	require.ElementsMatch(t, want, delivered, "Gen1 must install all Child roles before publication")
+
+	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	require.NoError(t, f.session.Stop(stop))
 }
 
 // Сохраняем существующий независимый registry fixture и добавляем только

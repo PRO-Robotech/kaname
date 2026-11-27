@@ -14,12 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -120,18 +122,23 @@ func testAccessLabelsNestedTwoNativeReplicas(t *testing.T, subjectCount int) {
 	f.renewOperator(t, ctx)
 	scene := &nestedReplicaScene{f: f, account: account, registry: "nested-native-registry", repository: "nested-native-repository"}
 	project := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(), map[string]string{"accountId": account, "name": "nested-access-labels"}, 0))
-	scene.register(t, project)
 	roleIDs := map[string]string{}
 	for _, raw := range f.ridList(t, "/iam/v1/roles", "roles", nil) {
 		var role struct{ ID, Name string }
 		require.NoError(t, json.Unmarshal(raw, &role))
-		if role.Name == nestedReaderRole || role.Name == "registry.reader" {
+		switch role.Name {
+		case nestedReaderRole, "registry.reader", "iam.account.admin":
 			require.Empty(t, roleIDs[role.Name])
 			roleIDs[role.Name] = role.ID
 		}
 	}
 	require.NotEmpty(t, roleIDs[nestedReaderRole])
 	require.NotEmpty(t, roleIDs["registry.reader"])
+	require.NotEmpty(t, roleIDs["iam.account.admin"])
+	// First registrations also need Grant on the account that holds the installation writer.
+	moduleID := authzguard.ServiceAccountIDForService("registry")
+	grantNativeRegistryAccountAdmin(t, f, account, roleIDs["iam.account.admin"], moduleID)
+	scene.register(t, project)
 	scene.readerBearer = given.readerBearer(t, f)
 	scene.subjects = given.subjects
 	scene.controls = given.controls
@@ -195,15 +202,20 @@ func (s *nestedReplicaScene) register(t *testing.T, project string) {
 	client := iamv1.NewInternalIAMServiceClient(conn)
 	baseChain := []string{"project:" + project, "account:" + s.account}
 	for _, entry := range []struct {
-		object, relation, parent string
-		chain                    []string
+		kind, object, relation, parent string
+		chain                          []string
 	}{
-		{"registry_registry:" + s.registry, "project", "project:" + project, baseChain},
-		{"registry_repository:" + s.repository, "parent", "registry_registry:" + s.registry, append([]string{"registry_registry:" + s.registry}, baseChain...)},
+		{"registry", "registry_registry:" + s.registry, "project", "project:" + project, baseChain},
+		{"repository", "registry_repository:" + s.repository, "parent", "registry_registry:" + s.registry, append([]string{"registry_registry:" + s.registry}, baseChain...)},
 	} {
 		for _, fact := range []struct{ relation, subject string }{{entry.relation, entry.parent}, {"owner", "user:" + s.f.operator.UserID()}} {
 			_, err := client.RegisterResource(s.f.given.ctx, &iamv1.RegisterResourceRequest{SubjectId: fact.subject, Relation: fact.relation, Object: entry.object, ParentProjectId: project, ParentAccountId: s.account, ParentChain: entry.chain, SourceVersion: timestamppb.Now()})
-			require.NoError(t, err)
+			if err != nil {
+				capture, cancel := context.WithTimeout(context.WithoutCancel(s.f.given.ctx), 5*time.Second)
+				recordNativePostgresFailure(t, capture, s.f, "nested-registry-registration-postgres.log")
+				cancel()
+				t.Fatalf("nested Registry registration step=%s-%s grpc_code=%s", entry.kind, fact.relation, status.Code(err))
+			}
 			response, err := client.Check(s.f.given.ctx, &iamv1.CheckRequest{SubjectId: fact.subject, Relation: fact.relation, Object: entry.object, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY})
 			require.NoError(t, err)
 			require.True(t, response.Allowed)
