@@ -82,7 +82,7 @@ import (
 
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
-	grpcstatus "google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/PRO-Robotech/corelib/operations"
 
@@ -153,8 +153,7 @@ func (r *terminalRefusalClaimingRepo) ClaimForExecution(ctx context.Context, id 
 	return r.claimer.ClaimForExecution(ctx, id)
 }
 
-// terminalRefusalStatus — сама подмена, вынесенная отдельно, чтобы её можно было
-// предъявить входу без репозитория.
+// terminalRefusalStatus выбирает общий текст для записи и ответа завершённой операции.
 //
 // Статус приходит ПРОТО-сообщением, а не оболочкой grpc: контракт репозитория
 // объявлен на `google.rpc.Status`, и код в нём — число, а не типизированная
@@ -174,5 +173,7 @@ func terminalRefusalStatus(st *rpcstatus.Status) *rpcstatus.Status {
 		st.GetMessage() != iamerr.SerializationConflictSyncText {
 		return st
 	}
-	return grpcstatus.New(codes.Aborted, iamerr.SerializationConflictTerminalText).Proto()
+	terminal := proto.CloneOf(st)
+	terminal.Message = iamerr.SerializationConflictTerminalText
+	return terminal
 }

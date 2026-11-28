@@ -127,7 +127,7 @@ func (h *Handler) Issue(ctx context.Context, req *iamv1.IssueSAKeyRequest) (*ope
 	if err != nil {
 		return nil, err
 	}
-	return shared.OperationToProto(op), nil
+	return shared.InlineOperationToProto(op), nil
 }
 
 // Revoke implements SAKeyService.Revoke.

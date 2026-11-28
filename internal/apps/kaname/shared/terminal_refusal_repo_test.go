@@ -14,8 +14,8 @@
 // (KN-RTX-03). Один отрицательный сценарий закрыл бы одну из двух, и вторая
 // осталась бы неотличимой от верной работы.
 //
-// Дельта каждого отрицательного против KN-RTX-01 — РОВНО ОДИН факт, и он назван
-// в имени пробы; остальное в мире кейса совпадает дословно.
+// В каждой отрицательной пробе один из двух признаков отличается, а второй
+// совпадает с точным условием подмены.
 package shared_test
 
 import (
@@ -28,7 +28,9 @@ import (
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/PRO-Robotech/corelib/operations"
 
@@ -71,41 +73,53 @@ func (r *recordingRepo) MarkDone(_ context.Context, _ string, resp *anypb.Any) e
 	return nil
 }
 
-// markError прогоняет один статус через надстройку и отдаёт то, что доехало.
-func markError(t *testing.T, code codes.Code, msg string) *rpcstatus.Status {
+// projectTerminalError сверяет оба представления статуса и отдаёт запись репозитория.
+func projectTerminalError(t *testing.T, code codes.Code, msg string) *rpcstatus.Status {
 	t.Helper()
 	rec := &recordingRepo{}
 	wrapped := shared.NewTerminalRefusalRepo(rec)
-	require.NoError(t, wrapped.MarkError(context.Background(), "opr-1",
-		grpcstatus.New(code, msg).Proto()))
+	st := grpcstatus.New(code, msg).Proto()
+	require.NoError(t, wrapped.MarkError(context.Background(), "opr-1", st))
 	require.Equal(t, 1, rec.errorCalls, "надстройка обязана ДОВЕСТИ запись до репозитория")
 	require.NotNil(t, rec.gotError)
+	out := shared.InlineOperationToProto(&operations.Operation{Done: true, Error: st})
+	require.True(t, proto.Equal(rec.gotError, out.GetError()),
+		"статус ответа %v расходится с записью %v", out.GetError(), rec.gotError)
 	return rec.gotError
 }
 
-// KN-RTX-01 — терминальный исход называет следующий шаг.
-//
-// Утверждается ПАРА: один код не отличил бы новый текст от прежнего, один текст
-// не заметил бы смены кода.
+// KN-RTX-01 — записанный исход и ответ RunSync сообщают следующий шаг и
+// сохраняют код и детали отказа.
 func TestTerminalRefusalRepo_KNRTX01_RewritesTheAsyncLaneText(t *testing.T) {
-	got := markError(t, codes.Aborted, iamerr.SerializationConflictSyncText)
+	rec := &recordingRepo{}
+	wrapped := shared.NewTerminalRefusalRepo(rec)
+	conflict, err := grpcstatus.New(codes.Aborted, iamerr.SerializationConflictSyncText).
+		WithDetails(wrapperspb.String("conflicting write"))
+	require.NoError(t, err)
+	op := &operations.Operation{ID: "opr-1"}
+	require.NoError(t, operations.RunSync(context.Background(), wrapped, op,
+		func(context.Context) (*anypb.Any, error) { return nil, conflict.Err() }))
 
-	assert.Equal(t, codes.Aborted, codes.Code(got.GetCode()), "код отказа НЕ меняется: класс тот же")
-	assert.Equal(t, iamerr.SerializationConflictTerminalText, got.GetMessage(),
-		"на терминальной полосе текст называет следующий шаг, а не повтор, которого не будет")
+	out := shared.InlineOperationToProto(op)
+	require.True(t, out.GetDone())
+	require.Equal(t, 1, rec.errorCalls)
+	require.NotEqual(t, iamerr.SerializationConflictSyncText, iamerr.SerializationConflictTerminalText)
 
-	// Текст обязан СМЕНИТЬСЯ: совпадение означало бы, что надстройка не сработала,
-	// а проба зеленела бы на объявлении двух одинаковых констант.
-	assert.NotEqual(t, iamerr.SerializationConflictSyncText, got.GetMessage(),
-		"тексты полос обязаны РАЗЛИЧАТЬСЯ — иначе разведения не произошло")
+	want := conflict.Proto()
+	want.Message = iamerr.SerializationConflictTerminalText
+	assert.True(t, proto.Equal(want, rec.gotError), "запись отказа: %v, ожидалось %v", rec.gotError, want)
+	assert.True(t, proto.Equal(want, out.GetError()), "ответ операции: %v, ожидалось %v", out.GetError(), want)
+	assert.True(t, proto.Equal(conflict.Proto(), op.Error), "исходный статус изменился: %v", op.Error)
+	ordinary := shared.OperationToProto(op)
+	assert.True(t, proto.Equal(conflict.Proto(), ordinary.GetError()),
+		"обычное преобразование изменило статус: %v", ordinary.GetError())
 }
 
 // KN-RTX-03 — надстройка не трогает ЧУЖОЙ КОД.
 //
-// Дельта против KN-RTX-01 — один факт: код статуса. Текст прибит к синхронному
-// ДОСЛОВНО, чтобы дельта вычислялась, а не достраивалась читателем.
+// Текст совпадает с синхронным дословно.
 func TestTerminalRefusalRepo_KNRTX03_LeavesAnotherCodeUntouched(t *testing.T) {
-	got := markError(t, codes.FailedPrecondition, iamerr.SerializationConflictSyncText)
+	got := projectTerminalError(t, codes.FailedPrecondition, iamerr.SerializationConflictSyncText)
 
 	assert.Equal(t, codes.FailedPrecondition, codes.Code(got.GetCode()))
 	assert.Equal(t, iamerr.SerializationConflictSyncText, got.GetMessage(),
@@ -114,11 +128,10 @@ func TestTerminalRefusalRepo_KNRTX03_LeavesAnotherCodeUntouched(t *testing.T) {
 
 // KN-RTX-04 — надстройка не трогает ABORTED С ЧУЖИМ ТЕКСТОМ.
 //
-// Дельта против KN-RTX-01 — один факт: текст. Код тот же. Без этой оси
-// «надстройка судит пару» было бы неотличимо от «переписывает всякий ABORTED».
+// Код совпадает с каноническим ABORTED.
 func TestTerminalRefusalRepo_KNRTX04_LeavesAnotherAbortedTextUntouched(t *testing.T) {
 	const foreign = "binding was modified concurrently"
-	got := markError(t, codes.Aborted, foreign)
+	got := projectTerminalError(t, codes.Aborted, foreign)
 
 	assert.Equal(t, codes.Aborted, codes.Code(got.GetCode()))
 	assert.Equal(t, foreign, got.GetMessage(),
@@ -137,6 +150,18 @@ func TestTerminalRefusalRepo_KNRTX05_PassesSuccessThrough(t *testing.T) {
 	assert.Equal(t, 1, rec.doneCalls, "запись успеха делегируется")
 	assert.Equal(t, 0, rec.errorCalls, "и НЕ превращается в отказ")
 	assert.Equal(t, payload, rec.gotResponse, "ответ тела доезжает дословно")
+	out := shared.InlineOperationToProto(&operations.Operation{Done: true, Response: payload})
+	assert.True(t, out.GetDone())
+	assert.Same(t, payload, out.GetResponse())
+}
+
+func TestInlineOperationToProto_LeavesNonterminalErrorUntouched(t *testing.T) {
+	st := grpcstatus.New(codes.Aborted, iamerr.SerializationConflictSyncText).Proto()
+	out := shared.InlineOperationToProto(&operations.Operation{Error: st})
+
+	assert.False(t, out.GetDone())
+	assert.Same(t, st, out.GetError())
+	assert.Equal(t, iamerr.SerializationConflictSyncText, out.GetError().GetMessage())
 }
 
 // Пустой статус надстройку не роняет: `MarkError(nil)` — не тот вход, который она

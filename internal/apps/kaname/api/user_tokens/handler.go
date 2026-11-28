@@ -148,7 +148,7 @@ func (h *Handler) Issue(ctx context.Context, req *iamv1.IssueUserTokenRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return shared.OperationToProto(op), nil
+	return shared.InlineOperationToProto(op), nil
 }
 
 // Revoke implements UserTokenService.Revoke.
