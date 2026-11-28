@@ -12,6 +12,7 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -68,6 +69,7 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 	handler := accountapp.NewHandler(uc, nil, nil, get, nil)
 	call := func(actor string, request *iamv1.CreateAccountRequest, want codes.Code, message string) (*iamv1.Account, *iamv1.CreateAccountMetadata) {
 		t.Helper()
+		w.observer.take()
 		op, err := handler.Create(declarerCtx(w.ctx, actor), request)
 		require.NoError(t, err)
 		require.NotNil(t, op)
@@ -75,6 +77,13 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 		meta := accountCreateGrantMetadata(t, result)
 		require.NotEmpty(t, meta.GetAccountId())
 		require.NotEmpty(t, meta.GetDefaultProjectId())
+		actual := codes.OK
+		if result.Error != nil {
+			actual = status.FromProto(result.Error).Code()
+		}
+		if actual != want {
+			sevenCRUDObserveResult(t, w, true)
+		}
 		if want != codes.OK {
 			require.NotNil(t, result.Error)
 			require.Equal(t, want, status.FromProto(result.Error).Code(), "%v", result.Error)
@@ -148,6 +157,57 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 	require.False(t, allowed)
 
 	before = accountCreationGrantSnapshot(t, w)
-	call(w.owner, request, codes.AlreadyExists, "Account "+created.GetId()+" already exists")
+	checkConflict := func(request *iamv1.CreateAccountRequest, constraint, message string) {
+		t.Helper()
+		call(w.owner, request, codes.AlreadyExists, message)
+		var dbErr *pgconn.PgError
+		require.ErrorAs(t, w.observer.last(), &dbErr)
+		require.Equal(t, "23505", dbErr.Code)
+		require.Equal(t, constraint, dbErr.ConstraintName)
+	}
+	checkConflict(request, "accounts_pkey", "Account "+created.GetId()+" already exists")
+	idOnly := protected("full-account-free-name", cohort, matched)
+	idOnly.Id = created.GetId()
+	checkConflict(idOnly, "accounts_pkey", "Account "+created.GetId()+" already exists")
+	nameOnly := protected(created.GetName(), cohort, matched)
+	checkConflict(nameOnly, "accounts_name_unique", "Account with name "+created.GetName()+" already exists")
+
+	applyDenied := protected(created.GetName(), withheld, matched)
+	applyDenied.Id = created.GetId()
+	call(w.owner, applyDenied, codes.PermissionDenied, "Apply access label authority denied")
+	call(w.actor, protected(created.GetName(), memberCohort, matched), codes.PermissionDenied, "Grant authority denied")
+
+	occupiedOp, occupiedErr := handler.Create(declarerCtx(w.ctx, w.actor), request)
+	require.Nil(t, occupiedOp)
+	require.Equal(t, codes.PermissionDenied, status.Code(occupiedErr))
+	free := protected(idOnly.GetName(), cohort, matched)
+	free.Id = ids.NewID(domain.PrefixAccount)
+	freeOp, freeErr := handler.Create(declarerCtx(w.ctx, w.actor), free)
+	require.Nil(t, freeOp)
+	require.Equal(t, codes.PermissionDenied, status.Code(freeErr))
+	require.Equal(t, status.Convert(occupiedErr).Message(), status.Convert(freeErr).Message())
+
 	require.Equal(t, before, accountCreationGrantSnapshot(t, w))
+	requireAccountDeleteRejectsConflictingGraphImage(t, w, created.GetId())
+}
+
+func requireAccountDeleteRejectsConflictingGraphImage(t *testing.T, w sevenCRUDPublicWorld, accountID string) {
+	t.Helper()
+	_, err := w.r.admin.Exec(w.ctx, `
+		WITH source AS (
+			SELECT jsonb_build_object('kind','crud','command','account.delete','actor','user:'||$2::text,'input',a.id) AS intent,
+				to_jsonb(a) AS account
+			FROM ONLY kaname.accounts a WHERE a.id=$1::text
+		)
+		SELECT kaname._authority_crud_graph_index_v3(
+			intent,
+			jsonb_build_object('descriptor',kaname._authority_crud_intent_v3(intent),
+				'tables','{}'::jsonb,'authority_graph','{}'::jsonb,'primary',jsonb_build_object('row',account)),
+			kaname._authority_crud_image_v3(1,'accounts','DELETE',account||'{"description":"different"}'::jsonb,NULL)
+		)
+		FROM source`, accountID, w.owner)
+	var dbErr *pgconn.PgError
+	require.ErrorAs(t, err, &dbErr)
+	require.Equal(t, "42501", dbErr.Code)
+	require.Equal(t, "CRUD metadata identity has conflicting images", dbErr.Message)
 }
