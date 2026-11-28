@@ -29,6 +29,11 @@ type accountCreationReview struct {
 
 func (p *CRUDWriters) captureAccountCreation(ctx context.Context, rr pgx.Tx, life *resourceAttemptLifetime, request kaname.AccountCreateAuthority,
 	actor domain.Subject, budget *relverdict.AdministrativeReadBudget) (*accountCreationReview, error) {
+	// The current native commands require empty access labels. Keep that
+	// boundary until both commands enforce exact initial Apply.
+	if len(request.Account.AccessLabels) != 0 {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
 	image, err := p.runner.bundle.PrepareAccountCreation(request.Account, request.DefaultProjectID, request.OwnerBindingID, actor)
 	if err != nil {
 		return nil, kaname.ErrSourceUnconfirmed

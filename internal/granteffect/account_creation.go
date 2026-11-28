@@ -24,8 +24,9 @@ type accountCreationRoot struct {
 	absent map[string]bool
 }
 
-// PrepareAccountCreation derives the two child images from the native INSERTs.
-// Only the account takes request labels. None of the three has a creator selector.
+// PrepareAccountCreation freezes both label maps on the prospective account.
+// The writer proves OLD absence and authorizes the exact NEW image. The two
+// children have empty labels, and none of the three has a creator selector.
 func (b *Bundle) PrepareAccountCreation(account domain.Account, project domain.ProjectID, binding domain.AccessBindingID, actor domain.Subject) (*AccountCreationEffects, error) {
 	return b.prepareAccountCreation(account, project, binding, "", actor)
 }
@@ -38,7 +39,7 @@ func (b *Bundle) prepareAccountCreation(account domain.Account, project domain.P
 		!materializedToken(string(project)) || domain.ScopeProject.ValidateAgainst("project", string(project)) != nil ||
 		!metadataAccessBindingID.MatchString(string(binding)) || !metadataUserID.MatchString(string(account.OwnerUserID)) ||
 		actor != (domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(account.OwnerUserID)}) ||
-		len(account.AccessLabels) != 0 || (projectBinding != "" && (projectBinding == binding || !metadataAccessBindingID.MatchString(string(projectBinding)))) {
+		(projectBinding != "" && (projectBinding == binding || !metadataAccessBindingID.MatchString(string(projectBinding)))) {
 		return nil, errors.New("invalid native account creation image")
 	}
 
@@ -63,7 +64,8 @@ func (b *Bundle) prepareAccountCreation(account domain.Account, project domain.P
 		}
 	}
 	accountIDs := []string{string(account.ID)}
-	a := domain.MirrorObject{ObjectType: "iam.account", ObjectID: string(account.ID), ParentAccountIDs: accountIDs, Labels: groupCreationLabels(account.Labels)}
+	a := domain.MirrorObject{ObjectType: "iam.account", ObjectID: string(account.ID), ParentAccountIDs: accountIDs,
+		Labels: groupCreationLabels(account.Labels), AccessLabels: groupCreationLabels(account.AccessLabels)}
 	if !initialRegistrationLabelsValid(a) {
 		return nil, errors.New("invalid prospective account labels")
 	}

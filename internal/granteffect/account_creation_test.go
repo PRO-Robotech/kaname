@@ -127,6 +127,75 @@ func TestAccountCreationBindingMatchesLabelsTargetsAndScope(t *testing.T) {
 	require.False(t, image.Binding(wildcard).After.Complete())
 }
 
+func TestAccountCreationProtectedLabelsFreezeClusterSelectorInputs(t *testing.T) {
+	bundle, err := NewBundle(t.Context(), authzmodel.DSL, accountCreationRows(), ProjectorVersion)
+	require.NoError(t, err)
+	owner := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-owner"}
+	for _, tc := range []struct {
+		name                        string
+		ordinary, protected         domain.Labels
+		wantOrdinary, wantProtected bool
+	}{
+		{name: "nil maps"},
+		{name: "empty protected", ordinary: domain.Labels{"team": "blue"}, protected: domain.Labels{}, wantOrdinary: true},
+		{name: "ordinary only", ordinary: domain.Labels{"team": "blue"}, protected: domain.Labels{"team": "red"}, wantOrdinary: true},
+		{name: "protected only", ordinary: domain.Labels{"team": "red"}, protected: domain.Labels{"team": "blue"}, wantProtected: true},
+		{name: "both match", ordinary: domain.Labels{"team": "blue"}, protected: domain.Labels{"team": "blue"}, wantOrdinary: true, wantProtected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := domain.Account{ID: "acc-new", OwnerUserID: domain.UserID(owner.ID), Labels: tc.ordinary, AccessLabels: tc.protected}
+			image, err := bundle.PrepareAccountCreation(account, "prj-new", "acb-new", owner)
+			require.NoError(t, err)
+			for _, labels := range []domain.Labels{account.Labels, account.AccessLabels} {
+				if labels != nil {
+					labels["team"] = "mutated"
+				}
+			}
+
+			selectors := []struct {
+				rule domain.Rule
+				want bool
+			}{
+				{domain.Rule{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"},
+					MatchLabels: map[string]string{"team": "blue"}}, tc.wantOrdinary},
+				{domain.Rule{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"},
+					MatchAccessLabels: map[string]string{"team": "blue"}}, tc.wantProtected},
+			}
+			for _, selector := range selectors {
+				source := binding(selector.rule)
+				source.Scope = domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}
+				source.Subjects = []domain.Subject{source.Recipient}
+				delta := completeMetadata(t, image.Binding(source))
+				require.Equal(t, bundle.Identity(), delta.Before.Identity())
+				require.Equal(t, bundle.Identity(), delta.After.Identity())
+				require.Empty(t, delta.Before.Effects())
+				effects := delta.After.Effects()
+				if !selector.want {
+					require.Empty(t, effects, "selector arm %v", selector.rule.Arm())
+				}
+				foundGet := false
+				for _, e := range effects {
+					if e.Type != "account" || e.Action != (grantcoverage.Action{Kind: grantcoverage.Verb, Name: "get"}) {
+						continue
+					}
+					foundGet = true
+					require.Equal(t, source.SourceID, e.Provenance.SourceID)
+					require.Equal(t, selector.rule.Fingerprint(), e.Provenance.AuthoredRuleFP)
+					foundRoot := false
+					for _, constraint := range e.Constraints {
+						if constraint.Type == "account" && len(constraint.Path) == 0 {
+							require.Equal(t, grantcoverage.Objects{Kind: grantcoverage.ObjectIDs, IDs: []string{string(account.ID)}}, constraint.Region.Objects)
+							foundRoot = true
+						}
+					}
+					require.True(t, foundRoot)
+				}
+				require.Equal(t, selector.want, foundGet, "selector arm %v", selector.rule.Arm())
+			}
+		})
+	}
+}
+
 func TestAccountOwnerScopeSelfExactEffectsAndWorkBudget(t *testing.T) {
 	bundle, err := NewBundle(t.Context(), authzmodel.DSL, accountCreationRows(), ProjectorVersion)
 	require.NoError(t, err)
@@ -193,7 +262,7 @@ func TestAccountCreationRejectsInconsistentNativeInputs(t *testing.T) {
 	require.Error(t, err)
 	_, err = bundle.PrepareAccountCreation(account, "prj-new", "acb:new", owner)
 	require.Error(t, err)
-	account.AccessLabels = domain.Labels{"team": "protected"}
+	account.AccessLabels = domain.Labels{"team": "invalid\x00value"}
 	_, err = bundle.PrepareAccountCreation(account, "prj-new", "acb-new", owner)
 	require.Error(t, err)
 	account.AccessLabels = nil
