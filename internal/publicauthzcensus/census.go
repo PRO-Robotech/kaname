@@ -463,6 +463,8 @@ func collectFromDirs(protoDirs []string, cmdDir, root string) (Census, error) {
 	c.MapEntries = len(door)
 
 	pkgCache := map[string]*pkgIndex{}
+	var metadataReadEvidence, metadataUpdateEvidence string
+	var metadataChecked bool
 	for _, svc := range svcNames {
 		methods := rpcs[svc]
 		sort.Strings(methods)
@@ -560,6 +562,26 @@ func collectFromDirs(protoDirs []string, cmdDir, root string) (Census, error) {
 							return c, fmt.Errorf("путь регистрации потомка: %w", proofErr)
 						}
 						deciderEvidence = proof
+					}
+				}
+				if reason == reasonHandlerDecides && svc == "ResourceMetadataService" && (m == "Get" || m == "Update") {
+					// У этих RPC решатель в хранилище. Свидетельство должно
+					// связывать вызов с конкретной production-провязкой.
+					deciderEvidence = ""
+					if relPkg == "internal/apps/kaname/api/resource_metadata" && filepath.Clean(cmdDir) == filepath.Join(root, "cmd", "kaname") {
+						if !metadataChecked {
+							read, update, proofErr := check.CensusResourceMetadataQuestions(root)
+							if proofErr != nil {
+								return c, fmt.Errorf("путь метаданных ресурса: %w", proofErr)
+							}
+							metadataReadEvidence, metadataUpdateEvidence = read, update
+							metadataChecked = true
+						}
+						if m == "Get" {
+							deciderEvidence = metadataReadEvidence
+						} else {
+							deciderEvidence = metadataUpdateEvidence
+						}
 					}
 				}
 				if deciderEvidence == "" {
