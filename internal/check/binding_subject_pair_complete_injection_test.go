@@ -140,7 +140,6 @@ import (
  "strings"
  "time"
  "github.com/PRO-Robotech/kaname/internal/domain"
- "github.com/PRO-Robotech/kaname/internal/granteffect"
  kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
  abrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
  "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
