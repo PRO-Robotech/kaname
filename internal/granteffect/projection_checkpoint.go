@@ -48,15 +48,7 @@ func (b *Bundle) Projection(role domain.Role) (RoleProjection, error) {
 		return RoleProjection{}, err
 	}
 	policy := domain.PolicyOfRole(r.IsSystem, r.OwnerModule)
-	if len(r.Rules) == 0 {
-		// Persisted permissions-only roles have no rules-derived projection.
-		// Keep their legacy permissions in the authored digest and use the
-		// canonical empty rules array for both snapshots of the same role.
-		if err = r.Permissions.Validate(); err != nil {
-			return RoleProjection{}, err
-		}
-		r.Rules = domain.Rules{}
-	} else if err = r.Rules.Validate(policy, b.compiler.facts); err != nil {
+	if err = r.Rules.Validate(policy, b.compiler.facts); err != nil {
 		return RoleProjection{}, err
 	}
 	ordinary, caps, err := domain.SplitGrantCapabilityRules(r.Rules)

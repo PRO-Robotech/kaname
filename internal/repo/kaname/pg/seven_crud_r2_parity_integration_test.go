@@ -220,20 +220,32 @@ func sevenR2DefaultConflictPolicy(t *testing.T, r protocolRig) {
 }
 
 // В отличие от пустого maximum при существующем selector, здесь candidate
-// census действительно пуст: permissions-only роль не задаёт ни одного типа,
-// а прежних target_members нет. Наблюдатель читает настоящий RR payload.
+// census действительно пуст: управляющее правило CreateBinding даёт capability
+// без пообъектного селектора, а прежних target_members нет.
 func TestBindingStageFullZeroCoordinateCaptureKeepsExactNoEffects(t *testing.T) {
 	for _, mode := range []string{"reconcile", "forward", "converge"} {
 		t.Run(mode, func(t *testing.T) {
 			r := writerProtocolRig(t)
 			uid := seedMemberUser(t, r.ctx, r.admin, r.a, "zero-coordinate-recipient")
 			stageSeedGroups(t, r, r.b, 1, "foreign-zero-coordinate")
+			rules := domain.Rules{{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"create"}}}
+			projection, err := rolePolicyCatalog(t, r).Facts().ProjectGrantRules(rules, domain.TenantPolicy())
+			require.NoError(t, err)
+			require.Empty(t, projection.Selectors)
+			require.Empty(t, projection.Verbs)
+			require.Len(t, projection.Capabilities, 1)
 			writer, err := lifecycleOwner(r).Writer(r.ctx)
 			require.NoError(t, err)
 			defer func() { _ = writer.Rollback(context.WithoutCancel(r.ctx)) }()
-			role, err := writer.RolesW().Insert(r.ctx, domain.Role{ID: domain.RoleID(ids.NewID("rol")), AccountID: domain.AccountID(r.a), Name: "zero_coordinate_role", Permissions: domain.Permissions{"iam.account.*.get"}})
+			role, err := writer.RolesW().Insert(r.ctx, domain.Role{
+				ID: domain.RoleID(ids.NewID("rol")), AccountID: domain.AccountID(r.a), Name: "zero_coordinate_role",
+				Rules: rules, Permissions: projection.Permissions,
+			})
 			require.NoError(t, err)
-			require.Empty(t, role.Rules.MaterializingSelectorsInScope(domain.ScopeAccount))
+			require.NoError(t, writer.RolesW().ReplaceRuleSelectors(r.ctx, role.ID, projection.Selectors))
+			require.NoError(t, writer.RolesW().ReplaceRoleVerbs(r.ctx, role.ID, projection.Verbs))
+			require.NoError(t, writer.RolesW().ReplaceGrantCapabilities(r.ctx, role.ID, projection.Capabilities))
+			require.NoError(t, writer.RolesW().ReplaceRuleRefs(r.ctx, role.ID, domain.RuleRefsOf(role.Rules)))
 			binding, err := bindingset.Insert(r.ctx, writer.AccessBindingsW(), domain.AccessBinding{ID: domain.AccessBindingID(ids.NewID("acb")), SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(uid), RoleID: role.ID, ResourceType: "account", ResourceID: r.a, Scope: domain.ScopeAccount, Status: domain.AccessBindingStatusActive})
 			require.NoError(t, err)
 			require.NoError(t, writer.Commit(r.ctx))

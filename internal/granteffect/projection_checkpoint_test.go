@@ -84,31 +84,14 @@ func TestProjectionCanonicalFormKeepsCreatorAndStoredContainer(t *testing.T) {
 	require.NotEqual(t, string(first), string(third))
 }
 
-func TestProjectionCheckpointOfLegacyPermissionsOnlyRole(t *testing.T) {
+func TestProjectionCheckpointRequiresAuthoredRules(t *testing.T) {
 	b, err := NewBundle(context.Background(), authzmodel.DSL, bundleRows(), ProjectorVersion)
 	require.NoError(t, err)
-	role := domain.Role{Permissions: domain.Permissions{"iam.account.*.get"}}
-	old, err := b.Projection(role)
-	require.NoError(t, err)
-	require.Empty(t, old.Modules)
-	require.Empty(t, old.Selectors)
-	require.Empty(t, old.Verbs)
-	require.Empty(t, old.Capabilities)
-	role.Rules = domain.Rules{}
-	stored, err := b.Projection(role)
-	require.NoError(t, err)
-	require.Equal(t, old.Checkpoint, stored.Checkpoint)
-	role.Permissions = domain.Permissions{"iam.account.*.update"}
-	changed, err := b.Projection(role)
-	require.NoError(t, err)
-	require.NotEqual(t, old.Checkpoint.AuthoredID, changed.Checkpoint.AuthoredID)
-	require.Equal(t, old.Checkpoint.ProjectionID, changed.Checkpoint.ProjectionID)
-	role.Permissions = domain.Permissions{"invalid"}
-	_, err = b.Projection(role)
-	require.Error(t, err)
-	role.Permissions = nil
-	_, err = b.Projection(role)
-	require.Error(t, err)
+	for _, rules := range []domain.Rules{nil, {}} {
+		projection, err := b.Projection(domain.Role{Rules: rules, Permissions: domain.Permissions{"iam.account.*.get"}})
+		require.ErrorContains(t, err, "rules (must be non-empty)")
+		require.Zero(t, projection)
+	}
 }
 
 func TestProjectionCheckpointIncludesAllMetaRowsAndCopies(t *testing.T) {
