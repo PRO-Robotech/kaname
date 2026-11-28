@@ -154,6 +154,11 @@ func TestProjectCreateGen1SignedPublicInitialAccessLabels(t *testing.T) {
 			seedMembership(t, r.ctx, r.admin, foreign.OwnerUserID, foreign.ID, "ACTIVE")
 			_, err = r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=NULL WHERE id=$1`, foreign.OwnerUserID)
 			require.NoError(t, err)
+			blocked, _ := sevenCRUDSeedAccount(t, r, "gen1-label-blocked")
+			seedMembership(t, r.ctx, r.admin, blocked.OwnerUserID, blocked.ID, "ACTIVE")
+			_, err = r.admin.Exec(r.ctx, `UPDATE ONLY kaname.users
+				SET email_verified_at=clock_timestamp(),invite_status='BLOCKED' WHERE id=$1`, blocked.OwnerUserID)
+			require.NoError(t, err)
 			var otherOwner domain.UserID
 			require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT owner_user_id FROM ONLY kaname.accounts WHERE id=$1`, r.b).Scan(&otherOwner))
 			seedMembership(t, r.ctx, r.admin, otherOwner, domain.AccountID(r.b), "ACTIVE")
@@ -172,6 +177,7 @@ func TestProjectCreateGen1SignedPublicInitialAccessLabels(t *testing.T) {
 			declare(r.a, "", "project", "restricted", "internal")
 			otherResource := declare(r.a, "", "account", "classification", "internal")
 			unverified := declare(string(foreign.ID), "", "project", "classification", "internal")
+			blockedApply := declare(string(blocked.ID), "", "project", "classification", "internal")
 			existing := seedMetadataActualProject(t, r, "gen1-initial-existing")
 			projectScope := declare(r.a, string(existing.ID), "project", "project_only", "managed")
 
@@ -248,7 +254,7 @@ func TestProjectCreateGen1SignedPublicInitialAccessLabels(t *testing.T) {
 			stale.ExpectedRevision++
 			wrongAccount := team
 			wrongAccount.Account = r.b
-			for _, refused := range []kanamepg.InitialAccessLabelApply{stale, wrongAccount, otherResource, unverified} {
+			for _, refused := range []kanamepg.InitialAccessLabelApply{stale, wrongAccount, otherResource, unverified, blockedApply} {
 				_, err = ownerRepo.IssueInitialStagedAccountAccessLabelApply(r.ctx, refused, r.bundle)
 				requireAccessDefinitionSQLState(t, err, "42501")
 			}
@@ -256,13 +262,6 @@ func TestProjectCreateGen1SignedPublicInitialAccessLabels(t *testing.T) {
 			require.ErrorContains(t, err, "на уровне аккаунта")
 			projectScope.Project = ""
 			_, err = ownerRepo.IssueInitialStagedAccountAccessLabelApply(r.ctx, projectScope, r.bundle)
-			requireAccessDefinitionSQLState(t, err, "42501")
-			require.Equal(t, before, sevenCRUDSnapshot(t, w))
-			_, err = r.admin.Exec(r.ctx, `UPDATE ONLY kaname.users
-				SET email_verified_at=clock_timestamp(),invite_status='BLOCKED' WHERE id=$1`, foreign.OwnerUserID)
-			require.NoError(t, err)
-			before = sevenCRUDSnapshot(t, w)
-			_, err = ownerRepo.IssueInitialStagedAccountAccessLabelApply(r.ctx, unverified, r.bundle)
 			requireAccessDefinitionSQLState(t, err, "42501")
 			require.Equal(t, before, sevenCRUDSnapshot(t, w))
 			require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.authority_initial_access_label_apply_issuance`))
