@@ -162,7 +162,7 @@ func testRegistryPublicationHeldGrant(t *testing.T, mode string) {
 	requirePublicationSQLClosedForRuntime(t, ctx, runtime)
 
 	request := &iamv1.RegisterResourceRequest{
-		SubjectId: "user:*", Relation: domain.PublicationRelation,
+		SubjectId: domain.PublicationSubject, Relation: domain.PublicationRelation,
 		ParentProjectId: scene.Project, ParentAccountId: scene.Account, ParentChain: scene.ProjectChain(),
 		SourceVersion: timestamppb.New(version.Add(time.Microsecond)),
 	}
@@ -242,11 +242,18 @@ func testRegistryPublicationHeldGrant(t *testing.T, mode string) {
 	invoke(allowed, codes.OK)
 	require.Equal(t, afterApply.publicationApply, trace.signedCalls().publicationApply)
 	require.Equal(t, committed, snapshot(allowed), "equal owner version has no side effects")
+	request.SubjectId = domain.SpeakerAuthenticated
+	refused, err := client.RegisterResource(ctx, request)
+	request.SubjectId = domain.PublicationSubject
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
+	require.Nil(t, refused)
+	require.Equal(t, afterApply.publicationApply, trace.signedCalls().publicationApply)
+	require.JSONEq(t, committed.effects, snapshot(allowed).effects)
 	native(domain.PublicationSubject, domain.PublicationRelation, "registry_repository", allowed, true)
 	require.JSONEq(t, beforeOwner, registryPublicationOwnerReceipt(t, ctx, owner, allowed, ownerID))
 	native("user:"+ownerID, "owner", "registry_repository", allowed, true)
 	closed, err := client.UnregisterResource(ctx, &iamv1.UnregisterResourceRequest{
-		SubjectId: "user:*", Relation: domain.PublicationRelation, Object: ownerRegistration.Object,
+		SubjectId: domain.PublicationSubject, Relation: domain.PublicationRelation, Object: ownerRegistration.Object,
 		SourceVersion: timestamppb.New(version.Add(2 * time.Microsecond)),
 	})
 	require.NoError(t, err)
@@ -254,7 +261,6 @@ func testRegistryPublicationHeldGrant(t *testing.T, mode string) {
 	native(domain.PublicationSubject, domain.PublicationRelation, "registry_repository", allowed, false)
 	require.JSONEq(t, beforeOwner, registryPublicationOwnerReceipt(t, ctx, owner, allowed, ownerID))
 
-	request.SubjectId = domain.PublicationSubject
 	request.SourceVersion = timestamppb.New(version.Add(2 * time.Microsecond))
 	invoke(retained, codes.OK)
 	require.Equal(t, afterApply.publicationPrepare, trace.signedCalls().publicationPrepare)
