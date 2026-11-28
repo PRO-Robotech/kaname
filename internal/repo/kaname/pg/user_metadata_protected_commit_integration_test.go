@@ -413,15 +413,29 @@ func TestUserMetadataSignedProtectedOperationCommit(t *testing.T) {
 	require.True(t, exactFacts)
 	require.Equal(t, originalRelations, pending, "каждая потерянная координата закрыта до обработки outbox")
 
-	// Повторное назначение пары очищает User ACL. Новому LOGIN они достаются
-	// только при отдельном включении владельцем.
-	_, err = r.admin.Exec(r.ctx, `SELECT kaname.authority_role_actor_login_configure_v1($1::regrole,$2::regrole)`, r.role, name)
+	// Повторное назначение той же пары сохраняет выданные владельцем User ACL.
+	const configurePair = `SELECT kaname.authority_role_actor_login_configure_v1($1::regrole,$2::regrole)`
+	_, err = r.admin.Exec(r.ctx, configurePair, r.role, name)
+	require.NoError(t, err)
+	writer, err = roles.InstalledUserAccessLabels(r.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, writer)
+	_, err = r.admin.Exec(r.ctx, configure, r.role, name, false)
+	require.NoError(t, err)
+	writer, err = roles.InstalledUserAccessLabels(r.ctx)
+	require.NoError(t, err)
+	require.Nil(t, writer)
+	_, err = r.admin.Exec(r.ctx, configurePair, r.role, name)
 	require.NoError(t, err)
 	writer, err = roles.InstalledUserAccessLabels(r.ctx)
 	require.NoError(t, err)
 	require.Nil(t, writer)
 	_, err = r.admin.Exec(r.ctx, configure, r.role, name, true)
 	require.NoError(t, err)
+	writer, err = roles.InstalledUserAccessLabels(r.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, writer)
+	// Новый LOGIN получает User ACL при отдельном включении владельцем.
 	replacement, newName, _ := roleActorFiniteLogin(t, r)
 	var oldCanPrepare, newCanPrepare bool
 	require.NoError(t, replacement.QueryRow(r.ctx, `SELECT has_function_privilege($1::regrole,$2::regprocedure,'EXECUTE'),
