@@ -171,7 +171,7 @@ expected(signature,digest,args,result,volatility,definer,exported) AS (VALUES
   ('authority_project_create_gen1_prepare_v1(jsonb,text,text,text,text,text,text,jsonb,integer,integer,oid,text)','0256edfd474a51f121160dc90af219e76488d75d9f24f8b95fddb07730deba79',
      ARRAY['p_project','p_actor_type','p_actor_id','p_audit','p_model','p_catalog','p_projector','p_population','p_rows','p_reads','p_runtime','p_runtime_name'],
      'jsonb','v',true,true),
-  ('authority_project_create_gen1_apply_v1(timestamptz,integer,integer,oid,text)','3ce5ab5f6f07c6ffd2ce20d0f930958a75ec94ae519cbbf2bf7ae74a32773068',
+  ('authority_project_create_gen1_apply_v1(timestamptz,integer,integer,oid,text)','a5080e72037a22528bb8b7a8ac5a46ccc0cd0abd57acfe81eca1b15357384fcf',
      ARRAY['p_decision','p_rows','p_reads','p_runtime','p_runtime_name'],'jsonb','v',true,true),
   ('authority_project_create_gen1_ready_v1(oid,text)','` + projectCreationGen1ReadyDigest + `',
      ARRAY['p_runtime','p_runtime_name'],'boolean','s',true,true)

@@ -164,7 +164,7 @@ BEGIN
             jsonb_build_array($prior$    RETURN jsonb_build_object('entry_at',entry_at,'rows',16,'reads',40+seq_reads);$prior$,$next$    RETURN jsonb_build_object('entry_at',entry_at,'rows',used_rows,'reads',used_reads);$next$))),
         ('authority_project_create_gen1_apply_v1(timestamptz,integer,integer,oid,text)',
          'c1c1f43d9bb3274bd9655d6c52b89b124fe3b59f027c32e51e66ea43a9043b36',
-         '3ce5ab5f6f07c6ffd2ce20d0f930958a75ec94ae519cbbf2bf7ae74a32773068',
+         'a5080e72037a22528bb8b7a8ac5a46ccc0cd0abd57acfe81eca1b15357384fcf',
          jsonb_build_array(
             jsonb_build_array($prior$    aid text; pid text; stamp timestamptz:=transaction_timestamp(); affected integer;$prior$,$next$    aid text; pid text; stamp timestamptz:=transaction_timestamp(); affected integer;
     applied jsonb:='{"rows":0,"reads":0}'::jsonb;
@@ -204,6 +204,11 @@ BEGIN
     INSERT INTO kaname.projects AS p(id,account_id,name,description,labels,access_labels,created_at)
         VALUES(pid,aid,body->>'name',body->>'description',body->'labels',body->'access_labels',p_decision)
         RETURNING to_jsonb(p) INTO STRICT actual;$next$),
+            jsonb_build_array($prior$            'actor',command->>'actor_id','resource_type','project','resource_id',pid,'account_id',aid,'name',body->>'name'),
+            'pending',0,stamp,stamp);$prior$,$next$            'actor',command->>'actor_id','resource_type','project','resource_id',pid,'account_id',aid,'name',body->>'name')
+            || CASE WHEN actual->'access_labels'<>'{}'::jsonb THEN jsonb_build_object('access_labels',actual->'access_labels')
+                    ELSE '{}'::jsonb END,
+            'pending',0,stamp,stamp);$next$),
             jsonb_build_array($prior$    UPDATE ONLY pg_temp.kaname_project_create_command SET completed_at=p_decision
         WHERE nonce=(proof->>'nonce')::uuid AND completed_at IS NULL;$prior$,$next$    UPDATE ONLY pg_temp.kaname_project_create_command SET completed_at=p_decision
         WHERE nonce=(proof->>'nonce')::uuid AND completed_at IS NULL AND insert_image IS NULL;$next$),
@@ -224,10 +229,10 @@ BEGIN
   IF TG_RELID='kaname.access_bindings'::regclass AND TG_NAME='access_labels_immutable' AND pg_trigger_depth()=1$next$))),
         ('authority_project_create_gen1_ready_v1(oid,text)',
          '86844f243f00f8bb966c58a598f10ad38b59b67f7581eb86b6a8f2b360d6c815',
-         '25c8e21e1ee8d45ce5740eb903f2a0e6f866626d4cd1ce7ab50b8bdf9e0172af',
+         'f5641b7b3bfe5731e77b2639c75c303c86dccff9f36065f05441c12aeb2d8bee',
          jsonb_build_array(
             jsonb_build_array($prior$e76934dca347ff7cf711109e2a12f87cb5203a743d3de599f27680d0f3e7cd91$prior$,$next$0256edfd474a51f121160dc90af219e76488d75d9f24f8b95fddb07730deba79$next$),
-            jsonb_build_array($prior$c1c1f43d9bb3274bd9655d6c52b89b124fe3b59f027c32e51e66ea43a9043b36$prior$,$next$3ce5ab5f6f07c6ffd2ce20d0f930958a75ec94ae519cbbf2bf7ae74a32773068$next$),
+            jsonb_build_array($prior$c1c1f43d9bb3274bd9655d6c52b89b124fe3b59f027c32e51e66ea43a9043b36$prior$,$next$a5080e72037a22528bb8b7a8ac5a46ccc0cd0abd57acfe81eca1b15357384fcf$next$),
             jsonb_build_array($prior$           ('_authority_project_create_gen1_dependencies_v1(oid)',$prior$,$next$           ('_authority_project_create_access_label_requirements_v1(text,jsonb,integer,integer)','d3b57e0d4bfb89e47b8fc4cf0e26b95a7776d401f792a988b5093aba3b60fa1c',false,false,'jsonb','v'),
            ('_authority_project_create_gen1_insert_origin_v1()','a0cd712a91bd6901b49ecd9744b9af1be4b0bf1e86c2a96773c09851810426af',false,false,'jsonb','v'),
            ('authority_access_label_definition_hold_v1(text,text,text,text,text,uuid,bigint,text,text,text)','b859960574d437d1422b8bf6e2a46eff5c76967dcdbb50c709056dbefb69c912',false,false,'boolean','v'),
@@ -349,7 +354,7 @@ BEGIN
          jsonb_build_array(
             jsonb_build_array($prior$7936e5a625a92d535536f9000e717a29f3781eb0256a886b0ad97e798aa1403b$prior$,$next$e872f1c0170be6633afd5909c634d06cc298132318b8df4cd33bc09addd2e50a$next$))),
         ('authority_project_create_gen1_ready_v1(oid,text)',
-         '25c8e21e1ee8d45ce5740eb903f2a0e6f866626d4cd1ce7ab50b8bdf9e0172af',
+         'f5641b7b3bfe5731e77b2639c75c303c86dccff9f36065f05441c12aeb2d8bee',
          '86844f243f00f8bb966c58a598f10ad38b59b67f7581eb86b6a8f2b360d6c815',
          jsonb_build_array(
             jsonb_build_array($prior$           ('_authority_project_create_access_label_requirements_v1(text,jsonb,integer,integer)','d3b57e0d4bfb89e47b8fc4cf0e26b95a7776d401f792a988b5093aba3b60fa1c',false,false,'jsonb','v'),
@@ -358,7 +363,7 @@ BEGIN
            ('_authority_resource_access_label_sources_hold_v1(text,text,jsonb,integer,integer)','6c5d4260df16a17e56fe6c12b3490282fb182f8f3985d44411f9f6be02b82e56',false,false,'jsonb','v'),
            ('_authority_resource_access_label_sources_require_v1(jsonb,jsonb,timestamptz,integer,integer)','cc67f3220faa4440e9afbd81e9f644833871b85f598df52c77c7a5339716c416',false,false,'jsonb','v'),
            ('_authority_project_create_gen1_dependencies_v1(oid)',$prior$,$next$           ('_authority_project_create_gen1_dependencies_v1(oid)',$next$),
-            jsonb_build_array($prior$3ce5ab5f6f07c6ffd2ce20d0f930958a75ec94ae519cbbf2bf7ae74a32773068$prior$,$next$c1c1f43d9bb3274bd9655d6c52b89b124fe3b59f027c32e51e66ea43a9043b36$next$),
+            jsonb_build_array($prior$a5080e72037a22528bb8b7a8ac5a46ccc0cd0abd57acfe81eca1b15357384fcf$prior$,$next$c1c1f43d9bb3274bd9655d6c52b89b124fe3b59f027c32e51e66ea43a9043b36$next$),
             jsonb_build_array($prior$0256edfd474a51f121160dc90af219e76488d75d9f24f8b95fddb07730deba79$prior$,$next$e76934dca347ff7cf711109e2a12f87cb5203a743d3de599f27680d0f3e7cd91$next$))),
         ('access_labels_immutable_v1()',
          '7936e5a625a92d535536f9000e717a29f3781eb0256a886b0ad97e798aa1403b',
@@ -375,13 +380,18 @@ BEGIN
   END IF;
   IF TG_RELID='kaname.access_bindings'::regclass AND TG_NAME='access_labels_immutable' AND pg_trigger_depth()=1$prior$,$next$  IF TG_RELID='kaname.access_bindings'::regclass AND TG_NAME='access_labels_immutable' AND pg_trigger_depth()=1$next$))),
         ('authority_project_create_gen1_apply_v1(timestamptz,integer,integer,oid,text)',
-         '3ce5ab5f6f07c6ffd2ce20d0f930958a75ec94ae519cbbf2bf7ae74a32773068',
+         'a5080e72037a22528bb8b7a8ac5a46ccc0cd0abd57acfe81eca1b15357384fcf',
          'c1c1f43d9bb3274bd9655d6c52b89b124fe3b59f027c32e51e66ea43a9043b36',
          jsonb_build_array(
             jsonb_build_array($prior$    RETURN jsonb_build_object('project',actual,'decision_at',p_decision,'rows',used_rows,'reads',used_reads);$prior$,$next$    RETURN jsonb_build_object('project',actual,'decision_at',p_decision,'rows',16,'reads',20);$next$),
             jsonb_build_array($prior$    UPDATE ONLY pg_temp.kaname_project_create_command SET completed_at=p_decision
         WHERE nonce=(proof->>'nonce')::uuid AND completed_at IS NULL AND insert_image IS NULL;$prior$,$next$    UPDATE ONLY pg_temp.kaname_project_create_command SET completed_at=p_decision
         WHERE nonce=(proof->>'nonce')::uuid AND completed_at IS NULL;$next$),
+            jsonb_build_array($prior$            'actor',command->>'actor_id','resource_type','project','resource_id',pid,'account_id',aid,'name',body->>'name')
+            || CASE WHEN actual->'access_labels'<>'{}'::jsonb THEN jsonb_build_object('access_labels',actual->'access_labels')
+                    ELSE '{}'::jsonb END,
+            'pending',0,stamp,stamp);$prior$,$next$            'actor',command->>'actor_id','resource_type','project','resource_id',pid,'account_id',aid,'name',body->>'name'),
+            'pending',0,stamp,stamp);$next$),
             jsonb_build_array($prior$    IF body->'access_labels'<>'{}'::jsonb THEN
         UPDATE ONLY pg_temp.kaname_project_create_command SET insert_image=body
             WHERE nonce=(proof->>'nonce')::uuid AND completed_at IS NULL AND insert_image IS NULL;
