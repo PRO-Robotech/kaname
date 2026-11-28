@@ -204,9 +204,14 @@ func (w *fbRoleMutationWorld) stored(id domain.RoleID) (domain.Role, string) {
 // durable-оракул; материализация recipient спрашивается отдельно через PG Ask.
 func (w *fbRoleMutationWorld) assertRules(id domain.RoleID, rules []*iamv1.Rule) {
 	w.t.Helper()
+	w.assertRulesAtTier(id, rules, w.accA, "")
+}
+
+func (w *fbRoleMutationWorld) assertRulesAtTier(id domain.RoleID, rules []*iamv1.Rule, accountID domain.AccountID, projectID domain.ProjectID) {
+	w.t.Helper()
 	r, _ := w.stored(id)
-	require.Equal(w.t, w.accA, r.AccountID)
-	require.Empty(w.t, r.ProjectID)
+	require.Equal(w.t, accountID, r.AccountID)
+	require.Equal(w.t, projectID, r.ProjectID)
 	require.False(w.t, r.IsSystem)
 	want := make(domain.Rules, 0, len(rules))
 	for _, rule := range rules {
