@@ -263,7 +263,7 @@ func (s *userUnblockHeldSources) reserveSigned(ctx context.Context, query, audit
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) && pe.Code == "55P03" &&
 		(strings.Contains(pe.Where, "LOCK TABLE ONLY kaname.users,ONLY kaname.memberships,ONLY kaname.operations,ONLY kaname.audit_outbox IN EXCLUSIVE MODE NOWAIT") ||
-			strings.Contains(pe.Where, "LOCK TABLE ONLY kaname.user_login_methods IN SHARE MODE NOWAIT")) {
+			isLoginMethodShareLockContext(pe.Where)) {
 		// These statements reserve before any effect is written. The common
 		// attempt runner retries only after a successful rollback.
 		return errors.Join(kaname.ErrAuthorityClassificationChanged, err)
