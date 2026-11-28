@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/assert"
@@ -69,6 +70,21 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 	const childType, childModel = "registry.childProbeChildren", "registry_child_probe_child"
 	const parentType, parentModel = "registry.childProbeContainers", "registry_child_probe_container"
 	ctx := f.given.ctx
+	var ownerCarriers int
+	require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT count(*)
+ FROM ONLY kaname.access_bindings b
+ JOIN ONLY kaname.access_binding_subjects s ON (s.binding_id,s.resource_type,s.resource_id)=(b.id,b.resource_type,b.resource_id)
+ JOIN ONLY kaname.accounts a ON a.id=b.resource_id AND a.owner_user_id=s.subject_id
+ JOIN ONLY kaname.roles r ON r.id=b.role_id
+ WHERE (b.resource_type,b.resource_id,b.scope)=('account',$1,$2)
+  AND (b.subject_type,b.subject_id)=(s.subject_type,s.subject_id) AND (s.subject_type,s.subject_id)=('user',$3)
+  AND b.status='ACTIVE' AND b.revoked_at IS NULL AND b.narrowed_at IS NULL AND b.expires_at IS NULL
+  AND b.target='{"allInScope":true}'::jsonb AND b.deletion_protection
+  AND r.id=$4 AND r.name='owner' AND r.is_system AND r.live AND r.owner_module IS NULL`,
+		f.tenantID, domain.ScopeAccount, f.operator.UserID(), domain.OwnerRoleID).Scan(&ownerCarriers))
+	require.Equal(t, 1, ownerCarriers, "the tenant must already hold its protected built-in owner binding")
+	bindRoles := []string{effectRole, domain.OwnerRoleID}
+
 	parentBinding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": registrar.UserID(), "roleId": registrarRole,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
@@ -86,7 +102,7 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 		"definitionTier": map[string]string{"tierType": "iam.account", "tierId": f.tenantID},
 		"rules": []map[string]any{
 			{"module": "iam", "resources": []string{"accessBinding"}, "verbs": []string{"create"}},
-			{"module": "iam", "resources": []string{"role"}, "verbs": []string{"bind"}, "resourceNames": []string{effectRole}},
+			{"module": "iam", "resources": []string{"role"}, "verbs": []string{"bind"}, "resourceNames": bindRoles},
 		},
 	}, 0)
 	var metadataAny anypb.Any
@@ -131,7 +147,7 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 	requireNativeChildGrantAbsence(t, f, childType, childModel, child, registrar.UserID(), 2)
 
 	// This is the only authority change for the same authenticated actor.
-	// The role carries CreateBinding and BindRole for just the effect role.
+	// Both the recipient's effect and the pre-existing owner binding select the new Child.
 	issuerBinding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": registrar.UserID(), "roleId": issuerRole.GetRoleId(),
 		"scopeType": "iam.account", "scopeId": f.tenantID,
@@ -141,13 +157,21 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 		check, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		var held bool
-		require.NoError(c, f.given.pool.QueryRow(check, `SELECT EXISTS(
- SELECT FROM kaname.access_bindings b JOIN kaname.role_create_binding_rule c ON c.role_id=b.role_id
- JOIN kaname.role_bind_role_rule r ON r.role_id=b.role_id
- WHERE b.id=$1 AND b.role_id=$2 AND b.status='ACTIVE' AND b.revoked_at IS NULL
-  AND b.grant_capability_version=1 AND r.bound_role_id=$3)`,
-			issuerBinding, issuerRole.GetRoleId(), effectRole).Scan(&held))
-		require.True(c, held)
+		var createRules int
+		var boundRoles []string
+		require.NoError(c, f.given.pool.QueryRow(check, `SELECT
+ EXISTS(SELECT FROM ONLY kaname.access_bindings b
+  JOIN ONLY kaname.access_binding_subjects s ON (s.binding_id,s.resource_type,s.resource_id)=(b.id,b.resource_type,b.resource_id)
+  WHERE b.id=$1 AND b.role_id=$2 AND (b.resource_type,b.resource_id,b.scope)=('account',$3,$4)
+   AND (s.subject_type,s.subject_id)=('user',$5) AND b.target='{"allInScope":true}'::jsonb
+   AND b.status='ACTIVE' AND b.revoked_at IS NULL AND b.expires_at IS NULL AND b.grant_capability_version=1),
+ (SELECT count(*) FROM ONLY kaname.role_create_binding_rule WHERE role_id=$2),
+ ARRAY(SELECT bound_role_id FROM ONLY kaname.role_bind_role_rule WHERE role_id=$2)`,
+			issuerBinding, issuerRole.GetRoleId(), f.tenantID, domain.ScopeAccount, registrar.UserID()).
+			Scan(&held, &createRules, &boundRoles))
+		require.True(c, held, "issuer authority must belong to the ordinary registrar at the tenant scope")
+		require.Equal(c, 1, createRules)
+		require.ElementsMatch(c, bindRoles, boundRoles, "issuer role must name exactly the two held carriers")
 	}, 30*time.Second, 50*time.Millisecond)
 	require.True(t, heldParent())
 	requireNativeAuthority(t, f.given, "user", registrar.UserID(), 0)
@@ -194,6 +218,16 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 	require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT count(*) FROM kaname.authority_child_creation
  WHERE child_type=$1 AND child_id=$2`, childType, child).Scan(&creations))
 	require.Equal(t, 1, creations)
+
+	// The tenant-cascade probe must start without the explicit issuer grant.
+	revoked := f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings/"+issuerBinding+":revoke", f.operator.Bearer(), map[string]any{}, 0)
+	require.Equal(t, issuerBinding, ridResponseID(t, revoked))
+	var issuerRevoked bool
+	require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.access_bindings
+ WHERE id=$1 AND role_id=$2 AND status='REVOKED' AND revoked_at IS NOT NULL)`,
+		issuerBinding, issuerRole.GetRoleId()).Scan(&issuerRevoked))
+	require.True(t, issuerRevoked, "temporary issuer binding must be revoked before the tenant-cascade probe")
+	require.True(t, checkChildNativeRelation(t, f, recipient, childModel, child, childType+".get", ""))
 }
 
 func requireNativeChildGrantAbsence(t *testing.T, f *installationNativeWorld, childType, childModel, child, actor string, wantedRefusals int) {
