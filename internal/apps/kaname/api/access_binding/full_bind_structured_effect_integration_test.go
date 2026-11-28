@@ -549,6 +549,7 @@ func newFB13ChildrenWorld(t *testing.T) *fb13ChildrenWorld {
 		w.register("probemod_item:"+tree.item, "item", "probemod_tag", "probemod.tags", tree.tag, []string{"probemod_item:" + tree.item, atcBoxType + ":" + tree.box, "project:" + string(w.prjA), "account:" + string(w.accA)})
 	}
 	require.NoError(t, w.rec.ReconcileBinding(ctx, owner))
+	w.seedAccountStructuralFacts(domain.Account{ID: w.accA, OwnerUserID: w.usrA})
 	// Те же реальные factories, что full-bind startup, но каждый consumer
 	// получает local prepared plans либо bundle этой единственной композиции.
 	halves, err := kanamepg.NewCatalogRepo(pool).ReadCatalogHalves(ctx)
