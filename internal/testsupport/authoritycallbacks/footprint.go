@@ -32,7 +32,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 }) {
 	t.Helper()
 	for _, f := range []struct{ name, digest, volatility string }{
-		{"authority_binding_epoch_changed", "bcf0e606baaa81d738d99f2dfb8882f9723c37ccb59f70fb0785e2507119ccef", "v"},
+		{"authority_binding_epoch_changed", "f155923dcc24d4a1fdb5f6525ba0f48fe3e473330891f9149bff7c12198fa8db", "v"},
 		{"authority_binding_epoch_scope", "ae4b14d1640a4473eb8852512b1722b6439a178b2f1fde5fdc76dcc637e2fb30", "s"},
 		{"authority_binding_mutation_scopes", "520582c7dca0731080b562c1f7dcc948391f722bf6779e7b64c7e30898518fd5", "s"},
 		{"authority_group_member_row_scopes", "892302f4e4f38e2c9c016749bd6a10cadbcfa01d98ea19214500f9d6105ae6de", "s"},
@@ -40,17 +40,17 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"authority_group_object_scopes", "ed9f62070e461be31342d7c4e3cfcbbb2e3542f2309b63f9592b80a46bd3cc60", "s"},
 		{"authority_group_object_subject", "a264aedc8a97a6e60b92af1c14c043a27bb41e7aa0241948056b757f5bb57493", "s"},
 		{"authority_policy_carrier_flush", "a7c37c306eab607cb0946ec362223ac2e7a3aef89eab24adec452287a84c546c", "v"},
-		{"authority_policy_changed", "46a479262309d1ab8cd6efd41ea519921eb57c13ca7b5054ce6550aba366371d", "v"},
+		{"authority_policy_changed", "1839f4a303bb74f635d1808b6913199681902bc16f1a1ab60238caa0c8d6f6ae", "v"},
 		{"authority_policy_keys", "5bed24d2efa4e9dd3eadd3224d06031b5eeebf6785e7461ece8a4830adb46e86", "s"},
 		{"authority_policy_object_account", "ae235eb8c5286d375d830c4d86f9f52d956035c49af8119d1b175173e81d7337", "s"},
 		{"authority_protocol_attestation", "130a504f7da2b6780cd4e91a2c7103f9fabe765541f0f2611f900ce679ddd502", "v"},
 		{"authority_protocol_catalog_changed", "974332f1dc2c6f42d12d35c49c89c201ac5deecf153f46070746ca0fcef6fbbb", "v"},
 		{"authority_protocol_row_account", "36453c01ccca68634dcf0aac077f00cb17a82cb6fe9bb2406ac633380c4b4a9e", "s"},
 		// The row guard checks held Binding.Create receipts and signed registration writes.
-		{"authority_protocol_row_guard", "43bf452261ebb05360cd97b73603d8d728b3be85135f881b2d0767e99169222d", "v"},
+		{"authority_protocol_row_guard", "f231ee57493649e350fa753a82678eb190d444360e701b8cf82eff1f92570023", "v"},
 		{"authority_protocol_row_scopes", "e45ac0e22f60f4dfee2d813f29a43a63d9859dc2c3551a3f4eeacf1103ee5d1d", "s"},
 		{"authority_protocol_row_scopes_before_binding", "635a0ee4afa8490d61d3023caa6e15c5fc57f244e2ae4b66a2466b1714062f63", "s"},
-		{"authority_protocol_statement_guard", "045e79b520dac37f179f133a8f93bca7d29dd0e29a38db5dea469c8327d071e7", "v"},
+		{"authority_protocol_statement_guard", "0c202656993fe696377665ee91157ff47babd158e8e60ef575b56b70ab80f159", "v"},
 	} {
 		var source, language, volatility, settings string
 		var definer bool
@@ -76,18 +76,22 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 	}{
 		{"_authority_protocol_attestation_v1_body", "2c6a618c91d3b7fff8a5e23734d8d7815d6c38cb9b82adacd2e472202584fc54", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_compare_legacy_write_allowed_v2", "03256f78ee7927bdaf33de3e3253638159353d55866f315ab0517f5e3f0ecbcc", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_producer_resource_v2", "eb65f305291505ff8cd3400b5aa9257d86613f97a71aa83326524e82ee3b151b", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_resource_manifest_v2", "5f1ae33ca6f16c501858aaedfa13ed39cc44a89611641e7cfdbb23da5335e2e9", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_producer_resource_v2", "253224c60e5e78f0c262098f431f96b70000b84d5c184b71f7e00e0a674f0491", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_manifest_v2", "27ab08452bc8b5ba859822d6c896b232007ab623dd4edcd90fa1e31365ef67f1", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_manifest_projection_v1", "43e4a6e24a8466fa3e120b316a0d2c37fe49b2eb966859cfca6b7e9a1abcf750", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_producer_projection_v1", "ae7c519c17008cc1b509729d41251152180a17948b77c81290f822cebfcf02c5", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_validate_write_projection_v1", "90ae833648360b5bc15c603ab0e2a66c21d9248eb76380f53b29af955ab8f7a7", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_match_selector_v1", "19b7dc0be8c2f1bf9b52942baf08f4d796fd308324f785b67e9b61d4c35178f9", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_row_image_v2", "f6c7bdc6437dd7e32592f53af7795438fc97164a8ed1d33f7d9522e659548e42", "i", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_key_array_v2", "ec975c9c1dd185c9582596cbc96c7916c26f93b20d91c7c9eefb5ef22755d7a1", "i", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_preheld_key_v2", "77d85a114d79fb9d60470f0bdd63e2f688d5164fd5a225c5cebef10e43da78ea", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_resource_validate_write_v2", "5822cc5ce9bb836e9537eae96472a55918d99d9f66a48ebea277320d7f661dd6", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_validate_write_v2", "5c23474b0f22450ecdba09471ca712f00c0af395fae5910470e38ea7f79ea443", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_write_v2", "cdb26211660f6fc89ee193516c9bc7cfa3e3bdcd427d3cf71c17c4a047272c2f", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_side_v2", "a38b14726e06f500616f101649fc89da7be25a3a609a522aa8553cb84ead15b6", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_consume_outbox_v2", "d91f9262b60ef7014532419fa24fd2531ed590212e37586aa32099dbd12c53f1", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_resource_consume_required_v2", "3072f2d4cb1c9b0991af2998f7317fd710f9ad86886b02ee146e3a74eefc51ba", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_consume_required_v2", "bd7a01d98ea43352b70a5118140e93c04a0a4914f6526b054a1b85c220b13fe8", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_require_completion_v2", "8047f0ba0196eb1cff0b51a18a0ed35003cc7a9e09f8f3639cb087a63b29263d", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_resource_effect_applied_v2", "759a821396ab5850fd5aac25756c0403129d685aec1aa7e7f63bf95c8126f136", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_effect_applied_v2", "b78a870316c97b80e7e06d88e772932cb125949053654e3f5b861518fba5873e", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_policy_epoch_monotonic_v2", "c8b62494628d305d0bc031154f07f1aef6dd3df936801a387e593ca4eb1f2d94", "v", "search_path=pg_catalog", false},
 		{"authority_audit_id_guard_v2", "0cf104b6afeca23dd8ab6932ae5d48383132b08ce8feccf7a4cf320eac2fdc84", "v", "search_path=pg_catalog,pg_temp", true},
 		{"authority_audit_applied_v2", "b43a45a017d3b646301d3b0eb746d46ae7ee7d3a0539b2c8b91600c5a4c697a3", "v", "search_path=pg_catalog,pg_temp", true},
