@@ -76,9 +76,9 @@ func testSignedExternalMirrorWithdrawal(t *testing.T, flavor string) {
 	require.NoError(t, err)
 	source := catalog.Fixed{F: facts}
 	// Re-registering the new incarnation expands existing recipient effects.
-	// Give the certified module the same real project-scoped Grant proof as
+	// Give the certified module the same real destination-account Grant as
 	// the ordinary signed registration fixture.
-	seedResourceParticipantProjectGrant(t, r, scene, source, "childstage")
+	seedResourceParticipantGrant(t, r, scene, source, "childstage", domain.ScopeAccount)
 	rec := reconcile.New(kanamepg.NewReconcileAdapter(r.admin, source), nil, source)
 	setup := internaliam.NewRegisterResourceUseCase(kanamepg.NewFGAOutboxEmitter(), kanamepg.NewResourceMirrorEmitter(),
 		kanamepg.NewRegistrationTxBeginner(r.admin), kanamepg.NewCatalogTypeReader(), kanamepg.NewPublicReadPublisher(),

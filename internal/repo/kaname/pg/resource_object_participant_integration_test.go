@@ -21,6 +21,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -115,7 +116,7 @@ func newResourceParticipantFixtureWithGrant(t *testing.T, strict, grant bool) re
 	require.NoError(t, err)
 	require.NoError(t, w.Commit(r.ctx))
 	if grant {
-		seedResourceParticipantProjectGrant(t, r, scene, source, "vpc")
+		seedResourceParticipantGrant(t, r, scene, source, "vpc", domain.ScopeAccount)
 	}
 	if strict {
 		require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
@@ -126,35 +127,53 @@ func newResourceParticipantFixtureWithGrant(t *testing.T, strict, grant bool) re
 	require.NoError(t, err)
 	engine, err := p.NewObjectReconciler(nil)
 	require.NoError(t, err)
-	gate := authzguard.NewRelationWriteGate(delegationNativeDoor{r}).WithModuleRoster(roster)
+	checker := delegationNativeDoor{r}
+	gate := authzguard.NewRelationWriteGate(checker).WithModuleRoster(roster)
 	ctx := grpcsrv.WithCertIdentityIn(r.ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/kacho-vpc", true)
 	require.NoError(t, gate.AuthorizeAccount(ctx, scene.Account), "positive из настоящего источника account writer")
 	require.Equal(t, codes.PermissionDenied, status.Code(gate.AuthorizeAccount(ctx, foreign.Account)))
+	if grant {
+		allowed, err := checker.Check(ctx, "service_account:"+authzguard.ServiceAccountIDForService("vpc"), "admin", "account:"+foreign.Account)
+		require.NoError(t, err)
+		require.False(t, allowed, "the module Grant is confined to the destination account")
+	}
 	return resourceParticipantFixture{r, p, beginner, engine, source, scene, foreign, member, bid, gate, ctx}
 }
 
-// Only the fixture project grants administrative authority
-// for the reader projection. The opposite project has no assignment or Grant.
-func seedResourceParticipantProjectGrant(t *testing.T, r protocolRig, scene registrationscene.Scene, source catalog.Source, module string) {
+// A new project pointer also extends the account owner's inherited rights.
+// Give the verified module a permanent Grant on the destination account for
+// that permanent effect. Project scope is useful as the negative control.
+func seedResourceParticipantGrant(t *testing.T, r protocolRig, scene registrationscene.Scene, source catalog.Source, module string, scope domain.Scope) {
 	t.Helper()
 	ctx := r.ctx
+	var accountOwner string
+	require.NoError(t, r.admin.QueryRow(ctx, `SELECT owner_user_id FROM kaname.accounts WHERE id=$1`, scene.Account).Scan(&accountOwner))
+	role := domain.Role{ID: domain.RoleID(ids.NewID(domain.PrefixRole)), Name: "resource_participant_grant"}
+	var scopeType domain.ResourceType
+	var scopeID string
+	switch scope {
+	case domain.ScopeAccount:
+		scopeType, scopeID = "account", scene.Account
+		role.AccountID = domain.AccountID(scopeID)
+	case domain.ScopeProject:
+		scopeType, scopeID = "project", scene.Project
+		role.ProjectID = domain.ProjectID(scopeID)
+	default:
+		t.Fatalf("unsupported registration Grant scope %v", scope)
+	}
+	role.Rules = domain.Rules{{Module: "iam", Resources: []string{string(scopeType)}, Verbs: []string{"*"}}}
+	projection, err := source.Facts().ProjectGrantRules(role.Rules, domain.TenantPolicy())
+	require.NoError(t, err)
+	role.Permissions = projection.Permissions
+
 	w, err := lifecycleOwner(r).Writer(ctx)
 	require.NoError(t, err)
 	defer policyFixtureRollback(w)
-	rules := domain.Rules{{Module: "iam", Resources: []string{"project"}, Verbs: []string{"*"}}}
-	role := domain.Role{ID: domain.RoleID(ids.NewID(domain.PrefixRole)), ProjectID: domain.ProjectID(scene.Project),
-		Name: "resource_participant_project_grant", Rules: rules}
-	role.Permissions, err = domain.CompileRules(rules)
-	require.NoError(t, err)
-	projection, err := r.bundle.Projection(role)
-	require.NoError(t, err)
 	_, err = w.RolesW().Insert(ctx, role)
 	require.NoError(t, err)
 	require.NoError(t, w.RolesW().ReplaceRuleSelectors(ctx, role.ID, projection.Selectors))
 	require.NoError(t, w.RolesW().ReplaceRoleVerbs(ctx, role.ID, projection.Verbs))
-	require.NoError(t, w.RolesW().ReplaceRuleRefs(ctx, role.ID, domain.RuleRefsOf(rules)))
-	var accountOwner string
-	require.NoError(t, r.admin.QueryRow(ctx, `SELECT owner_user_id FROM kaname.accounts WHERE id=$1`, scene.Account).Scan(&accountOwner))
+	require.NoError(t, w.RolesW().ReplaceRuleRefs(ctx, role.ID, domain.RuleRefsOf(role.Rules)))
 	project := domain.Project{ID: domain.ProjectID(scene.Project), AccountID: domain.AccountID(scene.Account)}
 	account := domain.Account{ID: project.AccountID, OwnerUserID: domain.UserID(accountOwner)}
 	for _, fact := range append(project.StructuralFacts(), account.StructuralFacts()...) {
@@ -164,14 +183,14 @@ func seedResourceParticipantProjectGrant(t *testing.T, r protocolRig, scene regi
 	binding, err := bindingset.Insert(ctx, w.AccessBindingsW(), domain.AccessBinding{
 		ID: domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)), RoleID: role.ID,
 		SubjectType: actor.Type, SubjectID: actor.ID, Subjects: []domain.Subject{actor},
-		ResourceType: "project", ResourceID: scene.Project, Scope: domain.ScopeProject,
+		ResourceType: scopeType, ResourceID: scopeID, Scope: scope,
 		Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true},
 	})
 	require.NoError(t, err)
 	require.NoError(t, w.Commit(ctx))
 	reconciler := reconcile.New(kanamepg.NewReconcileAdapter(r.admin, source), nil, source)
 	require.NoError(t, reconciler.ReconcileBinding(ctx, binding.ID))
-	canGrant, err := (delegationNativeDoor{r}).Check(ctx, "service_account:"+string(actor.ID), "admin", "project:"+scene.Project)
+	canGrant, err := (delegationNativeDoor{r}).Check(ctx, "service_account:"+string(actor.ID), "admin", string(scopeType)+":"+scopeID)
 	require.NoError(t, err)
 	require.True(t, canGrant)
 }
@@ -267,6 +286,28 @@ func (f resourceParticipantFixture) assertRegistrationProjection(t *testing.T, i
 		id, version, f.scene.Project, f.scene.Account).Scan(&mirror, &chain))
 	require.True(t, mirror)
 	require.Equal(t, f.scene.ProjectChain(), chain)
+}
+
+func TestResourceParticipantRejectsProjectOnlyGrant(t *testing.T) {
+	f := newResourceParticipantFixture(t, false)
+	seedResourceParticipantGrant(t, f.r, f.scene, f.source, "vpc", domain.ScopeProject)
+	require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
+	actor := "service_account:" + authzguard.ServiceAccountIDForService("vpc")
+	allowed, err := (delegationNativeDoor{f.r}).Check(f.ctx, actor, "admin", "account:"+f.scene.Account)
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	uc, executor := f.signedUC(t, nil)
+	const id = "participant-future-network"
+	f.native(t, id, false)
+	before := resourceOutcomeCounts(t, f)
+	err = uc.Register(f.ctx, f.request(id, time.Now().UTC(), true))
+	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+	require.Contains(t, resourcePublicErrorDetails(err), "Grant authority denied")
+	require.Equal(t, before, resourceOutcomeCounts(t, f))
+	f.native(t, id, false)
+	authorityWaitReleased(t, f.r.runtime)
+	authorityWaitReleased(t, executor)
 }
 
 type resourceApplyQuery struct{}
