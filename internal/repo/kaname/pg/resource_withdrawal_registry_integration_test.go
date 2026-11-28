@@ -266,7 +266,7 @@ WHERE resource_kind='iam_role' AND resource_id=$1 AND sequence_no>$3`,
 	var repoEvents, exactDeletes int
 	require.NoError(t, pool.QueryRow(checkCtx, `SELECT count(*),count(*) FILTER (
  WHERE event_type='fga.tuple.delete'
- AND payload=jsonb_build_object('object',$2::text,'user',$4::text,'relation','v_get'))
+ AND payload=jsonb_build_object('object',$2::text,'user',$4::text,'relations',jsonb_build_array('v_get','viewer')))
 FROM kaname.fga_outbox WHERE id>$1 AND payload->>'object' IN ($2,$3)`,
 		fgaBefore, publicReadObject(removed), publicReadObject(kept), deletedSubject).Scan(&repoEvents, &exactDeletes))
 	require.Equal(t, 1, repoEvents)
