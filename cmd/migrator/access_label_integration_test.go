@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationscene"
@@ -35,6 +36,13 @@ func TestDeclareAccessLabelThroughMigrator(t *testing.T) {
 		t.Helper()
 		flags := []string{"authority-bundle", "add-access-label", "--dsn", dsn,
 			"--account", account, "--module", "vpc", "--resource", resource, "--key", key}
+		stdout, _, err := runCommandFS(t, migrations.FS, append(flags, args...), nil)
+		return stdout, err
+	}
+	runCluster := func(dsn, module, resource, key string, args ...string) (string, error) {
+		t.Helper()
+		flags := []string{"authority-bundle", "add-access-label", "--dsn", dsn,
+			"--cluster", "--module", module, "--resource", resource, "--key", key}
 		stdout, _, err := runCommandFS(t, migrations.FS, append(flags, args...), nil)
 		return stdout, err
 	}
@@ -68,6 +76,29 @@ func TestDeclareAccessLabelThroughMigrator(t *testing.T) {
 	_, err = run(dsn, first.Account, "network", "no_project", "--project=", "--value", "black")
 	require.ErrorContains(t, err, "пустой идентификатор проекта")
 
+	_, err = runCluster(dsn, "vpc", "network", "team", "--value", "black")
+	require.ErrorContains(t, err, "пересекающейся области")
+	out, err := runCluster(dsn, "iam", "account", "class", "--value", "managed", "--value", "managed")
+	require.NoError(t, err)
+	var clusterKey kanamepg.AccessLabelDeclarationResult
+	require.NoError(t, json.Unmarshal([]byte(out), &clusterKey))
+	require.NotEmpty(t, clusterKey.ID)
+	require.EqualValues(t, 2, clusterKey.Revision)
+	out, err = runCluster(dsn, "iam", "account", "class", "--value", "managed")
+	require.NoError(t, err)
+	var revisited kanamepg.AccessLabelDeclarationResult
+	require.NoError(t, json.Unmarshal([]byte(out), &revisited))
+	require.Equal(t, clusterKey, revisited)
+	var scopeKind, scopeID string
+	require.NoError(t, db.QueryRow(`SELECT scope_kind,scope_id FROM kaname.authority_access_label_definition
+ WHERE id=$1::uuid`, clusterKey.ID).Scan(&scopeKind, &scopeID))
+	require.Equal(t, "cluster", scopeKind)
+	require.Equal(t, domain.ClusterSingletonID, scopeID)
+	_, err = kanamepg.New(owner, nil).AddAccessLabelValues(ctx, kanamepg.AccessLabelDeclaration{
+		Account: first.Account, Module: "iam", Resource: "account", Key: "class", Values: []string{"other"},
+	})
+	require.ErrorContains(t, err, "пересекающейся области")
+
 	// Истинный LOGIN получает обычные права сервиса через production installer.
 	// Колонка session_user у owner-соединения не подменяется через SET ROLE.
 	login, pwd := ids.NewID("rol"), ids.NewID("pwd")
@@ -87,6 +118,9 @@ func TestDeclareAccessLabelThroughMigrator(t *testing.T) {
 	address.User = url.UserPassword(login, pwd)
 	_, err = run(address.String(), first.Account, "network", "forbidden", "--value", "black")
 	var denied *pgconn.PgError
+	require.ErrorAs(t, err, &denied)
+	require.Equal(t, "42501", denied.Code)
+	_, err = runCluster(address.String(), "iam", "account", "restricted", "--value", "managed")
 	require.ErrorAs(t, err, &denied)
 	require.Equal(t, "42501", denied.Code)
 

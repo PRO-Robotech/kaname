@@ -25,7 +25,8 @@ func newAddAccessLabelCmd(opts *rootOptions) *cobra.Command {
 		Use:   "add-access-label",
 		Short: "Объявить ключ защищённой метки и добавить допустимые значения от имени владельца миграций",
 		Example: "kaname-migrator authority-bundle add-access-label --account ACCOUNT_ID --project PROJECT_ID " +
-			"--module vpc --resource network --key team --value blue --value green",
+			"--module vpc --resource network --key team --value blue --value green\n" +
+			"kaname-migrator authority-bundle add-access-label --cluster --module iam --resource account --key class --value managed",
 		Args: cobraargs.NoExtraArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if cmd.Flags().Changed("project") && declaration.Project == "" {
@@ -49,12 +50,15 @@ func newAddAccessLabelCmd(opts *rootOptions) *cobra.Command {
 		},
 	}
 	flags := cmd.Flags()
+	flags.BoolVar(&declaration.Cluster, "cluster", false, "Объявить ключ в области кластера")
 	flags.StringVar(&declaration.Account, "account", "", "Аккаунт, которому принадлежит определение или указанный проект")
 	flags.StringVar(&declaration.Project, "project", "", "Проект внутри аккаунта; при пропуске ключ объявляется в аккаунте")
 	flags.StringVar(&declaration.Module, "module", "", "Модуль из действующего каталога")
 	flags.StringVar(&declaration.Resource, "resource", "", "Имя ресурса в модуле")
 	flags.StringVar(&declaration.Key, "key", "", "Ключ защищённой метки")
 	flags.StringArrayVar(&declaration.Values, "value", nil, "Допустимое значение; флаг можно повторить, существующие значения сохраняются")
+	cmd.MarkFlagsMutuallyExclusive("cluster", "account")
+	cmd.MarkFlagsMutuallyExclusive("cluster", "project")
 	return cmd
 }
 
