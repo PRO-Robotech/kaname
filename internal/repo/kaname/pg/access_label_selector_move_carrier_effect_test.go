@@ -14,7 +14,7 @@ import (
 )
 
 func TestAccessLabelMoveCarrierCandidatesExpandNestedFiniteTargetAfterCopy(t *testing.T) {
-	const parentType, childType = "registry.registries", "registry.repositories"
+	const parentType, childType = "vpc.network", "vpc.subnet"
 	parent := domain.ResourceRef{Type: parentType, ID: "partial-root"}
 	child := domain.ResourceRef{Type: childType, ID: "new-child"}
 	ledger := domain.ResourceRef{Type: childType, ID: "old-ledger-entry"}
@@ -23,15 +23,15 @@ func TestAccessLabelMoveCarrierCandidatesExpandNestedFiniteTargetAfterCopy(t *te
 	zone := map[string]string{"zone": "west"}
 	childLabels := map[string]string{"stage": "prod"}
 	role := domain.Role{ID: "rol-move------------", AccountID: domain.AccountID(account.ID), Rules: domain.Rules{
-		{Module: "registry", Resources: []string{"registries"}, Verbs: []string{"update"}, MatchLabels: parentLabels,
-			Children: []domain.Rule{{Resources: []string{"repositories"}, Verbs: []string{"get"}, MatchAccessLabels: childLabels}}},
-		{Module: "registry", Resources: []string{"registries"}, Verbs: []string{"get"}, MatchLabels: zone},
+		{Module: "vpc", Resources: []string{"network"}, Verbs: []string{"update"}, MatchLabels: parentLabels,
+			Children: []domain.Rule{{Resources: []string{"subnet"}, Verbs: []string{"get"}, MatchAccessLabels: childLabels}}},
+		{Module: "vpc", Resources: []string{"network"}, Verbs: []string{"get"}, MatchLabels: zone},
 	}}
 	policy := domain.PolicyOfRole(false, "")
 	proposed, moves, err := role.Rules.PlanAccessLabelSelectorMoves([]domain.AccessLabelSelectorMove{
 		{RuleIndex: 0, Fingerprint: role.Rules[0].Fingerprint()},
 		{RuleIndex: 1, Fingerprint: role.Rules[1].Fingerprint()},
-	}, policy, domain.ModuleSetOf("registry"))
+	}, policy, domain.ModuleSetOf("vpc"))
 	require.NoError(t, err)
 	require.Len(t, proposed.MaterializingSelectors(), 3)
 

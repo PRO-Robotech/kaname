@@ -122,6 +122,10 @@ func makeResourceProposalEnvelope(intent json.RawMessage, parents *resourceParen
 	}
 	envelope := resourceProposalEnvelope{SourceEffects: slices.Clone(footprint.sourceEffects), ABI: 2, Intent: intent, Owners: slices.Clone(footprint.owners), Objects: slices.Clone(footprint.objects), Registration: slices.Clone(footprint.registration), NativeEpochs: json.RawMessage("{}")}
 	for key, rows := range parents.source.entries {
+		// Источники переноса селектора проверяет отдельный протокол роли.
+		if key.kind.roleMoveOnly() {
+			return resourceProposalEnvelope{}, nil, kaname.ErrSourceUnconfirmed
+		}
 		envelope.Sources = append(envelope.Sources, resourceSourceProposal(key, rows))
 		if key.kind == resourceSourceSelectorObjects || key.kind == resourceSourceNestedDescendants {
 			protection, err := classifyResourcePredicate(key)

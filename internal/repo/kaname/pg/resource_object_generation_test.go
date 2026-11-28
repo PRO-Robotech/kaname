@@ -56,9 +56,10 @@ func TestCaptureResourceGenerationAdmitsInstalledServiceAccountRoot(t *testing.T
 
 func TestCaptureResourceGenerationIncludesBindingRootOutsideFactOutput(t *testing.T) {
 	parents := parentCaptureFixture(t)
-	parents.tx = generationObservationTx{row: generationObservationRow{roots: [][]string{
+	tx := &generationObservationTx{Tx: parents.tx, row: generationObservationRow{roots: [][]string{
 		{"iam.accessBinding", "acb-root------------"},
 	}}}
+	parents.tx, parents.source.stageTX = tx, tx
 	const model = "iam_access_binding"
 	identity := domain.CatalogTypeIdentity{Dotted: "iam.accessBinding", Module: "iam", ObjectType: model}
 	parents.catalogs[model] = &resourceCatalogCapture{input: model, rows: []resourceCatalogRow{{identity: identity, live: true}}}
