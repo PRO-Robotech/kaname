@@ -31,7 +31,10 @@ func TestUserTokenIssueNativePublicGRPCCutover(t *testing.T) {
 	if testing.Short() || os.Getenv("KANAME_USER_TOKEN_PUBLIC_ACCEPTANCE") != "1" {
 		t.Skip("requires the leased native user-token stand and KANAME_RID artifacts")
 	}
-	f := newInstallationNativeWorldConfigured(t, 7200, "", false, false, nativeWorldOptions{boundedPostgres: true})
+	f := newInstallationNativeWorldConfigured(t, 7200, "", false, false, nativeWorldOptions{
+		boundedPostgres: true,
+		operatorOnly:    true,
+	})
 	ctx, pool := f.given.ctx, f.given.pool
 	stop, cancel := context.WithTimeout(ctx, 20*time.Second)
 	err := f.session.Stop(stop)
