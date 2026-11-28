@@ -333,7 +333,7 @@ func bindingCreateFullAdmission(body []ast.Stmt) bool {
 }
 
 func bindingCreateFullWrite(body []ast.Stmt) bool {
-	apply := bindingCreateCallback(body, "apply")
+	apply, afterApply := bindingCreateCallback(body, "apply")
 	if apply == nil || !bindingCreatePackagePolicy(body, "createGrantPolicy", nil) || !bindingCreatePrefix(apply.Body.List, `
 		if b.DelegationID != "" {
 			if current.DelegationID != b.DelegationID || u.delegated == nil { return authzguard.PermissionDenied() }
@@ -349,7 +349,9 @@ func bindingCreateFullWrite(body []ast.Stmt) bool {
 	`)(apply.Body.List) {
 		return false
 	}
-	return bindingCreateOrdered(`
+	// Dispatch immediately after the declaration keeps the same apply binding
+	// in scope for both runners.
+	return bindingCreatePrefix(afterApply, `
 		if b.DelegationID != "" {
 			runner, ok := u.decisions.(kaname.DelegatedBindingDecisionRunner)
 			if !ok { return nil, authzguard.PermissionDenied() }
@@ -357,10 +359,11 @@ func bindingCreateFullWrite(body []ast.Stmt) bool {
 		} else {
 			err = u.decisions.RunBindingDecision(ctx, actor, b, true, buildSubjectsDecisionTuples, apply)
 		}
+	`) && bindingCreateOrdered(`
 		if err != nil { return nil, bindingDecisionError(err) }
 		u.afterCreatedBinding(ctx, created, role)
 		return marshalAB(created)
-	`)(body)
+	`)(afterApply[1:])
 }
 
 func bindingCreateSignedApply(body []ast.Stmt) bool {
@@ -455,8 +458,11 @@ func bindingCreatePackagePolicy(body []ast.Stmt, name string, policy *ast.Object
 	return valid
 }
 
-func bindingCreateCallback(body []ast.Stmt, name string) *ast.FuncLit {
-	for _, stmt := range body {
+func bindingCreateCallback(body []ast.Stmt, name string) (*ast.FuncLit, []ast.Stmt) {
+	for i, stmt := range body {
+		if _, terminal := stmt.(*ast.ReturnStmt); terminal {
+			break
+		}
 		assign, ok := stmt.(*ast.AssignStmt)
 		if !ok || assign.Tok != token.DEFINE || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
 			continue
@@ -464,10 +470,10 @@ func bindingCreateCallback(body []ast.Stmt, name string) *ast.FuncLit {
 		id, ok := assign.Lhs[0].(*ast.Ident)
 		if ok && id.Name == name {
 			callback, _ := assign.Rhs[0].(*ast.FuncLit)
-			return callback
+			return callback, body[i+1:]
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func bindingCreateOrdered(sample string) func([]ast.Stmt) bool {

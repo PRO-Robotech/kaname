@@ -87,6 +87,10 @@ func TestCatalogBindingCreateFullWriteSource(t *testing.T) {
 		{"delegated receipt no longer checked", "current.DelegationID != b.DelegationID || ", ""},
 		{"delegated write uses admission gate", "createGrantPolicy.Delegated.Write", "createGrantPolicy.Delegated.Admission"},
 		{"write before gate", "if b.DelegationID", "created, role, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)\nif b.DelegationID"},
+		{"callback rebound before dispatch", "\n\t\tif b.DelegationID", "\n\t\tapply = otherCallback\n\t\tif b.DelegationID"},
+		{"callback conditionally rebound before dispatch", "\n\t\tif b.DelegationID",
+			"\n\t\tif changeCallback { apply = otherCallback }\n\t\tif b.DelegationID"},
+		{"callback shadowed in direct branch", "err = u.decisions.RunBindingDecision", "apply := otherCallback\nerr = u.decisions.RunBindingDecision"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			body := replaceBindingCreateRouteFixture(t, write, test.before, test.after)
