@@ -70,7 +70,9 @@ func newIssueInitialAccessLabelApplyCmd(opts *rootOptions) *cobra.Command {
 		Use:   "issue-initial-access-label-apply",
 		Short: "Выдать первое отзывное полномочие Apply на одно определение accessLabels",
 		Example: "kaname-migrator authority-bundle issue-initial-access-label-apply --cluster --image-only " +
-			"--recipient USER_ID --definition UUID --expected-revision REVISION",
+			"--recipient USER_ID --definition UUID --expected-revision REVISION\n" +
+			"kaname-migrator authority-bundle issue-initial-access-label-apply --staged --account ACCOUNT_ID " +
+			"--image-only --definition UUID --expected-revision REVISION",
 		Args: cobraargs.NoExtraArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			sources := 0
@@ -101,7 +103,7 @@ func newIssueInitialAccessLabelApplyCmd(opts *rootOptions) *cobra.Command {
 				return errors.New("передан пустой идентификатор проекта")
 			}
 			if staged && initial.Project != "" {
-				return errors.New("--staged поддерживает определения iam.user на уровне аккаунта")
+				return errors.New("--staged поддерживает определения iam.user и iam.project на уровне аккаунта")
 			}
 			var manifests []*manifest.Manifest
 			if dir != "" {
@@ -159,7 +161,7 @@ func newIssueInitialAccessLabelApplyCmd(opts *rootOptions) *cobra.Command {
 					Recipient: domain.UserID(recipient), DefinitionID: initial.DefinitionID, ExpectedRevision: initial.ExpectedRevision,
 				}, bundle)
 			case staged:
-				issued, err = repo.IssueInitialStagedUserAccessLabelApply(ctx, initial, bundle)
+				issued, err = repo.IssueInitialStagedAccountAccessLabelApply(ctx, initial, bundle)
 			default:
 				issued, err = repo.IssueInitialAccessLabelApply(ctx, initial, bundle)
 			}
@@ -173,7 +175,7 @@ func newIssueInitialAccessLabelApplyCmd(opts *rootOptions) *cobra.Command {
 	flags.StringVar(&dir, "manifest-dir", "", "Каталог фактически доставленных манифестов")
 	flags.BoolVar(&imageOnly, "image-only", false, "Явно использовать только канон образа")
 	flags.BoolVar(&fromPublication, "publication", false, "Использовать активную редакцию журнала публикаций PostgreSQL")
-	flags.BoolVar(&staged, "staged", false, "Подписанная выдача Gen1 для определения iam.user на уровне аккаунта")
+	flags.BoolVar(&staged, "staged", false, "Подписанная выдача Gen1 для определений iam.user и iam.project на уровне аккаунта")
 	flags.BoolVar(&cluster, "cluster", false, "Подписанная выдача Gen1 для кластерного определения iam.account")
 	flags.StringVar(&recipient, "recipient", "", "Идентификатор активного пользователя для выдачи --cluster")
 	flags.StringVar(&initial.Account, "account", "", "Аккаунт владельца и определения")

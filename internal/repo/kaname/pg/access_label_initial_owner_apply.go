@@ -38,11 +38,12 @@ func (r *Repository) IssueInitialAccessLabelApply(ctx context.Context, in Initia
 	return r.issueInitialAccessLabelApply(ctx, in, expected, 0, "", false)
 }
 
-// IssueInitialStagedUserAccessLabelApply consumes the owner-only Gen1 role
-// entry. It issues one iam.user Apply capability to the live account owner.
-func (r *Repository) IssueInitialStagedUserAccessLabelApply(ctx context.Context, in InitialAccessLabelApply, expected *granteffect.Bundle) (InitialAccessLabelApplyResult, error) {
+// IssueInitialStagedAccountAccessLabelApply consumes the owner-only Gen1 role
+// entry. It issues one Apply capability for an account-scoped iam.user or
+// iam.project definition to the live account owner.
+func (r *Repository) IssueInitialStagedAccountAccessLabelApply(ctx context.Context, in InitialAccessLabelApply, expected *granteffect.Bundle) (InitialAccessLabelApplyResult, error) {
 	if in.Project != "" {
-		return InitialAccessLabelApplyResult{}, errors.New("подписанная выдача Apply для iam.user требует определения на уровне аккаунта")
+		return InitialAccessLabelApplyResult{}, errors.New("подписанная выдача Apply для iam.user и iam.project требует определения на уровне аккаунта")
 	}
 	return r.issueInitialAccessLabelApply(ctx, in, expected, 0, "", true)
 }
@@ -57,7 +58,7 @@ func (r *Repository) IssueInitialPublishedAccessLabelApply(ctx context.Context, 
 	return r.issueInitialAccessLabelApply(ctx, in, publication.Bundle, publication.Revision, publication.Digest, false)
 }
 
-func (r *Repository) issueInitialAccessLabelApply(ctx context.Context, in InitialAccessLabelApply, expected *granteffect.Bundle, revision int64, digest string, stagedUser bool) (InitialAccessLabelApplyResult, error) {
+func (r *Repository) issueInitialAccessLabelApply(ctx context.Context, in InitialAccessLabelApply, expected *granteffect.Bundle, revision int64, digest string, stagedAccount bool) (InitialAccessLabelApplyResult, error) {
 	if in.Account == "" || in.Account != strings.TrimSpace(in.Account) || in.Project != strings.TrimSpace(in.Project) {
 		return InitialAccessLabelApplyResult{}, errors.New("нужен точный аккаунт и, для определения в проекте, идентификатор его проекта")
 	}
@@ -90,7 +91,7 @@ func (r *Repository) issueInitialAccessLabelApply(ctx context.Context, in Initia
 	}
 	identity := expected.Identity()
 	var err error
-	if stagedUser {
+	if stagedAccount {
 		err = r.runInitialStagedAccessLabelApply(ctx, expected, issue)
 	} else {
 		var contract *authorityprotocol.FullContract

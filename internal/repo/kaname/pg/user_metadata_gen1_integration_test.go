@@ -64,19 +64,19 @@ func TestUserMetadataGen1SignedOperations(t *testing.T) {
 			initial := kanamepg.InitialAccessLabelApply{
 				Account: r.a, DefinitionID: domain.AccessLabelDefinitionID(apply.ID), ExpectedRevision: apply.Revision,
 			}
-			_, err = r.repo.IssueInitialStagedUserAccessLabelApply(r.ctx, initial, r.bundle)
+			_, err = r.repo.IssueInitialStagedAccountAccessLabelApply(r.ctx, initial, r.bundle)
 			requireAccessDefinitionSQLState(t, err, "42501")
 			stale := initial
 			stale.ExpectedRevision++
-			_, err = owner.IssueInitialStagedUserAccessLabelApply(r.ctx, stale, r.bundle)
+			_, err = owner.IssueInitialStagedAccountAccessLabelApply(r.ctx, stale, r.bundle)
 			requireAccessDefinitionSQLState(t, err, "42501")
-			_, err = owner.IssueInitialStagedUserAccessLabelApply(r.ctx, kanamepg.InitialAccessLabelApply{
+			_, err = owner.IssueInitialStagedAccountAccessLabelApply(r.ctx, kanamepg.InitialAccessLabelApply{
 				Account: r.a, DefinitionID: domain.AccessLabelDefinitionID(other.ID), ExpectedRevision: other.Revision,
 			}, r.bundle)
 			requireAccessDefinitionSQLState(t, err, "42501")
-			issued, err := owner.IssueInitialStagedUserAccessLabelApply(r.ctx, initial, r.bundle)
+			issued, err := owner.IssueInitialStagedAccountAccessLabelApply(r.ctx, initial, r.bundle)
 			require.NoError(t, err)
-			repeated, err := owner.IssueInitialStagedUserAccessLabelApply(r.ctx, initial, r.bundle)
+			repeated, err := owner.IssueInitialStagedAccountAccessLabelApply(r.ctx, initial, r.bundle)
 			require.NoError(t, err)
 			require.Equal(t, issued, repeated)
 			var source bool
