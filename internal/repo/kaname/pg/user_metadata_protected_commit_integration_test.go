@@ -122,6 +122,51 @@ func TestUserMetadataSignedProtectedOperationCommit(t *testing.T) {
 	writer, err = roles.InstalledUserAccessLabels(r.ctx)
 	require.NoError(t, err)
 	require.NotNil(t, writer)
+	t.Run("signed operation update triggers must match", func(t *testing.T) {
+		const manifest = `SELECT kaname._authority_metadata_user_operation_triggers_v1()`
+		var valid bool
+		require.NoError(t, r.admin.QueryRow(r.ctx, manifest).Scan(&valid))
+		require.True(t, valid)
+		require.NoError(t, traced.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,
+			'kaname._authority_metadata_user_operation_triggers_v1()','EXECUTE')`).Scan(&valid))
+		require.False(t, valid)
+		for _, drift := range []struct {
+			name string
+			sql  string
+		}{
+			{"unknown update trigger", `CREATE TRIGGER unexpected_operation_update AFTER UPDATE ON kaname.operations
+				FOR EACH ROW WHEN (false) EXECUTE FUNCTION kaname._authority_user_access_labels_operation_guard_v1()`},
+			{"disabled reset guard", `ALTER TABLE kaname.operations DISABLE TRIGGER signed_second_factor_reset_update`},
+			{"different pin predicate", `CREATE OR REPLACE TRIGGER full_second_factor_reset_pin BEFORE UPDATE ON kaname.operations
+				FOR EACH ROW WHEN (false) EXECUTE FUNCTION kaname._authority_reset_second_factor_full_pin_guard_v1();
+				ALTER TABLE kaname.operations ENABLE ALWAYS TRIGGER full_second_factor_reset_pin`},
+			{"different interrupt predicate grouping", `CREATE OR REPLACE TRIGGER user_access_labels_operation_interrupt BEFORE UPDATE ON kaname.operations
+				FOR EACH ROW WHEN (OLD.user_access_labels AND NEW.user_access_labels AND NOT (OLD.done AND NEW.done)
+					AND NEW.error_code IS NULL AND NEW.error_message IS NULL AND NEW.error_details IS NULL
+					AND NEW.response_type='type.googleapis.com/kaname.cloud.iam.v1.User' AND NEW.response_data IS NOT NULL)
+				EXECUTE FUNCTION kaname._authority_user_access_labels_operation_guard_v1();
+				ALTER TABLE kaname.operations ENABLE ALWAYS TRIGGER user_access_labels_operation_interrupt`},
+			{"different reset guard body", `DO $drift$
+				DECLARE definition text;
+				BEGIN
+					SELECT replace(pg_get_functiondef(p.oid),p.prosrc,p.prosrc||chr(10)) INTO STRICT definition
+					FROM pg_catalog.pg_proc p WHERE p.oid='kaname._authority_reset_second_factor_custody_v1()'::regprocedure;
+					EXECUTE definition;
+				END;
+				$drift$`},
+		} {
+			t.Run(drift.name, func(t *testing.T) {
+				tx, err := r.admin.Begin(r.ctx)
+				require.NoError(t, err)
+				defer policyFixtureRollback(tx)
+				_, err = tx.Exec(r.ctx, drift.sql)
+				require.NoError(t, err)
+				var valid bool
+				require.NoError(t, tx.QueryRow(r.ctx, manifest).Scan(&valid))
+				require.False(t, valid)
+			})
+		}
+	})
 	t.Run("private predicate body must match", func(t *testing.T) {
 		const predicate = "kaname._authority_metadata_user_protected_approve_v1(text,uuid,timestamptz,integer,integer,integer)"
 		var original, changed string
