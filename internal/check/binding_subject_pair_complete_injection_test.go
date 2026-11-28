@@ -318,6 +318,7 @@ import (
 	}
 	// Реальная цепочка из четырёх const и двух typed Query consumers: состояние
 	// содержит to_jsonb(r), а ключ повторяется в SELECT/cursor/ORDER BY/EXISTS.
+	// Копируется посетитель, которому текущий сборщик поручает фактический Query.
 	// Меняется источник лишь одного terminal use — остальные не дают ему waiver.
 	captured := []struct {
 		suffix, target, before, after string
@@ -329,7 +330,7 @@ import (
 		{"ShadowRow", "capturedProducerStateSQL", "to_jsonb(r)", "(SELECT to_jsonb(r) FROM kaname.access_bindings r LIMIT 1)", true},
 		{"OtherRowFunction", "capturedProducerStateSQL", "to_jsonb(r)", "row_to_json(r)", true},
 		{"QualifiedRowFunction", "capturedProducerStateSQL", "to_jsonb(r)", "custom.to_jsonb(r)", true},
-		{"DynamicTerminal", "captureProducerPopulation", "tx.Query(ctx, captureProducerPopulationSQL,", "tx.Query(ctx, captureProducerPopulationSQL+cursor,", true},
+		{"DynamicTerminal", "visitActorReceiptPopulation", "tx.Query(ctx, captureProducerPopulationSQL,", "tx.Query(ctx, captureProducerPopulationSQL+cursor,", true},
 	}
 	for _, c := range captured {
 		keyName := "probePairCapturedKey" + c.suffix
@@ -338,7 +339,7 @@ import (
 			{"capturedProducerStateSQL", "probePairCapturedState" + c.suffix},
 			{"captureProducerPopulationSQL", "probePairCapturedPopulationSQL" + c.suffix},
 			{"rereadCapturedProducerSQL", "probePairCapturedRereadSQL" + c.suffix},
-			{"captureProducerPopulation", "probePairCapture" + c.suffix},
+			{"visitActorReceiptPopulation", "probePairCapture" + c.suffix},
 			{"rereadCapturedProducerState", "probePairReread" + c.suffix},
 		}
 		for _, name := range names {
