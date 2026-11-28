@@ -38,7 +38,7 @@ func TestResourceCapturedRoleRequiresActualLifecycleAndProjectionIdentity(t *tes
 	}
 }
 
-func TestResourceCapturedSubjectsRetainTypedOrderAndLegacyFallback(t *testing.T) {
+func TestResourceCapturedSubjectsRequireFullTypedSet(t *testing.T) {
 	binding := domain.AccessBinding{ID: "abn_object", SubjectType: domain.SubjectTypeUser, SubjectID: "same"}
 	rows := []resourceSourceRow{
 		{value: json.RawMessage(`{"binding_id":"abn_object","subject_type":"service_account","subject_id":"same","ordinal":1}`)},
@@ -47,9 +47,13 @@ func TestResourceCapturedSubjectsRetainTypedOrderAndLegacyFallback(t *testing.T)
 	subjects, err := resourceCapturedSubjects(binding, rows)
 	require.NoError(t, err)
 	require.Equal(t, []domain.Subject{{Type: domain.SubjectTypeUser, ID: "same"}, {Type: domain.SubjectTypeServiceAccount, ID: "same"}}, subjects)
-	legacy, err := resourceCapturedSubjects(binding, nil)
-	require.NoError(t, err)
-	require.Equal(t, subjects[:1], legacy)
+	missing, err := resourceCapturedSubjects(binding, nil)
+	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+	require.Nil(t, missing)
+	mismatched := binding
+	mismatched.SubjectID = "other"
+	_, err = resourceCapturedSubjects(mismatched, rows)
+	require.Error(t, err)
 	rows[0].value = json.RawMessage(`{"binding_id":"abn_foreign","subject_type":"service_account","subject_id":"same","ordinal":1}`)
 	_, err = resourceCapturedSubjects(binding, rows)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)

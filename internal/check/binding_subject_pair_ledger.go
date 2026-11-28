@@ -148,8 +148,8 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 		Go: 2, Class: BindingPairFallback, Why: bindingPairFallbackGo,
 	},
 	"internal/repo/kaname/pg/resource_object_binding.go::resourceCapturedSubjects": {
-		Go: 2, Class: BindingPairFallback,
-		Why: "все captured rows декодируются, проверяются на binding ID, ordinal и дубликаты и целиком передаются NormalizeSubjects; пара используется только при пустом результате захвата",
+		Go: 2, Class: BindingPairCanonicalFallback,
+		Why: "полный непустой набор захваченных субъектов проверяется вместе с проекцией той же выдачи после сверки binding ID, ordinal и дубликатов",
 	},
 	// ── откат к прежней форме: SQL ─────────────────────────────────────────
 	"internal/repo/kaname/pg/access_binding_repo.go::abReader.ListSubjectPrivileges": {

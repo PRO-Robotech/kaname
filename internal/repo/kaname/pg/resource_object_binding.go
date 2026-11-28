@@ -54,6 +54,9 @@ func resourceCapturedMaterializingRole(raw json.RawMessage, selectors []resource
 }
 
 func resourceCapturedSubjects(binding domain.AccessBinding, rows []resourceSourceRow) ([]domain.Subject, error) {
+	if len(rows) == 0 {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
 	type capturedSubject struct {
 		BindingID string             `json:"binding_id"`
 		Type      domain.SubjectType `json:"subject_type"`
@@ -83,7 +86,7 @@ func resourceCapturedSubjects(binding domain.AccessBinding, rows []resourceSourc
 		seen[subject] = true
 		out = append(out, subject)
 	}
-	// Исторический первый субъект строки остаётся fallback только при доказанно
-	// пустой таблице subjects, как в действующем bindingSubjects.
-	return domain.NormalizeSubjects(out, binding.SubjectType, binding.SubjectID)
+	// Проверяем согласованность проекции с полным захваченным набором.
+	binding.Subjects = out
+	return domain.NormalizeSubjects(binding.Subjects, binding.SubjectType, binding.SubjectID)
 }

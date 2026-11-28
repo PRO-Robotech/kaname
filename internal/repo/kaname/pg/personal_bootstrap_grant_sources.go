@@ -76,7 +76,7 @@ func personalBootstrapAbsent(ctx context.Context, p *resourceParentCapture, ref 
 // until its effective and restorable sources can be authorized separately.
 // The catalog viewer flag covers only the separately proven migration source.
 func personalBootstrapResidue(ctx context.Context, tx pgx.Tx, in kaname.PersonalBootstrapIntent, budget *relverdict.AdministrativeReadBudget, catalogViewer bool) (groupMembershipsAbsent bool, err error) {
-	if err := chargeNativePolicyBudget(budget, 1, 24); err != nil {
+	if err := chargeNativePolicyBudget(budget, 1, 23); err != nil {
 		return false, err
 	}
 	coords := []string{"account:" + string(in.AccountID), "project:" + string(in.ProjectID), "iam_access_binding:" + string(in.OwnerBindingID), "iam_access_binding:" + string(in.ProjectBindingID)}
@@ -93,8 +93,6 @@ func personalBootstrapResidue(ctx context.Context, tx pgx.Tx, in kaname.Personal
 	) SELECT
 		NOT EXISTS(SELECT FROM ONLY kaname.group_members WHERE member_type='user' AND member_id=$1),
 		EXISTS(SELECT FROM ONLY kaname.cluster_admin_grants g JOIN speakers s ON s.typ=g.subject_type AND s.id=g.subject_id)
-		OR EXISTS(SELECT FROM ONLY kaname.access_bindings b JOIN speakers s ON s.typ=b.subject_type AND s.id=b.subject_id
-		          WHERE b.status <> 'REVOKED' AND b.id IS DISTINCT FROM $7::text)
 		OR EXISTS(SELECT FROM ONLY kaname.access_binding_subjects bs JOIN speakers s ON s.typ=bs.subject_type AND s.id=bs.subject_id
 		          JOIN ONLY kaname.access_bindings b ON b.id=bs.binding_id
 		          WHERE b.status <> 'REVOKED' AND b.id IS DISTINCT FROM $7::text)
