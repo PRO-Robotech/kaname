@@ -81,6 +81,95 @@ func TestFullProjectCreatePublicHeldGrant(t *testing.T) {
 	assertProjectCreationHolder(t, w, engine, bindingID, id, string(holder.ID))
 }
 
+func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
+	const managed = "managed"
+	var reader string
+	w := sevenCRUDPublicFixture(t, "project.create", "", func(w *sevenCRUDPublicWorld) {
+		r := w.r
+		reader = seedMemberUser(t, r.ctx, r.admin, r.a, "protected-project-reader")
+		seedMembership(t, r.ctx, r.admin, domain.UserID(reader), domain.AccountID(r.a), "ACTIVE")
+		_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, reader)
+		require.NoError(t, err)
+		for _, key := range []string{"team", "restricted"} {
+			definition, err := lifecycleOwner(r).AddAccessLabelValues(r.ctx, kanamepg.AccessLabelDeclaration{
+				Account: r.a, Module: "iam", Resource: "project", Key: key, Values: []string{managed},
+			})
+			require.NoError(t, err)
+			groupLifecycleBinding(t, r, r.a, reader, "project_protected_read_"+key, domain.Rule{
+				Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"},
+				MatchAccessLabels: map[string]string{key: managed},
+			})
+			if key == "team" {
+				seedMetadataActualApplySource(t, r, w.owner, definition.ID)
+				seedMetadataActualApplyForSubject(t, r, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.actor)},
+					domain.ScopeAnchor{Type: "account", ID: r.a}, "project_initial_apply_editor", nil, definition.ID)
+			}
+		}
+	})
+	engine := projectCreationGrantReconciler(t, w)
+	usecase := projectapp.NewCreateProjectUseCase(w.full, w.ops).
+		WithProjectCreateWriter(tracedProjectCreation{ProjectCreateWriterFactory: w.factory, test: t}).
+		WithObjectReconciler(engine)
+	h := projectapp.NewHandler(usecase, nil, nil, nil, nil)
+
+	invoke := func(actor string, request *iamv1.CreateProjectRequest, denial string) *iamv1.Project {
+		t.Helper()
+		op, err := h.Create(declarerCtx(w.ctx, actor), request)
+		require.NoError(t, err)
+		require.NotNil(t, op)
+		done := awaitOperation(t, w.ctx, w.ops, op.GetId())
+		var metadata iamv1.CreateProjectMetadata
+		require.NoError(t, done.Metadata.UnmarshalTo(&metadata))
+		require.NotEmpty(t, metadata.GetProjectId())
+		if denial != "" {
+			require.NotNil(t, done.Error)
+			require.Equal(t, codes.PermissionDenied, status.FromProto(done.Error).Code())
+			require.Contains(t, done.Error.Message, denial)
+			require.Nil(t, done.Response)
+			require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.projects WHERE id=$1`, metadata.GetProjectId()))
+			return nil
+		}
+		require.Nil(t, done.Error)
+		require.NotNil(t, done.Response)
+		var project iamv1.Project
+		require.NoError(t, done.Response.UnmarshalTo(&project))
+		require.Equal(t, metadata.GetProjectId(), project.GetId())
+		return &project
+	}
+	request := func(name, key string) *iamv1.CreateProjectRequest {
+		return &iamv1.CreateProjectRequest{
+			AccountId: w.r.a, Name: name, Labels: map[string]string{key: "ordinary"},
+			AccessLabels: map[string]string{key: managed},
+		}
+	}
+	before := sevenCRUDSnapshot(t, w)
+	invoke(w.actor, request("project-grant-refusal", "team"), "Grant authority denied")
+	require.Equal(t, before, sevenCRUDSnapshot(t, w))
+	invoke(w.owner, request("project-apply-refusal", "restricted"), "Access label apply authority denied")
+	require.Equal(t, before, sevenCRUDSnapshot(t, w))
+
+	created := invoke(w.owner, request("project-protected-label", "team"), "")
+	require.Equal(t, map[string]string{"team": "ordinary"}, created.GetLabels())
+	require.Equal(t, map[string]string{"team": managed}, created.GetAccessLabels())
+	w.actor = w.owner
+	sevenCRUDCommitted(t, w, "iam.project.created", "project", "iam.project", created.GetId())
+	var storedMaps bool
+	require.NoError(t, w.r.admin.QueryRow(w.ctx, `SELECT labels=jsonb_build_object('team','ordinary')
+ AND access_labels=jsonb_build_object('team','managed') FROM ONLY kaname.projects WHERE id=$1`, created.GetId()).Scan(&storedMaps))
+	require.True(t, storedMaps)
+	allowed, err := w.door.Check(w.ctx, "user:"+reader, "v_get", "project:"+created.GetId())
+	require.NoError(t, err)
+	require.True(t, allowed)
+
+	ordinary := invoke(w.owner, &iamv1.CreateProjectRequest{
+		AccountId: w.r.a, Name: "project-ordinary-label", Labels: map[string]string{"team": managed},
+	}, "")
+	require.Empty(t, ordinary.GetAccessLabels())
+	allowed, err = w.door.Check(w.ctx, "user:"+reader, "v_get", "project:"+ordinary.GetId())
+	require.NoError(t, err)
+	require.False(t, allowed)
+}
+
 func TestFullProjectCreatePublicClusterHeldGrant(t *testing.T) {
 	var clusterBinding domain.AccessBindingID
 	cluster := domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}
