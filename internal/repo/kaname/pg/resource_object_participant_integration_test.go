@@ -24,6 +24,7 @@ import (
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
@@ -114,6 +115,11 @@ func newResourceParticipantFixtureWithGrant(t *testing.T, strict, grant bool) re
 	bid := domain.AccessBindingID(ids.NewID("acb"))
 	_, err = bindingset.Insert(r.ctx, w.AccessBindingsW(), domain.AccessBinding{ID: bid, RoleID: role.ID, SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(member), ResourceType: "project", ResourceID: scene.Project, Scope: domain.ScopeProject, Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true}})
 	require.NoError(t, err)
+	if grant {
+		// First registration captures the account owner's inherited rights before
+		// the final authority check. Both destinations need canonical owner facts.
+		seedResourceParticipantStructuralFacts(t, r.ctx, w, foreign)
+	}
 	require.NoError(t, w.Commit(r.ctx))
 	if grant {
 		seedResourceParticipantGrant(t, r, scene, source, "vpc", domain.ScopeAccount)
@@ -140,14 +146,22 @@ func newResourceParticipantFixtureWithGrant(t *testing.T, strict, grant bool) re
 	return resourceParticipantFixture{r, p, beginner, engine, source, scene, foreign, member, bid, gate, ctx}
 }
 
+func seedResourceParticipantStructuralFacts(t *testing.T, ctx context.Context, w kaname.Writer, scene registrationscene.Scene) {
+	t.Helper()
+	account, err := w.Accounts().Get(ctx, domain.AccountID(scene.Account))
+	require.NoError(t, err)
+	project := domain.Project{ID: domain.ProjectID(scene.Project), AccountID: account.ID}
+	for _, fact := range append(project.StructuralFacts(), account.StructuralFacts()...) {
+		require.NoError(t, w.EmitFGARelationWrite(ctx, []service.RelationTuple{{User: fact.User, Relation: fact.Relation, Object: fact.Object}}))
+	}
+}
+
 // A new project pointer also extends the account owner's inherited rights.
 // Give the verified module a permanent Grant on the destination account for
 // that permanent effect. Project scope is useful as the negative control.
 func seedResourceParticipantGrant(t *testing.T, r protocolRig, scene registrationscene.Scene, source catalog.Source, module string, scope domain.Scope) {
 	t.Helper()
 	ctx := r.ctx
-	var accountOwner string
-	require.NoError(t, r.admin.QueryRow(ctx, `SELECT owner_user_id FROM kaname.accounts WHERE id=$1`, scene.Account).Scan(&accountOwner))
 	role := domain.Role{ID: domain.RoleID(ids.NewID(domain.PrefixRole)), Name: "resource_participant_grant"}
 	var scopeType domain.ResourceType
 	var scopeID string
@@ -174,11 +188,7 @@ func seedResourceParticipantGrant(t *testing.T, r protocolRig, scene registratio
 	require.NoError(t, w.RolesW().ReplaceRuleSelectors(ctx, role.ID, projection.Selectors))
 	require.NoError(t, w.RolesW().ReplaceRoleVerbs(ctx, role.ID, projection.Verbs))
 	require.NoError(t, w.RolesW().ReplaceRuleRefs(ctx, role.ID, domain.RuleRefsOf(role.Rules)))
-	project := domain.Project{ID: domain.ProjectID(scene.Project), AccountID: domain.AccountID(scene.Account)}
-	account := domain.Account{ID: project.AccountID, OwnerUserID: domain.UserID(accountOwner)}
-	for _, fact := range append(project.StructuralFacts(), account.StructuralFacts()...) {
-		require.NoError(t, w.EmitFGARelationWrite(ctx, []service.RelationTuple{{User: fact.User, Relation: fact.Relation, Object: fact.Object}}))
-	}
+	seedResourceParticipantStructuralFacts(t, ctx, w, scene)
 	actor := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(authzguard.ServiceAccountIDForService(module))}
 	binding, err := bindingset.Insert(ctx, w.AccessBindingsW(), domain.AccessBinding{
 		ID: domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)), RoleID: role.ID,
@@ -264,8 +274,11 @@ func TestResourceParticipantActualRegisterUpdateUnregister(t *testing.T) {
 			denied.ParentProjectId = f.foreign.Project
 			denied.ParentAccountId = f.foreign.Account
 			denied.ParentChain = f.foreign.ProjectChain()
+			before := resourceOutcomeCounts(t, f)
 			require.Equal(t, codes.PermissionDenied, status.Code(uc.Register(f.ctx, denied)))
+			require.Equal(t, before, resourceOutcomeCounts(t, f), "foreign registration left resource outcomes unchanged")
 			require.Equal(t, codes.PermissionDenied, status.Code(uc.Register(f.r.ctx, f.request("participant-unverified", version, true))))
+			require.Equal(t, before, resourceOutcomeCounts(t, f), "unverified registration left resource outcomes unchanged")
 			authorityWaitReleased(t, f.r.runtime)
 			authorityWaitReleased(t, executor)
 		})
