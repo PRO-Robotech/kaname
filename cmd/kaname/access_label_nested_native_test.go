@@ -118,7 +118,10 @@ func testAccessLabelsNestedTwoNativeReplicas(t *testing.T, subjectCount int) {
 
 	f.writerPlan = installruntime.RegistryRegistrationWriterPlan([]string{account})
 	process := given.authority.applyNestedFullDelivery(t, f, delivery)
-	ridAwaitRoleProjectionsAt(t, ctx, process, "nested-access-labels-full-install")
+	const fullInstall = "nested-access-labels-full-install"
+	ridAwaitRoleProjectionsAt(t, ctx, process, fullInstall)
+	// Wait for the startup binding pass before the fixture writes that use issuer snapshots.
+	awaitNativeAccessLabelBackfill(t, ctx, []*nativeAccessLabelReplica{{name: fullInstall, process: process}})
 	f.renewOperator(t, ctx)
 	scene := &nestedReplicaScene{f: f, account: account, registry: "nested-native-registry", repository: "nested-native-repository"}
 	project := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(), map[string]string{"accountId": account, "name": "nested-access-labels"}, 0))
