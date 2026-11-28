@@ -1257,7 +1257,7 @@ type ListSubjectsResult struct {
 	NextPageToken string
 }
 
-// ListSubjects — inverse of ListObjects.
+// ListSubjects — subjects holding the named action on this resource.
 func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsRequest) (_ *ListSubjectsResult, err error) {
 	if grantcapability.IsInternalObjectType(req.ResourceType) {
 		return nil, fmt.Errorf("Illegal argument resource.type %q", req.ResourceType)
@@ -1333,94 +1333,42 @@ func (s *AuthorizeService) ExpandRelations(ctx context.Context, req ExpandReques
 	}, nil
 }
 
-// listSubjectsRelation — отношение, которым `ListSubjects` отвечает на «кто может
-// <действие> над объектом».
-//
-// Удаление спрашивается глаголом типа из каталога модуля — тем же
-// `moduleVerbRelation`, которым `Check` разрешает действие без отношения: глагол
-// удаления больше не выводит яруса (kaname#1035, Р1), и ярусный ответ на «кто
-// может удалить X» терял бы держателя одного удаления, которого `Check(delete)`
-// пропускает, — два ответа на один вопрос разошлись бы (ESC-06 а). Тип, не
-// объявивший удаления, ответа не получает: пустая строка, вызывающий отвечает
-// «вход не назван», как на неизвестный глагол.
-//
-// Прочие глаголы — по-прежнему ярусом (`resolveActionToRelation`): из них ярус
-// выводится, и держатель глагола держит и ярус.
+// listSubjectsRelation resolves named actions like Check. Explicit requests
+// for a tier or a named compute relation address that relation directly.
 func listSubjectsRelation(facts *catalog.Facts, action, objectType string) string {
-	if cut := strings.LastIndexByte(action, '.'); cut >= 0 && domain.NormalizeVerb(action[cut+1:]) == "delete" {
-		return moduleVerbRelation(facts, action, objectType)
+	if relation := moduleVerbRelation(facts, action, objectType); relation != "" {
+		return relation
 	}
-	return resolveActionToRelation(action)
-}
-
-// resolveActionToRelation — `<domain>.<resource>.<verb>` → ярус модели:
-// get/list → viewer, create/update → editor; доменные действия — по таблице ниже
-// либо самим глаголом (`compute.instances.ssh` → `ssh`).
-//
-// Удаления здесь нет: его ярус не выводится (kaname#1035), и `ListSubjects`
-// спрашивает удаление глаголом типа (`listSubjectsRelation`).
-//
-// Читатель у него один — `ListSubjects`. Вопрос `Check` без отношения ярусом
-// больше не разрешается: он берёт глагол типа из каталога модуля
-// (`moduleVerbRelation`, kaname#995).
-func resolveActionToRelation(action string) string {
-	parts := strings.Split(action, ".")
-	if len(parts) < 2 {
+	cut := strings.LastIndexByte(action, '.')
+	if cut <= 0 {
 		return ""
 	}
-	// Lower-case the verb: action strings carry the RPC method name with its
-	// first letter lowered but inner camelCase preserved (Get→get,
-	// ListByScope→listByScope, AddCidrBlocks→addCidrBlocks). The case
-	// labels below are all lower-case, so without this fold a multi-word verb
-	// like "listByScope" would miss every case and fall through to the
-	// unknown→deny branch — which regressed legitimate non-CRUD reads/mutations
-	// (e.g. AccessBindingService.ListByScope → 403). Folding here keeps the
-	// fail-closed posture for genuinely-unknown verbs while correctly mapping
-	// the known multi-word ones.
-	verb := strings.ToLower(parts[len(parts)-1])
-	switch verb {
-	case "get", "list":
-		return "viewer"
-	case "create", "update":
-		return "editor"
-	// Action verbs that are semantically editor-level mutations but are not
-	// the canonical CRUD verbs. Mapping them to a real model relation avoids
-	// an FGA 400 (unknown relation) on the Check.
-	case "invite", "move", "start", "stop", "restart",
-		"addmember", "removemember", "addmembers", "removemembers",
-		"attachdisk", "detachdisk", "attachnetworkinterface",
-		"detachnetworkinterface", "attachfilesystem", "detachfilesystem",
-		"addlistener", "removelistener",
-		"attachtargetgroup", "detachtargetgroup", "enablezones",
-		"disablezones", "addtargets", "removetargets",
-		"updaterule",
-		"updaterules", "addcidrblocks", "removecidrblocks",
-		// SAKey credential-mutation verbs — issuing/revoking a Service Account
-		// OAuth key (SAKeyService.Issue/Revoke). Catalog gates these at editor;
-		// the verb-fallback must agree so an action-only (no required_relation)
-		// Check doesn't unknown→deny them (regressed SAKeyService.Issue → 403).
-		"issue", "revoke":
-		return "editor"
-	case "listaccessbindings", "listoperations", "gettargetstates",
-		"getserialportoutput", "getlatestbyfamily", "getbyvalue",
-		"listbysubnet", "listsubnets", "listsecuritygroups",
-		"listroutetables", "listmembers", "listsnapshotschedules",
-		"listusedaddresses", "listbyscope", "listbysubject", "batchcheck",
-		"check", "expandrelations", "listsubjects", "evaluate":
-		return "viewer"
+	resource, relation := action[:cut], strings.ToLower(action[cut+1:])
+	switch relation {
+	case "viewer", "editor", "admin":
+	case "ssh", "console":
+		if objectType != "compute_instance" || (resource != "compute.instance" && resource != "compute.instances") {
+			return ""
+		}
+	default:
+		return ""
 	}
-	// Domain-specific known model relations pass through verbatim
-	// (e.g. compute.instances.ssh → ssh, compute.instances.console → console).
-	switch verb {
-	case "ssh", "console", "admin", "editor", "viewer":
-		return verb
+	if facts != nil {
+		wantType, known := facts.FGAObjectType(resource)
+		if !known && resource == "compute.instances" && (relation == "ssh" || relation == "console") {
+			wantType, known = facts.FGAObjectType("compute.instance")
+		}
+		if known {
+			if wantType == objectType {
+				return relation
+			}
+			return ""
+		}
 	}
-	// Unknown verb — fail-closed. Defaulting to "viewer" is over-permissive: a
-	// read-only subject already holds `viewer`, so a typo'd or unrecognised
-	// MUTATING verb would be wrongly ALLOWED. Returning "" signals the caller
-	// to deny explicitly (Check: empty relation → deny; ListObjects/ListSubjects:
-	// empty relation → InvalidArgument). New verbs must be added to a mapping
-	// above before they can authorize.
+	// The structural IAM anchors have tier relations independently of verbs.
+	if wantType, known := domain.ScopeTypeFromDotted(resource); known && wantType == objectType {
+		return relation
+	}
 	return ""
 }
 

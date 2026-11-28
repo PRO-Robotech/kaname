@@ -3,17 +3,11 @@
 
 package service
 
-// list_subjects_delete_relation_test.go — «кто может удалить X» спрашивает то же
-// отношение, что `Check(delete)` (приёмка role-rights-stay-within-what-is-named.md,
-// ESC-06 а; задачи PRO-Robotech/kaname#1035, PRO-Robotech/kaname#1039).
-//
-// Прежде действие удаления разрешалось ярусом `admin`. Глагол удаления больше не
-// выводит яруса (Р1), поэтому ярусный ответ потерял бы держателя одного удаления,
-// которого `Check(delete)` пропускает. Отношение берётся у типа объекта из
-// каталога модуля — тем же `moduleVerbRelation`, что у `Check`.
+// Держатели действия перечисляются по тому же отношению типа, что и в Check.
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -34,21 +28,28 @@ func (r *relationRecorder) ListSubjects(_ context.Context, _, _, relation string
 	return []string{"user:usr-1"}, "", nil
 }
 
-// TestListSubjects_DeleteAsksTheVerbOfTheType — строки отличаются ровно глаголом
-// либо типом объекта.
-func TestListSubjects_DeleteAsksTheVerbOfTheType(t *testing.T) {
+func TestListSubjects_AsksTheNamedRelationOfTheType(t *testing.T) {
+	src := catalog.Fixed{F: moduleVerbFacts(t)}
 	cases := []struct {
 		name, action, objectType, want string
+		catalog                        catalog.Source
 	}{
-		{"удаление репозитория — глагол типа", "registry.repositories.delete", "registry_repository", "v_delete"},
-		{"чтение репозитория — ярус, как прежде", "registry.repositories.get", "registry_repository", "viewer"},
+		{"удаление репозитория", "registry.repositories.delete", "registry_repository", "v_delete", src},
+		{"чтение репозитория", "registry.repositories.get", "registry_repository", "v_get", src},
+		{"перечисление репозиториев", "registry.repositories.list", "registry_repository", "v_list", src},
+		{"явный ярус просмотра", "registry.repositories.viewer", "registry_repository", "viewer", src},
+		{"явный ярус правки", "registry.repositories.editor", "registry_repository", "editor", src},
+		{"явный ярус распорядителя", "iam.account.admin", "account", "admin", nil},
+		{"объявленный глагол совпадает с именем яруса", "billing.invoice.admin", "billing_invoice", "v_admin", src},
+		{"именованное отношение SSH", "compute.instances.ssh", "compute_instance", "ssh", src},
+		{"именованное отношение консоли", "compute.instance.console", "compute_instance", "console", src},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			rec := &relationRecorder{}
-			svc := NewAuthorizeService(AuthorizeServiceConfig{Relations: rec, Catalog: catalog.Fixed{F: moduleVerbFacts(t)}})
+			svc := NewAuthorizeService(AuthorizeServiceConfig{Relations: rec, Catalog: c.catalog})
 			res, err := svc.ListSubjects(context.Background(), ListSubjectsRequest{
-				ResourceType: c.objectType, ResourceID: "reg1/app", Action: c.action, PageSize: 10,
+				ResourceType: c.objectType, ResourceID: "obj1", Action: c.action, PageSize: 10,
 			})
 			if err != nil {
 				t.Fatalf("ListSubjects(%s): %v", c.action, err)
@@ -63,20 +64,28 @@ func TestListSubjects_DeleteAsksTheVerbOfTheType(t *testing.T) {
 	}
 }
 
-// TestListSubjects_DeleteOfATypeWithoutTheVerbIsRefused — тип, не объявивший
-// удаления, ответа «кто может удалить» не получает: `Check(delete)` на нём
-// разрешает лишь администратор облака, а ярусного ответа больше нет. Отказ —
-// «вход не назван», как у неизвестного глагола; хранилище не спрашивается.
-func TestListSubjects_DeleteOfATypeWithoutTheVerbIsRefused(t *testing.T) {
-	rec := &relationRecorder{}
-	svc := NewAuthorizeService(AuthorizeServiceConfig{Relations: rec, Catalog: catalog.Fixed{F: moduleVerbFacts(t)}})
-	_, err := svc.ListSubjects(context.Background(), ListSubjectsRequest{
-		ResourceType: "vpc_network", ResourceID: "net1", Action: "vpc.network.delete", PageSize: 10,
-	})
-	if err == nil || err.Error() != `Illegal argument action "vpc.network.delete"` {
-		t.Fatalf("удаление типа без глагола: ждали отказ «Illegal argument action», получили %v (спрошено %q)", err, rec.listedBy)
-	}
-	if rec.listedBy != "" {
-		t.Errorf("хранилище спрошено отношением %q при отказе", rec.listedBy)
+func TestListSubjects_RefusesUnknownActionsAndMismatchedResources(t *testing.T) {
+	src := catalog.Fixed{F: moduleVerbFacts(t)}
+	for _, c := range []struct{ action, objectType string }{
+		{"vpc.network.delete", "vpc_network"},
+		{"registry.repositories.create", "registry_repository"},
+		{"registry.registries.get", "registry_repository"},
+		{"registry.registries.viewer", "registry_repository"},
+		{"billing.repositories.get", "registry_repository"},
+		{"iam.project.admin", "account"},
+		{"compute.instances.ssh", "vpc_network"},
+		{"registry.repositories.super_admin", "registry_repository"},
+	} {
+		t.Run(c.action, func(t *testing.T) {
+			rec := &relationRecorder{}
+			svc := NewAuthorizeService(AuthorizeServiceConfig{Relations: rec, Catalog: src})
+			_, err := svc.ListSubjects(context.Background(), ListSubjectsRequest{
+				ResourceType: c.objectType, ResourceID: "obj1", Action: c.action, PageSize: 10,
+			})
+			if err == nil || err.Error() != fmt.Sprintf("Illegal argument action %q", c.action) || rec.listedBy != "" {
+				t.Fatalf("ListSubjects(%s на %s): отказ до обращения к хранилищу, получены %v и отношение %q",
+					c.action, c.objectType, err, rec.listedBy)
+			}
+		})
 	}
 }

@@ -49,6 +49,7 @@ import (
 
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 )
 
 // authzStubAuthorizer — минимальный service.Authorizer для регистрационной пробы.
@@ -89,6 +90,7 @@ func (authzStubAuthorizer) DirectRelations(context.Context, string, string, stri
 func newAuthorizeServicesForRegistration() *services {
 	svc := service.NewAuthorizeService(service.AuthorizeServiceConfig{
 		Relations: authzStubAuthorizer{},
+		Catalog:   catalogfixture.Source(),
 	})
 	// whoAmI обязателен сборщику обработчика; его зависимости здесь nil — WhoAmI
 	// эта проба не исполняет.

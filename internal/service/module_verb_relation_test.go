@@ -25,15 +25,18 @@ import (
 func moduleVerbFacts(t *testing.T) *catalog.Facts {
 	t.Helper()
 	f, err := catalog.NewFacts(catalog.Halves{Live: catalog.Rows{
-		Modules: []string{"billing", "registry", "vpc"},
+		Modules: []string{"billing", "compute", "registry", "vpc"},
 		Resources: []catalog.ResourceRow{
 			{Module: "billing", Resource: "invoice", ObjectType: "billing_invoice"},
+			{Module: "compute", Resource: "instance", ObjectType: "compute_instance"},
 			{Module: "registry", Resource: "registries", ObjectType: "registry_registry"},
 			{Module: "registry", Resource: "repositories", ObjectType: "registry_repository"},
 			{Module: "vpc", Resource: "network", ObjectType: "vpc_network"},
 		},
 		Verbs: []catalog.VerbRow{
 			{Module: "billing", Resource: "invoice", Verb: "get", PerObject: true},
+			{Module: "billing", Resource: "invoice", Verb: "admin", PerObject: true},
+			{Module: "compute", Resource: "instance", Verb: "get", PerObject: true},
 			{Module: "registry", Resource: "registries", Verb: "get", PerObject: true},
 			{Module: "registry", Resource: "registries", Verb: "list", PerObject: true},
 			{Module: "registry", Resource: "registries", Verb: "create", PerObject: true},

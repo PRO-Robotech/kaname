@@ -116,6 +116,7 @@ func newSCWorld(t *testing.T) *scWorld {
 	svc := service.NewAuthorizeService(service.AuthorizeServiceConfig{
 		Relations:           door,
 		ClusterAdminChecker: door,
+		Catalog:             catalogfixture.Source(),
 	})
 	authz := authorizeapp.NewHandler(svc, authorizeapp.NewWhoAmIUseCase(nil, nil)).WithModuleRoster(moduleroster.Roster(t))
 
