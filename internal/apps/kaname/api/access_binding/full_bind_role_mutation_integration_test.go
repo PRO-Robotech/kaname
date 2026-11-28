@@ -21,6 +21,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -70,12 +71,25 @@ type fbRoleMutationWorld struct {
 func newFBRoleMutationWorld(t *testing.T) *fbRoleMutationWorld {
 	t.Helper()
 	callbacks := &fb11SetupCallbacks{}
-	base := newFullBindWorld(t, func(actual *reconcile.Reconciler) accessbindingapp.SelectorReconciler {
+	base := newFullBindWorldWithGiven(t, false, fbRegisterRoleBoxQ, func(actual *reconcile.Reconciler) accessbindingapp.SelectorReconciler {
 		return &fb11SetupReconciler{SelectorReconciler: actual, callbacks: callbacks}
 	})
 	w := &fbRoleMutationWorld{fullBindWorld: base, callbacks: callbacks}
+	hierarchy := domain.ProjectHierarchy(string(w.prjB), string(w.accA))
+	var projectID, accountID string
+	var parentChain []string
+	require.NoError(t, w.observer.QueryRow(w.ctx, `
+		SELECT m.parent_project_id, m.parent_account_id, ARRAY(
+			SELECT e.parent_type || ':' || e.parent_id FROM kaname.resource_parent_edge e
+			WHERE e.object_type=$3 AND e.object_id=m.object_id ORDER BY e.depth
+		)
+		FROM kaname.resource_mirror m WHERE m.object_type=$1 AND m.object_id=$2
+	`, atcBoxes, fbRoleBoxQ, atcBoxType).Scan(&projectID, &accountID, &parentChain))
+	require.Equal(t, hierarchy.ProjectID, projectID)
+	require.Equal(t, hierarchy.AccountID, accountID)
+	require.Equal(t, hierarchy.Links, parentChain)
 	// Повторно загружается тот же настоящий DB handoff; новый bundle или
-	// разрешающий authorizer тест не конструирует. Общий helper не меняется.
+	// разрешающий authorizer тест не конструирует.
 	composed, report, err := modelcompose.Compose(authzmodel.DSL, []*manifest.Manifest{w.manifest(false)})
 	require.NoError(t, err)
 	bundle, err := w.repo.LoadAuthorityBundle(w.ctx, composed, report.KeyTerms...)
@@ -95,13 +109,19 @@ func newFBRoleMutationWorld(t *testing.T) *fbRoleMutationWorld {
 		WithGrantAuthority(accessbindingapp.NewScopeGrantAuthority(w.repo, w.door)).
 		WithObjectReconciler(objects, slog.Default()).WithRoleAuthorityWriter(writers)
 	w.roles = roleapp.NewHandler(create, update, nil, nil, nil)
-	require.NotNil(t, w.fullResourceRegistrationContext)
-	require.NoError(t, w.reg.Register(w.fullResourceRegistrationContext, &iamv1.RegisterResourceRequest{
-		SubjectId: "project:" + string(w.prjB), Relation: "project", Object: atcBoxType + ":" + fbRoleBoxQ,
-		ParentProjectId: string(w.prjB), ParentAccountId: string(w.accA),
-		ParentChain: []string{"project:" + string(w.prjB), "account:" + string(w.accA)},
-	}))
 	return w
+}
+
+// Q входит в исходный инвентарь проектов для проверки полномочий над ролями.
+func fbRegisterRoleBoxQ(a *atcWorld) {
+	a.t.Helper()
+	a.reg.WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "probemod"})
+	defer a.reg.WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "registry"})
+	hierarchy := domain.ProjectHierarchy(string(a.prjB), string(a.accA))
+	require.NoError(a.t, a.reg.Register(a.ctx, &iamv1.RegisterResourceRequest{
+		SubjectId: hierarchy.Links[0], Relation: "project", Object: atcBoxType + ":" + fbRoleBoxQ,
+		ParentProjectId: hierarchy.ProjectID, ParentAccountId: hierarchy.AccountID, ParentChain: hierarchy.Links,
+	}))
 }
 
 func (w *fbRoleMutationWorld) role(name string, rules ...*iamv1.Rule) domain.RoleID {

@@ -48,6 +48,11 @@ func newFullBindWorld(t *testing.T, observers ...fullBindSelectorObserverFactory
 
 func newFullBindWorldWithRegistration(t *testing.T, firstRegistration bool, observers ...fullBindSelectorObserverFactory) *fullBindWorld {
 	t.Helper()
+	return newFullBindWorldWithGiven(t, firstRegistration, nil, observers...)
+}
+
+func newFullBindWorldWithGiven(t *testing.T, firstRegistration bool, given func(*atcWorld), observers ...fullBindSelectorObserverFactory) *fullBindWorld {
+	t.Helper()
 	a := newATCWorld(t)
 	// Личности и членство — общая фикстура. Исследуемые права ниже выдаются API.
 	gdSeedMembership(t, a.ctx, a.pool, a.usrD, a.accA, "ACTIVE")
@@ -57,6 +62,9 @@ func newFullBindWorldWithRegistration(t *testing.T, firstRegistration bool, obse
 	w := &fullBindWorld{atcWorld: a, plans: plans, observer: a.pool}
 	a.registerBox(atcB1)
 	a.registerBox(atcB2)
+	if given != nil {
+		given(a)
+	}
 	w.installFullBindParticipantsWithRegistration(nil, firstRegistration, observers...)
 	w.native("user:"+string(a.usrD), "v_get", atcBoxType, atcB1, relverdict.Deny)
 	w.native("user:"+string(a.usrE), "v_get", atcBoxType, atcB1, relverdict.Deny)
