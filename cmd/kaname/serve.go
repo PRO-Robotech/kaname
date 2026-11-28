@@ -864,8 +864,11 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		}
 		svcs.catalogPublicationHandler = moduleapp.NewPublicationHandler(uc)
 	}
-	if gen1ServiceAccountState != nil {
+	if fullStartup == nil {
+		// Enable восстанавливает доступ и требует подписанный writer.
 		svcs.serviceAccountEnable.WithServiceAccountStateWriter(gen1ServiceAccountState)
+	}
+	if gen1ServiceAccountState != nil {
 		svcs.serviceAccountDisable.WithServiceAccountStateWriter(gen1ServiceAccountState)
 	}
 	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
