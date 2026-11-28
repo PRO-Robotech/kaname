@@ -76221,7 +76221,86 @@ BEGIN
         (40,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
          '82c807ed56c3794da421693d68cb621872422f9e379bf7228dea624ad3e89a87',
          'a4b6f34d0f5e44315d17bca71dadaf72a33a3e5033be986c89c33c40eae79310',jsonb_build_array(
-            jsonb_build_array($before$bac7515991c6cd878e7d5010b8abfa60565c999dd4ae2034af72da28a88401b7$before$,$after$80478fbe64a77f856b2b74b543b8c94be1540a03de13b9719cad4e9019b85ccc$after$)))
+            jsonb_build_array($before$bac7515991c6cd878e7d5010b8abfa60565c999dd4ae2034af72da28a88401b7$before$,$after$80478fbe64a77f856b2b74b543b8c94be1540a03de13b9719cad4e9019b85ccc$after$))),
+        (41,'authority_protocol_row_guard()',
+         '3d81a5886fccebc88421ab7ed709291ddb4694aeca5c18dcf031d24e23b79a6f',
+         '16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb',jsonb_build_array(
+            jsonb_build_array($before$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE')$before$,$after$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE','DELETE')$after$))),
+        (42,'_authority_resource_effect_applied_v2()',
+         '3cc82e88473742675aab1cbf65c66e79d82c0869597df2a3d56c533c052127bb',
+         'fc096bf9c89e4c2398e0283c81208ceb7d5c8c6759f408583b02bc794f949e4d',jsonb_build_array(
+            jsonb_build_array($before$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE')$before$,$after$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE','DELETE')$after$),
+            jsonb_build_array($before$ ELSE
+  -- Повтор одного exact mandatory эффекта имеет отдельный ordinal.
+  -- Удалять multiplicity нельзя: DELETE/recreate/DELETE обязан завершить$before$,$after$ ELSIF resource_projection.selected_mode='selector_write' AND manifest ? 'selector_original_ordinals' THEN
+  -- The checked bucket contains every selector effect for this command, with
+  -- original global ordinals. Choose the same first unconsumed exact effect.
+  SELECT (manifest->'selector_original_ordinals'->>(e.position::integer-1))::integer INTO ordinal
+   FROM ONLY pg_temp.kaname_authority_resource_manifest r
+   CROSS JOIN LATERAL jsonb_array_elements(resource_projection.writes) WITH ORDINALITY e(value,position)
+   WHERE e.value=matched
+    AND NOT (manifest->'selector_original_ordinals'->>(e.position::integer-1))::integer=ANY(r.consumed_required_writes)
+   ORDER BY e.position LIMIT 1;
+ ELSE
+  -- Повтор одного exact mandatory эффекта имеет отдельный ordinal.
+  -- Удалять multiplicity нельзя: DELETE/recreate/DELETE обязан завершить$after$))),
+        (43,'authority_binding_epoch_changed()',
+         'ec8a8a673a4677dc70d81004fe2e31f41017fc73a68f7cf9a27657e8a86b42d3',
+         '1c039bf640025395c6df63baf6526ed4d230959d7411bc198ca5580aeb23f712',jsonb_build_array(
+            jsonb_build_array($before$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE')$before$,$after$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE','DELETE')$after$))),
+        (44,'authority_policy_changed()',
+         '883b1b771f24c06ea1e666145a221807c4d95f2e320ee6ffd9b25e39a3a2cf89',
+         '2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61',jsonb_build_array(
+            jsonb_build_array($before$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE')$before$,$after$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE','DELETE')$after$))),
+        (45,'_authority_resource_manifest_projection_v1(text,integer)',
+         '2bcf9d09624c92439b299b22849f3ec41a29f6be64a16628feee3915be421582',
+         'f5ef4ea12ac3eec404ffa24975a39b785414ca9c1eb1d370f6f8c550dfca91dc',jsonb_build_array(
+            jsonb_build_array($before$ current_commands jsonb; selector_storage oid; selector_held boolean;$before$,$after$ current_commands jsonb; selector_storage oid; selector_held boolean; selector_ordinals integer[];$after$),
+            jsonb_build_array($before$  SELECT seal.full_write_count,seal.program_command_count,coalesce(bucket.writes,'[]'::jsonb)
+   INTO writes_count,command_count,writes$before$,$after$  SELECT seal.full_write_count,seal.program_command_count,coalesce(bucket.writes,'[]'::jsonb),
+   coalesce(bucket.original_ordinals,ARRAY[]::integer[])
+   INTO writes_count,command_count,writes,selector_ordinals$after$),
+            jsonb_build_array($before$  IF NOT FOUND THEN RAISE EXCEPTION 'resource private selector storage mismatch' USING ERRCODE='42501';END IF;
+  header:=frame.write_header;$before$,$after$  IF NOT FOUND OR cardinality(selector_ordinals) IS DISTINCT FROM jsonb_array_length(writes) THEN
+   RAISE EXCEPTION 'resource private selector storage mismatch' USING ERRCODE='42501';END IF;
+  -- Keep the original manifest positions beside the already checked bucket.
+  header:=frame.write_header||jsonb_build_object('selector_original_ordinals',selector_ordinals);$after$))),
+        (46,'_authority_access_label_generation_lifecycle_plan_v1(jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,integer,integer,integer)',
+         '8bc09c40f0b605523b7a1e4feca7e9b369d221d4209c9e059bdc76989ee37999',
+         'aa3addfdc920e39202b722ec176c34c2b96b067b8d69e6f01ea455196b96df7b',jsonb_build_array(
+            jsonb_build_array($before$883b1b771f24c06ea1e666145a221807c4d95f2e320ee6ffd9b25e39a3a2cf89$before$,$after$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$after$))),
+        (47,'_authority_metadata_user_target_hold_v1(text,text,integer,integer)',
+         '54726142376bfb999ba97f73f13349f03f0c7509bb7f5bd3dbcd7200c3e3b3be',
+         '438c4103e1f02536a7e7ce5fa331d8812dfcc20461f8769fc3ccad5a0c82179c',jsonb_build_array(
+            jsonb_build_array($before$883b1b771f24c06ea1e666145a221807c4d95f2e320ee6ffd9b25e39a3a2cf89$before$,$after$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$after$))),
+        (48,'_authority_crud_storage_v3()',
+         '90e406c5c495d8c0c047e05726f934df01abc09f94856c2435a4b901c47a54e1',
+         '6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a',jsonb_build_array(
+            jsonb_build_array($before$3cc82e88473742675aab1cbf65c66e79d82c0869597df2a3d56c533c052127bb$before$,$after$fc096bf9c89e4c2398e0283c81208ceb7d5c8c6759f408583b02bc794f949e4d$after$),
+            jsonb_build_array($before$ec8a8a673a4677dc70d81004fe2e31f41017fc73a68f7cf9a27657e8a86b42d3$before$,$after$1c039bf640025395c6df63baf6526ed4d230959d7411bc198ca5580aeb23f712$after$),
+            jsonb_build_array($before$883b1b771f24c06ea1e666145a221807c4d95f2e320ee6ffd9b25e39a3a2cf89$before$,$after$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$after$),
+            jsonb_build_array($before$2bcf9d09624c92439b299b22849f3ec41a29f6be64a16628feee3915be421582$before$,$after$f5ef4ea12ac3eec404ffa24975a39b785414ca9c1eb1d370f6f8c550dfca91dc$after$),
+            jsonb_build_array($before$8bc09c40f0b605523b7a1e4feca7e9b369d221d4209c9e059bdc76989ee37999$before$,$after$aa3addfdc920e39202b722ec176c34c2b96b067b8d69e6f01ea455196b96df7b$after$))),
+        (49,'_authority_full_contract_storage_v3()',
+         '068c0e082fb7e8cd9abf103c112f31dbc804363e990876f6f0fc865fbf6ff58b',
+         'dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3',jsonb_build_array(
+            jsonb_build_array($before$3d81a5886fccebc88421ab7ed709291ddb4694aeca5c18dcf031d24e23b79a6f$before$,$after$16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb$after$),
+            jsonb_build_array($before$90e406c5c495d8c0c047e05726f934df01abc09f94856c2435a4b901c47a54e1$before$,$after$6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a$after$))),
+        (50,'authority_metadata_service_account_access_label_ready_v1()',
+         '64b9b3688c74c28236e70b5acd87fead75b98016862c43794cdabffebb98742f',
+         '2cab869f6bf162d712b369bacfb52cce37c2bb32aeaf75e9ed697c4a10149c8c',jsonb_build_array(
+            jsonb_build_array($before$3d81a5886fccebc88421ab7ed709291ddb4694aeca5c18dcf031d24e23b79a6f$before$,$after$16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb$after$),
+            jsonb_build_array($before$90e406c5c495d8c0c047e05726f934df01abc09f94856c2435a4b901c47a54e1$before$,$after$6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a$after$),
+            jsonb_build_array($before$068c0e082fb7e8cd9abf103c112f31dbc804363e990876f6f0fc865fbf6ff58b$before$,$after$dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3$after$))),
+        (51,'_authority_metadata_user_exports_v1(oid,boolean)',
+         '80478fbe64a77f856b2b74b543b8c94be1540a03de13b9719cad4e9019b85ccc',
+         '49b99ff4c511d48532083b7639726e037f8e3b798e61ff68d01c4e1eb22c920e',jsonb_build_array(
+            jsonb_build_array($before$54726142376bfb999ba97f73f13349f03f0c7509bb7f5bd3dbcd7200c3e3b3be$before$,$after$438c4103e1f02536a7e7ce5fa331d8812dfcc20461f8769fc3ccad5a0c82179c$after$),
+            jsonb_build_array($before$068c0e082fb7e8cd9abf103c112f31dbc804363e990876f6f0fc865fbf6ff58b$before$,$after$dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3$after$))),
+        (52,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         'a4b6f34d0f5e44315d17bca71dadaf72a33a3e5033be986c89c33c40eae79310',
+         '5431fc25d537380679ebc390b7f81d620b5784cf9010d2b0d0646a5d0e74711b',jsonb_build_array(
+            jsonb_build_array($before$80478fbe64a77f856b2b74b543b8c94be1540a03de13b9719cad4e9019b85ccc$before$,$after$49b99ff4c511d48532083b7639726e037f8e3b798e61ff68d01c4e1eb22c920e$after$)))
     ) AS edits(position,signature,prior,installed,body_edits) ORDER BY position LOOP
         fn:=to_regprocedure('kaname.'||item.signature);
         SELECT p.prosrc,pg_get_functiondef(p.oid),p.proacl INTO STRICT original,definition,original_acl
@@ -76325,6 +76404,85 @@ BEGIN
         RAISE EXCEPTION 'resource withdrawal projection predecessor storage differs' USING ERRCODE='55000';
     END IF;
     FOR item IN SELECT * FROM (VALUES
+        (-42,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         '5431fc25d537380679ebc390b7f81d620b5784cf9010d2b0d0646a5d0e74711b',
+         'a4b6f34d0f5e44315d17bca71dadaf72a33a3e5033be986c89c33c40eae79310',jsonb_build_array(
+            jsonb_build_array($before$49b99ff4c511d48532083b7639726e037f8e3b798e61ff68d01c4e1eb22c920e$before$,$after$80478fbe64a77f856b2b74b543b8c94be1540a03de13b9719cad4e9019b85ccc$after$))),
+        (-41,'_authority_metadata_user_exports_v1(oid,boolean)',
+         '49b99ff4c511d48532083b7639726e037f8e3b798e61ff68d01c4e1eb22c920e',
+         '80478fbe64a77f856b2b74b543b8c94be1540a03de13b9719cad4e9019b85ccc',jsonb_build_array(
+            jsonb_build_array($before$dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3$before$,$after$068c0e082fb7e8cd9abf103c112f31dbc804363e990876f6f0fc865fbf6ff58b$after$),
+            jsonb_build_array($before$438c4103e1f02536a7e7ce5fa331d8812dfcc20461f8769fc3ccad5a0c82179c$before$,$after$54726142376bfb999ba97f73f13349f03f0c7509bb7f5bd3dbcd7200c3e3b3be$after$))),
+        (-40,'authority_metadata_service_account_access_label_ready_v1()',
+         '2cab869f6bf162d712b369bacfb52cce37c2bb32aeaf75e9ed697c4a10149c8c',
+         '64b9b3688c74c28236e70b5acd87fead75b98016862c43794cdabffebb98742f',jsonb_build_array(
+            jsonb_build_array($before$dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3$before$,$after$068c0e082fb7e8cd9abf103c112f31dbc804363e990876f6f0fc865fbf6ff58b$after$),
+            jsonb_build_array($before$6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a$before$,$after$90e406c5c495d8c0c047e05726f934df01abc09f94856c2435a4b901c47a54e1$after$),
+            jsonb_build_array($before$16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb$before$,$after$3d81a5886fccebc88421ab7ed709291ddb4694aeca5c18dcf031d24e23b79a6f$after$))),
+        (-39,'_authority_full_contract_storage_v3()',
+         'dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3',
+         '068c0e082fb7e8cd9abf103c112f31dbc804363e990876f6f0fc865fbf6ff58b',jsonb_build_array(
+            jsonb_build_array($before$6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a$before$,$after$90e406c5c495d8c0c047e05726f934df01abc09f94856c2435a4b901c47a54e1$after$),
+            jsonb_build_array($before$16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb$before$,$after$3d81a5886fccebc88421ab7ed709291ddb4694aeca5c18dcf031d24e23b79a6f$after$))),
+        (-38,'_authority_crud_storage_v3()',
+         '6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a',
+         '90e406c5c495d8c0c047e05726f934df01abc09f94856c2435a4b901c47a54e1',jsonb_build_array(
+            jsonb_build_array($before$aa3addfdc920e39202b722ec176c34c2b96b067b8d69e6f01ea455196b96df7b$before$,$after$8bc09c40f0b605523b7a1e4feca7e9b369d221d4209c9e059bdc76989ee37999$after$),
+            jsonb_build_array($before$f5ef4ea12ac3eec404ffa24975a39b785414ca9c1eb1d370f6f8c550dfca91dc$before$,$after$2bcf9d09624c92439b299b22849f3ec41a29f6be64a16628feee3915be421582$after$),
+            jsonb_build_array($before$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$before$,$after$883b1b771f24c06ea1e666145a221807c4d95f2e320ee6ffd9b25e39a3a2cf89$after$),
+            jsonb_build_array($before$1c039bf640025395c6df63baf6526ed4d230959d7411bc198ca5580aeb23f712$before$,$after$ec8a8a673a4677dc70d81004fe2e31f41017fc73a68f7cf9a27657e8a86b42d3$after$),
+            jsonb_build_array($before$fc096bf9c89e4c2398e0283c81208ceb7d5c8c6759f408583b02bc794f949e4d$before$,$after$3cc82e88473742675aab1cbf65c66e79d82c0869597df2a3d56c533c052127bb$after$))),
+        (-37,'_authority_metadata_user_target_hold_v1(text,text,integer,integer)',
+         '438c4103e1f02536a7e7ce5fa331d8812dfcc20461f8769fc3ccad5a0c82179c',
+         '54726142376bfb999ba97f73f13349f03f0c7509bb7f5bd3dbcd7200c3e3b3be',jsonb_build_array(
+            jsonb_build_array($before$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$before$,$after$883b1b771f24c06ea1e666145a221807c4d95f2e320ee6ffd9b25e39a3a2cf89$after$))),
+        (-36,'_authority_access_label_generation_lifecycle_plan_v1(jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,integer,integer,integer)',
+         'aa3addfdc920e39202b722ec176c34c2b96b067b8d69e6f01ea455196b96df7b',
+         '8bc09c40f0b605523b7a1e4feca7e9b369d221d4209c9e059bdc76989ee37999',jsonb_build_array(
+            jsonb_build_array($before$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$before$,$after$883b1b771f24c06ea1e666145a221807c4d95f2e320ee6ffd9b25e39a3a2cf89$after$))),
+        (-35,'_authority_resource_manifest_projection_v1(text,integer)',
+         'f5ef4ea12ac3eec404ffa24975a39b785414ca9c1eb1d370f6f8c550dfca91dc',
+         '2bcf9d09624c92439b299b22849f3ec41a29f6be64a16628feee3915be421582',jsonb_build_array(
+            jsonb_build_array($before$  IF NOT FOUND OR cardinality(selector_ordinals) IS DISTINCT FROM jsonb_array_length(writes) THEN
+   RAISE EXCEPTION 'resource private selector storage mismatch' USING ERRCODE='42501';END IF;
+  -- Keep the original manifest positions beside the already checked bucket.
+  header:=frame.write_header||jsonb_build_object('selector_original_ordinals',selector_ordinals);$before$,$after$  IF NOT FOUND THEN RAISE EXCEPTION 'resource private selector storage mismatch' USING ERRCODE='42501';END IF;
+  header:=frame.write_header;$after$),
+            jsonb_build_array($before$  SELECT seal.full_write_count,seal.program_command_count,coalesce(bucket.writes,'[]'::jsonb),
+   coalesce(bucket.original_ordinals,ARRAY[]::integer[])
+   INTO writes_count,command_count,writes,selector_ordinals$before$,$after$  SELECT seal.full_write_count,seal.program_command_count,coalesce(bucket.writes,'[]'::jsonb)
+   INTO writes_count,command_count,writes$after$),
+            jsonb_build_array($before$ current_commands jsonb; selector_storage oid; selector_held boolean; selector_ordinals integer[];$before$,$after$ current_commands jsonb; selector_storage oid; selector_held boolean;$after$))),
+        (-34,'authority_policy_changed()',
+         '2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61',
+         '883b1b771f24c06ea1e666145a221807c4d95f2e320ee6ffd9b25e39a3a2cf89',jsonb_build_array(
+            jsonb_build_array($before$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE','DELETE')$before$,$after$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE')$after$))),
+        (-33,'authority_binding_epoch_changed()',
+         '1c039bf640025395c6df63baf6526ed4d230959d7411bc198ca5580aeb23f712',
+         'ec8a8a673a4677dc70d81004fe2e31f41017fc73a68f7cf9a27657e8a86b42d3',jsonb_build_array(
+            jsonb_build_array($before$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE','DELETE')$before$,$after$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE')$after$))),
+        (-32,'_authority_resource_effect_applied_v2()',
+         'fc096bf9c89e4c2398e0283c81208ceb7d5c8c6759f408583b02bc794f949e4d',
+         '3cc82e88473742675aab1cbf65c66e79d82c0869597df2a3d56c533c052127bb',jsonb_build_array(
+            jsonb_build_array($before$ ELSIF resource_projection.selected_mode='selector_write' AND manifest ? 'selector_original_ordinals' THEN
+  -- The checked bucket contains every selector effect for this command, with
+  -- original global ordinals. Choose the same first unconsumed exact effect.
+  SELECT (manifest->'selector_original_ordinals'->>(e.position::integer-1))::integer INTO ordinal
+   FROM ONLY pg_temp.kaname_authority_resource_manifest r
+   CROSS JOIN LATERAL jsonb_array_elements(resource_projection.writes) WITH ORDINALITY e(value,position)
+   WHERE e.value=matched
+    AND NOT (manifest->'selector_original_ordinals'->>(e.position::integer-1))::integer=ANY(r.consumed_required_writes)
+   ORDER BY e.position LIMIT 1;
+ ELSE
+  -- Повтор одного exact mandatory эффекта имеет отдельный ordinal.
+  -- Удалять multiplicity нельзя: DELETE/recreate/DELETE обязан завершить$before$,$after$ ELSE
+  -- Повтор одного exact mandatory эффекта имеет отдельный ordinal.
+  -- Удалять multiplicity нельзя: DELETE/recreate/DELETE обязан завершить$after$),
+            jsonb_build_array($before$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE','DELETE')$before$,$after$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE')$after$))),
+        (-31,'authority_protocol_row_guard()',
+         '16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb',
+         '3d81a5886fccebc88421ab7ed709291ddb4694aeca5c18dcf031d24e23b79a6f',jsonb_build_array(
+            jsonb_build_array($before$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE','DELETE')$before$,$after$TG_TABLE_SCHEMA='kaname' AND TG_TABLE_NAME='role_rule_selectors' AND TG_OP IN ('INSERT','UPDATE')$after$))),
         (-30,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
          'a4b6f34d0f5e44315d17bca71dadaf72a33a3e5033be986c89c33c40eae79310',
          '82c807ed56c3794da421693d68cb621872422f9e379bf7228dea624ad3e89a87',jsonb_build_array(
