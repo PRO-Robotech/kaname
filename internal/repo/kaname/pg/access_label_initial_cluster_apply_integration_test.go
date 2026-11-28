@@ -5,14 +5,17 @@ package pg_test
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -104,28 +107,76 @@ func testInitialClusterAccessLabelApplyExactAndRevocable(t *testing.T, full, pub
 		_, err = owner.IssueInitialClusterAccessLabelApply(r.ctx, in, r.bundle)
 		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
 	}
+	var publishedSnapshot *authzsnapshot.Snapshot
 	if published {
 		first, err := owner.BootstrapCatalogPublication(r.ctx, r.bundle, nil)
 		require.NoError(t, err)
-		current, err := kanamepg.NewPublishedFullWriterContract(r.ctx, r.repo, first)
-		require.NoError(t, err)
-		second := appendActivationPublication(t, r, current, 2)
-		_, err = owner.IssueInitialPublishedClusterAccessLabelApply(r.ctx, in, second)
+		require.Equal(t, int64(1), first.Revision)
+		reader := kanamepg.NewCatalogRepo(r.runtime)
+		publish := func(base kanamepg.PublicationAuthorityBundle, edition int) kanamepg.PublicationAuthorityBundle {
+			t.Helper()
+			snapshot, err := reader.LoadActivePublication(r.ctx)
+			require.NoError(t, err)
+			require.Equal(t, base.Revision, snapshot.Revision)
+			pinned, err := authzsnapshot.WithContext(declarerCtx(r.ctx, revoker), &snapshot)
+			require.NoError(t, err)
+			contract, err := kanamepg.NewPublishedFullWriterContract(pinned, r.repo, base)
+			require.NoError(t, err)
+			writer, err := kanamepg.NewCatalogWriteRepo(r.runtime).WithFullWriterContract(contract)
+			require.NoError(t, err)
+			document := []byte(fmt.Sprintf(`apiVersion: iam/v1
+module: erp
+revision: %d
+resources:
+  - name: contract
+    objectType: erp_contract
+    parents: [project]
+    producer: authored
+    verbs: [get]
+`, edition))
+			plan, err := modulecatalog.PlanCatalogPublication(pinned, writer, "erp", document, 8192)
+			require.NoError(t, err)
+			published, err := modulecatalog.ApplyCatalogPublication(pinned, writer, "erp", document, 8192, plan.StateToken)
+			require.NoError(t, err)
+			require.Equal(t, base.Revision+1, published.Revision)
+			pending, err := owner.LoadPublicationAuthorityBundle(r.ctx)
+			require.NoError(t, err)
+			require.Equal(t, published.Revision, pending.Revision)
+			require.Equal(t, published.Digest, pending.Digest)
+			require.Equal(t, published.CatalogID, pending.CatalogID)
+			return pending
+		}
+		activate := func(pending kanamepg.PublicationAuthorityBundle) kanamepg.PublicationAuthorityBundle {
+			t.Helper()
+			advanced, err := owner.AdvanceNextCatalogPublication(r.ctx, pending)
+			require.NoError(t, err)
+			require.True(t, advanced)
+			active, err := owner.LoadPublicationAuthorityBundle(r.ctx)
+			require.NoError(t, err)
+			require.Equal(t, pending.Revision, active.Revision)
+			return active
+		}
+		second := activate(publish(first, 1))
+		third := publish(second, 2)
+		require.Equal(t, int64(3), third.Revision)
+		require.Equal(t, second.Digest, third.Digest)
+		require.Equal(t, second.CatalogID, third.CatalogID)
+		_, err = owner.IssueInitialPublishedClusterAccessLabelApply(r.ctx, in, third)
 		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
-		advanced, err := owner.AdvanceNextCatalogPublication(r.ctx, second)
-		require.NoError(t, err)
-		require.True(t, advanced)
-		_, err = owner.IssueInitialPublishedClusterAccessLabelApply(r.ctx, in, first)
+		publication := activate(third)
+		_, err = owner.IssueInitialPublishedClusterAccessLabelApply(r.ctx, in, second)
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
-		_, err = owner.IssueInitialClusterAccessLabelApply(r.ctx, in, r.bundle)
+		_, err = owner.IssueInitialClusterAccessLabelApply(r.ctx, in, publication.Bundle)
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
-		publication, err := owner.LoadPublicationAuthorityBundle(r.ctx)
+		snapshot, err := reader.LoadActivePublication(r.ctx)
 		require.NoError(t, err)
-		require.Equal(t, second.Revision, publication.Revision)
+		require.Equal(t, publication.Revision, snapshot.Revision)
+		publishedSnapshot = &snapshot
 		fullContract, err = kanamepg.NewPublishedFullWriterContract(r.ctx, r.repo, publication)
 		require.NoError(t, err)
 		r.repo, err = r.repo.WithFullWriterContract(fullContract)
 		require.NoError(t, err)
+		r.bundle = publication.Bundle
 		issue = func(ctx context.Context, repo *kanamepg.Repository, in kanamepg.InitialClusterAccessLabelApply) (kanamepg.InitialAccessLabelApplyResult, error) {
 			return repo.IssueInitialPublishedClusterAccessLabelApply(ctx, in, publication)
 		}
@@ -234,6 +285,10 @@ func testInitialClusterAccessLabelApplyExactAndRevocable(t *testing.T, full, pub
 	relations := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
 	ops := operations.NewRepo(r.runtime, "kaname")
 	ctx := declarerCtx(r.ctx, revoker)
+	if publishedSnapshot != nil {
+		ctx, err = authzsnapshot.WithContext(ctx, publishedSnapshot)
+		require.NoError(t, err)
+	}
 	if fullContract != nil {
 		ctx = fullContract.Context(ctx)
 	}
