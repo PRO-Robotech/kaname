@@ -44,15 +44,6 @@ func TestGen1ServiceAccountEnableRequiresExactHeldApplyAccessLabel(t *testing.T)
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT required_contract,staged_contract FROM kaname.authority_writer_contract WHERE singleton`).Scan(&required, &staged))
 		require.Equal(t, []int{1, 1}, []int{required, staged})
 
-		t.Run("legacy", func(t *testing.T) {
-			metadata, required, err := r.repo.LoadLegacyLabelAuthority(r.ctx, r.bundle.ModelSource())
-			require.NoError(t, err)
-			require.True(t, required)
-			world := w
-			world.factory, err = metadata.WithInstalledServiceAccountState(r.ctx)
-			require.NoError(t, err)
-			requireServiceAccountHeldApply(t, world)
-		})
 		t.Run("staged", func(t *testing.T) {
 			bundle, err := r.repo.LoadAuthorityBundle(r.ctx, r.bundle.ModelSource())
 			require.NoError(t, err)

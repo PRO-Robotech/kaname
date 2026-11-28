@@ -708,27 +708,6 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	var stagedServiceAccountCreation serviceaccountapp.ServiceAccountCreateCommand
 	var stagedCredentialBundle *granteffect.Bundle
 	var gen1ServiceAccountState kanamerepo.ServiceAccountStateWriterFactory
-	var legacyLabelAuthorityRequired bool
-	var legacyLabelWriters interface {
-		kanamerepo.AccountMetadataWriterFactory
-		kanamerepo.ProjectMetadataWriterFactory
-		kanamerepo.ServiceAccountMetadataWriterFactory
-	}
-	if !cfg.AuthorityProtocol.Participant() && fullStartup == nil {
-		writers, required, loadErr := kanameRepo.LoadLegacyLabelAuthority(ctx, preparedModel.text, preparedModel.report.KeyTerms...)
-		legacyLabelAuthorityRequired = required
-		if loadErr != nil {
-			logger.Warn("правки меток и включение сервисной учётки недоступны", slog.Any("error", loadErr))
-		} else if writers != nil {
-			legacyLabelWriters = writers
-			state, stateErr := writers.WithInstalledServiceAccountState(ctx)
-			if stateErr != nil {
-				logger.Warn("включение сервисной учётки недоступно", slog.Any("error", stateErr))
-			} else {
-				gen1ServiceAccountState = state
-			}
-		}
-	}
 	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
 		bundle, loadErr := loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, kanameRepo, preparedModel)
 		if loadErr != nil {
@@ -885,18 +864,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		}
 		svcs.catalogPublicationHandler = moduleapp.NewPublicationHandler(uc)
 	}
-	if legacyLabelAuthorityRequired {
-		// Ошибка установленного handoff закрывает только путь с правкой меток.
-		// Маски без меток остаются на обычном контракте записи.
-		svcs.accountMetadataUpdate.WithAccountLabelAuthorityWriter(legacyLabelWriters)
-		svcs.projectMetadataUpdate.WithProjectLabelAuthorityWriter(legacyLabelWriters)
-		svcs.serviceAccountMetadataUpdate.WithServiceAccountLabelAuthorityWriter(legacyLabelWriters)
-	}
-	if legacyLabelAuthorityRequired || gen1ServiceAccountState != nil {
-		// Enable требует доказательства даже при ошибке загрузки Gen1.
-		svcs.serviceAccountEnable.WithServiceAccountStateWriter(gen1ServiceAccountState)
-	}
 	if gen1ServiceAccountState != nil {
+		svcs.serviceAccountEnable.WithServiceAccountStateWriter(gen1ServiceAccountState)
 		svcs.serviceAccountDisable.WithServiceAccountStateWriter(gen1ServiceAccountState)
 	}
 	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {

@@ -87,7 +87,6 @@ type ObjectReconciler interface {
 // UpdateAccountUseCase.
 type UpdateAccountUseCase struct {
 	metadataConfigured bool
-	metadataLabelsOnly bool
 	metadataFactory    kanamerepo.AccountMetadataWriterFactory
 	repo               Repo
 	opsRepo            operations.Repo
@@ -218,7 +217,7 @@ func (u *UpdateAccountUseCase) Execute(ctx context.Context, in UpdateAccountInpu
 	}
 
 	maskCopy := append([]string(nil), in.UpdateMask...)
-	if len(maskCopy) == 0 && u.metadataConfigured && !u.metadataLabelsOnly {
+	if len(maskCopy) == 0 && u.metadataConfigured {
 		maskCopy = shared.ImplicitMetadataUpdateMask(in.Name != nil, in.Description != nil, applyLabels, applyAccessLabels)
 	} else if len(maskCopy) == 0 && (!applyLabels || applyAccessLabels) {
 		maskCopy = []string{"name", "description"}

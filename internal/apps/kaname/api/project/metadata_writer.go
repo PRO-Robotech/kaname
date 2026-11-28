@@ -17,16 +17,6 @@ import (
 // Явный nil означает отказ, а не возврат к обычному writer.
 func (u *UpdateProjectUseCase) WithProjectMetadataWriter(f kaname.ProjectMetadataWriterFactory) *UpdateProjectUseCase {
 	u.metadataConfigured, u.metadataFactory = true, f
-	u.metadataLabelsOnly = false
-	return u
-}
-
-// WithProjectLabelAuthorityWriter защищает только намерение записать labels.
-// Маска без labels сохраняет обычный путь; nil для меток означает отказ.
-// Пустая persistence-маска включает labels и потому тоже требует этот порт.
-func (u *UpdateProjectUseCase) WithProjectLabelAuthorityWriter(f kaname.ProjectMetadataWriterFactory) *UpdateProjectUseCase {
-	u.metadataConfigured, u.metadataFactory = true, f
-	u.metadataLabelsOnly = true
 	return u
 }
 
@@ -40,7 +30,7 @@ func (r metadataUpdateRepo) Writer(ctx context.Context) (Writer, error) { return
 
 // Отдельный порт обязателен даже при наличии обычного metadata writer.
 func (u *UpdateProjectUseCase) accessLabelsWriter() kaname.ProjectAccessLabelsWriterFactory {
-	if u == nil || !u.metadataConfigured || u.metadataLabelsOnly {
+	if u == nil || !u.metadataConfigured {
 		return nil
 	}
 	writer, _ := u.metadataFactory.(kaname.ProjectAccessLabelsWriterFactory)
@@ -49,8 +39,7 @@ func (u *UpdateProjectUseCase) accessLabelsWriter() kaname.ProjectAccessLabelsWr
 
 // Один предикат выбирает защищённый порт и обязательность его фактической дельты.
 func (u *UpdateProjectUseCase) metadataRequired(mask []string) bool {
-	return shared.AccessLabelsMaskRequested(mask) ||
-		(u.metadataConfigured && (!u.metadataLabelsOnly || shared.MaskAllows(mask, "labels")))
+	return u.metadataConfigured || shared.AccessLabelsMaskRequested(mask)
 }
 
 func (u *UpdateProjectUseCase) metadataRepo(target domain.Project, mask []string) Repo {

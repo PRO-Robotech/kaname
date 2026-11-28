@@ -17,13 +17,6 @@ import (
 // A configured nil port fails closed; the default constructor remains staged.
 func (u *UpdateServiceAccountUseCase) WithServiceAccountMetadataWriter(f kaname.ServiceAccountMetadataWriterFactory) *UpdateServiceAccountUseCase {
 	u.metadataConfigured, u.metadataFactory = true, f
-	u.metadataLabelsOnly = false
-	return u
-}
-
-// Legacy entry защищает намерение записать labels, оставляя прочие поля на прежнем пути.
-func (u *UpdateServiceAccountUseCase) WithServiceAccountLabelAuthorityWriter(f kaname.ServiceAccountMetadataWriterFactory) *UpdateServiceAccountUseCase {
-	u.metadataConfigured, u.metadataFactory, u.metadataLabelsOnly = true, f, true
 	return u
 }
 
@@ -35,7 +28,7 @@ type metadataUpdateRepo struct {
 
 func (r metadataUpdateRepo) Writer(ctx context.Context) (Writer, error) { return r.open(ctx) }
 func (u *UpdateServiceAccountUseCase) accessLabelsWriter() kaname.ServiceAccountAccessLabelsWriterFactory {
-	if u == nil || !u.metadataConfigured || u.metadataLabelsOnly {
+	if u == nil || !u.metadataConfigured {
 		return nil
 	}
 	writer, _ := u.metadataFactory.(kaname.ServiceAccountAccessLabelsWriterFactory)
@@ -43,7 +36,7 @@ func (u *UpdateServiceAccountUseCase) accessLabelsWriter() kaname.ServiceAccount
 }
 
 func (u *UpdateServiceAccountUseCase) metadataRequired(mask []string) bool {
-	return shared.AccessLabelsMaskRequested(mask) || (u.metadataConfigured && (!u.metadataLabelsOnly || shared.MaskAllows(mask, "labels")))
+	return u.metadataConfigured || shared.AccessLabelsMaskRequested(mask)
 }
 
 func (u *UpdateServiceAccountUseCase) metadataRepo(target domain.ServiceAccount, mask []string) Repo {

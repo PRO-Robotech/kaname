@@ -27,7 +27,7 @@ func TestBindingMetadataRoleWriterStartupRequiresEnrollment(t *testing.T) {
 		nil, nil, nil, nil, nil, nil)
 	groupHandler := groupapp.NewHandler(nil, groupapp.NewUpdateGroupUseCase(primaryRepo, nil), nil, nil, nil, nil, nil, nil)
 	cfg := fullStartupCompositionConfig(t)
-	cfg.AuthorityProtocol = config.AuthorityProtocolConfig{Participation: "legacy"}
+	cfg.AuthorityProtocol = config.AuthorityProtocolConfig{Participation: "participant"}
 
 	seat, fullWriters, err := prepareRolePolicyPool(ctx, cfg, primary, nil)
 	require.NoError(t, err)
@@ -76,20 +76,13 @@ func TestBindingMetadataRoleWriterStartupRequiresEnrollment(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, groupInstall.Commit(ctx))
 
-	for _, participation := range []string{"legacy", "participant"} {
-		t.Run(participation, func(t *testing.T) {
-			if participation == "participant" {
-				require.NoError(t, ownerRepo.ActivateAuthorityBundle(ctx, bundle))
-			}
-			cfg.AuthorityProtocol.Participation = participation
-			runCtx, profile, err := prepareFullStartup(ctx, cfg, primary, slog.Default())
-			require.NoError(t, err)
-			require.Nil(t, profile)
-			writer, err := prepareEnrolledBindingMetadata(runCtx, primaryRepo, seat, profile, model)
-			require.NoError(t, err)
-			require.NotNil(t, writer)
-			require.NoError(t, wireGen1BindingCreation(runCtx, bindingHandler, writer))
-			require.NoError(t, wireGen1GroupMetadata(runCtx, groupHandler, primaryRepo, writer, profile))
-		})
-	}
+	require.NoError(t, ownerRepo.ActivateAuthorityBundle(ctx, bundle))
+	runCtx, profile, err := prepareFullStartup(ctx, cfg, primary, slog.Default())
+	require.NoError(t, err)
+	require.Nil(t, profile)
+	writer, err = prepareEnrolledBindingMetadata(runCtx, primaryRepo, seat, profile, model)
+	require.NoError(t, err)
+	require.NotNil(t, writer)
+	require.NoError(t, wireGen1BindingCreation(runCtx, bindingHandler, writer))
+	require.NoError(t, wireGen1GroupMetadata(runCtx, groupHandler, primaryRepo, writer, profile))
 }

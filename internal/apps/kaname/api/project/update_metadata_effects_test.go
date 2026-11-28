@@ -162,7 +162,7 @@ func TestUpdateProjectUsesCommittedMetadataEffects(t *testing.T) {
 			factory := &metadataEffectsFactory{repo: repo, old: tc.old, missing: tc.missing}
 			ops := &labelRoutingOps{lcpOps: newLcpOps()}
 			reconciler := &metadataEffectsReconciler{calls: make(chan string, 2)}
-			uc := NewUpdateProjectUseCase(repo, ops).WithProjectLabelAuthorityWriter(factory).WithObjectReconciler(reconciler)
+			uc := NewUpdateProjectUseCase(repo, ops).WithProjectMetadataWriter(factory).WithObjectReconciler(reconciler)
 			ctx := operations.WithPrincipal(context.Background(), operations.Principal{Type: "user", ID: lcpOwnerID})
 			op, err := uc.Execute(ctx, UpdateProjectInput{ID: lcpProjID, Labels: maps.Clone(requested), UpdateMask: []string{"labels"}})
 			require.NoError(t, err)

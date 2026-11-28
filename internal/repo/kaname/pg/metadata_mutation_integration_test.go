@@ -401,53 +401,6 @@ func TestStagedMetadataActualThreeUseCasesAndRawLabelGate(t *testing.T) {
 	}
 }
 
-func TestLegacyMetadataUsesInstalledLabelAuthority(t *testing.T) {
-	w := metadataFixtureMode(t, false, "prepared")
-	model := w.r.bundle.ModelSource()
-	factory, required, err := w.r.repo.LoadLegacyLabelAuthority(w.r.ctx, model)
-	require.NoError(t, err)
-	require.True(t, required)
-	require.NotNil(t, factory)
-
-	ownerFactory, ownerRequired, err := lifecycleOwner(w.r).LoadLegacyLabelAuthority(w.r.ctx, model)
-	require.Error(t, err, "owner DSN не заменяет обычный runtime LOGIN")
-	require.True(t, ownerRequired)
-	require.Nil(t, ownerFactory)
-
-	ctx := declarerCtx(w.r.ctx, w.actor)
-	project := projectapp.NewUpdateProjectUseCase(w.r.repo, w.ops).WithRelationStore(w.door, nil).WithProjectLabelAuthorityWriter(factory)
-	labels := domain.Labels{"metadata-test": "prepared"}
-	op, err := project.Execute(ctx, projectapp.UpdateProjectInput{ID: w.project.ID, Labels: labels, UpdateMask: []string{"labels"}})
-	require.NoError(t, err)
-	require.Nil(t, awaitOperation(t, w.r.ctx, w.ops, op.ID).Error)
-
-	require.NoError(t, lifecycleOwner(w.r).CloseAuthorityBundle(w.r.ctx))
-	factory, required, err = w.r.repo.LoadLegacyLabelAuthority(w.r.ctx, model)
-	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
-	require.True(t, required)
-	require.Nil(t, factory)
-	project.WithProjectLabelAuthorityWriter(nil)
-
-	// Без labels в теле обычный PATCH описания не записывает метки,
-	// поэтому закрытый handoff не мешает этой совместимой операции.
-	description := domain.Description("legacy metadata description")
-	op, err = project.Execute(ctx, projectapp.UpdateProjectInput{ID: w.project.ID, Description: &description})
-	require.NoError(t, err)
-	require.Nil(t, awaitOperation(t, w.r.ctx, w.ops, op.ID).Error)
-	var storedDescription, storedLabel string
-	require.NoError(t, w.r.runtime.QueryRow(w.r.ctx, `SELECT description,labels->>'metadata-test' FROM kaname.projects WHERE id=$1`, string(w.project.ID)).Scan(&storedDescription, &storedLabel))
-	require.Equal(t, string(description), storedDescription)
-	require.Equal(t, string(labels["metadata-test"]), storedLabel)
-
-	before := metadataSnapshot(t, w)
-	op, err = project.Execute(ctx, projectapp.UpdateProjectInput{ID: w.project.ID, UpdateMask: []string{"labels"}})
-	require.NoError(t, err)
-	failure := awaitOperation(t, w.r.ctx, w.ops, op.ID).Error
-	require.NotNil(t, failure)
-	require.Equal(t, int32(codes.Unavailable), failure.Code)
-	require.Equal(t, before, metadataSnapshot(t, w))
-}
-
 func TestFullMetadataActualThreeUseCasesAndDeniedNoEffects(t *testing.T) {
 	w := metadataFixture(t, false)
 	ctx := declarerCtx(w.r.ctx, w.actor)

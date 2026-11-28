@@ -84,30 +84,22 @@ func TestUpdateProjectLabelAuthorityRoutingAndOmission(t *testing.T) {
 		name   string
 		mask   []string
 		body   domain.Labels
-		mode   string
 		denied bool
 	}{
-		{name: "omitted_implicit", mode: "labels"},
-		{name: "explicit_description_ignores_labels", mode: "labels", mask: []string{"description"}, body: domain.Labels{"ignored": "value"}},
-		{name: "explicit_clear", mode: "labels", mask: []string{"labels"}, denied: true},
-		{name: "implicit_non_nil_empty", mode: "labels", body: domain.Labels{}, denied: true},
-		{name: "implicit_labels", mode: "labels", body: domain.Labels{"new": "value"}, denied: true},
-		{name: "unchanged_labels_still_protected", mode: "labels", body: domain.Labels{"old": "snapshot"}, denied: true},
-		{name: "all_metadata_still_protects_description", mode: "metadata", mask: []string{"description"}, denied: true},
-		{name: "metadata_overrides_label_mode", mode: "metadata_after_labels", denied: true},
-		{name: "ordinary_omission_preserves_concurrent_labels", mode: "ordinary"},
+		{name: "ordinary_omission_preserves_concurrent_labels"},
+		{name: "ordinary_explicit_description_ignores_labels", mask: []string{"description"}, body: domain.Labels{"ignored": "value"}},
+		{name: "explicit_clear", mask: []string{"labels"}, denied: true},
+		{name: "implicit_non_nil_empty", body: domain.Labels{}, denied: true},
+		{name: "implicit_labels", body: domain.Labels{"new": "value"}, denied: true},
+		{name: "unchanged_labels_still_protected", body: domain.Labels{"old": "snapshot"}, denied: true},
+		{name: "configured_writer_required_for_description", mask: []string{"description"}, denied: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &labelRoutingRepo{lcpRepo: newLcpRepo(domain.Labels{"old": "snapshot"})}
 			ops := &labelRoutingOps{lcpOps: newLcpOps()}
 			uc := NewUpdateProjectUseCase(repo, ops)
-			switch tc.mode {
-			case "labels":
-				uc.WithProjectLabelAuthorityWriter(nil)
-			case "metadata":
+			if tc.denied {
 				uc.WithProjectMetadataWriter(nil)
-			case "metadata_after_labels":
-				uc.WithProjectLabelAuthorityWriter(nil).WithProjectMetadataWriter(nil)
 			}
 			ctx := operations.WithPrincipal(context.Background(), operations.Principal{Type: "user", ID: lcpOwnerID})
 			description := domain.Description("updated description")

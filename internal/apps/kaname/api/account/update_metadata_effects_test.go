@@ -137,7 +137,7 @@ func TestUpdateAccountUsesCommittedMetadataEffects(t *testing.T) {
 			factory := &metadataEffectsFactory{repo: repo, old: tc.old, missing: tc.missing}
 			ops := &labelRoutingOps{lcaOps: newLcaOps()}
 			reconciler := &metadataEffectsReconciler{calls: make(chan string, 2)}
-			uc := NewUpdateAccountUseCase(repo, ops).WithAccountLabelAuthorityWriter(factory).WithObjectReconciler(reconciler)
+			uc := NewUpdateAccountUseCase(repo, ops).WithAccountMetadataWriter(factory).WithObjectReconciler(reconciler)
 			ctx := operations.WithPrincipal(context.Background(), operations.Principal{Type: "user", ID: lcaOwnerID})
 			op, err := uc.Execute(ctx, UpdateAccountInput{ID: lcaAcctID, Labels: maps.Clone(requested), UpdateMask: []string{"labels"}})
 			require.NoError(t, err)

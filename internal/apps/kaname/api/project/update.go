@@ -55,7 +55,6 @@ var projectImmutableFields = map[string]string{
 
 type UpdateProjectUseCase struct {
 	metadataConfigured bool
-	metadataLabelsOnly bool
 	metadataFactory    kanamerepo.ProjectMetadataWriterFactory
 	repo               Repo
 	opsRepo            operations.Repo
@@ -173,7 +172,7 @@ func (u *UpdateProjectUseCase) Execute(ctx context.Context, in UpdateProjectInpu
 	}
 
 	maskCopy := append([]string(nil), in.UpdateMask...)
-	if len(maskCopy) == 0 && u.metadataConfigured && !u.metadataLabelsOnly {
+	if len(maskCopy) == 0 && u.metadataConfigured {
 		maskCopy = shared.ImplicitMetadataUpdateMask(in.Name != nil, in.Description != nil, applyLabels, applyAccessLabels)
 	} else if len(maskCopy) == 0 && (!applyLabels || applyAccessLabels) {
 		maskCopy = []string{"name", "description"}

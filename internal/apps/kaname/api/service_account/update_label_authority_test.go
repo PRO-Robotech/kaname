@@ -50,28 +50,27 @@ func (o *labelAuthorityOps) MarkError(_ context.Context, _ string, failure *gsta
 	return nil
 }
 
-func TestUpdateServiceAccountLegacyLabelAuthorityUsesPersistenceMask(t *testing.T) {
+func TestUpdateServiceAccountMetadataAuthorityUsesPersistenceMask(t *testing.T) {
 	old := domain.Labels{"team": "old"}
 	for _, tc := range []struct {
-		name        string
-		mask        []string
-		body        domain.Labels
-		wantsLabels bool
-		wantLabels  domain.Labels
-		wantRawMask []string
+		name       string
+		mask       []string
+		body       domain.Labels
+		wantLabels domain.Labels
+		wantMask   []string
 	}{
-		{name: "explicit clear", mask: []string{"labels"}, wantsLabels: true, wantLabels: domain.Labels{}},
-		{name: "implicit clear", body: domain.Labels{}, wantsLabels: true, wantLabels: domain.Labels{}},
-		{name: "implicit update", body: domain.Labels{"team": "new"}, wantsLabels: true, wantLabels: domain.Labels{"team": "new"}},
-		{name: "implicit repeat", body: old, wantsLabels: true, wantLabels: old},
-		{name: "omit labels", wantRawMask: []string{"name", "description"}},
-		{name: "ignore labels outside mask", mask: []string{"description"}, body: domain.Labels{"team": "ignored"}, wantRawMask: []string{"description"}},
+		{name: "explicit clear", mask: []string{"labels"}, wantLabels: domain.Labels{}, wantMask: []string{"labels"}},
+		{name: "implicit clear", body: domain.Labels{}, wantLabels: domain.Labels{}, wantMask: []string{"description", "labels"}},
+		{name: "implicit update", body: domain.Labels{"team": "new"}, wantLabels: domain.Labels{"team": "new"}, wantMask: []string{"description", "labels"}},
+		{name: "implicit repeat", body: old, wantLabels: old, wantMask: []string{"description", "labels"}},
+		{name: "omit labels", wantLabels: old, wantMask: []string{"description"}},
+		{name: "ignore labels outside mask", mask: []string{"description"}, body: domain.Labels{"team": "ignored"}, wantLabels: old, wantMask: []string{"description"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newLcsRepo(old)
 			ops := &labelAuthorityOps{}
 			factory := &refusingLabelAuthority{}
-			update := NewUpdateServiceAccountUseCase(repo, ops).WithServiceAccountLabelAuthorityWriter(factory)
+			update := NewUpdateServiceAccountUseCase(repo, ops).WithServiceAccountMetadataWriter(factory)
 			ctx := operations.WithPrincipal(context.Background(), operations.Principal{Type: "user", ID: lcsOwnerID})
 			desc := domain.Description("updated")
 			op, err := update.Execute(ctx, UpdateServiceAccountInput{ID: lcsSaID, Description: &desc, Labels: tc.body, UpdateMask: tc.mask})
@@ -82,22 +81,14 @@ func TestUpdateServiceAccountLegacyLabelAuthorityUsesPersistenceMask(t *testing.
 			require.NoError(t, operations.Wait(wait))
 			require.Empty(t, repo.reconciled())
 			require.Equal(t, old, repo.sa.Labels)
-			if tc.wantsLabels {
-				require.Equal(t, domain.ServiceAccountID(lcsSaID), factory.target.ID)
-				require.Equal(t, tc.wantLabels, factory.target.Labels)
-				require.ElementsMatch(t, tc.mask, factory.mask)
-				require.Equal(t, domain.Subject{Type: domain.SubjectTypeUser, ID: lcsOwnerID}, factory.actor)
-				require.False(t, ops.done)
-				require.NotNil(t, ops.failure)
-				require.Equal(t, int32(codes.PermissionDenied), ops.failure.Code)
-				require.Empty(t, repo.writeMasks)
-				return
-			}
-			require.Empty(t, factory.target.ID)
-			require.True(t, ops.done)
-			require.Nil(t, ops.failure)
-			require.Equal(t, [][]string{tc.wantRawMask}, repo.writeMasks)
-			require.Equal(t, desc, repo.sa.Description)
+			require.Equal(t, domain.ServiceAccountID(lcsSaID), factory.target.ID)
+			require.Equal(t, tc.wantLabels, factory.target.Labels)
+			require.Equal(t, tc.wantMask, factory.mask)
+			require.Equal(t, domain.Subject{Type: domain.SubjectTypeUser, ID: lcsOwnerID}, factory.actor)
+			require.False(t, ops.done)
+			require.NotNil(t, ops.failure)
+			require.Equal(t, int32(codes.PermissionDenied), ops.failure.Code)
+			require.Empty(t, repo.writeMasks)
 		})
 	}
 }

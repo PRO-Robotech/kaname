@@ -50,7 +50,6 @@ var saImmutableFields = map[string]string{
 
 type UpdateServiceAccountUseCase struct {
 	metadataConfigured bool
-	metadataLabelsOnly bool
 	metadataFactory    kanamerepo.ServiceAccountMetadataWriterFactory
 	repo               Repo
 	opsRepo            operations.Repo
@@ -147,7 +146,7 @@ func (u *UpdateServiceAccountUseCase) Execute(ctx context.Context, in UpdateServ
 		return nil, err
 	}
 	maskCopy := append([]string(nil), in.UpdateMask...)
-	if len(maskCopy) == 0 && u.metadataConfigured && !u.metadataLabelsOnly {
+	if len(maskCopy) == 0 && u.metadataConfigured {
 		maskCopy = shared.ImplicitMetadataUpdateMask(in.Name != nil, in.Description != nil, applyLabels, applyAccessLabels)
 	} else if len(maskCopy) == 0 && (!applyLabels || applyAccessLabels) {
 		maskCopy = []string{"name", "description"}

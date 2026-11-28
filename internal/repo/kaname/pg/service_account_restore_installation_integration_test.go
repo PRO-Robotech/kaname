@@ -202,9 +202,10 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 	runGen1 := func(t *testing.T, phase, enforcement string) {
 		t.Helper()
 		lifecycleState(t, r, phase, enforcement)
-		metadata, required, err := r.repo.LoadLegacyLabelAuthority(r.ctx, r.bundle.ModelSource())
+		bundle, err := r.repo.LoadAuthorityBundle(r.ctx, r.bundle.ModelSource())
 		require.NoError(t, err)
-		require.True(t, required)
+		metadata, err := kanamepg.NewStagedMetadataMutationWriters(r.ctx, r.repo, bundle)
+		require.NoError(t, err)
 		factory, err := metadata.WithInstalledServiceAccountState(r.ctx)
 		require.NoError(t, err)
 		run(t, r.ctx, r.repo, factory)

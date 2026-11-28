@@ -10,7 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
@@ -22,31 +21,6 @@ import (
 // MetadataMutationWriters обслуживает правки метаданных в явно выбранном
 // контракте записи. Создание, удаление и смена владельца идут через свои порты.
 type MetadataMutationWriters struct{ policy *GrantPolicyWriters }
-
-// LoadLegacyLabelAuthority подключает установленный gen1 handoff к правкам
-// меток без смены participation. Второй результат означает, что изменения
-// меток требуют этой фабрики даже при ошибке её загрузки.
-func (r *Repository) LoadLegacyLabelAuthority(ctx context.Context, model string, keys ...authzmodel.KeyTerm) (*MetadataMutationWriters, bool, error) {
-	var phase string
-	if err := r.master.QueryRow(ctx, `SELECT phase FROM kaname.authority_semantic_identity WHERE singleton`).Scan(&phase); err != nil {
-		return nil, true, err
-	}
-	switch phase {
-	case "uninitialized":
-		return nil, false, nil
-	case "prepared", "active":
-		bundle, err := r.LoadAuthorityBundle(ctx, model, keys...)
-		if err != nil {
-			return nil, true, err
-		}
-		writers, err := NewStagedMetadataMutationWriters(ctx, r, bundle)
-		return writers, true, err
-	default:
-		// После закрытия handoff SQL по-прежнему требует доказательство
-		// для правки меток. Начинать обычную запись здесь нельзя.
-		return nil, true, kaname.ErrSemanticIdentityUnavailable
-	}
-}
 
 // NewStagedMetadataMutationWriters проверяет доступность подписанного metadata
 // entry поколения 1 для указанного bundle и текущего runtime LOGIN.
