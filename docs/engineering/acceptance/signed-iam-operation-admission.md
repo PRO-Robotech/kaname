@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Приёмка подписанного допуска и результатов операций IAM
 
-**DRAFT, редакция 2.** База сверки `93bcf5398248deefe008fc37600010c615b335ae`.
+**DRAFT, редакция 6.** База сверки `93bcf5398248deefe008fc37600010c615b335ae`.
 Сценарии и ожидаемые исходы предложены для независимого ревью. Существующие
 пробы сверены по исходникам. Итоговую приёмку проводят на финальной ревизии.
 
@@ -38,6 +38,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   `session_user = current_user` на обоих. SQL с `SET ROLE` из сеанса владельца
   годится как отрицательный контроль подмены, пользовательские вызовы идут
   штатными gRPC/REST-точками со своими bearer и доказанными principal/ACR.
+- Для `UserToken.Issue(KEYPAIR)`, `SAKey.Issue(KEYPAIR)` и
+  `SAKey.Issue(FEDERATED)` настроен штатный публичный обмен токена. Проба
+  предъявляет предусмотренный материал через этот вход. `SECRET` обоих
+  глаголов предъявляется по собственному контракту без обмена токена.
 - Мир проб содержит два аккаунта и два проекта одного аккаунта, разных людей и
   служебные учётки. Для одного и того же тела запроса фиксируются обычное право
   метода, действительный источник `Grant` для всего эффекта и соседний, чужой,
@@ -54,6 +58,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   IAM-состояния и событий успешной записи. Для успеха сверяются ответ, точный
   эффект, аудит записи и живое чтение. Аудит и ресурсная запись, которым
   предписана общая транзакция, наблюдаются на другом соединении до и после commit.
+- Для принятого публичного вызова, завершившегося отказом, исходный principal
+  читает тот же ID через `OperationService.Get`. Терминальный ответ имеет
+  `done=true`, типизированный `google.rpc.Status` с точным кодом сценария
+  и поле `error` без `response`. Для отказа до принятия публичной операции
+  фиксируют синхронный статус и отсутствие созданной операции. Синхронные
+  методы без LRO проверяются по своему публичному ответу. Устанавливающий SQL
+  проверяется по SQLSTATE и сохранённому состоянию primary.
 
 Положительная команда сверяет право метода и полный эффект после блокировок
 по текущим источникам на primary. В пробе фиксируются вид и ID источника,
@@ -69,10 +80,94 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 | ID | Дано и действие | Наблюдаемый исход |
 |---|---|---|
 | IAM-01 | Для `UserToken.Issue` взять активную личность с подтверждённым адресом и ACR 2. Выполнить `SECRET` и `KEYPAIR` для себя. Для чужой цели сравнить администратора с действующим каноническим источником выдачи и держателя `system_admin`, полученного только через роль, либо актора с устаревшим кортежем. Выполнить близнец с просроченным источником после ожидания и с несовпадающим предъявленным principal. | Собственная выдача и выдача с доказанным допустимым источником создают одно удостоверение на цель и одно `iam.user_token.issued`, счётчик применимой квоты растёт на один. Сессия ACR 1 получает штатный отказ по минимальному уровню. Отсутствие права метода или `Grant` даёт отказ, неполное доказательство закрывает запись. Для `SECRET` материал есть в первом успешном ответе, в сохранённой `Operation` его нет. Клиент, срок и вид совпадают с зафиксированной строкой. Публичное использование нового удостоверения подтверждает доступ его владельца. |
-| IAM-02 | `SAKey.Issue` для `SECRET`, `KEYPAIR`, `FEDERATED`. Проверить создателя со штатной выдачей SAC, администратора и владельца другой учётки. На законной цели сравнить только `v_update` с полным правом выдать все достижимые действия SA, включая чтение Registry в соседнем аккаунте и точное `iam.accessLabel.apply` по разрешённой координате. Повторить после отзыва creator binding, с отдельной живой выдачей и с заменой источника за барьером ожидания. | Непокрытый достижимый эффект даёт `PERMISSION_DENIED`, хотя право метода было живым. Точный допустимый источник разрешает запись. Появляются ровно один ключ, предусмотренные строки доверия и `iam.sa_key.issued`. Федерация принимает точную пару `issuer`/`subject` и отклоняет соседнюю. При прекращении полномочия создателя прежний ключ остаётся, а новое обращение проверяет живой путь. Соседняя учётка и ключи не меняются. |
-| IAM-03 | Для обоих `Issue` получить конечный срок штатным API. Удержать блокировку до окончания срока источника `Grant` или самого удостоверения, меняя одну причину за раз. Повторить до границы и при отказе записи аудита после попытки вставки. Для UserToken дополнительно занять ключ квоты или резерв аудита. | Одна финальная метка определяет пригодность источников по состоянию, версии и сроку, а также условие `expires_at > decision_at`. Выданный срок совпадает с сохранённым образом. Для `SECRET` `expires_at = created_at + TTL` следует из штатных часов выдачи, ожидание не продлевает этот образ. Истёкший образ не вставляется (`22023` у закрытого исполнителя, штатный перевод на API). Сбой аудита откатывает credential, trust и квоту там, где они применимы. Секрет или закрытый ключ не возвращается на отказе. |
+| IAM-02 | `SAKey.Issue` для `SECRET`, `KEYPAIR`, `FEDERATED`. Проверить создателя со штатной выдачей SAC, администратора и владельца другой учётки. На законной цели сравнить только `v_update` с полным правом выдать все достижимые действия SA, включая чтение Registry в соседнем аккаунте и точное `iam.accessLabel.apply` по разрешённой координате. Повторить после отзыва creator binding, с отдельной живой выдачей и с заменой источника за барьером ожидания. | Непокрытый достижимый эффект даёт `PERMISSION_DENIED`, хотя право метода было живым. Точный допустимый источник разрешает запись. Появляются ровно один ключ, предусмотренные строки доверия и `iam.sa_key.issued`. Для `SECRET` материал присутствует только в первом успешном ответе выдачи. Сохранённая `Operation` и ответы `OperationService.Get` открытого секрета не содержат. Выдача `KEYPAIR` следует своему действующему контракту доставки. Федерация принимает точную пару `issuer`/`subject` и отклоняет соседнюю. При прекращении полномочия создателя прежний ключ остаётся, а новое обращение проверяет живой путь. Соседняя учётка и ключи не меняются. |
+| IAM-03 | Для обоих `Issue` получить конечный срок штатным API. Удержать блокировку до окончания срока источника `Grant` или самого удостоверения, меняя одну причину за раз. Повторить до границы и при отказе записи аудита после попытки вставки. Для UserToken дополнительно занять ключ квоты или резерв аудита. | Одна финальная метка определяет пригодность источников по состоянию, версии и сроку, а также условие `expires_at > decision_at`. Выданный срок совпадает с сохранённым образом. Для `UserToken.Issue(SECRET)` штатные часы выдачи дают `expires_at = created_at + TTL`. Для `SAKey.Issue` сохраняется исходное значение `expires_at` из подготовки. Для обоих глаголов ожидание не продлевает выданный срок. Истёкший образ не вставляется (`22023` у закрытого исполнителя, штатный перевод на API). Сбой аудита откатывает credential, trust и квоту там, где они применимы. Секрет или закрытый ключ не возвращается на отказе. |
 | IAM-04 | Вызвать `UserToken.Revoke` с `token_issuer` на человеке и `SAKey.Revoke` с `v_update` на служебной учётке. До отзыва получить токен. Сравнить повторный, вымышленный и чужой ID, два одновременных отзыва, отмену/сбой аудита до commit и повторное предъявление со второго экземпляра. Сравнить с отсутствием права метода. | Успех получает ровно один отзыв, снявший запись. Снятие, связанные строки доверия/отсечки и аудит отзыва фиксируются согласованно. Новая выдача токена снятым удостоверением отклоняется, ранее выданный токен отклоняется по отсечке удалённого клиента. Независимый клиент того же владельца продолжает работать. Для допущенного вызывающего отсутствие, чужой ID и проигрыш дают одинаковый `NOT_FOUND` по форме соответствующего глагола. Без найденной строки до старта операции `Operation` не появляется, проигрыш в worker даёт отказ в ней. У владельца другого ключа и у проигравшей транзакции побочных эффектов нет. Чистый отзыв удаляет запись по паре ID удостоверения и владельца и сохраняет обычную проверку права метода. |
 | IAM-05 | Из живой свежей сессии пройти `BeginRegistration` и `FinishRegistration` для своего `AccessKey`. Повторить тот же challenge после успеха, под другой личностью, с заменой свежести сессии на ожидании либо после смены поколения профиля. Отозвать этот ключ из допустимой сессии при наличии другого способа входа. | Успех потребляет ровно один challenge и сохраняет один ключ. Старая подготовка и чужая сессия не создают ключ или успешный аудит. Отзыв соблюдает правило последнего способа входа и принадлежность ключа, гасит сессии в своей области и сохраняет сессию действующего предъявленного удостоверения по соответствующему контракту. Повторный/чужой промах получает штатную форму `NOT_FOUND`. Сбой записи отзыва возвращает исходные ключ и сессии. |
+
+### IAM-03A. Уникальность ID и хеша SECRET при выдаче UserToken
+
+**Дано.** Подписанный допуск установлен в проверяемом профиле. Два законных
+вызывающих по IAM-01 используют публичный вход со своими bearer и действующими
+полномочиями. Писатели подключены к одной primary отдельными соединениями.
+У конкурирующей операции другой владелец удостоверения с независимой квотой.
+Прочие зависимости IAM-03 свободны. В публичной пробе действуют ACL и защитные
+триггеры установленного профиля.
+
+**Когда.** Вызвать штатный `UserTokenService.Issue` с `userId` владельца,
+`credentialKind` и `ttlSeconds=3600`. В паре подписанных выдач с совпадающим
+ключом удержать первую транзакцию после захвата исключительной глобальной
+блокировки допуска и запустить вторую. Сравнить rollback первой транзакции
+и commit строки с совпадающим ключом.
+
+Для временного конфликта предварительно выпустить удостоверение другого
+владельца подписанным `Issue`. Допущенный `UserTokenService.Revoke` по IAM-04
+удерживает транзакцию после фактического `DELETE` этой строки и до commit.
+Запустить проверяемую выдачу с совпадающим ключом при удержании строки.
+Сравнить commit отзыва до следующей попытки и удержание до исчерпания бюджета.
+
+В тестовой сборке нужна фикстура, задающая `id` удостоверения до создания
+`Operation` или совпадение хеша `SECRET` в синтетическом образе конкурирующего
+удостоверения до его подписанной подготовки. Хеш проверяемого `SECRET`
+соответствует его материалу. Проверить первичный ключ для двух `KEYPAIR`, двух
+`SECRET` и пары `KEYPAIR`/`SECRET`. Для конфликта по `id` хеши `SECRET` свободны
+от конфликта. При конфликте хеша `SECRET` идентификаторы различаются. Для
+положительного близнеца на фоне удерживаемого `Revoke` сохраняются точный
+principal проверяемого `Issue`, проверяемый владелец удостоверения, область,
+вид, право, профиль и состояние отзыва. Удерживаемый отзыв по-прежнему
+принадлежит другому владельцу. Проверяемое совпадение заменяется свободным ключом. Хеш
+близнеца при смене `id` у `SECRET` соответствует выданному материалу и остаётся
+неконфликтующим.
+
+**Тогда.** В паре подписанных выдач вторая ждёт исключительную глобальную
+блокировку до проверки ключа. После rollback первой транзакции вторая выдача
+завершается успешно на свободном ключе. После commit совпадающей строки `23505`
+завершает операцию с `ALREADY_EXISTS` без новой попытки.
+
+В паре с `Revoke` подтвердить `40001` на стадии резервации, пока отзыв
+удерживает строку после `DELETE`. Более ранние ожидания проверяются по IAM-03.
+После подтверждённого отката неудачной попытки `Issue` выполняет её заново в
+пределах общего бюджета. Новая транзакция повторяет подготовку и проверку
+полномочий для исходной `Operation`. Образ удостоверения, включая `id`,
+`created_at`, `expires_at` и материал, и ID аудита берутся из исходной попытки.
+Исчерпание бюджета попыток на `40001` даёт `ABORTED`.
+
+Близнец завершает выдачу при удерживаемом `Revoke` и свободных прочих
+зависимостях. Успешный повтор после commit отзыва даёт одну выдачу. Проверить
+штатное предъявление результата по IAM-01.
+Для обоих видов прочитать терминальную `Operation` через `OperationService.Get`
+по исходному ID. При `done=true` успех содержит результат выдачи, отказ
+содержит `error` без `response`. Для сохранённого `ABORTED` сверить `code`,
+точный `message` терминального носителя и пустые `details`. [Терминальная
+полоса, §2.3](refusal-text-names-the-lane-that-can-retry.md#23-принятое-текст-выбирается-на-записи-терминального-исхода)
+Для `SECRET` сверить сохранённый исход с завершённой `Operation` из ответа
+`Issue`. На отказе сравнить `code`, `message` и `details`. На успехе применить
+правило первого показа материала из IAM-01.
+
+**Контроль SQL после enrollment.** Под фактическим runtime LOGIN проверить
+прямой `INSERT` без допуска и `UPDATE` существующей строки со сменой `id`,
+входом в частичный индекс `SECRET` или заменой хеша. Для свободного и занятого
+ключа они дают `42501` до проверки уникальности. Исходная строка, квота и
+аудит выдачи сохраняют исходное состояние. Изменение только `last_used_at`
+на той же строке служит положительным контролем разрешённого `UPDATE`.
+
+**Свидетельство на primary.** Подтвердить на отдельном подключении порядок
+транзакций и дельты проверяемой выдачи до пробы, при удержании и после commit
+или rollback. Резервация `id` для обоих видов и хеша только для `SECRET`
+удерживается в транзакции вставки. Зафиксированный дубликат даёт `23505` с
+`user_oauth_clients_pkey` для `id` или `user_oauth_clients_secret_hash_unique`
+для хеша `SECRET`. Успех атомарно добавляет одну строку удостоверения, одно
+`iam.user_token.issued` и единицу квоты. Отказ или откат попытки даёт нулевые
+приращения. Внутренняя диагностика содержит только SQLSTATE и имя ограничения.
+В материалах прогона отсутствуют SQL DETAIL/HINT, параметры, материал
+удостоверения и значение хеша.
+
+**Отдельная проверка инварианта хранилища.** Синтетическая база `newCredQuotaDB`
+с `credQuotaFixture` проверяет поведение резервации и ограничений PostgreSQL
+вне установленного подписанного допуска. На этом уровне проверяются ожидание
+обычных `INSERT` и изменяющих ключ `UPDATE`, проход с независимым ключом и
+имя ограничения при проверке зафиксированного дубликата. Конкуренцию двух
+обычных записей одного ключа проверять в той же синтетической базе.
 
 ## Сценарии личности и контейнеров IAM
 
@@ -119,6 +214,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 | Сценарии | Существующие пробы | Что остаётся доказать на проверяемой голове |
 |---|---|---|
 | IAM-01, IAM-03, IAM-15/16 | `TestUserTokenIssueNativePublicGRPCCutover`, `TestUserTokenStartupAdmissionAndPublishedGeneration`, `TestUserTokenIssueRPCEnrolledGen1`, `TestUserTokenIssueAtomicWriteRechecksGrantAndCommitsExactEffects`, `TestUserTokenIssueSignedConsumerBindsImageLoginClockAndGeneration`, `TestUserTokenIssueStorageWaitPrecedesDecisionAndIsPrivate`. [Native gRPC](../../../cmd/kaname/user_token_issue_native_public_test.go), [startup и публикация](../../../cmd/kaname/user_token_issue_startup_integration_test.go), [Gen1](../../../internal/repo/kaname/pg/user_token_issue_gen1_integration_test.go), [apply](../../../internal/repo/kaname/pg/user_token_issue_apply_integration_test.go), [consumer](../../../internal/repo/kaname/pg/user_token_issue_consumer_integration_test.go), [storage wait](../../../internal/repo/kaname/pg/user_token_issue_storage_wait_integration_test.go) | Отдельная проверка истечения живого `Grant` и образа по общим финальным часам после реальных барьеров через публичный путь в четырёх профилях. SQL-ветка `expired before final clock` и отдельные барьеры хранения дают части этого доказательства. |
+| IAM-03A | Отдельные пробы хранилища сверяют `55P03` при таймауте обычной записи, свободный `INSERT`, имена ограничений для `23505` и `40001` при более ранних `INSERT` и удалении. [TestUserTokenIssueUniqueReservationOrdinaryWriters](../../../internal/repo/kaname/pg/user_token_unique_reservations_integration_test.go#L22-L80), [TestUserTokenIssueUniqueReservationRestartsForEarlierWriter](../../../internal/repo/kaname/pg/user_token_unique_reservations_integration_test.go#L82-L114). Потребитель и общий исполнитель сверяют откат подготовки, одноразовость потребления, полную новую попытку и исчерпание бюджета. [TestUserTokenIssueSignedConsumerBindsImageLoginClockAndGeneration](../../../internal/repo/kaname/pg/user_token_issue_consumer_integration_test.go#L15), [TestPreparedAttemptsRestageAfterKnownCommitAbort](../../../internal/repo/kaname/pg/prepared_write_test.go#L33-L65), [TestPreparedAttemptsExhaustionPreservesLastCauseWithoutPublicLeak](../../../internal/repo/kaname/pg/prepared_write_test.go#L139-L157). Посев и допущенный вход показаны по исходникам Gen1, FULL и native gRPC. В FULL есть контроль прямого `INSERT` после enrollment и запрета изменения поля при разрешённом учёте последнего использования. [Gen1](../../../internal/repo/kaname/pg/user_token_issue_gen1_integration_test.go#L87-L139), [FULL INSERT](../../../internal/repo/kaname/pg/user_token_issue_rpc_integration_test.go#L95-L106), [FULL UPDATE](../../../internal/repo/kaname/pg/user_token_issue_rpc_integration_test.go#L201-L221), [Native gRPC](../../../cmd/kaname/user_token_issue_native_public_test.go#L27-L107). `Issue` входит в глобальный допуск до резервации, штатный `Revoke` выполняет `DELETE` и аудит до commit. [Порядок Issue](../../../internal/repo/kaname/pg/user_token_issue_writer.go#L184-L233), [Вход Gen1](../../../internal/migrations/20261130153500_registry_delivery.sql#L51059-L51073), [Глобальная блокировка Gen1](../../../internal/migrations/20261114130000_resource_decisions_compile_before_clock.sql#L150-L154), [Глобальная блокировка FULL](../../../internal/migrations/20261114140000_full_writer_contract_is_owner_activated.sql#L31-L49), [Транзакция Revoke](../../../internal/apps/kaname/api/user_tokens/usecases.go#L809-L846), [Удаление по ID и владельцу](../../../internal/repo/kaname/pg/user_oauth_clients_repos.go#L278-L293). | Сверка по исходникам на `ea952e1ae32127dfbf694ed32b2a9a37ee62f3f5`. Пробы IAM-03A не исполнялись. Для зачёта IAM-03A на финальном SHA реализации и отпечатке приёмки требуются результаты в Gen1 `prepared`, `active` и FULL `static`, `published`. Открыты тестовая фикстура совпадения ключей, пара подписанных выдач с ожиданием глобального допуска и исходами после rollback и commit, выдача на фоне удерживаемого `Revoke` с полным повтором, исчерпанием бюджета и успешным близнецом с предъявлением, обычные SQL-отказы после enrollment, независимое наблюдение primary и конфликт двух обычных записей в отдельной SQL-фикстуре. Сверка текста проведена по отпечатку смежного контракта `2dabb274054f956201b665e40d010cb69c4a0015580bd3f5e65544e4bb0072d6`. На кандидатной ревизии `49e2c61e2a7f094b4bb1251231fe7606aa58f973` запись канонического `ABORTED` и непосредственный ответ `Issue(SECRET)` используют одно преобразование статуса. Проба через `RunSync` сверяет обе формы терминального отказа, включая сохранение деталей и исходного сообщения в объекте операции. Нативная проба `TestUserTokenIssueNativePublicGRPCCutover` сверяет первый успешный ответ, чтение сохранённой операции без секрета, предъявление и отказ после подтверждённого отзыва. Пять коротких проб с `-race` прошли на `3ca6cd008d5a73deb4d88d91d6d3c281e3026165`. Нативная проба на кандидатной ревизии ждёт запуска. Сквозной паритет при исчерпании попыток на удерживаемом `Revoke` остаётся открытым. [Запись отказа](../../../internal/apps/kaname/shared/terminal_refusal_repo.go#L148), [Непосредственный ответ](../../../internal/apps/kaname/shared/proto.go#L50), [Проба RunSync](../../../internal/apps/kaname/shared/terminal_refusal_repo_test.go#L93), [Нативная проба](../../../cmd/kaname/user_token_issue_native_public_test.go#L30) |
 | IAM-02/03 | `TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry`, `TestEnrolledSAKeyIssueRequiresExactHeldApplyAccessLabel`, `TestPublishedStartupSAKeyIssueRequiresPinnedEnrolledWriter`, `TestServiceAccountCreator_SAC30_RevokeTakesCreationAndManagementKeepsAccountAndKey`. [Grant и ACL](../../../internal/repo/kaname/pg/sa_key_issue_integration_test.go), [published startup](../../../cmd/kaname/sa_key_issue_startup_integration_test.go), [creator](../../../internal/apps/kaname/api/access_binding/service_account_creator_d_end_integration_test.go) | В едином сквозном прогоне проверить живое `v_update` и право на полную дельту после ожидания для каждого вида ключа, а также точные записи доверия и срока. Вызовы handler с pin и проверки SQL-ролей покрывают отдельные границы. |
 | IAM-04/05 | `TestRevoke_CVR11_ConcurrentRevokesYieldOneSuccess`, `TestRevokeSAKey_CVR11_ConcurrentRevokesYieldOneSuccess`, `TestRevoke_RepeatAbsentAndForeignShareOneOutcome`, `TestRevokeSAKey_RepeatAbsentAndForeignShareOneOutcome`, `TestF2_32_RevokingTheClientStopsTokensItAlreadyIssued`, `TestAccessKeyRegistrationStartupReloadsSignedProfile`, `TestAccessKeyRegistrationSignedEnrollmentProfiles`, `TestAccessKeyRepo_F7_03_ChallengeIsConsumedOnce`, `TestF13_21_RevokeWriterKeepsTheSessionOfThePresentedCredential`, `TestRevokeWriteFaultRollsBackEveryRecord`. [Гонка UserToken](../../../internal/apps/kaname/api/user_tokens/revoke_race_integration_test.go), [исходы UserToken](../../../internal/apps/kaname/api/user_tokens/usecase_revoke_idempotent_test.go), [гонка SAKey](../../../internal/apps/kaname/api/sa_keys/revoke_race_integration_test.go), [исходы SAKey](../../../internal/apps/kaname/api/sa_keys/usecase_revoke_idempotent_test.go), [предъявление](../../../internal/handler/tokenintrospecthttp/client_revocation_test.go), [AccessKey startup](../../../cmd/kaname/access_key_registration_startup_integration_test.go), [enrollment](../../../internal/repo/kaname/pg/access_key_registration_enrollment_integration_test.go), [challenge](../../../internal/repo/kaname/pg/access_key_repo_integration_test.go), [отзыв AccessKey](../../../internal/repo/kaname/pg/access_key_revoke_writer_integration_test.go), [rollback](../../../internal/apps/kaname/api/access_keys/revoke_ends_sessions_test.go) | UserToken/SAKey `Revoke` на базе используют узкий `DeleteOwnedByID` с аудитом, отдельно от подписанной выдачи. Требуется совместная проверка их штатного маршрута, effective SQL ACL и предъявления со второго экземпляра для обоих видов. Для AccessKey связать race challenge и доказательство живой сессии с публичными исходами отзыва. |
 | IAM-06/07 | `TestUserUnblockGen1StartupPublicGRPC`, `TestUserUnblockFullStartupPublicGRPC`, `TestUserUnblockGen1SignedEffectSQL`, `TestUserUnblockFullSignedEffectSQL`, `TestUserUnblockOwnerApplySources`, `TestUserUnblockHeldSourcesUseOneFinalClock`. [Startup gRPC](../../../cmd/kaname/user_unblock_gen1_startup_integration_test.go), [Gen1 SQL](../../../internal/repo/kaname/pg/user_unblock_gen1_signed_effect_integration_test.go), [FULL SQL](../../../internal/repo/kaname/pg/user_unblock_full_signed_effect_integration_test.go), [источники](../../../internal/repo/kaname/pg/user_unblock_apply_source_integration_test.go), [часы](../../../internal/repo/kaname/pg/user_unblock_held_sources_test.go) | Сквозное восстановление нескольких видов выдачи, реальная гонка с отзывом и чтение на другом экземпляре. Проба одних часов на `sourcesAt` проверяет граничные значения отдельно от ожидания в БД. |
