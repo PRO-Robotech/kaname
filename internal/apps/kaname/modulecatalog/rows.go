@@ -271,11 +271,10 @@ func RowsOf(m *manifest.Manifest) (Declared, error) {
 	return out, nil
 }
 
-// canonicalVerb — переход из словаря МАНИФЕСТА в словарь КАТАЛОГА.
+// CanonicalVerbToken — переход из словаря манифеста в словарь каталога.
 //
 // Выражение то же, каким его выражает схема (`lower(btrim(verb))`), и записано
 // оно здесь ровно один раз: второе место разошлось бы с первым молча — и
 // разошлось бы там, где расхождение невидимо, потому что на 107 действиях из 109
 // обе формы совпадают.
-// CanonicalVerbToken приводит имя глагола к форме, используемой в строках каталога.
 func CanonicalVerbToken(name string) string { return strings.ToLower(strings.TrimSpace(name)) }

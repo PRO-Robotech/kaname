@@ -68,8 +68,7 @@ func (a *userTokenIssueAuthority) waitStorage(ctx context.Context, tx pgx.Tx, bu
 	if err != nil {
 		return nil, err
 	}
-	// После удаления hydra_client_id составное значение содержит те же 13 полей,
-	// которые задаёт UserOAuthClientRepo.Insert. PostgreSQL приводит часы и JSON
+	// Составное значение содержит те же 13 полей, что и UserOAuthClientRepo.Insert. PostgreSQL приводит часы и JSON
 	// к типам таблицы перед фиксацией отпечатка.
 	const prepareImage = `SELECT kaname._authority_user_token_issue_prepare_image_v1(` + userTokenIssueImageParameters + `)`
 	if _, err := tx.Exec(ctx, prepareImage, args...); err != nil {

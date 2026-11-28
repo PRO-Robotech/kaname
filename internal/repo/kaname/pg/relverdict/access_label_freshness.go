@@ -9,8 +9,8 @@ import (
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 )
 
-// Pending — отдельный исход источника, не имя условия модели и не отказ.
-// Пустой успешный List скрыл бы неподтверждённое право от вызывающего.
+// ErrAccessLabelProjectionPending — проекция защищённой метки ещё не подтверждена.
+// List сообщает о недоступности, пока свежесть проекции не установлена.
 var ErrAccessLabelProjectionPending = fmt.Errorf("%w: protected access label projection is pending", iamerr.ErrUnavailable)
 
 const pendingFactArm = "__access_label_pending_v1"
