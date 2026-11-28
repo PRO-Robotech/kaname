@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -210,18 +211,50 @@ FROM ONLY kaname.resource_mirror m WHERE (m.object_type,m.object_id)=('registry.
 func (s *nestedReplicaScene) requireTransferEditor(t *testing.T, ctx context.Context, editor, binding, role string) map[string]nestedCheck {
 	t.Helper()
 	requireNativeAuthority(t, s.f.given, "user", editor, 0)
-	var held, projectedVerbs []string
-	var extraAuthority bool
-	require.NoError(t, s.f.given.pool.QueryRow(ctx, `SELECT
- ARRAY(SELECT DISTINCT b.id FROM ONLY kaname.access_bindings b
-  JOIN ONLY kaname.access_binding_subjects a ON (a.binding_id,a.resource_type,a.resource_id)=(b.id,b.resource_type,b.resource_id)
-  WHERE (a.subject_type,a.subject_id)=('user',$1) AND b.status='ACTIVE' AND b.revoked_at IS NULL),
+	// seedPerson gives the actor an original account. Startup backfills its owner
+	// binding before the scene grants access to the Registry in a different account.
+	var held, registryGrant, originalOwner int
+	var projectedVerbs []string
+	var sceneScope, extraAuthority bool
+	err := s.f.given.pool.QueryRow(ctx, `WITH held AS (
+ SELECT b.* FROM ONLY kaname.access_bindings b
+ WHERE b.status='ACTIVE' AND b.revoked_at IS NULL
+  AND ((b.subject_type,b.subject_id)=('user',$1) OR EXISTS(
+   SELECT FROM ONLY kaname.access_binding_subjects a
+   WHERE (a.binding_id,a.resource_type,a.resource_id)=(b.id,b.resource_type,b.resource_id)
+    AND (a.subject_type,a.subject_id)=('user',$1)))
+)
+SELECT
+ count(*),
+ count(*) FILTER (WHERE (b.id,b.role_id,b.resource_type,b.resource_id,b.scope)=($3,$2,'account',$4,$8)
+  AND b.expires_at IS NULL AND b.narrowed_at IS NULL
+  AND b.target=jsonb_build_object('resources',jsonb_build_array(jsonb_build_object('type','registry.registries','id',$5::text)))),
+ count(*) FILTER (WHERE b.id<>$3 AND (b.subject_type,b.subject_id)=('user',$1)
+  AND (b.role_id,b.resource_type,b.scope)=($7,'account',$8) AND b.resource_id<>$4
+  AND b.granted_by_user_id='system' AND b.deletion_protection AND b.expires_at IS NULL AND b.narrowed_at IS NULL
+  AND b.target='{"allInScope":true}'::jsonb
+  AND EXISTS(SELECT FROM ONLY kaname.users u JOIN ONLY kaname.accounts a ON a.id=u.account_id
+   WHERE u.id=$1 AND a.owner_user_id=u.id AND a.id=b.resource_id)
+  AND NOT EXISTS(SELECT FROM kaname.resource_scope_edge e
+   WHERE (e.parent_type,e.parent_id)=('account',b.resource_id)
+    AND (e.object_type,e.object_id) IN (('registry_registry',$5),('registry_repository',$6)))
+  AND NOT EXISTS(SELECT FROM ONLY kaname.access_binding_emitted_tuples e
+   WHERE e.binding_id=b.id AND e.object IN ('registry_registry:'||$5,'registry_repository:'||$6))),
+ (SELECT count(*)=2 FROM ONLY kaname.resource_mirror m WHERE m.parent_account_id=$4
+   AND (m.object_type,m.object_id) IN (('registry.registries',$5),('registry.repositories',$6))),
  ARRAY(SELECT object_type||'.'||verb FROM ONLY kaname.role_verb WHERE role_id=$2),
  EXISTS(SELECT FROM ONLY kaname.group_members WHERE (member_type,member_id)=('user',$1))
  OR EXISTS(SELECT FROM ONLY kaname.authority_role_access_label_rule WHERE role_id=$2)
  OR EXISTS(SELECT FROM ONLY kaname.role_create_binding_rule WHERE role_id=$2)
- OR EXISTS(SELECT FROM ONLY kaname.role_bind_role_rule WHERE role_id=$2)`, editor, role).Scan(&held, &projectedVerbs, &extraAuthority))
-	require.Equal(t, []string{binding}, held)
+ OR EXISTS(SELECT FROM ONLY kaname.role_bind_role_rule WHERE role_id=$2)
+FROM held b`,
+		editor, role, binding, s.account, s.registry, s.repository, domain.OwnerRoleID, int16(domain.ScopeAccount)).
+		Scan(&held, &registryGrant, &originalOwner, &sceneScope, &projectedVerbs, &extraAuthority)
+	require.True(t, err == nil, "не удалось проверить состав и области выдач редактора")
+	require.True(t, sceneScope, "реестр и репозиторий должны принадлежать аккаунту сценария")
+	require.Equal(t, 1, registryGrant, "нужна точная пообъектная выдача редактору")
+	require.Equal(t, 1, originalOwner, "нужна ровно одна штатная выдача владельцу исходного аккаунта вне Registry")
+	require.Equal(t, registryGrant+originalOwner, held, "найдена лишняя действующая выдача редактору")
 	require.Equal(t, []string{"registry.registries.update"}, projectedVerbs)
 	require.False(t, extraAuthority)
 
