@@ -549,8 +549,8 @@ BEGIN
  ]
 ]$changes$::jsonb),
         ('_authority_crud_storage_v3()',
-         'a9ab4fa546c564426276545c3fc3ce17c25c9ceb820791599523014f5056e8b4',
-         '73575c7ca2fb560d45cea1ee7cdf41b73196c36a3f51b98bf0585ccc164d9504',$changes$[
+         'fe014e9a4b3451d35209b249e97706e3077c593ef9762a61a9d5cb44037eec33',
+         'ac973b18ccdc5dcb428405a5fc7720d7639e58e4de56989524470363eab21c51',$changes$[
  [
   "dd929f22c0603f1d9e669e2c37c5911c2c89f9ad6494994bb9c035d0fe9c3d7b",
   "a825fdacfbf44d7420fd98bc7ad3587a035963113f1000781219340382d03028"
@@ -605,39 +605,39 @@ BEGIN
  ]
 ]$changes$::jsonb),
         ('_authority_full_contract_storage_v3()',
-         'c9f9fc986eb176acfda6b8570fd9b52cbd4b709a335c71cc4b9acd29fee863ef',
-         'da1f26b83931a9dfec5b33e982efc7f13b56876e2ce9c032d72f29af6a39bd58',$changes$[
+         'e77dc1a435d7a5edcc6a8e161f9a1b97fb5e18e4a93fec83fcc1be1e13da2e0f',
+         'b19cd04e3d68ec8b968e09d9678fa8a115f478f4ab2d38fedafa287eafb0c89c',$changes$[
  [
-  "a9ab4fa546c564426276545c3fc3ce17c25c9ceb820791599523014f5056e8b4",
-  "73575c7ca2fb560d45cea1ee7cdf41b73196c36a3f51b98bf0585ccc164d9504"
+  "fe014e9a4b3451d35209b249e97706e3077c593ef9762a61a9d5cb44037eec33",
+  "ac973b18ccdc5dcb428405a5fc7720d7639e58e4de56989524470363eab21c51"
  ]
 ]$changes$::jsonb),
         ('authority_metadata_service_account_access_label_ready_v1()',
-         'b750d723aa508175e683a36fe3bffd7c676414a1b7deb95649f24caa7e4bbf52',
-         '209405afb17aef2b0f5d2a0c81564500267cfc1591cdf3adfbffeec1f89c9518',$changes$[
+         '85bff9c9026c13788391f210f056925b0cdd40fbd121bdbaa672b47939e80cb6',
+         'ab6675a89fb1de7172c7d698afdfaf5c449138f040b16b00f7bea6dbe6c14da9',$changes$[
  [
-  "a9ab4fa546c564426276545c3fc3ce17c25c9ceb820791599523014f5056e8b4",
-  "73575c7ca2fb560d45cea1ee7cdf41b73196c36a3f51b98bf0585ccc164d9504"
+  "fe014e9a4b3451d35209b249e97706e3077c593ef9762a61a9d5cb44037eec33",
+  "ac973b18ccdc5dcb428405a5fc7720d7639e58e4de56989524470363eab21c51"
  ],
  [
-  "c9f9fc986eb176acfda6b8570fd9b52cbd4b709a335c71cc4b9acd29fee863ef",
-  "da1f26b83931a9dfec5b33e982efc7f13b56876e2ce9c032d72f29af6a39bd58"
+  "e77dc1a435d7a5edcc6a8e161f9a1b97fb5e18e4a93fec83fcc1be1e13da2e0f",
+  "b19cd04e3d68ec8b968e09d9678fa8a115f478f4ab2d38fedafa287eafb0c89c"
  ]
 ]$changes$::jsonb),
         ('_authority_metadata_user_exports_v1(oid,boolean)',
-         '496097fff7850d93439613a958a2fb62d02798ea4949d477cb8468f3e38b40db',
-         '3cce04687faef86960a973763076cf9dbf8ec169923d0f12b2076db0968aef9f',$changes$[
+         'd718abc421b9ff054145a11b85d166a29f54898229429443630e6dede649a320',
+         '8c1773eb4ad2b0d503dcb410deebd43193028c7d6c9e5cf87e9e03ea879e92a9',$changes$[
  [
-  "c9f9fc986eb176acfda6b8570fd9b52cbd4b709a335c71cc4b9acd29fee863ef",
-  "da1f26b83931a9dfec5b33e982efc7f13b56876e2ce9c032d72f29af6a39bd58"
+  "e77dc1a435d7a5edcc6a8e161f9a1b97fb5e18e4a93fec83fcc1be1e13da2e0f",
+  "b19cd04e3d68ec8b968e09d9678fa8a115f478f4ab2d38fedafa287eafb0c89c"
  ]
 ]$changes$::jsonb),
         ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
-         'fd87f585881cc061aea3cf6e133c5d20ae671b52d0d05a09d0777a6f8f2d7907',
-         '48e4c905549820ed05af86cdb45750c93c54cc1727fd2810143f1b354adb793f',$changes$[
+         '76a36f43cac45d7ab6947b355b28567e8a2cee6c1e4d37294ffbc26ee878e633',
+         '2b14777c34708b2a68a0373cf0364d927831710a94ccbde68ce72818635d8397',$changes$[
  [
-  "496097fff7850d93439613a958a2fb62d02798ea4949d477cb8468f3e38b40db",
-  "3cce04687faef86960a973763076cf9dbf8ec169923d0f12b2076db0968aef9f"
+  "d718abc421b9ff054145a11b85d166a29f54898229429443630e6dede649a320",
+  "8c1773eb4ad2b0d503dcb410deebd43193028c7d6c9e5cf87e9e03ea879e92a9"
  ]
 ]$changes$::jsonb)
     ) patch(signature,previous,installed,changes) LOOP        fn:=to_regprocedure('kaname.'||item.signature);
@@ -693,44 +693,44 @@ DECLARE
 BEGIN
     FOR item IN SELECT * FROM (VALUES
         ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
-         '48e4c905549820ed05af86cdb45750c93c54cc1727fd2810143f1b354adb793f',
-         'fd87f585881cc061aea3cf6e133c5d20ae671b52d0d05a09d0777a6f8f2d7907',$changes$[
+         '2b14777c34708b2a68a0373cf0364d927831710a94ccbde68ce72818635d8397',
+         '76a36f43cac45d7ab6947b355b28567e8a2cee6c1e4d37294ffbc26ee878e633',$changes$[
  [
-  "3cce04687faef86960a973763076cf9dbf8ec169923d0f12b2076db0968aef9f",
-  "496097fff7850d93439613a958a2fb62d02798ea4949d477cb8468f3e38b40db"
+  "8c1773eb4ad2b0d503dcb410deebd43193028c7d6c9e5cf87e9e03ea879e92a9",
+  "d718abc421b9ff054145a11b85d166a29f54898229429443630e6dede649a320"
  ]
 ]$changes$::jsonb),
         ('_authority_metadata_user_exports_v1(oid,boolean)',
-         '3cce04687faef86960a973763076cf9dbf8ec169923d0f12b2076db0968aef9f',
-         '496097fff7850d93439613a958a2fb62d02798ea4949d477cb8468f3e38b40db',$changes$[
+         '8c1773eb4ad2b0d503dcb410deebd43193028c7d6c9e5cf87e9e03ea879e92a9',
+         'd718abc421b9ff054145a11b85d166a29f54898229429443630e6dede649a320',$changes$[
  [
-  "da1f26b83931a9dfec5b33e982efc7f13b56876e2ce9c032d72f29af6a39bd58",
-  "c9f9fc986eb176acfda6b8570fd9b52cbd4b709a335c71cc4b9acd29fee863ef"
+  "b19cd04e3d68ec8b968e09d9678fa8a115f478f4ab2d38fedafa287eafb0c89c",
+  "e77dc1a435d7a5edcc6a8e161f9a1b97fb5e18e4a93fec83fcc1be1e13da2e0f"
  ]
 ]$changes$::jsonb),
         ('authority_metadata_service_account_access_label_ready_v1()',
-         '209405afb17aef2b0f5d2a0c81564500267cfc1591cdf3adfbffeec1f89c9518',
-         'b750d723aa508175e683a36fe3bffd7c676414a1b7deb95649f24caa7e4bbf52',$changes$[
+         'ab6675a89fb1de7172c7d698afdfaf5c449138f040b16b00f7bea6dbe6c14da9',
+         '85bff9c9026c13788391f210f056925b0cdd40fbd121bdbaa672b47939e80cb6',$changes$[
  [
-  "da1f26b83931a9dfec5b33e982efc7f13b56876e2ce9c032d72f29af6a39bd58",
-  "c9f9fc986eb176acfda6b8570fd9b52cbd4b709a335c71cc4b9acd29fee863ef"
+  "b19cd04e3d68ec8b968e09d9678fa8a115f478f4ab2d38fedafa287eafb0c89c",
+  "e77dc1a435d7a5edcc6a8e161f9a1b97fb5e18e4a93fec83fcc1be1e13da2e0f"
  ],
  [
-  "73575c7ca2fb560d45cea1ee7cdf41b73196c36a3f51b98bf0585ccc164d9504",
-  "a9ab4fa546c564426276545c3fc3ce17c25c9ceb820791599523014f5056e8b4"
+  "ac973b18ccdc5dcb428405a5fc7720d7639e58e4de56989524470363eab21c51",
+  "fe014e9a4b3451d35209b249e97706e3077c593ef9762a61a9d5cb44037eec33"
  ]
 ]$changes$::jsonb),
         ('_authority_full_contract_storage_v3()',
-         'da1f26b83931a9dfec5b33e982efc7f13b56876e2ce9c032d72f29af6a39bd58',
-         'c9f9fc986eb176acfda6b8570fd9b52cbd4b709a335c71cc4b9acd29fee863ef',$changes$[
+         'b19cd04e3d68ec8b968e09d9678fa8a115f478f4ab2d38fedafa287eafb0c89c',
+         'e77dc1a435d7a5edcc6a8e161f9a1b97fb5e18e4a93fec83fcc1be1e13da2e0f',$changes$[
  [
-  "73575c7ca2fb560d45cea1ee7cdf41b73196c36a3f51b98bf0585ccc164d9504",
-  "a9ab4fa546c564426276545c3fc3ce17c25c9ceb820791599523014f5056e8b4"
+  "ac973b18ccdc5dcb428405a5fc7720d7639e58e4de56989524470363eab21c51",
+  "fe014e9a4b3451d35209b249e97706e3077c593ef9762a61a9d5cb44037eec33"
  ]
 ]$changes$::jsonb),
         ('_authority_crud_storage_v3()',
-         '73575c7ca2fb560d45cea1ee7cdf41b73196c36a3f51b98bf0585ccc164d9504',
-         'a9ab4fa546c564426276545c3fc3ce17c25c9ceb820791599523014f5056e8b4',$changes$[
+         'ac973b18ccdc5dcb428405a5fc7720d7639e58e4de56989524470363eab21c51',
+         'fe014e9a4b3451d35209b249e97706e3077c593ef9762a61a9d5cb44037eec33',$changes$[
  [
   " ('accounts','accounts_create_command_guard','_authority_account_create_insert_guard_v1()',7,0,'',false,NULL,NULL),\n ('accounts','accounts_resource_journal_insert_trg','resource_journal_emit()',5,1,'6163636f756e7400',false,NULL,NULL),",
   " ('accounts','accounts_resource_journal_insert_trg','resource_journal_emit()',5,1,'6163636f756e7400',false,NULL,NULL),"

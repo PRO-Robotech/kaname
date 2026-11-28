@@ -23,13 +23,13 @@ BEGIN
          '2e46a8aad94bf7d4cc1b99a69eb6b6225a70ebba2475275b180a62ce23a02c7c',
          $before$OR kaname.access_labels_valid_v1(p_patch->'access_labels') IS DISTINCT FROM true$before$,$after$OR (p_patch ? 'access_labels' AND kaname.access_labels_valid_v1(p_patch->'access_labels') IS DISTINCT FROM true)$after$),
         ('_authority_metadata_user_exports_v1(oid,boolean)',
-         'a3e49fe3179b3b6e372e4ca89868921d5d1f72b14c03d38e8b0e05b50958e0c2',
-         '06550aa881cefd71cf56ec55cee70a9f4c1982cd8d8bc6ceaad86a20872ce2c9',
+         '8c7fb015453f2b5adf71780dcd97240ef46a3216e439a96e5cedf69d56c36f81',
+         'ae376a681b452a4e2ca8636dd536b039be4f9914f4974b43c764f98e910a51fe',
          $before$bef76eca617b2b780f7dcfc0272f8587e86a476094f7b0dc217042413e001a9f$before$,$after$2e46a8aad94bf7d4cc1b99a69eb6b6225a70ebba2475275b180a62ce23a02c7c$after$),
         ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
-         '4fe5fb4b9182f84272b8f2e1ce733eff59e664a8a767a7e2c4bccabdcbd42128',
-         '99899952eacfad6e20f8f25f5c218d9832dd7a1cd15bc90c2b863a137253015b',
-         $before$a3e49fe3179b3b6e372e4ca89868921d5d1f72b14c03d38e8b0e05b50958e0c2$before$,$after$06550aa881cefd71cf56ec55cee70a9f4c1982cd8d8bc6ceaad86a20872ce2c9$after$)
+         '36d5d4079ed005643d8ef3770a4a74869fef52d8f894198b3285b134aa7e85ff',
+         '55aa34c5cb3d324ead4d9d45fa1fd1858f0197c092f1ed2ae691316ee3459294',
+         $before$8c7fb015453f2b5adf71780dcd97240ef46a3216e439a96e5cedf69d56c36f81$before$,$after$ae376a681b452a4e2ca8636dd536b039be4f9914f4974b43c764f98e910a51fe$after$)
     ) patch(signature,previous,installed,needle,replacement) LOOP
         fn:=to_regprocedure('kaname.'||item.signature);
         SELECT p.prosrc,pg_get_functiondef(p.oid) INTO STRICT body,definition
@@ -68,12 +68,12 @@ DECLARE
 BEGIN
     FOR item IN SELECT * FROM (VALUES
         ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
-         '99899952eacfad6e20f8f25f5c218d9832dd7a1cd15bc90c2b863a137253015b',
-         '4fe5fb4b9182f84272b8f2e1ce733eff59e664a8a767a7e2c4bccabdcbd42128',
-         $before$06550aa881cefd71cf56ec55cee70a9f4c1982cd8d8bc6ceaad86a20872ce2c9$before$,$after$a3e49fe3179b3b6e372e4ca89868921d5d1f72b14c03d38e8b0e05b50958e0c2$after$),
+         '55aa34c5cb3d324ead4d9d45fa1fd1858f0197c092f1ed2ae691316ee3459294',
+         '36d5d4079ed005643d8ef3770a4a74869fef52d8f894198b3285b134aa7e85ff',
+         $before$ae376a681b452a4e2ca8636dd536b039be4f9914f4974b43c764f98e910a51fe$before$,$after$8c7fb015453f2b5adf71780dcd97240ef46a3216e439a96e5cedf69d56c36f81$after$),
         ('_authority_metadata_user_exports_v1(oid,boolean)',
-         '06550aa881cefd71cf56ec55cee70a9f4c1982cd8d8bc6ceaad86a20872ce2c9',
-         'a3e49fe3179b3b6e372e4ca89868921d5d1f72b14c03d38e8b0e05b50958e0c2',
+         'ae376a681b452a4e2ca8636dd536b039be4f9914f4974b43c764f98e910a51fe',
+         '8c7fb015453f2b5adf71780dcd97240ef46a3216e439a96e5cedf69d56c36f81',
          $before$2e46a8aad94bf7d4cc1b99a69eb6b6225a70ebba2475275b180a62ce23a02c7c$before$,$after$bef76eca617b2b780f7dcfc0272f8587e86a476094f7b0dc217042413e001a9f$after$),
         ('_authority_metadata_user_patch_images_v1(jsonb,jsonb)',
          '2e46a8aad94bf7d4cc1b99a69eb6b6225a70ebba2475275b180a62ce23a02c7c',

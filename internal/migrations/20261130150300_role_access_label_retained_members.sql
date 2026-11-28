@@ -139,22 +139,22 @@ $changed$)
   "93d8b3c8d2bd8c81af7ee9717af243c0b8f15e92eecf5a9bc94ff65112211002"
  ]
 ]$edits$::jsonb),
-        ('authority_metadata_service_account_access_label_ready_v1()','ac7902b163e2b5004e3c36db819fb601d0cb49b87ed37504e1083afaa6832e6f','1e11f0aa7e93db21e334991f518ee09cb29ed3bfd261414504f09e51dc974c66',$edits$[
+        ('authority_metadata_service_account_access_label_ready_v1()','d2fc73dab44368e9bdad0f60767ff47ddefcda8699395b2a0b44054edf5b6f00','87a4a3cfc0e8808974f01c188b0de99fcb9fcb53f46c7336f55bee0f73e0595e',$edits$[
  [
   "739b43651166bb179e5114b74fe458a50fd20f6d014b360eb86deb6fa38082cd",
   "48f44cd8eadf1007eae45239697420115bec4d556aa17692f3c246459799b28b"
  ]
 ]$edits$::jsonb),
-        ('_authority_metadata_user_exports_v1(oid,boolean)','6ff9b8a9449db4783991b5b46d4228e73fcce8b043484d855bb84c5406557dd7','71946e0663a93fd7a89724aaf690813e3dfa2a36b419bdcdfe4cde3453203de2',$edits$[
+        ('_authority_metadata_user_exports_v1(oid,boolean)','cc18831b3551e2f6ab6ce611a86c8f4fab2d91b47d421b802151d30f0c00f5db','e10ccf8fd1003e191b239dd422039badec6d983ea54a6f4288ff363b2394841d',$edits$[
  [
   "739b43651166bb179e5114b74fe458a50fd20f6d014b360eb86deb6fa38082cd",
   "48f44cd8eadf1007eae45239697420115bec4d556aa17692f3c246459799b28b"
  ]
 ]$edits$::jsonb),
-        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','5614eacbed2ee7b8b2e60173f5b4f310ab218543fb9ca79ce48b069f67296ad1','ab892cefcaec22e70586c01399b317c68b8db0a497e0ec19b7185cb8fd8206ed',$edits$[
+        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','64ae34499663c5bed99534d8e7c837c428057c65d5fd970238639fe33b1c85b0','e1f668547c9de9bb392bdaeb5118d4df8ce0120064b68605c479b21ca3fb199c',$edits$[
  [
-  "6ff9b8a9449db4783991b5b46d4228e73fcce8b043484d855bb84c5406557dd7",
-  "71946e0663a93fd7a89724aaf690813e3dfa2a36b419bdcdfe4cde3453203de2"
+  "cc18831b3551e2f6ab6ce611a86c8f4fab2d91b47d421b802151d30f0c00f5db",
+  "e10ccf8fd1003e191b239dd422039badec6d983ea54a6f4288ff363b2394841d"
  ]
 ]$edits$::jsonb)
     ) AS x(signature,prior,installed,edits) LOOP
@@ -204,19 +204,19 @@ BEGIN
         RAISE EXCEPTION 'role access label predecessor storage differs' USING ERRCODE='55000';
     END IF;
     FOR item IN SELECT * FROM (VALUES
-        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','ab892cefcaec22e70586c01399b317c68b8db0a497e0ec19b7185cb8fd8206ed','5614eacbed2ee7b8b2e60173f5b4f310ab218543fb9ca79ce48b069f67296ad1',$edits$[
+        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','e1f668547c9de9bb392bdaeb5118d4df8ce0120064b68605c479b21ca3fb199c','64ae34499663c5bed99534d8e7c837c428057c65d5fd970238639fe33b1c85b0',$edits$[
  [
-  "71946e0663a93fd7a89724aaf690813e3dfa2a36b419bdcdfe4cde3453203de2",
-  "6ff9b8a9449db4783991b5b46d4228e73fcce8b043484d855bb84c5406557dd7"
+  "e10ccf8fd1003e191b239dd422039badec6d983ea54a6f4288ff363b2394841d",
+  "cc18831b3551e2f6ab6ce611a86c8f4fab2d91b47d421b802151d30f0c00f5db"
  ]
 ]$edits$::jsonb),
-        ('_authority_metadata_user_exports_v1(oid,boolean)','71946e0663a93fd7a89724aaf690813e3dfa2a36b419bdcdfe4cde3453203de2','6ff9b8a9449db4783991b5b46d4228e73fcce8b043484d855bb84c5406557dd7',$edits$[
+        ('_authority_metadata_user_exports_v1(oid,boolean)','e10ccf8fd1003e191b239dd422039badec6d983ea54a6f4288ff363b2394841d','cc18831b3551e2f6ab6ce611a86c8f4fab2d91b47d421b802151d30f0c00f5db',$edits$[
  [
   "48f44cd8eadf1007eae45239697420115bec4d556aa17692f3c246459799b28b",
   "739b43651166bb179e5114b74fe458a50fd20f6d014b360eb86deb6fa38082cd"
  ]
 ]$edits$::jsonb),
-        ('authority_metadata_service_account_access_label_ready_v1()','1e11f0aa7e93db21e334991f518ee09cb29ed3bfd261414504f09e51dc974c66','ac7902b163e2b5004e3c36db819fb601d0cb49b87ed37504e1083afaa6832e6f',$edits$[
+        ('authority_metadata_service_account_access_label_ready_v1()','87a4a3cfc0e8808974f01c188b0de99fcb9fcb53f46c7336f55bee0f73e0595e','d2fc73dab44368e9bdad0f60767ff47ddefcda8699395b2a0b44054edf5b6f00',$edits$[
  [
   "48f44cd8eadf1007eae45239697420115bec4d556aa17692f3c246459799b28b",
   "739b43651166bb179e5114b74fe458a50fd20f6d014b360eb86deb6fa38082cd"

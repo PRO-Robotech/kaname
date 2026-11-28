@@ -79,26 +79,26 @@ BEGIN
   RAISE EXCEPTION 'registration storage requires a signed write program' USING ERRCODE='42501';
  END IF;
  -- В NULL-ветке producer выполнены только private consumer reads;$change$))),
- ('_authority_crud_storage_v3()','b7933988bf5f583e2b70deb507b5901fa5b32efae4d4e1a34013207939552a09',
-  '45fc401c648d745f1d55630cb641de6044a42a7eeef2c47f91cb8aea6a12575e',jsonb_build_array(
+ ('_authority_crud_storage_v3()','0bbab5af5f3ff9a205a0552b801972cc059d1e124a9f7e9ef27a47242ac984b2',
+  '9a3f043e47cebeafa84e1aff330a1b4c4d804fcafb13dca50867025be1a04b10',jsonb_build_array(
   jsonb_build_array($change$a25e9040ececc5c5312410cf0212b25f35e4a9e1ee22f1ff7dc4386f47772f52$change$,$change$210edfbfd20748e3c006b5b6b800626cd230dc169bbf873bd73ac9d1089b5135$change$),
   jsonb_build_array($change$7608e2d0a1b1ce2bb11182a349150e5369e2bd97c5fb8abc3da84b3d2e0c229a$change$,$change$045e79b520dac37f179f133a8f93bca7d29dd0e29a38db5dea469c8327d071e7$change$))),
- ('_authority_full_contract_storage_v3()','7bf77be1b69d86af51047fdc9be0c7eaa84e51937ac7e063ab92157b5db62ae1',
-  '8554f1bb29c0c7ede7a07ee64cce142cc7c80451819640e4e534ee7ff07afa79',jsonb_build_array(
+ ('_authority_full_contract_storage_v3()','8d8590d710776fc8175be2a8f3de7e5757fe084fa4e1d0c4193d2d794f2976fd',
+  '022571e0127933e187faff31f3ed037ce0cd15111c5d6e01fb91aaff6112f5a9',jsonb_build_array(
   jsonb_build_array($change$31f886d6383f4c3cad7ab15e24094cdd31f4a3e8a35171ad4dea9ce18ec914a7$change$,$change$8203ddb9d6c44eacdc96c360c4ec40fa3e0e8789ea402f538f2b40030b4f5a60$change$),
   jsonb_build_array($change$7608e2d0a1b1ce2bb11182a349150e5369e2bd97c5fb8abc3da84b3d2e0c229a$change$,$change$045e79b520dac37f179f133a8f93bca7d29dd0e29a38db5dea469c8327d071e7$change$),
-  jsonb_build_array($change$b7933988bf5f583e2b70deb507b5901fa5b32efae4d4e1a34013207939552a09$change$,$change$45fc401c648d745f1d55630cb641de6044a42a7eeef2c47f91cb8aea6a12575e$change$))),
- ('authority_metadata_service_account_access_label_ready_v1()','17637c012fe75dbb215825dd6be7084eb112ef9be95370e8a591c63d65cd5bae',
-  'd676ccf2db456626e1b8911433f446c1101c932e582e6c46967929157416a3b7',jsonb_build_array(
+  jsonb_build_array($change$0bbab5af5f3ff9a205a0552b801972cc059d1e124a9f7e9ef27a47242ac984b2$change$,$change$9a3f043e47cebeafa84e1aff330a1b4c4d804fcafb13dca50867025be1a04b10$change$))),
+ ('authority_metadata_service_account_access_label_ready_v1()','f895952847253de68de8467519cd4a3175429bf4d59ead11ba614ad3f88dc1af',
+  '3c7b5117228fc3f1185fe6c704000c0a4870a895ef92c2cdede14436d28cd65d',jsonb_build_array(
   jsonb_build_array($change$31f886d6383f4c3cad7ab15e24094cdd31f4a3e8a35171ad4dea9ce18ec914a7$change$,$change$8203ddb9d6c44eacdc96c360c4ec40fa3e0e8789ea402f538f2b40030b4f5a60$change$),
-  jsonb_build_array($change$b7933988bf5f583e2b70deb507b5901fa5b32efae4d4e1a34013207939552a09$change$,$change$45fc401c648d745f1d55630cb641de6044a42a7eeef2c47f91cb8aea6a12575e$change$),
-  jsonb_build_array($change$7bf77be1b69d86af51047fdc9be0c7eaa84e51937ac7e063ab92157b5db62ae1$change$,$change$8554f1bb29c0c7ede7a07ee64cce142cc7c80451819640e4e534ee7ff07afa79$change$))),
- ('_authority_metadata_user_exports_v1(oid,boolean)','fb9ce1bdcef4e3edd376a463fc40b6a59dad987cf07ec5e085d455de8114ce53',
-  'f0d7d6421512682c69f32a81f075bb04ed09e2a6c251262b63cd92c9ccc16bbf',jsonb_build_array(
-  jsonb_build_array($change$7bf77be1b69d86af51047fdc9be0c7eaa84e51937ac7e063ab92157b5db62ae1$change$,$change$8554f1bb29c0c7ede7a07ee64cce142cc7c80451819640e4e534ee7ff07afa79$change$))),
- ('authority_metadata_user_install_v1(regrole,regrole,boolean)','6442783abace9a2f9d045abea423a5b41baa77ba9d12b62da5ef688a58aedd24',
-  'e96abd7363e52e3a260a7c866876d9c0bd92eda926e8f4296060df38ed024379',jsonb_build_array(
-  jsonb_build_array($change$fb9ce1bdcef4e3edd376a463fc40b6a59dad987cf07ec5e085d455de8114ce53$change$,$change$f0d7d6421512682c69f32a81f075bb04ed09e2a6c251262b63cd92c9ccc16bbf$change$)))
+  jsonb_build_array($change$0bbab5af5f3ff9a205a0552b801972cc059d1e124a9f7e9ef27a47242ac984b2$change$,$change$9a3f043e47cebeafa84e1aff330a1b4c4d804fcafb13dca50867025be1a04b10$change$),
+  jsonb_build_array($change$8d8590d710776fc8175be2a8f3de7e5757fe084fa4e1d0c4193d2d794f2976fd$change$,$change$022571e0127933e187faff31f3ed037ce0cd15111c5d6e01fb91aaff6112f5a9$change$))),
+ ('_authority_metadata_user_exports_v1(oid,boolean)','4669ed7a0db3982e9f7f59e9d2d62dcc218e88293e2a73ef737bce9e8320534a',
+  '32b1260ceb7e36857960dc7e63947ee7db11b3afbea5912207b95b34fb6797a3',jsonb_build_array(
+  jsonb_build_array($change$8d8590d710776fc8175be2a8f3de7e5757fe084fa4e1d0c4193d2d794f2976fd$change$,$change$022571e0127933e187faff31f3ed037ce0cd15111c5d6e01fb91aaff6112f5a9$change$))),
+ ('authority_metadata_user_install_v1(regrole,regrole,boolean)','4a312118d047044f54d2222808d7ffb070f9b2559328292cc2c81a705e5c57f7',
+  'c326c0002079ff4ea34762e75f8929d823159595e844095e2cd4daf09f5c2b53',jsonb_build_array(
+  jsonb_build_array($change$4669ed7a0db3982e9f7f59e9d2d62dcc218e88293e2a73ef737bce9e8320534a$change$,$change$32b1260ceb7e36857960dc7e63947ee7db11b3afbea5912207b95b34fb6797a3$change$)))
  ) AS expected(signature,prior,installed,changes) LOOP
   target:=to_regprocedure('kaname.'||item.signature);
   SELECT p.prosrc,pg_get_functiondef(p.oid) INTO STRICT original,definition
@@ -208,26 +208,26 @@ BEGIN
   RAISE EXCEPTION 'registration storage requires a signed write program' USING ERRCODE='42501';
  END IF;
  -- В NULL-ветке producer выполнены только private consumer reads;$change$,$change$ -- В NULL-ветке producer выполнены только private consumer reads;$change$))),
- ('_authority_crud_storage_v3()','45fc401c648d745f1d55630cb641de6044a42a7eeef2c47f91cb8aea6a12575e',
-  'b7933988bf5f583e2b70deb507b5901fa5b32efae4d4e1a34013207939552a09',jsonb_build_array(
+ ('_authority_crud_storage_v3()','9a3f043e47cebeafa84e1aff330a1b4c4d804fcafb13dca50867025be1a04b10',
+  '0bbab5af5f3ff9a205a0552b801972cc059d1e124a9f7e9ef27a47242ac984b2',jsonb_build_array(
   jsonb_build_array($change$045e79b520dac37f179f133a8f93bca7d29dd0e29a38db5dea469c8327d071e7$change$,$change$7608e2d0a1b1ce2bb11182a349150e5369e2bd97c5fb8abc3da84b3d2e0c229a$change$),
   jsonb_build_array($change$210edfbfd20748e3c006b5b6b800626cd230dc169bbf873bd73ac9d1089b5135$change$,$change$a25e9040ececc5c5312410cf0212b25f35e4a9e1ee22f1ff7dc4386f47772f52$change$))),
- ('_authority_full_contract_storage_v3()','8554f1bb29c0c7ede7a07ee64cce142cc7c80451819640e4e534ee7ff07afa79',
-  '7bf77be1b69d86af51047fdc9be0c7eaa84e51937ac7e063ab92157b5db62ae1',jsonb_build_array(
-  jsonb_build_array($change$45fc401c648d745f1d55630cb641de6044a42a7eeef2c47f91cb8aea6a12575e$change$,$change$b7933988bf5f583e2b70deb507b5901fa5b32efae4d4e1a34013207939552a09$change$),
+ ('_authority_full_contract_storage_v3()','022571e0127933e187faff31f3ed037ce0cd15111c5d6e01fb91aaff6112f5a9',
+  '8d8590d710776fc8175be2a8f3de7e5757fe084fa4e1d0c4193d2d794f2976fd',jsonb_build_array(
+  jsonb_build_array($change$9a3f043e47cebeafa84e1aff330a1b4c4d804fcafb13dca50867025be1a04b10$change$,$change$0bbab5af5f3ff9a205a0552b801972cc059d1e124a9f7e9ef27a47242ac984b2$change$),
   jsonb_build_array($change$045e79b520dac37f179f133a8f93bca7d29dd0e29a38db5dea469c8327d071e7$change$,$change$7608e2d0a1b1ce2bb11182a349150e5369e2bd97c5fb8abc3da84b3d2e0c229a$change$),
   jsonb_build_array($change$8203ddb9d6c44eacdc96c360c4ec40fa3e0e8789ea402f538f2b40030b4f5a60$change$,$change$31f886d6383f4c3cad7ab15e24094cdd31f4a3e8a35171ad4dea9ce18ec914a7$change$))),
- ('authority_metadata_service_account_access_label_ready_v1()','d676ccf2db456626e1b8911433f446c1101c932e582e6c46967929157416a3b7',
-  '17637c012fe75dbb215825dd6be7084eb112ef9be95370e8a591c63d65cd5bae',jsonb_build_array(
-  jsonb_build_array($change$8554f1bb29c0c7ede7a07ee64cce142cc7c80451819640e4e534ee7ff07afa79$change$,$change$7bf77be1b69d86af51047fdc9be0c7eaa84e51937ac7e063ab92157b5db62ae1$change$),
-  jsonb_build_array($change$45fc401c648d745f1d55630cb641de6044a42a7eeef2c47f91cb8aea6a12575e$change$,$change$b7933988bf5f583e2b70deb507b5901fa5b32efae4d4e1a34013207939552a09$change$),
+ ('authority_metadata_service_account_access_label_ready_v1()','3c7b5117228fc3f1185fe6c704000c0a4870a895ef92c2cdede14436d28cd65d',
+  'f895952847253de68de8467519cd4a3175429bf4d59ead11ba614ad3f88dc1af',jsonb_build_array(
+  jsonb_build_array($change$022571e0127933e187faff31f3ed037ce0cd15111c5d6e01fb91aaff6112f5a9$change$,$change$8d8590d710776fc8175be2a8f3de7e5757fe084fa4e1d0c4193d2d794f2976fd$change$),
+  jsonb_build_array($change$9a3f043e47cebeafa84e1aff330a1b4c4d804fcafb13dca50867025be1a04b10$change$,$change$0bbab5af5f3ff9a205a0552b801972cc059d1e124a9f7e9ef27a47242ac984b2$change$),
   jsonb_build_array($change$8203ddb9d6c44eacdc96c360c4ec40fa3e0e8789ea402f538f2b40030b4f5a60$change$,$change$31f886d6383f4c3cad7ab15e24094cdd31f4a3e8a35171ad4dea9ce18ec914a7$change$))),
- ('_authority_metadata_user_exports_v1(oid,boolean)','f0d7d6421512682c69f32a81f075bb04ed09e2a6c251262b63cd92c9ccc16bbf',
-  'fb9ce1bdcef4e3edd376a463fc40b6a59dad987cf07ec5e085d455de8114ce53',jsonb_build_array(
-  jsonb_build_array($change$8554f1bb29c0c7ede7a07ee64cce142cc7c80451819640e4e534ee7ff07afa79$change$,$change$7bf77be1b69d86af51047fdc9be0c7eaa84e51937ac7e063ab92157b5db62ae1$change$))),
- ('authority_metadata_user_install_v1(regrole,regrole,boolean)','e96abd7363e52e3a260a7c866876d9c0bd92eda926e8f4296060df38ed024379',
-  '6442783abace9a2f9d045abea423a5b41baa77ba9d12b62da5ef688a58aedd24',jsonb_build_array(
-  jsonb_build_array($change$f0d7d6421512682c69f32a81f075bb04ed09e2a6c251262b63cd92c9ccc16bbf$change$,$change$fb9ce1bdcef4e3edd376a463fc40b6a59dad987cf07ec5e085d455de8114ce53$change$)))
+ ('_authority_metadata_user_exports_v1(oid,boolean)','32b1260ceb7e36857960dc7e63947ee7db11b3afbea5912207b95b34fb6797a3',
+  '4669ed7a0db3982e9f7f59e9d2d62dcc218e88293e2a73ef737bce9e8320534a',jsonb_build_array(
+  jsonb_build_array($change$022571e0127933e187faff31f3ed037ce0cd15111c5d6e01fb91aaff6112f5a9$change$,$change$8d8590d710776fc8175be2a8f3de7e5757fe084fa4e1d0c4193d2d794f2976fd$change$))),
+ ('authority_metadata_user_install_v1(regrole,regrole,boolean)','c326c0002079ff4ea34762e75f8929d823159595e844095e2cd4daf09f5c2b53',
+  '4a312118d047044f54d2222808d7ffb070f9b2559328292cc2c81a705e5c57f7',jsonb_build_array(
+  jsonb_build_array($change$32b1260ceb7e36857960dc7e63947ee7db11b3afbea5912207b95b34fb6797a3$change$,$change$4669ed7a0db3982e9f7f59e9d2d62dcc218e88293e2a73ef737bce9e8320534a$change$)))
  ) AS expected(signature,prior,installed,changes) LOOP
   target:=to_regprocedure('kaname.'||item.signature);
   SELECT p.prosrc,pg_get_functiondef(p.oid) INTO STRICT original,definition

@@ -177,7 +177,7 @@ jsonb_build_array($previous$ IF dotted='iam.group' THEN
   "root_type=''iam.accessBinding''::textORroot_type=''iam.role''::textORkaname."
  ]
 ]$edits$::jsonb),
-        ('_authority_crud_storage_v3()','0bb663c66a7c241a7a59bc959679ba3fd7540a86cbeeb720db7dd9d2cb561ca0','df78b485a4ec20b658131a4ab66ac591bd5ea03b97a820cb4b19e11657b10558',$edits$[
+        ('_authority_crud_storage_v3()','ce9b3104605a8080c139c0e941008bd2da7a0c68aa4227b4ac7b1402409764f7','127682e70ae2bfc6dfbc585cf0eec0bd187e8a1812a59574f382d495af76dce0',$edits$[
  [
   "5a4e9031de01679dabfe9d17953d90dce60ecb97fd063b221bae904aac703b91",
   "f43c5b33e7fda4234416f44b4961f83fded1709146ef822b826a187818b70bfe"
@@ -215,27 +215,27 @@ jsonb_build_array($previous$ IF dotted='iam.group' THEN
   "463aba837612beaf9969fc9bb0fbb15752c72704a7bc1b5d920a18d66f772808"
  ]
 ]$edits$::jsonb),
-        ('_authority_full_contract_storage_v3()','3d72cfdc21acb750b261e5adbcb6e6f547196b7b9027685e6fa5f4e970ceea5f','348d3a09cd4b8ccfe7d9de85c2465806f68734080dbbd055b853c24b099a238a',$edits$[
+        ('_authority_full_contract_storage_v3()','1f8a14f5b5ef00055838d1e5c9317efab0175a18acc199f4f9f423016c4de62a','8d2495264d62a9e7ce30fa6e09953f5e8e985999bd8bdf74111e951f939837bc',$edits$[
  [
   "13c938370694db32daf039ab53cf725bd1e4396ae1cc4d346ddc4621517ac4dc",
   "a833fee01a85e6d6b91d5f78e1fccb225e2cc4c2c743e653005c70298ba8393d"
  ],
  [
-  "0bb663c66a7c241a7a59bc959679ba3fd7540a86cbeeb720db7dd9d2cb561ca0",
-  "df78b485a4ec20b658131a4ab66ac591bd5ea03b97a820cb4b19e11657b10558"
+  "ce9b3104605a8080c139c0e941008bd2da7a0c68aa4227b4ac7b1402409764f7",
+  "127682e70ae2bfc6dfbc585cf0eec0bd187e8a1812a59574f382d495af76dce0"
  ]
 ]$edits$::jsonb),
-        ('_authority_metadata_user_exports_v1(oid,boolean)','83e2a73f1726d30f19caca8713bfbcd917e511cfa94fded0ececd5dcc004d84f','888278327db79ba1f5bdd44ee9abaaaae29ffe74df77605d05fb47ba4f4de75a',$edits$[
+        ('_authority_metadata_user_exports_v1(oid,boolean)','94b75fb86fc5e088e779d90438a3d36fde6cd54d7443d63267d554cc2f3011fa','bcae61b8ca663618ba4a4ee442d66e19a9877104c6b987a1d971da428a18c21d',$edits$[
  [
   "13c938370694db32daf039ab53cf725bd1e4396ae1cc4d346ddc4621517ac4dc",
   "a833fee01a85e6d6b91d5f78e1fccb225e2cc4c2c743e653005c70298ba8393d"
  ],
  [
-  "3d72cfdc21acb750b261e5adbcb6e6f547196b7b9027685e6fa5f4e970ceea5f",
-  "348d3a09cd4b8ccfe7d9de85c2465806f68734080dbbd055b853c24b099a238a"
+  "1f8a14f5b5ef00055838d1e5c9317efab0175a18acc199f4f9f423016c4de62a",
+  "8d2495264d62a9e7ce30fa6e09953f5e8e985999bd8bdf74111e951f939837bc"
  ]
 ]$edits$::jsonb),
-        ('authority_metadata_service_account_access_label_ready_v1()','fa313ff667689cc090eab3561583c8a97b70f76e2857784c0e97b041113a8734','22ac4d38ac626357ba876c05c047638793efd94071fd1971209d275d9346c90c',$edits$[
+        ('authority_metadata_service_account_access_label_ready_v1()','ac0cf6f6fccfad0addafff2fe32c04b5ab42c798218e1ba3919d23ad6a6c59df','20f066c11a56e9934a34629dd4f25190af8193aa796fa02587080944f79a974f',$edits$[
  [
   "5a4e9031de01679dabfe9d17953d90dce60ecb97fd063b221bae904aac703b91",
   "f43c5b33e7fda4234416f44b4961f83fded1709146ef822b826a187818b70bfe"
@@ -261,14 +261,14 @@ jsonb_build_array($previous$ IF dotted='iam.group' THEN
   "a833fee01a85e6d6b91d5f78e1fccb225e2cc4c2c743e653005c70298ba8393d"
  ],
  [
-  "0bb663c66a7c241a7a59bc959679ba3fd7540a86cbeeb720db7dd9d2cb561ca0",
-  "df78b485a4ec20b658131a4ab66ac591bd5ea03b97a820cb4b19e11657b10558"
+  "ce9b3104605a8080c139c0e941008bd2da7a0c68aa4227b4ac7b1402409764f7",
+  "127682e70ae2bfc6dfbc585cf0eec0bd187e8a1812a59574f382d495af76dce0"
  ]
 ]$edits$::jsonb),
-        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','215849b72be38a7890422a49d20b0ec5816ed3f55e752d77d9a8013123d077e7','a23735af51322ee3dc1468b43075f9a3044a9e16fac293c396f087458141bdef',$edits$[
+        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','2d4492e369f8aef79a04fcf529041b8d6944e9a1abd71e0e4d64b24ffef0de2e','18001b2bf1b34963321c13a81a0f67d3c37ec425a2c5c5aa2bb5cff89aac15cc',$edits$[
  [
-  "83e2a73f1726d30f19caca8713bfbcd917e511cfa94fded0ececd5dcc004d84f",
-  "888278327db79ba1f5bdd44ee9abaaaae29ffe74df77605d05fb47ba4f4de75a"
+  "94b75fb86fc5e088e779d90438a3d36fde6cd54d7443d63267d554cc2f3011fa",
+  "bcae61b8ca663618ba4a4ee442d66e19a9877104c6b987a1d971da428a18c21d"
  ]
 ]$edits$::jsonb)
     ) AS x(signature,prior,installed,edits) LOOP
@@ -332,16 +332,16 @@ DO $role_storage$
 DECLARE item record; fn regprocedure; original text; body text; definition text; marker text; pair jsonb;
 BEGIN
     FOR item IN SELECT * FROM (VALUES
-        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','a23735af51322ee3dc1468b43075f9a3044a9e16fac293c396f087458141bdef','215849b72be38a7890422a49d20b0ec5816ed3f55e752d77d9a8013123d077e7',$edits$[
+        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','18001b2bf1b34963321c13a81a0f67d3c37ec425a2c5c5aa2bb5cff89aac15cc','2d4492e369f8aef79a04fcf529041b8d6944e9a1abd71e0e4d64b24ffef0de2e',$edits$[
  [
-  "888278327db79ba1f5bdd44ee9abaaaae29ffe74df77605d05fb47ba4f4de75a",
-  "83e2a73f1726d30f19caca8713bfbcd917e511cfa94fded0ececd5dcc004d84f"
+  "bcae61b8ca663618ba4a4ee442d66e19a9877104c6b987a1d971da428a18c21d",
+  "94b75fb86fc5e088e779d90438a3d36fde6cd54d7443d63267d554cc2f3011fa"
  ]
 ]$edits$::jsonb),
-        ('authority_metadata_service_account_access_label_ready_v1()','22ac4d38ac626357ba876c05c047638793efd94071fd1971209d275d9346c90c','fa313ff667689cc090eab3561583c8a97b70f76e2857784c0e97b041113a8734',$edits$[
+        ('authority_metadata_service_account_access_label_ready_v1()','20f066c11a56e9934a34629dd4f25190af8193aa796fa02587080944f79a974f','ac0cf6f6fccfad0addafff2fe32c04b5ab42c798218e1ba3919d23ad6a6c59df',$edits$[
  [
-  "df78b485a4ec20b658131a4ab66ac591bd5ea03b97a820cb4b19e11657b10558",
-  "0bb663c66a7c241a7a59bc959679ba3fd7540a86cbeeb720db7dd9d2cb561ca0"
+  "127682e70ae2bfc6dfbc585cf0eec0bd187e8a1812a59574f382d495af76dce0",
+  "ce9b3104605a8080c139c0e941008bd2da7a0c68aa4227b4ac7b1402409764f7"
  ],
  [
   "a833fee01a85e6d6b91d5f78e1fccb225e2cc4c2c743e653005c70298ba8393d",
@@ -368,27 +368,27 @@ BEGIN
   "5a4e9031de01679dabfe9d17953d90dce60ecb97fd063b221bae904aac703b91"
  ]
 ]$edits$::jsonb),
-        ('_authority_metadata_user_exports_v1(oid,boolean)','888278327db79ba1f5bdd44ee9abaaaae29ffe74df77605d05fb47ba4f4de75a','83e2a73f1726d30f19caca8713bfbcd917e511cfa94fded0ececd5dcc004d84f',$edits$[
+        ('_authority_metadata_user_exports_v1(oid,boolean)','bcae61b8ca663618ba4a4ee442d66e19a9877104c6b987a1d971da428a18c21d','94b75fb86fc5e088e779d90438a3d36fde6cd54d7443d63267d554cc2f3011fa',$edits$[
  [
-  "348d3a09cd4b8ccfe7d9de85c2465806f68734080dbbd055b853c24b099a238a",
-  "3d72cfdc21acb750b261e5adbcb6e6f547196b7b9027685e6fa5f4e970ceea5f"
+  "8d2495264d62a9e7ce30fa6e09953f5e8e985999bd8bdf74111e951f939837bc",
+  "1f8a14f5b5ef00055838d1e5c9317efab0175a18acc199f4f9f423016c4de62a"
  ],
  [
   "a833fee01a85e6d6b91d5f78e1fccb225e2cc4c2c743e653005c70298ba8393d",
   "13c938370694db32daf039ab53cf725bd1e4396ae1cc4d346ddc4621517ac4dc"
  ]
 ]$edits$::jsonb),
-        ('_authority_full_contract_storage_v3()','348d3a09cd4b8ccfe7d9de85c2465806f68734080dbbd055b853c24b099a238a','3d72cfdc21acb750b261e5adbcb6e6f547196b7b9027685e6fa5f4e970ceea5f',$edits$[
+        ('_authority_full_contract_storage_v3()','8d2495264d62a9e7ce30fa6e09953f5e8e985999bd8bdf74111e951f939837bc','1f8a14f5b5ef00055838d1e5c9317efab0175a18acc199f4f9f423016c4de62a',$edits$[
  [
-  "df78b485a4ec20b658131a4ab66ac591bd5ea03b97a820cb4b19e11657b10558",
-  "0bb663c66a7c241a7a59bc959679ba3fd7540a86cbeeb720db7dd9d2cb561ca0"
+  "127682e70ae2bfc6dfbc585cf0eec0bd187e8a1812a59574f382d495af76dce0",
+  "ce9b3104605a8080c139c0e941008bd2da7a0c68aa4227b4ac7b1402409764f7"
  ],
  [
   "a833fee01a85e6d6b91d5f78e1fccb225e2cc4c2c743e653005c70298ba8393d",
   "13c938370694db32daf039ab53cf725bd1e4396ae1cc4d346ddc4621517ac4dc"
  ]
 ]$edits$::jsonb),
-        ('_authority_crud_storage_v3()','df78b485a4ec20b658131a4ab66ac591bd5ea03b97a820cb4b19e11657b10558','0bb663c66a7c241a7a59bc959679ba3fd7540a86cbeeb720db7dd9d2cb561ca0',$edits$[
+        ('_authority_crud_storage_v3()','127682e70ae2bfc6dfbc585cf0eec0bd187e8a1812a59574f382d495af76dce0','ce9b3104605a8080c139c0e941008bd2da7a0c68aa4227b4ac7b1402409764f7',$edits$[
  [
   "463aba837612beaf9969fc9bb0fbb15752c72704a7bc1b5d920a18d66f772808",
   "033651ed58cbe291e7e3422df34b63383e473f1bbf0a5ee88a13c3a0288dc302"

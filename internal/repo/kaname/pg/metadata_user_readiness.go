@@ -24,10 +24,10 @@ WITH root AS (
          '9886259fc2bb278e7bae5123f5df0ae56ddf4f1bb8220ad8e2edb03e71a98ddd',
          'pg_catalog.bool', NULL::text[], true, 's'),
         ('kaname._authority_metadata_user_exports_v1(oid,boolean)',
-         '225dcc8e9896a4b01c19fac27af46529b1b1717f5055f910caf1ef60c68d3d39',
+         '0422d846b4188ccacf5e57f10d2954c34a984cef69d3c31433ba59e916f29081',
          'pg_catalog.regprocedure[]', ARRAY['p_executor','p_installed'], false, 's'),
         ('kaname.authority_metadata_user_install_v1(regrole,regrole,boolean)',
-         '78c6a9eac591221b303c56f9325596751f46f95133f4ed06bc5647773f8aa36f',
+         '32811d73f4b8cd6fe26f59121c5f6e272853e9f12a93f94b53aa1e3f5256a08e',
          'pg_catalog.void', ARRAY['p_runtime','p_executor','p_enable'], false, 'v')
 ), verified AS (
     SELECT p.oid

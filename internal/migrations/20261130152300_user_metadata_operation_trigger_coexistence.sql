@@ -112,8 +112,8 @@ BEGIN
          jsonb_build_array(
             jsonb_build_array(two_guards,strict_manifest))),
         ('_authority_metadata_user_exports_v1(oid,boolean)',
-         'f3194d8989c902b60e58be6fdbc6c0620a03d747ccf0473c7bf9b2262088d29a',
-         'ccc9878439031361faf63c24b8664cf7b4509635fba26dccc49eb9e0c5d929df',
+         '20f9003c4afc5757f04616cb618ab4b3cb5bb56373a1f4ae52406e7e9b0fb787',
+         '3b59a3dd8d81687b825b74897017bfd5b676a82ece485a97fa695955a5dbdb61',
          jsonb_build_array(
             jsonb_build_array($prior$fd3bec23fd73e58697dad2668375cb0eb22a02dd06636d83d5fe5c0a85ecf41c$prior$,$next$0bc08126ff349e9997c300041e0f9cab3aee4359fe0c6ba105dde3af3a22933a$next$),
             jsonb_build_array($prior$402b06e4819a8714f734afe01aefa3450d2ee65e8d635a42d30fd24faeb799fc$prior$,$next$bf8df40d81e105dda2fac3e1960fe1630cd5cd72e5af6535aee3c967582742fd$next$),
@@ -127,10 +127,10 @@ BEGIN
             jsonb_build_array($prior$    RETURN exports;$prior$,$next$    IF kaname._authority_metadata_user_operation_triggers_v1() IS DISTINCT FROM true THEN RETURN NULL; END IF;
     RETURN exports;$next$))),
         ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
-         '265e382cd55a01e20a9096f5fbe557040e9aff1ef93e76d4693fd4ffc48f358e',
-         '7d0e3420ccef11f5b61a4a21d8043080042eaa28182c412dc3242527e04f941e',
+         '1aa90dc92fac38e12811f1c8e1d108dfb2083b1ea50269cc0a7f74ae7c29502a',
+         '90cb4b9fb0c0ba4c23e3032ec3b626818cc43e83928ec113eff55e0d5ad26cb0',
          jsonb_build_array(
-            jsonb_build_array($prior$f3194d8989c902b60e58be6fdbc6c0620a03d747ccf0473c7bf9b2262088d29a$prior$,$next$ccc9878439031361faf63c24b8664cf7b4509635fba26dccc49eb9e0c5d929df$next$)))
+            jsonb_build_array($prior$20f9003c4afc5757f04616cb618ab4b3cb5bb56373a1f4ae52406e7e9b0fb787$prior$,$next$3b59a3dd8d81687b825b74897017bfd5b676a82ece485a97fa695955a5dbdb61$next$)))
     ) AS changes(signature,prior,installed,edits) LOOP
         fn:=to_regprocedure('kaname.'||patch.signature);
         SELECT p.prosrc,pg_get_functiondef(p.oid) INTO STRICT original,definition
@@ -182,13 +182,13 @@ DECLARE
 BEGIN
     FOR patch IN SELECT * FROM (VALUES
         ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
-         '7d0e3420ccef11f5b61a4a21d8043080042eaa28182c412dc3242527e04f941e',
-         '265e382cd55a01e20a9096f5fbe557040e9aff1ef93e76d4693fd4ffc48f358e',
+         '90cb4b9fb0c0ba4c23e3032ec3b626818cc43e83928ec113eff55e0d5ad26cb0',
+         '1aa90dc92fac38e12811f1c8e1d108dfb2083b1ea50269cc0a7f74ae7c29502a',
          jsonb_build_array(
-            jsonb_build_array($prior$ccc9878439031361faf63c24b8664cf7b4509635fba26dccc49eb9e0c5d929df$prior$,$next$f3194d8989c902b60e58be6fdbc6c0620a03d747ccf0473c7bf9b2262088d29a$next$))),
+            jsonb_build_array($prior$3b59a3dd8d81687b825b74897017bfd5b676a82ece485a97fa695955a5dbdb61$prior$,$next$20f9003c4afc5757f04616cb618ab4b3cb5bb56373a1f4ae52406e7e9b0fb787$next$))),
         ('_authority_metadata_user_exports_v1(oid,boolean)',
-         'ccc9878439031361faf63c24b8664cf7b4509635fba26dccc49eb9e0c5d929df',
-         'f3194d8989c902b60e58be6fdbc6c0620a03d747ccf0473c7bf9b2262088d29a',
+         '3b59a3dd8d81687b825b74897017bfd5b676a82ece485a97fa695955a5dbdb61',
+         '20f9003c4afc5757f04616cb618ab4b3cb5bb56373a1f4ae52406e7e9b0fb787',
          jsonb_build_array(
             jsonb_build_array($prior$    IF kaname._authority_metadata_user_operation_triggers_v1() IS DISTINCT FROM true THEN RETURN NULL; END IF;
     RETURN exports;$prior$,$next$    RETURN exports;$next$),

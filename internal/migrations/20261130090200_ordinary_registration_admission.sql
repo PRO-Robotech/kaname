@@ -114,8 +114,8 @@ BEGIN
    ["  'authority_resource_publication_apply_v1(jsonb,timestamptz,text,integer,integer)'", "  'authority_resource_publication_apply_v1(jsonb,timestamptz,text,integer,integer)',\n  '_authority_ordinary_registration_prepare_v1(text,text[],jsonb,text,text,text,jsonb,jsonb,integer,integer,oid,text)',\n  '_authority_ordinary_registration_clock_v1(jsonb,integer,integer)',\n  'authority_resource_ordinary_registration_apply_v1(jsonb,timestamptz,text,integer,integer)',\n  'authority_resource_ordinary_registration_ready_v1(oid,text)'"]
   ]$changes$::jsonb),
  ('_authority_crud_storage_v3()',
-  '750c64f5abbe7b4133d3d28b6e71299a11e1e90ef299f3226d6de60ec4422a0e',
-  '76501225a2c8f7c751896d73ad99df71e8f19c8843c93620b567f151ca303f12',
+  '038bcb9c121b841064ec8e835853a220d7b5f0702a4af5b36ee7331b91685d36',
+  'da395b3e8252d52a6cbc61c977765080af366a35cb78f304ec915cf1438d0036',
   $changes$[
    ["b866035ecb28d8f0fdc5106324ef23257fb71d7731e6f18ae61a8fecf11887c2", "832f7d3b0af051166c864f9d969032b72f992ce5f850d22b184728b2d0baa966"],
    ["b292cf8ca2f96941afa26e5f93faa02ad3f1cc3cf5625025b4f4f5783a460b43", "3a607776f7440dfa5ac4b78ec9d9176714f5b77b6f98dd00cb5bccb7581e1684"],
@@ -128,29 +128,29 @@ BEGIN
    ["\n  ('_authority_resource_publication_expands_v1(jsonb,jsonb,jsonb)'", "\n  ('_authority_ordinary_registration_runtime_oid_v1(jsonb,text)','oid',2,ARRAY['p_proof','p_phase']),\n  ('_authority_ordinary_registration_neutral_v1(jsonb,jsonb,jsonb)','boolean',3,ARRAY['p_before','p_program','p_physical']),\n  ('_authority_ordinary_registration_held_program_v1(jsonb,integer)','jsonb',2,ARRAY['p_intent','p_rows']),\n  ('_authority_ordinary_registration_prepare_v1(text,text[],jsonb,text,text,text,jsonb,jsonb,integer,integer,oid,text)','jsonb',12,ARRAY['p_mode','p_accounts','p_refs','p_model','p_catalog','p_projector','p_envelope','p_population','p_rows','p_reads','p_runtime','p_runtime_name']),\n  ('_authority_ordinary_registration_clock_v1(jsonb,integer,integer)','jsonb',3,ARRAY['p_intent','p_rows','p_reads']),\n  ('_authority_ordinary_registration_body_v1(jsonb,timestamptz,text,integer,integer)','jsonb',5,ARRAY['p_intent','p_decision_at','p_actor','p_rows','p_reads']),\n  ('authority_resource_ordinary_registration_apply_v1(jsonb,timestamptz,text,integer,integer)','jsonb',5,ARRAY['p_intent','p_decision_at','p_actor','p_rows','p_reads']),\n  ('authority_resource_ordinary_registration_ready_v1(oid,text)','boolean',2,ARRAY['p_runtime','p_runtime_name']),\n  ('_authority_resource_publication_expands_v1(jsonb,jsonb,jsonb)'"]
   ]$changes$::jsonb),
  ('_authority_full_contract_storage_v3()',
-  'a7ab9b5c4c0969b96b37b16efe70d4420d64e48fcaa84216278a56bb8464e32d',
-  '911761da76aa3701149449fc5399cfab72322d6ec11c8e5c463d8718307d15ae',
+  'e07c79f3b791f501c634e005e5d90f1641c4c9f9321270af9297390f358b10fb',
+  '61e2c9ad9dee371c8bde01e471b1ae339b3fd2636d970aab81a54314c40b4fb2',
   $changes$[
-   ["750c64f5abbe7b4133d3d28b6e71299a11e1e90ef299f3226d6de60ec4422a0e", "76501225a2c8f7c751896d73ad99df71e8f19c8843c93620b567f151ca303f12"]
+   ["038bcb9c121b841064ec8e835853a220d7b5f0702a4af5b36ee7331b91685d36", "da395b3e8252d52a6cbc61c977765080af366a35cb78f304ec915cf1438d0036"]
   ]$changes$::jsonb),
  ('authority_metadata_service_account_access_label_ready_v1()',
-  'b271ba1986ba27892bc6784f06898a8b88e1828693fced7828987318b3b73080',
-  '43c2f7636c85af9394219a52384d00534fe1fc68b28af1625489044def76c91d',
+  'f7dc41adbf16f3913d8160b6ad261a26059919cdac85e732c43429d60528b608',
+  '06523245bb80683f1dcda6c35ae9be35cc6cd1b11595bf33d3220f4c270d6082',
   $changes$[
-   ["750c64f5abbe7b4133d3d28b6e71299a11e1e90ef299f3226d6de60ec4422a0e", "76501225a2c8f7c751896d73ad99df71e8f19c8843c93620b567f151ca303f12"],
-   ["a7ab9b5c4c0969b96b37b16efe70d4420d64e48fcaa84216278a56bb8464e32d", "911761da76aa3701149449fc5399cfab72322d6ec11c8e5c463d8718307d15ae"]
+   ["038bcb9c121b841064ec8e835853a220d7b5f0702a4af5b36ee7331b91685d36", "da395b3e8252d52a6cbc61c977765080af366a35cb78f304ec915cf1438d0036"],
+   ["e07c79f3b791f501c634e005e5d90f1641c4c9f9321270af9297390f358b10fb", "61e2c9ad9dee371c8bde01e471b1ae339b3fd2636d970aab81a54314c40b4fb2"]
   ]$changes$::jsonb),
  ('_authority_metadata_user_exports_v1(oid,boolean)',
-  '395921404d86f36e4260f77f24c42d72ea7f779c2de82a56b636413a500adcb2',
-  '69ca343ac2d3ba2e6a5f4381e961577151c16badd5436ebc8fde2aaae0e17d98',
+  '737faa4d34dcf0b9a2320b98ad757e89e16a673a126c256fb4cf24c435922f15',
+  'be8b78f8d08df2d601b89f0f09246b3fd4ca026dcd7e070ae8f64500e7ea4a15',
   $changes$[
-   ["a7ab9b5c4c0969b96b37b16efe70d4420d64e48fcaa84216278a56bb8464e32d", "911761da76aa3701149449fc5399cfab72322d6ec11c8e5c463d8718307d15ae"]
+   ["e07c79f3b791f501c634e005e5d90f1641c4c9f9321270af9297390f358b10fb", "61e2c9ad9dee371c8bde01e471b1ae339b3fd2636d970aab81a54314c40b4fb2"]
   ]$changes$::jsonb),
  ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
-  'f052f25f2bb96793fcc674cfa20c1184d792d83f5bcfa9bff9805ccd1808b5b9',
-  'af04172f448eb4b87fac553384944b40e1e721e452fb06c754bb0196c67ea1e1',
+  'e4ce2ee82b21b53f9d5893fa799d04e95679e9bca04cb9ef036dbc23903a33d7',
+  '8da664b7962292cf62be5fafa4ba2b14c6122ca912cfb1355696b1e4aa9d2bf0',
   $changes$[
-   ["395921404d86f36e4260f77f24c42d72ea7f779c2de82a56b636413a500adcb2", "69ca343ac2d3ba2e6a5f4381e961577151c16badd5436ebc8fde2aaae0e17d98"]
+   ["737faa4d34dcf0b9a2320b98ad757e89e16a673a126c256fb4cf24c435922f15", "be8b78f8d08df2d601b89f0f09246b3fd4ca026dcd7e070ae8f64500e7ea4a15"]
   ]$changes$::jsonb)
  ) AS x(signature,prior,installed,edits) LOOP
   fn:=to_regprocedure('kaname.'||item.signature);
@@ -195,33 +195,33 @@ DECLARE item record; edit jsonb; fn regprocedure; original text; definition text
 BEGIN
  FOR item IN SELECT * FROM (VALUES
  ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
-  'af04172f448eb4b87fac553384944b40e1e721e452fb06c754bb0196c67ea1e1',
-  'f052f25f2bb96793fcc674cfa20c1184d792d83f5bcfa9bff9805ccd1808b5b9',
+  '8da664b7962292cf62be5fafa4ba2b14c6122ca912cfb1355696b1e4aa9d2bf0',
+  'e4ce2ee82b21b53f9d5893fa799d04e95679e9bca04cb9ef036dbc23903a33d7',
   $changes$[
-   ["69ca343ac2d3ba2e6a5f4381e961577151c16badd5436ebc8fde2aaae0e17d98", "395921404d86f36e4260f77f24c42d72ea7f779c2de82a56b636413a500adcb2"]
+   ["be8b78f8d08df2d601b89f0f09246b3fd4ca026dcd7e070ae8f64500e7ea4a15", "737faa4d34dcf0b9a2320b98ad757e89e16a673a126c256fb4cf24c435922f15"]
   ]$changes$::jsonb),
  ('_authority_metadata_user_exports_v1(oid,boolean)',
-  '69ca343ac2d3ba2e6a5f4381e961577151c16badd5436ebc8fde2aaae0e17d98',
-  '395921404d86f36e4260f77f24c42d72ea7f779c2de82a56b636413a500adcb2',
+  'be8b78f8d08df2d601b89f0f09246b3fd4ca026dcd7e070ae8f64500e7ea4a15',
+  '737faa4d34dcf0b9a2320b98ad757e89e16a673a126c256fb4cf24c435922f15',
   $changes$[
-   ["911761da76aa3701149449fc5399cfab72322d6ec11c8e5c463d8718307d15ae", "a7ab9b5c4c0969b96b37b16efe70d4420d64e48fcaa84216278a56bb8464e32d"]
+   ["61e2c9ad9dee371c8bde01e471b1ae339b3fd2636d970aab81a54314c40b4fb2", "e07c79f3b791f501c634e005e5d90f1641c4c9f9321270af9297390f358b10fb"]
   ]$changes$::jsonb),
  ('authority_metadata_service_account_access_label_ready_v1()',
-  '43c2f7636c85af9394219a52384d00534fe1fc68b28af1625489044def76c91d',
-  'b271ba1986ba27892bc6784f06898a8b88e1828693fced7828987318b3b73080',
+  '06523245bb80683f1dcda6c35ae9be35cc6cd1b11595bf33d3220f4c270d6082',
+  'f7dc41adbf16f3913d8160b6ad261a26059919cdac85e732c43429d60528b608',
   $changes$[
-   ["911761da76aa3701149449fc5399cfab72322d6ec11c8e5c463d8718307d15ae", "a7ab9b5c4c0969b96b37b16efe70d4420d64e48fcaa84216278a56bb8464e32d"],
-   ["76501225a2c8f7c751896d73ad99df71e8f19c8843c93620b567f151ca303f12", "750c64f5abbe7b4133d3d28b6e71299a11e1e90ef299f3226d6de60ec4422a0e"]
+   ["61e2c9ad9dee371c8bde01e471b1ae339b3fd2636d970aab81a54314c40b4fb2", "e07c79f3b791f501c634e005e5d90f1641c4c9f9321270af9297390f358b10fb"],
+   ["da395b3e8252d52a6cbc61c977765080af366a35cb78f304ec915cf1438d0036", "038bcb9c121b841064ec8e835853a220d7b5f0702a4af5b36ee7331b91685d36"]
   ]$changes$::jsonb),
  ('_authority_full_contract_storage_v3()',
-  '911761da76aa3701149449fc5399cfab72322d6ec11c8e5c463d8718307d15ae',
-  'a7ab9b5c4c0969b96b37b16efe70d4420d64e48fcaa84216278a56bb8464e32d',
+  '61e2c9ad9dee371c8bde01e471b1ae339b3fd2636d970aab81a54314c40b4fb2',
+  'e07c79f3b791f501c634e005e5d90f1641c4c9f9321270af9297390f358b10fb',
   $changes$[
-   ["76501225a2c8f7c751896d73ad99df71e8f19c8843c93620b567f151ca303f12", "750c64f5abbe7b4133d3d28b6e71299a11e1e90ef299f3226d6de60ec4422a0e"]
+   ["da395b3e8252d52a6cbc61c977765080af366a35cb78f304ec915cf1438d0036", "038bcb9c121b841064ec8e835853a220d7b5f0702a4af5b36ee7331b91685d36"]
   ]$changes$::jsonb),
  ('_authority_crud_storage_v3()',
-  '76501225a2c8f7c751896d73ad99df71e8f19c8843c93620b567f151ca303f12',
-  '750c64f5abbe7b4133d3d28b6e71299a11e1e90ef299f3226d6de60ec4422a0e',
+  'da395b3e8252d52a6cbc61c977765080af366a35cb78f304ec915cf1438d0036',
+  '038bcb9c121b841064ec8e835853a220d7b5f0702a4af5b36ee7331b91685d36',
   $changes$[
    ["\n  ('_authority_ordinary_registration_runtime_oid_v1(jsonb,text)','oid',2,ARRAY['p_proof','p_phase']),\n  ('_authority_ordinary_registration_neutral_v1(jsonb,jsonb,jsonb)','boolean',3,ARRAY['p_before','p_program','p_physical']),\n  ('_authority_ordinary_registration_held_program_v1(jsonb,integer)','jsonb',2,ARRAY['p_intent','p_rows']),\n  ('_authority_ordinary_registration_prepare_v1(text,text[],jsonb,text,text,text,jsonb,jsonb,integer,integer,oid,text)','jsonb',12,ARRAY['p_mode','p_accounts','p_refs','p_model','p_catalog','p_projector','p_envelope','p_population','p_rows','p_reads','p_runtime','p_runtime_name']),\n  ('_authority_ordinary_registration_clock_v1(jsonb,integer,integer)','jsonb',3,ARRAY['p_intent','p_rows','p_reads']),\n  ('_authority_ordinary_registration_body_v1(jsonb,timestamptz,text,integer,integer)','jsonb',5,ARRAY['p_intent','p_decision_at','p_actor','p_rows','p_reads']),\n  ('authority_resource_ordinary_registration_apply_v1(jsonb,timestamptz,text,integer,integer)','jsonb',5,ARRAY['p_intent','p_decision_at','p_actor','p_rows','p_reads']),\n  ('authority_resource_ordinary_registration_ready_v1(oid,text)','boolean',2,ARRAY['p_runtime','p_runtime_name']),\n  ('_authority_resource_publication_expands_v1(jsonb,jsonb,jsonb)'", "\n  ('_authority_resource_publication_expands_v1(jsonb,jsonb,jsonb)'"],
    ["\n ('_authority_ordinary_registration_runtime_oid_v1(jsonb,text)','33206ddde6dc40378a8f24c9a858d8f16f09755d0fd0429adbc3dc6c6906187c',false,'s',true,'private'),\n ('_authority_ordinary_registration_neutral_v1(jsonb,jsonb,jsonb)','981b845363e8147fe208ab1aea6597d0c748be3e9b210b0a86f2966c6c088612',false,'i',true,'private'),\n ('_authority_ordinary_registration_held_program_v1(jsonb,integer)','67fb1816ae2e84a5a3b5a3d70a7d7612761f0de6ce616abad0ebe1a900e7e955',true,'v',true,'private'),\n ('_authority_ordinary_registration_prepare_v1(text,text[],jsonb,text,text,text,jsonb,jsonb,integer,integer,oid,text)','d3a6d136a2e61205089755c3b73bd94538cb4935f9836045973693e09253114f',true,'v',true,'role_login'),\n ('_authority_ordinary_registration_clock_v1(jsonb,integer,integer)','9075ab4a98e073364d572f9c692e8dc3a7f23a980f7566bb77818c11d02216c6',true,'v',true,'role_login'),\n ('_authority_ordinary_registration_body_v1(jsonb,timestamptz,text,integer,integer)','055aa0d1c4305bc75d8fdfd1720d31e59258f9ef190ead9e24434825398e9108',false,'v',true,'private'),\n ('authority_resource_ordinary_registration_apply_v1(jsonb,timestamptz,text,integer,integer)','c4895c6ae383b701cab21342fb5ce0466050142100e23712e4c1f04337a753ef',true,'v',true,'role_login'),\n ('authority_resource_ordinary_registration_ready_v1(oid,text)','9dace89aeba194721eebf0a6d0519bfb79fdd4f904eb96a89cdd84d529dca69b',true,'s',true,'role_login'),\n ('_authority_resource_publication_expands_v1(jsonb,jsonb,jsonb)'", "\n ('_authority_resource_publication_expands_v1(jsonb,jsonb,jsonb)'"],
