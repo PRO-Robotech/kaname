@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/bootstrap_token"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
@@ -110,4 +111,22 @@ func TestCatalogBootstrapMintConfiguredCallerPolicy(t *testing.T) {
 			require.Equal(t, result.wantCalls, result.handlerCalls)
 		})
 	}
+}
+
+func TestCatalogBootstrapMintJoinsOwnCatalog(t *testing.T) {
+	inventory := readCatalogGrantInventory(t)
+	owners := bootstrap_token.GrantDeclarations()
+	require.Len(t, owners, 1)
+	declaration := catalogGrantDeclarationOf(t, inventory, owners[0])
+	require.Equal(t, catalogBootstrapMintCoordinate, declaration.coordinate)
+
+	verbs := []catalogGrantVerb{catalogBootstrapMintCoordinate}
+	census := judgeCatalogGrantDeclarations(verbs, []catalogGrantDeclaration{declaration})
+	require.Empty(t, census.findings)
+	require.Equal(t, 1, census.changing)
+
+	declaration.requiresCheck = false
+	declaration.effect = grantpolicy.UnchangedAccess
+	census = judgeCatalogGrantDeclarations(verbs, []catalogGrantDeclaration{declaration})
+	require.Equal(t, []string{catalogBootstrapMintCoordinate.String() + ": " + invalidCatalogGrantCheckRoute}, census.findings)
 }

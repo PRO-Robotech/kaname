@@ -144,7 +144,8 @@ func judgeCatalogGrantDeclarations(verbs []catalogGrantVerb, declarations []cata
 		}
 		bindingCreation := declaration.fullMethod == iamv1.AccessBindingService_Create_FullMethodName ||
 			declaration.coordinate == (catalogGrantVerb{"iam", "accessBinding", "create"})
-		checkDeclared := declaration.requiresCheck || bindingCreation || declaration.bindingCreation != nil
+		checkDeclared := declaration.requiresCheck || bindingCreation || declaration.bindingCreation != nil ||
+			isCatalogBootstrapMintDeclaration(declaration)
 		if checkDeclared {
 			if !catalogGrantCheckValid(declaration) {
 				add(verb, invalidCatalogGrantCheckRoute)
@@ -403,6 +404,9 @@ func validCatalogGrantCheckRoute(d catalogGrantDeclaration) bool {
 }
 
 func catalogGrantCheckValid(d catalogGrantDeclaration) bool {
+	if isCatalogBootstrapMintDeclaration(d) {
+		return validCatalogBootstrapMintCheck(d)
+	}
 	if !validCatalogGrantCheckRoute(d) {
 		return false
 	}
