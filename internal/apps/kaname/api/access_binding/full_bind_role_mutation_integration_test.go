@@ -383,7 +383,7 @@ func TestFullBind_FB15_CreateUnusedRoleRequiresDefinitionCoverage(t *testing.T) 
 		w.native(actor, "system_admin", "cluster", domain.ClusterSingletonID, relverdict.Deny)
 		w.coverage(atcB1, relverdict.Allow, relverdict.Deny)
 		w.coverage(fbRoleBoxQ, relverdict.Allow, relverdict.Deny)
-		w.assertFB15CreateDenied(req)
+		w.assertFB15CreateDenied(req, "Grant authority denied")
 
 		w.bind(w.usrD, list, "account", string(w.accA))
 		w.methodGiven("", true)
@@ -391,7 +391,7 @@ func TestFullBind_FB15_CreateUnusedRoleRequiresDefinitionCoverage(t *testing.T) 
 		w.coverage(fbRoleBoxQ, relverdict.Allow, relverdict.Allow)
 		// Создание роли аккаунта добавляет структурную связь, от которой
 		// наследуется iam_role.super_admin. Для неё отдельно нужна admin-выдача.
-		w.assertFB15CreateDenied(req)
+		w.assertFB15CreateDenied(req, "Role.Create inherited grant: Grant authority denied")
 
 		owner := "user:" + string(w.usrA)
 		w.native(owner, "admin", "account", string(w.accA), relverdict.Allow)
@@ -421,7 +421,7 @@ func TestFullBind_FB15_CreateUnusedRoleRequiresDefinitionCoverage(t *testing.T) 
 		w.bind(w.usrD, get, "project", string(w.prjA))
 		w.coverage(atcB1, relverdict.Allow, relverdict.Deny)
 		w.coverage(fbRoleBoxQ, relverdict.Deny, relverdict.Deny)
-		w.assertFB15CreateDenied(req)
+		w.assertFB15CreateDenied(req, "Grant authority denied")
 
 		w.bind(w.usrD, list, "project", string(w.prjA))
 		authority.noScopeAdmin(actor)
@@ -448,7 +448,7 @@ func (w *fbRoleMutationWorld) grantFB15RoleObjectCoverage() {
 	authority.capability(actor, "", "project", string(w.prjA), relverdict.Deny)
 }
 
-func (w *fbRoleMutationWorld) assertFB15CreateDenied(req *iamv1.CreateRoleRequest) {
+func (w *fbRoleMutationWorld) assertFB15CreateDenied(req *iamv1.CreateRoleRequest, message string) {
 	w.t.Helper()
 	fixed, before := proto.Clone(req), w.business()
 	op, err := w.roles.Create(asUser(w.ctx, w.usrD), req)
@@ -457,7 +457,7 @@ func (w *fbRoleMutationWorld) assertFB15CreateDenied(req *iamv1.CreateRoleReques
 	done := awaitOp(w.t, w.ctx, w.ops, op.GetId())
 	require.NotNil(w.t, done.Error)
 	require.Equal(w.t, int32(codes.PermissionDenied), done.Error.Code)
-	require.Equal(w.t, "Grant authority denied", done.Error.Message)
+	require.Equal(w.t, message, done.Error.Message)
 	require.Equal(w.t, before, w.business())
 	var denied iamv1.CreateRoleMetadata
 	require.NoError(w.t, op.GetMetadata().UnmarshalTo(&denied))
