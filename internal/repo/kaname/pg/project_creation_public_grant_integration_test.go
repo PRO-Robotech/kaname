@@ -83,6 +83,7 @@ func TestFullProjectCreatePublicHeldGrant(t *testing.T) {
 
 func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 	const managed = "managed"
+	var teamBinding domain.AccessBindingID
 	cluster := domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}
 	w := sevenCRUDPublicFixture(t, "project.create", "", func(w *sevenCRUDPublicWorld) {
 		r := w.r
@@ -99,11 +100,12 @@ func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 				Account: r.a, Module: "iam", Resource: "project", Key: key, Values: []string{managed, "other"},
 			})
 			require.NoError(t, err)
-			scopedGroupLifecycleBinding(t, r, cluster, w.outsider, "project_protected_read_"+key, domain.Rule{
+			binding := scopedGroupLifecycleBinding(t, r, cluster, w.outsider, "project_protected_read_"+key, domain.Rule{
 				Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"},
 				MatchAccessLabels: map[string]string{key: managed},
 			})
 			if key == "team" {
+				teamBinding = binding
 				// Apply is fixture setup. Each Create below uses the real signed writer.
 				seedMetadataActualApplySource(t, r, w.owner, definition.ID)
 				seedMetadataActualApplyForSubject(t, r, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.actor)},
@@ -115,7 +117,8 @@ func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 	usecase := projectapp.NewCreateProjectUseCase(w.full, w.ops).
 		WithProjectCreateWriter(tracedProjectCreation{ProjectCreateWriterFactory: w.factory, test: t}).
 		WithObjectReconciler(engine)
-	h := projectapp.NewHandler(usecase, nil, nil, nil, nil)
+	get := projectapp.NewGetProjectUseCase(w.full).WithRelationStore(w.door)
+	h := projectapp.NewHandler(usecase, nil, nil, get, nil)
 
 	invoke := func(actor string, request *iamv1.CreateProjectRequest, denial string) *iamv1.Project {
 		t.Helper()
@@ -150,7 +153,7 @@ func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 	before := sevenCRUDSnapshot(t, w)
 	invoke(w.owner, request("project-grant-refusal", "team", managed), "Grant authority denied")
 	require.Equal(t, before, sevenCRUDSnapshot(t, w))
-	invoke(w.actor, request("project-apply-refusal", "restricted", managed), "Access label apply authority denied")
+	invoke(w.actor, request("project-apply-refusal", "restricted", managed), "Apply access label authority denied")
 	require.Equal(t, before, sevenCRUDSnapshot(t, w))
 
 	nonmatch := invoke(w.owner, request("project-protected-no-grant", "team", "other"), "")
@@ -167,6 +170,13 @@ func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 	require.NoError(t, w.r.admin.QueryRow(w.ctx, `SELECT labels=jsonb_build_object('team','ordinary')
  AND access_labels=jsonb_build_object('team','managed') FROM ONLY kaname.projects WHERE id=$1`, created.GetId()).Scan(&storedMaps))
 	require.True(t, storedMaps)
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.access_binding_emitted_tuples
+ WHERE binding_id=$1 AND member_object_type='iam.project' AND member_object_id=$2 AND fga_user=$3
+ AND relation='v_get' AND object='project:'||$2`, teamBinding, created.GetId(), "user:"+w.outsider))
+	read, err := h.Get(declarerCtx(w.ctx, w.outsider), &iamv1.GetProjectRequest{ProjectId: created.GetId()})
+	require.NoError(t, err)
+	require.Equal(t, created.GetLabels(), read.GetLabels())
+	require.Equal(t, created.GetAccessLabels(), read.GetAccessLabels())
 	allowed, err = w.door.Check(w.ctx, "user:"+w.outsider, "v_get", "project:"+created.GetId())
 	require.NoError(t, err)
 	require.True(t, allowed)
