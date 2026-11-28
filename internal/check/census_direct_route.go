@@ -468,11 +468,24 @@ func directParticipantProjection(file, pools *ast.File) bool {
 	setup := routeFunction(pools, "writerProtocolRigBeforePreparation")
 	connect := routeFunction(pools, "writerProtocolRigWithRuntimeGrants")
 	projection := routeMethod(file, "resourceParticipantFixture", "assertRegistrationProjection")
+	// The caller uses the shipped schema. Forward its empty variadic stage
+	// unchanged through all three fixture helpers.
+	for _, fn := range []*ast.FuncDecl{rig, setup, connect} {
+		if fn == nil || fn.Type.Params == nil || len(fn.Type.Params.List) == 0 {
+			return false
+		}
+		param := fn.Type.Params.List[len(fn.Type.Params.List)-1]
+		stage, ok := param.Type.(*ast.Ellipsis)
+		if !ok || len(param.Names) != 1 || param.Names[0].Name != "stage" ||
+			!routeIdent(stage.Elt, "migrationStage") || routeLocalBindings(fn)["stage"] != 1 {
+			return false
+		}
+	}
 	return childAuthorityStatementIndex(rig,
-		"t.Helper()", "rig, owner := writerProtocolRigBeforePreparation(t)",
+		"t.Helper()", "rig, owner := writerProtocolRigBeforePreparation(t, stage...)",
 		"require.NoError(t, owner.PrepareAuthorityBundle(rig.ctx, rig.bundle))", "return rig") == 0 &&
-		childAuthorityStatementIndex(setup, "t.Helper()", "return writerProtocolRigWithRuntimeGrants(t, true)") == 0 &&
-		childAuthorityStatementIndex(connect, "t.Helper()", "ctx, admin, owner := authorityTestDB(t)") == 0 &&
+		childAuthorityStatementIndex(setup, "t.Helper()", "return writerProtocolRigWithRuntimeGrants(t, true, stage...)") == 0 &&
+		childAuthorityStatementIndex(connect, "t.Helper()", "ctx, admin, owner := authorityTestDB(t, stage...)") == 0 &&
 		childAuthorityStatements(connect,
 			"config := admin.Config()", "config.ConnConfig.User = role", "config.ConnConfig.Password = password",
 			"config.AfterConnect = nil", "runtime, err := pgxpool.NewWithConfig(ctx, config)",

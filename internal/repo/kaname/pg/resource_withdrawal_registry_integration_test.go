@@ -118,6 +118,10 @@ SELECT
 		subject       string
 		removed, kept coordinate
 	}
+	// Each flavor gets its own database and role ID namespace. The last
+	// digit keeps the withdrawal plan in fixture case order.
+	roleIDSuffix := domain.DerivedIDSuffix("registry-withdrawal-survivor/" + flavor)
+	roleIDPrefix := domain.PrefixRole + roleIDSuffix[:len(roleIDSuffix)-1]
 	rec, _ := newReconciler(pool)
 	var checks []materializedCase
 	for i, c := range cases {
@@ -137,7 +141,7 @@ SELECT
 		require.NoError(t, err)
 		t.Cleanup(func() { policyFixtureRollback(w) })
 		role, err := w.RolesW().Insert(r.ctx, domain.Role{
-			ID: domain.RoleID(ids.NewID("rol")), ProjectID: domain.ProjectID(f.scene.Project),
+			ID: domain.RoleID(fmt.Sprintf("%s%d", roleIDPrefix, i)), ProjectID: domain.ProjectID(f.scene.Project),
 			Name: domain.RoleName(c.name), Rules: rules, Permissions: projection.Permissions,
 		})
 		require.NoError(t, err)

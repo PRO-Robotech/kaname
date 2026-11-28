@@ -20,8 +20,14 @@ func TestMetadataV5PreservesPublishedCatalogAndChildRegistrationOnRoundTrip(t *t
 		staged int64 = 20261123200000 // staged metadata keeps the signed effect proof
 	)
 	db := serOpenAt(t, migrationsteps.MainTip)
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrationsteps.FS(t))
+	// The baseline sets its session search path to kaname, public. Continue
+	// with the same ledger the legacy bootstrap created before that change.
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrationsteps.FS(t),
+		goose.WithTableName("public.goose_db_version"))
 	require.NoError(t, err)
+	version, err := provider.GetDBVersion(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, migrationsteps.MainTip, version)
 	upTo := func(version int64) {
 		t.Helper()
 		_, err := provider.UpTo(t.Context(), version)
