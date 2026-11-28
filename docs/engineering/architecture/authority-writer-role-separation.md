@@ -11,7 +11,8 @@
 используйте `--image-only`.
 
 В Helm это выполняет init-контейнер `authority-bootstrap` после `migrate`,
-если задан `authorityProtocol.bootstrapRuntimeRole`. Он получает owner DSN
+если заданы `authorityProtocol.bootstrapRuntimeRole` и
+`authorityProtocol.participation=participant`. Он получает owner DSN
 через `db.migrationDSNSecretName/Key` и читает тот же том доставки, что служба.
 Укажите пользователя фактического runtime DSN, в том числе при переопределении
 URL подключения. Для FULL действует свой порядок подготовки модели.

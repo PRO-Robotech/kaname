@@ -82,7 +82,7 @@
 {{- end }}
 {{- end }}
 {{- end }}
-{{- /* Bootstrap — отдельное явное действие владельца, не селектор FULL. */}}
+{{- /* Bootstrap подготавливает модель Gen1 для режима participant. */}}
 {{- $authority := .Values.authorityProtocol | default dict }}
 {{- $bootstrapRole := "" }}
 {{- if hasKey $authority "bootstrapRuntimeRole" }}
@@ -94,6 +94,13 @@
 {{- if $bootstrapRole }}
 {{- if eq (trim $bootstrapRole) "" }}
 {{- fail "authorityProtocol.bootstrapRuntimeRole: имя runtime LOGIN не может состоять из пробелов" }}
+{{- end }}
+{{- if ne (toString $authority.participation) "participant" }}
+{{- fail "authorityProtocol.bootstrapRuntimeRole требует authorityProtocol.participation=participant" }}
+{{- end }}
+{{- $participationKnob := "KANAME_AUTHORITY_PROTOCOL__PARTICIPATION" }}
+{{- if or (hasKey (.Values.secrets | default dict) $participationKnob) (and (hasKey (.Values.env | default dict) $participationKnob) (ne (toString (index .Values.env $participationKnob)) "participant")) }}
+{{- fail "authorityProtocol.bootstrapRuntimeRole требует KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=participant при переопределении в env; secret не позволяет проверить режим" }}
 {{- end }}
 {{- if not (and .Values.db.migrationDSNSecretName .Values.db.migrationDSNSecretKey) }}
 {{- fail "authorityProtocol.bootstrapRuntimeRole требует db.migrationDSNSecretName и db.migrationDSNSecretKey владельца схемы" }}

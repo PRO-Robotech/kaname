@@ -19,7 +19,7 @@ func TestAuthorityMigrationCredentialStaysInInitContainer(t *testing.T) {
 			settings = []string{"db.migrationDSNSecretName=authority-migration", "db.migrationDSNSecretKey=dsn"}
 		}
 		if bootstrap {
-			settings = append(settings, "authorityProtocol.bootstrapRuntimeRole=actual_runtime")
+			settings = append(settings, "authorityProtocol.bootstrapRuntimeRole=actual_runtime", "authorityProtocol.participation=participant")
 		}
 		out, err := renderChartAtAllowingFailure(t, ".", chartProfiles, withOperatorOverlay(settings...)...)
 		require.NoError(t, err)
@@ -113,16 +113,16 @@ func TestAuthorityParticipationChartRendersTheProcessSection(t *testing.T) {
 
 // Bootstrap использует тот же источник модели, что служба, и отдельный owner DSN.
 func TestAuthorityBootstrapUsesExplicitIdentityAndSharedDelivery(t *testing.T) {
-	for _, delivery := range []bool{false, true} {
-		for _, participation := range []string{"legacy", "participant"} {
-			name := participation + "/image_only"
+	t.Run("participant", func(t *testing.T) {
+		for _, delivery := range []bool{false, true} {
+			name := "image_only"
 			if delivery {
-				name = participation + "/mounted"
+				name = "mounted"
 			}
 			t.Run(name, func(t *testing.T) {
 				settings := []string{
 					"authorityProtocol.bootstrapRuntimeRole=actual_runtime",
-					"authorityProtocol.participation=" + participation,
+					"authorityProtocol.participation=participant",
 					"db.user=different_config_user",
 					"db.migrationDSNSecretName=authority-migration",
 					"db.migrationDSNSecretKey=dsn",
@@ -179,13 +179,13 @@ func TestAuthorityBootstrapUsesExplicitIdentityAndSharedDelivery(t *testing.T) {
 				}
 			})
 		}
-	}
+	})
 }
 
 // Отсутствие явного opt-in сохраняет прежние staged/FULL пути без второго init.
 func TestAuthorityBootstrapDisabledPreservesExistingInit(t *testing.T) {
 	for _, settings := range [][]string{
-		{"authorityProtocol.participation=legacy"},
+		nil,
 		{"authorityProtocol.participation=participant"},
 		{"authorityProtocol.participation=participant", "env.KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=true"},
 	} {
@@ -202,6 +202,7 @@ func TestAuthorityBootstrapDisabledPreservesExistingInit(t *testing.T) {
 func TestAuthorityBootstrapRefusesAmbiguousOrIncompatibleInputs(t *testing.T) {
 	base := []string{
 		"authorityProtocol.bootstrapRuntimeRole=actual_runtime",
+		"authorityProtocol.participation=participant",
 		"db.migrationDSNSecretName=authority-migration",
 		"db.migrationDSNSecretKey=dsn",
 	}
@@ -211,6 +212,10 @@ func TestAuthorityBootstrapRefusesAmbiguousOrIncompatibleInputs(t *testing.T) {
 		want string
 	}
 	cases := []refusal{
+		{"legacy_participation", []string{"authorityProtocol.participation=legacy"}, "authorityProtocol.participation=participant"},
+		{"empty_participation", []string{"authorityProtocol.participation="}, "authorityProtocol.participation=participant"},
+		{"legacy_participation_env", []string{"env.KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=legacy"}, "KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=participant"},
+		{"participation_secret", []string{"secrets.KANAME_AUTHORITY_PROTOCOL__PARTICIPATION.secretName=mode", "secrets.KANAME_AUTHORITY_PROTOCOL__PARTICIPATION.secretKey=participation"}, "KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=participant"},
 		{"missing_owner", []string{"db.migrationDSNSecretName=", "db.migrationDSNSecretKey="}, "db.migrationDSNSecretName"},
 		{"missing_owner_name", []string{"db.migrationDSNSecretName="}, "db.migrationDSNSecretName"},
 		{"missing_owner_key", []string{"db.migrationDSNSecretKey="}, "db.migrationDSNSecretKey"},
