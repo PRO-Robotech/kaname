@@ -31,7 +31,7 @@ func TestAccessLabelsNestedReaderTransferTwoNativeReplicas(t *testing.T) {
 			"module": "registry", "resources": []string{"registries"}, "classes": []string{"update"},
 		}},
 	}
-	s, roles := startNestedReplicaScene(t, 1, "nested-native-transfer",
+	s, roles := startNestedReplicaScene(t, 1, "nested-native-transfer", false,
 		nestedManifestReaderRole(nestedReaderRole, "before"),
 		nestedManifestReaderRole(nestedReaderAfterRole, "after"), editorRole)
 	require.Len(t, s.controls, 2)

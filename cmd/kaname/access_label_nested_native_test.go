@@ -62,7 +62,7 @@ func (s *nestedReplicaScene) processes(t *testing.T) {
 
 func testAccessLabelsNestedTwoNativeReplicas(t *testing.T, subjectCount int) {
 	t.Helper()
-	scene, roles := startNestedReplicaScene(t, subjectCount, "nested-native", nestedManifestReaderRole(nestedReaderRole, "before"))
+	scene, roles := startNestedReplicaScene(t, subjectCount, "nested-native", true, nestedManifestReaderRole(nestedReaderRole, "before"))
 	scene.binding = scene.grant(t, roles[nestedReaderRole], scene.subjects)
 	scene.controlBinding = scene.grant(t, roles["registry.reader"], scene.controls)
 	require.NotEqual(t, scene.binding, scene.controlBinding)
@@ -85,7 +85,7 @@ func nestedManifestReaderRole(id, value string) map[string]any {
 	}
 }
 
-func startNestedReplicaScene(t *testing.T, subjectCount int, resourcePrefix string, extraRoles ...map[string]any) (*nestedReplicaScene, map[string]string) {
+func startNestedReplicaScene(t *testing.T, subjectCount int, resourcePrefix string, trackPreflight bool, extraRoles ...map[string]any) (*nestedReplicaScene, map[string]string) {
 	t.Helper()
 	if os.Getenv("KANAME_ACCESS_LABEL_REPLICA_ACCEPTANCE") != "1" {
 		t.Skip("NOT_EXECUTED: requires the leased native access-label acceptance job and frozen KANAME_RID_* artifacts")
@@ -177,6 +177,9 @@ func startNestedReplicaScene(t *testing.T, subjectCount int, resourcePrefix stri
 	cancel()
 	require.NoError(t, err)
 	scene.publish(t, process, delivery.First)
+	if trackPreflight {
+		enableNativeAccessLabelPreflightTracking(t, ctx, f.given.pool)
+	}
 	authority := given.authority
 	scene.writer = startNativeAccessLabelReplica(t, f, "writer-a", installruntime.DefaultNativePorts(), authority.runtime, authority.executor)
 	scene.reader = startNativeAccessLabelReplica(t, f, "reader-b", installruntime.SecondNativePorts(), authority.runtime, authority.executor)

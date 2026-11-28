@@ -60,10 +60,7 @@ func testAccessLabelsTwoNativeReplicas(t *testing.T, subjectCount int) {
 	// и публикуем модель до старта обеих реплик.
 	before, headBefore := nativeAccessLabelMigrationRows(t, f)
 	nativeAccessLabelBootstrap(t, f)
-	// База и оба LOGIN принадлежат только этому стенду. PostgreSQL измеряет
-	// время штатной проверки в сессиях новых реплик без изменения их полномочий.
-	_, err := pool.Exec(ctx, `ALTER DATABASE kaname SET track_functions='pl'`)
-	require.NoError(t, err)
+	enableNativeAccessLabelPreflightTracking(t, ctx, pool)
 	authority := given.authority
 	replicas := []*nativeAccessLabelReplica{
 		startNativeAccessLabelReplica(t, f, "writer-a", installruntime.DefaultNativePorts(), authority.runtime, authority.executor),

@@ -12,6 +12,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 )
@@ -79,15 +80,27 @@ type nativeAccessLabelPreflight struct {
 	TotalMS float64 `json:"total_ms"`
 }
 
-func readNativeAccessLabelPreflight(t *testing.T, ctx context.Context, pool *pgxpool.Pool, previous nativeAccessLabelPreflight) nativeAccessLabelPreflight {
+func enableNativeAccessLabelPreflightTracking(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	// База и оба LOGIN принадлежат только этому стенду. PostgreSQL измеряет
+	// время штатной проверки в сессиях новых реплик без изменения их полномочий.
+	_, err := pool.Exec(ctx, `ALTER DATABASE kaname SET track_functions='pl'`)
+	require.NoError(t, err)
+}
+
+func readNativeAccessLabelPreflight(t *testing.T, ctx context.Context, pool *pgxpool.Pool, stage string, previous nativeAccessLabelPreflight) nativeAccessLabelPreflight {
 	t.Helper()
 	var current nativeAccessLabelPreflight
-	require.Eventually(t, func() bool {
-		err := pool.QueryRow(ctx, `SELECT calls,total_time FROM pg_catalog.pg_stat_user_functions
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		poll, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		err := pool.QueryRow(poll, `SELECT calls,total_time FROM pg_catalog.pg_stat_user_functions
  WHERE funcid='kaname.authority_metadata_access_label_preflight_v2(jsonb,text,text,text,integer,integer,integer)'::regprocedure`).
 			Scan(&current.Calls, &current.TotalMS)
-		return err == nil && current.Calls > previous.Calls && current.TotalMS > previous.TotalMS
-	}, 10*time.Second, 50*time.Millisecond, "PostgreSQL must report the completed metadata preflight")
+		require.NoError(c, err, "%s: строка статистики PostgreSQL для metadata preflight", stage)
+		require.Greater(c, current.Calls, previous.Calls, "%s: нет нового завершённого вызова metadata preflight", stage)
+		require.Greater(c, current.TotalMS, previous.TotalMS, "%s: время metadata preflight не выросло", stage)
+	}, 10*time.Second, 50*time.Millisecond, "%s: PostgreSQL должен учесть завершённый metadata preflight", stage)
 	return current
 }
 
@@ -200,7 +213,7 @@ func runAccessLabelTwoReplicaSequence(t *testing.T, ctx context.Context,
 		return finished
 	}
 	observations.Baseline.nativeAccessLabelDecision = check(ctx, "baseline", true, false)
-	observations.PreflightAfterInitial = readNativeAccessLabelPreflight(t, ctx, ownerObserver, nativeAccessLabelPreflight{})
+	observations.PreflightAfterInitial = readNativeAccessLabelPreflight(t, ctx, ownerObserver, "initial", nativeAccessLabelPreflight{})
 	started := time.Now()
 	retained := finishUpdate(ctx, startUpdate(ctx, map[string]string{"team": "after", "keep": "yes"}))
 	observations.RetainedUpdateNS = retained.Sub(started).Nanoseconds()
@@ -221,7 +234,7 @@ func runAccessLabelTwoReplicaSequence(t *testing.T, ctx context.Context,
 		return err == nil && !losingPresent && keepingPresent
 	}, 45*time.Second, 50*time.Millisecond)
 	observations.Retained.nativeAccessLabelDecision = check(ctx, "retained", true, false)
-	observations.PreflightAfterRetained = readNativeAccessLabelPreflight(t, ctx, ownerObserver, observations.PreflightAfterInitial)
+	observations.PreflightAfterRetained = readNativeAccessLabelPreflight(t, ctx, ownerObserver, "retained", observations.PreflightAfterInitial)
 
 	pendingCtx, cancelPending := context.WithTimeout(ctx, 60*time.Second)
 	defer cancelPending()
@@ -345,7 +358,7 @@ func runAccessLabelTwoReplicaSequence(t *testing.T, ctx context.Context,
 		return err == nil && complete
 	}, 60*time.Second, 50*time.Millisecond)
 	observations.Recovered = check(ctx, "recovered", false, false)
-	observations.PreflightAfterRevoke = readNativeAccessLabelPreflight(t, ctx, ownerObserver, observations.PreflightAfterRetained)
+	observations.PreflightAfterRevoke = readNativeAccessLabelPreflight(t, ctx, ownerObserver, "revoke", observations.PreflightAfterRetained)
 	assertSameProcesses()
 	return observations
 }

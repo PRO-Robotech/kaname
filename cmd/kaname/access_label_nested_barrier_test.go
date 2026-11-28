@@ -62,6 +62,10 @@ type nestedObservation struct {
 	OldCandidateFacts    int            `json:"old_physical_candidate_facts"`
 	RevokeAfterUnblockNS int64          `json:"revoke_after_writer_unblocked_ns"`
 	RecoveredAfterAckNS  int64          `json:"recovered_after_ack_ns"`
+
+	PreflightAfterInitial nativeAccessLabelPreflight `json:"preflight_after_initial"`
+	PreflightAfterRevoke  nativeAccessLabelPreflight `json:"preflight_after_revoke"`
+	RevokePreflight       nativeAccessLabelPreflight `json:"revoke_preflight"`
 }
 
 func (s *nestedReplicaScene) decision(t *testing.T, ctx context.Context, allowed, pending bool, ack time.Time) nestedDecision {
@@ -209,6 +213,7 @@ SELECT
 			s.binding, members, ledgerVerb, want, ledgerViewer, want, physicalVerb, physicalViewer, want, s.controlBinding, controls, len(controlSubjects))
 	}, 45*time.Second, 50*time.Millisecond, "штатная вложенная выдача должна материализоваться до измерения")
 	out.Baseline = s.decision(t, ctx, true, false, time.Time{})
+	out.PreflightAfterInitial = readNativeAccessLabelPreflight(t, ctx, pool, "nested initial", nativeAccessLabelPreflight{})
 	pending, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	rollback := func(tx pgx.Tx) {
@@ -380,5 +385,12 @@ SELECT
 	}, 60*time.Second, 50*time.Millisecond, "проекция должна завершить отзыв после выпуска")
 	out.Recovered = s.decision(t, ctx, false, false, update.acknowledged)
 	out.RecoveredAfterAckNS = time.Since(update.acknowledged).Nanoseconds()
+	// Считываем после проверок читателя. Время внутри PostgreSQL включает
+	// ожидание тестовой блокировки dirty_root в самом preflight.
+	out.PreflightAfterRevoke = readNativeAccessLabelPreflight(t, ctx, pool, "nested revoke", out.PreflightAfterInitial)
+	out.RevokePreflight = nativeAccessLabelPreflight{
+		Calls:   out.PreflightAfterRevoke.Calls - out.PreflightAfterInitial.Calls,
+		TotalMS: out.PreflightAfterRevoke.TotalMS - out.PreflightAfterInitial.TotalMS,
+	}
 	return out
 }
