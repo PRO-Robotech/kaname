@@ -81,10 +81,7 @@ func (r *Repository) issueInitialAccessLabelApply(ctx context.Context, in Initia
 
 	// Кандидаты неизменны между попытками. При повторном вызове запись
 	// истории даёт исходные ID даже после отзыва или удаления привязки.
-	candidate := InitialAccessLabelApplyResult{
-		RoleID:    domain.RoleID(ids.NewID(domain.PrefixRole)),
-		BindingID: domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)),
-	}
+	candidate := newInitialAccessLabelApplyCandidate()
 	var result InitialAccessLabelApplyResult
 	issue := func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -94,7 +91,7 @@ func (r *Repository) issueInitialAccessLabelApply(ctx context.Context, in Initia
 	identity := expected.Identity()
 	var err error
 	if stagedUser {
-		err = r.issueInitialStagedUserAccessLabelApply(ctx, expected, issue)
+		err = r.runInitialStagedAccessLabelApply(ctx, expected, issue)
 	} else {
 		var contract *authorityprotocol.FullContract
 		if revision == 0 {
@@ -112,7 +109,14 @@ func (r *Repository) issueInitialAccessLabelApply(ctx context.Context, in Initia
 	return result, nil
 }
 
-func (r *Repository) issueInitialStagedUserAccessLabelApply(ctx context.Context, bundle *granteffect.Bundle, issue func(context.Context, pgx.Tx) error) error {
+func newInitialAccessLabelApplyCandidate() InitialAccessLabelApplyResult {
+	return InitialAccessLabelApplyResult{
+		RoleID:    domain.RoleID(ids.NewID(domain.PrefixRole)),
+		BindingID: domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)),
+	}
+}
+
+func (r *Repository) runInitialStagedAccessLabelApply(ctx context.Context, bundle *granteffect.Bundle, issue func(context.Context, pgx.Tx) error) error {
 	if r.fullContract != nil {
 		return kaname.ErrSemanticIdentityUnavailable
 	}
@@ -160,10 +164,7 @@ FROM kaname.authority_initial_access_label_apply_issuance WHERE definition_id=$1
 		AccountID:   domain.AccountID(in.Account),
 		Name:        domain.RoleName("apply_" + strings.ToLower(string(candidate.RoleID))),
 		Description: "Изначальное право менять одну защищённую метку",
-		Rules: domain.Rules{{
-			Module: "iam", Resources: []string{"accessLabel"}, Verbs: []string{"apply"},
-			ResourceNames: []string{string(in.DefinitionID)},
-		}},
+		Rules:       initialAccessLabelApplyRules(in.DefinitionID),
 	}
 	binding := domain.AccessBinding{
 		ID: candidate.BindingID, RoleID: sourceRole.ID,
@@ -189,6 +190,13 @@ FROM kaname.authority_initial_access_label_apply_issuance WHERE definition_id=$1
 VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, clock_timestamp())`,
 		in.DefinitionID, in.ExpectedRevision, in.Account, in.Project, recipient, candidate.RoleID, candidate.BindingID)
 	return candidate, err
+}
+
+func initialAccessLabelApplyRules(definition domain.AccessLabelDefinitionID) domain.Rules {
+	return domain.Rules{{
+		Module: "iam", Resources: []string{"accessLabel"}, Verbs: []string{"apply"},
+		ResourceNames: []string{string(definition)},
+	}}
 }
 
 func writeInitialAccessLabelSourceRole(ctx context.Context, w *writeTx, in InitialAccessLabelApply, role domain.Role, operator string) error {

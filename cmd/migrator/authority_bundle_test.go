@@ -79,6 +79,10 @@ func TestAuthorityBundleCommandRequiresExplicitActionAndDelivery(t *testing.T) {
 		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--account", "acc_test", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2", "--image-only", "--project="}, "пустой идентификатор проекта"},
 		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--account", "acc_test", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2", "--staged", "--publication"}, "--staged требует"},
 		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--account", "acc_test", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2", "--staged", "--image-only", "--project", "prj_test"}, "определения iam.user на уровне аккаунта"},
+		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--cluster", "--image-only", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2"}, "--recipient"},
+		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--account", "acc_test", "--recipient", "usr_test", "--image-only", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2"}, "--recipient требует --cluster"},
+		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--cluster", "--project", "prj_test", "--recipient", "usr_test", "--image-only", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2"}, "none of the others can be"},
+		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--cluster", "--recipient", "usr_test", "--publication", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2"}, "--cluster требует --image-only"},
 		// Законные формы доходят до настоящего DSN resolver; bogus гарантирует,
 		// что тест не открывает соединение даже при регрессии dispatch.
 		{[]string{"authority-bundle", "bootstrap", "--image-only", "--runtime-role", "runtime"}, "bogus"},
@@ -92,6 +96,7 @@ func TestAuthorityBundleCommandRequiresExplicitActionAndDelivery(t *testing.T) {
 		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--account", "acc_test", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2", "--image-only"}, "bogus"},
 		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--account", "acc_test", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2", "--publication"}, "bogus"},
 		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--account", "acc_test", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2", "--staged", "--image-only"}, "bogus"},
+		{[]string{"authority-bundle", "issue-initial-access-label-apply", "--cluster", "--recipient", "usr_test", "--definition", "00000000-0000-4000-8000-000000000001", "--expected-revision", "2", "--image-only"}, "bogus"},
 	} {
 		t.Run(testNameArgs(tc.args), func(t *testing.T) {
 			command := newRootCmd(fstest.MapFS{})

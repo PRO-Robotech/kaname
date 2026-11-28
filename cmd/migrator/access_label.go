@@ -64,12 +64,14 @@ func newAddAccessLabelCmd(opts *rootOptions) *cobra.Command {
 
 func newIssueInitialAccessLabelApplyCmd(opts *rootOptions) *cobra.Command {
 	var initial kanamepg.InitialAccessLabelApply
-	var dir, definitionID string
-	var imageOnly, fromPublication, staged bool
+	var dir, definitionID, recipient string
+	var imageOnly, fromPublication, staged, cluster bool
 	cmd := &cobra.Command{
 		Use:   "issue-initial-access-label-apply",
-		Short: "Выдать владельцу аккаунта первое отзывное полномочие на одно определение accessLabels",
-		Args:  cobraargs.NoExtraArguments,
+		Short: "Выдать первое отзывное полномочие Apply на одно определение accessLabels",
+		Example: "kaname-migrator authority-bundle issue-initial-access-label-apply --cluster --image-only " +
+			"--recipient USER_ID --definition UUID --expected-revision REVISION",
+		Args: cobraargs.NoExtraArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			sources := 0
 			for _, selected := range []bool{dir != "", imageOnly, fromPublication} {
@@ -79,6 +81,18 @@ func newIssueInitialAccessLabelApplyCmd(opts *rootOptions) *cobra.Command {
 			}
 			if sources != 1 {
 				return errors.New("укажите ровно один источник модели: --manifest-dir, --image-only или --publication")
+			}
+			if cluster && fromPublication {
+				return errors.New("--cluster требует --image-only или --manifest-dir")
+			}
+			if cluster && recipient == "" {
+				return errors.New("--cluster требует --recipient с идентификатором пользователя")
+			}
+			if !cluster && cmd.Flags().Changed("recipient") {
+				return errors.New("--recipient требует --cluster")
+			}
+			if !cluster && initial.Account == "" {
+				return errors.New("нужен --account или --cluster")
 			}
 			if staged && fromPublication {
 				return errors.New("--staged требует --image-only или --manifest-dir")
@@ -138,11 +152,17 @@ func newIssueInitialAccessLabelApplyCmd(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			issue := repo.IssueInitialAccessLabelApply
-			if staged {
-				issue = repo.IssueInitialStagedUserAccessLabelApply
+			var issued kanamepg.InitialAccessLabelApplyResult
+			switch {
+			case cluster:
+				issued, err = repo.IssueInitialStagedClusterAccessLabelApply(ctx, kanamepg.InitialClusterAccessLabelApply{
+					Recipient: domain.UserID(recipient), DefinitionID: initial.DefinitionID, ExpectedRevision: initial.ExpectedRevision,
+				}, bundle)
+			case staged:
+				issued, err = repo.IssueInitialStagedUserAccessLabelApply(ctx, initial, bundle)
+			default:
+				issued, err = repo.IssueInitialAccessLabelApply(ctx, initial, bundle)
 			}
-			issued, err := issue(ctx, initial, bundle)
 			if err != nil {
 				return err
 			}
@@ -154,11 +174,14 @@ func newIssueInitialAccessLabelApplyCmd(opts *rootOptions) *cobra.Command {
 	flags.BoolVar(&imageOnly, "image-only", false, "Явно использовать только канон образа")
 	flags.BoolVar(&fromPublication, "publication", false, "Использовать активную редакцию журнала публикаций PostgreSQL")
 	flags.BoolVar(&staged, "staged", false, "Подписанная выдача Gen1 для определения iam.user на уровне аккаунта")
+	flags.BoolVar(&cluster, "cluster", false, "Подписанная выдача Gen1 для кластерного определения iam.account")
+	flags.StringVar(&recipient, "recipient", "", "Идентификатор активного пользователя для выдачи --cluster")
 	flags.StringVar(&initial.Account, "account", "", "Аккаунт владельца и определения")
 	flags.StringVar(&initial.Project, "project", "", "Проект определения внутри аккаунта")
 	flags.StringVar(&definitionID, "definition", "", "UUID уже объявленного определения")
 	flags.Int64Var(&initial.ExpectedRevision, "expected-revision", 0, "Ожидаемая редакция определения")
-	_ = cmd.MarkFlagRequired("account")
+	cmd.MarkFlagsMutuallyExclusive("cluster", "account")
+	cmd.MarkFlagsMutuallyExclusive("cluster", "project")
 	_ = cmd.MarkFlagRequired("definition")
 	_ = cmd.MarkFlagRequired("expected-revision")
 	return cmd
