@@ -39,6 +39,7 @@ package domain_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -57,6 +58,9 @@ var blockedWriters = map[string]string{
 		"право identity_suspender@iam_user = админ аккаунта + каскад облака). Писатель — " +
 		"userWriter.SetInviteStatus; тот же метод обслуживает и снятие, поэтому " +
 		"односторонним контроль быть не может by construction.",
+	"../../internal/migrations/20261130065000_user_unblock_owner_atomic_effect.sql": "Владелец " +
+		"подписанной операции UserService.Unblock меняет точный сохранённый образ пользователя на ACTIVE " +
+		"после выбора эффекта и проверяет записанный образ и сохранность обеих границ отзыва токенов.",
 }
 
 // scanRoots — поддеревья продуктового кода iam, в которых ищется писатель.
@@ -65,41 +69,28 @@ var scanRoots = []string{
 	"../../cmd",
 }
 
-// blockedWriteMarkers — синтаксические формы, которыми состояние можно ЗАПИСАТЬ.
-//
-// ФОРМА ЗАПИСИ, А НЕ ТОЛЬКО ЗНАЧЕНИЕ (иначе гейт слеп ровно к тому писателю, для
-// которого построен). Целевое состояние законно приходит bind-параметром
-// (`SET invite_status = $2`), и тогда НИ ОДИН маркер по значению его не увидит:
-// в файле нет ни литерала `'BLOCKED'`, ни константы рядом с присваиванием. Это не
-// теория — так и вышло: писатель `userWriter.SetInviteStatus` уже жил в дереве, а
-// гейт по маркерам-значениям печатал «при нуле писателей». Поэтому маркер
-// `SET invite_status =` ловит саму запись колонки, независимо от того, откуда
-// берётся значение.
-//
-// ЧТО ЭТИ МАРКЕРЫ ДЕЛАЮТ С ЧТЕНИЕМ — честно, без обещаний, которых код не даёт.
-// Маркеры по значению — подстрочные, и подстрока `'BLOCKED')` встречается не
-// только в записи: предикат-перечисление вида `IN ('ACTIVE','BLOCKED')` её
-// содержит и БУДЕТ находкой. Прежняя редакция этого комментария утверждала
-// обратное; утверждение никогда не исполнялось (такой формы в дереве не было) и
-// стало бы ложью в момент посадки писателя. Следствие для продуктового кода:
-// предикат состояния пишется через bind (`= ANY($1)`) либо через отрицание
-// (`<> 'PENDING'`) — так он и написан. Чтение через сравнение с константой
-// (`st == InviteStatusBlocked`) маркерам не подходит вовсе и находкой не является;
-// именно его считает вторая проба ниже.
-//
-// Обе стороны — и слепая зона по bind-параметру, и молчание на честном чтении —
-// доказаны инъекцией в TestBlockedState_GateSeesAnInjectedWriter.
-var blockedWriteMarkers = []string{
-	"SET invite_status =", // запись колонки; значение может быть bind-параметром
-	"set invite_status =",
-	"invite_status = 'BLOCKED'",
-	"invite_status='BLOCKED'",
-	"InviteStatus = domain.InviteStatusBlocked",
-	"InviteStatus: domain.InviteStatusBlocked",
-	"InviteStatus = InviteStatusBlocked",
-	"InviteStatus: InviteStatusBlocked",
-	"'BLOCKED')", // INSERT ... VALUES (..., 'BLOCKED')
-}
+// SQL writes qualify by statement and target. A status used in a JOIN,
+// predicate, or attestation tuple does not alter the user row.
+const (
+	blockedUserTable = `(?:(?:kaname|"kaname")\s*\.\s*)?(?:users\b|"users")`
+	insertUser       = `\binsert\s+into\s+` + blockedUserTable
+)
+
+var (
+	updateUser          = regexp.MustCompile(`(?i)\bupdate\s+(?:only\s+)?` + blockedUserTable + `\s+(?:(?:as\s+)?[a-z_]\w*\s+)?set\b\s*`)
+	upsertUser          = regexp.MustCompile(`(?i)` + insertUser + `[^;\x60]*?\bon\s+conflict\b[^;\x60]*?\bdo\s+update\s+set\b\s*`)
+	updateSetToken      = regexp.MustCompile(`(?i)'(?:[^']|'')*'|"(?:[^"]|"")*"|[a-z_]\w*|[(),;=\[\]\x60]`)
+	insertValues        = regexp.MustCompile(`(?i)` + insertUser + `(?:\s+as\s+[a-z_]\w*)?\s*(?:\([^)]*\)\s*)?values\b\s*`)
+	blockedWriteMarkers = []string{
+		// Also keep the direct SET spelling when Go supplies the target table.
+		"SET invite_status =",
+		"set invite_status =",
+		"InviteStatus = domain.InviteStatusBlocked",
+		"InviteStatus: domain.InviteStatusBlocked",
+		"InviteStatus = InviteStatusBlocked",
+		"InviteStatus: InviteStatusBlocked",
+	}
+)
 
 func TestBlockedState_HasNoProductWriterWithoutALiftPath(t *testing.T) {
 	var (
@@ -125,17 +116,11 @@ func TestBlockedState_HasNoProductWriterWithoutALiftPath(t *testing.T) {
 				return rerr
 			}
 			scanned++
-			text := string(body)
-			for _, marker := range blockedWriteMarkers {
-				if !strings.Contains(text, marker) {
-					continue
-				}
+			if marker := blockedWrite(string(body)); marker != "" {
 				rel := filepath.ToSlash(path)
-				if _, ok := blockedWriters[rel]; ok {
-					break // объявлено и обосновано
+				if _, declared := blockedWriters[rel]; !declared {
+					found = append(found, rel+" → "+marker)
 				}
-				found = append(found, rel+" → "+marker)
-				break
 			}
 			return nil
 		})
@@ -206,15 +191,21 @@ func TestBlockedState_GateSeesAnInjectedWriter(t *testing.T) {
 		// Регрессия на реальную слепую зону: значение приходит параметром, поэтому
 		// ни один маркер по значению его не видит. Ровно так живой писатель
 		// проходил мимо гейта, пока тот печатал «при нуле писателей».
-		"bind-параметр":       "	q := `UPDATE users SET invite_status = $2 WHERE id = $1`",
-		"строчный SET":        "	q := `update users set invite_status = $2 where id = $1`",
-		"литерал в INSERT":    "	q := `INSERT INTO users (id, invite_status) VALUES ($1, 'BLOCKED')`",
-		"структура домена":    "	u.InviteStatus = domain.InviteStatusBlocked",
-		"композитный литерал": "	u := domain.User{InviteStatus: domain.InviteStatusBlocked}",
+		"подстановка имени таблицы": "UPDATE %s SET invite_status = $2 WHERE id = $1",
+		"bind-параметр":             "	q := `UPDATE users SET invite_status = $2 WHERE id = $1`",
+		"строчный SET":              "	q := `update users set invite_status = $2 where id = $1`",
+		"литерал в INSERT":          "	q := `INSERT INTO users (id, invite_status) VALUES ($1, 'BLOCKED')`",
+		"структура домена":          "	u.InviteStatus = domain.InviteStatusBlocked",
+		"композитный литерал":       "	u := domain.User{InviteStatus: domain.InviteStatusBlocked}",
+		"второе присваивание":       "UPDATE ONLY kaname.users AS u SET labels = coalesce((SELECT labels FROM users WHERE id = $1), '{}'), invite_status=$2 WHERE u.id=$1",
+		"групповое присваивание":    `UPDATE users SET("invite_status", labels) = ($2, $3) WHERE id = $1`,
+		"литерал не в конце INSERT": "INSERT INTO kaname.users (id, invite_status, labels) VALUES ($1, 'BLOCKED', $2)",
+		"ON CONFLICT":          "INSERT INTO users (id, invite_status) VALUES ($1, 'ACTIVE') ON CONFLICT (id) DO UPDATE SET invite_status = $2",
+		"вторая строка VALUES": "INSERT INTO users (id, invite_status) VALUES ($1, 'PENDING'), ($2, 'BLOCKED')",
 	}
 	for name, src := range writers {
 		t.Run("находка/"+name, func(t *testing.T) {
-			require.True(t, containsBlockedWrite(src),
+			require.NotEmpty(t, blockedWrite(src),
 				"гейт обязан увидеть запись состояния в форме %q", name)
 		})
 	}
@@ -224,29 +215,124 @@ func TestBlockedState_GateSeesAnInjectedWriter(t *testing.T) {
 		"предикат-отрицание":     "	q := `UPDATE users SET labels = $2 WHERE invite_status <> 'PENDING'`",
 		"сравнение с константой": "	if st == domain.InviteStatusBlocked { return errBlocked }",
 		"switch по состоянию":    "	case domain.InviteStatusBlocked:",
+		"предикат в JOIN":        "SELECT p.id FROM pending p JOIN ONLY kaname.users u ON p.id=u.id AND u.invite_status='BLOCKED'",
+		"предикат в PL/pgSQL":    "IF u.invite_status='BLOCKED' THEN PERFORM observe(u.id); END IF;",
+		"кортеж аттестации":      "IF (p.id, p.state) = (p_target, 'BLOCKED') THEN RETURN; END IF;",
+		"предикат в UPDATE":      "UPDATE users SET labels = $2 WHERE invite_status = 'BLOCKED'",
+		"список состояний":       "SELECT id FROM users WHERE invite_status IN ('ACTIVE','BLOCKED')",
+		"предикат в ON CONFLICT": "INSERT INTO users (id, invite_status) VALUES ($1, 'ACTIVE') ON CONFLICT (id) DO UPDATE SET labels = $2 WHERE users.invite_status = 'BLOCKED'",
 	}
 	for name, src := range reads {
 		t.Run("молчание/"+name, func(t *testing.T) {
-			require.False(t, containsBlockedWrite(src),
+			require.Empty(t, blockedWrite(src),
 				"чтение состояния в форме %q находкой не является", name)
 		})
 	}
 
-	// Предпосылка самого маркера-формы: он обоснован тем, что боевой писатель
-	// действительно пишет колонку этой конструкцией. Переедет писатель на другую
-	// форму — маркер станет мёртвым, а гейт снова слепым, и заметить это должен
-	// он сам, а не следующий инцидент.
-	body, err := os.ReadFile("../../internal/repo/kaname/pg/user_repo.go")
-	require.NoError(t, err, "боевой писатель состояния обязан существовать по этому пути")
-	require.Contains(t, string(body), "SET invite_status =",
-		"маркер формы записи обоснован тем, что писатель пользуется именно этой "+
-			"конструкцией; если он переехал — правь маркер вместе с ним")
+	const method = "func (w *userWriter) SetInviteStatus("
+	repo, err := os.ReadFile("../../internal/repo/kaname/pg/user_repo.go")
+	require.NoError(t, err)
+	_, writer, ok := strings.Cut(string(repo), method)
+	require.True(t, ok, "найти действующий писатель состояния")
+	writer, _, _ = strings.Cut(writer, "\nfunc ")
+	require.Equal(t, "UPDATE users SET invite_status", blockedWrite(writer))
+
+	lift, err := os.ReadFile("../../internal/migrations/20261130065000_user_unblock_owner_atomic_effect.sql")
+	require.NoError(t, err)
+	require.Equal(t, "UPDATE users SET invite_status", blockedWrite(string(lift)))
 }
 
-func containsBlockedWrite(text string) bool {
+func blockedWrite(src string) string {
+	if !strings.Contains(strings.ToLower(src), "invite_status") &&
+		!strings.Contains(src, "InviteStatusBlocked") &&
+		!strings.Contains(src, "'BLOCKED'") {
+		return ""
+	}
+	for _, pattern := range []*regexp.Regexp{updateUser, upsertUser} {
+		for _, update := range pattern.FindAllStringIndex(src, -1) {
+			if updatesInviteStatus(src[update[1]:]) {
+				return "UPDATE users SET invite_status"
+			}
+		}
+	}
+	for _, insert := range insertValues.FindAllStringIndex(src, -1) {
+		if insertsBlockedValue(src[insert[1]:]) {
+			return "INSERT INTO users с состоянием BLOCKED"
+		}
+	}
 	for _, marker := range blockedWriteMarkers {
-		if strings.Contains(text, marker) {
-			return true
+		if strings.Contains(src, marker) {
+			return marker
+		}
+	}
+	return ""
+}
+
+// Разбирает цели присваиваний до предиката или конца UPDATE. Скобки могут
+// обозначать список колонок либо выражение со своими запятыми и WHERE.
+func updatesInviteStatus(set string) bool {
+	depth := 0
+	target := true
+	inviteStatus := false
+	for _, raw := range updateSetToken.FindAllString(set, -1) {
+		switch strings.ToLower(raw) {
+		case ";", "`":
+			return false
+		case "from", "where", "returning":
+			if depth == 0 {
+				return false
+			}
+		case "(", "[":
+			depth++
+		case ")", "]":
+			if depth == 0 {
+				return false
+			}
+			depth--
+		case "=":
+			if depth == 0 {
+				if target && inviteStatus {
+					return true
+				}
+				target = false
+			}
+		case ",":
+			if depth == 0 {
+				target = true
+				inviteStatus = false
+			}
+		case "invite_status", `"invite_status"`:
+			if target {
+				inviteStatus = true
+			}
+		}
+	}
+	return false
+}
+
+func insertsBlockedValue(values string) bool {
+	depth := 0
+	for _, token := range updateSetToken.FindAllString(values, -1) {
+		switch token {
+		case "(":
+			depth++
+		case ")":
+			if depth == 0 {
+				return false
+			}
+			depth--
+		case ";", "`":
+			return false
+		case "'BLOCKED'":
+			if depth == 1 {
+				return true
+			}
+		case ",":
+			continue
+		default:
+			if depth == 0 {
+				return false
+			}
 		}
 	}
 	return false
