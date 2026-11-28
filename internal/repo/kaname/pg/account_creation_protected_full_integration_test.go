@@ -19,11 +19,13 @@ import (
 
 func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 	const cohort = "signup-cohort"
+	const memberCohort = "signup-member-cohort"
 	const withheld = "withheld-cohort"
 	const matched = "shared"
 	const unmatched = "private"
 	cluster := domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}
 	var reader domain.AccessBindingID
+	var definitions [2]kanamepg.AccessLabelDeclarationResult
 	w := sevenCRUDPublicFixture(t, "account.create", "", func(w *sevenCRUDPublicWorld) {
 		r := w.r
 		require.NoError(t, pgx.BeginFunc(r.ctx, r.admin, func(tx pgx.Tx) error {
@@ -33,24 +35,32 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 			return kanamepg.NewFGAOutboxEmitter().EmitWriteTx(r.ctx, tx, fgaTuplesGrantSystemAdmin(w.owner))
 		}))
 		owner := lifecycleOwner(r)
-		definition, err := owner.AddAccessLabelValues(r.ctx, kanamepg.AccessLabelDeclaration{
-			Cluster: true, Module: "iam", Resource: "account", Key: cohort, Values: []string{matched, unmatched},
-		})
-		require.NoError(t, err)
-		_, err = owner.AddAccessLabelValues(r.ctx, kanamepg.AccessLabelDeclaration{
+		for i, key := range []string{memberCohort, cohort} {
+			definition, err := owner.AddAccessLabelValues(r.ctx, kanamepg.AccessLabelDeclaration{
+				Cluster: true, Module: "iam", Resource: "account", Key: key, Values: []string{matched, unmatched},
+			})
+			require.NoError(t, err)
+			definitions[i] = definition
+		}
+		_, err := owner.AddAccessLabelValues(r.ctx, kanamepg.AccessLabelDeclaration{
 			Cluster: true, Module: "iam", Resource: "account", Key: withheld, Values: []string{matched},
 		})
 		require.NoError(t, err)
-		for _, issuer := range []struct{ user, role string }{
-			{w.actor, "full-account-create-member-apply"}, {w.owner, "full-account-create-admin-apply"},
-		} {
-			seedMetadataActualApplyForSubject(t, r, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(issuer.user)},
-				cluster, domain.RoleName(issuer.role), nil, definition.ID)
-		}
 		reader = scopedGroupLifecycleBinding(t, r, cluster, w.outsider, "full-account-protected-reader", domain.Rule{
 			Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}, MatchAccessLabels: map[string]string{cohort: matched},
 		})
+		scopedGroupLifecycleBinding(t, r, cluster, w.outsider, "full-account-member-protected-reader", domain.Rule{
+			Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}, MatchAccessLabels: map[string]string{memberCohort: matched},
+		})
 	})
+	for i, recipient := range []string{w.actor, w.owner} {
+		issued, err := lifecycleOwner(w.r).IssueInitialClusterAccessLabelApply(w.ctx, kanamepg.InitialClusterAccessLabelApply{
+			Recipient: domain.UserID(recipient), DefinitionID: domain.AccessLabelDefinitionID(definitions[i].ID),
+			ExpectedRevision: definitions[i].Revision,
+		}, w.r.bundle)
+		require.NoError(t, err)
+		require.NotEmpty(t, issued.BindingID)
+	}
 	_, err := w.r.runtime.Exec(w.ctx, `SELECT kaname.authority_account_create_full_protected_insert_v1('{}'::jsonb,100000,4096)`)
 	requireAccessDefinitionSQLState(t, err, "42501")
 	uc := accountapp.NewCreateAccountUseCase(w.full, w.ops).WithRelationStore(w.door, nil).WithAccountCreateWriter(w.factory)
@@ -83,7 +93,7 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 		return &iamv1.CreateAccountRequest{Name: name, Labels: map[string]string{key: "ordinary"}, AccessLabels: map[string]string{key: value}}
 	}
 	before := accountCreationGrantSnapshot(t, w)
-	call(w.actor, protected("full-account-grant-refused", cohort, matched), codes.PermissionDenied, "Grant authority denied")
+	call(w.actor, protected("full-account-grant-refused", memberCohort, matched), codes.PermissionDenied, "Grant authority denied")
 	require.Equal(t, before, accountCreationGrantSnapshot(t, w))
 	call(w.owner, protected("full-account-apply-refused", withheld, matched), codes.PermissionDenied, "Apply access label authority denied")
 	require.Equal(t, before, accountCreationGrantSnapshot(t, w))
@@ -95,12 +105,12 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 	require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.resource_reconcile_outbox
 		WHERE event_type='mirror.upsert' AND object_type='iam.account' AND object_id=$1`, ordinary.GetId()))
 
-	private, _ := call(w.actor, protected("full-account-private", cohort, unmatched), codes.OK, "")
-	require.Equal(t, map[string]string{cohort: unmatched}, private.GetAccessLabels())
+	private, _ := call(w.actor, protected("full-account-private", memberCohort, unmatched), codes.OK, "")
+	require.Equal(t, map[string]string{memberCohort: unmatched}, private.GetAccessLabels())
 	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.audit_outbox
 		WHERE event_type='iam.account.created' AND event_payload->>'resource_id'=$1
 		AND event_payload->>'id_source'='generated' AND event_payload->'access_labels'=jsonb_build_object($2::text,$3::text)`,
-		private.GetId(), cohort, unmatched))
+		private.GetId(), memberCohort, unmatched))
 
 	request := protected("full-account-protected", cohort, matched)
 	request.Id = ids.NewID(domain.PrefixAccount)
