@@ -313,7 +313,9 @@ func grantArmPredicate(objectTypeExpr, objectModelTypeExpr, objectIDExpr, labels
              SELECT 1
                FROM kaname.resource_parent_edge ce
               WHERE ce.object_type = ` + objectModelTypeExpr + ` AND ce.object_id = ` + objectIDExpr + `
-                AND ce.parent_type = rs.container_object_type` + nestedProtectedProjectOwnerPredicate(objectTypeExpr) + `
+                AND ce.parent_type = rs.container_object_type` + nestedProtectedProjectOwnerPredicate(
+		objectTypeExpr, "rs.arm = 'access_labels'", "rs.container_arm = 'access_labels'",
+	) + `
                 AND (   rs.container_arm = 'anchor'
                      OR (rs.container_arm = 'names' AND ce.parent_id = ANY (rs.container_resource_names))
                      OR (rs.container_arm = 'labels' AND EXISTS (
@@ -354,11 +356,11 @@ func grantArmPredicate(objectTypeExpr, objectModelTypeExpr, objectIDExpr, labels
 // Для защищённого вложенного проекта родной аккаунт, каталоговое зеркало и
 // выбранное ребро должны подтверждать одного владельца. Читаем защищённые
 // пары из физических строк, чтобы копия не могла подменить ни одну сторону.
-func nestedProtectedProjectOwnerPredicate(objectTypeExpr string) string {
+func nestedProtectedProjectOwnerPredicate(objectTypeExpr, projectUsesAccessLabels, ownerUsesAccessLabels string) string {
 	return `
                 AND CASE WHEN ` + objectTypeExpr + ` = 'iam.project'
                           AND rs.container_type = 'iam.account'
-                          AND (rs.arm = 'access_labels' OR rs.container_arm = 'access_labels')
+                          AND (` + projectUsesAccessLabels + ` OR ` + ownerUsesAccessLabels + `)
                   THEN ce.tableoid = 'kaname.resource_parent_edge'::regclass AND ce.depth = 1
                     AND (SELECT count(*) = 1 FROM (
                           SELECT 1 FROM ONLY kaname.resource_parent_edge owner_edge
@@ -377,8 +379,8 @@ func nestedProtectedProjectOwnerPredicate(objectTypeExpr string) string {
                            AND protected_owner.id = COALESCE(NULLIF(project_graph.parent_account_id, ''), graph_parent.account_id, '')
                            AND (b.resource_type = 'cluster'
                              OR (b.resource_type = 'account' AND b.resource_id = protected_owner.id))
-                           AND (rs.arm <> 'access_labels' OR protected_project.access_labels @> rs.match_access_labels)
-                           AND (rs.container_arm <> 'access_labels' OR protected_owner.access_labels @> rs.container_match_access_labels))
+                           AND (NOT (` + projectUsesAccessLabels + `) OR protected_project.access_labels @> rs.match_access_labels)
+                           AND (NOT (` + ownerUsesAccessLabels + `) OR protected_owner.access_labels @> rs.container_match_access_labels))
                   ELSE true END`
 }
 

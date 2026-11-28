@@ -158,7 +158,9 @@ func TestNestedProtectedProjectRequiresSameAccount(t *testing.T) {
         '{"trust":"yes"}'::jsonb AS match_access_labels, '{"trust":"yes"}'::jsonb AS container_match_access_labels
  ), b AS (SELECT $7::text AS resource_type, $8::text AS resource_id)
  SELECT EXISTS (SELECT 1 FROM kaname.resource_parent_edge ce,rs,b
- WHERE ce.object_type='project' AND ce.parent_type='account' AND ce.object_id=$1 AND ce.parent_id=$2` + nestedProtectedProjectOwnerPredicate("$3::text") + `)`
+ WHERE ce.object_type='project' AND ce.parent_type='account' AND ce.object_id=$1 AND ce.parent_id=$2` + nestedProtectedProjectOwnerPredicate(
+		"$3::text", "rs.arm = 'access_labels'", "rs.container_arm = 'access_labels'",
+	) + `)`
 	for _, c := range []struct {
 		name, project, edge, objectType, childArm, container, containerArm, scope, scopeID string
 		want                                                                               bool
