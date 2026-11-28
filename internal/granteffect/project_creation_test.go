@@ -109,7 +109,7 @@ func TestProjectCreationSpecializesFrozenLabelMapsIndependently(t *testing.T) {
 					carrier.Scope = scope
 					carrier.Subjects = []domain.Subject{carrier.Recipient}
 					effects := projectCreationGetEffects(t, bundle, image.Binding(carrier), project.ID)
-					require.Equal(t, selected.want, len(effects) > 0, "%s %s", scope.Type, carrier.Role.Rules[0].Arm())
+					require.Equal(t, selected.want, len(effects) > 0, "scope %s, arm %v", scope.Type, carrier.Role.Rules[0].Arm())
 					for _, effect := range effects {
 						require.Equal(t, carrier.SourceID, effect.Provenance.SourceID)
 						require.Equal(t, carrier.Role.Rules[0].Fingerprint(), effect.Provenance.AuthoredRuleFP)
