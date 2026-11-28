@@ -683,6 +683,10 @@ func (c *metadataGrantCapture) verifyProjections(ctx context.Context, w *semanti
 }
 
 func (c *metadataGrantCapture) authorize(ctx context.Context, w *semanticAuthorityWriteTx, actor domain.Subject) error {
+	return c.authorizeWithStats(ctx, w, actor, nil)
+}
+
+func (c *metadataGrantCapture) authorizeWithStats(ctx context.Context, w *semanticAuthorityWriteTx, actor domain.Subject, stats *grantpolicy.MetadataGrantStats) error {
 	at := w.AuthorityFence().DecisionAt()
 	bindings := make([]grantpolicy.MetadataBinding, 0, len(c.bindings))
 	for _, binding := range c.bindings {
@@ -701,5 +705,5 @@ func (c *metadataGrantCapture) authorize(ctx context.Context, w *semanticAuthori
 		}
 		bindings = append(bindings, binding)
 	}
-	return grantpolicy.RequireMetadataGrant(ctx, w, actor, c.before, c.after, bindings)
+	return grantpolicy.RequireMetadataGrantWithStats(ctx, w, actor, c.before, c.after, bindings, stats)
 }

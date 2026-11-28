@@ -4,8 +4,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -66,6 +69,78 @@ type nestedObservation struct {
 	PreflightAfterInitial nativeAccessLabelPreflight `json:"preflight_after_initial"`
 	PreflightAfterRevoke  nativeAccessLabelPreflight `json:"preflight_after_revoke"`
 	RevokePreflight       nativeAccessLabelPreflight `json:"revoke_preflight"`
+	WriterProof           nestedMirrorWriterProof    `json:"writer_proof"`
+}
+
+type nestedMirrorWriterCost struct {
+	Rows  int `json:"rows"`
+	Reads int `json:"reads"`
+}
+
+type nestedMirrorWriterProof struct {
+	OperationID                   string                            `json:"operation_id"`
+	Attempts                      int                               `json:"attempts"`
+	RRCandidateBindings           int                               `json:"rr_candidate_bindings"`
+	VerifiedBindings              int                               `json:"verified_bindings"`
+	CompletedBindings             int                               `json:"completed_bindings"`
+	ChangedBindings               int                               `json:"changed_bindings"`
+	RecipientPairs                int                               `json:"recipient_pairs"`
+	ChangedRecipientPairs         int                               `json:"changed_recipient_pairs"`
+	ProtectedWorkAllAttempts      int                               `json:"protected_work_all_attempts"`
+	ProtectedWorkCommittedAttempt int                               `json:"protected_work_committed_attempt"`
+	GrantProofNS                  int64                             `json:"grant_proof_ns"`
+	WriterWallNS                  int64                             `json:"writer_wall_ns"`
+	Charged                       map[string]nestedMirrorWriterCost `json:"charged"`
+}
+
+func (s *nestedReplicaScene) writerProof(t *testing.T, operation string) nestedMirrorWriterProof {
+	t.Helper()
+	s.writer.assertContinuing(t)
+	stream, err := os.Open(s.writer.process.StdoutPath)
+	require.NoError(t, err)
+	defer stream.Close()
+	lines := bufio.NewScanner(stream)
+	lines.Buffer(make([]byte, 4096), 1024*1024)
+	var matched nestedMirrorWriterProof
+	for lines.Scan() {
+		var record struct {
+			Message string `json:"msg"`
+			Level   string `json:"level"`
+			nestedMirrorWriterProof
+		}
+		if json.Unmarshal(lines.Bytes(), &record) != nil || record.Message != "protected mirror metadata proof committed" || record.OperationID != operation {
+			continue
+		}
+		require.Equal(t, "DEBUG", record.Level)
+		require.Empty(t, matched.OperationID, "one committed writer proof per operation")
+		matched = record.nestedMirrorWriterProof
+	}
+	require.NoError(t, lines.Err())
+	require.Equal(t, operation, matched.OperationID)
+	require.Positive(t, matched.Attempts)
+	require.Equal(t, 1, matched.ChangedBindings)
+	require.Equal(t, len(s.subjects), matched.ChangedRecipientPairs)
+	require.GreaterOrEqual(t, matched.CompletedBindings, 2, "the fixture has a changed binding and independent coverage")
+	require.GreaterOrEqual(t, matched.RecipientPairs, len(s.subjects)+len(s.controls))
+	require.LessOrEqual(t, matched.CompletedBindings, matched.VerifiedBindings)
+	require.LessOrEqual(t, matched.VerifiedBindings, matched.RRCandidateBindings)
+	require.Positive(t, matched.ProtectedWorkCommittedAttempt)
+	require.LessOrEqual(t, matched.ProtectedWorkCommittedAttempt, matched.ProtectedWorkAllAttempts)
+	require.Positive(t, matched.GrantProofNS)
+	require.LessOrEqual(t, matched.GrantProofNS, matched.WriterWallNS)
+	var sum nestedMirrorWriterCost
+	for _, phase := range []string{"earlier_attempts", "rr_stage", "rc_before_grant_proof", "grant_proof", "rc_after_grant_proof", "apply_commit"} {
+		cost, ok := matched.Charged[phase]
+		require.True(t, ok, "budget checkpoint %s", phase)
+		require.GreaterOrEqual(t, cost.Rows, 0, phase)
+		require.GreaterOrEqual(t, cost.Reads, 0, phase)
+		sum.Rows += cost.Rows
+		sum.Reads += cost.Reads
+	}
+	require.Positive(t, sum.Rows)
+	require.Positive(t, sum.Reads)
+	require.Equal(t, sum, matched.Charged["all_attempts"])
+	return matched
 }
 
 func (s *nestedReplicaScene) decision(t *testing.T, ctx context.Context, allowed, pending bool, ack time.Time) nestedDecision {
@@ -392,5 +467,6 @@ SELECT
 		Calls:   out.PreflightAfterRevoke.Calls - out.PreflightAfterInitial.Calls,
 		TotalMS: out.PreflightAfterRevoke.TotalMS - out.PreflightAfterInitial.TotalMS,
 	}
+	out.WriterProof = s.writerProof(t, out.Operation)
 	return out
 }

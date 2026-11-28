@@ -6,9 +6,11 @@ package pg
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -112,8 +114,19 @@ func (p *MetadataMutationWriters) writeMirrorMetadata(ctx context.Context, reque
 	}
 	var result domain.ResourceMetadata
 	mirrorWork := metadataProtectedWorkLimit
+	var measurement *mirrorMetadataProofMeasurement
+	if request.operation != nil && request.mode == metadataMutationAccessLabels {
+		logger := slog.Default()
+		if logger.Enabled(ctx, slog.LevelDebug) {
+			measurement = &mirrorMetadataProofMeasurement{logger: logger, started: time.Now()}
+		}
+	}
 	err := executePreparedAttempts(ctx, func(ctx context.Context) (*metadataWriteTx, error) {
-		return p.openMetadataTx(ctx, request, actor, &mirrorWork)
+		var proof *mirrorMetadataProofAttempt
+		if measurement != nil {
+			proof = measurement.beginAttempt(preparedAdministrativeReadBudget(ctx), mirrorWork)
+		}
+		return p.openMetadataTx(ctx, request, actor, &mirrorWork, proof)
 	}, func(ctx context.Context, tx *metadataWriteTx) error {
 		command := tx.protected
 		if command == nil || command.root != root || len(command.mirrorOld) == 0 {
@@ -150,6 +163,9 @@ SELECT obj->>'object_type',obj->>'object_id',obj->'labels',obj->'access_labels'
 	})
 	if err != nil {
 		return domain.ResourceMetadata{}, err
+	}
+	if measurement != nil && measurement.attempt.protected {
+		measurement.logCommitted(ctx, request.operation.finished.ID, mirrorWork)
 	}
 	return result, nil
 }

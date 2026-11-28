@@ -22,6 +22,13 @@ type MetadataBinding struct {
 	ExpiresAt *time.Time
 }
 
+// MetadataGrantStats counts inputs and normalized recipient pairs whose OLD
+// and NEW both compiled completely. Changed counts use MetadataBinding.Changes.
+type MetadataGrantStats struct {
+	VerifiedBindings, CompletedBindings, ChangedBindings int
+	RecipientPairs, ChangedRecipientPairs                int
+}
+
 type metadataEffect struct {
 	carrier MetadataBinding
 	delta   granteffect.MetadataDelta
@@ -31,6 +38,15 @@ type metadataEffect struct {
 // получателя. Писатель удерживает источники и сверяет их с RR до общего времени
 // решения. Эффекты старой редакции можно использовать только в пределах их срока.
 func RequireMetadataGrant(ctx context.Context, w kaname.SemanticAuthorityWriter, actor domain.Subject, old, next granteffect.MetadataObject, bindings []MetadataBinding) error {
+	return RequireMetadataGrantWithStats(ctx, w, actor, old, next, bindings, nil)
+}
+
+// RequireMetadataGrantWithStats measures the same proof. For binding counts,
+// the supplied verified inputs must contain each SourceID at most once.
+func RequireMetadataGrantWithStats(ctx context.Context, w kaname.SemanticAuthorityWriter, actor domain.Subject, old, next granteffect.MetadataObject, bindings []MetadataBinding, stats *MetadataGrantStats) error {
+	if stats != nil {
+		*stats = MetadataGrantStats{VerifiedBindings: len(bindings)}
+	}
 	if w == nil || w.SemanticBundle() == nil || w.AuthorityFence() == nil || w.AuthorityFence().DecisionAt().IsZero() {
 		return unavailable()
 	}
@@ -52,6 +68,7 @@ func RequireMetadataGrant(ctx context.Context, w kaname.SemanticAuthorityWriter,
 		if err != nil || len(recipients) == 0 {
 			return unavailable()
 		}
+		completed := 0
 		for _, recipient := range recipients {
 			n++
 			if n > granteffect.MaxEffects || !work.Charge(1) {
@@ -83,6 +100,17 @@ func RequireMetadataGrant(ctx context.Context, w kaname.SemanticAuthorityWriter,
 				orderedRecipients = append(orderedRecipients, recipient)
 			}
 			perRecipient[recipient] = append(perRecipient[recipient], metadataEffect{carrier, delta})
+			if stats != nil {
+				completed++
+			}
+		}
+		if stats != nil && completed > 0 {
+			stats.CompletedBindings++
+			stats.RecipientPairs += completed
+			if carrier.Changes {
+				stats.ChangedBindings++
+				stats.ChangedRecipientPairs += completed
+			}
 		}
 	}
 

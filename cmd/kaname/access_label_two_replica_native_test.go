@@ -375,6 +375,11 @@ func (r *nativeAccessLabelReplica) observation(t *testing.T) nativeAccessLabelRe
 }
 func startNativeAccessLabelReplica(t *testing.T, f *installationNativeWorld, name string, ports installruntime.NativePorts, connection, executor *pgx.ConnConfig) *nativeAccessLabelReplica {
 	t.Helper()
+	return startNativeAccessLabelReplicaWithLogging(t, f, name, ports, connection, executor, false)
+}
+
+func startNativeAccessLabelReplicaWithLogging(t *testing.T, f *installationNativeWorld, name string, ports installruntime.NativePorts, connection, executor *pgx.ConnConfig, debug bool) *nativeAccessLabelReplica {
+	t.Helper()
 	values, err := ports.EnvironmentOverrides()
 	require.NoError(t, err)
 	values["KANAME_REPOSITORY__POSTGRES__URL"] = (&url.URL{Scheme: "postgres", User: url.User(connection.User), Host: "127.0.0.1:" + f.stand.PGPort, Path: "/kaname", RawQuery: "sslmode=require&application_name=" + name}).String()
@@ -383,6 +388,9 @@ func startNativeAccessLabelReplica(t *testing.T, f *installationNativeWorld, nam
 	doc := map[string]any{
 		"authority-protocol": map[string]any{"participation": "participant", "full-semantics": executor != nil},
 		"manifests":          map[string]any{"dir": "", "required": false},
+	}
+	if debug {
+		doc["logger"] = map[string]any{"level": "debug"}
 	}
 	if executor != nil {
 		const passwordEnv = "USER_METADATA_TEST_DB_PASSWORD"

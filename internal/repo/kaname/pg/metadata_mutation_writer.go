@@ -103,6 +103,7 @@ type metadataStage struct {
 	changed       []string
 	plan          *policyPlan
 	grant         *metadataGrantCapture
+	mirrorProof   *mirrorMetadataProofAttempt
 }
 
 func (p *MetadataMutationWriters) stage(ctx context.Context, tx pgx.Tx, request metadataMutation, actor domain.Subject, patch metadataMutationPatch) (*metadataStage, error) {
@@ -263,14 +264,14 @@ func (p *MetadataMutationWriters) open(ctx context.Context, request metadataMuta
 	if request.table == "resource_mirror" {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
-	writer, err := p.openMetadataTx(ctx, request, actor, nil)
+	writer, err := p.openMetadataTx(ctx, request, actor, nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	return writer, nil
 }
 
-func (p *MetadataMutationWriters) openMetadataTx(ctx context.Context, request metadataMutation, actor domain.Subject, mirrorWork *int) (*metadataWriteTx, error) {
+func (p *MetadataMutationWriters) openMetadataTx(ctx context.Context, request metadataMutation, actor domain.Subject, mirrorWork *int, proof *mirrorMetadataProofAttempt) (*metadataWriteTx, error) {
 	if p == nil || p.policy == nil || p.policy.repo == nil || !nativeQuestionToken(request.id) || actor.Validate() != nil ||
 		(request.table == "resource_mirror" && mirrorWork == nil) {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
@@ -329,6 +330,11 @@ func (p *MetadataMutationWriters) openMetadataTx(ctx context.Context, request me
 			return nil, err
 		}
 		protectedChange := request.mode == metadataMutationAccessLabels && slices.Contains(stage.changed, "access_labels")
+		if protectedChange && proof != nil {
+			proof.protected = true
+			stage.mirrorProof = proof
+			proof.afterRR = mirrorMetadataRemaining(stage.plan.nativeBudget)
+		}
 		ordinaryGroup := request.kind == "group" && !protectedChange
 		firstRead, finalRead := policyPlanOrdinaryRead, policyPlanOrdinaryRead
 		if protectedChange {
@@ -392,6 +398,9 @@ func (p *MetadataMutationWriters) openMetadataTx(ctx context.Context, request me
 				err = ctx.Err()
 			}
 			if err == nil {
+				if stage.mirrorProof != nil {
+					proof.afterPreparation = mirrorMetadataRemaining(stage.plan.nativeBudget)
+				}
 				if stage.grant != nil {
 					stage.grant.source.lifetime.close()
 				}
@@ -485,7 +494,13 @@ func (p *MetadataMutationWriters) finalizeMetadataAuthorization(ctx context.Cont
 		return nil, iamerr.Wrapf(iamerr.ErrPermissionDenied, "Metadata update authority denied")
 	}
 	if s.grant != nil {
-		if err := s.grant.authorize(ctx, semantic, actor); err != nil {
+		var err error
+		if s.mirrorProof != nil {
+			err = s.mirrorProof.authorize(ctx, s.grant, semantic, actor)
+		} else {
+			err = s.grant.authorize(ctx, semantic, actor)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
