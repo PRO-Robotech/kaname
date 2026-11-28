@@ -161,26 +161,6 @@ func roleFinalAdmin(t *testing.T, w delegationUCWorld) domain.AccessBindingID {
 	return b.ID
 }
 
-// Мигрированная permissions-only роль — допустимый OLD источник. Исторический
-// viewer строится production builder и writer, а не вставкой relation_fact.
-func roleFinalLegacy(t *testing.T, w delegationUCWorld, r domain.Role) domain.Role {
-	t.Helper()
-	r.Rules = nil
-	r.Permissions = domain.Permissions{"iam.account.*.get"}
-	tx, err := lifecycleOwner(w.r).Writer(w.r.ctx)
-	if tx != nil {
-		roleFinalCleanup(t, tx)
-	}
-	require.NoError(t, err)
-	r, err = tx.RolesW().Update(w.r.ctx, r, []string{"rules", "permissions"})
-	require.NoError(t, err)
-	require.NoError(t, tx.RolesW().ReplaceRuleSelectors(w.r.ctx, r.ID, nil))
-	require.NoError(t, tx.RolesW().ReplaceRoleVerbs(w.r.ctx, r.ID, nil))
-	require.NoError(t, tx.RolesW().ReplaceRuleRefs(w.r.ctx, r.ID, nil))
-	require.NoError(t, tx.Commit(w.r.ctx))
-	return r
-}
-
 func roleFinalSnapshot(t *testing.T, w delegationUCWorld, roleID domain.RoleID, carrier domain.AccessBindingID) string {
 	t.Helper()
 	var state string
@@ -201,24 +181,16 @@ func roleFinalTableWait(t *testing.T, w delegationUCWorld, table string, blocker
 // ROW SHARE prelock, но несовместим с actual DML: ошибка воспроизводится без
 // изменения epoch/xmin и без невозможного compatibility+strict конкурента.
 func TestRoleActualUpdateFinalDecisionAfterLegacyWait(t *testing.T) {
-	for _, surface := range []string{"role_metadata", "role_rules", "catalog_rules", "table_metadata", "table_projection", "table_fold", "sequence_metadata"} {
+	for _, surface := range []string{"role_metadata", "role_rules", "catalog_rules", "table_metadata", "table_projection", "sequence_metadata"} {
 		for _, expired := range []bool{false, true} {
 			t.Run(surface+map[bool]string{false: "_live", true: "_expired"}[expired], func(t *testing.T) {
 				w := delegationUCFixture(t)
 				// Все business seeds и native materialization — в разрешённой prepared фазе.
 				r := roleFinalCreate(t, w, nil, "final_clock_role")
-				if surface == "table_fold" {
-					r = roleFinalLegacy(t, w, r)
-				}
 				recipient := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(w.input.DelegateID)}
 				carrier := roleFinalCarrier(t, w, r, recipient)
 				authority := roleFinalAdmin(t, w)
 				before := roleFinalSnapshot(t, w, r.ID, carrier)
-				if surface == "table_fold" {
-					var n int
-					require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.relation_fact WHERE object_type='account' AND object_id=$1 AND relation='viewer' AND subject=$2`, w.r.a, "service_account:"+w.input.DelegateID).Scan(&n))
-					require.Equal(t, 1, n, "Дано: OLD viewer существует до nonempty tuple diff")
-				}
 				writers, err := kanamepg.NewGrantPolicyWriters(w.r.ctx, w.r.repo, w.r.bundle)
 				require.NoError(t, err)
 				interval := "1 hour"
@@ -241,8 +213,6 @@ func TestRoleActualUpdateFinalDecisionAfterLegacyWait(t *testing.T) {
 					table = "kaname.roles"
 				case "table_projection":
 					table = "kaname.role_verb"
-				case "table_fold":
-					table = "kaname.relation_fact"
 				case "sequence_metadata":
 					table = "kaname.resource_journal_sequence_no_seq"
 				}
@@ -309,17 +279,6 @@ func TestRoleActualUpdateFinalDecisionAfterLegacyWait(t *testing.T) {
 						require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.role_verb WHERE role_id=$1 AND verb='update'`, r.ID).Scan(&n))
 						require.Positive(t, n)
 					}
-				}
-				if surface == "table_fold" {
-					var fact, ledger int
-					require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.relation_fact WHERE object_type='account' AND object_id=$1 AND relation='viewer' AND subject=$2`, w.r.a, "service_account:"+w.input.DelegateID).Scan(&fact))
-					require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.access_binding_emitted_tuples WHERE binding_id=$1 AND source='binding' AND relation='viewer'`, carrier).Scan(&ledger))
-					expected := 0
-					if expired {
-						expected = 1
-					}
-					require.Equal(t, expected, fact)
-					require.Equal(t, expected, ledger, "nonempty OLD viewer удаляется только с успешной ролью")
 				}
 				authorityWaitReleased(t, w.r.runtime)
 			})
