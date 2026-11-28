@@ -144,7 +144,8 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		name, signature, digest, language, volatility, settings string
 		definer                                                 bool
 	}{
-		{"access_labels_immutable_v1", "access_labels_immutable_v1()", "e872f1c0170be6633afd5909c634d06cc298132318b8df4cd33bc09addd2e50a", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"access_labels_immutable_v1", "access_labels_immutable_v1()", "7936e5a625a92d535536f9000e717a29f3781eb0256a886b0ad97e798aa1403b", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"_authority_project_create_gen1_insert_origin_v1", "_authority_project_create_gen1_insert_origin_v1()", "a0cd712a91bd6901b49ecd9744b9af1be4b0bf1e86c2a96773c09851810426af", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_resource_first_registration_mirror_origin_v1", "_authority_resource_first_registration_mirror_origin_v1()", "83e17aa04292b13f4c7dfe8eb11474b2c2149730ef0a17f335f881b7e15ff781", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_resource_first_registration_mirror_step_v1", "_authority_resource_first_registration_mirror_step_v1()", "a70cbd5452a9b6f35364a5113fe803e2a082434169fc435e4f2a7b8af2030b7a", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_audit_binding_store_v3", "_authority_audit_binding_store_v3()", "77412a99e3ea64432ee6ffe551d84ae7eae02bc2e0be1cbbe8e15941b407f595", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},

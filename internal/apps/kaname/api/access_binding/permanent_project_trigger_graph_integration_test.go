@@ -60,7 +60,7 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		{"kaname._authority_binding_target_coordinates_v1(jsonb)", "f1811fdaf40a990231f3ada3ab41e1088b1dd9b500413685b0b2f24d3e15754e", "sql", "i", false, false},
 		// Общий триггер свежести из 20261128004000 и триггер неизменяемости из 20261130085000.
 		{"kaname._authority_metadata_access_label_freshness_v1()", "63c255a81eb0a63397307671b06f1279a493899018ce54bc924fc19bbf35c5c6", "plpgsql", "v", false, false},
-		{"kaname.access_labels_immutable_v1()", "e872f1c0170be6633afd5909c634d06cc298132318b8df4cd33bc09addd2e50a", "plpgsql", "v", false, false},
+		{"kaname.access_labels_immutable_v1()", "7936e5a625a92d535536f9000e717a29f3781eb0256a886b0ad97e798aa1403b", "plpgsql", "v", false, false},
 		{ppWithdrawalStorageSignature, ppWithdrawalStorageDigest, "plpgsql", "v", false, true},
 		{ppWithdrawalOrderSignature, ppWithdrawalOrderDigest, "plpgsql", "v", false, true},
 		{"kaname._authority_unregister_role_observe_v1()", "27d1fb212715101794fd379fed494c6148b9d3a88bcdf264ec9ad82b4d3f1a93", "plpgsql", "v", true, true},

@@ -45,11 +45,11 @@ func (p *enrolledProjectCreation) CreateProject(ctx context.Context, target doma
 		(actor.Type != domain.SubjectTypeUser && actor.Type != domain.SubjectTypeServiceAccount) {
 		return domain.Project{}, iamerr.ErrUnauthenticated
 	}
-	if !nativeQuestionToken(string(target.ID)) || !nativeQuestionToken(string(target.AccountID)) || target.Validate() != nil ||
-		len(target.AccessLabels) != 0 {
+	if !nativeQuestionToken(string(target.ID)) || !nativeQuestionToken(string(target.AccountID)) || target.Validate() != nil {
 		return domain.Project{}, iamerr.ErrInvalidArg
 	}
 	target.Labels = maps.Clone(target.Labels)
+	target.AccessLabels = maps.Clone(target.AccessLabels)
 	auditID := newAuditEventID()
 	var created domain.Project
 	err := executePreparedAttempts(ctx, func(ctx context.Context) (*projectCreationAttempt, error) {
@@ -164,8 +164,11 @@ func (p *enrolledProjectCreation) apply(ctx context.Context, attempt *projectCre
 	project := applied.Project
 	if !applied.DecisionAt.Equal(life.at) || !project.CreatedAt.Equal(life.at) || project.ID != target.ID ||
 		project.AccountID != target.AccountID || project.Name != target.Name || project.Description != target.Description ||
-		project.Labels == nil || !maps.Equal(project.Labels, target.Labels) || project.AccessLabels == nil || len(project.AccessLabels) != 0 ||
-		applied.Rows != 16 || applied.Reads != 20 {
+		project.Labels == nil || !maps.Equal(project.Labels, target.Labels) ||
+		project.AccessLabels == nil || !maps.Equal(project.AccessLabels, target.AccessLabels) ||
+		applied.Rows < 16 || applied.Reads < 20 ||
+		(len(target.AccessLabels) == 0 && (applied.Rows != 16 || applied.Reads != 20)) ||
+		(len(target.AccessLabels) != 0 && (applied.Rows == 16 || applied.Reads == 20)) {
 		return empty, kaname.ErrSourceUnconfirmed
 	}
 	if err := chargeNativePolicyBudget(budget, applied.Rows, applied.Reads); err != nil {
@@ -193,7 +196,8 @@ func (p *enrolledProjectCreation) prewait(ctx context.Context, tx pgx.Tx, grants
 		labels = domain.Labels{}
 	}
 	request, err := json.Marshal(projectCreationRow{
-		ID: target.ID, AccountID: target.AccountID, Name: target.Name, Description: target.Description, Labels: labels,
+		ID: target.ID, AccountID: target.AccountID, Name: target.Name, Description: target.Description,
+		Labels: labels, AccessLabels: target.AccessLabels,
 	})
 	if err != nil {
 		return nil, err
@@ -218,7 +222,8 @@ func (p *enrolledProjectCreation) prewait(ctx context.Context, tx pgx.Tx, grants
 		p.login.runtimeOID, p.login.runtimeName).Scan(&prepared); err != nil {
 		return nil, err
 	}
-	if prepared.EntryAt.IsZero() || prepared.Rows != 16 || prepared.Reads < 40 {
+	if prepared.EntryAt.IsZero() || prepared.Rows < 16 || prepared.Reads < 40 ||
+		(len(target.AccessLabels) == 0 && prepared.Rows != 16) {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
 	if err := chargeNativePolicyBudget(budget, prepared.Rows, prepared.Reads); err != nil {
@@ -237,6 +242,9 @@ func projectCreationGen1Error(err error, target domain.Project) error {
 		case "23503":
 			return mapErr(err, "", string(target.AccountID))
 		case "42501", "54000", "P1036":
+			if db.Code == "42501" && db.ConstraintName == "project_create_apply" {
+				return iamerr.Wrapf(iamerr.ErrPermissionDenied, "Apply access label authority denied")
+			}
 			return errors.Join(iamerr.ErrUnavailable, err)
 		}
 	}
