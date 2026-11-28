@@ -84,6 +84,10 @@ func (u *UpdateGroupUseCase) WithObjectReconciler(r ObjectReconciler, logger *sl
 	return u
 }
 
+func (u *UpdateGroupUseCase) hasProtectedMetadataWriter() bool {
+	return u != nil && (u.accessLabelsWriter != nil || u.enrolledMetadata != nil)
+}
+
 func (u *UpdateGroupUseCase) Execute(ctx context.Context, in UpdateGroupInput) (*operations.Operation, error) {
 	if err := shared.ValidateResourceID(string(in.ID), domain.PrefixGroup, "group"); err != nil {
 		return nil, err
@@ -94,7 +98,7 @@ func (u *UpdateGroupUseCase) Execute(ctx context.Context, in UpdateGroupInput) (
 		accessLabels = nil
 	}
 	mask, accessLabels, applyAccessLabels := shared.ResolveAccessLabelsUpdate(in.UpdateMask, accessLabels)
-	if applyAccessLabels && u.accessLabelsWriter == nil && u.enrolledMetadata == nil {
+	if applyAccessLabels && !u.hasProtectedMetadataWriter() {
 		return nil, iamerr.Wrapf(iamerr.ErrUnavailable, "Protected accessLabels writer unavailable")
 	}
 	in.UpdateMask = mask

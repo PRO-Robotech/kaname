@@ -74,7 +74,7 @@ func (h *Handler) WithGroupAccessLabelsWriter(f kaname.GroupAccessLabelsWriterFa
 }
 
 func (h *Handler) Update(ctx context.Context, req *iamv1.UpdateGroupRequest) (*operationpb.Operation, error) {
-	if h.update == nil || h.update.accessLabelsWriter == nil {
+	if !h.update.hasProtectedMetadataWriter() {
 		if err := shared.RejectAccessLabelsWrite(req.GetAccessLabels(), req.GetUpdateMask().GetPaths()); err != nil {
 			return nil, err
 		}
