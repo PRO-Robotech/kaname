@@ -25,6 +25,7 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -96,6 +97,7 @@ func (w *fullBindWorld) installFullBindParticipantsWithRegistrationExceptions(di
 		require.NoError(w.t, bootstrapAwaiter.awaitSetup(w.ctx, "iam.accessBinding", string(w.ownerBinding)))
 	}
 	require.NoError(w.t, w.rec.ReconcileBinding(w.ctx, w.ownerBinding))
+	w.seedAccountStructuralFacts(domain.Account{ID: w.accA, OwnerUserID: w.usrA})
 
 	// Та же композиция, что installATCModel в TestMain, и обе половины
 	// настоящего DB-каталога. Bundle не строится из усечённой cached Facts.
@@ -194,4 +196,30 @@ func (w *fullBindWorld) installFullBindParticipantsWithRegistrationExceptions(di
 	require.Equal(w.t, "active", phase)
 	require.Equal(w.t, "strict", enforcement)
 	w.t.Log("FB explicit FULL2 mode: ordinary LOGIN, active/strict; tagged binding, role, registration and object participants connected")
+}
+
+// Посев аккаунта строкой обходит Account.Create, поэтому записываем его
+// структурные связи штатным writer до активации FULL.
+func (w *fullBindWorld) seedAccountStructuralFacts(account domain.Account) {
+	w.t.Helper()
+	facts := account.StructuralFacts()
+	tuples := make([]service.RelationTuple, 0, len(facts))
+	for _, fact := range facts {
+		tuples = append(tuples, service.RelationTuple{User: fact.User, Relation: fact.Relation, Object: fact.Object})
+	}
+
+	seed, err := w.repo.Writer(w.ctx)
+	require.NoError(w.t, err)
+	defer func() { _ = seed.Rollback(w.ctx) }()
+	require.NoError(w.t, seed.EmitFGARelationWrite(w.ctx, tuples))
+	require.NoError(w.t, seed.Commit(w.ctx))
+
+	for _, fact := range facts {
+		var canonical bool
+		require.NoError(w.t, w.pool.QueryRow(w.ctx, `
+			SELECT count(*) = 1 AND bool_and(subject = $3 AND condition_name = '' AND condition_params = '{}'::jsonb)
+			FROM ONLY kaname.relation_fact WHERE object_type = 'account' AND object_id = $1 AND relation = $2`,
+			account.ID, fact.Relation, fact.User).Scan(&canonical))
+		require.Truef(w.t, canonical, "FB: канонический факт %s#%s@%s", fact.Object, fact.Relation, fact.User)
+	}
 }
