@@ -45,6 +45,8 @@ type nestedReplicaScene struct {
 	subjects, controls            []string
 	readerBearer, binding         string
 	controlBinding                string
+	migrationRows                 []byte
+	migrationHead                 int64
 }
 
 func (s *nestedReplicaScene) metadataPath() string {
@@ -60,6 +62,31 @@ func (s *nestedReplicaScene) processes(t *testing.T) {
 
 func testAccessLabelsNestedTwoNativeReplicas(t *testing.T, subjectCount int) {
 	t.Helper()
+	scene, roles := startNestedReplicaScene(t, subjectCount, "nested-native", nestedManifestReaderRole(nestedReaderRole, "before"))
+	scene.binding = scene.grant(t, roles[nestedReaderRole], scene.subjects)
+	scene.controlBinding = scene.grant(t, roles["registry.reader"], scene.controls)
+	require.NotEqual(t, scene.binding, scene.controlBinding)
+	result := scene.run(t)
+	scene.writeObservation(t, "access-label-nested-observations.json", map[string]any{
+		"scenario": "access-label-nested-two-replicas", "schema_version": 2, "subjects": subjectCount, "controls": len(scene.controls),
+		"binding": scene.binding, "control_binding": scene.controlBinding, "sequence": result,
+	})
+}
+
+func nestedManifestReaderRole(id, value string) map[string]any {
+	return map[string]any{
+		"id": id, "description": "Чтение реестра и его репозиториев по защищённой метке реестра",
+		"tier": map[string]string{"tierType": "iam.cluster", "tierId": "cluster_root"},
+		"rules": []any{map[string]any{
+			"module": "registry", "resources": []string{"registries"}, "classes": []string{"get", "list"},
+			"matchAccessLabels": map[string]string{"team": value},
+			"children":          []any{map[string]any{"resources": []string{"repositories"}, "classes": []string{"get", "list"}}},
+		}},
+	}
+}
+
+func startNestedReplicaScene(t *testing.T, subjectCount int, resourcePrefix string, extraRoles ...map[string]any) (*nestedReplicaScene, map[string]string) {
+	t.Helper()
 	if os.Getenv("KANAME_ACCESS_LABEL_REPLICA_ACCEPTANCE") != "1" {
 		t.Skip("NOT_EXECUTED: requires the leased native access-label acceptance job and frozen KANAME_RID_* artifacts")
 	}
@@ -71,15 +98,14 @@ func testAccessLabelsNestedTwoNativeReplicas(t *testing.T, subjectCount int) {
 	delete(doc, "seed")
 	roles, ok := doc["roles"].([]any)
 	require.True(t, ok)
-	doc["roles"] = append(roles, map[string]any{
-		"id": nestedReaderRole, "description": "Чтение реестра и его репозиториев по защищённой метке реестра",
-		"tier": map[string]string{"tierType": "iam.cluster", "tierId": "cluster_root"},
-		"rules": []any{map[string]any{
-			"module": "registry", "resources": []string{"registries"}, "classes": []string{"get", "list"},
-			"matchAccessLabels": map[string]string{"team": "before"},
-			"children":          []any{map[string]any{"resources": []string{"repositories"}, "classes": []string{"get", "list"}}},
-		}},
-	})
+	roleIDs := map[string]string{"registry.reader": "", "iam.account.admin": ""}
+	for _, role := range extraRoles {
+		id, ok := role["id"].(string)
+		require.True(t, ok)
+		roleIDs[id] = ""
+		roles = append(roles, role)
+	}
+	doc["roles"] = roles
 	var err error
 	delivery.First, err = yaml.Marshal(doc)
 	require.NoError(t, err)
@@ -123,21 +149,22 @@ func testAccessLabelsNestedTwoNativeReplicas(t *testing.T, subjectCount int) {
 	// Wait for the startup binding pass before the fixture writes that use issuer snapshots.
 	awaitNativeAccessLabelBackfill(t, ctx, []*nativeAccessLabelReplica{{name: fullInstall, process: process}})
 	f.renewOperator(t, ctx)
-	scene := &nestedReplicaScene{f: f, account: account, registry: "nested-native-registry", repository: "nested-native-repository"}
+	scene := &nestedReplicaScene{
+		f: f, account: account, registry: resourcePrefix + "-registry", repository: resourcePrefix + "-repository",
+		migrationRows: before, migrationHead: headBefore,
+	}
 	project := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(), map[string]string{"accountId": account, "name": "nested-access-labels"}, 0))
-	roleIDs := map[string]string{}
 	for _, raw := range f.ridList(t, "/iam/v1/roles", "roles", nil) {
 		var role struct{ ID, Name string }
 		require.NoError(t, json.Unmarshal(raw, &role))
-		switch role.Name {
-		case nestedReaderRole, "registry.reader", "iam.account.admin":
+		if _, wanted := roleIDs[role.Name]; wanted {
 			require.Empty(t, roleIDs[role.Name])
 			roleIDs[role.Name] = role.ID
 		}
 	}
-	require.NotEmpty(t, roleIDs[nestedReaderRole])
-	require.NotEmpty(t, roleIDs["registry.reader"])
-	require.NotEmpty(t, roleIDs["iam.account.admin"])
+	for name, id := range roleIDs {
+		require.NotEmpty(t, id, "роль %s должна быть опубликована", name)
+	}
 	// First registrations also need Grant on the account that holds the installation writer.
 	moduleID := authzguard.ServiceAccountIDForService("registry")
 	grantNativeRegistryAccountAdmin(t, f, account, roleIDs["iam.account.admin"], moduleID)
@@ -163,38 +190,40 @@ func testAccessLabelsNestedTwoNativeReplicas(t *testing.T, subjectCount int) {
 	f.renewOperator(t, ctx)
 	scene.mutate(t, http.MethodPatch, scene.metadataPath(), map[string]any{"updateMask": "labels,accessLabels", "labels": map[string]string{"team": "before"}, "accessLabels": map[string]string{"team": "before"}})
 	scene.assertMetadata(t, "before")
-	grant := func(role string, ids []string) string {
-		var subjects []map[string]string
-		for _, id := range ids {
-			subjects = append(subjects, map[string]string{"type": "SUBJECT_TYPE_USER", "id": id})
-		}
-		op := scene.mutate(t, http.MethodPost, "/iam/v1/accessBindings", map[string]any{
-			"scopeType": "iam.account", "scopeId": account, "roleId": role, "subjects": subjects,
-			"target": map[string]any{"resources": map[string]any{"resources": []map[string]string{{"type": "registry.registries", "id": scene.registry}}}},
-		})
-		var metadata struct {
-			ID string `json:"accessBindingId"`
-		}
-		require.NoError(t, json.Unmarshal(op.Metadata, &metadata))
-		require.NotEmpty(t, metadata.ID)
-		return metadata.ID
+	return scene, roleIDs
+}
+
+func (s *nestedReplicaScene) grant(t *testing.T, role string, ids []string) string {
+	t.Helper()
+	var subjects []map[string]string
+	for _, id := range ids {
+		subjects = append(subjects, map[string]string{"type": "SUBJECT_TYPE_USER", "id": id})
 	}
-	scene.binding = grant(roleIDs[nestedReaderRole], scene.subjects)
-	scene.controlBinding = grant(roleIDs["registry.reader"], scene.controls)
-	require.NotEqual(t, scene.binding, scene.controlBinding)
-	result := scene.run(t)
-	after, headAfter := nativeAccessLabelMigrationRows(t, f)
-	require.Equal(t, before, after)
-	require.Equal(t, headBefore, headAfter)
-	raw, err := json.MarshalIndent(map[string]any{
-		"scenario": "access-label-nested-two-replicas", "schema_version": 2, "subjects": subjectCount, "controls": len(scene.controls),
-		"binding": scene.binding, "control_binding": scene.controlBinding, "registry": scene.registry, "repository": scene.repository,
-		"writer": scene.writer.observation(t), "reader": scene.reader.observation(t), "migration_head": headAfter,
-		"binary_sha256": f.session.BinarySHA256, "migrator_sha256": nativeAccessLabelDigest(t, os.Getenv("KANAME_RID_MIGRATOR")),
-		"sequence": result,
-	}, "", "  ")
+	op := s.mutate(t, http.MethodPost, "/iam/v1/accessBindings", map[string]any{
+		"scopeType": "iam.account", "scopeId": s.account, "roleId": role, "subjects": subjects,
+		"target": map[string]any{"resources": map[string]any{"resources": []map[string]string{{"type": "registry.registries", "id": s.registry}}}},
+	})
+	var metadata struct {
+		ID string `json:"accessBindingId"`
+	}
+	require.NoError(t, json.Unmarshal(op.Metadata, &metadata))
+	require.NotEmpty(t, metadata.ID)
+	return metadata.ID
+}
+
+func (s *nestedReplicaScene) writeObservation(t *testing.T, filename string, fields map[string]any) {
+	t.Helper()
+	after, headAfter := nativeAccessLabelMigrationRows(t, s.f)
+	require.Equal(t, s.migrationRows, after)
+	require.Equal(t, s.migrationHead, headAfter)
+	fields["registry"], fields["repository"] = s.registry, s.repository
+	fields["writer"], fields["reader"] = s.writer.observation(t), s.reader.observation(t)
+	fields["migration_head"] = headAfter
+	fields["binary_sha256"] = s.f.session.BinarySHA256
+	fields["migrator_sha256"] = nativeAccessLabelDigest(t, os.Getenv("KANAME_RID_MIGRATOR"))
+	raw, err := json.MarshalIndent(fields, "", "  ")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(f.session.Root, "access-label-nested-observations.json"), append(raw, '\n'), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(s.f.session.Root, filename), append(raw, '\n'), 0600))
 }
 
 func (s *nestedReplicaScene) register(t *testing.T, project string) {
