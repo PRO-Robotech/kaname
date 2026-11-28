@@ -238,6 +238,16 @@ func writeInitialAccessLabelSourceRole(ctx context.Context, w *writeTx, in Initi
 }
 
 func writeInitialAccessLabelSourceBinding(ctx context.Context, w *writeTx, account string, binding domain.AccessBinding, operator string) error {
+	if len(binding.Subjects) != 1 {
+		return kaname.ErrInvalidAuthorityFencePlan
+	}
+	subject := binding.Subjects[0]
+	if subject.Type != domain.SubjectTypeUser || subject.ID == "*" {
+		return kaname.ErrInvalidAuthorityFencePlan
+	}
+	if err := subject.Validate(); err != nil {
+		return err
+	}
 	parent, ok := binding.StructuralParent()
 	if !ok {
 		return kaname.ErrInvalidAuthorityFencePlan
@@ -259,14 +269,14 @@ func writeInitialAccessLabelSourceBinding(ctx context.Context, w *writeTx, accou
 		return err
 	}
 	if err = bindings.EmitSubjectChangeEvent(ctx, abrepo.SubjectChangeEvent{
-		SubjectType: string(binding.SubjectType), SubjectID: string(binding.SubjectID),
+		SubjectType: string(subject.Type), SubjectID: string(subject.ID),
 		EventType: "binding_grant", Op: "binding_upsert",
 	}); err != nil {
 		return err
 	}
 	if err = bindings.EmitAuditEvent(ctx, abrepo.AuditEvent{
 		EventType: abrepo.AuditEventTypeGranted, Actor: operator,
-		SubjectType: string(binding.SubjectType), SubjectID: string(binding.SubjectID),
+		SubjectType: string(subject.Type), SubjectID: string(subject.ID),
 		ResourceType: string(stored.ResourceType), ResourceID: stored.ResourceID,
 		RoleID: string(stored.RoleID), BindingID: string(stored.ID), TenantAccountID: account,
 		ExtraPayload: map[string]any{"source": "initial_access_label_apply"},

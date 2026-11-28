@@ -29,6 +29,14 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 		Go: 2, Class: BindingPairSingleton,
 		Why: "оба поля проекции и единственный Subjects member берутся из одного typed Subject в том же AccessBinding literal",
 	},
+	"internal/repo/kaname/pg/access_label_initial_owner_apply.go::issueInitialAccessLabelApplyTx": {
+		Go: 2, Class: BindingPairSingleton,
+		Why: "проекция и единственный член Subjects берутся из одного typed Subject владельца аккаунта, проверенного в транзакции выдачи",
+	},
+	"internal/repo/kaname/pg/access_label_initial_cluster_apply.go::issueInitialClusterAccessLabelApplyTx": {
+		Go: 2, Class: BindingPairSingleton,
+		Why: "проекция и единственный член Subjects берутся из одного typed Subject пользователя, проверенного в транзакции кластерной выдачи",
+	},
 	"internal/repo/kaname/pg/grant_delegation_revoke_stage.go::grantDelegationRevokeTx.WithdrawGrantDelegation": {
 		Go: 2, Class: BindingPairGuardedFanout,
 		Why: "b.Subjects сохраняется целиком; fallback пары только при len==0; оба события обходят каждый member без фильтра или среза",

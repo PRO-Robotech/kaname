@@ -28,6 +28,8 @@ func TestBindingSubjectPairCompleteProductionControls(t *testing.T) {
 		class  check.BindingPairClass
 	}{
 		{"invite_preparation.go::inviteBinding", check.BindingPairSingleton},
+		{"access_label_initial_owner_apply.go::issueInitialAccessLabelApplyTx", check.BindingPairSingleton},
+		{"access_label_initial_cluster_apply.go::issueInitialClusterAccessLabelApplyTx", check.BindingPairSingleton},
 		{"grant_delegation_revoke_stage.go::grantDelegationRevokeTx.WithdrawGrantDelegation", check.BindingPairGuardedFanout},
 		{"role_mutation_stage.go::roleMutationStage.stageBinding", check.BindingPairStagedSet},
 		{"group_native_questions.go::var groupNativeCarrierQueries", check.BindingPairCompleteSetSQL},
@@ -154,20 +156,29 @@ import (
 		fixture.WriteString(body)
 		expectations = append(expectations, expectation{name, check.BindingPairEntry{Go: goN, SQL: sqlN, Class: class, Why: "paired actual SOURCE structural injection"}, ok})
 	}
-	for _, c := range []struct {
-		suffix, before, after string
-		ok                    bool
+	for _, constructor := range []struct {
+		file, original, probe, member string
 	}{
-		{"Control", "", "", true},
-		{"NilSet", "Subjects: []domain.Subject{sub}", "Subjects: nil", false},
-		{"ForeignMember", "Subjects: []domain.Subject{sub}", "Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: \"other\"}}", false},
+		{"invite_preparation.go", "inviteBinding", "probePairInvite", "sub"},
+		{"access_label_initial_owner_apply.go", "issueInitialAccessLabelApplyTx", "probePairInitialOwner", "subject"},
+		{"access_label_initial_cluster_apply.go", "issueInitialClusterAccessLabelApplyTx", "probePairInitialCluster", "subject"},
 	} {
-		name := "probePairInvite" + c.suffix
-		body := bindingPairCompleteClone(t, root, "invite_preparation.go", "inviteBinding", name)
-		if !c.ok {
-			body = bindingPairCompleteMutate(t, body, c.before, c.after)
+		member := "Subjects: []domain.Subject{" + constructor.member + "}"
+		for _, c := range []struct {
+			suffix, after string
+			ok            bool
+		}{
+			{"Control", "", true},
+			{"NilSet", "Subjects: nil", false},
+			{"ForeignMember", "Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: \"other\"}}", false},
+		} {
+			name := constructor.probe + c.suffix
+			body := bindingPairCompleteClone(t, root, constructor.file, constructor.original, name)
+			if !c.ok {
+				body = bindingPairCompleteMutate(t, body, member, c.after)
+			}
+			add(name, body, check.BindingPairSingleton, 2, 0, c.ok)
 		}
-		add(name, body, check.BindingPairSingleton, 2, 0, c.ok)
 	}
 	for _, c := range []struct {
 		suffix, before, after string
