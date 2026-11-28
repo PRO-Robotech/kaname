@@ -176,6 +176,9 @@ func (w *projectWriter) Insert(ctx context.Context, p domain.Project) (domain.Pr
 
 // Prepared CRUD передаёт время из закрытой программы. Старый Insert сохраняет свои часы.
 func (w *projectWriter) insertAt(ctx context.Context, p domain.Project, now time.Time) (domain.Project, error) {
+	if len(p.AccessLabels) != 0 {
+		return domain.Project{}, iamerr.Wrapf(iamerr.ErrInvalidArg, "Project.Create access labels require an authority writer that can persist them")
+	}
 	labelsJSON, err := marshalLabels(p.Labels)
 	if err != nil {
 		return domain.Project{}, iamerr.Wrapf(iamerr.ErrInvalidArg, "Illegal argument labels: %s", err.Error())

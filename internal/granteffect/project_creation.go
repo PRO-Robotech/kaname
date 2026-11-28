@@ -11,13 +11,14 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
-// PrepareProjectCreation specializes held carriers on the new native project.
-// Project.Create emits both the account and the singleton cluster pointer.
+// PrepareProjectCreation freezes both label maps of the prospective project
+// and the held hierarchy. The writer proves OLD absence and authorizes the
+// exact NEW row. Project.Create emits the account and singleton cluster pointers.
 func (b *Bundle) PrepareProjectCreation(project domain.Project, account domain.Account, cluster domain.ClusterID) (*AccountChildCreationEffects, error) {
 	if err := b.Validate(); err != nil {
 		return nil, err
 	}
-	if project.AccountID != account.ID || project.Validate() != nil || len(project.AccessLabels) != 0 ||
+	if project.AccountID != account.ID || project.Validate() != nil ||
 		domain.ScopeProject.ValidateAgainst("project", string(project.ID)) != nil || !materializedToken(string(project.ID)) ||
 		domain.ScopeAccount.ValidateAgainst("account", string(account.ID)) != nil || !materializedToken(string(account.ID)) ||
 		account.Labels == nil || account.AccessLabels == nil || cluster.Validate() != nil {
@@ -39,7 +40,8 @@ func (b *Bundle) PrepareProjectCreation(project domain.Project, account domain.A
 	clusterNode := domain.MirrorObject{ObjectType: "iam.cluster", ObjectID: string(cluster)}
 	nodes := map[string]domain.MirrorObject{
 		"": {ObjectType: "iam.project", ObjectID: string(project.ID), ParentProjectID: string(project.ID),
-			ParentAccountIDs: parents, Labels: groupCreationLabels(project.Labels)},
+			ParentAccountIDs: parents, Labels: groupCreationLabels(project.Labels),
+			AccessLabels: groupCreationLabels(project.AccessLabels)},
 		authzmodel.EffectPathKey([]authzmodel.EffectHop{accountHop}): {
 			ObjectType: "iam.account", ObjectID: string(account.ID), ParentAccountIDs: parents,
 			Labels: groupCreationLabels(account.Labels), AccessLabels: groupCreationLabels(account.AccessLabels)},
