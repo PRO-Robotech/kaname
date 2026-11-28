@@ -54167,7 +54167,7 @@ $frame$;
 CREATE FUNCTION kaname._authority_user_unblock_effect_reserve_v1(p_nonce uuid,p_request text,p_audit text)
 RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $reserve$
 DECLARE
- held jsonb;u kaname.users%ROWTYPE;o kaname.operations%ROWTYPE;next_user jsonb;next_memberships jsonb;entry jsonb;journal jsonb:='[]'::jsonb;mirror_sync boolean;
+ held jsonb;u kaname.users%ROWTYPE;o kaname.operations%ROWTYPE;next_user jsonb;next_memberships jsonb;entry jsonb;journal jsonb:='[]'::jsonb;mirror_sync boolean;has_open_recovery_path boolean;
 BEGIN
  held:=kaname._authority_user_unblock_effect_frame_v1(p_nonce,false);
  IF held ? 'effect' OR held->>'request' IS DISTINCT FROM p_request
@@ -54194,7 +54194,8 @@ BEGIN
  IF NOT FOUND THEN
   RAISE EXCEPTION 'user unblock operation changed before effect reservation' USING ERRCODE='40001';
  END IF;
- IF u.recovery_path_opened_at IS NULL THEN
+ has_open_recovery_path := u.recovery_path_opened_at IS NOT NULL;
+ IF NOT has_open_recovery_path THEN
   PERFORM FROM ONLY kaname.user_login_methods m WHERE m.user_id=u.id AND m.kind='password' FOR KEY SHARE;
   IF NOT FOUND THEN
    RAISE EXCEPTION 'active human has no password or recovery path'
@@ -54203,7 +54204,7 @@ BEGIN
  END IF;
 
  next_user:=to_jsonb(u)||jsonb_build_object('invite_status','ACTIVE','expected_login_kind',
-      CASE WHEN u.recovery_path_opened_at IS NULL THEN 'password' ELSE NULL END);
+      CASE WHEN NOT has_open_recovery_path THEN 'password' ELSE NULL END);
  SELECT coalesce(jsonb_agg(CASE WHEN snap.value->>'home_sync'='true'
           THEN to_jsonb(m)||jsonb_build_object('state','ACTIVE','invited_by',u.invited_by,'updated_at',transaction_timestamp())
           ELSE to_jsonb(m) END ORDER BY m.account_id COLLATE "C"),'[]'::jsonb)
@@ -54892,7 +54893,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $stor
      ('_authority_user_unblock_effect_frame_v1(uuid,boolean)',
        'ae33c442e8aa3ce7af111f3f900fac86cb7452354840af9cc9c22a05880c4c88','jsonb',false,ARRAY['p_nonce','p_final']),
      ('_authority_user_unblock_effect_reserve_v1(uuid,text,text)',
-       '709cc53f277952140eed83b9a192f821294cc0d0ec8d6ad2f3a1d634ee01da4b','void',false,ARRAY['p_nonce','p_request','p_audit']),
+       '7f55e485baffb6d69307dee09f4c1aa54cbeddccd3980d5e78b9ad423f221e84','void',false,ARRAY['p_nonce','p_request','p_audit']),
      ('_authority_user_unblock_effect_v1(uuid,text,timestamptz,bytea)',
        'dc31ab0e1c9b7b7a03d6c83ee5ed5c4ab7bc08ac79639881208f6061fc45f291','bytea',false,
        ARRAY['p_nonce','p_request','p_at','p_response'])
@@ -56203,7 +56204,7 @@ BEGIN
     SELECT p.evidence INTO scope_evidence FROM ONLY$to$]
  ]),
  ('_authority_user_unblock_enrollment_storage_v1()',
-  '3dc24252ed58e887d93d2eb045d887dd19edf132d57ab6f7d08d5060fc6f465d','266aa9b88ffacbf47b6f7c923adb5ddc1e75045420fca5953f5ea7472c426b52', ARRAY[
+  'cbb6ec791cc88f4de41885fa363167117c2fab47a3a547916829cba9db8b4518','bf9d946b315d3ff8fde3587eee97085fbd7f8a0d32f04195961961728f39544f', ARRAY[
   ARRAY[$from$97ad353bcee16ba0f981aaf32e6b658955b91c95729b98d159cfe81fb70f9e09$from$,$to$92242bddb775cd164e4475f19776d067312b9a1c6786c38d691a2b90eb104a9d$to$],
   ARRAY[$from$a26e1e0e455ea99a70dc9e12280168bf197c47feb170f91007862f5223fcabb7$from$,$to$fa68291ed80bc7580d91f38541b3b9393d743769f6ad7724fbfc9bd2291eafbf$to$]
  ])
@@ -57444,7 +57445,7 @@ BEGIN
  -- The separate owner hold must already have stabilized all mutable inputs of$to$]
  ]),
  ('_authority_user_unblock_enrollment_storage_v1()',
-  '266aa9b88ffacbf47b6f7c923adb5ddc1e75045420fca5953f5ea7472c426b52','abdd2cce8b7b7f3194e09d2f004999f4dbd49da84a686264709cb9b47b8d4b95', ARRAY[
+  'bf9d946b315d3ff8fde3587eee97085fbd7f8a0d32f04195961961728f39544f','9e516bb1d8bb0c0c050b2a94ceb9dc49651f6d09fcac65e8935c84ff5def348b', ARRAY[
   ARRAY[$from$ae33c442e8aa3ce7af111f3f900fac86cb7452354840af9cc9c22a05880c4c88$from$,$to$1bb56f1004128d21875071879856f4b0ab32b2d7257c68ef4452557fbf29b67e$to$],
   ARRAY[$from$5e29842fe53ca5a57fc93ff1465d58a16a2749091f685868a4a2480f1ac4fe18$from$,$to$2c4b6d4ded98ff51f21030f55ca427cab648a9e172461bc4f84332f397b0aa8d$to$]
  ])
@@ -58069,7 +58070,7 @@ BEGIN
  PERFORM kaname._authority_user_unblock_gen1_request_frame_v1(true);$after$]
   ]),
   ('_authority_user_unblock_enrollment_storage_v1()',
-   'abdd2cce8b7b7f3194e09d2f004999f4dbd49da84a686264709cb9b47b8d4b95','fe3348728096ccdc584e6120b17af9663d1643620c7910ca0a0ae4dcb7247357',ARRAY[
+   '9e516bb1d8bb0c0c050b2a94ceb9dc49651f6d09fcac65e8935c84ff5def348b','8ca70bab1f88ce72f909fa3bff8c1b77bad3a06433c1795e92ef046716e17ea2',ARRAY[
    ARRAY[$before$92242bddb775cd164e4475f19776d067312b9a1c6786c38d691a2b90eb104a9d$before$,$after$e0234ba3f2bcbb93475e736caa6897cff78ee73e692fa70c4273653ef0b6a871$after$],
    ARRAY[$before$fa68291ed80bc7580d91f38541b3b9393d743769f6ad7724fbfc9bd2291eafbf$before$,$after$7a2136ebfa87cca45be5b1e98ee266ef7ba528aac839e870197bdd7ce44df2b5$after$],
    ARRAY[$before$1bb56f1004128d21875071879856f4b0ab32b2d7257c68ef4452557fbf29b67e$before$,$after$3fbd28f92aec69a4c61d4dfac3c51a04786ae1988c0feefb2df7612807e5f3f5$after$],
@@ -86531,7 +86532,7 @@ DECLARE item record; edit text[]; fn regprocedure; original text; changed text; 
 BEGIN
  FOR item IN SELECT * FROM (VALUES
   ('_authority_user_unblock_enrollment_storage_v1()',
-   'fe3348728096ccdc584e6120b17af9663d1643620c7910ca0a0ae4dcb7247357','abdd2cce8b7b7f3194e09d2f004999f4dbd49da84a686264709cb9b47b8d4b95',ARRAY[
+   '8ca70bab1f88ce72f909fa3bff8c1b77bad3a06433c1795e92ef046716e17ea2','9e516bb1d8bb0c0c050b2a94ceb9dc49651f6d09fcac65e8935c84ff5def348b',ARRAY[
    ARRAY[$before$804c7a4d1a958b49cf9020c9395785d775002f9de4c69bea50f8efe00ac00923$before$,$after$2c4b6d4ded98ff51f21030f55ca427cab648a9e172461bc4f84332f397b0aa8d$after$],
    ARRAY[$before$3fbd28f92aec69a4c61d4dfac3c51a04786ae1988c0feefb2df7612807e5f3f5$before$,$after$1bb56f1004128d21875071879856f4b0ab32b2d7257c68ef4452557fbf29b67e$after$],
    ARRAY[$before$7a2136ebfa87cca45be5b1e98ee266ef7ba528aac839e870197bdd7ce44df2b5$before$,$after$fa68291ed80bc7580d91f38541b3b9393d743769f6ad7724fbfc9bd2291eafbf$after$],
@@ -86802,7 +86803,7 @@ BEGIN
  -- The separate owner hold must already have stabilized all mutable inputs of$from$,$to$ -- The separate owner hold must already have stabilized all mutable inputs of$to$]
  ]),
  ('_authority_user_unblock_enrollment_storage_v1()',
-  'abdd2cce8b7b7f3194e09d2f004999f4dbd49da84a686264709cb9b47b8d4b95','266aa9b88ffacbf47b6f7c923adb5ddc1e75045420fca5953f5ea7472c426b52', ARRAY[
+  '9e516bb1d8bb0c0c050b2a94ceb9dc49651f6d09fcac65e8935c84ff5def348b','bf9d946b315d3ff8fde3587eee97085fbd7f8a0d32f04195961961728f39544f', ARRAY[
   ARRAY[$from$1bb56f1004128d21875071879856f4b0ab32b2d7257c68ef4452557fbf29b67e$from$,$to$ae33c442e8aa3ce7af111f3f900fac86cb7452354840af9cc9c22a05880c4c88$to$],
   ARRAY[$from$2c4b6d4ded98ff51f21030f55ca427cab648a9e172461bc4f84332f397b0aa8d$from$,$to$5e29842fe53ca5a57fc93ff1465d58a16a2749091f685868a4a2480f1ac4fe18$to$]
  ])
@@ -87023,7 +87024,7 @@ BEGIN
   ARRAY[$from$IF pg_trigger_depth()<>0$from$,$to$IF current_user IS DISTINCT FROM session_user OR pg_trigger_depth()<>0$to$]
  ]),
  ('_authority_user_unblock_enrollment_storage_v1()',
-  '266aa9b88ffacbf47b6f7c923adb5ddc1e75045420fca5953f5ea7472c426b52','3dc24252ed58e887d93d2eb045d887dd19edf132d57ab6f7d08d5060fc6f465d', ARRAY[
+  'bf9d946b315d3ff8fde3587eee97085fbd7f8a0d32f04195961961728f39544f','cbb6ec791cc88f4de41885fa363167117c2fab47a3a547916829cba9db8b4518', ARRAY[
   ARRAY[$from$fa68291ed80bc7580d91f38541b3b9393d743769f6ad7724fbfc9bd2291eafbf$from$,$to$a26e1e0e455ea99a70dc9e12280168bf197c47feb170f91007862f5223fcabb7$to$],
   ARRAY[$from$92242bddb775cd164e4475f19776d067312b9a1c6786c38d691a2b90eb104a9d$from$,$to$97ad353bcee16ba0f981aaf32e6b658955b91c95729b98d159cfe81fb70f9e09$to$]
  ])

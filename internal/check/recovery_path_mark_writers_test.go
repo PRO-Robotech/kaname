@@ -41,8 +41,8 @@ func TestTheRecoveryPathMarkHasTwoNamedWriters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("проверка НЕ ИСПОЛНЯЛАСЬ: %v", err)
 	}
-	t.Logf("перепись: файлов Go %d (оснастки проб снято с суда %d) · миграций %d · упоминаний в Go %d · снимающих %v · миграций, называющих отметку, %v",
-		c.GoFiles, tooling, c.SQLFiles, c.GoMentions, c.Clearers, c.SQLMentioners)
+	t.Logf("перепись: файлов Go %d (оснастки проб снято с суда %d) · миграций %d · упоминаний в Go %d · снимающих %v · миграций, называющих отметку, %v · доказанных чтений %v",
+		c.GoFiles, tooling, c.SQLFiles, c.GoMentions, c.Clearers, c.SQLMentioners, c.SQLReaders)
 	for _, f := range c.Findings {
 		t.Error(f)
 	}
@@ -134,5 +134,51 @@ func TestRecoveryPathMarkInjection_EveryDefectIsFound(t *testing.T) {
 		if !found {
 			t.Errorf("%s: дефект не найден (ждали %q): %v", name, tc.want, c.Findings)
 		}
+	}
+}
+
+func TestRecoveryPathMarkInjection_RegistryReadOnly(t *testing.T) {
+	t.Parallel()
+	src, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const declaration = "CREATE FUNCTION kaname._authority_user_unblock_effect_reserve_v1("
+	_, after, ok := strings.Cut(string(src), declaration)
+	body, _, closed := strings.Cut(after, "$reserve$;")
+	if !ok || !closed {
+		t.Fatal("Registry reserve declaration missing")
+	}
+	body = declaration + body + "$reserve$;\n"
+	const up = "-- +goose Up\n"
+	const down = "-- +goose Down\n"
+	const mention = "SELECT recovery_path_opened_at FROM kaname.users;\n"
+	fixture := up + body + down
+	for _, tc := range []struct {
+		name, src string
+		wantRead  bool
+	}{
+		{"exact declaration", fixture, true},
+		{"second mention in Up", up + body + mention + down, false},
+		{"mention in Down", fixture + mention, false},
+		{"encoded mention", fixture + `SELECT U&"recovery_path_opened\005fat" FROM kaname.users;`, false},
+		{"declaration in Down", up + down + body, false},
+		{"declaration in SQL literal", up + "SELECT $wrapped$" + body + "$wrapped$;\n" + down, false},
+		{"changed body", strings.Replace(fixture, "IF NOT has_open_recovery_path THEN", "IF has_open_recovery_path THEN", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := check.RecoveryPathMarkWriters(map[string]string{recoveryPathMark.ClearerFile: rpClearer},
+				rpMigrations(map[string]string{migrations.RegistryDeliveryFile: tc.src}), recoveryPathMark)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantRead {
+				if len(c.Findings) != 0 || len(c.SQLReaders) != 1 || len(c.Clearers) != 1 {
+					t.Fatalf("expected one proved read and one clearer: %+v", c)
+				}
+			} else if len(c.Findings) != 1 || len(c.SQLReaders) != 0 || !strings.Contains(c.Findings[0], migrations.RegistryDeliveryFile) {
+				t.Fatalf("expected one Registry migration finding: %+v", c)
+			}
+		})
 	}
 }
