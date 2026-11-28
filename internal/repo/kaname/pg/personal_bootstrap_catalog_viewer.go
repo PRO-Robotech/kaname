@@ -66,7 +66,7 @@ func capturePersonalBootstrapCatalogViewer(ctx context.Context, p *resourceParen
 		TargetDigest string          `json:"target_digest"`
 	}](root)
 	if err != nil || shape[0].RoleID != nil || len(shape[0].Target) != 1 || !shape[0].Target["allInScope"] || shape[0].TargetDigest != "all" ||
-		string(binding.ID) != src.SourceID || binding.SubjectType != src.Recipient.Type || binding.SubjectID != src.Recipient.ID ||
+		string(binding.ID) != src.SourceID ||
 		string(binding.ResourceType) != src.ObjectType || binding.ResourceID != src.ObjectID || binding.Scope != domain.ScopeCluster ||
 		binding.Status != domain.AccessBindingStatusActive || binding.ExpiresAt != nil || binding.RevokedAt != nil ||
 		binding.RevokedByUserID != nil || binding.RevocationReason != domain.RevocationReasonNone || binding.DelegationID != "" ||
@@ -91,6 +91,10 @@ func capturePersonalBootstrapCatalogViewer(ctx context.Context, p *resourceParen
 	subject := subjects[0]
 	if subject.BindingID != binding.ID || subject.Type != src.Recipient.Type || subject.ID != src.Recipient.ID ||
 		subject.Ordinal == nil || *subject.Ordinal != 0 || subject.ResourceType != src.ObjectType || subject.ResourceID != src.ObjectID {
+		return false, kaname.ErrSourceUnconfirmed
+	}
+	binding.Subjects = []domain.Subject{{Type: subject.Type, ID: subject.ID}}
+	if !bindingProjectionInSubjects(binding) {
 		return false, kaname.ErrSourceUnconfirmed
 	}
 	tuple := initialRelationTuple(src)

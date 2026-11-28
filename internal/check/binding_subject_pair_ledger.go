@@ -147,6 +147,10 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 	"internal/repo/kaname/pg/reconcile_adapter.go::bindingSubjects": {
 		Go: 2, Class: BindingPairFallback, Why: bindingPairFallbackGo,
 	},
+	"internal/repo/kaname/pg/resource_object_binding.go::bindingProjectionInSubjects": {
+		Go: 2, Class: BindingPairProjectionCheck,
+		Why: "оба поля проекции образуют ровно один typed Subject для проверки в полном наборе той же выдачи",
+	},
 	"internal/repo/kaname/pg/resource_object_binding.go::resourceCapturedSubjects": {
 		Go: 2, Class: BindingPairCanonicalFallback,
 		Why: "полный непустой набор захваченных субъектов проверяется вместе с проекцией той же выдачи после сверки binding ID, ordinal и дубликатов",

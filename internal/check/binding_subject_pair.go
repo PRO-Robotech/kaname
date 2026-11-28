@@ -140,10 +140,11 @@ const (
 	// доменного NormalizeSubjects вместе с полным полем Subjects той же выдачи.
 	BindingPairCanonicalFallback BindingPairClass = "каноническая нормализация"
 	// Строгие structural proof классы новых полных наборов.
-	BindingPairSingleton      BindingPairClass = "проекция того же singleton"
-	BindingPairGuardedFanout  BindingPairClass = "полный fanout с пустым fallback"
-	BindingPairStagedSet      BindingPairClass = "канонизация полного SQL набора"
-	BindingPairCompleteSetSQL BindingPairClass = "полная SQL программа набора"
+	BindingPairSingleton       BindingPairClass = "проекция того же singleton"
+	BindingPairProjectionCheck BindingPairClass = "сверка проекции по полному набору"
+	BindingPairGuardedFanout   BindingPairClass = "полный fanout с пустым fallback"
+	BindingPairStagedSet       BindingPairClass = "канонизация полного SQL набора"
+	BindingPairCompleteSetSQL  BindingPairClass = "полная SQL программа набора"
 	// BindingPairUniqueAnchor — якорь уникальности действующей выдачи: частный
 	// UNIQUE базы стоит на паре, и текст отказа называет то, на чём он стоит.
 	BindingPairUniqueAnchor BindingPairClass = "якорь уникальности"
@@ -155,7 +156,7 @@ const (
 // BindingPairClasses — словарь целиком; основание вне него — находка.
 var BindingPairClasses = []BindingPairClass{
 	BindingPairProjection, BindingPairFallback, BindingPairCanonicalFallback, BindingPairUniqueAnchor, BindingPairLegacyInput,
-	BindingPairSingleton, BindingPairGuardedFanout, BindingPairStagedSet, BindingPairCompleteSetSQL,
+	BindingPairSingleton, BindingPairProjectionCheck, BindingPairGuardedFanout, BindingPairStagedSet, BindingPairCompleteSetSQL,
 }
 
 // BindingPairEntry — законное место: точное число доступов и основание.
@@ -1144,7 +1145,7 @@ func JudgeBindingSubjectPair(census BindingPairCensus, ledger map[string]Binding
 				"видит одного из них. Перевести место на весь набор (Subjects / access_binding_subjects) либо внести "+
 				"в BindingSubjectPairLedger с основанием из закрытого словаря и точным числом.",
 				place, goN, sqlN, strings.Join(where, "\n    ")))
-		case (entry.Class == BindingPairSingleton || entry.Class == BindingPairGuardedFanout || entry.Class == BindingPairStagedSet || entry.Class == BindingPairCompleteSetSQL) && proofN[entry.Class] != len(acc):
+		case (entry.Class == BindingPairSingleton || entry.Class == BindingPairProjectionCheck || entry.Class == BindingPairGuardedFanout || entry.Class == BindingPairStagedSet || entry.Class == BindingPairCompleteSetSQL) && proofN[entry.Class] != len(acc):
 			findings = append(findings, fmt.Sprintf("%s — полное структурное доказательство %q не выполнено: доказано %d из %d доступов:\n    %s", place, entry.Class, proofN[entry.Class], len(acc), strings.Join(where, "\n    ")))
 		case entry.Class == BindingPairCanonicalFallback &&
 			(entry.Go != 2 || entry.SQL != 0 || goN != 2 || sqlN != 0 || normalizedN != 2):

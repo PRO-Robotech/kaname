@@ -436,7 +436,7 @@ func (g *personalBootstrapGrant) oldAccountOwnerBindings(at time.Time) (map[regi
 		b := holder.binding
 		if holder.tuple == tuple && holder.member == (domain.ResourceRef{}) && holder.recipient == owner.Recipient &&
 			b.RoleID == domain.OwnerRoleID && b.Scope == domain.ScopeAccount && scopeAnchorFor(b) == scope &&
-			len(b.Subjects) == 1 && b.Subjects[0] == owner.Recipient &&
+			len(b.Subjects) == 1 && b.Subjects[0] == owner.Recipient && bindingProjectionInSubjects(b) &&
 			b.Target.AllInScope && len(b.Target.Resources) == 0 && b.DeletionProtection && b.DelegationID == "" &&
 			b.ExpiresAt == nil && registrationActiveBinding(b, at) {
 			old[registrationCarrierKey{id: b.ID, recipient: owner.Recipient}] = true

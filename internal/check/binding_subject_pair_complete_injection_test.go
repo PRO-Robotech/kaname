@@ -28,6 +28,7 @@ func TestBindingSubjectPairCompleteProductionControls(t *testing.T) {
 		class  check.BindingPairClass
 	}{
 		{"invite_preparation.go::inviteBinding", check.BindingPairSingleton},
+		{"resource_object_binding.go::bindingProjectionInSubjects", check.BindingPairProjectionCheck},
 		{"access_label_initial_owner_apply.go::issueInitialAccessLabelApplyTx", check.BindingPairSingleton},
 		{"access_label_initial_cluster_apply.go::issueInitialClusterAccessLabelApplyTx", check.BindingPairSingleton},
 		{"grant_delegation_revoke_stage.go::grantDelegationRevokeTx.WithdrawGrantDelegation", check.BindingPairGuardedFanout},
@@ -179,6 +180,21 @@ import (
 			}
 			add(name, body, check.BindingPairSingleton, 2, 0, c.ok)
 		}
+	}
+	for _, c := range []struct {
+		suffix, before, after string
+		ok                    bool
+	}{
+		{"Control", "", "", true},
+		{"Truncated", "binding.Subjects,", "binding.Subjects[:1],", false},
+		{"ExtraEffect", "return slices.Contains", "binding.Subjects = nil; return slices.Contains", false},
+	} {
+		name := "probePairProjection" + c.suffix
+		body := bindingPairCompleteClone(t, root, "resource_object_binding.go", "bindingProjectionInSubjects", name)
+		if !c.ok {
+			body = bindingPairCompleteMutate(t, body, c.before, c.after)
+		}
+		add(name, body, check.BindingPairProjectionCheck, 2, 0, c.ok)
 	}
 	for _, c := range []struct {
 		suffix, before, after string

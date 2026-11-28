@@ -212,7 +212,9 @@ func TestInitialRegistrationCaptureReadsLedgerOnlyRoleChildren(t *testing.T) {
 		map[string]any{"id": bindingID, "role_id": roleID, "status": "REVOKED", "revoked_at": time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC),
 			"scope": int(domain.ScopeProject), "resource_type": "project", "resource_id": "prj-other-----------",
 			"target": map[string]bool{"allInScope": true}, "subject_type": "user", "subject_id": "usr-reader"})
-	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: bindingID})
+	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: bindingID},
+		map[string]any{"binding_id": bindingID, "subject_type": "user", "subject_id": "usr-reader", "ordinal": 0,
+			"resource_type": "project", "resource_id": "prj-other-----------"})
 	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceRole, typ: "role", id: roleID},
 		map[string]any{"id": roleID, "live": true, "rules": []string{}, "permissions": []string{}, "labels": map[string]string{}})
 	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceRoleSelectors, typ: "role", id: roleID})

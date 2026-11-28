@@ -79,6 +79,15 @@ func TestAccessLabelSelectorMoveCarrierCensusKeepsDormantStoredMembers(t *testin
 	require.Equal(t, "public_reader:old@authenticated", got[3].Members[0].RuleFP)
 	require.Len(t, got[3].Ledger, 1)
 
+	complete := source.entries[revokedSubjects]
+	source.entries[revokedSubjects] = []resourceSourceRow{
+		makeSubject("revoked", "usr-other-----------", "acc-census----------", 0),
+	}
+	got, err = readAccessLabelSelectorMoveCarriers(t.Context(), tx, source, role)
+	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+	require.Nil(t, got)
+
+	source.entries[revokedSubjects] = complete
 	source.entries[revokedSubjects][1] = makeSubject("revoked", "usr-other-----------", "acc-mismatch", 0)
 	got, err = readAccessLabelSelectorMoveCarriers(t.Context(), tx, source, role)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)

@@ -137,17 +137,12 @@ func accessLabelSelectorMoveSubjects(binding domain.AccessBinding, captured []re
 	if err != nil {
 		return nil, err
 	}
-	pairPresent := false
 	for _, row := range rows {
 		if row.BindingID != binding.ID || row.ResourceType != binding.ResourceType || row.ResourceID != binding.ResourceID ||
 			row.Ordinal == nil || *row.Ordinal < 0 ||
 			(!nativeQuestionToken(string(row.ID)) && !(row.ID == "*" && binding.System && row.Type == domain.SubjectTypeUser)) {
 			return nil, kaname.ErrSourceUnconfirmed
 		}
-		pairPresent = pairPresent || (row.Type == binding.SubjectType && row.ID == binding.SubjectID)
-	}
-	if !pairPresent {
-		return nil, kaname.ErrSourceUnconfirmed
 	}
 	// Сортировка как в ListSubjects. SQL требует присутствия пары выдачи в
 	// наборе, её положение в этом порядке не входит в ограничение.
@@ -166,6 +161,10 @@ func accessLabelSelectorMoveSubjects(binding domain.AccessBinding, captured []re
 	}
 	normalized, err := domain.NormalizeSubjects(subjects, "", "")
 	if err != nil {
+		return nil, kaname.ErrSourceUnconfirmed
+	}
+	binding.Subjects = normalized
+	if !bindingProjectionInSubjects(binding) {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
 	return normalized, nil

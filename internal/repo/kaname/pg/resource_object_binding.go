@@ -90,3 +90,9 @@ func resourceCapturedSubjects(binding domain.AccessBinding, rows []resourceSourc
 	binding.Subjects = out
 	return domain.NormalizeSubjects(binding.Subjects, binding.SubjectType, binding.SubjectID)
 }
+
+// bindingProjectionInSubjects verifies the persisted pair as a member of
+// the complete physical set. Callers retain the set as the recipient source.
+func bindingProjectionInSubjects(binding domain.AccessBinding) bool {
+	return slices.Contains(binding.Subjects, domain.Subject{Type: binding.SubjectType, ID: binding.SubjectID})
+}
