@@ -10,10 +10,12 @@ package access_binding_test
 // обязательством, а наличие этого файла не означает их исполнения.
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -25,6 +27,8 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 
@@ -375,11 +379,22 @@ func TestFullBind_FB09_CurrentObjectsDoNotCoverTheWholeScope(t *testing.T) {
 			// инвентаря не может служить доказательством всеобщей области.
 			version := time.Now().UTC().Truncate(time.Microsecond)
 			hierarchy := domain.ProjectHierarchy(string(w.prjA), string(w.accA))
-			require.NoError(t, w.reg.Register(w.fullResourceRegistrationContext, &iamv1.RegisterResourceRequest{
+			err := w.reg.Register(w.fullResourceRegistrationContext, &iamv1.RegisterResourceRequest{
 				SubjectId: hierarchy.Links[0], Relation: "project", Object: atcBoxType + ":" + futureBox,
 				ParentProjectId: hierarchy.ProjectID, ParentAccountId: hierarchy.AccountID, ParentChain: hierarchy.Links,
 				SourceVersion: timestamppb.New(version),
-			}))
+			})
+			if err != nil {
+				t.Logf("FB09 Register: source_unconfirmed=%t source_read_limit=%t classification_changed=%t captured_producer_insufficient=%t permission_denied=%t parent_scope_mismatch=%t aborted=%t",
+					errors.Is(err, kanamerepo.ErrSourceUnconfirmed), errors.Is(err, kanamerepo.ErrSourceReadLimit),
+					errors.Is(err, kanamerepo.ErrAuthorityClassificationChanged), errors.Is(err, kanamerepo.ErrCapturedProducerInsufficient),
+					errors.Is(err, iamerr.ErrPermissionDenied), errors.Is(err, iamerr.ErrParentScopeMismatch), errors.Is(err, iamerr.ErrAborted))
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) {
+					t.Logf("FB09 Register: sqlstate=%s constraint=%q", pgErr.SQLState(), pgErr.ConstraintName)
+				}
+			}
+			require.NoError(t, err)
 			var exact bool
 			require.NoError(t, w.observer.QueryRow(w.ctx, `
 				SELECT m.parent_project_id=$3 AND m.parent_account_id=$4 AND m.source_version=$5
