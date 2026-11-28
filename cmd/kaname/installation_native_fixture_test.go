@@ -90,6 +90,7 @@ type nativeWorldOptions struct {
 	accountCapacity     int64
 	settleIssuedKeys    bool
 	boundedPostgres     bool
+	operatorOnly        bool
 	watchRID11Admission bool
 	accessLabelGiven    *nativeAccessLabelGiven
 }
@@ -255,6 +256,10 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	requireNativeNoDelivery(t, w)
 	if moduleWriter {
 		f.requireRIDBasePremise(t, "base-before-C", 0, givenWriters)
+	}
+	if options.operatorOnly {
+		// The publication scenario uses the operator bootstrapped by native serve.
+		return f
 	}
 	if options.accessLabelGiven != nil {
 		// The signed writer verifies these structural account inputs before it can

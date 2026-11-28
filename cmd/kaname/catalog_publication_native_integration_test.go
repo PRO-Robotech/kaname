@@ -34,7 +34,10 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	if os.Getenv("KANAME_CATALOG_PUBLICATION_ACCEPTANCE") != "1" {
 		t.Skip("NOT_EXECUTED: requires an explicitly leased native publication acceptance job and KANAME_RID_* frozen artifacts")
 	}
-	f := newInstallationNativeWorldConfigured(t, 7200, "", false, false, nativeWorldOptions{boundedPostgres: true})
+	f := newInstallationNativeWorldConfigured(t, 7200, "", false, false, nativeWorldOptions{
+		boundedPostgres: true,
+		operatorOnly:    true,
+	})
 	ctx := f.given.ctx
 	// Второму пользователю не выдаём кластерных прав. Токен выдаётся и
 	// проверяется по штатному TLS через ту же церемонию, что у оператора.
