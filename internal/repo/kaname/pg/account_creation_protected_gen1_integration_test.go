@@ -22,6 +22,7 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestStagedAccountCreateProtectedApplyAndGrant(t *testing.T) {
@@ -144,36 +145,6 @@ func TestStagedAccountCreateProtectedApplyAndGrant(t *testing.T) {
 			require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.resource_reconcile_outbox
 				WHERE event_type='mirror.upsert' AND object_type='iam.account' AND object_id=$1`, ordinary.ID))
 
-			protectedReq := request(admin, "protected", keys[1], matched, true, phase == "active")
-			created, err := create(protectedReq)
-			require.NoError(t, err)
-			require.Equal(t, protectedReq.Account.ID, created.ID)
-			require.Equal(t, protectedReq.Account.Labels, created.Labels)
-			require.Equal(t, protectedReq.Account.AccessLabels, created.AccessLabels)
-			require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.accounts a
-				JOIN ONLY kaname.projects p ON p.account_id=a.id AND p.id=$2 AND p.name='default' AND p.xmin=a.xmin
-				JOIN ONLY kaname.access_bindings b ON b.resource_type='account' AND b.resource_id=a.id AND b.id=$3
-					AND b.role_id=$8 AND b.deletion_protection AND b.status='ACTIVE' AND b.xmin=a.xmin
-				JOIN ONLY kaname.audit_outbox e ON e.event_type='iam.account.created' AND e.tenant_account_id=a.id
-					AND e.event_payload->>'resource_id'=a.id AND e.event_payload->>'actor'=$4 AND e.event_payload->>'id_source'=$7
-					AND e.event_payload->'access_labels'=a.access_labels AND e.xmin=a.xmin
-				JOIN ONLY kaname.resource_reconcile_outbox q ON q.event_type='mirror.upsert'
-					AND q.object_type='iam.account' AND q.object_id=a.id AND q.xmin=a.xmin
-				WHERE a.id=$1 AND a.owner_user_id=$4 AND a.labels=$5::jsonb AND a.access_labels=$6::jsonb`,
-				created.ID, protectedReq.DefaultProjectID, protectedReq.OwnerBindingID, admin,
-				created.Labels, created.AccessLabels, protectedReq.IDSource, domain.OwnerRoleID))
-			rd, err := r.repo.Reader(ctx)
-			require.NoError(t, err)
-			read, err := rd.Accounts().Get(ctx, created.ID)
-			require.NoError(t, rd.Rollback(ctx))
-			require.NoError(t, err)
-			require.Equal(t, created.ID, read.ID)
-			require.Equal(t, created.OwnerUserID, read.OwnerUserID)
-			require.Equal(t, created.Name, read.Name)
-			require.Equal(t, created.Labels, read.Labels)
-			require.Equal(t, created.AccessLabels, read.AccessLabels)
-			require.True(t, created.CreatedAt.Equal(read.CreatedAt))
-
 			ops := operations.NewRepo(r.runtime, "kaname")
 			useCase := accountapp.NewCreateAccountUseCase(r.repo, ops).
 				WithRelationStore(door, nil).
@@ -181,19 +152,62 @@ func TestStagedAccountCreateProtectedApplyAndGrant(t *testing.T) {
 			get := accountapp.NewGetAccountUseCase(r.repo).WithRelationStore(door)
 			handler := accountapp.NewHandler(useCase, nil, nil, get, nil)
 			labelKey := string(keys[1])
-			operation, err := handler.Create(declarerCtx(ctx, admin), &iamv1.CreateAccountRequest{
+			// The admin's account admission quota is shared across both phases.
+			protectedReq := &iamv1.CreateAccountRequest{
 				Name: phase + "-public-protected-account", Labels: map[string]string{labelKey: "ordinary"},
 				AccessLabels: map[string]string{labelKey: matched},
-			})
+			}
+			idSource := "generated"
+			if phase == "active" {
+				protectedReq.Id = ids.NewID(domain.PrefixAccount)
+				idSource = "supplied"
+			}
+			operation, err := handler.Create(declarerCtx(ctx, admin), protectedReq)
 			require.NoError(t, err)
-			require.NotNil(t, operation)
+			require.NotEmpty(t, operation.GetId())
 			done := awaitOperation(t, ctx, ops, operation.GetId())
 			require.Nil(t, done.Error)
 			require.NotNil(t, done.Response)
-			var publicAccount iamv1.Account
-			require.NoError(t, done.Response.UnmarshalTo(&publicAccount))
-			require.Equal(t, map[string]string{labelKey: "ordinary"}, publicAccount.GetLabels())
-			require.Equal(t, map[string]string{labelKey: matched}, publicAccount.GetAccessLabels())
+			meta := accountCreateGrantMetadata(t, done)
+			var created iamv1.Account
+			require.NoError(t, done.Response.UnmarshalTo(&created))
+			accountID := created.GetId()
+			require.Equal(t, meta.GetAccountId(), accountID)
+			require.True(t, ids.IsValid(accountID, domain.PrefixAccount))
+			if protectedReq.GetId() != "" {
+				require.Equal(t, protectedReq.GetId(), accountID)
+			}
+			require.NotEmpty(t, meta.GetDefaultProjectId())
+			require.Equal(t, admin, created.GetOwnerUserId())
+			require.Equal(t, protectedReq.GetName(), created.GetName())
+			require.Equal(t, protectedReq.GetLabels(), created.GetLabels())
+			require.Equal(t, protectedReq.GetAccessLabels(), created.GetAccessLabels())
+			require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.accounts a
+				JOIN ONLY kaname.projects p ON p.account_id=a.id AND p.id=$2 AND p.name='default'
+					AND p.created_at=a.created_at AND p.xmin=a.xmin
+				JOIN ONLY kaname.access_bindings b ON b.resource_type='account' AND b.resource_id=a.id
+					AND b.role_id=$7 AND b.deletion_protection AND b.status='ACTIVE' AND b.xmin=a.xmin
+				JOIN ONLY kaname.access_binding_subjects s ON s.binding_id=b.id AND s.resource_type=b.resource_type
+					AND s.resource_id=b.resource_id AND s.subject_type='user' AND s.subject_id=$3 AND s.xmin=a.xmin
+				JOIN ONLY kaname.audit_outbox e ON e.event_type='iam.account.created' AND e.tenant_account_id=a.id
+					AND e.event_payload->>'resource_id'=a.id AND e.event_payload->>'actor'=$3 AND e.event_payload->>'id_source'=$6
+					AND e.event_payload->'access_labels'=a.access_labels AND e.xmin=a.xmin
+				JOIN ONLY kaname.resource_reconcile_outbox q ON q.event_type='mirror.upsert'
+					AND q.object_type='iam.account' AND q.object_id=a.id AND q.xmin=a.xmin
+				WHERE a.id=$1 AND a.owner_user_id=$3 AND a.labels=$4::jsonb AND a.access_labels=$5::jsonb`,
+				accountID, meta.GetDefaultProjectId(), admin, protectedReq.GetLabels(), protectedReq.GetAccessLabels(), idSource, domain.OwnerRoleID))
+			rd, err := r.repo.Reader(ctx)
+			require.NoError(t, err)
+			read, err := rd.Accounts().Get(ctx, domain.AccountID(accountID))
+			require.NoError(t, rd.Rollback(ctx))
+			require.NoError(t, err)
+			require.Equal(t, accountID, string(read.ID))
+			require.Equal(t, created.GetOwnerUserId(), string(read.OwnerUserID))
+			require.Equal(t, created.GetName(), string(read.Name))
+			require.Equal(t, domain.Labels{keys[1]: "ordinary"}, read.Labels)
+			require.Equal(t, domain.Labels{keys[1]: matched}, read.AccessLabels)
+			require.NotNil(t, created.GetCreatedAt())
+			require.True(t, created.GetCreatedAt().AsTime().Equal(read.CreatedAt.Truncate(time.Second)))
 
 			engine := bindingStageEngine(t, r, nil)
 			for _, reader := range readers {
@@ -202,13 +216,12 @@ func TestStagedAccountCreateProtectedApplyAndGrant(t *testing.T) {
 			allowed, err := door.Check(ctx, "user:"+holder, "v_get", "account:"+string(ordinary.ID))
 			require.NoError(t, err)
 			require.False(t, allowed)
-			allowed, err = door.Check(ctx, "user:"+holder, "v_get", "account:"+string(created.ID))
+			allowed, err = door.Check(ctx, "user:"+holder, "v_get", "account:"+accountID)
 			require.NoError(t, err)
 			require.True(t, allowed)
-			publicRead, err := handler.Get(declarerCtx(ctx, holder), &iamv1.GetAccountRequest{AccountId: publicAccount.GetId()})
+			publicRead, err := handler.Get(declarerCtx(ctx, holder), &iamv1.GetAccountRequest{AccountId: accountID})
 			require.NoError(t, err)
-			require.Equal(t, publicAccount.GetLabels(), publicRead.GetLabels())
-			require.Equal(t, publicAccount.GetAccessLabels(), publicRead.GetAccessLabels())
+			require.True(t, proto.Equal(&created, publicRead))
 		})
 	}
 }
