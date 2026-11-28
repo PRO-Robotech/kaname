@@ -24,8 +24,9 @@ package pg_test
 //     и сама дверь снятия — то есть на транзакции, открытой по R1;
 //   - R4 метод порта церемонии обращается к пулу только читающими методами
 //     (`QueryRow`, `Query`); открытие — только в `beginWriter`;
-//   - R5 каждая функция, зовущая открытие писателя сессии, — дверь с обратной
-//     сценой в `sessionEnderDoors`, и каждая сцена — дверь в дереве.
+//   - R5 каждая функция, открывающая писателя сессии вне внутренних звеньев
+//     admission, — дверь с обратной сценой в `sessionEnderDoors`, и каждая
+//     сцена — дверь в дереве.
 //
 // # Чего перепись НЕ различает
 //
@@ -59,6 +60,13 @@ const (
 	ceremonyPortOpener  = "OAuthCeremonyRepo.beginWriter"
 	ceremonyNamedLevel  = "ceremonyWriterTx"
 	sessionEndDoorFunc  = "endSessionsAndRevokeWhatTheyHold"
+
+	admissionOpener         = "beginAdmissionSession"
+	personalAdmissionOpener = "beginPersonalAdmissionSession"
+	admissionSelector       = "RegistrationStore." + admissionOpener
+	personalAdmissionHelper = "RegistrationStore." + personalAdmissionOpener
+
+	personalFallbackCondition = "s == nil || !s.participantConfigured || s.participant == nil || s.participant.personal == nil"
 )
 
 // sessionEndRevocations — операторы отзыва семейств снятием сессии.
@@ -174,7 +182,7 @@ func censusCeremonyWriterOpeners(srcs map[string]string, scenes []string) (write
 						case id.Name == "new" && len(x.Args) == 1 && isIdentNamed(x.Args[0], sessionWriterType):
 							built(x, "new")
 						case id.Name == sessionWriterOpener:
-							if fn != "RegistrationStore.beginAdmissionSession" {
+							if fn != admissionSelector {
 								doors[fn] = true
 							}
 						case sessionEndRevocations[id.Name]:
@@ -190,7 +198,7 @@ func censusCeremonyWriterOpeners(srcs map[string]string, scenes []string) (write
 					if !ok {
 						return true
 					}
-					if sel.Sel.Name == "beginAdmissionSession" {
+					if sel.Sel.Name == personalAdmissionOpener || (sel.Sel.Name == admissionOpener && fn != personalAdmissionHelper) {
 						doors[fn] = true
 					}
 					if (isOpener || isPortOpener || isAdmissionBegin) && (sel.Sel.Name == "BeginTx" || sel.Sel.Name == "Begin") {
@@ -490,6 +498,17 @@ func (s *RegistrationStore) Writer(ctx context.Context) (*humanSessionWriter, er
 			want: "R5 RegistrationStore.Writer — дверь писателя сессии без обратной сцены",
 		},
 		{
+			name: "R5-personal-door-without-scene",
+			mutate: func(s string) string {
+				return s + `
+func (s *RegistrationStore) Writer(ctx context.Context) (*humanSessionWriter, error) {
+	return s.beginPersonalAdmissionSession(ctx, "fresh", "")
+}
+`
+			},
+			want: "R5 RegistrationStore.Writer — дверь писателя сессии без обратной сцены",
+		},
+		{
 			name:   "R5-scene-without-door",
 			mutate: func(s string) string { return s },
 			scenes: []string{"HumanSessionRepo.Writer", "HumanSessionRepo.Ghost"},
@@ -565,23 +584,67 @@ func admissionCeremonyChain(srcs map[string]string) []string {
 		}
 		return n
 	}
+	openingCalls := func(f *ast.FuncDecl) int {
+		n := 0
+		ast.Inspect(f.Body, func(node ast.Node) bool {
+			if c, ok := node.(*ast.CallExpr); ok {
+				name := ""
+				switch fn := ast.Unparen(c.Fun).(type) {
+				case *ast.Ident:
+					name = fn.Name
+				case *ast.SelectorExpr:
+					name = fn.Sel.Name
+				}
+				switch name {
+				case sessionWriterOpener, admissionOpener, personalAdmissionOpener, "begin", "beginCeremonyTx",
+					"coordinatedAuthorityWriter", "coordinatedAuthorityWriterWithBegin", "Begin", "BeginTx", "BeginFunc", "BeginTxFunc":
+					n++
+				}
+			}
+			return true
+		})
+		return n
+	}
 	var findings []string
 	fail := func(s string) { findings = append(findings, "R6 admission "+s) }
-	for _, name := range []string{"RegistrationStore.Writer", "RegistrationStore.VerificationWriter", "RegistrationStore.EmailChangeWriter", "RecoveryCompletionStore.RecoveryCompletionWriter"} {
-		f := funcs[name]
-		if f == nil {
-			fail("missing door " + name)
+	for _, door := range []struct{ name, opener string }{
+		{"RegistrationStore.Writer", `s.beginPersonalAdmissionSession(ctx, "fresh", "")`},
+		{"RegistrationStore.VerificationWriter", `s.beginPersonalAdmissionSession(ctx, "verification", userID)`},
+		{"RegistrationStore.EmailChangeWriter", `s.beginAdmissionSession(ctx)`},
+		{"RecoveryCompletionStore.RecoveryCompletionWriter", `s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID)`},
+	} {
+		f := funcs[door.name]
+		if f == nil || f.Body == nil {
+			fail("missing door " + door.name)
 			continue
 		}
-		want := "s.beginAdmissionSession"
-		if strings.HasPrefix(name, "Recovery") {
-			want = "s.registration.beginAdmissionSession"
-		}
-		if calls(f, want) != 1 || calls(f, sessionWriterOpener) != 0 {
-			fail("door bypass " + name)
+		if len(f.Body.List) == 0 || render(f.Body.List[0]) != "w, err := "+door.opener || openingCalls(f) != 1 {
+			fail("door bypass " + door.name)
 		}
 	}
-	selectFn := funcs["RegistrationStore.beginAdmissionSession"]
+	personal := funcs[personalAdmissionHelper]
+	if personal == nil || personal.Body == nil || len(personal.Body.List) != 8 || openingCalls(personal) != 2 {
+		fail("personal opener bypass")
+	} else {
+		// Ветка без билета возвращает писателя напрямую. Ветка с билетом
+		// открывает писателя через тот же селектор и прикрепляет к нему билет.
+		body := personal.Body.List
+		fallback, ok := body[0].(*ast.IfStmt)
+		if !ok || fallback.Init != nil || fallback.Else != nil || render(fallback.Cond) != personalFallbackCondition ||
+			len(fallback.Body.List) != 1 || render(fallback.Body.List[0]) != "return s.beginAdmissionSession(ctx)" {
+			fail("personal fallback bypass")
+		}
+		if render(body[4]) != "w, err := s.beginAdmissionSession(ctx)" {
+			fail("personal ticket opener bypass")
+		}
+		onError, ok := body[5].(*ast.IfStmt)
+		if !ok || onError.Init != nil || onError.Else != nil || render(onError.Cond) != "err != nil" ||
+			len(onError.Body.List) != 2 || render(onError.Body.List[0]) != "ticket.close()" || render(onError.Body.List[1]) != "return nil, err" ||
+			render(body[6]) != "w.personal = ticket" || render(body[7]) != "return w, nil" {
+			fail("personal writer substitution")
+		}
+	}
+	selectFn := funcs[admissionSelector]
 	if selectFn == nil || len(selectFn.Body.List) != 6 || calls(selectFn, "s.participant.begin") != 1 || calls(selectFn, sessionWriterOpener) != 1 {
 		fail("explicit configured selector")
 	} else {
@@ -636,14 +699,39 @@ func admissionCeremonyChain(srcs map[string]string) []string {
 
 func TestHumanAdmissionCeremonyChainRejectsBypasses(t *testing.T) {
 	original := packageSources(t)
-	for _, tc := range []struct{ name, path, old, new string }{
-		{"recovery_direct", "recovery_completion_store.go", "s.registration.beginAdmissionSession(ctx)", "beginHumanSessionWriter(ctx, s.registration.pool)"},
-		{"purpose", "human_admission_participant.go", "ctx, intent, \"participant\", p.beginCeremonyTx", "ctx, intent, \"decision\", p.beginCeremonyTx"},
-		{"wrong_level", "human_admission_participant.go", "return p.repo.master.BeginTx(ctx, ceremonyWriterTx())", "return p.repo.master.BeginTx(ctx, pgx.TxOptions{})"},
-		{"configured_fallback", "human_admission_participant.go", "return s.participant.begin(ctx, s.pool)", "return beginHumanSessionWriter(ctx, s.pool)"},
-		{"foreign_tx", "human_admission_participant.go", "tx: w.tx", "tx: nil"},
-		{"kind", "human_admission_participant.go", "kaname.AuthorityIdentity", "kaname.AuthorityGroup"},
-		{"scope", "human_admission_participant.go", "kaname.AuthorityFenceGlobal", "kaname.AuthorityFenceAccounts"},
+	require.Empty(t, admissionCeremonyChain(original))
+	for _, tc := range []struct{ name, path, old, new, want string }{
+		{"recovery_direct", "recovery_completion_store.go",
+			`s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID)`, `beginHumanSessionWriter(ctx, s.registration.pool)`,
+			"door bypass RecoveryCompletionStore.RecoveryCompletionWriter"},
+		{"recovery_receiver", "recovery_completion_store.go",
+			`s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID)`, `s.beginPersonalAdmissionSession(ctx, "recovery", userID)`,
+			"door bypass RecoveryCompletionStore.RecoveryCompletionWriter"},
+		{"registration_branch", "registration_store.go",
+			`s.beginPersonalAdmissionSession(ctx, "fresh", "")`, `s.beginPersonalAdmissionSession(ctx, "recovery", "")`,
+			"door bypass RegistrationStore.Writer"},
+		{"verification_user", "registration_store.go",
+			`s.beginPersonalAdmissionSession(ctx, "verification", userID)`, `s.beginPersonalAdmissionSession(ctx, "verification", "")`,
+			"door bypass RegistrationStore.VerificationWriter"},
+		{"personal_fallback", "personal_bootstrap_command.go",
+			`return s.beginAdmissionSession(ctx)`, `return beginHumanSessionWriter(ctx, s.pool)`, "personal fallback bypass"},
+		{"personal_fallback_predicate", "personal_bootstrap_command.go",
+			personalFallbackCondition, `true`, "personal fallback bypass"},
+		{"personal_ticket_opener", "personal_bootstrap_command.go",
+			`w, err := s.beginAdmissionSession(ctx)`, `w, err := beginHumanSessionWriter(ctx, s.pool)`, "personal ticket opener bypass"},
+		{"personal_extra_opener", "personal_bootstrap_command.go",
+			`if err != nil || len(ticket.key)`, `if _, _ = s.pool.Begin(ctx); err != nil || len(ticket.key)`, "personal opener bypass"},
+		{"personal_writer_substitution", "personal_bootstrap_command.go",
+			`return w, nil`, `return &humanSessionWriter{tx: w.tx}, nil`, "personal writer substitution"},
+		{"purpose", "human_admission_participant.go",
+			`ctx, intent, "participant", p.beginCeremonyTx`, `ctx, intent, "decision", p.beginCeremonyTx`, "coordinator purpose/callback"},
+		{"wrong_level", "human_admission_participant.go",
+			`return p.repo.master.BeginTx(ctx, ceremonyWriterTx())`, `return p.repo.master.BeginTx(ctx, pgx.TxOptions{})`, "ceremony options"},
+		{"configured_fallback", "human_admission_participant.go",
+			`return s.participant.begin(ctx, s.pool)`, `return beginHumanSessionWriter(ctx, s.pool)`, "explicit configured selector"},
+		{"foreign_tx", "human_admission_participant.go", `tx: w.tx`, `tx: nil`, "foreign transaction constructor"},
+		{"kind", "human_admission_participant.go", `kaname.AuthorityIdentity`, `kaname.AuthorityGroup`, "GLOBAL Identity intent"},
+		{"scope", "human_admission_participant.go", `kaname.AuthorityFenceGlobal`, `kaname.AuthorityFenceAccounts`, "GLOBAL Identity intent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			copy := map[string]string{}
@@ -652,8 +740,7 @@ func TestHumanAdmissionCeremonyChainRejectsBypasses(t *testing.T) {
 			}
 			require.Contains(t, copy[tc.path], tc.old)
 			copy[tc.path] = strings.Replace(copy[tc.path], tc.old, tc.new, 1)
-			require.NotEmpty(t, admissionCeremonyChain(copy))
+			require.Contains(t, admissionCeremonyChain(copy), "R6 admission "+tc.want)
 		})
 	}
-	require.Empty(t, admissionCeremonyChain(original))
 }
