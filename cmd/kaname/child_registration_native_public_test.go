@@ -197,14 +197,13 @@ func runChildRegistrationNative(t *testing.T, published bool) {
 		{"parentChain": []string{"registry_child_probe_container:" + other.parent, "project:" + other.project, "account:" + f.tenantID}},
 	} {
 		extra["resourceType"], extra["resourceId"] = "registry.childProbeChildren", first.child
+		before := readNativeChildFacts(t, f, scenes)
 		var response json.RawMessage
 		code, err := f.wire.JSON(f.given.ctx, http.MethodPost, "/iam/v1/childRegistrations:register", f.operator.Bearer(), extra, &response)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusForbidden, code)
 		require.JSONEq(t, `{"code":7,"message":"permission denied","details":[]}`, string(response))
-		for _, scene := range scenes {
-			requireNativeRegisteredChild(t, f, scene)
-		}
+		requireNativeChildFactsAfterDenial(t, f, scenes, before)
 	}
 
 	// Прямой публичный gRPC предъявляет только настоящий bearer.
@@ -416,6 +415,7 @@ func requireNativeChildReadOnlyDenials(t *testing.T, f *installationNativeWorld,
 	}
 	before := receipts()
 	for _, child := range candidates {
+		factsBefore := readNativeChildFacts(t, f, scenes)
 		var response json.RawMessage
 		code, err := f.wire.JSON(f.given.ctx, http.MethodPost, "/iam/v1/childRegistrations:register", reader.Bearer(),
 			map[string]any{"resourceType": "registry.childProbeChildren", "resourceId": child}, &response)
@@ -436,9 +436,7 @@ func requireNativeChildReadOnlyDenials(t *testing.T, f *installationNativeWorld,
 			require.Zero(t, effects, "отказ не создаёт регистрацию, версию, отношения или успешные эффекты")
 		}
 		require.JSONEq(t, before, receipts(), "отказ не расходует успешные создания")
-		for _, scene := range scenes {
-			requireNativeRegisteredChild(t, f, scene)
-		}
+		requireNativeChildFactsAfterDenial(t, f, scenes, factsBefore)
 	}
 	var denials int
 	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT count(*) FROM kaname.audit_outbox
@@ -452,7 +450,82 @@ type nativeRegisteredChild struct {
 	version, parentVersion time.Time
 }
 
-func requireNativeRegisteredChild(t *testing.T, f *installationNativeWorld, scene nativeRegisteredChild) {
+type nativeChildFacts struct {
+	parent, ownerViewer string
+}
+
+func readNativeChildFacts(t *testing.T, f *installationNativeWorld, scenes []nativeRegisteredChild) []nativeChildFacts {
+	t.Helper()
+	facts := make([]nativeChildFacts, len(scenes))
+	for i, scene := range scenes {
+		facts[i] = readNativeChildFactState(t, f, scene)
+	}
+	return facts
+}
+
+func requireNativeChildFactsAfterDenial(t *testing.T, f *installationNativeWorld, scenes []nativeRegisteredChild, before []nativeChildFacts) {
+	t.Helper()
+	for i, scene := range scenes {
+		after := requireNativeRegisteredChild(t, f, scene)
+		require.True(t, before[i].parent == after.parent, "denial changed a child registration fact")
+		// The worker can first project the pre-existing owner binding between reads.
+		if before[i].ownerViewer != "" {
+			require.True(t, before[i].ownerViewer == after.ownerViewer, "denial changed an existing child owner projection")
+		}
+	}
+}
+
+func readNativeChildFactState(t *testing.T, f *installationNativeWorld, scene nativeRegisteredChild) nativeChildFacts {
+	t.Helper()
+	// Every fact must be the registration pointer or have the exact operator's
+	// tenant-owner provenance for viewer, the tier for this get-only type.
+	// Observe the fact and its proof in one statement.
+	var facts nativeChildFacts
+	var parents, unexpected, viewers, operators, ownerEmissions int
+	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `WITH facts AS (
+ SELECT encode(sha256(convert_to(to_jsonb(f)::text,'UTF8')),'hex') AS image,
+  f.relation='parent' AND f.subject=$2 AND f.source_version=$3 AS parent,
+  f.relation='viewer' AS viewer,
+  f.subject='user:'||$4 AS operator_subject,
+  f.condition_name='' AND f.condition_params='{}'::jsonb AS unconditional,
+  isfinite(f.source_version) AND f.source_version<>$3 AS separate_version,
+  (SELECT count(*) FROM ONLY kaname.access_binding_emitted_tuples e
+   WHERE (e.object,e.relation,e.fga_user)=(f.object_type||':'||f.object_id,f.relation,f.subject)) AS emissions,
+  (SELECT count(*) FROM ONLY kaname.access_binding_emitted_tuples e
+   JOIN ONLY kaname.access_binding_target_members m ON (m.binding_id,m.object_type,m.object_id)=
+     (e.binding_id,e.member_object_type,e.member_object_id)
+   JOIN ONLY kaname.access_bindings b ON (b.id,b.role_id)=(m.binding_id,m.role_id)
+   JOIN ONLY kaname.access_binding_subjects s ON (s.binding_id,s.resource_type,s.resource_id)=
+     (b.id,b.resource_type,b.resource_id)
+   JOIN ONLY kaname.accounts a ON a.id=b.resource_id AND a.owner_user_id=s.subject_id
+   JOIN ONLY kaname.roles r ON r.id=b.role_id
+   WHERE (e.object,e.relation,e.fga_user)=(f.object_type||':'||f.object_id,f.relation,f.subject)
+     AND e.source='member' AND (m.object_type,m.object_id)=('registry.childProbeChildren',f.object_id)
+     AND m.verification_status='ACTIVE' AND m.live
+     AND (b.resource_type,b.resource_id,b.scope)=('account',$5,$6)
+     AND (b.subject_type,b.subject_id)=(s.subject_type,s.subject_id) AND (s.subject_type,s.subject_id)=('user',$4)
+     AND b.status='ACTIVE' AND b.revoked_at IS NULL AND b.narrowed_at IS NULL AND b.expires_at IS NULL
+     AND b.target='{"allInScope":true}'::jsonb AND b.deletion_protection AND b.created_at<$3
+     AND r.id=$7 AND r.name='owner' AND r.is_system AND r.live AND r.owner_module IS NULL) AS owner_emissions
+ FROM ONLY kaname.relation_fact f
+ WHERE (f.object_type,f.object_id)=('registry_child_probe_child',$1)
+), classified AS (
+ SELECT *, parent AND unconditional AS canonical_parent,
+  viewer AND operator_subject AND unconditional AND separate_version AND emissions=1 AND owner_emissions=1 AS owner_viewer
+ FROM facts
+)
+SELECT count(*) FILTER (WHERE canonical_parent), count(*) FILTER (WHERE NOT (canonical_parent OR owner_viewer)),
+ coalesce(max(image) FILTER (WHERE canonical_parent),''), coalesce(max(image) FILTER (WHERE owner_viewer),''),
+ count(*) FILTER (WHERE viewer), count(*) FILTER (WHERE operator_subject), count(*) FILTER (WHERE owner_emissions=1)
+FROM classified`, scene.child, "registry_child_probe_container:"+scene.parent, scene.version,
+		f.operator.UserID(), f.tenantID, domain.ScopeAccount, domain.OwnerRoleID).
+		Scan(&parents, &unexpected, &facts.parent, &facts.ownerViewer, &viewers, &operators, &ownerEmissions))
+	require.Equal(t, 1, parents, "one unconditional canonical parent at the Child registration version")
+	require.Zero(t, unexpected, "unexpected child relations (viewer=%d, operator=%d, owner-proven=%d)", viewers, operators, ownerEmissions)
+	return facts
+}
+
+func requireNativeRegisteredChild(t *testing.T, f *installationNativeWorld, scene nativeRegisteredChild) nativeChildFacts {
 	t.Helper()
 	childID, parentID, project := scene.child, scene.parent, scene.project
 	var version time.Time
@@ -467,24 +540,21 @@ func requireNativeRegisteredChild(t *testing.T, f *installationNativeWorld, scen
 	require.Equal(t, f.tenantID, account)
 	require.Equal(t, project, actualProject)
 	require.Equal(t, []string{"registry_child_probe_container:" + parentID, "project:" + project, "account:" + f.tenantID}, chain)
-	var scopes, expectedScopes, facts, expectedFacts, receipts, audits int
+	var scopes, expectedScopes, receipts, audits int
 	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT
  (SELECT count(*) FROM kaname.resource_registration_scope WHERE object_type='registry_child_probe_child' AND object_id=$1),
  (SELECT count(*) FROM kaname.resource_registration_scope WHERE object_type='registry_child_probe_child' AND object_id=$1 AND account_id=$2 AND project_id=$3),
- (SELECT count(*) FROM kaname.relation_fact WHERE object_type='registry_child_probe_child' AND object_id=$1),
- (SELECT count(*) FROM kaname.relation_fact WHERE object_type='registry_child_probe_child' AND object_id=$1 AND relation='parent' AND subject=$4 AND source_version=$5),
- (SELECT count(*) FROM kaname.authority_child_creation WHERE child_type='registry.childProbeChildren' AND child_id=$1 AND user_id=$6 AND source_version=$5),
+ (SELECT count(*) FROM kaname.authority_child_creation WHERE child_type='registry.childProbeChildren' AND child_id=$1 AND user_id=$5 AND source_version=$4),
  (SELECT count(*) FROM kaname.audit_outbox WHERE event_payload#>>'{object,id}'=$1),
  (SELECT event_payload->>'actor' FROM kaname.audit_outbox WHERE event_payload#>>'{object,id}'=$1 LIMIT 1)`,
-		childID, f.tenantID, project, "registry_child_probe_container:"+parentID, version, f.operator.UserID()).
-		Scan(&scopes, &expectedScopes, &facts, &expectedFacts, &receipts, &audits, &actor))
+		childID, f.tenantID, project, version, f.operator.UserID()).
+		Scan(&scopes, &expectedScopes, &receipts, &audits, &actor))
 	require.Equal(t, 1, scopes)
 	require.Equal(t, 1, expectedScopes)
-	require.Equal(t, 1, facts)
-	require.Equal(t, 1, expectedFacts)
 	require.Equal(t, 1, receipts)
 	require.Equal(t, 1, audits)
 	require.Equal(t, "user:"+f.operator.UserID(), actor)
+	return readNativeChildFactState(t, f, scene)
 }
 
 // Начальный запуск доставляет каталог. Отдельный операторский переход
