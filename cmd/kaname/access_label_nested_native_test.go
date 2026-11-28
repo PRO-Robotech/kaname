@@ -117,8 +117,8 @@ func testAccessLabelsNestedTwoNativeReplicas(t *testing.T, subjectCount int) {
 	require.Equal(t, iamv1.Membership_ACTIVE, membership.GetState())
 
 	f.writerPlan = installruntime.RegistryRegistrationWriterPlan([]string{account})
-	process := given.authority.applyNestedDelivery(t, f, delivery)
-	ridAwaitRoleProjectionsAt(t, ctx, process, "nested-access-labels-install")
+	process := given.authority.applyNestedFullDelivery(t, f, delivery)
+	ridAwaitRoleProjectionsAt(t, ctx, process, "nested-access-labels-full-install")
 	f.renewOperator(t, ctx)
 	scene := &nestedReplicaScene{f: f, account: account, registry: "nested-native-registry", repository: "nested-native-repository"}
 	project := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(), map[string]string{"accountId": account, "name": "nested-access-labels"}, 0))
@@ -239,24 +239,22 @@ func (s *nestedReplicaScene) publish(t *testing.T, installed *installruntime.Pro
 	require.NoError(t, err)
 	require.Len(t, delivery, 1)
 	require.Equal(t, document, delivery[0].Bytes)
-	config := filepath.Join(f.session.Root, "nested-publication-owner.yaml")
-	require.NoError(t, os.WriteFile(config, []byte("{}\n"), 0600))
-	binary := os.Getenv("KANAME_RID_MIGRATOR")
-	_ = publicationNativeDigest(t, binary)
-	env := publicationNativeEnvironment(f.session.Environment, map[string]string{"KANAME_CONFIG_PATH": config})
-	owner := func(action string, args ...string) {
-		t.Helper()
-		command := startPublicationOwnerCommand(t, ctx, f.session.Root, "nested-"+action, env, binary, append([]string{"authority-bundle", action}, args...)...)
-		command.await(t, 90*time.Second)
-	}
 	// Декларация создаётся тем же owner API, что и команда add-access-label.
 	definition, err := kanamepg.New(f.given.pool, nil).AddAccessLabelValues(ctx, kanamepg.AccessLabelDeclaration{Account: s.account, Module: "registry", Resource: "registries", Key: "team", Values: []string{"before", "after"}})
 	require.NoError(t, err)
-	owner("close")
-	owner("stage-full", "--manifest-dir", dir)
-	owner("activate-full", "--manifest-dir", dir)
-	owner("issue-initial-access-label-apply", "--manifest-dir", dir, "--account", s.account, "--definition", definition.ID, "--expected-revision", strconv.FormatInt(definition.Revision, 10))
-	owner("bootstrap-publication", "--manifest-dir", dir)
+	nestedAuthorityAction(t, f, "issue-initial-access-label-apply", "--manifest-dir", dir, "--account", s.account, "--definition", definition.ID, "--expected-revision", strconv.FormatInt(definition.Revision, 10))
+	nestedAuthorityAction(t, f, "bootstrap-publication", "--manifest-dir", dir)
+}
+
+func nestedAuthorityAction(t *testing.T, f *installationNativeWorld, action string, args ...string) {
+	t.Helper()
+	config := filepath.Join(f.session.Root, "migrator.yaml")
+	environment := publicationNativeEnvironment(f.session.Environment, map[string]string{"KANAME_CONFIG_PATH": config})
+	binary := os.Getenv("KANAME_RID_MIGRATOR")
+	_ = publicationNativeDigest(t, binary)
+	command := startPublicationOwnerCommand(t, f.given.ctx, f.session.Root, "nested-"+action, environment, binary,
+		append([]string{"authority-bundle", action}, args...)...)
+	command.await(t, 90*time.Second)
 }
 
 func (s *nestedReplicaScene) mutate(t *testing.T, method, path string, body any) installruntime.Operation {

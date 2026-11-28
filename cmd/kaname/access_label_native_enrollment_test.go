@@ -264,12 +264,20 @@ func (a nativeAccessLabelAuthority) requireProcessLogins(t *testing.T, f *instal
 	require.ElementsMatch(t, []string{a.runtime.User, a.executor.User}, logins, "native process must use the enrolled DB LOGINs")
 }
 
-func (a nativeAccessLabelAuthority) applyNestedDelivery(t *testing.T, f *installationNativeWorld, input installruntime.RIDDeliveryFixture) *installruntime.Process {
+func (a nativeAccessLabelAuthority) applyNestedFullDelivery(t *testing.T, f *installationNativeWorld, input installruntime.RIDDeliveryFixture) *installruntime.Process {
 	t.Helper()
-	a.prepareGen1Delivery(t, f, input)
-	const appName = "access-label-nested-delivery"
+	dir := a.prepareGen1Delivery(t, f, input)
+	// The ordinary Registry account grant needs the FULL Binding.Create writer.
+	nestedAuthorityAction(t, f, "close")
+	for _, action := range []string{"stage-full", "activate-full", "verify-full"} {
+		nestedAuthorityAction(t, f, action, "--manifest-dir", dir)
+	}
+
+	const appName = "access-label-nested-full-delivery"
 	previous := f.session.Environment
-	f.session.Environment = a.gen1Environment(previous, appName)
+	f.session.Environment = nativeAccessLabelEnvironment(a.gen1Environment(previous, appName), map[string]string{
+		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "true",
+	})
 	defer func() { f.session.Environment = previous }()
 	process, err := f.session.StartCatalogOnly(f.given.ctx, input, f.writerPlan)
 	require.NoError(t, err)
