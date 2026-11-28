@@ -60,10 +60,18 @@ func fbInstallResourceRegistrationWriter(t *testing.T, ctx context.Context, owne
 }
 
 // Первая регистрация проверяет Grant для наследуемых эффектов по проекту,
-// аккаунту и кластеру. В FB09 каноническая выдача и факт system_admin
-// относятся только к сервисной учётке, удостоверенной сертификатом probemod.
-func fbSeedResourceRegistrationGrant(t *testing.T, ctx context.Context, owner *pgxpool.Pool, grantedBy domain.UserID) {
+// аккаунту и кластеру. Проект FB09 создан напрямую, поэтому проводим его
+// структурные связи штатным outbox. Выдачу system_admin получает только
+// сервисная учётка, удостоверенная сертификатом probemod.
+func fbSeedFirstRegistrationAuthority(t *testing.T, ctx context.Context, owner *pgxpool.Pool, project domain.Project, grantedBy domain.UserID) {
 	t.Helper()
+	facts := project.StructuralFacts()
+	require.Len(t, facts, 2, "FB09: проект связан с аккаунтом и кластером")
+	tuples := make([]service.RelationTuple, 0, len(facts)+1)
+	for _, fact := range facts {
+		tuples = append(tuples, service.RelationTuple{User: fact.User, Relation: fact.Relation, Object: fact.Object})
+	}
+
 	subject := domain.SubjectID(authzguard.ServiceAccountIDForService("probemod"))
 	tx, err := owner.Begin(ctx)
 	require.NoError(t, err)
@@ -71,10 +79,22 @@ func fbSeedResourceRegistrationGrant(t *testing.T, ctx context.Context, owner *p
 	_, created, err := kanamepg.NewClusterAdminGrantWriter(owner).Grant(ctx, tx, domain.GrantSubjectTypeServiceAccount, subject, string(grantedBy))
 	require.NoError(t, err)
 	require.True(t, created)
-	require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(ctx, tx, []service.RelationTuple{
-		{User: domain.FGASubjectRef(string(domain.SubjectTypeServiceAccount), string(subject)), Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID},
-	}))
+	tuples = append(tuples, service.RelationTuple{
+		User:     domain.FGASubjectRef(string(domain.SubjectTypeServiceAccount), string(subject)),
+		Relation: "system_admin",
+		Object:   "cluster:" + domain.ClusterSingletonID,
+	})
+	require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(ctx, tx, tuples))
 	require.NoError(t, tx.Commit(ctx))
+
+	for _, fact := range facts {
+		var canonical bool
+		require.NoError(t, owner.QueryRow(ctx, `
+			SELECT count(*) = 1 AND bool_and(subject = $3 AND condition_name = '' AND condition_params = '{}'::jsonb)
+			FROM ONLY kaname.relation_fact WHERE object_type = 'project' AND object_id = $1 AND relation = $2`,
+			string(project.ID), fact.Relation, fact.User).Scan(&canonical))
+		require.Truef(t, canonical, "FB09: канонический факт %s#%s@%s", fact.Object, fact.Relation, fact.User)
+	}
 }
 
 func fbOpenAuthorityLogin(t *testing.T, ctx context.Context, owner *pgxpool.Pool, pairedRuntime string) *pgxpool.Pool {

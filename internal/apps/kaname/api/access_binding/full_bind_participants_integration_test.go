@@ -109,7 +109,8 @@ func (w *fullBindWorld) installFullBindParticipantsWithRegistration(disabled []d
 	require.NoError(w.t, err)
 	roster := fbInstallResourceRegistrationWriter(w.t, w.ctx, ownerRepo, ownerPool, w.accA, true, disabled...)
 	if firstRegistration {
-		fbSeedResourceRegistrationGrant(w.t, w.ctx, ownerPool, w.usrA)
+		project := domain.Project{ID: w.prjA, AccountID: w.accA}
+		fbSeedFirstRegistrationAuthority(w.t, w.ctx, ownerPool, project, w.usrA)
 	}
 	require.NoError(w.t, ownerRepo.PrepareAuthorityBundle(w.ctx, bundle))
 	facts, err := catalog.NewFacts(halves)
