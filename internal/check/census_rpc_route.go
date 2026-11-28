@@ -260,9 +260,9 @@ func routeFieldType(file *ast.File, owner, field, pkg, name string) bool {
 
 // routeLocalBindings намеренно считает и вложенные/неисполненные объявления:
 // это отказ доказать неоднозначный binding, а не разрешение по имени.
-func routeLocalBindings(fn *ast.FuncDecl) map[string]int {
+func routeLocalBindings(scope ast.Node) map[string]int {
 	names := map[string]int{}
-	ast.Inspect(fn, func(n ast.Node) bool {
+	ast.Inspect(scope, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.AssignStmt:
 			for _, lhs := range node.Lhs {

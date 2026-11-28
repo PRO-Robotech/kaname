@@ -148,7 +148,7 @@ func CensusChildRegistrationQuestionProof(corpus map[string][]byte) (string, err
 		return "", nil
 	}
 	if !childAuthorityPublishedBinding(build, wire, file("cmd/kaname/catalog_publication_runner.go"), router) ||
-		!childAuthorityServingRoot(file("cmd/kaname/serve.go"), mount) {
+		!censusServingRoot(file("cmd/kaname/serve.go"), mount, "childRegistrationHandler") {
 		return "", nil
 	}
 
@@ -299,10 +299,10 @@ func childAuthorityPublishedBinding(build *ast.FuncDecl, wire, runner, router *a
 
 // Сборка и регистрация должны использовать один экземпляр services. Обращение
 // к полю допустимо, передача экземпляра другому владельцу снимает доказательство.
-func childAuthorityServingRoot(source, registrations *ast.File) bool {
+func censusServingRoot(source, registrations *ast.File, protected string) bool {
 	serve := routeFunction(source, "runServe")
 	internal := routeFunction(registrations, "registerInternalServices")
-	if serve == nil || serve.Body == nil || !routeBindingUntouched(internal, "svcs", "childRegistrationHandler") {
+	if serve == nil || serve.Body == nil || !routeBindingUntouched(internal, "svcs", protected) {
 		return false
 	}
 	bindings := routeLocalBindings(serve)
@@ -360,7 +360,7 @@ func childAuthorityServingRoot(source, registrations *ast.File) bool {
 				return false
 			}
 		case *ast.UnaryExpr:
-			if node.Op == token.AND && routeSelector(node.X, "svcs", "childRegistrationHandler") {
+			if node.Op == token.AND && routeSelector(node.X, "svcs", protected) {
 				valid = false
 			}
 		case *ast.SelectorExpr:
@@ -629,8 +629,19 @@ func childAuthoritySingleResult(fn *ast.FuncDecl, empty string, partial *ast.Ret
 	if !ok || len(last.Results) != 2 || !routeIdent(last.Results[1], "nil") {
 		return false
 	}
+	return censusReturns(fn.Body, func(ret *ast.ReturnStmt) bool {
+		return ret == last || ret == partial || censusErrorReturn(ret, empty)
+	})
+}
+
+func censusErrorReturn(ret *ast.ReturnStmt, empty string) bool {
+	return len(ret.Results) == 2 && childAuthorityText(ret.Results[0]) == empty && !routeIdent(ret.Results[1], "nil")
+}
+
+// Проверяет выходы одного тела. У вложенного callback свой контракт.
+func censusReturns(body *ast.BlockStmt, permitted func(*ast.ReturnStmt) bool) bool {
 	valid := true
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
+	ast.Inspect(body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.BranchStmt:
 			// Break/continue обслуживают локальные конечные списки. Такая
@@ -641,7 +652,7 @@ func childAuthoritySingleResult(fn *ast.FuncDecl, empty string, partial *ast.Ret
 		case *ast.FuncLit:
 			return false
 		case *ast.ReturnStmt:
-			if node != last && node != partial && (len(node.Results) != 2 || childAuthorityText(node.Results[0]) != empty || routeIdent(node.Results[1], "nil")) {
+			if !permitted(node) {
 				valid = false
 			}
 		}

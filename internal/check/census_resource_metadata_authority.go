@@ -46,7 +46,8 @@ func metadataAuthorizationProof(source fs.FS) (read, update string, err error) {
 			if dir == metadataPG {
 				switch name {
 				case "resource_metadata.go", "metadata_mutation_operation.go",
-					"metadata_mutation_external.go", "metadata_mutation_writer.go":
+					"metadata_mutation_external.go", "metadata_mutation_writer.go",
+					"resource_metadata_bindings.go", "metadata_mutation_mirror_measurement.go", "prepared_write.go", "writer_protocol.go":
 				default:
 					continue
 				}
@@ -59,6 +60,9 @@ func metadataAuthorizationProof(source fs.FS) (read, update string, err error) {
 			file, err := parser.ParseFile(token.NewFileSet(), path, body, parser.SkipObjectResolution)
 			if err != nil {
 				return "", "", fmt.Errorf("разбор пути метаданных %s: %w", path, err)
+			}
+			if !directBooleanLiteralsUnshadowed(file) {
+				return "", "", nil
 			}
 			files[path] = file
 		}
@@ -81,23 +85,14 @@ func metadataPublicRoute(files map[string]*ast.File, installer *ast.FuncDecl) bo
 	public := routeFunction(mount, "registerPublicServices")
 	wire := files["cmd/kaname/wiring.go"]
 	build := routeFunction(wire, "buildServices")
-	serve := routeFunction(files["cmd/kaname/serve.go"], "runServe")
-	if serve == nil || mount == nil || wire == nil || serve.Body == nil {
-		return false
-	}
-	svcs := routeDirectDefinition(serve, "svcs")
-	if svcs == nil || routeLocalBindings(serve)["svcs"] != 1 ||
-		routeLocalBindings(serve)["buildServices"] != 0 || routeLocalBindings(serve)["registerPublicServices"] != 0 {
-		return false
-	}
-	construct, ok := svcs.Rhs[0].(*ast.CallExpr)
-	if !ok || !routeIdent(construct.Fun, "buildServices") || build == nil || build.Body == nil || len(build.Body.List) == 0 ||
+	if mount == nil || wire == nil || build == nil || build.Body == nil || len(build.Body.List) == 0 ||
+		!censusServingRoot(files["cmd/kaname/serve.go"], mount, "resourceMetadata") ||
 		!childAuthorityImports(wire, map[string]string{"resourcemetadataapp": strings.TrimSuffix(metadataApp, "/"), "kanamepg": strings.TrimSuffix(metadataPG, "/")}) ||
 		!routeFieldType(wire, "services", "resourceMetadata", childAuthorityModule+strings.TrimSuffix(metadataApp, "/"), "Handler") {
 		return false
 	}
 	ret, ok := build.Body.List[len(build.Body.List)-1].(*ast.ReturnStmt)
-	if !ok || len(ret.Results) != 1 {
+	if !ok || len(ret.Results) != 1 || !censusReturns(build.Body, func(result *ast.ReturnStmt) bool { return result == ret }) {
 		return false
 	}
 	lit := routeReturnedLiteral(ret.Results[0], "services")
@@ -113,30 +108,53 @@ func metadataPublicRoute(files map[string]*ast.File, installer *ast.FuncDecl) bo
 			field = kv
 		}
 	}
-	if field == nil || !childAuthorityImports(mount, map[string]string{"iamv1": "pkg/api/kaname/cloud/iam/v1"}) ||
+	if field == nil || !metadataUniqueGRPCMount(files) || !childAuthorityImports(mount, map[string]string{"iamv1": "pkg/api/kaname/cloud/iam/v1"}) ||
 		!routeBindingUntouched(public, "svcs", "resourceMetadata") ||
 		!childAuthorityStatements(public, `if svcs != nil && svcs.resourceMetadata != nil {
  iamv1.RegisterResourceMetadataServiceServer(srv, svcs.resourceMetadata)
 }`) {
 		return false
 	}
-	mounted := childAuthorityStatementIndex(serve, "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo)")
-	if mounted < 0 || svcs.End() >= serve.Body.List[mounted].Pos() {
-		return false
-	}
-	// Writer настройки вправе заменить только копию обработчика. Проверка
-	// этого перехода нужна и Get, иначе новый обработчик мог бы заменить Reader.
+	// WithUpdate переносит Reader из зарегистрированного обработчика даже
+	// при изменении источника команды Update.
 	withUpdate := routeMethod(files[metadataApp+"update.go"], "Handler", "WithUpdate")
 	if !metadataWholeBody(withUpdate,
 		`if h == nil || update == nil || !metadataUpdateCatalogReady(catalog) { return nil, errors.New("resource metadata update admission unavailable") }`,
-		"next := *h", "next.update, next.updateCatalog = update, catalog", "return &next, nil") ||
-		!metadataInstaller(files, installer) {
+		"next := *h", "next.update, next.updateCatalog = update, catalog", "return &next, nil") {
 		return false
 	}
-	write := installer.Body.List[len(installer.Body.List)-2]
-	return metadataExclusiveFieldWrites(files, "cmd/kaname/", "resourceMetadata", field, write) &&
+	position := childAuthorityStatementIndex(installer, "handler, err := s.resourceMetadata.WithUpdate(command, catalog)",
+		"if err != nil { return err }", "s.resourceMetadata = handler", "return nil")
+	if position < 0 || routeLocalBindings(installer)["handler"] != 1 {
+		return false
+	}
+	return metadataExclusiveFieldWrites(files, "cmd/kaname/", "resourceMetadata", field, installer.Body.List[position+2]) &&
 		metadataExclusiveFieldWrites(files, metadataApp, "update", nil, withUpdate.Body.List[2]) &&
 		metadataExclusiveFieldWrites(files, metadataApp, "updateCatalog", nil, withUpdate.Body.List[2])
+}
+
+func metadataUniqueGRPCMount(files map[string]*ast.File) bool {
+	var mounts, publicRoots int
+	for path, file := range files {
+		if !strings.HasPrefix(path, "cmd/kaname/") {
+			continue
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.SelectorExpr:
+				if node.Sel.Name == "RegisterResourceMetadataServiceServer" || node.Sel.Name == "ResourceMetadataService_ServiceDesc" {
+					mounts++
+				}
+			case *ast.Ident:
+				if node.Name == "registerPublicServices" {
+					publicRoots++
+				}
+			}
+			return true
+		})
+	}
+	// Одно объявление общей регистрации и один вызов в runServe.
+	return mounts == 1 && publicRoots == 2
 }
 
 // Проверяем все присваивания, в том числе вне выбранной функции сборки.
@@ -260,17 +278,23 @@ func metadataPGXImport(file *ast.File) bool {
 }
 
 func metadataUpdateQuestion(files map[string]*ast.File, installer *ast.FuncDecl) bool {
-	return metadataStartupWriters(files, installer) && metadataUpdateDispatch(files) && metadataWriterQuestion(files)
+	return metadataInstaller(files, installer) && metadataStartupWriters(files) && metadataUpdateDispatch(files) && metadataWriterQuestion(files)
 }
 
-func metadataStartupWriters(files map[string]*ast.File, installer *ast.FuncDecl) bool {
+func metadataStartupWriters(files map[string]*ast.File) bool {
 	server := files["cmd/kaname/serve.go"]
 	serve := routeFunction(server, "runServe")
 	setup := childAuthorityStatementIndex(serve, "var metadataWriters resourceMetadataUpdateInstaller",
 		"if stagedMetadataWriters != nil { metadataWriters = stagedMetadataWriters }")
-	wire := childAuthorityStatementIndex(serve, `if err := svcs.wireResourceMetadataUpdate(ctx, permRegistry, metadataWriters, opsRepo); err != nil {
- logger.Warn("обновление меток внешних ресурсов недоступно", slog.Any("error", err))
-}`)
+	wire := -1
+	for i, stmt := range serve.Body.List {
+		if branch, ok := stmt.(*ast.IfStmt); ok &&
+			childAuthoritySame(branch.Init, "err := svcs.wireResourceMetadataUpdate(ctx, permRegistry, metadataWriters, opsRepo)") &&
+			childAuthorityText(branch.Cond) == "err != nil" {
+			wire = i
+			break
+		}
+	}
 	mount := childAuthorityStatementIndex(serve, "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo)")
 	full := routeStartupBranch(serve, "fullStartup != nil",
 		"participants, composeErr := wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool, roleDependencies...)",
@@ -279,7 +303,7 @@ func metadataStartupWriters(files map[string]*ast.File, installer *ast.FuncDecl)
 		"resourceObjectParticipant = participants.objects",
 		"groupObjectParticipant, bindingStageParticipant = participants.groups, participants.bindings",
 		"if publication != nil { metadataWriters = publication.writers } else if participants.metadata != nil { metadataWriters = participants.metadata }")
-	if installer == nil || setup < 0 || wire <= setup || mount <= wire || full == nil ||
+	if setup < 0 || wire <= setup || mount <= wire || full == nil ||
 		full.Pos() <= serve.Body.List[setup].Pos() || full.End() >= serve.Body.List[wire].Pos() ||
 		!childAuthorityImports(server, map[string]string{"kanamepg": strings.TrimSuffix(metadataPG, "/")}) {
 		return false
@@ -338,12 +362,41 @@ func metadataUpdateDispatch(files map[string]*ast.File) bool {
 		"pending.ResourceID = key", "if err = u.ops.Create(ctx, pending); err != nil { return nil, shared.MapRepoErrAt(ctx, err) }",
 		"op, err := u.writer.UpdateResourceMetadata(ctx, root, in.Labels, in.AccessLabels, in.UpdateMask, pending)",
 		"if err == nil { return metadataOperationResult(op, pending, root) }")
-	if admission != 0 || mutation <= admission || !routeBindingUntouched(execute, "u", "writer") {
+	if admission != 0 || mutation <= admission || !routeBindingUntouched(execute, "u", "writer") ||
+		!routeBindingUntouched(execute, "u", "ops") || !metadataUpdateResults(use, execute, mutation) {
 		return false
 	}
 	bindings := routeLocalBindings(execute)
 	return bindings["ctx"] == 2 && bindings["root"] == 1 && bindings["pending"] == 1 &&
+		bindings["p"] == 1 && bindings["op"] == 1 && bindings["stored"] == 1 &&
 		metadataExclusiveFieldWrites(files, metadataApp, "writer", nil, nil)
+}
+
+// Оба успешных пути должны подтверждать завершённую операцию. После ошибки
+// writer допустимо свериться с хранилищем только по ID и проверенному владельцу.
+func metadataUpdateResults(file *ast.File, execute *ast.FuncDecl, mutation int) bool {
+	writerResult := execute.Body.List[mutation+3].(*ast.IfStmt).Body.List[0]
+	reconcile := childAuthorityStatementIndex(execute,
+		"cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)",
+		"markErr := u.ops.MarkError(cleanup, pending.ID, status.Convert(cause).Proto())",
+		"cancel()", "if markErr == nil { return nil, cause }",
+		"read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)", "defer cancel()",
+		"stored, readErr := u.ops.GetOwned(read, pending.ID, operations.OwnerFromPrincipal(p))",
+		"if readErr != nil { return nil, unconfirmedOperation(pending.ID) }",
+		"return metadataOperationResult(stored, pending, root)")
+	if reconcile <= mutation+3 || reconcile+9 != len(execute.Body.List) {
+		return false
+	}
+	ownedResult := execute.Body.List[reconcile+8]
+	return censusReturns(execute.Body, func(ret *ast.ReturnStmt) bool {
+		return ret == writerResult || ret == ownedResult || censusErrorReturn(ret, "nil")
+	}) && routeLocalBindings(execute)["metadataOperationResult"] == 0 &&
+		metadataWholeBody(routeFunction(file, "metadataOperationResult"),
+			"if op == nil || op.ID != pending.ID || !op.Done || op.Principal.Type != pending.Principal.Type || op.Principal.ID != pending.Principal.ID || !proto.Equal(op.Metadata, pending.Metadata) { return nil, unconfirmedOperation(pending.ID) }",
+			"if op.Error != nil { if op.Error.Code == int32(codes.OK) || op.Response != nil { return nil, unconfirmedOperation(pending.ID) }; return nil, status.ErrorProto(op.Error) }",
+			"var state iamv1.ResourceMetadata",
+			"if op.Response == nil || op.Response.UnmarshalTo(&state) != nil || state.GetResourceType() != root.Type || state.GetResourceId() != root.ID { return nil, unconfirmedOperation(pending.ID) }",
+			"return op, nil")
 }
 
 func metadataReaderInitializer(files map[string]*ast.File) ast.Node {
@@ -385,14 +438,16 @@ func metadataWriterQuestion(files map[string]*ast.File) bool {
 	request := routeFunction(body, "mirrorMetadataRequest")
 	if write == nil || request == nil || request.Body == nil || len(request.Body.List) == 0 ||
 		!childAuthoritySame(request.Body.List[len(request.Body.List)-1], `return metadataMutation{kind: root.Type, table: "resource_mirror", id: root.ID, mode: mode, labels: maps.Clone(labels), accessLabels: maps.Clone(accessLabels), mask: fields}`) ||
-		!metadataPreparedMirrorWrite(write) {
+		!metadataPreparedMirrorWrite(write) ||
+		!metadataPreparedExecutor(files[metadataPG+"writer_protocol.go"],
+			routeFunction(files[metadataPG+"prepared_write.go"], "executePreparedAttempts")) {
 		return false
 	}
 	file = files[metadataPG+"metadata_mutation_writer.go"]
 	gate := routeMethod(file, "MetadataMutationWriters", "finalizeMetadataAuthorization")
 	open := routeMethod(file, "MetadataMutationWriters", "openMetadataTx")
 	stage := routeMethod(file, "MetadataMutationWriters", "stage")
-	return childAuthorityStatements(stage,
+	return metadataGrantIdentity(files, gate) && childAuthorityStatements(stage,
 		"s.grant, err = captureMetadataGrant(ctx, tx, p.policy.bundle, request, scope, rootRows, s.old, patch.Labels, patch.AccessLabels)",
 		"if err != nil { return nil, err }") &&
 		metadataPreparedMirrorGate(open) && childAuthoritySingleResult(gate, "nil", nil) &&
@@ -405,6 +460,46 @@ func metadataWriterQuestion(files map[string]*ast.File) bool {
  if s.mirrorProof != nil { err = s.mirrorProof.authorize(ctx, s.grant, semantic, actor) } else { err = s.grant.authorize(ctx, semantic, actor) }
  if err != nil { return nil, err }
 }`, "if err := ctx.Err(); err != nil { return nil, err }", "return semantic, nil")
+}
+
+func metadataGrantIdentity(files map[string]*ast.File, gate *ast.FuncDecl) bool {
+	// У внешнего зеркала захваченный Grant обязателен, принадлежит тому же
+	// объекту и подтверждённому бюджету. Затем проходят повторная сверка и
+	// проверка гранта, включая профиль с измерениями.
+	if childAuthorityStatementIndex(gate,
+		`if s.request.table == "resource_mirror" { if err := s.checkMirrorGrantIdentity(); err != nil { return nil, err } }`,
+		`if s.grant != nil {
+ if err := s.grant.recheck(ctx, w); err != nil { return nil, err }
+ if err := s.grant.verifyProjections(ctx, newSemanticAuthorityWriter(w, p.policy.bundle)); err != nil { return nil, err }
+}`) != 0 {
+		return false
+	}
+	bindings := files[metadataPG+"resource_metadata_bindings.go"]
+	grant := routeMethod(bindings, "metadataGrantCapture", "authorizeWithStats")
+	measurement := files[metadataPG+"metadata_mutation_mirror_measurement.go"]
+	measured := routeMethod(measurement, "mirrorMetadataProofAttempt", "authorize")
+	return metadataWholeBody(routeMethod(bindings, "metadataStage", "checkMirrorGrantIdentity"), "g := s.grant",
+		`if g == nil || g.source == nil || g.source.lifetime == nil || !g.source.sealed ||
+ s.plan == nil || s.plan.nativeBudget == nil || g.source.budget != s.plan.nativeBudget ||
+ s.request.catalogType() == "" || g.root != s.request.catalogRef() || s.mirrorAccount == "" || (len(g.accounts) != 1 || g.accounts[0] != s.mirrorAccount) ||
+ g.before.CatalogType != g.root.Type || g.after.CatalogType != g.root.Type ||
+ g.before.Type != s.request.typ || g.after.Type != s.request.typ || g.before.ID != s.request.id || g.after.ID != s.request.id {
+ return kaname.ErrSourceUnconfirmed
+}`, "return nil") &&
+		metadataWholeBody(routeMethod(bindings, "metadataGrantCapture", "authorize"), "return c.authorizeWithStats(ctx, w, actor, nil)") &&
+		metadataLastErrorReturn(grant, "return grantpolicy.RequireMetadataGrantWithStats(ctx, w, actor, c.before, c.after, bindings, stats)") &&
+		metadataLastErrorReturn(measured, "return err") && routeLocalBindings(measured)["err"] == 1 &&
+		childAuthorityStatements(measured, "err := grant.authorizeWithStats(ctx, writer, actor, &a.counts)")
+}
+
+func metadataLastErrorReturn(fn *ast.FuncDecl, required string) bool {
+	if fn == nil || fn.Body == nil || len(fn.Body.List) == 0 {
+		return false
+	}
+	last := fn.Body.List[len(fn.Body.List)-1]
+	return childAuthoritySame(last, required) && censusReturns(fn.Body, func(ret *ast.ReturnStmt) bool {
+		return ret == last || len(ret.Results) == 1 && !routeIdent(ret.Results[0], "nil")
+	})
 }
 
 func metadataPreparedMirrorWrite(write *ast.FuncDecl) bool {
@@ -422,12 +517,94 @@ func metadataPreparedMirrorWrite(write *ast.FuncDecl) bool {
 		if !ok || !routeIdent(call.Fun, "executePreparedAttempts") || len(call.Args) != 3 || !routeIdent(call.Args[0], "ctx") {
 			continue
 		}
-		open, ok := call.Args[1].(*ast.FuncLit)
-		return ok && len(open.Body.List) == 3 && childAuthoritySame(open.Body.List[2],
+		open, hasOpen := call.Args[1].(*ast.FuncLit)
+		action, hasAction := call.Args[2].(*ast.FuncLit)
+		return hasOpen && metadataWholeBody(&ast.FuncDecl{Body: open.Body},
+			"var proof *mirrorMetadataProofAttempt",
+			"if measurement != nil { proof = measurement.beginAttempt(preparedAdministrativeReadBudget(ctx), mirrorWork) }",
 			"return p.openMetadataTx(ctx, request, actor, &mirrorWork, proof)") &&
+			hasAction && metadataGuardedApply(action.Body) &&
 			i+1 < len(write.Body.List) && childAuthoritySame(write.Body.List[i+1], "if err != nil { return domain.ResourceMetadata{}, err }")
 	}
 	return false
+}
+
+func metadataGuardedApply(body *ast.BlockStmt) bool {
+	return metadataWholeBody(&ast.FuncDecl{Body: body}, "command := tx.protected",
+		"if command == nil || command.root != root || len(command.mirrorOld) == 0 { return kaname.ErrSourceUnconfirmed }",
+		"if _, err := command.ordinaryMask(request); err != nil { return err }",
+		"var actual domain.ResourceMetadata",
+		`err := tx.tx.QueryRow(ctx, `+"\x60"+`WITH applied AS MATERIALIZED (
+ SELECT kaname.authority_metadata_mirror_apply_v1($1,$2) AS obj
+)
+SELECT obj->>'object_type',obj->>'object_id',obj->'labels',obj->'access_labels'
+ FROM applied WHERE obj=($3::jsonb || $4::jsonb)
+ AND obj->>'object_type'=$1 AND obj->>'object_id'=$2 AND (NOT $5::boolean OR obj=$3::jsonb)`+"\x60"+`,
+ root.Type, root.ID, command.mirrorOld, command.patch, len(tx.changed) == 0).
+ Scan(&actual.ResourceType, &actual.ResourceID, &actual.Labels, &actual.AccessLabels)`,
+		"if errors.Is(err, pgx.ErrNoRows) { return kaname.ErrSourceUnconfirmed }",
+		"if err != nil { return mapProtectedMetadataErr(err) }",
+		"if request.operation != nil { if err := request.operation.finish(ctx, tx.tx, tx.mirrorAccount, actual); err != nil { return err } }",
+		"result = actual", "return nil")
+}
+
+// Проверяем исполнение обоих callback и фиксацию той же транзакции до успеха.
+func metadataPreparedExecutor(protocol *ast.File, execute *ast.FuncDecl) bool {
+	if protocol == nil || execute == nil || execute.Body == nil {
+		return false
+	}
+	bindings := routeLocalBindings(execute)
+	if bindings["open"] != 1 || bindings["action"] != 1 || bindings["attemptCtx"] != 2 || bindings["last"] != 2 {
+		return false
+	}
+	for _, stmt := range execute.Body.List {
+		loop, ok := stmt.(*ast.ForStmt)
+		if !ok || childAuthorityText(loop.Cond) != "attempt < authorityEntryAttempts" || !directPositiveLoop(protocol, execute, loop) {
+			continue
+		}
+		for i, stmt := range loop.Body.List {
+			assign, ok := stmt.(*ast.AssignStmt)
+			if !ok || assign.Tok != token.ASSIGN || len(assign.Lhs) != 1 || !routeIdent(assign.Lhs[0], "last") || len(assign.Rhs) != 1 {
+				continue
+			}
+			call, ok := assign.Rhs[0].(*ast.CallExpr)
+			if !ok || len(call.Args) != 0 {
+				return false
+			}
+			attempt, ok := call.Fun.(*ast.FuncLit)
+			if !ok || i+1 >= len(loop.Body.List) ||
+				!childAuthoritySame(loop.Body.List[i+1], "if last == nil { return nil }") || !metadataPreparedAttempt(attempt.Body) {
+				return false
+			}
+			success := loop.Body.List[i+1].(*ast.IfStmt).Body.List[0]
+			return censusReturns(execute.Body, func(ret *ast.ReturnStmt) bool {
+				return ret == success || len(ret.Results) == 1 && !routeIdent(ret.Results[0], "nil")
+			})
+		}
+	}
+	return false
+}
+
+func metadataPreparedAttempt(body *ast.BlockStmt) bool {
+	fn := &ast.FuncDecl{Body: body}
+	begin := childAuthorityStatementIndex(fn, "tx, err := open(attemptCtx)", `if err != nil {
+ if !preparedNil(tx) {
+  cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+  defer cancel()
+  return preparedEntryFailure(err, tx.Rollback(cleanup))
+ }
+ return err
+}`, "if preparedNil(tx) { return kaname.ErrInvalidAuthorityFencePlan }")
+	commit := childAuthorityStatementIndex(fn, "if err = action(attemptCtx, tx); err != nil { return err }",
+		"if err = ctx.Err(); err != nil { return err }", "commitStarted = true",
+		"if err = tx.Commit(attemptCtx); err != nil { return err }", "committed = true", "return nil")
+	if begin != 0 || commit <= begin || commit+6 != len(body.List) || routeLocalBindings(body)["tx"] != 1 {
+		return false
+	}
+	last := body.List[len(body.List)-1]
+	return censusReturns(body, func(ret *ast.ReturnStmt) bool {
+		return ret == last || len(ret.Results) == 1 && !routeIdent(ret.Results[0], "nil")
+	})
 }
 
 func metadataPreparedMirrorGate(open *ast.FuncDecl) bool {
@@ -467,13 +644,7 @@ func metadataPreparedMirrorGate(open *ast.FuncDecl) bool {
 			allowed = last
 		}
 	}
-	return allowed != nil && !routeAny(open.Body, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.ReturnStmt:
-			return node != allowed && (len(node.Results) != 2 || !routeIdent(node.Results[0], "nil") || routeIdent(node.Results[1], "nil"))
-		case *ast.BranchStmt:
-			return node.Tok == token.GOTO
-		}
-		return false
+	return allowed != nil && censusReturns(open.Body, func(ret *ast.ReturnStmt) bool {
+		return ret == allowed || censusErrorReturn(ret, "nil")
 	})
 }
