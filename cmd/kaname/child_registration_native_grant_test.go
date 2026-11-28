@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 func childNativePerson(t *testing.T, f *installationNativeWorld, name string) *ceremonyWorld {
@@ -88,8 +89,10 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 			{"module": "iam", "resources": []string{"role"}, "verbs": []string{"bind"}, "resourceNames": []string{effectRole}},
 		},
 	}, 0)
+	var metadataAny anypb.Any
+	require.NoError(t, protojson.Unmarshal(role.Metadata, &metadataAny))
 	var issuerRole iamv1.CreateRoleMetadata
-	require.NoError(t, protojson.Unmarshal(role.Metadata, &issuerRole))
+	require.NoError(t, metadataAny.UnmarshalTo(&issuerRole))
 	require.NotEmpty(t, issuerRole.GetRoleId())
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
