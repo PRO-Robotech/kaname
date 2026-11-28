@@ -75792,6 +75792,7 @@ SELECT pg_catalog.set_config('lock_timeout',
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
 -- #1043: project withdrawal ordinals, statement operations and the role-write matcher header.
+-- Batch the registration image manifest in the last storage rewrite.
 -- Repin storage validators in dependency order and restore them in reverse order.
 
 SELECT kaname.authority_protocol_require_owner();
@@ -75958,7 +75959,69 @@ BEGIN
          'c0b01765d0ff76e8a699f30e7917cd985d8e1abc419fddc772d41d9970b6e086',
          '40acab31161def8dfbd4fe3c5364b06ba5aea551918bb405f7abd7c1ba239bf1',jsonb_build_array(
             jsonb_build_array($before$ac61bd3a8708f915592a9ef7db607ece1fcbd933728b782cba5875eed44df613$before$,$after$ea5a18f947784966562218f70bab5d7c6d7855798d0919f1a7611518f793daa1$after$),
-            jsonb_build_array($before$ea5a18f947784966562218f70bab5d7c6d7855798d0919f1a7611518f793daa1$before$,$after$376edc541604f18368724e7472d8dc36849ccafafea48a20cf6e4454dcd4db5a$after$)))
+            jsonb_build_array($before$ea5a18f947784966562218f70bab5d7c6d7855798d0919f1a7611518f793daa1$before$,$after$376edc541604f18368724e7472d8dc36849ccafafea48a20cf6e4454dcd4db5a$after$))),
+        (15,'_authority_resource_registration_manifest_images_v2(jsonb,jsonb,jsonb)',
+         'acecdc1f6a1f2a36d62c82af93ccad6351700ba1bd927d26240c480ebc5b1596',
+         'ca9d8adff60e2be481a5a426fea602851df5a814d0727246c3056d3d2c5430b4',jsonb_build_array(
+            jsonb_build_array($before$DECLARE images jsonb;prepared jsonb:='[]'::jsonb;writes jsonb:='[]'::jsonb;
+ mandatory jsonb:='{}'::jsonb;optional_seen jsonb:='{}'::jsonb;outbox_ordinals jsonb:='[]'::jsonb;$before$,$after$DECLARE images jsonb;prepared jsonb[]:=ARRAY[]::jsonb[];writes jsonb[]:=ARRAY[]::jsonb[];
+ outbox_ordinals integer[]:=ARRAY[]::integer[];classified record;$after$),
+            jsonb_build_array($before$ canonical_key text;key_value text;table_name text;operation text;work integer:=0;$before$,$after$ key_value text;table_name text;operation text;work integer:=0;$after$),
+            jsonb_build_array($before$  prepared:=prepared||jsonb_build_array(entry);
+  canonical_key:=(entry-'required')::text;
+  IF entry->>'required'='true' THEN mandatory:=mandatory||jsonb_build_object(canonical_key,true);END IF;$before$,$after$  prepared:=array_append(prepared,entry);$after$),
+            jsonb_build_array($before$ FOR entry IN SELECT value FROM jsonb_array_elements(prepared) LOOP
+  canonical_key:=(entry-'required')::text;
+  IF entry->>'required'='false' THEN
+   IF mandatory ? canonical_key THEN
+    RAISE EXCEPTION 'same-step attempted and persisted image ambiguity' USING ERRCODE='42501';END IF;
+   IF optional_seen ? canonical_key THEN CONTINUE;END IF;
+   optional_seen:=optional_seen||jsonb_build_object(canonical_key,true);
+  END IF;
+  writes:=writes||jsonb_build_array(entry);$before$,$after$ -- Сравниваем прежнее текстовое представление ключа, включая scale чисел.
+ -- Второй проход сохраняет порядок проверок ambiguity и journal.
+ FOR classified IN
+  WITH normalized AS MATERIALIZED (
+   SELECT item.ordinality,(item.value-'required')::text COLLATE "C" AS canonical_key,
+    item.value->>'required' AS requirement
+   FROM unnest(prepared) WITH ORDINALITY item(value,ordinality)
+  )
+  SELECT ordinality,requirement,
+   bool_or(requirement='true') OVER duplicates AS has_mandatory,
+   min(ordinality) FILTER (WHERE requirement='false') OVER duplicates AS first_optional
+  FROM normalized
+  WINDOW duplicates AS (PARTITION BY canonical_key)
+  ORDER BY ordinality
+ LOOP
+  IF classified.requirement='false' THEN
+   IF classified.has_mandatory THEN
+    RAISE EXCEPTION 'same-step attempted and persisted image ambiguity' USING ERRCODE='42501';END IF;
+   IF classified.ordinality<>classified.first_optional THEN CONTINUE;END IF;
+  END IF;
+  entry:=prepared[classified.ordinality::integer];
+  writes:=array_append(writes,entry);$after$),
+            jsonb_build_array($before$   outbox_ordinals:=outbox_ordinals||jsonb_build_array(jsonb_array_length(writes));$before$,$after$   outbox_ordinals:=array_append(outbox_ordinals,cardinality(writes));$after$))),
+        (16,'_authority_crud_storage_v3()',
+         '010b1be26e92e204438e5fe688e9d1bf2da5872c24ebbaf5153401472b331ceb',
+         '010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312',jsonb_build_array(
+            jsonb_build_array($before$acecdc1f6a1f2a36d62c82af93ccad6351700ba1bd927d26240c480ebc5b1596$before$,$after$ca9d8adff60e2be481a5a426fea602851df5a814d0727246c3056d3d2c5430b4$after$))),
+        (17,'_authority_full_contract_storage_v3()',
+         '2b9b04b7dde03109f3317c122e9a2da254596a0afec8bc8dcc963a0cbb7cb881',
+         'e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d',jsonb_build_array(
+            jsonb_build_array($before$010b1be26e92e204438e5fe688e9d1bf2da5872c24ebbaf5153401472b331ceb$before$,$after$010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312$after$))),
+        (18,'authority_metadata_service_account_access_label_ready_v1()',
+         '25a0a4680386766784bab0e41c4ced3a9ffe04cf99bda25580a7847a3a7bba71',
+         '8cf09dc02c1a2db43cea7f739f1e248707b6e0809af77a8d141c3cab133ac05e',jsonb_build_array(
+            jsonb_build_array($before$010b1be26e92e204438e5fe688e9d1bf2da5872c24ebbaf5153401472b331ceb$before$,$after$010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312$after$),
+            jsonb_build_array($before$2b9b04b7dde03109f3317c122e9a2da254596a0afec8bc8dcc963a0cbb7cb881$before$,$after$e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d$after$))),
+        (19,'_authority_metadata_user_exports_v1(oid,boolean)',
+         '376edc541604f18368724e7472d8dc36849ccafafea48a20cf6e4454dcd4db5a',
+         'db435ad8a8cb801347b5aedf4d5af099f3ed169692eca79b01a6692777f73fdf',jsonb_build_array(
+            jsonb_build_array($before$2b9b04b7dde03109f3317c122e9a2da254596a0afec8bc8dcc963a0cbb7cb881$before$,$after$e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d$after$))),
+        (20,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         '40acab31161def8dfbd4fe3c5364b06ba5aea551918bb405f7abd7c1ba239bf1',
+         'efdf83ea0cd632ca47d2088f2c0ce3487acfe61d7e74c74801b7cd09c2a84fb2',jsonb_build_array(
+            jsonb_build_array($before$376edc541604f18368724e7472d8dc36849ccafafea48a20cf6e4454dcd4db5a$before$,$after$db435ad8a8cb801347b5aedf4d5af099f3ed169692eca79b01a6692777f73fdf$after$)))
     ) AS edits(position,signature,prior,installed,body_edits) ORDER BY position LOOP
         fn:=to_regprocedure('kaname.'||item.signature);
         SELECT p.prosrc,pg_get_functiondef(p.oid),p.proacl INTO STRICT original,definition,original_acl
@@ -76062,6 +76125,68 @@ BEGIN
         RAISE EXCEPTION 'resource withdrawal projection predecessor storage differs' USING ERRCODE='55000';
     END IF;
     FOR item IN SELECT * FROM (VALUES
+        (-6,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         'efdf83ea0cd632ca47d2088f2c0ce3487acfe61d7e74c74801b7cd09c2a84fb2',
+         '40acab31161def8dfbd4fe3c5364b06ba5aea551918bb405f7abd7c1ba239bf1',jsonb_build_array(
+            jsonb_build_array($before$db435ad8a8cb801347b5aedf4d5af099f3ed169692eca79b01a6692777f73fdf$before$,$after$376edc541604f18368724e7472d8dc36849ccafafea48a20cf6e4454dcd4db5a$after$))),
+        (-5,'_authority_metadata_user_exports_v1(oid,boolean)',
+         'db435ad8a8cb801347b5aedf4d5af099f3ed169692eca79b01a6692777f73fdf',
+         '376edc541604f18368724e7472d8dc36849ccafafea48a20cf6e4454dcd4db5a',jsonb_build_array(
+            jsonb_build_array($before$e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d$before$,$after$2b9b04b7dde03109f3317c122e9a2da254596a0afec8bc8dcc963a0cbb7cb881$after$))),
+        (-4,'authority_metadata_service_account_access_label_ready_v1()',
+         '8cf09dc02c1a2db43cea7f739f1e248707b6e0809af77a8d141c3cab133ac05e',
+         '25a0a4680386766784bab0e41c4ced3a9ffe04cf99bda25580a7847a3a7bba71',jsonb_build_array(
+            jsonb_build_array($before$e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d$before$,$after$2b9b04b7dde03109f3317c122e9a2da254596a0afec8bc8dcc963a0cbb7cb881$after$),
+            jsonb_build_array($before$010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312$before$,$after$010b1be26e92e204438e5fe688e9d1bf2da5872c24ebbaf5153401472b331ceb$after$))),
+        (-3,'_authority_full_contract_storage_v3()',
+         'e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d',
+         '2b9b04b7dde03109f3317c122e9a2da254596a0afec8bc8dcc963a0cbb7cb881',jsonb_build_array(
+            jsonb_build_array($before$010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312$before$,$after$010b1be26e92e204438e5fe688e9d1bf2da5872c24ebbaf5153401472b331ceb$after$))),
+        (-2,'_authority_crud_storage_v3()',
+         '010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312',
+         '010b1be26e92e204438e5fe688e9d1bf2da5872c24ebbaf5153401472b331ceb',jsonb_build_array(
+            jsonb_build_array($before$ca9d8adff60e2be481a5a426fea602851df5a814d0727246c3056d3d2c5430b4$before$,$after$acecdc1f6a1f2a36d62c82af93ccad6351700ba1bd927d26240c480ebc5b1596$after$))),
+        (-1,'_authority_resource_registration_manifest_images_v2(jsonb,jsonb,jsonb)',
+         'ca9d8adff60e2be481a5a426fea602851df5a814d0727246c3056d3d2c5430b4',
+         'acecdc1f6a1f2a36d62c82af93ccad6351700ba1bd927d26240c480ebc5b1596',jsonb_build_array(
+            jsonb_build_array($before$   outbox_ordinals:=array_append(outbox_ordinals,cardinality(writes));$before$,$after$   outbox_ordinals:=outbox_ordinals||jsonb_build_array(jsonb_array_length(writes));$after$),
+            jsonb_build_array($before$ -- Сравниваем прежнее текстовое представление ключа, включая scale чисел.
+ -- Второй проход сохраняет порядок проверок ambiguity и journal.
+ FOR classified IN
+  WITH normalized AS MATERIALIZED (
+   SELECT item.ordinality,(item.value-'required')::text COLLATE "C" AS canonical_key,
+    item.value->>'required' AS requirement
+   FROM unnest(prepared) WITH ORDINALITY item(value,ordinality)
+  )
+  SELECT ordinality,requirement,
+   bool_or(requirement='true') OVER duplicates AS has_mandatory,
+   min(ordinality) FILTER (WHERE requirement='false') OVER duplicates AS first_optional
+  FROM normalized
+  WINDOW duplicates AS (PARTITION BY canonical_key)
+  ORDER BY ordinality
+ LOOP
+  IF classified.requirement='false' THEN
+   IF classified.has_mandatory THEN
+    RAISE EXCEPTION 'same-step attempted and persisted image ambiguity' USING ERRCODE='42501';END IF;
+   IF classified.ordinality<>classified.first_optional THEN CONTINUE;END IF;
+  END IF;
+  entry:=prepared[classified.ordinality::integer];
+  writes:=array_append(writes,entry);$before$,$after$ FOR entry IN SELECT value FROM jsonb_array_elements(prepared) LOOP
+  canonical_key:=(entry-'required')::text;
+  IF entry->>'required'='false' THEN
+   IF mandatory ? canonical_key THEN
+    RAISE EXCEPTION 'same-step attempted and persisted image ambiguity' USING ERRCODE='42501';END IF;
+   IF optional_seen ? canonical_key THEN CONTINUE;END IF;
+   optional_seen:=optional_seen||jsonb_build_object(canonical_key,true);
+  END IF;
+  writes:=writes||jsonb_build_array(entry);$after$),
+            jsonb_build_array($before$  prepared:=array_append(prepared,entry);$before$,$after$  prepared:=prepared||jsonb_build_array(entry);
+  canonical_key:=(entry-'required')::text;
+  IF entry->>'required'='true' THEN mandatory:=mandatory||jsonb_build_object(canonical_key,true);END IF;$after$),
+            jsonb_build_array($before$ key_value text;table_name text;operation text;work integer:=0;$before$,$after$ canonical_key text;key_value text;table_name text;operation text;work integer:=0;$after$),
+            jsonb_build_array($before$DECLARE images jsonb;prepared jsonb[]:=ARRAY[]::jsonb[];writes jsonb[]:=ARRAY[]::jsonb[];
+ outbox_ordinals integer[]:=ARRAY[]::integer[];classified record;$before$,$after$DECLARE images jsonb;prepared jsonb:='[]'::jsonb;writes jsonb:='[]'::jsonb;
+ mandatory jsonb:='{}'::jsonb;optional_seen jsonb:='{}'::jsonb;outbox_ordinals jsonb:='[]'::jsonb;$after$))),
         (1,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
          '40acab31161def8dfbd4fe3c5364b06ba5aea551918bb405f7abd7c1ba239bf1',
          'c0b01765d0ff76e8a699f30e7917cd985d8e1abc419fddc772d41d9970b6e086',jsonb_build_array(
