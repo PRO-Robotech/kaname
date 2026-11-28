@@ -836,7 +836,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		}
 	}
 
-	svcs := buildServices(pool, slavePool, opsRepo, kanameRepo, kanameRepo, catalogSnapshot,
+	listSubjectsAliases := buildListSubjectsAliases(permRegistry.All())
+	svcs := buildServices(pool, slavePool, opsRepo, kanameRepo, kanameRepo, catalogSnapshot, listSubjectsAliases,
 		// Тот же экземпляр читателя, что прочитал строки для стража паритета
 		// и для снимка: третьего чтения каталога на старте не заводится.
 		catalogRepo,

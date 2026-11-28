@@ -232,7 +232,7 @@ func TestFullStartupProductionCompositionGrantsOnlyWithSeparateCreate(t *testing
 	refusedProvider, err := interactiveClientProvider(missingHasher, kanamepg.NewOAuthCeremonyRepo(runtime))
 	require.ErrorContains(t, err, "password_hasher")
 	require.Nil(t, refusedProvider, "без объявления класса нет permissive executor fallback")
-	svcs := buildServices(runtime, nil, ops, profile.primary, profile.primary, catalog.Fixed{F: facts},
+	svcs := buildServices(runtime, nil, ops, profile.primary, profile.primary, catalog.Fixed{F: facts}, nil,
 		kanamepg.NewCatalogRepo(runtime), metrics.NewRegistry(), cfg, testModuleRoster(), nil, logger, model.plans)
 	participants, err := wireFullStartupServices(ctx, profile, profile.primary, svcs, runtime)
 	require.NoError(t, err)

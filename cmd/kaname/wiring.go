@@ -289,6 +289,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// в работающем процессе — снятием строки, — и читатель на литерале
 	// продолжил бы считать снятый тип живым до следующего перезапуска.
 	catalogSource catalog.Source,
+	listSubjectsAliases map[string]service.ListSubjectsActionTarget,
 	// catalogRows — ЧИТАТЕЛЬ строк каталога, тот же экземпляр, что прочитал их
 	// страж паритета на старте. Приходит параметром, а не собирается здесь
 	// заново: читатель живого множества в дереве ОДИН, и второй его экземпляр
@@ -748,7 +749,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 
 	// ── Провязка ядра авторизации ─────────────────────────────────────────────────
 	authzServices := buildAuthZServices(kanameRepo, relationStore, kanamepg.NewHumanSessionRepo(pool),
-		catalogSource, metricsReg, cfg.AuthN.Mode.IsProduction(), moduleRoster)
+		catalogSource, listSubjectsAliases, metricsReg, cfg.AuthN.Mode.IsProduction(), moduleRoster)
 	// InternalIAMService — LookupSubject (для перехватчика аутентификации
 	// api-gateway) и Check (делегирует AuthorizeService.CheckRelation
 	// в тот же конвейер FGA + OPA). Только внутренний слушатель, порт 9091: никогда
@@ -1365,8 +1366,8 @@ type authzServiceBundle struct {
 // catalogSource — каталог модулей из живых строк, тот же экземпляр, что у ролей и
 // выдач: из него вопрос анонимной самопроверки берёт глагол типа (kaname#994).
 func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade.Client,
-	sessions service.SessionRecords, catalogSource catalog.Source, metricsReg *metrics.Registry, prodMode bool,
-	modules moduleidentity.Roster) authzServiceBundle {
+	sessions service.SessionRecords, catalogSource catalog.Source, listSubjectsAliases map[string]service.ListSubjectsActionTarget,
+	metricsReg *metrics.Registry, prodMode bool, modules moduleidentity.Roster) authzServiceBundle {
 
 	// ClusterAdminChecker — плоский надзор администратора облака. Он спрашивает о
 	// типе `cluster`, то есть о ДРУГОМ объекте, чем тот, о котором идёт вопрос, —
@@ -1377,6 +1378,7 @@ func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade
 		ClusterAdminChecker: ownGates,
 		SessionRecords:      sessions,
 		Catalog:             catalogSource,
+		ListSubjectsAliases: listSubjectsAliases,
 	})
 	whoAmIUC := authorizeapp.NewWhoAmIUseCase(kanameRepo, ownGates)
 	// WithCallerAuthority провязывает страж полномочий вызывающего (субъект арендатора может

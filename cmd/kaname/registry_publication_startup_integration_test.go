@@ -410,7 +410,7 @@ func wireGen1RegistryPublication(t *testing.T, ctx context.Context, cfg config.C
 	facts, err := catalog.NewFacts(halves)
 	require.NoError(t, err)
 	ops := operations.NewRepo(runtime, "kaname")
-	svcs := buildServices(runtime, nil, ops, primary, primary, catalog.Fixed{F: facts}, rows,
+	svcs := buildServices(runtime, nil, ops, primary, primary, catalog.Fixed{F: facts}, nil, rows,
 		metrics.NewRegistry(), cfg, roster, nil, logger, model.plans)
 	require.NoError(t, svcs.wireGen1ResourceRegistration(ctx, primary, handed, resources, runtime, seat))
 	objects, err := resources.NewObjectReconciler(logger)

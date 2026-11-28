@@ -6,6 +6,7 @@ package catalog
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -423,6 +424,19 @@ func (f *Facts) RetiredResources() []RetiredEntry {
 	out := make([]RetiredEntry, len(f.retired))
 	copy(out, f.retired)
 	return out
+}
+
+// IsRetiredResource reports when an exact dotted catalog key has been retired.
+func (f *Facts) IsRetiredResource(dotted string) bool {
+	module, resource, ok := strings.Cut(dotted, ".")
+	if !ok {
+		return false
+	}
+	i := sort.Search(len(f.retired), func(i int) bool {
+		r := f.retired[i]
+		return r.Module > module || (r.Module == module && r.Resource >= resource)
+	})
+	return i < len(f.retired) && f.retired[i].Module == module && f.retired[i].Resource == resource
 }
 
 // FGAObjectType — имя типа МОДЕЛИ ПРАВ для точечного имени каталога

@@ -35,6 +35,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -168,7 +169,8 @@ type AuthorizeService struct {
 	// catalog — каталог модулей из живых строк: из него вопрос без отношения
 	// берёт глагол типа объекта (`moduleVerbRelation`, kaname#994, kaname#995).
 	// nil — каталога нет, и такой вопрос получает отказ.
-	catalog catalog.Source
+	catalog             catalog.Source
+	listSubjectsAliases map[string]ListSubjectsActionTarget
 	// now — часы службы: «сейчас» условий и живости записи сессии.
 	now func() time.Time
 }
@@ -207,6 +209,10 @@ type AuthorizeServiceConfig struct {
 	// глаголом типа (`moduleVerbRelation`); nil — такой вопрос получает отказ, а
 	// не ярус.
 	Catalog catalog.Source
+	// ListSubjectsAliases provides the declared permission actions whose resource
+	// spelling differs from the catalog key. The service copies the table at
+	// construction and checks each target against the request's live catalog.
+	ListSubjectsAliases map[string]ListSubjectsActionTarget
 	// Now — часы службы; nil — часы процесса.
 	Now func() time.Time
 }
@@ -219,12 +225,13 @@ func NewAuthorizeService(cfg AuthorizeServiceConfig) *AuthorizeService {
 		now = time.Now
 	}
 	return &AuthorizeService{
-		relations:    cfg.Relations,
-		clusterAdmin: cfg.ClusterAdminChecker,
-		admission:    adm,
-		sessions:     cfg.SessionRecords,
-		catalog:      cfg.Catalog,
-		now:          now,
+		relations:           cfg.Relations,
+		clusterAdmin:        cfg.ClusterAdminChecker,
+		admission:           adm,
+		sessions:            cfg.SessionRecords,
+		catalog:             cfg.Catalog,
+		listSubjectsAliases: maps.Clone(cfg.ListSubjectsAliases),
+		now:                 now,
 	}
 }
 
@@ -1268,7 +1275,7 @@ func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsReq
 	if req.PageSize > 1000 {
 		return nil, fmt.Errorf("Illegal argument page_size %d > 1000", req.PageSize)
 	}
-	relation := listSubjectsRelation(s.catalogFacts(ctx), req.Action, req.ResourceType)
+	relation := s.listSubjectsRelation(s.catalogFacts(ctx), req.Action, req.ResourceType)
 	if relation == "" {
 		return nil, fmt.Errorf("Illegal argument action %q", req.Action)
 	}
@@ -1331,45 +1338,6 @@ func (s *AuthorizeService) ExpandRelations(ctx context.Context, req ExpandReques
 		Relation: req.Relation,
 		Tree:     &authztypes.ExpandTree{Leaves: subjects},
 	}, nil
-}
-
-// listSubjectsRelation resolves named actions like Check. Explicit requests
-// for a tier or a named compute relation address that relation directly.
-func listSubjectsRelation(facts *catalog.Facts, action, objectType string) string {
-	if relation := moduleVerbRelation(facts, action, objectType); relation != "" {
-		return relation
-	}
-	cut := strings.LastIndexByte(action, '.')
-	if cut <= 0 {
-		return ""
-	}
-	resource, relation := action[:cut], strings.ToLower(action[cut+1:])
-	switch relation {
-	case "viewer", "editor", "admin":
-	case "ssh", "console":
-		if objectType != "compute_instance" || (resource != "compute.instance" && resource != "compute.instances") {
-			return ""
-		}
-	default:
-		return ""
-	}
-	if facts != nil {
-		wantType, known := facts.FGAObjectType(resource)
-		if !known && resource == "compute.instances" && (relation == "ssh" || relation == "console") {
-			wantType, known = facts.FGAObjectType("compute.instance")
-		}
-		if known {
-			if wantType == objectType {
-				return relation
-			}
-			return ""
-		}
-	}
-	// The structural IAM anchors have tier relations independently of verbs.
-	if wantType, known := domain.ScopeTypeFromDotted(resource); known && wantType == objectType {
-		return relation
-	}
-	return ""
 }
 
 // pathDenyReasons — причины отказа «пути нет».

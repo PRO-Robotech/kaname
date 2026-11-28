@@ -89,7 +89,7 @@ func TestGen1StartupRetiresQueuedRoleGenerations(t *testing.T) {
 	facts, err := catalog.NewFacts(halves)
 	require.NoError(t, err)
 	source := catalog.Fixed{F: facts}
-	svcs := buildServices(runtime, nil, operations.NewRepo(runtime, "kaname"), repo, repo, source,
+	svcs := buildServices(runtime, nil, operations.NewRepo(runtime, "kaname"), repo, repo, source, nil,
 		rows, metrics.NewRegistry(), cfg, testModuleRoster(), nil, logger, model.plans)
 	handed, err := loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, repo, model)
 	require.NoError(t, err)

@@ -200,7 +200,7 @@ func wireStartupRegistrationForRoster(t *testing.T, ctx context.Context, cfg con
 	require.NoError(t, err)
 	ops := operations.NewRepo(runtime, "kaname")
 	operations.Start()
-	svcs := buildServices(runtime, nil, ops, profile.primary, profile.primary, catalog.Fixed{F: facts},
+	svcs := buildServices(runtime, nil, ops, profile.primary, profile.primary, catalog.Fixed{F: facts}, nil,
 		kanamepg.NewCatalogRepo(runtime), metrics.NewRegistry(), cfg, roster, nil, logger, profile.model.plans)
 	var dependencies []*kanamepg.RolePolicyWriters
 	if writers != nil {

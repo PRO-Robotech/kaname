@@ -75,7 +75,7 @@ func TestProjectCreateGen1StartupEnrolledExecutor(t *testing.T) {
 	staged, err := loadGroupParticipationBundle(startup, cfg.AuthorityProtocol, primary, model)
 	require.NoError(t, err)
 	ops := operations.NewRepo(runtime, "kaname")
-	svcs := buildServices(runtime, nil, ops, primary, primary, catalog.Fixed{F: facts},
+	svcs := buildServices(runtime, nil, ops, primary, primary, catalog.Fixed{F: facts}, nil,
 		kanamepg.NewCatalogRepo(runtime), metrics.NewRegistry(), cfg, testModuleRoster(), nil, logger, model.plans)
 	require.NoError(t, svcs.wireGen1ProjectCreation(primary, seat, staged))
 	objects, err := kanamepg.NewResourceObjectParticipant(startup, primary, staged)

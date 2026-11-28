@@ -119,7 +119,7 @@ func TestGen1StartupBindingDeleteDrainsPendingGeneration(t *testing.T) {
 	source := catalog.Fixed{F: facts}
 	ops := operations.NewRepo(runtime, "kaname")
 	operations.Start()
-	svcs := buildServices(runtime, nil, ops, repo, repo, source,
+	svcs := buildServices(runtime, nil, ops, repo, repo, source, nil,
 		rows, metrics.NewRegistry(), cfg, testModuleRoster(), nil, logger, model.plans)
 	svcs.accessBindingHandler.WithEnrolledBindingMetadata(enrolled)
 	require.NoError(t, wireGen1BindingCreation(ctx, svcs.accessBindingHandler, enrolled))

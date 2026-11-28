@@ -50,7 +50,7 @@ func TestCreateAndUserUnblockRequireAuthorityAtPublicStartup(t *testing.T) {
 	roleID := ids.NewID(domain.PrefixRole)
 	readRole := roleAdmissionRead{role: domain.Role{ID: domain.RoleID(roleID), AccountID: domain.AccountID(accountID), Name: "existing_role"}}
 	repo := roleAdmissionRepository{Repository: primary, read: readRole}
-	svcs := buildServices(pool, nil, ops, repo, primary, catalogfixture.Source(), kanamepg.NewCatalogRepo(pool),
+	svcs := buildServices(pool, nil, ops, repo, primary, catalogfixture.Source(), nil, kanamepg.NewCatalogRepo(pool),
 		metrics.NewRegistry(), cfg, moduleidentity.Roster{}, nil, quietLogger())
 	conn := signedUserUnblockPublicConnection(t, svcs, ops, ids.NewID(domain.PrefixUser), nil)
 	caller := metadata.AppendToOutgoingContext(ctx, "test-verified-unblock-assurance", "2")
@@ -149,7 +149,7 @@ func TestResourceMutationsRequireSignedDecisionsAtInternalStartup(t *testing.T) 
 	repo := kanamepg.New(pool, nil)
 	roster, err := moduleidentity.Parse([]string{"kacho/kacho-registry=module-writer"})
 	require.NoError(t, err)
-	svcs := buildServices(pool, nil, operations.NewRepo(pool, "kaname"), repo, repo, catalogfixture.Source(),
+	svcs := buildServices(pool, nil, operations.NewRepo(pool, "kaname"), repo, repo, catalogfixture.Source(), nil,
 		kanamepg.NewCatalogRepo(pool), metrics.NewRegistry(), cfg, roster, nil, quietLogger())
 	client := startupModuleRegistrationClient(t, cfg, svcs, pool, nil, roster, "kacho-registry")
 	registry := ids.NewID("reg")

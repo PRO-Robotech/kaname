@@ -105,7 +105,7 @@ func TestResourceStartupCanonicalRegistrationFullAndStaged(t *testing.T) {
 			require.NoError(t, err)
 			ops := operations.NewRepo(runtime, "kaname")
 			operations.Start()
-			svcs := buildServices(runtime, nil, ops, repo, repo, catalog.Fixed{F: facts},
+			svcs := buildServices(runtime, nil, ops, repo, repo, catalog.Fixed{F: facts}, nil,
 				kanamepg.NewCatalogRepo(runtime), metrics.NewRegistry(), cfg, roster, nil, logger, model.plans)
 			if full {
 				_, err = wireFullStartupServices(ctx, profile, repo, svcs, runtime)
