@@ -211,3 +211,23 @@ func TestSeededServiceAccountsDMLTargetAndReadTwins(t *testing.T) {
 		})
 	}
 }
+
+func TestSeededServiceAccountsReadDOAndDoNotFoldUnprovenRoutine(t *testing.T) {
+	t.Parallel()
+
+	const renamed = "module-renamed"
+	rename := "UPDATE kaname.service_accounts SET name = '" + renamed + "' WHERE id = '" + injectedSAID + "';"
+	deleteByName := "DELETE FROM kaname.service_accounts WHERE name = '" + renamed + "';"
+	bodies := map[string]string{
+		injectedBaseline: injectedModuleSARow(injectedSAID, injectedSAName, injectedSADesc),
+		injectedLater: "DO $do$ BEGIN IF true THEN " + rename + " END IF; END $do$;" +
+			"CREATE FUNCTION retain_seed() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN " + deleteByName + " END $f$;",
+	}
+	alive, unknown, touched := check.FoldSeededServiceAccounts([]string{injectedBaseline, injectedLater}, bodies)
+	if got := alive[injectedSAID]; got.Name != renamed || got.Where != injectedBaseline || !got.IsModule() {
+		t.Fatalf("unexpected live seed: %+v", got)
+	}
+	if len(unknown) != 1 || touched != 3 {
+		t.Fatalf("unknown=%v touched=%d, want one unproved write and three inspected writes", unknown, touched)
+	}
+}

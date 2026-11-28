@@ -78,7 +78,7 @@ func TestMODRD23MigrationDoesNotWriteARoleOfAManifestBearingModule(t *testing.T)
 	}
 
 	var (
-		blocks, names, unreadable int
+		blocks, names, tenantInserts, unreadable int
 		sites                     []check.MigrationRoleSite
 		parsedMigrated            = len(migs)
 	)
@@ -86,6 +86,7 @@ func TestMODRD23MigrationDoesNotWriteARoleOfAManifestBearingModule(t *testing.T)
 		s, census := check.ScanMigrationRoleInserts(rel, []byte(migs[rel]))
 		blocks += census.Blocks
 		names += census.Names
+		tenantInserts += census.TenantInserts
 		unreadable += census.Unreadable
 		sites = append(sites, s...)
 	}
@@ -95,9 +96,9 @@ func TestMODRD23MigrationDoesNotWriteARoleOfAManifestBearingModule(t *testing.T)
 	// стало бы неотличимо от «ноль прочитанного».
 	t.Logf("перепись: файлов YAML осмотрено %d, манифестов модулей найдено %d %v; "+
 		"миграций прочитано %d, блоков вставки роли %d, имён ролей извлечено %d, "+
-		"блоков с НЕПРОЧИТАННЫМ именем %d",
+		"проверенных вставок арендаторских ролей %d, блоков с НЕПРОЧИТАННЫМ именем %d",
 		yamlScanned, len(bearing), manifestModuleNames(bearing), parsedMigrated,
-		blocks, names, unreadable)
+		blocks, names, tenantInserts, unreadable)
 
 	if blocks < migrationRoleCensusFloor {
 		t.Fatalf("блоков вставки роли прочитано %d при пороге %d — разбор перестал видеть "+
