@@ -153,6 +153,19 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 	requireNativeAuthority(t, f.given, "user", registrar.UserID(), 0)
 
 	created, err := client.Register(authenticated, request)
+	if status.Code(err) == codes.PermissionDenied {
+		var total, grantDenied, finalDenied int
+		auditErr := f.given.pool.QueryRow(ctx, `SELECT count(*),
+ count(*) FILTER (WHERE event_payload->>'reason'='grant_denied'),
+ count(*) FILTER (WHERE event_payload->>'reason'='final_permission_denied')
+ FROM kaname.audit_outbox WHERE event_type='iam.child_registration.refused' AND event_payload->>'actor'=$1`,
+			"user:"+registrar.UserID()).Scan(&total, &grantDenied, &finalDenied)
+		if auditErr == nil {
+			t.Logf("refusals after held issuer grant: total=%d grant_denied=%d final_permission_denied=%d", total, grantDenied, finalDenied)
+		} else {
+			t.Log("could not read the held issuer grant refusal audit")
+		}
+	}
 	require.NoError(t, err)
 	require.NotNil(t, created.GetVersion())
 	require.NoError(t, created.GetVersion().CheckValid())

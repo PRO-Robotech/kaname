@@ -583,6 +583,8 @@ func startChildNativeFull(t *testing.T, f *installationNativeWorld, authority na
 	)
 	process := f.apply(t, input)
 	rid09AwaitBaseRoleProjections(t, f.given.ctx, process)
+	// Start the Child scenarios after the startup pass stops changing policy epochs.
+	awaitNativeAccessLabelBackfill(t, f.given.ctx, []*nativeAccessLabelReplica{{name: appName, process: process}})
 	authority.requireProcessLogins(t, f, appName)
 }
 
