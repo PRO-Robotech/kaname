@@ -8,10 +8,9 @@ import (
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/domain"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -91,12 +90,11 @@ func TestNamedBindingCoordinateGuard(t *testing.T) {
 }
 
 func TestNamedBindingCoordinateGuardMigrationRoundTrip(t *testing.T) {
-	ctx, pool, _ := authorityTestDB(t)
+	source := migrationsteps.FS(t)
+	ctx, pool, _ := authorityTestDB(t, migrationStage{source: source})
 	db := stdlib.OpenDB(*pool.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS,
-		goose.WithTableName("public.goose_db_version"))
-	require.NoError(t, err)
+	provider := stagedMigrationProvider(t, db, source)
 	const version int64 = 20261130005000
 	latest, err := provider.GetDBVersion(ctx)
 	require.NoError(t, err)

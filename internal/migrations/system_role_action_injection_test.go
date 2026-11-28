@@ -25,7 +25,6 @@ package migrations_test
 //	     объявить «находок ноль».
 
 import (
-	"os"
 	"strings"
 	"testing"
 
@@ -150,6 +149,8 @@ func TestGateJudgesOnlyTheForwardHalfOfAMigration(t *testing.T) {
 }
 
 func TestGateDistinguishesAttestedFullRoleWritersFromSeedAssignments(t *testing.T) {
+	body, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		file       string
 		function   string
@@ -170,9 +171,8 @@ func TestGateDistinguishesAttestedFullRoleWritersFromSeedAssignments(t *testing.
 		},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
-			body, err := os.ReadFile(tc.file)
-			require.NoError(t, err)
-			up := migrations.MigrationUpText(string(body))
+			up := string(migrations.RegistryDeliveryUpSection(body, tc.file))
+			require.NotEmpty(t, up)
 			fold := func(sql string) (map[string]roleAssignment, []string, int) {
 				return foldRolePermissions([]string{tc.file}, map[string]string{tc.file: sql})
 			}

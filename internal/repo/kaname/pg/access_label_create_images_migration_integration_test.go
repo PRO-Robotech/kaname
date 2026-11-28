@@ -6,18 +6,20 @@ package pg_test
 import (
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/stretchr/testify/require"
 )
 
 func TestAccessLabelCreateImagesMigrationRestoresSignedClosure(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
+	source := migrationsteps.FS(t)
+	r, _ := writerProtocolRigBeforePreparation(t, migrationStage{source: source, version: accessLabelFreshnessVersion})
 	// Более поздняя миграция закрепляет новые SHA тех же compiler/census.
-	// Проверяем 040000 на её настоящем predecessor, затем возвращаем latest.
-	restore := accessLabelSuspendMigrations(t, r, accessLabelFreshnessMigration, accessLabelSelectorSourceMigration, accessLabelSelectorCanonicalMigration, accessLabelRoleAtomicProjectionMigration, accessLabelRoleSourceReceiptsMigration, accessLabelRoleOwnerCensusMigration, accessLabelRoleNativeReadMigration, accessLabelRoleNativeSourceMigration, accessLabelRoleQuestionReceiptMigration, accessLabelBindingDefinitionCustodyMigration, accessLabelDefinitionCustodyMigration, accessLabelRoleCheckpointReadMigration, accessLabelNativeSourceMigration, accessLabelRoleProjectionWriteMigration)
-	sequenceUp, sequenceDown := accessLabelMigrationParts(t, accessLabelRoleSequenceMigration)
+	// Проверяем 040000 на её настоящем predecessor, затем возвращаем состояние 20261124210000.
+	restore := accessLabelSuspendMigrations(t, r, source, accessLabelFreshnessMigration, accessLabelSelectorSourceMigration, accessLabelSelectorCanonicalMigration, accessLabelRoleAtomicProjectionMigration, accessLabelRoleSourceReceiptsMigration, accessLabelRoleOwnerCensusMigration, accessLabelRoleNativeReadMigration, accessLabelRoleNativeSourceMigration, accessLabelRoleQuestionReceiptMigration, accessLabelBindingDefinitionCustodyMigration, accessLabelDefinitionCustodyMigration, accessLabelRoleCheckpointReadMigration, accessLabelNativeSourceMigration, accessLabelRoleProjectionWriteMigration)
+	sequenceUp, sequenceDown := accessLabelMigrationParts(t, source, accessLabelRoleSequenceMigration)
 	_, err := r.admin.Exec(r.ctx, sequenceDown)
 	require.NoError(t, err)
-	up, down := accessLabelMigrationParts(t, "20261124040000_exact_create_images_include_access_labels.sql")
+	up, down := accessLabelMigrationParts(t, source, "20261124040000_exact_create_images_include_access_labels.sql")
 	signatures := []string{
 		"_authority_crud_domain_images_v3(jsonb,jsonb,jsonb,timestamptz)",
 		"authority_binding_sequence_prepare_v3(text,jsonb)",

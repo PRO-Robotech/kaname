@@ -19,17 +19,15 @@ import (
 //go:embed testdata/access-label-custody/setup.sql
 var accessLabelCustodySetup string
 
-func accessLabelCustodyMigrations(t *testing.T) (string, string) {
+func accessLabelCustodyMigrations(t *testing.T, source []byte) (string, string) {
 	t.Helper()
-	raw, err := migrations.FS.ReadFile(accessLabelFreshnessMigration)
-	require.NoError(t, err)
-	_, freshness, ok := strings.Cut(string(raw), "CREATE TABLE kaname.authority_access_label_dirty_root")
+	freshnessUp := migrations.RegistryDeliveryUpSection(source, accessLabelFreshnessMigration)
+	_, freshness, ok := strings.Cut(string(freshnessUp), "CREATE TABLE kaname.authority_access_label_dirty_root")
 	require.True(t, ok)
 	freshness, _, ok = strings.Cut(freshness, "CREATE FUNCTION kaname._authority_access_label_freshness_storage_v1")
 	require.True(t, ok)
-	raw, err = migrations.FS.ReadFile("20261124230000_access_label_metadata_freshness_program.sql")
-	require.NoError(t, err)
-	_, program, ok := strings.Cut(string(raw), "CREATE FUNCTION kaname._authority_metadata_access_label_carry_v1")
+	programUp := migrations.RegistryDeliveryUpSection(source, "20261124230000_access_label_metadata_freshness_program.sql")
+	_, program, ok := strings.Cut(string(programUp), "CREATE FUNCTION kaname._authority_metadata_access_label_carry_v1")
 	require.True(t, ok)
 	program, _, ok = strings.Cut(program, "DO $private$")
 	require.True(t, ok)
@@ -53,10 +51,11 @@ func TestResourceCustodyLegitimateABAAndRollback(t *testing.T) {
 			owner, err := pgx.Connect(ctx, dsn)
 			require.NoError(t, err)
 			defer owner.Close(ctx)
-			freshness, custody := accessLabelCustodyMigrations(t)
-			raw, err := migrations.FS.ReadFile(exactAccessLabelWriteMigration)
+			source, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
 			require.NoError(t, err)
-			_, exactWrite, ok := strings.Cut(string(raw), "CREATE FUNCTION kaname.authority_metadata_access_label_write_v1")
+			freshness, custody := accessLabelCustodyMigrations(t, source)
+			exactWriteUp := migrations.RegistryDeliveryUpSection(source, exactAccessLabelWriteMigration)
+			_, exactWrite, ok := strings.Cut(string(exactWriteUp), "CREATE FUNCTION kaname.authority_metadata_access_label_write_v1")
 			require.True(t, ok)
 			exactWrite, _, ok = strings.Cut(exactWrite, "-- +goose StatementEnd")
 			require.True(t, ok)

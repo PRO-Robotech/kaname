@@ -37,14 +37,19 @@ package domain_test
 // — «ноль находок» обязано быть отличимо от «ноль прочитанного».
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/stretchr/testify/require"
 )
+
+const unblockMigrationSection = "20261130065000_user_unblock_owner_atomic_effect.sql"
+const registryDeliveryPath = "../../internal/migrations/" + migrations.RegistryDeliveryFile
 
 // blockedWriters — известные и обоснованные места, которые ЗАПИСЫВАЮТ состояние
 // членства. Ключ — путь в форме, которую даёт filepath.Walk от scanRoots;
@@ -58,7 +63,7 @@ var blockedWriters = map[string]string{
 		"право identity_suspender@iam_user = админ аккаунта + каскад облака). Писатель — " +
 		"userWriter.SetInviteStatus; тот же метод обслуживает и снятие, поэтому " +
 		"односторонним контроль быть не может by construction.",
-	"../../internal/migrations/20261130065000_user_unblock_owner_atomic_effect.sql": "Владелец " +
+	registryDeliveryPath + "#" + unblockMigrationSection: "Владелец " +
 		"подписанной операции UserService.Unblock меняет точный сохранённый образ пользователя на ACTIVE " +
 		"после выбора эффекта и проверяет записанный образ и сохранность обеих границ отзыва токенов.",
 }
@@ -116,6 +121,21 @@ func TestBlockedState_HasNoProductWriterWithoutALiftPath(t *testing.T) {
 				return rerr
 			}
 			scanned++
+			if filepath.ToSlash(path) == registryDeliveryPath {
+				for _, up := range []bool{true, false} {
+					sections := migrations.RegistryDeliverySections(body, up)
+					if len(sections) < 3 {
+						return fmt.Errorf("нет секций объединённой миграции %s", path)
+					}
+					for _, section := range sections {
+						rel := registryDeliveryPath + "#" + section.Name
+						if marker := blockedWrite(string(section.Body)); marker != "" && blockedWriters[rel] == "" {
+							found = append(found, rel+" → "+marker)
+						}
+					}
+				}
+				return nil
+			}
 			if marker := blockedWrite(string(body)); marker != "" {
 				rel := filepath.ToSlash(path)
 				if _, declared := blockedWriters[rel]; !declared {
@@ -237,8 +257,9 @@ func TestBlockedState_GateSeesAnInjectedWriter(t *testing.T) {
 	writer, _, _ = strings.Cut(writer, "\nfunc ")
 	require.Equal(t, "UPDATE users SET invite_status", blockedWrite(writer))
 
-	lift, err := os.ReadFile("../../internal/migrations/20261130065000_user_unblock_owner_atomic_effect.sql")
+	delivery, err := os.ReadFile(registryDeliveryPath)
 	require.NoError(t, err)
+	lift := migrations.RegistryDeliveryUpSection(delivery, unblockMigrationSection)
 	require.Equal(t, "UPDATE users SET invite_status", blockedWrite(string(lift)))
 }
 

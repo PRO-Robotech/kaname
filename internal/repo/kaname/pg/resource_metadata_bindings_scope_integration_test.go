@@ -89,14 +89,15 @@ func TestAccountMetadataCensusIncludesOnlyItsProjectBindings(t *testing.T) {
 	t.Run("история_отзыва", func(t *testing.T) {
 		// Запрос исторических носителей использует настоящие валидаторы.
 		// Устанавливаем только тела функций, чтобы сохранить минимальную схему.
+		source, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
+		require.NoError(t, err)
 		for _, definition := range []struct{ migration, name string }{
 			{"20261123230000_access_label_storage_is_closed_by_default.sql", "access_labels_valid_v1"},
 			{"20261124190000_access_label_selector_sources.sql", "access_label_rules_valid_v1"},
 		} {
-			raw, err := migrations.FS.ReadFile(definition.migration)
-			require.NoError(t, err)
+			up := migrations.RegistryDeliveryUpSection(source, definition.migration)
 			prefix := "CREATE FUNCTION kaname." + definition.name + "("
-			_, tail, found := strings.Cut(string(raw), prefix)
+			_, tail, found := strings.Cut(string(up), prefix)
 			require.True(t, found, definition.name)
 			body, _, found := strings.Cut(tail, "\n-- +goose StatementEnd")
 			require.True(t, found, definition.name)

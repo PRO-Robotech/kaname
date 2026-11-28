@@ -4,11 +4,10 @@ package pg_test
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -172,13 +171,12 @@ func TestAccessLabelObjectGenerationCaptureRemainsOwnerOnly(t *testing.T) {
 
 	// Проверяем также grants через ALTER DEFAULT PRIVILEGES при повторном Up.
 	// Миграция не меняет данные; Down/Up выполняются внутри откатываемой транзакции.
+	source := migrationsteps.FS(t)
+	r, _ = writerProtocolRigBeforePreparation(t, migrationStage{source: source, version: 20261125020000})
+	up, down := accessLabelMigrationParts(t, source, "20261125020000_access_label_object_generation_capture.sql")
 	tx, err := r.admin.Begin(r.ctx)
 	require.NoError(t, err)
 	defer tx.Rollback(r.ctx)
-	raw, err := migrations.FS.ReadFile("20261125020000_access_label_object_generation_capture.sql")
-	require.NoError(t, err)
-	up, down, ok := strings.Cut(string(raw), "-- +goose Down")
-	require.True(t, ok)
 	_, err = tx.Exec(r.ctx, down)
 	require.NoError(t, err)
 	_, err = tx.Exec(r.ctx, `ALTER DEFAULT PRIVILEGES IN SCHEMA kaname GRANT EXECUTE ON FUNCTIONS TO `+pgx.Identifier{r.role}.Sanitize())

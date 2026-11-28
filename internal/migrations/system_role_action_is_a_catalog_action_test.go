@@ -273,11 +273,32 @@ func catalogActions(t *testing.T) map[string]bool {
 // ни одной строки прав с действием вне каталога.
 func TestSystemRolePermissionActionExistsInTheCatalog(t *testing.T) {
 	bodies, read := iamMigrationCorpus(t)
-	ordered := make([]string, 0, len(bodies))
+	files := make([]string, 0, len(bodies))
 	for name := range bodies {
-		ordered = append(ordered, name)
+		files = append(files, name)
 	}
-	sort.Strings(ordered) // порядок применения goose = лексикографический порядок имён
+	sort.Strings(files)
+	ordered := make([]string, 0, len(files))
+	for _, name := range files {
+		if name != migrations.RegistryDeliveryFile {
+			ordered = append(ordered, name)
+			continue
+		}
+		sections := migrations.RegistryDeliverySections([]byte(bodies[name]), true)
+		require.Greater(t, len(sections), 2)
+		for i, section := range sections {
+			source := section.Name
+			if source == "" {
+				source = name + "#header"
+				if i == len(sections)-1 {
+					source = name + "#footer"
+				}
+			}
+			require.NotContains(t, bodies, source)
+			bodies[source] = string(section.Body)
+			ordered = append(ordered, source)
+		}
+	}
 
 	state, unknown, stmts := foldRolePermissions(ordered, bodies)
 	actions := catalogActions(t)

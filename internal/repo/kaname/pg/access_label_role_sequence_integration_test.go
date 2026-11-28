@@ -6,6 +6,7 @@ package pg_test
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"strings"
 	"testing"
 	"time"
@@ -13,9 +14,9 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -36,22 +37,23 @@ const accessLabelRoleAtomicProjectionMigration = "20261124170000_access_label_ro
 const accessLabelSelectorCanonicalMigration = "20261124180000_access_label_selector_canonical.sql"
 const accessLabelSelectorSourceMigration = "20261124190000_access_label_selector_sources.sql"
 const accessLabelFreshnessMigration = "20261124210000_access_label_fact_freshness.sql"
+const accessLabelFreshnessVersion int64 = 20261124210000
 
-func accessLabelMigrationParts(t *testing.T, name string) (string, string) {
+func accessLabelMigrationParts(t *testing.T, source fs.FS, name string) (string, string) {
 	t.Helper()
-	raw, err := migrations.FS.ReadFile(name)
-	require.NoError(t, err)
+	raw, err := fs.ReadFile(source, name)
+	require.NoError(t, err, "%s", name)
 	up, down, found := strings.Cut(string(raw), "-- +goose Down")
-	require.True(t, found)
+	require.True(t, found, "%s", name)
 	return up, down
 }
 
 // Каждый шаг смены версии выполняется в своей транзакции, как в Goose.
-func accessLabelSuspendMigrations(t *testing.T, r protocolRig, names ...string) func() {
+func accessLabelSuspendMigrations(t *testing.T, r protocolRig, source fs.FS, names ...string) func() {
 	t.Helper()
 	ups := make([]string, 0, len(names))
 	for _, name := range names {
-		up, down := accessLabelMigrationParts(t, name)
+		up, down := accessLabelMigrationParts(t, source, name)
 		_, err := r.admin.Exec(r.ctx, down)
 		require.NoError(t, err, "Down %s", name)
 		ups = append(ups, up)
@@ -65,9 +67,10 @@ func accessLabelSuspendMigrations(t *testing.T, r protocolRig, names ...string) 
 }
 
 func TestAccessLabelRoleSequenceMigrationRestoresSignedClosure(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
-	restore := accessLabelSuspendMigrations(t, r, accessLabelFreshnessMigration, accessLabelSelectorSourceMigration, accessLabelSelectorCanonicalMigration, accessLabelRoleAtomicProjectionMigration, accessLabelRoleSourceReceiptsMigration, accessLabelRoleOwnerCensusMigration, accessLabelRoleNativeReadMigration, accessLabelRoleNativeSourceMigration, accessLabelRoleQuestionReceiptMigration, accessLabelBindingDefinitionCustodyMigration, accessLabelDefinitionCustodyMigration, accessLabelRoleCheckpointReadMigration, accessLabelNativeSourceMigration, accessLabelRoleProjectionWriteMigration)
-	up, down := accessLabelMigrationParts(t, accessLabelRoleSequenceMigration)
+	source := migrationsteps.FS(t)
+	r, _ := writerProtocolRigBeforePreparation(t, migrationStage{source: source, version: accessLabelFreshnessVersion})
+	restore := accessLabelSuspendMigrations(t, r, source, accessLabelFreshnessMigration, accessLabelSelectorSourceMigration, accessLabelSelectorCanonicalMigration, accessLabelRoleAtomicProjectionMigration, accessLabelRoleSourceReceiptsMigration, accessLabelRoleOwnerCensusMigration, accessLabelRoleNativeReadMigration, accessLabelRoleNativeSourceMigration, accessLabelRoleQuestionReceiptMigration, accessLabelBindingDefinitionCustodyMigration, accessLabelDefinitionCustodyMigration, accessLabelRoleCheckpointReadMigration, accessLabelNativeSourceMigration, accessLabelRoleProjectionWriteMigration)
+	up, down := accessLabelMigrationParts(t, source, accessLabelRoleSequenceMigration)
 	signatures := []string{
 		"authority_role_sequence_prepare_v3(jsonb,integer,integer)",
 		"_authority_sequence_complete_v3()",

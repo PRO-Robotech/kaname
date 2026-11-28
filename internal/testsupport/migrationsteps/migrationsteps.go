@@ -1,0 +1,139 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package migrationsteps builds a test-only migration filesystem for fixtures
+// that need to stop at an original source boundary within Registry delivery.
+package migrationsteps
+
+import (
+	"bytes"
+	"io/fs"
+	"testing"
+	"testing/fstest"
+
+	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	MainTip     int64 = 20261121160000
+	RegistryTip int64 = 20261130153500
+
+	authoringCatalog = "20261124020000_access_label_authoring_catalog.sql"
+	receiptIndex     = "20261126055000_producer_receipt_catalog_coordinate.sql"
+)
+
+// FS replaces the single embedded Registry delivery migration with its original
+// source boundaries for fixtures. Bootstrap a fixture with this FS, or start it
+// on a database whose migration version is at or before MainTip. An existing
+// RegistryTip record from the shipped migrations represents the atomic delivery.
+func FS(t testing.TB) fs.FS {
+	t.Helper()
+	delivery, err := goose.NumericComponent(migrations.RegistryDeliveryFile)
+	require.NoError(t, err)
+	require.Equal(t, RegistryTip, delivery, "embedded Registry delivery version")
+	raw, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
+	require.NoError(t, err)
+
+	result := make(fstest.MapFS)
+	entries, err := fs.Glob(migrations.FS, "*.sql")
+	require.NoError(t, err)
+	var before int64
+	for _, name := range entries {
+		if name == migrations.RegistryDeliveryFile {
+			continue
+		}
+		version, err := goose.NumericComponent(name)
+		require.NoError(t, err, "migration %s", name)
+		require.NotEqual(t, RegistryTip, version, "duplicate Registry delivery version in %s", name)
+		if version < RegistryTip {
+			before = max(before, version)
+		}
+		body, err := migrations.FS.ReadFile(name)
+		require.NoError(t, err)
+		result[name] = &fstest.MapFile{Data: body}
+	}
+	require.Equal(t, MainTip, before, "predecessor of the embedded Registry delivery migration")
+
+	down := make(map[string][]byte)
+	next := RegistryTip + 1
+	for _, section := range migrations.RegistryDeliverySections(raw, false) {
+		if section.Name == "" {
+			continue
+		}
+		version, err := goose.NumericComponent(section.Name)
+		require.NoError(t, err)
+		require.Less(t, version, next, "Down source %s", section.Name)
+		down[section.Name] = originalBody(section.Body)
+		next = version
+	}
+
+	previous := MainTip
+	for _, section := range migrations.RegistryDeliverySections(raw, true) {
+		if section.Name == "" {
+			continue
+		}
+		name := section.Name
+		version, err := goose.NumericComponent(name)
+		require.NoError(t, err)
+		require.Greater(t, version, previous, "Up source %s", name)
+		require.NotContains(t, result, name, "shipped migration conflicts with a reconstructed source")
+		upBody := originalBody(section.Body)
+		downBody, ok := down[name]
+		require.True(t, ok, "Down source %s", name)
+		delete(down, name)
+
+		var file bytes.Buffer
+		switch name {
+		case authoringCatalog:
+			upBody = originalCatalogBody(t, upBody)
+			downBody = originalCatalogBody(t, downBody)
+		case receiptIndex:
+			// This source used a concurrent index before the atomic delivery.
+			file.WriteString("-- +goose NO TRANSACTION\n")
+			upBody = bytes.Replace(upBody,
+				[]byte("-- Индекс создаётся в общей транзакции. Предыдущий прерванный\n"),
+				[]byte("-- Goose фиксирует версию только после последней инструкции. Прерванный\n"), 1)
+			upBody = bytes.Replace(upBody, []byte("\nCREATE INDEX IF NOT EXISTS "), []byte("\nCREATE INDEX CONCURRENTLY IF NOT EXISTS "), 1)
+			downBody = bytes.Replace(downBody, []byte("DROP INDEX IF EXISTS "), []byte("DROP INDEX CONCURRENTLY IF EXISTS "), 1)
+		}
+		file.WriteString("-- +goose Up\n")
+		file.Write(upBody)
+		file.WriteString("\n-- +goose Down\n")
+		file.Write(downBody)
+		file.WriteByte('\n')
+		result[name] = &fstest.MapFile{Data: file.Bytes()}
+		previous = version
+	}
+	require.Empty(t, down, "Down source sections without Up counterparts")
+	require.Equal(t, RegistryTip, previous, "last Registry delivery source version")
+	return result
+}
+
+func originalBody(body []byte) []byte {
+	body, _, _ = bytes.Cut(body, []byte("\n-- #1043 restore migration settings\n"))
+	return bytes.ReplaceAll(body,
+		[]byte("pg_temp.kaname_registry_delivery_require_drain()"),
+		[]byte("kaname.authority_protocol_drain()"))
+}
+
+func originalCatalogBody(t testing.TB, body []byte) []byte {
+	t.Helper()
+	// The fixture runs this section in its own fresh transaction, so it
+	// uses the regular catalog admission and deferred commit trigger.
+	before, setup, ok := bytes.Cut(body, []byte("\n-- #1043 catalog admission setup\n"))
+	require.True(t, ok, "catalog admission setup")
+	_, rest, ok := bytes.Cut(setup, []byte("\n-- #1043 end catalog admission setup\n"))
+	require.True(t, ok, "end of catalog admission setup")
+	original, _, ok := bytes.Cut(rest, []byte("\n-- #1043 catalog admission cleanup\n"))
+	require.True(t, ok, "catalog admission cleanup")
+	for _, call := range [][2]string{
+		{"pg_temp._kaname_1043_catalog_installation_enter('catalog')", "kaname.authority_installation_enter_v2('catalog')"},
+		{"pg_temp._kaname_1043_catalog_consumer_enter('global',ARRAY[]::text[],'[]'::jsonb,'catalog',active.model_id,active.catalog_id,active.projector_version,'participant','typed',NULL,2)", "kaname.authority_installation_enter_v3('catalog',active.model_id,active.catalog_id,active.projector_version)"},
+	} {
+		require.Equal(t, 1, bytes.Count(original, []byte(call[0])), "catalog admission call %s", call[0])
+		original = bytes.Replace(original, []byte(call[0]), []byte(call[1]), 1)
+	}
+	return bytes.Join([][]byte{before, bytes.TrimPrefix(original, []byte("\n"))}, nil)
+}

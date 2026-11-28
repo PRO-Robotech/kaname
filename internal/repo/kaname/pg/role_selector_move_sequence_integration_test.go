@@ -10,26 +10,29 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/ids"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
 
 func TestRoleSelectorMoveSequenceMigrationRoundTrip(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
+	source := migrationsteps.FS(t)
+	r, _ := writerProtocolRigBeforePreparation(t, migrationStage{source: source})
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
-	latest, err := goose.GetDBVersion(db)
+	provider := stagedMigrationProvider(t, db, source)
+	latest, err := provider.GetDBVersion(t.Context())
 	require.NoError(t, err)
 	const version = int64(20261126210000)
 	require.GreaterOrEqual(t, latest, version)
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", latest)) })
-	require.NoError(t, goose.DownTo(db, ".", version))
+	t.Cleanup(func() {
+		_, err := provider.UpTo(context.WithoutCancel(t.Context()), latest)
+		require.NoError(t, err)
+	})
+	_, err = provider.DownTo(t.Context(), version)
+	require.NoError(t, err)
 
 	changed := []string{
 		"authority_role_sequence_prepare_v3(jsonb,integer,integer)", "authority_role_sequence_finalize_v3()",
@@ -70,8 +73,9 @@ func TestRoleSelectorMoveSequenceMigrationRoundTrip(t *testing.T) {
 	}
 	metadata, installed := inspect()
 	require.Equal(t, len(private), privateCount())
-	require.NoError(t, goose.Down(db, "."))
-	priorVersion, err := goose.GetDBVersion(db)
+	_, err = provider.Down(t.Context())
+	require.NoError(t, err)
+	priorVersion, err := provider.GetDBVersion(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, int64(20261126200000), priorVersion)
 	oldMetadata, prior := inspect()
@@ -82,7 +86,8 @@ func TestRoleSelectorMoveSequenceMigrationRoundTrip(t *testing.T) {
 	}
 	require.Equal(t, "0890abdfa2517000901077218dde1cbe48b465003ce4c8e5e74559a2ebaa167e", prior[0])
 	require.Equal(t, "0adfc241154b42e561425452f8ceef42eeefa3e802a21111e9e74d5a434830cd", prior[1])
-	require.NoError(t, goose.UpTo(db, ".", version))
+	_, err = provider.UpTo(t.Context(), version)
+	require.NoError(t, err)
 	reinstalledMetadata, reinstalled := inspect()
 	require.Equal(t, metadata, reinstalledMetadata)
 	require.Equal(t, installed, reinstalled)

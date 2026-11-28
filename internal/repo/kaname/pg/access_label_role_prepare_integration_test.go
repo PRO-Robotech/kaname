@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
@@ -328,11 +328,9 @@ func TestAccessLabelRolePreparationHoldsDefinitionsWithoutPublishing(t *testing.
 }
 
 func TestAccessLabelRolePreparationMigrationKeepsPrivateClosure(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
-	raw, err := migrations.FS.ReadFile(accessRolePrepareMigration)
-	require.NoError(t, err)
-	up, down, ok := strings.Cut(string(raw), "-- +goose Down")
-	require.True(t, ok)
+	source := migrationsteps.FS(t)
+	r, _ := writerProtocolRigBeforePreparation(t, migrationStage{source: source, version: 20261124030000})
+	up, down := accessLabelMigrationParts(t, source, accessRolePrepareMigration)
 	tx, err := r.admin.Begin(r.ctx)
 	require.NoError(t, err)
 	lifecycleRollback(t, tx)
@@ -351,6 +349,8 @@ func TestAccessLabelRolePreparationMigrationKeepsPrivateClosure(t *testing.T) {
 	require.True(t, private)
 	require.True(t, closure, "подготовка не изменяет signed census")
 	require.NoError(t, tx.Rollback(r.ctx))
+
+	r, _ = writerProtocolRigBeforePreparation(t)
 	for pass := 0; pass < 2; pass++ {
 		_, err := r.admin.Exec(r.ctx, `SELECT kaname.authority_protocol_grant_runtime($1::regrole)`, r.role)
 		require.NoError(t, err)

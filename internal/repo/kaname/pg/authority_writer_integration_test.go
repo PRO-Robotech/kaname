@@ -5,13 +5,17 @@ package pg_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"io/fs"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -29,17 +33,55 @@ func authorityAccounts(ids ...string) kaname.AuthorityFencePlan {
 	return p
 }
 
-func authorityTestDB(t *testing.T) (context.Context, *pgxpool.Pool, *kanamepg.Repository) {
+type migrationStage struct {
+	source  fs.FS
+	version int64 // Zero applies all migrations in source.
+}
+
+func authorityTestDB(t *testing.T, stage ...migrationStage) (context.Context, *pgxpool.Pool, *kanamepg.Repository) {
 	t.Helper()
+	var dsn string
+	if len(stage) != 0 {
+		dsn = setupStagedMigrationDB(t, stage[0])
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	cfg, err := pgxpool.ParseConfig(setupTestDB(t))
+	if len(stage) == 0 {
+		dsn = setupTestDB(t)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
 	require.NoError(t, err)
 	cfg.MaxConns = 8
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	return ctx, pool, kanamepg.New(pool, nil)
+}
+
+// The existing template has the single shipped migration recorded already.
+// Tests exercising individual source boundaries migrate an empty database before seeding it.
+func setupStagedMigrationDB(t *testing.T, stage migrationStage) string {
+	t.Helper()
+	dsn := pgtest.NewEmptyDB(t)
+	db, err := sql.Open("pgx", dsn)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	provider := stagedMigrationProvider(t, db, stage.source)
+	if stage.version == 0 {
+		_, err = provider.Up(t.Context())
+	} else {
+		_, err = provider.UpTo(t.Context(), stage.version)
+	}
+	require.NoError(t, err)
+	return dsn
+}
+
+func stagedMigrationProvider(t *testing.T, db *sql.DB, source fs.FS) *goose.Provider {
+	t.Helper()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, source,
+		goose.WithTableName("public.goose_db_version"))
+	require.NoError(t, err)
+	return provider
 }
 
 func authorityOpen(t *testing.T, ctx context.Context, repo *kanamepg.Repository, plan kaname.AuthorityFencePlan) kaname.AuthorityWriter {

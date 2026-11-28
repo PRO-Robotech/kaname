@@ -6,6 +6,7 @@ package migrations_test
 import (
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
@@ -14,11 +15,23 @@ func TestMetadataV5PreservesPublishedCatalogAndChildRegistrationOnRoundTrip(t *t
 	if testing.Short() {
 		t.Skip("integration: нужен PostgreSQL")
 	}
-	db := openP2(t).db
-	own, before := versionsOf(t, "20261123150000_metadata_labels_hold_binding_candidate_root.sql")
-	staged, beforeStaged := versionsOf(t, "20261123200000_staged_metadata_keeps_signed_effect_proof.sql")
-	require.Equal(t, own, beforeStaged)
-	require.NoError(t, goose.UpTo(db, ".", before))
+	const (
+		own    int64 = 20261123150000 // metadata labels hold the binding candidate root
+		staged int64 = 20261123200000 // staged metadata keeps the signed effect proof
+	)
+	db := serOpenAt(t, migrationsteps.MainTip)
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrationsteps.FS(t))
+	require.NoError(t, err)
+	upTo := func(version int64) {
+		t.Helper()
+		_, err := provider.UpTo(t.Context(), version)
+		require.NoError(t, err)
+	}
+	downTo := func(version int64) {
+		t.Helper()
+		_, err := provider.DownTo(t.Context(), version)
+		require.NoError(t, err)
+	}
 
 	type storedFunction struct {
 		definition string
@@ -79,7 +92,7 @@ func TestMetadataV5PreservesPublishedCatalogAndChildRegistrationOnRoundTrip(t *t
 	mainRowGuard := snapshot([]string{rowGuard})[rowGuard]
 	require.False(t, functionExists(metadataV5))
 
-	require.NoError(t, goose.UpTo(db, ".", own))
+	upTo(own)
 	fullContractReady()
 	require.True(t, functionExists(metadataV5))
 	require.Equal(t, mainInherited, snapshot(inherited))
@@ -92,7 +105,7 @@ func TestMetadataV5PreservesPublishedCatalogAndChildRegistrationOnRoundTrip(t *t
 
 	// Второй шаг расширяет staged ABI и меняет row guard. Откат этого
 	// шага возвращает именно первый согласованный контракт и прежние ACL.
-	require.NoError(t, goose.UpTo(db, ".", staged))
+	upTo(staged)
 	fullContractReady()
 	require.True(t, functionExists(metadataV5))
 	for _, signature := range stagedExports {
@@ -106,7 +119,7 @@ func TestMetadataV5PreservesPublishedCatalogAndChildRegistrationOnRoundTrip(t *t
 	stagedState := snapshot(updated)
 	stagedDefinitions := snapshot(stagedExports)
 
-	require.NoError(t, goose.DownTo(db, ".", own))
+	downTo(own)
 	fullContractReady()
 	require.Equal(t, composed, snapshot(updated))
 	require.Equal(t, mainRowGuard, snapshot([]string{rowGuard})[rowGuard])
@@ -114,18 +127,18 @@ func TestMetadataV5PreservesPublishedCatalogAndChildRegistrationOnRoundTrip(t *t
 		require.False(t, functionExists(signature), signature)
 	}
 
-	require.NoError(t, goose.DownTo(db, ".", before))
+	downTo(migrationsteps.MainTip)
 	fullContractReady()
 	require.False(t, functionExists(metadataV5))
 	require.Equal(t, mainInherited, snapshot(inherited))
 	require.Equal(t, mainUpdated, snapshot(updated))
 
-	require.NoError(t, goose.UpTo(db, ".", own))
+	upTo(own)
 	fullContractReady()
 	require.True(t, functionExists(metadataV5))
 	require.Equal(t, mainInherited, snapshot(inherited))
 	require.Equal(t, composed, snapshot(updated))
-	require.NoError(t, goose.UpTo(db, ".", staged))
+	upTo(staged)
 	fullContractReady()
 	require.Equal(t, stagedState, snapshot(updated))
 	require.Equal(t, stagedDefinitions, snapshot(stagedExports))

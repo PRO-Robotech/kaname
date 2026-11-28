@@ -4,6 +4,7 @@
 package check_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/treecorpus"
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/platformtree"
 	"github.com/stretchr/testify/require"
 )
@@ -29,11 +31,10 @@ func directRouteCorpus(t *testing.T) map[string][]byte {
 		require.NoError(t, err)
 		corpus[filepath.ToSlash(rel)] = body
 	}
-	for _, rel := range check.CensusDirectProducerMigrationPaths() {
-		body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		require.NoError(t, err)
-		corpus[rel] = body
-	}
+	rel := check.CensusDirectProducerMigrationPath
+	body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	require.NoError(t, err)
+	corpus[rel] = body
 	return corpus
 }
 
@@ -234,8 +235,10 @@ func TestCensusDirectParticipantOrdinarySQL(t *testing.T) {
 	const wiring = "internal/repo/kaname/pg/reconcile_rules_t31_iam_integration_test.go"
 	const pools = "internal/repo/kaname/pg/writer_protocol_integration_test.go"
 	fixture[participant], fixture[wiring], fixture[pools] = corpus[participant], corpus[wiring], corpus[pools]
-	paths := check.CensusDirectProducerMigrationPaths()
-	body, entry, custody, runtimeOID := paths[0], paths[1], paths[2], paths[3]
+	const body = "20261130090150_ordinary_registration_body.sql"
+	const entry = "20261130090200_ordinary_registration_admission.sql"
+	const custody = "20261130152100_cross_project_resource_reregistration.sql"
+	const runtimeOID = "20261130152200_ordinary_registration_runtime_oid.sql"
 	for _, tc := range []struct{ name, file, old, replacement string }{
 		{"entry delegates to the wrong routine", entry, "RETURN kaname._authority_ordinary_registration_body_v1(", "RETURN kaname.other_registration("},
 		{"present only in a SQL comment", body, "INSERT INTO kaname.resource_registration_command(", "-- INSERT INTO kaname.resource_registration_command("},
@@ -257,10 +260,17 @@ func TestCensusDirectParticipantOrdinarySQL(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, count)
 			require.True(t, producers[directParticipantPackage])
-			original := fixture[tc.file]
-			defer func() { fixture[tc.file] = original }()
-			require.Equal(t, 1, strings.Count(string(original), tc.old))
-			fixture[tc.file] = []byte(strings.Replace(string(original), tc.old, tc.replacement, 1))
+			const rel = check.CensusDirectProducerMigrationPath
+			original := fixture[rel]
+			defer func() { fixture[rel] = original }()
+			section := migrations.RegistryDeliveryUpSection(original, tc.file)
+			require.NotEmpty(t, section)
+			require.Equal(t, 1, bytes.Count(section, []byte(tc.old)))
+			marker := []byte("\n-- #1043 source: " + tc.file + "\n")
+			start := bytes.Index(original, marker) + len(marker)
+			require.Equal(t, section, original[start:start+len(section)])
+			mutated := bytes.Replace(section, []byte(tc.old), []byte(tc.replacement), 1)
+			fixture[rel] = bytes.Join([][]byte{original[:start], mutated, original[start+len(section):]}, nil)
 			producers, count, err = check.CensusDirectProducers(fixture)
 			require.NoError(t, err)
 			require.Zero(t, count)
@@ -357,9 +367,7 @@ func TestCensusDirectProducerProductionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 1, n)
 		require.True(t, direct["fixture/fixture"])
-		for _, rel := range check.CensusDirectProducerMigrationPaths() {
-			delete(copy, rel)
-		}
+		delete(copy, check.CensusDirectProducerMigrationPath)
 		rpc, n, err := check.CensusRPCProducers(copy)
 		require.NoError(t, err)
 		require.Zero(t, n)

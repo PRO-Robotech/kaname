@@ -6,20 +6,18 @@ package pg_test
 import (
 	"testing"
 
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
 
 func TestServiceAccountMetadataMigrationRoundTrip(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
+	source := migrationsteps.FS(t)
+	r, _ := writerProtocolRigBeforePreparation(t, migrationStage{source: source})
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS,
-		goose.WithTableName("public.goose_db_version"))
-	require.NoError(t, err)
+	provider := stagedMigrationProvider(t, db, source)
 	const (
 		version  int64 = 20261125150000
 		previous int64 = 20261125140000

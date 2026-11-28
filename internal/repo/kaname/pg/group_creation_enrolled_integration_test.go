@@ -15,14 +15,13 @@ import (
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -342,11 +341,11 @@ func TestGroupCreationGen1SignedGrantAndEffects(t *testing.T) {
 
 func TestGroupCreationDowngradeRequiresExplicitOwnerDeactivation(t *testing.T) {
 	const version = int64(20261130039000)
-	r, owner := writerProtocolRigBeforePreparation(t)
+	source := migrationsteps.FS(t)
+	r, owner := writerProtocolRigBeforePreparation(t, migrationStage{source: source})
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	migrationsProvider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS, goose.WithTableName("public.goose_db_version"))
-	require.NoError(t, err)
+	migrationsProvider := stagedMigrationProvider(t, db, source)
 	latest, err := migrationsProvider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, latest, version)

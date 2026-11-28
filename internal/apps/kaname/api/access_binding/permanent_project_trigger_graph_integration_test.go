@@ -556,8 +556,9 @@ func TestPermanentProjectCommand_TriggerCallGraphLexicalCensus(t *testing.T) {
 		require.Equal(t, []int{strings.LastIndex(body, "EXECUTE")}, executes)
 	})
 	t.Run("named_transition_query_and_its_hidden_callee", func(t *testing.T) {
-		source, err := migrations.FS.ReadFile("20261130005000_first_registration_named_target_guard.sql")
+		migration, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
 		require.NoError(t, err)
+		source := migrations.RegistryDeliveryUpSection(migration, "20261130005000_first_registration_named_target_guard.sql")
 		_, definition, ok := strings.Cut(string(source), " AS $changed$")
 		require.True(t, ok)
 		body, _, ok := strings.Cut(definition, "$changed$;")

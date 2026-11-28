@@ -3,21 +3,21 @@
 package pg_test
 
 import (
-	"database/sql"
+	"context"
 	"io/fs"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
 
-func accessLabelStorageMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
+func accessLabelStorageMigrationDB(t *testing.T, r protocolRig, source fs.FS) (*goose.Provider, int64, int64) {
 	t.Helper()
-	entries, err := fs.ReadDir(migrations.FS, ".")
+	entries, err := fs.ReadDir(source, ".")
 	require.NoError(t, err)
 	var own, previous, latest int64
 	var versions []int64
@@ -47,23 +47,28 @@ func accessLabelStorageMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64,
 	require.NotZero(t, previous)
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
-	require.NoError(t, goose.DownTo(db, ".", own))
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", latest)) })
-	return db, own, previous
+	provider := stagedMigrationProvider(t, db, source)
+	_, err = provider.DownTo(t.Context(), own)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := provider.UpTo(context.WithoutCancel(t.Context()), latest)
+		require.NoError(t, err)
+	})
+	return provider, own, previous
 }
 
 func TestAccessLabelStorageMigrationRoundTripKeepsAuthorityClosure(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
-	db, own, previous := accessLabelStorageMigrationDB(t, r)
+	source := migrationsteps.FS(t)
+	r, _ := writerProtocolRigBeforePreparation(t, migrationStage{source: source})
+	provider, own, previous := accessLabelStorageMigrationDB(t, r, source)
 	var before, after string
 	const functionState = `SELECT jsonb_agg(jsonb_build_array(p.proname,p.prosrc,p.proowner,p.proacl,p.proconfig) ORDER BY p.proname)::text
 	 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
 	 WHERE n.nspname='kaname' AND p.proname IN ('access_labels_valid_v1','access_labels_immutable_v1','authority_access_label_storage_valid_v1')`
 	require.NoError(t, r.admin.QueryRow(r.ctx, functionState).Scan(&before))
-	require.NoError(t, goose.Down(db, "."))
-	version, err := goose.GetDBVersion(db)
+	_, err := provider.Down(t.Context())
+	require.NoError(t, err)
+	version, err := provider.GetDBVersion(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, previous, version)
 	var absent, valid bool
@@ -72,7 +77,8 @@ func TestAccessLabelStorageMigrationRoundTripKeepsAuthorityClosure(t *testing.T)
 	 kaname._authority_full_contract_storage_v3()`).Scan(&absent, &valid))
 	require.True(t, absent)
 	require.True(t, valid)
-	require.NoError(t, goose.UpTo(db, ".", own))
+	_, err = provider.UpTo(t.Context(), own)
+	require.NoError(t, err)
 	require.NoError(t, r.admin.QueryRow(r.ctx, functionState).Scan(&after))
 	require.JSONEq(t, before, after)
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT kaname.authority_access_label_storage_valid_v1()`).Scan(&valid))

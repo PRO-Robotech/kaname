@@ -6,10 +6,9 @@ package pg_test
 import (
 	"testing"
 
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -71,7 +70,8 @@ func TestExternalMetadataUpdateReadinessRequiresInstalledPrivileges(t *testing.T
 }
 
 func TestExternalMetadataRuntimeExecuteBackfillAndRollback(t *testing.T) {
-	r := writerProtocolRig(t)
+	source := migrationsteps.FS(t)
+	r := writerProtocolRig(t, migrationStage{source: source})
 	actor, _, _ := roleActorFiniteLogin(t, r)
 	// Отдельное подключение role writer не получает даже фасад готовности.
 	var actorExecute bool
@@ -82,9 +82,7 @@ func TestExternalMetadataRuntimeExecuteBackfillAndRollback(t *testing.T) {
 	const version int64 = 20261126120000
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS,
-		goose.WithTableName("public.goose_db_version"))
-	require.NoError(t, err)
+	provider := stagedMigrationProvider(t, db, source)
 	latest, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, latest, version)

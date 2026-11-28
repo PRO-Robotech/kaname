@@ -19,9 +19,8 @@ func TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен PostgreSQL")
 	}
-	db := openP2(t).db
-	own, previous := versionsOf(t, "20261130045000_access_label_ordinary_rule_layout.sql")
-	require.NoError(t, goose.UpTo(db, ".", previous))
+	version, previous := registryDeliveryVersions(t)
+	db := serOpenAt(t, previous)
 
 	const layout = "kaname._authority_resource_rule_layout_v2(jsonb,jsonb)"
 	definition := func() string {
@@ -38,7 +37,7 @@ func TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate(t *testing.T) {
 	}
 	prior := definition()
 	assertReady()
-	require.NoError(t, goose.UpTo(db, ".", own))
+	require.NoError(t, goose.UpTo(db, ".", version))
 	next := definition()
 	require.NotEqual(t, prior, next)
 	assertReady()
@@ -124,7 +123,7 @@ func TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate(t *testing.T) {
 	require.NoError(t, goose.DownTo(db, ".", previous))
 	require.Equal(t, prior, definition())
 	assertReady()
-	require.NoError(t, goose.UpTo(db, ".", own))
+	require.NoError(t, goose.UpTo(db, ".", version))
 	require.Equal(t, next, definition())
 	assertReady()
 }

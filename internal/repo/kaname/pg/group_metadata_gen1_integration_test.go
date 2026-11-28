@@ -17,16 +17,15 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/servicemanifest"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
@@ -209,7 +208,8 @@ func TestGroupGen1MetadataGuardAndEnrolledHandler(t *testing.T) {
 }
 
 func TestGroupGen1MetadataDowngradeKeepsRawGuard(t *testing.T) {
-	r, owner := writerProtocolRigBeforePreparation(t)
+	source := migrationsteps.FS(t)
+	r, owner := writerProtocolRigBeforePreparation(t, migrationStage{source: source})
 	g := seedGroup(t, r.ctx, owner, domain.AccountID(r.a), "group-meta-down")
 	recipient := seedMemberUser(t, r.ctx, r.admin, r.a, "group-meta-down-recipient")
 	groupLifecycleBinding(t, r, r.a, recipient, "group_meta_down_read", domain.Rule{Module: "iam", Resources: []string{"group"}, Verbs: []string{"get"}, MatchLabels: map[string]string{"share": "yes"}})
@@ -217,15 +217,19 @@ func TestGroupGen1MetadataDowngradeKeepsRawGuard(t *testing.T) {
 	enrolledGroupMetadata(t, r)
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
+	provider := stagedMigrationProvider(t, db, source)
 	const version int64 = 20261130042000
-	latest, err := goose.GetDBVersion(db)
+	latest, err := provider.GetDBVersion(t.Context())
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, latest, version)
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", latest)) })
-	require.NoError(t, goose.DownTo(db, ".", version))
-	require.NoError(t, goose.Down(db, "."))
+	t.Cleanup(func() {
+		_, err := provider.UpTo(context.WithoutCancel(t.Context()), latest)
+		require.NoError(t, err)
+	})
+	_, err = provider.DownTo(t.Context(), version)
+	require.NoError(t, err)
+	_, err = provider.Down(t.Context())
+	require.NoError(t, err)
 	var retired bool
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT to_regprocedure('kaname.authority_group_gen1_metadata_execute_v1(jsonb,timestamptz)') IS NULL`).Scan(&retired))
 	require.True(t, retired)
@@ -244,12 +248,14 @@ func TestGroupGen1MetadataDowngradeKeepsRawGuard(t *testing.T) {
 	require.Error(t, err)
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT labels::text FROM ONLY kaname.groups WHERE id=$1`, g.ID).Scan(&labels))
 	require.JSONEq(t, `{"unrelated":"safe"}`, labels)
-	require.NoError(t, goose.UpTo(db, ".", version))
+	_, err = provider.UpTo(t.Context(), version)
+	require.NoError(t, err)
 	require.NoError(t, r.repo.ValidateGroupGen1MetadataGuard(r.ctx))
 	// Strict generation one requires participant entry even for the old
 	// binary. Downgrade while active, then exercise that actual API route.
 	require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
-	require.NoError(t, goose.Down(db, "."))
+	_, err = provider.Down(t.Context())
+	require.NoError(t, err)
 	r = bindingFunctionalRequestRig(t, r, context.WithoutCancel(r.ctx))
 	ops := operations.NewRepo(r.runtime, "kaname")
 	ordinary := groupapp.NewUpdateGroupUseCase(r.repo, ops).WithLifecycleWriter(membershipParticipant(t, r))
@@ -274,7 +280,8 @@ func TestGroupGen1MetadataDowngradeKeepsRawGuard(t *testing.T) {
 	}
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT labels::text FROM ONLY kaname.groups WHERE id=$1`, g.ID).Scan(&labels))
 	require.JSONEq(t, `{"unrelated":"active"}`, labels)
-	require.NoError(t, goose.UpTo(db, ".", version))
+	_, err = provider.UpTo(t.Context(), version)
+	require.NoError(t, err)
 	require.NoError(t, r.repo.ValidateGroupGen1MetadataGuard(r.ctx))
 }
 

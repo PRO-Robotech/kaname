@@ -3,10 +3,9 @@
 package pg_test
 
 import (
-	"strings"
 	"testing"
 
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -198,13 +197,12 @@ func TestAccessLabelGenerationFinishRemainsOwnerOnly(t *testing.T) {
 		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT has_table_privilege('kaname.'||$1,'SELECT,INSERT,UPDATE,DELETE')`, table).Scan(&allowed))
 		require.False(t, allowed)
 	}
+	source := migrationsteps.FS(t)
+	r, _ = writerProtocolRigBeforePreparation(t, migrationStage{source: source, version: 20261125060000})
+	up, down := accessLabelMigrationParts(t, source, "20261125060000_access_label_generation_finish.sql")
 	tx, err := r.admin.Begin(r.ctx)
 	require.NoError(t, err)
 	defer tx.Rollback(r.ctx)
-	raw, err := migrations.FS.ReadFile("20261125060000_access_label_generation_finish.sql")
-	require.NoError(t, err)
-	up, down, ok := strings.Cut(string(raw), "-- +goose Down")
-	require.True(t, ok)
 	_, err = tx.Exec(r.ctx, down)
 	require.NoError(t, err)
 	_, err = tx.Exec(r.ctx, `ALTER DEFAULT PRIVILEGES IN SCHEMA kaname GRANT EXECUTE ON FUNCTIONS TO `+pgx.Identifier{r.role}.Sanitize())

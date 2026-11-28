@@ -4,13 +4,12 @@
 package pg_test
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,13 +22,11 @@ func TestAccessLabelAuthoringCatalogSeedsOnlyApply(t *testing.T) {
 }
 
 func TestAccessLabelAuthoringCatalogUpgradeClosesOldIdentity(t *testing.T) {
-	raw, err := migrations.FS.ReadFile("20261124020000_access_label_authoring_catalog.sql")
-	require.NoError(t, err)
-	up, down, found := strings.Cut(string(raw), "-- +goose Down")
-	require.True(t, found)
+	source := migrationsteps.FS(t)
+	up, down := accessLabelMigrationParts(t, source, "20261124020000_access_label_authoring_catalog.sql")
 	for _, profile := range []string{"active", "full"} {
 		t.Run(profile, func(t *testing.T) {
-			r, owner := writerProtocolRigBeforePreparation(t)
+			r, owner := writerProtocolRigBeforePreparation(t, migrationStage{source: source, version: 20261124020000})
 			apply := func(sql string) {
 				t.Helper()
 				tx, err := r.admin.Begin(r.ctx)

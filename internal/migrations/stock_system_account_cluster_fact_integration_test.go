@@ -15,11 +15,10 @@ func TestStockSystemAccountClusterFact(t *testing.T) {
 		t.Skip("integration: PostgreSQL")
 	}
 	const (
-		previous = 20261130151400
-		version  = 20261130151500
-		account  = "acc1a18042d81fb438d6"
-		parent   = "cluster:cluster_root"
+		account = "acc1a18042d81fb438d6"
+		parent  = "cluster:cluster_root"
 	)
+	version, previous := registryDeliveryVersions(t)
 	db := serOpenAt(t, previous)
 	state := func() [3]int {
 		t.Helper()
@@ -46,7 +45,11 @@ func TestStockSystemAccountClusterFact(t *testing.T) {
 	require.Equal(t, [3]int{1, 0, 0}, state(), "failed migration leaves the conflicting row untouched")
 	actualVersion, err := goose.GetDBVersion(db)
 	require.NoError(t, err)
-	require.Equal(t, int64(previous), actualVersion)
+	require.Equal(t, previous, actualVersion)
+	var owners int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM ONLY kaname.relation_fact
+ WHERE (object_type,object_id,relation)=('account',$1,'owner')`, account).Scan(&owners))
+	require.Zero(t, owners, "the failed delivery also rolls back the owner fact written before the cluster check")
 	_, err = db.Exec(writeConflictingParent, "fga.tuple.delete", account)
 	require.NoError(t, err)
 	require.Equal(t, [3]int{}, state())
@@ -54,6 +57,7 @@ func TestStockSystemAccountClusterFact(t *testing.T) {
 	require.NoError(t, goose.UpTo(db, ".", version))
 	require.Equal(t, [3]int{1, 1, 1}, state(), "exactly one canonical parent folds from the ordinary journal")
 	require.NoError(t, goose.DownTo(db, ".", previous))
+	require.Equal(t, [3]int{1, 1, 1}, state(), "rollback retains the established cluster pointer")
 	require.NoError(t, goose.UpTo(db, ".", version))
 	require.Equal(t, [3]int{1, 1, 1}, state(), "reapplying preserves the established fact and journal")
 }

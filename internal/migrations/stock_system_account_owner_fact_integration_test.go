@@ -6,21 +6,28 @@ package migrations_test
 import (
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
+
+func registryDeliveryVersions(t *testing.T) (version, previous int64) {
+	t.Helper()
+	version, previous = versionsOf(t, migrations.RegistryDeliveryFile)
+	require.Equal(t, int64(20261121160000), previous, "registry delivery starts at the main migration tip")
+	return version, previous
+}
 
 func TestStockSystemAccountOwnerFact(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: PostgreSQL")
 	}
 	const (
-		previous = 20261130150700
-		version  = 20261130150750
-		account  = "acc1a18042d81fb438d6"
-		owner    = "usr1a18042d81fb438d6"
-		carrier  = "acb13303edeb2b3605c8"
+		account = "acc1a18042d81fb438d6"
+		owner   = "usr1a18042d81fb438d6"
+		carrier = "acb13303edeb2b3605c8"
 	)
+	version, previous := registryDeliveryVersions(t)
 	db := serOpenAt(t, previous)
 
 	state := func() [4]int {
@@ -58,7 +65,7 @@ func TestStockSystemAccountOwnerFact(t *testing.T) {
 	requirePgRefusal(t, err, "23514", "stock_system_account_owner_fact", "a conflicting folded owner must stop migration")
 	got, err := goose.GetDBVersion(db)
 	require.NoError(t, err)
-	require.Equal(t, int64(previous), got)
+	require.Equal(t, previous, got)
 	require.Equal(t, [4]int{1, 0, 0, 0}, state(), "refusal preserves the conflict and writes no canonical effects")
 
 	_, err = db.Exec(conflict, "fga.tuple.delete", account)
@@ -68,6 +75,7 @@ func TestStockSystemAccountOwnerFact(t *testing.T) {
 	require.Equal(t, [4]int{1, 1, 1, 1}, state(), "stock owner must have one unconditional fact folded from its own journal and one revoke ledger row")
 
 	require.NoError(t, goose.DownTo(db, ".", previous))
+	require.Equal(t, [4]int{1, 1, 1, 1}, state(), "rollback retains the established stock ownership")
 	require.NoError(t, goose.UpTo(db, ".", version))
 	require.Equal(t, [4]int{1, 1, 1, 1}, state(), "reapplying the migration preserves the established stock ownership")
 }

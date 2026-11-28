@@ -5,10 +5,9 @@ package pg_test
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
-	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
@@ -123,14 +122,12 @@ GRANT EXECUTE ON FUNCTION kaname.test_generation_prepare(text,text,text,integer,
 }
 
 func TestAccessLabelGenerationPreparePrivateACLAndUnsignedDenial(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
+	source := migrationsteps.FS(t)
+	r, _ := writerProtocolRigBeforePreparation(t, migrationStage{source: source, version: 20261125050000})
+	up, down := accessLabelMigrationParts(t, source, generationPrepareMigration)
 	tx, err := r.admin.Begin(r.ctx)
 	require.NoError(t, err)
 	defer tx.Rollback(r.ctx)
-	raw, err := migrations.FS.ReadFile(generationPrepareMigration)
-	require.NoError(t, err)
-	up, down, ok := strings.Cut(string(raw), "-- +goose Down")
-	require.True(t, ok)
 	_, err = tx.Exec(r.ctx, down)
 	require.NoError(t, err)
 	_, err = tx.Exec(r.ctx, `ALTER DEFAULT PRIVILEGES IN SCHEMA kaname GRANT EXECUTE ON FUNCTIONS TO `+pgx.Identifier{r.role}.Sanitize())

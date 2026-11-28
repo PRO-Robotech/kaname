@@ -5,16 +5,19 @@ package relverdict_test
 
 import (
 	"context"
+	"database/sql"
+	"io/fs"
 	"strings"
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -124,10 +127,21 @@ func TestAccessLabelFreshnessStorageAndRegrant(t *testing.T) {
 
 func TestAccessLabelFreshnessMigrationRefusesPendingAndRestoresClosure(t *testing.T) {
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, pgtest.NewDB(t))
+	dsn := pgtest.NewEmptyDB(t)
+	source := migrationsteps.FS(t)
+	db, err := sql.Open("pgx", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, source,
+		goose.WithTableName("public.goose_db_version"))
+	require.NoError(t, err)
+	_, err = provider.UpTo(ctx, 20261124210000)
+	require.NoError(t, err)
+
+	pool, err := pgxpool.New(ctx, dsn)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
-	raw, err := migrations.FS.ReadFile("20261124210000_access_label_fact_freshness.sql")
+	raw, err := fs.ReadFile(source, "20261124210000_access_label_fact_freshness.sql")
 	require.NoError(t, err)
 	up, down, found := strings.Cut(string(raw), "-- +goose Down")
 	require.True(t, found)

@@ -7,18 +7,18 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
 
 func TestGroupMetadataReadinessRejectsChangedRoutinesAndPartialFacades(t *testing.T) {
-	r := writerProtocolRig(t)
+	source := migrationsteps.FS(t)
+	r := writerProtocolRig(t, migrationStage{source: source})
 	full, _ := fullContractActivate(t, r)
 	factory, err := kanamepg.NewMetadataMutationWriters(r.ctx, full, r.bundle)
 	require.NoError(t, err)
@@ -57,9 +57,7 @@ func TestGroupMetadataReadinessRejectsChangedRoutinesAndPartialFacades(t *testin
 	// Для каждой частичной выдачи проверяем запуск с тем же обычным LOGIN.
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS,
-		goose.WithTableName("public.goose_db_version"))
-	require.NoError(t, err)
+	provider := stagedMigrationProvider(t, db, source)
 	latest, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
 	_, err = provider.DownTo(r.ctx, 20261128007000)
@@ -96,7 +94,8 @@ func TestGroupMetadataReadinessRejectsChangedRoutinesAndPartialFacades(t *testin
 }
 
 func TestFullGroupReadinessVerifiesRetainedGen1Guard(t *testing.T) {
-	r := writerProtocolRig(t)
+	source := migrationsteps.FS(t)
+	r := writerProtocolRig(t, migrationStage{source: source})
 	full, _ := fullContractActivate(t, r)
 	factory, err := kanamepg.NewMetadataMutationWriters(r.ctx, full, r.bundle)
 	require.NoError(t, err)
@@ -164,9 +163,7 @@ func TestFullGroupReadinessVerifiesRetainedGen1Guard(t *testing.T) {
 
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS,
-		goose.WithTableName("public.goose_db_version"))
-	require.NoError(t, err)
+	provider := stagedMigrationProvider(t, db, source)
 	latest, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() {

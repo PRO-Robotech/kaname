@@ -14,8 +14,8 @@ func TestBindingGenerationDeletionDownPreservesOutstandingWitness(t *testing.T) 
 	if testing.Short() {
 		t.Skip("integration: нужен PostgreSQL")
 	}
-	db := openP2(t).db
-	version, previous := versionsOf(t, "20261130151700_binding_generation_after_deletion.sql")
+	version, previous := registryDeliveryVersions(t)
+	db := serOpenAt(t, previous)
 	require.NoError(t, goose.UpTo(db, ".", version))
 
 	const bindingID = "acbWitnessedGeneration"

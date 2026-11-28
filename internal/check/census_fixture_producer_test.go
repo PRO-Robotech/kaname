@@ -176,13 +176,12 @@ func TestCensusFixturesSeedThroughTheProducer(t *testing.T) {
 		byDir[dir] = append(byDir[dir], check.CensusFileFacts{Rel: fmt.Sprintf("RPC route %s", dir), Producer: true})
 	}
 	t.Logf("полный tracked корпус %d файлов; доказано typed RPC→registered handler→wired adapter→mirror путей %d", len(corpus), routes)
-	for _, rel := range check.CensusDirectProducerMigrationPaths() {
-		body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil {
-			t.Fatalf("состав SQL direct producer: %v", err)
-		}
-		corpus[rel] = body
+	rel := check.CensusDirectProducerMigrationPath
+	migration, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("состав SQL direct producer: %v", err)
 	}
+	corpus[rel] = migration
 	direct, directRoutes, err := check.CensusDirectProducers(corpus)
 	if err != nil {
 		t.Fatal(err)

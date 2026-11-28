@@ -30,9 +30,9 @@ type protocolRig struct {
 	role, a, b     string
 }
 
-func writerProtocolRig(t *testing.T) protocolRig {
+func writerProtocolRig(t *testing.T, stage ...migrationStage) protocolRig {
 	t.Helper()
-	rig, owner := writerProtocolRigBeforePreparation(t)
+	rig, owner := writerProtocolRigBeforePreparation(t, stage...)
 	require.NoError(t, owner.PrepareAuthorityBundle(rig.ctx, rig.bundle))
 	return rig
 }
@@ -40,16 +40,16 @@ func writerProtocolRig(t *testing.T) protocolRig {
 // Установочные writers работают до создания handoff. Общая фикстура
 // делегирования сначала устанавливает каталог и роли, затем явно готовит
 // окончательный bundle. Остальные protocol tests сохраняют prepared вход.
-func writerProtocolRigBeforePreparation(t *testing.T) (protocolRig, *kanamepg.Repository) {
+func writerProtocolRigBeforePreparation(t *testing.T, stage ...migrationStage) (protocolRig, *kanamepg.Repository) {
 	t.Helper()
-	return writerProtocolRigWithRuntimeGrants(t, true)
+	return writerProtocolRigWithRuntimeGrants(t, true, stage...)
 }
 
 // Bootstrap-проба получает новый LOGIN без предварительных authority ACL.
 // Остальные сценарии сохраняют прежнюю подготовку runtime.
-func writerProtocolRigWithRuntimeGrants(t *testing.T, grantRuntime bool) (protocolRig, *kanamepg.Repository) {
+func writerProtocolRigWithRuntimeGrants(t *testing.T, grantRuntime bool, stage ...migrationStage) (protocolRig, *kanamepg.Repository) {
 	t.Helper()
-	ctx, admin, owner := authorityTestDB(t)
+	ctx, admin, owner := authorityTestDB(t, stage...)
 	_, a := kac127SeedUserAndAccount(t, ctx, admin, "protocol-a")
 	_, b := kac127SeedUserAndAccount(t, ctx, admin, "protocol-b")
 	bundle := semanticBundleDB(t, ctx, admin)

@@ -10,13 +10,12 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/domain"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 )
@@ -155,17 +154,21 @@ func TestBindingGen1MetadataNestedTargetSelectsOnlyItsOwnProject(t *testing.T) {
 }
 
 func TestBindingGen1MetadataGuardMigrationRoundTripACL(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
+	source := migrationsteps.FS(t)
+	r, _ := writerProtocolRigBeforePreparation(t, migrationStage{source: source})
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
-	latest, err := goose.GetDBVersion(db)
+	provider := stagedMigrationProvider(t, db, source)
+	latest, err := provider.GetDBVersion(t.Context())
 	require.NoError(t, err)
 	const version int64 = 20261130027000
 	require.GreaterOrEqual(t, latest, version)
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", latest)) })
-	require.NoError(t, goose.DownTo(db, ".", version))
+	t.Cleanup(func() {
+		_, err := provider.UpTo(context.WithoutCancel(t.Context()), latest)
+		require.NoError(t, err)
+	})
+	_, err = provider.DownTo(t.Context(), version)
+	require.NoError(t, err)
 	sigs := []string{"kaname._authority_binding_gen1_label_guard_v1()", "kaname._authority_binding_gen1_container_v1(text,text,text,jsonb,text,text,text,jsonb,jsonb,jsonb,jsonb)"}
 	check := func(want int) {
 		t.Helper()
@@ -179,7 +182,8 @@ func TestBindingGen1MetadataGuardMigrationRoundTripACL(t *testing.T) {
 		require.Zero(t, runtimeAccess)
 	}
 	check(len(sigs))
-	require.NoError(t, goose.Down(db, "."))
+	_, err = provider.Down(t.Context())
+	require.NoError(t, err)
 	check(0)
 	quoted := pgx.Identifier{r.role}.Sanitize()
 	_, err = r.admin.Exec(r.ctx, "ALTER DEFAULT PRIVILEGES IN SCHEMA kaname GRANT EXECUTE ON FUNCTIONS TO "+quoted)
@@ -188,7 +192,8 @@ func TestBindingGen1MetadataGuardMigrationRoundTripACL(t *testing.T) {
 		_, e := r.admin.Exec(context.WithoutCancel(r.ctx), "ALTER DEFAULT PRIVILEGES IN SCHEMA kaname REVOKE EXECUTE ON FUNCTIONS FROM "+quoted)
 		require.NoError(t, e)
 	})
-	require.NoError(t, goose.UpTo(db, ".", version))
+	_, err = provider.UpTo(t.Context(), version)
+	require.NoError(t, err)
 	check(len(sigs))
 }
 

@@ -171,8 +171,8 @@ func TestUserTokenStartupAdmissionAndPublishedGeneration(t *testing.T) {
 	}
 }
 
-// The installation runs the migrator before starting the new service. Only
-// its bridge is downgraded here; authority checks run as the ordinary LOGIN.
+// Exercise the installed and pre-delivery schemas using the migration embedded
+// in the release. Authority checks run as the ordinary LOGIN.
 func TestUserTokenStartupRequiresMigratedCredentialGuard(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL")
@@ -187,7 +187,7 @@ func TestUserTokenStartupRequiresMigratedCredentialGuard(t *testing.T) {
 	require.NoError(t, err)
 	latest, err := provider.GetDBVersion(ctx)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, latest, int64(20261130037000))
+	require.Greater(t, latest, int64(20261121160000))
 	t.Cleanup(func() {
 		_, err := provider.UpTo(ctx, latest)
 		require.NoError(t, err)
@@ -209,10 +209,12 @@ func TestUserTokenStartupRequiresMigratedCredentialGuard(t *testing.T) {
 	_, err = owner.Exec(ctx, "GRANT EXECUTE ON FUNCTION "+prewait+" TO "+login)
 	require.NoError(t, err)
 	require.Error(t, svcs.wireUserTokenIssueAdmission(ctx, primary, nil, nil, nil, nil))
-	_, err = provider.DownTo(ctx, 20261130035000)
+	_, err = provider.DownTo(ctx, 20261121160000)
 	require.NoError(t, err)
 	var canPrepare bool
-	require.NoError(t, runtime.QueryRow(ctx, "SELECT has_function_privilege(current_user,$1,'EXECUTE')", prewait).Scan(&canPrepare))
+	require.NoError(t, runtime.QueryRow(ctx,
+		"SELECT COALESCE(has_function_privilege(current_user,to_regprocedure($1),'EXECUTE'),false)",
+		prewait).Scan(&canPrepare))
 	require.False(t, canPrepare)
 	require.Error(t, svcs.wireUserTokenIssueAdmission(ctx, primary, nil, nil, nil, nil))
 	_, err = provider.UpTo(ctx, latest)

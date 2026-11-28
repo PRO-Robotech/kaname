@@ -8,6 +8,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
@@ -67,10 +68,11 @@ func TestAccessLabelSelectorCanonicalSQLMatchesDomain(t *testing.T) {
 }
 
 func TestAccessLabelSelectorCanonicalMigrationRoundTrip(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
-	restoreSources := accessLabelSuspendMigrations(t, r, accessLabelFreshnessMigration, accessLabelSelectorSourceMigration)
+	source := migrationsteps.FS(t)
+	r, _ := writerProtocolRigBeforePreparation(t, migrationStage{source: source, version: accessLabelFreshnessVersion})
+	restoreSources := accessLabelSuspendMigrations(t, r, source, accessLabelFreshnessMigration, accessLabelSelectorSourceMigration)
 	defer restoreSources()
-	up, down := accessLabelMigrationParts(t, accessLabelSelectorCanonicalMigration)
+	up, down := accessLabelMigrationParts(t, source, accessLabelSelectorCanonicalMigration)
 	inspect := func() string {
 		var valid bool
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_full_contract_storage_v3() AND kaname.authority_access_label_storage_valid_v1()`).Scan(&valid))

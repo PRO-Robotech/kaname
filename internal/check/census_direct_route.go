@@ -15,20 +15,20 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 const directAppDir = "internal/apps/kaname/api/internal_iam"
 const directAppImport = "github.com/PRO-Robotech/kaname/" + directAppDir
 const directPGImport = "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
-const directOrdinaryBodySQL = "internal/migrations/20261130090150_ordinary_registration_body.sql"
-const directOrdinaryEntrySQL = "internal/migrations/20261130090200_ordinary_registration_admission.sql"
-const directOrdinaryCustodySQL = "internal/migrations/20261130152100_cross_project_resource_reregistration.sql"
-const directOrdinaryRuntimeSQL = "internal/migrations/20261130152200_ordinary_registration_runtime_oid.sql"
+const directOrdinaryBodySQL = "20261130090150_ordinary_registration_body.sql"
+const directOrdinaryEntrySQL = "20261130090200_ordinary_registration_admission.sql"
+const directOrdinaryCustodySQL = "20261130152100_cross_project_resource_reregistration.sql"
+const directOrdinaryRuntimeSQL = "20261130152200_ordinary_registration_runtime_oid.sql"
 
-// CensusDirectProducerMigrationPaths lists the ordinary command's SQL sources.
-func CensusDirectProducerMigrationPaths() [4]string {
-	return [4]string{directOrdinaryBodySQL, directOrdinaryEntrySQL, directOrdinaryCustodySQL, directOrdinaryRuntimeSQL}
-}
+// CensusDirectProducerMigrationPath holds the ordinary command's SQL sources.
+const CensusDirectProducerMigrationPath = "internal/migrations/" + migrations.RegistryDeliveryFile
 
 // CensusDirectProducers доказывает отдельную ограниченную форму посева:
 // Test → concrete use-case с установленным подписанным runner → Register →
@@ -40,9 +40,8 @@ func CensusDirectProducerMigrationPaths() [4]string {
 func CensusDirectProducers(corpus map[string][]byte) (map[string]bool, int, error) {
 	files := map[string]*ast.File{}
 	packages := map[string]map[string]*ast.File{}
-	migrationPaths := CensusDirectProducerMigrationPaths()
 	for rel, body := range corpus {
-		if slices.Contains(migrationPaths[:], rel) {
+		if rel == CensusDirectProducerMigrationPath {
 			continue
 		}
 		f, err := parser.ParseFile(token.NewFileSet(), rel, body, parser.SkipObjectResolution)
@@ -67,7 +66,7 @@ func CensusDirectProducers(corpus map[string][]byte) (map[string]bool, int, erro
 	if !directProductionProof(files, uc, adapter) {
 		return result, 0, nil
 	}
-	ordinary := directOrdinaryRegistrationProof(files, corpus)
+	ordinary := directOrdinaryRegistrationProof(files, corpus[CensusDirectProducerMigrationPath])
 	count := 0
 	for key, pkg := range packages {
 		booleanBindingsSafe := true
@@ -123,7 +122,7 @@ func directProductionProof(files map[string]*ast.File, uc, adapter *ast.File) bo
 // Fresh writes change the mirror projection and route through the ordinary seat.
 // That seat issues the same registration command inside SQL, with its signed
 // row and transaction rather than through the runtime seat's Go adapter.
-func directOrdinaryRegistrationProof(files map[string]*ast.File, corpus map[string][]byte) bool {
+func directOrdinaryRegistrationProof(files map[string]*ast.File, migration []byte) bool {
 	const dir = "internal/repo/kaname/pg/"
 	apply := routeMethod(files[dir+"resource_registration_ordinary_seat.go"], "ordinaryRegistrationSeat", "authorizeAndApply")
 	once := routeMethod(files[dir+"resource_decision_run.go"], "ResourceDecisionRunner", "runResourceDecisionOnce")
@@ -146,11 +145,12 @@ func directOrdinaryRegistrationProof(files map[string]*ast.File, corpus map[stri
 	) {
 		return false
 	}
-	entry := directSQLOperators(directSQLRoutine(corpus[directOrdinaryEntrySQL], "authority_resource_ordinary_registration_apply_v1", "$apply$"))
+	entrySource := migrations.RegistryDeliveryUpSection(migration, directOrdinaryEntrySQL)
+	entry := directSQLOperators(directSQLRoutine(entrySource, "authority_resource_ordinary_registration_apply_v1", "$apply$"))
 	if entry != "BEGIN RETURN kaname._authority_ordinary_registration_body_v1(p_intent,p_decision_at,p_actor,p_rows,p_reads); END;" {
 		return false
 	}
-	body := directSQLOperators(directOrdinaryInstalledBody(corpus))
+	body := directSQLOperators(directOrdinaryInstalledBody(migration))
 	if strings.Count(body, " RETURN ") != 1 {
 		return false
 	}
@@ -236,7 +236,7 @@ func directOrdinaryAttempt(run *ast.FuncDecl) bool {
 
 // Only the named routine in the applied migration can witness the SQL write.
 func directSQLRoutine(source []byte, name, delimiter string) string {
-	up := gooseUpSection(string(source))
+	up := string(source)
 	signature := "CREATE FUNCTION kaname." + name + "("
 	if strings.Count(up, signature) != 1 {
 		return ""
@@ -269,8 +269,9 @@ var directOrdinaryRewritePair = regexp.MustCompile(`^jsonb_build_array\(\$before
 // Replays only the named prosrc transformations that goose applies, in order.
 // Match the fixed migration envelope before consuming its exact dollar-quoted
 // edit pairs. PostgreSQL hashes raw prosrc bytes, including comments and spaces.
-func directOrdinaryInstalledBody(corpus map[string][]byte) string {
-	body := directSQLRoutine(corpus[directOrdinaryBodySQL], "_authority_ordinary_registration_body_v1", "$body$")
+func directOrdinaryInstalledBody(migration []byte) string {
+	bodySource := migrations.RegistryDeliveryUpSection(migration, directOrdinaryBodySQL)
+	body := directSQLRoutine(bodySource, "_authority_ordinary_registration_body_v1", "$body$")
 	for _, patch := range []struct {
 		file, tag, diagnostic, before, after string
 		edits                                int
@@ -282,7 +283,7 @@ func directOrdinaryInstalledBody(corpus map[string][]byte) string {
 			"5ddcb4e2113b8485261005d6e7e9942ccd7fd65bd0a179dd92e736f2323761a8",
 			"9872e0386202b673d3b29aa5f44ef956271b02f193fb2a7d3ed8fc891a3840c9", 9},
 	} {
-		up := gooseUpSection(string(corpus[patch.file]))
+		up := string(migrations.RegistryDeliveryUpSection(migration, patch.file))
 		prefix, tail, opened := strings.Cut(up, " FOR patch IN SELECT * FROM (VALUES\n")
 		rows, suffix, closed := strings.Cut(tail, "\n ) AS rewrites(signature,before_hash,after_hash,edits) LOOP")
 		if !opened || !closed || !directOrdinaryRewriteEnvelope(prefix, suffix, patch.tag, patch.diagnostic) {
@@ -316,7 +317,7 @@ func directOrdinaryInstalledBody(corpus map[string][]byte) string {
 }
 
 func directOrdinaryRewriteEnvelope(prefix, suffix, tag, diagnostic string) bool {
-	wantPrefix := fmt.Sprintf(`SELECT kaname.authority_protocol_drain();
+	wantPrefix := fmt.Sprintf(`SELECT pg_temp.kaname_registry_delivery_require_drain();
 		SELECT kaname.authority_protocol_require_owner();
 		DO $%s$
 		DECLARE patch record; edit jsonb; fn regprocedure; previous text; definition text; current_body text; needle text;
@@ -352,7 +353,9 @@ func directOrdinaryRewriteEnvelope(prefix, suffix, tag, diagnostic string) bool 
 			RAISE EXCEPTION '%[1]s FULL storage closure differs' USING ERRCODE='55000';
 		END IF;
 		END;
-		$%[2]s$;`, diagnostic, tag)
+		$%[2]s$;
+		SELECT pg_catalog.set_config('lock_timeout',
+			pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);`, diagnostic, tag)
 	return directSQLOperators(prefix) == directSQLOperators(wantPrefix) &&
 		directSQLOperators(suffix) == directSQLOperators(wantSuffix)
 }
