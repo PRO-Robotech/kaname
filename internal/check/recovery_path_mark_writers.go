@@ -111,6 +111,7 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 	if err != nil {
 		return c, fmt.Errorf("миграции не читаются: %w", err)
 	}
+	transferPresent := false
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
 			continue
@@ -123,6 +124,9 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 		src := string(body)
 		if strings.Contains(sqlFoldASCII(src), column) {
 			c.SQLMentioners = append(c.SQLMentioners, e.Name())
+			if e.Name() == decl.MigrationFile {
+				transferPresent = true
+			}
 		} else if e.Name() != migrations.RegistryDeliveryFile {
 			continue
 		}
@@ -141,8 +145,8 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 	case len(c.Clearers) != 1:
 		c.Findings = append(c.Findings, fmt.Sprintf("снимающих операторов отметки в %s — %d, а должен быть ровно один (запись завершения восстановления): %v", decl.ClearerFile, len(c.Clearers), c.Clearers))
 	}
-	if len(c.SQLMentioners) == 0 {
-		c.Findings = append(c.Findings, fmt.Sprintf("ни одна миграция не называет отметку — перенос %s отсутствует, и предмет гейта не существует", decl.MigrationFile))
+	if !transferPresent {
+		c.Findings = append(c.Findings, fmt.Sprintf("миграция переноса %s отсутствует или не называет отметку открытого пути", decl.MigrationFile))
 	}
 	sort.Strings(c.Findings)
 	return c, nil

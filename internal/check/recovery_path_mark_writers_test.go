@@ -155,22 +155,33 @@ func TestRecoveryPathMarkInjection_RegistryReadOnly(t *testing.T) {
 	const mention = "SELECT recovery_path_opened_at FROM kaname.users;\n"
 	fixture := up + body + down
 	for _, tc := range []struct {
-		name, src string
-		wantRead  bool
+		name, src    string
+		wantRead     bool
+		omitTransfer bool
 	}{
-		{"exact declaration", fixture, true},
-		{"second mention in Up", up + body + mention + down, false},
-		{"mention in Down", fixture + mention, false},
-		{"encoded mention", fixture + `SELECT U&"recovery_path_opened\005fat" FROM kaname.users;`, false},
-		{"declaration in Down", up + down + body, false},
-		{"declaration in SQL literal", up + "SELECT $wrapped$" + body + "$wrapped$;\n" + down, false},
-		{"changed body", strings.Replace(fixture, "IF NOT has_open_recovery_path THEN", "IF has_open_recovery_path THEN", 1), false},
+		{"exact declaration", fixture, true, false},
+		{"second mention in Up", up + body + mention + down, false, false},
+		{"mention in Down", fixture + mention, false, false},
+		{"encoded mention", fixture + `SELECT U&"recovery_path_opened\005fat" FROM kaname.users;`, false, false},
+		{"declaration in Down", up + down + body, false, false},
+		{"declaration in SQL literal", up + "SELECT $wrapped$" + body + "$wrapped$;\n" + down, false, false},
+		{"changed body", strings.Replace(fixture, "IF NOT has_open_recovery_path THEN", "IF has_open_recovery_path THEN", 1), false, false},
+		{"reader without transfer", fixture, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, err := check.RecoveryPathMarkWriters(map[string]string{recoveryPathMark.ClearerFile: rpClearer},
-				rpMigrations(map[string]string{migrations.RegistryDeliveryFile: tc.src}), recoveryPathMark)
+			sql := rpMigrations(map[string]string{migrations.RegistryDeliveryFile: tc.src})
+			if tc.omitTransfer {
+				delete(sql, recoveryPathMark.MigrationFile)
+			}
+			c, err := check.RecoveryPathMarkWriters(map[string]string{recoveryPathMark.ClearerFile: rpClearer}, sql, recoveryPathMark)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.omitTransfer {
+				if len(c.SQLReaders) != 1 || len(c.Findings) != 1 || !strings.Contains(c.Findings[0], recoveryPathMark.MigrationFile) {
+					t.Fatalf("expected a proved read and a missing transfer finding: %+v", c)
+				}
+				return
 			}
 			if tc.wantRead {
 				if len(c.Findings) != 0 || len(c.SQLReaders) != 1 || len(c.Clearers) != 1 {
