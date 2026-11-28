@@ -150,11 +150,8 @@ type Authorizer interface {
 
 type AuthorizeService struct {
 	relations Authorizer
-	// clusterAdmin — flat cluster-admin super-gate (explicit RBAC model). When
-	// wired, Check/CheckRelation short-circuit to ALLOW for a subject holding
-	// cluster:cluster_root#system_admin BEFORE the per-object FGA resolve.
-	// Optional / nil-safe: an unwired checker never short-circuits (the
-	// ordinary FGA path is the sole decision — backward-compatible).
+	// clusterAdmin checks the flat cluster:cluster_root#system_admin relation
+	// after an object-level denial or on a structural or unscoped fallback.
 	clusterAdmin authzguard.RelationChecker
 	// admission — допуск субъекта к решению (kaname#456, Р4а): та же дверь, что
 	// отвечает о праве; своего чтения отметки у службы нет. nil — дверь без
@@ -168,9 +165,9 @@ type AuthorizeService struct {
 	sessions SessionRecords
 	// catalog — каталог модулей из живых строк: из него вопрос без отношения
 	// берёт глагол типа объекта (`moduleVerbRelation`, kaname#994, kaname#995).
-	// nil — каталога нет, и такой вопрос получает отказ.
-	catalog             catalog.Source
-	listSubjectsAliases map[string]ListSubjectsActionTarget
+	// nil — глагольное отношение вывести неоткуда.
+	catalog                 catalog.Source
+	permissionActionAliases map[string]ListSubjectsActionTarget
 	// now — часы службы: «сейчас» условий и живости записи сессии.
 	now func() time.Time
 }
@@ -210,8 +207,9 @@ type AuthorizeServiceConfig struct {
 	// не ярус.
 	Catalog catalog.Source
 	// ListSubjectsAliases provides the declared permission actions whose resource
-	// spelling differs from the catalog key. The service copies the table at
-	// construction and checks each target against the request's live catalog.
+	// spelling differs from the catalog key, for ListSubjects and action-only
+	// checks. The service copies the table and checks each target against the
+	// request's live catalog.
 	ListSubjectsAliases map[string]ListSubjectsActionTarget
 	// Now — часы службы; nil — часы процесса.
 	Now func() time.Time
@@ -225,13 +223,13 @@ func NewAuthorizeService(cfg AuthorizeServiceConfig) *AuthorizeService {
 		now = time.Now
 	}
 	return &AuthorizeService{
-		relations:           cfg.Relations,
-		clusterAdmin:        cfg.ClusterAdminChecker,
-		admission:           adm,
-		sessions:            cfg.SessionRecords,
-		catalog:             cfg.Catalog,
-		listSubjectsAliases: maps.Clone(cfg.ListSubjectsAliases),
-		now:                 now,
+		relations:               cfg.Relations,
+		clusterAdmin:            cfg.ClusterAdminChecker,
+		admission:               adm,
+		sessions:                cfg.SessionRecords,
+		catalog:                 cfg.Catalog,
+		permissionActionAliases: maps.Clone(cfg.ListSubjectsAliases),
+		now:                     now,
 	}
 }
 
@@ -422,7 +420,7 @@ func (s *AuthorizeService) checkInPass(ctx context.Context, req CheckRequest, ca
 	now := s.now().UTC().Truncate(time.Second)
 	result = &CheckResult{CheckedAt: now}
 
-	p := planCheck(ctx, req, now, s.catalogFacts(ctx))
+	p := s.planCheck(ctx, req, now, s.catalogFacts(ctx))
 	if p.invalid != nil {
 		return result, p.invalid
 	}
@@ -434,20 +432,16 @@ func (s *AuthorizeService) checkInPass(ctx context.Context, req CheckRequest, ca
 		result.DenyReasons = []string{DenyReasonEmailNotVerified}
 		return result, nil
 	}
-	if p.superGateDecides {
-		// Вопроса об объекте нет — спросить форму «наугад» значило бы получить
-		// честное «нет» о том, чего не спрашивали. Но решение принято, и оно
-		// обязано попасть в знаменатель: надзор администратора облака —
-		// авторитет на всём, и платит за него только отказ.
-		admin, aerr := s.isClusterAdmin(ctx, caMemo, p.subject)
-		if aerr != nil {
-			// Вопрос остался без ответа. Отказом это не является: вернуть здесь
-			// отказ значило бы объявить вердикт, которого никто не выносил.
-			return result, superGateUnavailable(aerr)
-		}
-		if admin {
-			result.Allowed = true
-			return result, nil
+	if p.denyReason != "" {
+		if p.superGateDecides {
+			admin, aerr := s.isClusterAdmin(ctx, caMemo, p.subject)
+			if aerr != nil {
+				return result, superGateUnavailable(aerr)
+			}
+			if admin {
+				result.Allowed = true
+				return result, nil
+			}
 		}
 		result.DenyReasons = pathDenyReasons(p.subject, func() string { return p.denyReason })
 		return result, nil
@@ -492,7 +486,7 @@ type checkPlan struct {
 	// superGateDecides — вопроса к форме нет (отношение не разрешается либо объект
 	// не адресуем), и решение принимает надзор администратора облака.
 	superGateDecides bool
-	// denyReason — текст отказа, когда надзор права не даёт.
+	// denyReason — причина отказа, когда запрос не дошёл до пообъектной проверки.
 	denyReason string
 }
 
@@ -503,7 +497,7 @@ type checkPlan struct {
 // описывала бы состояние, которого не было ни в один момент.
 //
 // Каталог — параметром по той же причине: у партии он ОДИН на весь проход.
-func planCheck(ctx context.Context, req CheckRequest, now time.Time, facts *catalog.Facts) checkPlan {
+func (s *AuthorizeService) planCheck(ctx context.Context, req CheckRequest, now time.Time, facts *catalog.Facts) checkPlan {
 	p := checkPlan{subject: req.Subject, action: req.Action}
 
 	// Input validation.
@@ -536,13 +530,12 @@ func planCheck(ctx context.Context, req CheckRequest, now time.Time, facts *cata
 	// «да» на вопрос о `list` (kaname#995). Глагола в каталоге нет — отказ.
 	relation := strings.TrimSpace(req.RequiredRelation)
 	if relation == "" {
-		relation = moduleVerbRelation(facts, req.Action, req.Resource.Type)
+		relation = s.moduleVerbRelation(facts, req.Action, req.Resource.Type)
 	}
 	if relation == "" {
-		// Cluster-admin fallback: even an unresolvable relation is allowed for a
-		// cluster-admin (the flat super-gate is authority on everything). Checked on
-		// the deny path only — the common allow case never pays this round-trip.
-		p.superGateDecides = true
+		// Unresolved actions on live nonstructural types are denied here.
+		// Scope anchors and types outside the catalog retain the fallback.
+		p.superGateDecides = facts == nil || domain.IsScopeAnchorKind(req.Resource.Type) || !facts.HasResourceType(req.Resource.Type)
 		p.denyReason = fmt.Sprintf("action %q does not resolve to a known relation", req.Action)
 		return p
 	}
@@ -650,11 +643,11 @@ func (s *AuthorizeService) formatDenyReason(ctx context.Context, subject, relati
 // нет»: записи о выдаче неподтверждённому, существующие у него, спросившему о
 // нём наружу не называются.
 func (s *AuthorizeService) NeutralDenyReasons(ctx context.Context, req CheckRequest) []string {
-	p := planCheck(ctx, req, s.now().UTC(), s.catalogFacts(ctx))
+	p := s.planCheck(ctx, req, s.now().UTC(), s.catalogFacts(ctx))
 	if p.invalid != nil {
 		return []string{p.invalid.Error()}
 	}
-	if p.superGateDecides {
+	if p.denyReason != "" {
 		return []string{p.denyReason}
 	}
 	return []string{denyReasonText(p.subject, p.relation, p.object, p.action, nil)}
@@ -934,7 +927,7 @@ func (s *AuthorizeService) BatchCheck(ctx context.Context, reqs []CheckRequest) 
 	// Каталожный факт — один снимок на проход, как и часы.
 	facts := s.catalogFacts(ctx)
 	for i, req := range reqs {
-		p := planCheck(ctx, req, now, facts)
+		p := s.planCheck(ctx, req, now, facts)
 		plans[i] = p
 		if p.invalid != nil {
 			// Genuine per-item validation failure (e.g. "Illegal argument …",
@@ -954,6 +947,10 @@ func (s *AuthorizeService) BatchCheck(ctx context.Context, reqs []CheckRequest) 
 		}
 		if d {
 			out[i] = &CheckResult{Allowed: false, DenyReasons: []string{DenyReasonEmailNotVerified}, CheckedAt: now}
+			continue
+		}
+		if p.denyReason != "" && !p.superGateDecides {
+			out[i] = &CheckResult{DenyReasons: pathDenyReasons(p.subject, func() string { return p.denyReason }), CheckedAt: now}
 			continue
 		}
 		// Доводы — ДО ключа прогона: ключ несёт условный контекст, и пункт с

@@ -4,23 +4,24 @@
 package service
 
 import (
-	"slices"
 	"strings"
 
-	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // ListSubjectsActionTarget is the canonical catalog coordinate for a declared
-// permission action. The catalog key and generated type must both still match
-// the live request facts before ListSubjects can use the alias.
+// permission action. The catalog key and object type must both match the live
+// request facts before the service can use the alias.
 type ListSubjectsActionTarget struct {
 	CatalogKey string
 	ObjectType string
 }
 
 func (s *AuthorizeService) listSubjectsRelation(facts *catalog.Facts, action, objectType string) string {
+	if relation := s.moduleVerbRelation(facts, action, objectType); relation != "" {
+		return relation
+	}
 	cut := strings.LastIndexByte(action, '.')
 	if cut <= 0 {
 		return ""
@@ -34,11 +35,6 @@ func (s *AuthorizeService) listSubjectsRelation(facts *catalog.Facts, action, ob
 		}
 		exact = known
 		retired = !known && facts.IsRetiredResource(resource)
-		verb := domain.NormalizeVerb(suffix)
-		if (exact || !retired && s.listSubjectsAliasLive(facts, resource+"."+verb, objectType)) &&
-			slices.Contains(facts.VerbsOfType(objectType), verb) {
-			return authzmap.VerbRelationPrefix + verb
-		}
 	}
 
 	relation := strings.ToLower(suffix)
@@ -65,13 +61,4 @@ func (s *AuthorizeService) listSubjectsRelation(facts *catalog.Facts, action, ob
 		}
 	}
 	return ""
-}
-
-func (s *AuthorizeService) listSubjectsAliasLive(facts *catalog.Facts, action, objectType string) bool {
-	alias, ok := s.listSubjectsAliases[action]
-	if !ok || alias.ObjectType != objectType {
-		return false
-	}
-	liveType, live := facts.FGAObjectType(alias.CatalogKey)
-	return live && liveType == objectType
 }

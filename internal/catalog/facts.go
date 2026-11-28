@@ -25,6 +25,7 @@ type Facts struct {
 	// каждого вызывающего: соединение колонок разных словарей не совпадает
 	// никогда и молча.
 	verbsByFGAType map[string][]string
+	verbsByDotted  map[string][]string
 	common         []string
 	all            []string
 	// modules — ЖИВЫЕ строки `catalog_module`, индекс членства. Хранится
@@ -302,6 +303,7 @@ func NewFacts(h Halves) (*Facts, error) {
 	}
 	f := &Facts{
 		verbsByFGAType:           make(map[string][]string, len(byDotted)),
+		verbsByDotted:            byDotted,
 		modules:                  modules,
 		moduleOrder:              moduleOrder,
 		fgaTypeByDotted:          fgaTypeByDotted,
@@ -455,6 +457,23 @@ func (f *Facts) IsRetiredResource(dotted string) bool {
 func (f *Facts) FGAObjectType(dotted string) (string, bool) {
 	fgaType, ok := f.fgaTypeByDotted[dotted]
 	return fgaType, ok
+}
+
+// HasResourceType reports whether a live resource declares the object type.
+func (f *Facts) HasResourceType(objectType string) bool {
+	for _, resource := range f.resources {
+		if resource.ObjectType == objectType {
+			return true
+		}
+	}
+	return false
+}
+
+// HasObjectVerb reports whether the exact live resource declares this per-object verb.
+func (f *Facts) HasObjectVerb(dotted, verb string) bool {
+	verbs := f.verbsByDotted[dotted]
+	i := sort.SearchStrings(verbs, verb)
+	return i < len(verbs) && verbs[i] == verb
 }
 
 // VerbsOfType — ГЛАГОЛЫ, объявленные ЖИВЫМ типом, отсортированно; nil у типа,
