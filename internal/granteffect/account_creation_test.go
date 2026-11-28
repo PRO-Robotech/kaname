@@ -209,6 +209,7 @@ func TestAccountOwnerScopeSelfExactEffectsAndWorkBudget(t *testing.T) {
 	b.Role.Lifecycle.State = domain.RoleLifecycleDeclared
 	b.Role.Permissions, err = domain.CompileRules(b.Role.Rules)
 	require.NoError(t, err)
+	b.Recipient.ID = "usr-owner"
 	b.Subjects = []domain.Subject{b.Recipient}
 	account := domain.MirrorObject{
 		ObjectType: domain.ScopeTypeAccountDotted, ObjectID: b.Scope.ID,
@@ -243,7 +244,7 @@ func TestAccountOwnerScopeSelfExactEffectsAndWorkBudget(t *testing.T) {
 		}
 		work := NewProofBudget()
 		proof := bundle.ProveAccountOwnerScopeSelf(b, materialized, account, b.Recipient, tuple, work)
-		require.Equal(t, grantcoverage.Proved, proof.Status)
+		require.Equal(t, grantcoverage.Proved, proof.Status, "capability version %d, proof: %+v", version, proof)
 		require.Greater(t, work.remaining, fullWork.remaining)
 		tight := &ProofBudget{remaining: MaxSteps - work.remaining - 1}
 		proof = bundle.ProveAccountOwnerScopeSelf(b, materialized, account, b.Recipient, tuple, tight)
