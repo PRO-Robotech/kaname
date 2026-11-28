@@ -79,10 +79,14 @@ func scopedGroupLifecycleBinding(t *testing.T, r protocolRig, scope domain.Scope
 // the actor's ordinary coverage can be considered.
 func groupMetadataEditorBinding(t *testing.T, r protocolRig, uid string, name domain.RoleName, verbs ...string) domain.AccessBindingID {
 	t.Helper()
-	rules := domain.Rules{
+	return seedAccountMetadataAuthorizer(t, r, uid, name, domain.Rules{
 		{Module: "iam", Resources: []string{"group"}, Verbs: verbs},
 		{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"create"}},
-	}
+	})
+}
+
+func seedAccountMetadataAuthorizer(t *testing.T, r protocolRig, uid string, name domain.RoleName, rules domain.Rules) domain.AccessBindingID {
+	t.Helper()
 	projection, err := rolePolicyCatalog(t, r).Facts().ProjectGrantRules(rules, domain.TenantPolicy())
 	require.NoError(t, err)
 	w, err := lifecycleOwner(r).Writer(r.ctx)
