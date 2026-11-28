@@ -182,10 +182,10 @@ func (r orphanMirrorReader) listOrphanMirrorRows(ctx context.Context, limit int,
 	return out, nil
 }
 
-// Edges use the model type, while a live external mirror uses the catalog
-// dotted type. The fallback keeps legacy mirror keys stored in model form.
-const orphanMirrorEdgeTypeSQL = `COALESCE((SELECT c.object_type FROM ONLY kaname.catalog_resource c
- WHERE c.dotted=m.object_type AND c.live),m.object_type)`
+// A mirror stores the dotted catalog type. Its edges use the associated
+// model type for a live catalog entry.
+const orphanMirrorEdgeTypeSQL = `(SELECT c.object_type FROM ONLY kaname.catalog_resource c
+ WHERE c.dotted=m.object_type AND c.live)`
 
 // ForOwnerRepair returns the same census with repair enabled for the genuine
 // migration-owner login. Startup obtains neither this adapter nor its writer.
@@ -228,11 +228,6 @@ func (r orphanMirrorOwnerSession) RepairMirrorParentFromChain(ctx context.Contex
 		return false, err
 	}
 	switch phase {
-	case "uninitialized":
-		// Keep the compatibility barrier ahead of the registration writer lock.
-		if _, err := tx.Exec(ctx, `SELECT kaname.authority_protocol_attestation()`); err != nil {
-			return false, err
-		}
 	case "prepared", "active":
 		enter := `SELECT kaname.authority_protocol_enter_typed_v2(
  'global',ARRAY[]::text[],'[]'::jsonb,'resource',$1,$2,$3,'participant')`

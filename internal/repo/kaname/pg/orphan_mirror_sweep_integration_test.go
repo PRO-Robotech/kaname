@@ -51,6 +51,7 @@ import (
 	"github.com/PRO-Robotech/corelib/pgtest"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
 )
@@ -153,14 +154,24 @@ func TestOrphanMirrorSweep_01_NamesTheOrphanAndRepairsItFromTheChain(t *testing.
 	pgtest.ClosePoolAtEnd(t, pool)
 
 	// сирота: колонки пусты, но владелец прислал цепь предков ⇒ ПОЧИНИМА
-	insertMirrorRow(t, ctx, pool, "vpc_network", "net-orphan-01", "", "")
-	insertParentEdge(t, ctx, pool, "vpc_network", "net-orphan-01", "project", "prj-from-chain", 1)
-	insertParentEdge(t, ctx, pool, "vpc_network", "net-orphan-01", "account", "acc-from-chain", 2)
+	chainAccount, chainProject := seedAccountProjectForMirror(t, ctx, pool, "from-chain")
+	insertMirrorRow(t, ctx, pool, "vpc.network", "net-orphan-01", "", "")
+	insertParentEdge(t, ctx, pool, "vpc_network", "net-orphan-01", "project", chainProject, 1)
+	insertParentEdge(t, ctx, pool, "vpc_network", "net-orphan-01", "account", chainAccount, 2)
 
 	// положительный контроль: строка С родителем — проход её не трогает
-	insertMirrorRow(t, ctx, pool, "vpc_network", "net-healthy-01", "prj-healthy", "acc-healthy")
+	insertMirrorRow(t, ctx, pool, "vpc.network", "net-healthy-01", "prj-healthy", "acc-healthy")
 
-	res, err := newOrphanMirrorSweeper(t, pool).RunOnce(ctx)
+	sweeper := newOrphanMirrorSweeper(t, pool)
+	denied, err := sweeper.RunOnce(ctx)
+	require.ErrorContains(t, err, kaname.ErrSemanticIdentityUnavailable.Error())
+	require.Zero(t, denied.Repaired)
+	project, account := mirrorParents(t, ctx, pool, "vpc.network", "net-orphan-01")
+	require.Empty(t, project)
+	require.Empty(t, account)
+	require.NoError(t, kanamepg.New(pool, nil).PrepareAuthorityBundle(ctx, semanticBundleDB(t, ctx, pool)))
+
+	res, err := sweeper.RunOnce(ctx)
 	require.NoError(t, err)
 	t.Log(res.Census())
 
@@ -172,12 +183,12 @@ func TestOrphanMirrorSweep_01_NamesTheOrphanAndRepairsItFromTheChain(t *testing.
 	assert.Empty(t, res.LeftToOwner, "чинить владельцу нечего: цепь была")
 
 	// починка привела строку К ФАКТУ, а не к выдуманному родителю
-	project, account := mirrorParents(t, ctx, pool, "vpc_network", "net-orphan-01")
-	assert.Equal(t, "prj-from-chain", project, "проект выведен из ЦЕПИ, а не придуман")
-	assert.Equal(t, "acc-from-chain", account, "аккаунт выведен из ЦЕПИ, а не придуман")
+	project, account = mirrorParents(t, ctx, pool, "vpc.network", "net-orphan-01")
+	assert.Equal(t, chainProject, project, "проект выведен из ЦЕПИ, а не придуман")
+	assert.Equal(t, chainAccount, account, "аккаунт выведен из ЦЕПИ, а не придуман")
 
 	// положительный контроль не тронут ни одним оператором
-	hp, ha := mirrorParents(t, ctx, pool, "vpc_network", "net-healthy-01")
+	hp, ha := mirrorParents(t, ctx, pool, "vpc.network", "net-healthy-01")
 	assert.Equal(t, "prj-healthy", hp, "здоровая строка не тронута")
 	assert.Equal(t, "acc-healthy", ha, "здоровая строка не тронута")
 }
@@ -198,7 +209,7 @@ func TestOrphanMirrorSweep_02_RowWithoutAChainIsLeftToTheOwner(t *testing.T) {
 	require.NoError(t, err)
 	pgtest.ClosePoolAtEnd(t, pool)
 
-	insertMirrorRow(t, ctx, pool, "vpc_network", "net-orphan-02", "", "")
+	insertMirrorRow(t, ctx, pool, "vpc.network", "net-orphan-02", "", "")
 
 	res, err := newOrphanMirrorSweeper(t, pool).RunOnce(ctx)
 	require.NoError(t, err)
@@ -207,11 +218,11 @@ func TestOrphanMirrorSweep_02_RowWithoutAChainIsLeftToTheOwner(t *testing.T) {
 	assert.Equal(t, 1, res.Orphans, "сирота найдена")
 	assert.Equal(t, 0, res.Repaired, "чинить не из чего — цепи нет")
 	require.Len(t, res.LeftToOwner, 1, "строка НАЗВАНА, а не проглочена")
-	assert.Equal(t, "vpc_network:net-orphan-02", res.LeftToOwner[0].String(),
+	assert.Equal(t, "vpc.network:net-orphan-02", res.LeftToOwner[0].String(),
 		"названа КООРДИНАТОЙ: без неё оператор не знает, что перерегистрировать")
 
 	// Родитель НЕ выдуман: колонки остались пусты.
-	project, account := mirrorParents(t, ctx, pool, "vpc_network", "net-orphan-02")
+	project, account := mirrorParents(t, ctx, pool, "vpc.network", "net-orphan-02")
 	assert.Empty(t, project, "родитель не выдуман")
 	assert.Empty(t, account, "родитель не выдуман")
 }
@@ -231,7 +242,7 @@ func TestOrphanMirrorSweep_03_RowWithProjectOnlyIsNotAnOrphan(t *testing.T) {
 	pgtest.ClosePoolAtEnd(t, pool)
 
 	_, prjID := seedAccountProjectForMirror(t, ctx, pool, "om03")
-	insertMirrorRow(t, ctx, pool, "vpc_network", "net-project-only-03", prjID, "")
+	insertMirrorRow(t, ctx, pool, "vpc.network", "net-project-only-03", prjID, "")
 
 	res, err := newOrphanMirrorSweeper(t, pool).RunOnce(ctx)
 	require.NoError(t, err)
@@ -263,7 +274,7 @@ func TestOrphanMirrorSweep_04_RowWithAccountOnlyIsNotAnOrphan(t *testing.T) {
 	pgtest.ClosePoolAtEnd(t, pool)
 
 	accID, _ := seedAccountProjectForMirror(t, ctx, pool, "om04")
-	insertMirrorRow(t, ctx, pool, "vpc_network", "net-account-only-04", "", accID)
+	insertMirrorRow(t, ctx, pool, "vpc.network", "net-account-only-04", "", accID)
 
 	res, err := newOrphanMirrorSweeper(t, pool).RunOnce(ctx)
 	require.NoError(t, err)
@@ -290,8 +301,10 @@ func TestOrphanMirrorSweep_05_RepairIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	pgtest.ClosePoolAtEnd(t, pool)
 
-	insertMirrorRow(t, ctx, pool, "vpc_network", "net-orphan-05", "", "")
-	insertParentEdge(t, ctx, pool, "vpc_network", "net-orphan-05", "project", "prj-idem", 1)
+	_, chainProject := seedAccountProjectForMirror(t, ctx, pool, "idem")
+	insertMirrorRow(t, ctx, pool, "vpc.network", "net-orphan-05", "", "")
+	insertParentEdge(t, ctx, pool, "vpc_network", "net-orphan-05", "project", chainProject, 1)
+	require.NoError(t, kanamepg.New(pool, nil).PrepareAuthorityBundle(ctx, semanticBundleDB(t, ctx, pool)))
 
 	sweeper := newOrphanMirrorSweeper(t, pool)
 
@@ -308,8 +321,8 @@ func TestOrphanMirrorSweep_05_RepairIsIdempotent(t *testing.T) {
 	assert.Equal(t, 0, second.Repaired, "повтор НЕ засчитывает вторую починку")
 	assert.Empty(t, second.LeftToOwner)
 
-	project, _ := mirrorParents(t, ctx, pool, "vpc_network", "net-orphan-05")
-	assert.Equal(t, "prj-idem", project, "значение не сдвинулось от повтора")
+	project, _ := mirrorParents(t, ctx, pool, "vpc.network", "net-orphan-05")
+	assert.Equal(t, chainProject, project, "значение не сдвинулось от повтора")
 }
 
 func TestOrphanMirrorSweepProtectedStartupNeedsOwnerRepair(t *testing.T) {
