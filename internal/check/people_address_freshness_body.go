@@ -14,9 +14,13 @@ import (
 )
 
 const peopleFreshnessPredecessor = "_authority_metadata_access_label_freshness_v1"
+const peopleFreshnessFunction = "_authority_metadata_user_access_label_freshness_v1"
+const peopleFreshnessRoutine = peopleRowsSchema + "." + peopleFreshnessFunction
+const peopleFreshnessMigration = MigrationsDirRel + "/" + migrations.RegistryDeliveryFile
 
-const peopleFreshnessCreate = `CREATE FUNCTION kaname._authority_metadata_user_access_label_freshness_v1() RETURNS trigger LANGUAGE plpgsql
+const peopleFreshnessCreate = `CREATE FUNCTION ` + peopleFreshnessRoutine + `() RETURNS trigger LANGUAGE plpgsql
         VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS `
+const peopleFreshnessExecute = "EXECUTE format('"
 
 // The installation guards bind the exact source bytes before and after the
 // edits. Match the guard and its use of the same src in format's sole argument.
@@ -44,7 +48,7 @@ BEGIN
 		regexp.QuoteMeta(`' THEN
         RAISE EXCEPTION 'user freshness installation body differs' USING ERRCODE='55000';
     END IF;
-    EXECUTE format('`+peopleFreshnessCreate+`%L',src);
+    `+peopleFreshnessExecute+peopleFreshnessCreate+`%L',src);
 END;
 $freshness$;`))
 
@@ -98,7 +102,7 @@ func installedPeopleFreshness(src string, tokens []sqlTok) (int, string, bool) {
 	if body == "" || strings.Contains(body, delimiter) {
 		return 0, "", false
 	}
-	return at + strings.LastIndex(definition[0], "EXECUTE format("), peopleFreshnessCreate + delimiter + body + delimiter + ";", true
+	return at + strings.LastIndex(definition[0], peopleFreshnessExecute), peopleFreshnessCreate + delimiter + body + delimiter + ";", true
 }
 
 // Only an actual DO statement witnesses installation. The same text inside a

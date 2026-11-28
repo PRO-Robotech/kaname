@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/platformtree"
 )
 
@@ -173,6 +174,53 @@ func judgeNewMigration(t *testing.T, body string) ([]string, check.PeopleAddress
 		peopleMigrationAnchorRel: peopleMigrationAnchor,
 		injectedMigrationRel:     body,
 	}))
+}
+
+func TestPeopleAddressFreshnessRequiresTheUniqueStagedUpDefinition(t *testing.T) {
+	t.Parallel()
+	const rel = check.MigrationsDirRel + "/" + migrations.RegistryDeliveryFile
+	corpus := withGoAnchor(nil)
+	for path, body := range peopleAddressCorpus(t) {
+		if check.IsMigrationFile(path) {
+			corpus[path] = body
+		}
+	}
+	src := corpus[rel]
+	const trigger = "CREATE TRIGGER access_labels_000_commit_freshness AFTER UPDATE ON kaname.users"
+	coordinate := fmt.Sprintf("%s:%d ", rel, lineOf(t, src, trigger))
+	control, census := judgePeople(t, corpus)
+	if len(control) != 0 || census.Migrations.Routines == 0 || census.Migrations.TriggersOverPeople == 0 {
+		t.Fatalf("exact Up installation must settle the original census: %v; %s", control, census)
+	}
+
+	wrongDigest := mutateIn(t, rel, src, "TG_TABLE_NAME<>'users'", "TG_TABLE_NAME<>'accounts'")
+	const benign = `._authority_metadata_user_access_label_freshness_v1()
+RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$;
+`
+	for _, tc := range []struct {
+		name, src, otherMigration string
+	}{
+		{"foreign schema cannot replace a failed proof", wrongDigest,
+			"CREATE FUNCTION another_schema" + benign},
+		{"Down declaration cannot replace a failed proof", wrongDigest +
+			"\nCREATE OR REPLACE FUNCTION kaname" + benign, ""},
+		{"Down declaration competes with a verified Up proof", src +
+			"\nCREATE OR REPLACE FUNCTION kaname" + benign, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			corpus[rel] = tc.src
+			if tc.otherMigration != "" {
+				corpus[injectedMigrationRel] = tc.otherMigration
+				defer delete(corpus, injectedMigrationRel)
+			}
+			findings, census := judgePeople(t, corpus)
+			if len(findings) != 1 || len(census.Writers) != 0 || len(census.Undecided) != 1 ||
+				!strings.HasPrefix(census.Undecided[0], coordinate) ||
+				!strings.Contains(census.Undecided[0], "единственное подтверждённое объявление") {
+				t.Fatalf("expected one unresolved proof at the original trigger: %v; %s", findings, census)
+			}
+		})
+	}
 }
 
 // TestPeopleAddressMigrationInjection_EveryLawfulFormIsFound — каждая законная
