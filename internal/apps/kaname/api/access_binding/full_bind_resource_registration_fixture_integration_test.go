@@ -71,7 +71,21 @@ func fbSeedFirstRegistrationAuthority(t *testing.T, ctx context.Context, owner *
 	for _, fact := range facts {
 		tuples = append(tuples, service.RelationTuple{User: fact.User, Relation: fact.Relation, Object: fact.Object})
 	}
+	fbSeedRegistrationProducerGrant(t, ctx, owner, grantedBy, tuples)
 
+	for _, fact := range facts {
+		var canonical bool
+		require.NoError(t, owner.QueryRow(ctx, `
+			SELECT count(*) = 1 AND bool_and(subject = $3 AND condition_name = '' AND condition_params = '{}'::jsonb)
+			FROM ONLY kaname.relation_fact WHERE object_type = 'project' AND object_id = $1 AND relation = $2`,
+			string(project.ID), fact.Relation, fact.User).Scan(&canonical))
+		require.Truef(t, canonical, "FB09: канонический факт %s#%s@%s", fact.Object, fact.Relation, fact.User)
+	}
+}
+
+// Для доказательства Grant нужны запись о выдаче и соответствующий системный факт.
+func fbSeedRegistrationProducerGrant(t *testing.T, ctx context.Context, owner *pgxpool.Pool, grantedBy domain.UserID, tuples []service.RelationTuple) {
+	t.Helper()
 	subject := domain.SubjectID(authzguard.ServiceAccountIDForService("probemod"))
 	tx, err := owner.Begin(ctx)
 	require.NoError(t, err)
@@ -86,15 +100,6 @@ func fbSeedFirstRegistrationAuthority(t *testing.T, ctx context.Context, owner *
 	})
 	require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(ctx, tx, tuples))
 	require.NoError(t, tx.Commit(ctx))
-
-	for _, fact := range facts {
-		var canonical bool
-		require.NoError(t, owner.QueryRow(ctx, `
-			SELECT count(*) = 1 AND bool_and(subject = $3 AND condition_name = '' AND condition_params = '{}'::jsonb)
-			FROM ONLY kaname.relation_fact WHERE object_type = 'project' AND object_id = $1 AND relation = $2`,
-			string(project.ID), fact.Relation, fact.User).Scan(&canonical))
-		require.Truef(t, canonical, "FB09: канонический факт %s#%s@%s", fact.Object, fact.Relation, fact.User)
-	}
 }
 
 func fbOpenAuthorityLogin(t *testing.T, ctx context.Context, owner *pgxpool.Pool, pairedRuntime string) *pgxpool.Pool {
@@ -134,9 +139,9 @@ func fbOpenAuthorityLogin(t *testing.T, ctx context.Context, owner *pgxpool.Pool
 	return pool
 }
 
-// FB09 получает отдельный SQL LOGIN с конечным набором прав для первой
-// регистрации. У соединения собственный контракт на тот же bundle.
-func fbInstallFirstRegistration(t *testing.T, ctx context.Context, owner, runtime *pgxpool.Pool, shared *kanamepg.Repository, bundle *granteffect.Bundle, runner *kanamepg.ResourceDecisionRunner) *kanamepg.ResourceDecisionRunner {
+// Обособленный SQL LOGIN получает конечный набор прав и собственный
+// контракт на тот же bundle.
+func fbRegistrationRoleWriters(t *testing.T, ctx context.Context, owner, runtime *pgxpool.Pool, shared *kanamepg.Repository, bundle *granteffect.Bundle) *kanamepg.RolePolicyWriters {
 	t.Helper()
 	enrolledPool := fbOpenAuthorityLogin(t, ctx, owner, runtime.Config().ConnConfig.User)
 	var writable bool
@@ -151,6 +156,12 @@ func fbInstallFirstRegistration(t *testing.T, ctx context.Context, owner, runtim
 	require.NoError(t, err)
 	role, err := kanamepg.NewRolePolicyWriters(ctx, shared, enrolled, bundle)
 	require.NoError(t, err)
+	return role
+}
+
+func fbInstallFirstRegistration(t *testing.T, ctx context.Context, owner, runtime *pgxpool.Pool, shared *kanamepg.Repository, bundle *granteffect.Bundle, runner *kanamepg.ResourceDecisionRunner) *kanamepg.ResourceDecisionRunner {
+	t.Helper()
+	role := fbRegistrationRoleWriters(t, ctx, owner, runtime, shared, bundle)
 	installed, err := runner.WithInstalledFirstRegistration(ctx, role)
 	require.NoError(t, err)
 	require.True(t, installed.CanRegisterInitialAccessLabels())
