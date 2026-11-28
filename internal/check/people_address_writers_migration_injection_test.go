@@ -179,20 +179,21 @@ func judgeNewMigration(t *testing.T, body string) ([]string, check.PeopleAddress
 func TestPeopleAddressFreshnessRequiresTheUniqueStagedUpDefinition(t *testing.T) {
 	t.Parallel()
 	const rel = check.MigrationsDirRel + "/" + migrations.RegistryDeliveryFile
-	corpus := withGoAnchor(nil)
-	for path, body := range peopleAddressCorpus(t) {
-		if check.IsMigrationFile(path) {
-			corpus[path] = body
-		}
-	}
-	src := corpus[rel]
+	fullCorpus := peopleAddressCorpus(t)
+	src := fullCorpus[rel]
 	const trigger = "CREATE TRIGGER access_labels_000_commit_freshness AFTER UPDATE ON kaname.users"
 	coordinate := fmt.Sprintf("%s:%d ", rel, lineOf(t, src, trigger))
-	control, census := judgePeople(t, corpus)
+	control, census := judgePeople(t, fullCorpus)
 	if len(control) != 0 || census.Migrations.Routines == 0 || census.Migrations.TriggersOverPeople == 0 {
 		t.Fatalf("exact Up installation must settle the original census: %v; %s", control, census)
 	}
 
+	corpus := withGoAnchor(nil)
+	for path, body := range fullCorpus {
+		if check.IsMigrationFile(path) {
+			corpus[path] = body
+		}
+	}
 	wrongDigest := mutateIn(t, rel, src, "TG_TABLE_NAME<>'users'", "TG_TABLE_NAME<>'accounts'")
 	const benign = `._authority_metadata_user_access_label_freshness_v1()
 RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$;

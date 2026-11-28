@@ -266,7 +266,10 @@ func (sc *peopleScan) collect(p *peopleText, half *PeopleAddressHalf, rel string
 	for _, name := range p.declared {
 		sc.declared[name] = true
 	}
-	sc.freshnessCreates += len(p.freshnessCreates)
+	if migration {
+		// Only definitions in migrations can compete with the staged Up body.
+		sc.freshnessCreates += len(p.freshnessCreates)
+	}
 	half.add(p)
 }
 
