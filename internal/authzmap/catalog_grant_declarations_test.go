@@ -54,6 +54,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/manifest/roleexport"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/platformtree"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -75,6 +76,8 @@ type catalogGrantDeclaration struct {
 	effect              grantpolicy.CatalogEffect
 	direction           grantpolicy.CatalogDirection
 	requiresCheck       bool
+	bindingCreation     *grantpolicy.FullBindingCreationGrantPlan
+	protectedCreation   grantpolicy.BindingCreationGrantChecks
 	withdrawalAuthority grantpolicy.WithdrawalAuthority
 	fullMethod          string
 	catalogCoordinate   catalogGrantVerb
@@ -92,9 +95,9 @@ type catalogGrantCensus struct {
 const invalidCatalogGrantCheckRoute = "объявленная проверка не подтверждена точным RPC каталога и действующим маршрутом авторизации"
 
 // judgeCatalogGrantDeclarations сверяет весь переданный каталог с декларациями.
-// Тип эффекта и наличие проверки поступают от владельцев исполняемых операций.
-// Для глагола с несколькими вариантами requiresCheck означает, что проверка
-// обязательна во всех вариантах, меняющих держателей или ярус.
+// Тип эффекта и проверки поступают от владельцев исполняемых операций.
+// AccessBinding.Create предъявляет отдельные исполняемые проверки для каждой
+// покрытой фазы FULL и Gen1. Для остальных RPC сохраняется requiresCheck.
 func judgeCatalogGrantDeclarations(verbs []catalogGrantVerb, declarations []catalogGrantDeclaration) catalogGrantCensus {
 	census := catalogGrantCensus{}
 	add := func(v catalogGrantVerb, finding string) {
@@ -137,8 +140,19 @@ func judgeCatalogGrantDeclarations(verbs []catalogGrantVerb, declarations []cata
 		if declaration.withdrawalAuthority != grantpolicy.NoWithdrawalAuthority && !withdrawal {
 			add(verb, "полномочие чистого отзыва не подтверждено для RPC, координаты, эффекта и действующей авторизации")
 		}
-		if declaration.requiresCheck && !catalogGrantCheckValid(declaration) {
-			add(verb, invalidCatalogGrantCheckRoute)
+		bindingCreation := declaration.fullMethod == iamv1.AccessBindingService_Create_FullMethodName ||
+			declaration.coordinate == (catalogGrantVerb{"iam", "accessBinding", "create"})
+		checkDeclared := declaration.requiresCheck || bindingCreation || declaration.bindingCreation != nil
+		if checkDeclared {
+			if !catalogGrantCheckValid(declaration) {
+				add(verb, invalidCatalogGrantCheckRoute)
+			} else if bindingCreation {
+				for _, finding := range missingCatalogBindingCreationChecks(declaration) {
+					add(verb, finding)
+				}
+			} else if declaration.bindingCreation != nil {
+				add(verb, "план проверок AccessBinding.Create относится к другому RPC")
+			}
 		}
 		switch declaration.effect {
 		case grantpolicy.UnchangedAccess, grantpolicy.AuthorityInput:
@@ -149,7 +163,7 @@ func judgeCatalogGrantDeclarations(verbs []catalogGrantVerb, declarations []cata
 			// Чистый отзыв остаётся в M: полномочие меняет основание допуска,
 			// но не факт изменения держателей или яруса.
 			census.changing++
-			if !declaration.requiresCheck && !withdrawal {
+			if !checkDeclared && !withdrawal {
 				add(verb, "нет обязательной проверки права выдавать или подтверждённого полномочия чистого отзыва")
 			}
 		default:
@@ -162,6 +176,31 @@ func judgeCatalogGrantDeclarations(verbs []catalogGrantVerb, declarations []cata
 		}
 	}
 	return census
+}
+
+func missingCatalogBindingCreationChecks(d catalogGrantDeclaration) []string {
+	var plan grantpolicy.FullBindingCreationGrantPlan
+	if d.bindingCreation != nil {
+		plan = *d.bindingCreation
+	}
+	var missing []string
+	for _, variant := range []struct {
+		name   string
+		mode   grantpolicy.BindingCreationGrantMode
+		checks grantpolicy.BindingCreationGrantChecks
+	}{
+		{"FULL direct", grantpolicy.FullDirectBindingCreation, plan.Direct},
+		{"FULL delegated", grantpolicy.FullDelegatedBindingCreation, plan.Delegated},
+		{"Gen1 protected", grantpolicy.Gen1ProtectedBindingCreation, d.protectedCreation},
+	} {
+		if !variant.checks.Admission.Covers(variant.mode, grantpolicy.BindingCreationAdmission) {
+			missing = append(missing, "нет исполняемой проверки Grant при приёме "+variant.name)
+		}
+		if !variant.checks.Write.Covers(variant.mode, grantpolicy.BindingCreationWrite) {
+			missing = append(missing, "нет исполняемой проверки Grant перед записью "+variant.name)
+		}
+	}
+	return missing
 }
 
 // validCatalogWithdrawal не выводит исключение из имени глагола или направления.
@@ -365,6 +404,9 @@ func catalogGrantCheckValid(d catalogGrantDeclaration) bool {
 	var request any
 	direction := grantpolicy.ExpandsOrMixesAccess
 	switch d.fullMethod {
+	case iamv1.AccessBindingService_Create_FullMethodName:
+		return d.coordinate == (catalogGrantVerb{"iam", "accessBinding", "create"}) &&
+			d.effect == grantpolicy.ChangesHoldersAndTier && d.direction == direction && d.dispatchReason == "HANDLER_DECIDES"
 	case iamv1.InternalInteractiveClientService_Create_FullMethodName:
 		action, request = "create", &iamv1.CreateInteractiveClientRequest{}
 	case iamv1.InternalInteractiveClientService_Update_FullMethodName:
@@ -373,7 +415,8 @@ func catalogGrantCheckValid(d catalogGrantDeclaration) bool {
 		action, request = "delete", &iamv1.DeleteInteractiveClientRequest{}
 		direction = grantpolicy.WithdrawsAccess
 	default:
-		return d.coordinate.module != "iam" || d.coordinate.resource != "interactiveClient"
+		return d.coordinate != (catalogGrantVerb{"iam", "accessBinding", "create"}) &&
+			(d.coordinate.module != "iam" || d.coordinate.resource != "interactiveClient")
 	}
 	a := d.contract.Annotations
 	if d.coordinate != (catalogGrantVerb{"iam", "interactiveClient", "internal" + action}) ||
@@ -707,12 +750,61 @@ func TestCatalogGrantBindingCreateJoinsProduction(t *testing.T) {
 	coordinate, exists := inventory.methods[strings.TrimPrefix(declaration.FullMethod, "/")]
 	require.True(t, exists, "Create должен иметь каталожную строку собственного RPC")
 	require.Contains(t, inventory.manifestRows, coordinate, "Create должен иметь строку глагола в IAM-манифесте")
-	census := judgeCatalogGrantDeclarations([]catalogGrantVerb{coordinate}, []catalogGrantDeclaration{
-		catalogGrantDeclarationOf(t, inventory, declaration),
-	})
+	d := catalogGrantDeclarationOf(t, inventory, declaration)
+	require.False(t, d.requiresCheck)
+	judge := func(d catalogGrantDeclaration) catalogGrantCensus {
+		return judgeCatalogGrantDeclarations([]catalogGrantVerb{coordinate}, []catalogGrantDeclaration{d})
+	}
+	census := judge(d)
 	require.Equal(t, 1, census.examined)
 	require.Equal(t, 1, census.changing)
 	require.Empty(t, census.findings)
+
+	for _, tc := range []struct {
+		name string
+		edit func(*catalogGrantDeclaration)
+		want []string
+	}{
+		{"legacy flag cannot replace FULL plan", func(d *catalogGrantDeclaration) {
+			d.requiresCheck = true
+			d.bindingCreation = nil
+		}, []string{
+			"нет исполняемой проверки Grant при приёме FULL direct",
+			"нет исполняемой проверки Grant перед записью FULL direct",
+			"нет исполняемой проверки Grant при приёме FULL delegated",
+			"нет исполняемой проверки Grant перед записью FULL delegated",
+		}},
+		{"missing FULL direct admission", func(d *catalogGrantDeclaration) {
+			d.bindingCreation.Direct.Admission = grantpolicy.BindingCreationGrantGate{}
+		}, []string{"нет исполняемой проверки Grant при приёме FULL direct"}},
+		{"wrong FULL worker gate", func(d *catalogGrantDeclaration) {
+			d.bindingCreation.Delegated.Write = d.bindingCreation.Direct.Write
+		}, []string{"нет исполняемой проверки Grant перед записью FULL delegated"}},
+		{"wrong phase", func(d *catalogGrantDeclaration) {
+			d.bindingCreation.Delegated.Admission = d.bindingCreation.Delegated.Write
+		}, []string{"нет исполняемой проверки Grant при приёме FULL delegated"}},
+		{"missing signed command gate", func(d *catalogGrantDeclaration) {
+			d.protectedCreation.Write = grantpolicy.BindingCreationGrantGate{}
+		}, []string{"нет исполняемой проверки Grant перед записью Gen1 protected"}},
+		{"FULL gates cannot replace signed command", func(d *catalogGrantDeclaration) {
+			d.protectedCreation = d.bindingCreation.Direct
+		}, []string{
+			"нет исполняемой проверки Grant при приёме Gen1 protected",
+			"нет исполняемой проверки Grant перед записью Gen1 protected",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := d
+			plan := *d.bindingCreation
+			changed.bindingCreation = &plan
+			tc.edit(&changed)
+			findings := make([]string, 0, len(tc.want))
+			for _, want := range tc.want {
+				findings = append(findings, coordinate.String()+": "+want)
+			}
+			require.Equal(t, findings, judge(changed).findings)
+		})
+	}
 }
 
 func TestCatalogGrantBindingUpdateJoinsProduction(t *testing.T) {
@@ -820,11 +912,18 @@ func catalogGrantDeclarationOf(t *testing.T, inventory catalogGrantInventory, ow
 	if exists {
 		dispatchMethod = owner.FullMethod
 	}
+	var protectedCreation grantpolicy.BindingCreationGrantChecks
+	if owner.FullMethod == iamv1.AccessBindingService_Create_FullMethodName {
+		// Собственный источник Gen1: эти проверки вызывает подписанная команда.
+		protectedCreation = pg.ProtectedBindingCreationGrantProof()
+	}
 	return catalogGrantDeclaration{
 		coordinate:          coordinate,
 		effect:              owner.Effect,
 		direction:           owner.Direction,
 		requiresCheck:       owner.RequiresCheck,
+		bindingCreation:     owner.BindingCreation,
+		protectedCreation:   protectedCreation,
 		withdrawalAuthority: owner.WithdrawalAuthority,
 		fullMethod:          owner.FullMethod,
 		catalogCoordinate:   inventory.methods[strings.TrimPrefix(owner.FullMethod, "/")],

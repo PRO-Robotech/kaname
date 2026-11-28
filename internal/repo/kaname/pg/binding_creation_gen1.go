@@ -14,7 +14,6 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
-	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -26,6 +25,13 @@ import (
 // execute the fixed Binding.Create command.
 type EnrolledBindingCreation struct {
 	seat *EnrolledBindingMetadataWriter
+}
+
+var protectedBindingCreationGrant = grantpolicy.NewProtectedBindingCreationGrant()
+
+// ProtectedBindingCreationGrantProof returns the gates used by the signed command.
+func ProtectedBindingCreationGrantProof() grantpolicy.BindingCreationGrantChecks {
+	return protectedBindingCreationGrant
 }
 
 func NewEnrolledBindingCreation(ctx context.Context, seat *EnrolledBindingMetadataWriter) (*EnrolledBindingCreation, error) {
@@ -178,14 +184,11 @@ func (e *enrolledBindingCreateAttempt) reserve(ctx context.Context, w *authority
 
 func (e *enrolledBindingCreateAttempt) apply(ctx context.Context, tx pgx.Tx, w kaname.SemanticAuthorityWriter, b domain.AccessBinding,
 	role domain.Role, actor domain.Subject, checkOnly bool) error {
-	if err := grantpolicy.RequireBinding(ctx, w, actor, granteffect.Binding{
-		SourceID: string(b.ID), Role: role, Scope: domain.ScopeAnchor{Type: string(b.ResourceType), ID: b.ResourceID},
-		Target: b.Target, Subjects: b.Subjects, CapabilityVersion: 1,
-	}); err != nil {
-		return err
-	}
 	if checkOnly {
-		return nil
+		return protectedBindingCreationGrant.Admission.Require(ctx, w, actor, b, role)
+	}
+	if err := protectedBindingCreationGrant.Write.Require(ctx, w, actor, b, role); err != nil {
+		return err
 	}
 	at := w.AuthorityFence().DecisionAt()
 	if b.ExpiresAt != nil && !b.ExpiresAt.After(at) {

@@ -4,36 +4,22 @@
 package access_binding
 
 import (
-	"context"
-
-	"github.com/PRO-Robotech/kaname/internal/domain"
-	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
-	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
-// createGrantPolicy связывает объявление эффекта с проверками, которые
-// действительно используются при приёме и записи выдачи.
-var createGrantPolicy = struct {
-	legacy        func(*CreateAccessBindingUseCase, context.Context, string, string) error
-	full          func(context.Context, kaname.SemanticAuthorityWriter, domain.Subject, granteffect.Binding) error
-	fullDelegated func(context.Context, kaname.SemanticAuthorityWriter, domain.Subject, domain.AccessBinding, domain.Role) error
-}{
-	legacy:        (*CreateAccessBindingUseCase).requireGrantAuthority,
-	full:          grantpolicy.RequireBinding,
-	fullDelegated: requireDelegatedBindingDecision,
-}
+var createGrantPolicy = grantpolicy.NewFullBindingCreationGrantPlan(requireDelegatedBindingDecision)
 
-// CreateGrantDeclaration сообщает эффект публичной операции и наличие
-// проверок. Делегированный legacy-путь остаётся прямым вызовом внутри Execute,
-// под действующей проверкой списка вызывающих.
+// CreateGrantDeclaration сообщает эффект публичной операции и исполняемые
+// проверки FULL. Защищённая команда Gen1 предоставляет собственные проверки,
+// legacy-путь остаётся в контуре совместимости без типизированного доказательства.
 func CreateGrantDeclaration() grantpolicy.CatalogDeclaration {
+	plan := createGrantPolicy
 	return grantpolicy.CatalogDeclaration{
-		FullMethod: iamv1.AccessBindingService_Create_FullMethodName,
-		Effect:     grantpolicy.ChangesHoldersAndTier,
-		RequiresCheck: createGrantPolicy.legacy != nil &&
-			createGrantPolicy.full != nil && createGrantPolicy.fullDelegated != nil,
+		FullMethod:      iamv1.AccessBindingService_Create_FullMethodName,
+		Effect:          grantpolicy.ChangesHoldersAndTier,
+		Direction:       grantpolicy.ExpandsOrMixesAccess,
+		BindingCreation: &plan,
 	}
 }
 

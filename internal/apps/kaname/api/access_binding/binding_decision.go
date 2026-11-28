@@ -12,7 +12,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
-	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -87,9 +86,6 @@ func bindingDecisionActor(ctx context.Context) (domain.Subject, error) {
 	}
 	return domain.Subject{Type: domain.SubjectType(typ), ID: domain.SubjectID(id)}, nil
 }
-func proposedBinding(b domain.AccessBinding, r domain.Role) granteffect.Binding {
-	return granteffect.Binding{SourceID: string(b.ID), Role: r, Scope: domain.ScopeAnchor{Type: string(b.ResourceType), ID: b.ResourceID}, Target: b.Target, Subjects: b.Subjects, CapabilityVersion: 1}
-}
 func bindingDecisionError(err error) error {
 	// Отказ не раскрывает путь решения: публичный контракт одинаков для
 	// отсутствующего источника и недостаточной authority (приёмка kaname#1034).
@@ -108,7 +104,7 @@ func (u *CreateAccessBindingUseCase) checkBindingDecision(ctx context.Context, b
 		return "", authzguard.PermissionDenied()
 	}
 	err = checker.RunBindingAuthorizationDecision(ctx, actor, b, true, false, buildSubjectsDecisionTuples, func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, r domain.Role) error {
-		return grantpolicy.RequireBinding(ctx, w, actor, proposedBinding(current, r))
+		return createGrantPolicy.Direct.Admission.Require(ctx, w, actor, current, r)
 	})
 	if err == nil {
 		return "", nil
@@ -123,7 +119,7 @@ func (u *CreateAccessBindingUseCase) checkBindingDecision(ctx context.Context, b
 	}
 	var captured domain.GrantDelegationID
 	err = runner.RunBindingAuthorizationDecision(ctx, actor, b, true, true, buildSubjectsDecisionTuples, func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, r domain.Role) error {
-		if err := requireDelegatedBindingDecision(ctx, w, actor, current, r); err != nil {
+		if err := createGrantPolicy.Delegated.Admission.Require(ctx, w, actor, current, r); err != nil {
 			return err
 		}
 		captured = current.DelegationID
@@ -149,14 +145,14 @@ func (u *CreateAccessBindingUseCase) doCreateDecision(ctx context.Context, b dom
 			if current.DelegationID != b.DelegationID || u.delegated == nil {
 				return authzguard.PermissionDenied()
 			}
-			if err := requireDelegatedBindingDecision(ctx, w, actor, current, r); err != nil {
+			if err := createGrantPolicy.Delegated.Write.Require(ctx, w, actor, current, r); err != nil {
 				return err
 			}
 		} else {
 			if current.DelegationID != "" {
 				return authzguard.PermissionDenied()
 			}
-			if err := grantpolicy.RequireBinding(ctx, w, actor, proposedBinding(current, r)); err != nil {
+			if err := createGrantPolicy.Direct.Write.Require(ctx, w, actor, current, r); err != nil {
 				return err
 			}
 		}

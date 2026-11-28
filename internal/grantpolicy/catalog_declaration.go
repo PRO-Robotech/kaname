@@ -94,6 +94,9 @@ type CatalogDeclaration struct {
 	Direction           CatalogDirection
 	RequiresCheck       bool
 	WithdrawalAuthority WithdrawalAuthority
+	// BindingCreation is the executable FULL plan for AccessBinding.Create.
+	// Other RPCs still use the RequiresCheck field.
+	BindingCreation *FullBindingCreationGrantPlan
 }
 
 // CatalogCapabilityDeclarations описывает управляющие координаты без своего
