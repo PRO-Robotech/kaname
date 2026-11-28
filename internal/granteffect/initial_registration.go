@@ -45,7 +45,7 @@ func (b *Bundle) CompileInitialRegistrationBinding(binding Binding, image Initia
 	if len(binding.Subjects) == 0 {
 		return b.compiler.initialRegistrationFailure("binding recipient census omitted")
 	}
-	return b.compiler.compileInitialRegistration(b.compiler.Compile(binding), image, nil)
+	return b.compiler.compileInitialRegistration(b.compiler.compileBinding(binding, nil, image.Root.Type), image, nil)
 }
 
 // CompileInitialRegistrationDirect вычисляет эффекты прямого источника,

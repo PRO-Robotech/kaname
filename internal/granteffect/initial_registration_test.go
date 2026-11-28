@@ -165,6 +165,76 @@ func TestInitialRegistrationSpecializesHeldBinding(t *testing.T) {
 	})
 }
 
+func TestInitialRegistrationSpecializesHeldPlatformOwnerWildcard(t *testing.T) {
+	rows := accountCreationRows()
+	rows.Live.Modules = append(rows.Live.Modules, "registry")
+	rows.Live.Resources = append(rows.Live.Resources, catalog.ResourceRow{
+		Module: "registry", Resource: "registries", ObjectType: "registry_registry",
+		ParentTypes: []string{"project"}, ParentNames: []string{"project"},
+	})
+	for _, verb := range []string{"get", "list", "create", "update", "delete"} {
+		rows.Live.Verbs = append(rows.Live.Verbs, catalog.VerbRow{Module: "registry", Resource: "registries", Verb: verb, PerObject: true})
+	}
+	bundle, err := NewBundle(t.Context(), authzmodel.DSL, rows, ProjectorVersion)
+	require.NoError(t, err)
+
+	root := domain.ResourceRef{Type: "registry.registries", ID: "registry-a"}
+	account, project := "acc-a", "prj-a"
+	toProject := authzmodel.EffectHop{From: "registry_registry", Pointer: "project", To: "project"}
+	toAccount := authzmodel.EffectHop{From: "project", Pointer: "account", To: "account"}
+	image := InitialRegistrationImage{
+		Root: root,
+		New:  domain.MirrorObject{ObjectType: root.Type, ObjectID: root.ID, ParentProjectID: project, ParentAccountIDs: []string{account}},
+		Ancestors: []RegistrationAncestor{
+			{Path: []authzmodel.EffectHop{toProject}, Object: domain.MirrorObject{
+				ObjectType: "iam.project", ObjectID: project, ParentProjectID: project, ParentAccountIDs: []string{account},
+			}},
+			{Path: []authzmodel.EffectHop{toProject, toAccount}, Object: domain.MirrorObject{
+				ObjectType: "iam.account", ObjectID: account, ParentAccountIDs: []string{account},
+			}},
+		},
+	}
+	wildcard := domain.Rule{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}
+	owner := binding()
+	owner.Role = domain.Role{ID: domain.OwnerRoleID, ClusterID: domain.ClusterSingletonID, IsSystem: true,
+		Permissions: domain.Permissions{"*.*.*.*"}, Rules: domain.Rules{wildcard},
+		Lifecycle: domain.RoleLifecycle{State: domain.RoleLifecycleDeclared}}
+	owner.Scope = domain.ScopeAnchor{Type: "account", ID: account}
+	owner.Subjects = []domain.Subject{owner.Recipient}
+	owner.CapabilityVersion = 0
+	whole := bundle.Compile(owner)
+	require.False(t, whole.Complete())
+	require.True(t, hasObligation(whole, "wildcard_type_producer"))
+
+	delta := completeMetadata(t, bundle.CompileInitialRegistrationBinding(owner, image))
+	require.Equal(t, bundle.Identity(), delta.Before.Identity())
+	require.Equal(t, bundle.Identity(), delta.After.Identity())
+	require.Empty(t, delta.Before.Effects())
+	var objectRead bool
+	for _, effect := range delta.After.Effects() {
+		require.Equal(t, owner.SourceID, effect.Provenance.SourceID)
+		require.Equal(t, owner.Role.ID, effect.Provenance.RoleID)
+		require.True(t, slices.ContainsFunc(effect.Constraints, func(c Constraint) bool {
+			return c.Type == "registry_registry" && c.Region.Objects.Kind == grantcoverage.ObjectIDs &&
+				slices.Equal(c.Region.Objects.IDs, []string{root.ID})
+		}), "effect must be confined to the new registry: %+v", effect)
+		objectRead = objectRead || (effect.Type == "registry_registry" &&
+			effect.Action == (grantcoverage.Action{Kind: grantcoverage.Verb, Name: "get"}) &&
+			effect.Provenance.AuthoredRuleFP == wildcard.Fingerprint())
+	}
+	require.True(t, objectRead, "missing current registry read effect from the owner rule")
+
+	module := owner
+	module.Role.ID, module.Role.OwnerModule = "rol-registry-module", "registry"
+	wildcard.Module = "registry"
+	module.Role.Rules = domain.Rules{wildcard}
+	module.Role.Permissions = domain.Permissions{"registry.*.*.*"}
+	rejected := bundle.CompileInitialRegistrationBinding(module, image)
+	require.False(t, rejected.Before.Complete())
+	require.False(t, rejected.After.Complete())
+	require.True(t, hasObligation(rejected.After, "wildcard_type_producer"))
+}
+
 func TestInitialRegistrationSpecializesDirectAndInheritedSources(t *testing.T) {
 	bundle, image := initialRegistrationFixture(t)
 	recipient := domain.Subject{Type: domain.SubjectTypeUser, ID: "user-a"}
