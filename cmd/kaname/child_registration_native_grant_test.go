@@ -78,6 +78,7 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 	effectBinding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": recipient.UserID(), "roleId": effectRole,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
+		"target": map[string]any{"allInScope": struct{}{}},
 	}, 0))
 	role := f.ridOperation(t, http.MethodPost, "/iam/v1/roles", f.operator.Bearer(), map[string]any{
 		"name":           "child_effect_issuer",
@@ -131,6 +132,7 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 	issuerBinding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": registrar.UserID(), "roleId": issuerRole.GetRoleId(),
 		"scopeType": "iam.account", "scopeId": f.tenantID,
+		"target": map[string]any{"allInScope": struct{}{}},
 	}, 0))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		check, cancel := context.WithTimeout(ctx, time.Second)
@@ -231,6 +233,7 @@ func requireNativeChildTenantCascadeGrant(t *testing.T, f *installationNativeWor
 	adminBinding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
 		"subjectType": "user", "subjectId": registrar.UserID(), "roleId": tenantRole,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
+		"target": map[string]any{"allInScope": struct{}{}},
 	}, 0))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		check, cancel := context.WithTimeout(ctx, time.Second)
