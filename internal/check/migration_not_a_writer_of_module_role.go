@@ -227,7 +227,11 @@ func walkMigrationRoleInserts(src string, toks []sqlTok, offset, depth int, proo
 }
 
 func visitMigrationRoleText(src string, offset, depth int, proof roleMigrationProof, visit func(string, bool)) {
-	if !sqlWordFold(src, "insert") && !sqlWordFold(src, "merge") && !sqlWordFold(src, "copy") && !strings.Contains(src, "\\") {
+	// A dollar tag can end immediately before the first SQL keyword. At
+	// this level the raw '$' is adjacent to that keyword, so identifier
+	// boundaries must come from the lexer after unpacking the literal.
+	text := sqlFoldASCII(src)
+	if !strings.Contains(text, "insert") && !strings.Contains(text, "merge") && !strings.Contains(text, "copy") && !strings.Contains(text, "\\") {
 		return
 	}
 	if depth > sqlMaxNesting {
