@@ -76,6 +76,13 @@ roles:
 	register(fbAnchorBoxB, projectB, a.accB)
 	a.reg.WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "registry"})
 
+	plans, err := authzmodel.Shared()
+	require.NoError(t, err)
+	base := &fullBindWorld{atcWorld: a, plans: plans}
+	// Строка B создана напрямую. Role.Create в FULL сверяет владельца
+	// со структурным фактом аккаунта.
+	base.seedAccountStructuralFacts(domain.Account{ID: a.accB, OwnerUserID: a.usrC})
+
 	callbacks := &fb11SetupCallbacks{}
 	observe := func(actual *reconcile.Reconciler) accessbindingapp.SelectorReconciler {
 		return &fb11SetupReconciler{SelectorReconciler: actual, callbacks: callbacks}
@@ -88,9 +95,6 @@ roles:
 	ownerB := a.createDone(asUser(a.ctx, a.usrC), fbAnchorRequest(a.usrC, domain.RoleID(domain.OwnerRoleID), "account", string(a.accB)), "FB: авто-выдача владельца B")
 	require.NoError(t, callbacks.awaitSetup(a.ctx, "iam.accessBinding", ownerB))
 	require.NoError(t, a.rec.ReconcileBinding(a.ctx, domain.AccessBindingID(ownerB)))
-	plans, err := authzmodel.Shared()
-	require.NoError(t, err)
-	base := &fullBindWorld{atcWorld: a, plans: plans}
 	// В accB выше зарегистрирован только статический boxB для отрицательной
 	// проверки границы аккаунта. После activation регистраций в B нет:
 	// исключение первого переключения не даёт producer или людям новых прав.
