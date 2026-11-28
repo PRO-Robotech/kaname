@@ -43,14 +43,12 @@ func (h *Handler) WithListOperations(uc *shared.ListOperationsUseCase) *Handler 
 }
 
 func (h *Handler) Create(ctx context.Context, req *iamv1.CreateProjectRequest) (*operationpb.Operation, error) {
-	if err := shared.RejectAccessLabelsWrite(req.GetAccessLabels(), nil); err != nil {
-		return nil, err
-	}
 	p := domain.Project{
-		AccountID:   domain.AccountID(req.GetAccountId()),
-		Name:        domain.ProjectName(req.GetName()),
-		Description: domain.Description(req.GetDescription()),
-		Labels:      labelsFromProto(req.GetLabels()),
+		AccountID:    domain.AccountID(req.GetAccountId()),
+		Name:         domain.ProjectName(req.GetName()),
+		Description:  domain.Description(req.GetDescription()),
+		Labels:       labelsFromProto(req.GetLabels()),
+		AccessLabels: labelsFromProto(req.GetAccessLabels()),
 	}
 	op, err := h.create.Execute(ctx, p)
 	if err != nil {

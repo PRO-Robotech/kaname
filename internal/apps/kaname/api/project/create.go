@@ -124,6 +124,11 @@ func (u *CreateProjectUseCase) Execute(ctx context.Context, p domain.Project) (*
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return nil, err
 	}
+	if u.commandFor == nil && u.crudFactory == nil {
+		if err := shared.RejectAccessLabelsWrite(p.AccessLabels, nil); err != nil {
+			return nil, err
+		}
+	}
 	if p.AccountID == "" {
 		return nil, shared.InvalidArg("account_id", "account_id required")
 	}
