@@ -200,7 +200,8 @@ func TestProjectCreateGen1SignedPublicInitialAccessLabels(t *testing.T) {
 				door: authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))}
 			engine := projectCreationGen1Reconciler(t, r)
 			usecase := projectapp.NewCreateProjectUseCase(r.repo, w.ops).
-				WithProjectCreateCommand(tracedEnrolledProjectCreation{ProjectCreationWriter: writer, test: t})
+				WithProjectCreateCommand(tracedEnrolledProjectCreation{ProjectCreationWriter: writer, test: t}).
+				WithObjectReconciler(engine)
 			get := projectapp.NewGetProjectUseCase(r.repo).WithRelationStore(w.door)
 			handler := projectapp.NewHandler(usecase, nil, nil, get, nil)
 			caller := declarerCtx(r.ctx, owner)
@@ -292,7 +293,9 @@ func TestProjectCreateGen1SignedPublicInitialAccessLabels(t *testing.T) {
 			require.Equal(t, before, sevenCRUDSnapshot(t, w))
 
 			project := invoke("gen1-protected", ordinaryLabels, protection, "")
-			assertProjectCreationHolder(t, w, engine, binding, project.GetId(), holder)
+			require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.access_binding_emitted_tuples
+				WHERE binding_id=$1 AND member_object_type='iam.project' AND member_object_id=$2 AND fga_user=$3
+				AND relation='v_get' AND object='project:'||$2`, binding, project.GetId(), "user:"+holder))
 			read, err := handler.Get(declarerCtx(r.ctx, holder), &iamv1.GetProjectRequest{ProjectId: project.GetId()})
 			require.NoError(t, err)
 			require.Equal(t, project.GetLabels(), read.GetLabels())
@@ -309,7 +312,6 @@ func TestProjectCreateGen1SignedPublicInitialAccessLabels(t *testing.T) {
 				WHERE p.id=$1 AND p.labels='{"team":"managed"}' AND p.access_labels='{}' AND a.xmin=p.xmin
 				  AND a.event_payload=jsonb_build_object('actor',$2::text,'resource_type','project','resource_id',p.id,
 				      'account_id',p.account_id,'name',p.name)`, ordinary.GetId(), owner))
-			require.NoError(t, engine.ReconcileObjectForwardNoStale(r.ctx, "iam.project", ordinary.GetId()))
 			_, err = handler.Get(declarerCtx(r.ctx, holder), &iamv1.GetProjectRequest{ProjectId: ordinary.GetId()})
 			require.Equal(t, codes.NotFound, status.Code(err), "%v", err)
 		})
