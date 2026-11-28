@@ -78,7 +78,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"_authority_compare_legacy_write_allowed_v2", "03256f78ee7927bdaf33de3e3253638159353d55866f315ab0517f5e3f0ecbcc", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_producer_resource_v2", "253224c60e5e78f0c262098f431f96b70000b84d5c184b71f7e00e0a674f0491", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_manifest_v2", "27ab08452bc8b5ba859822d6c896b232007ab623dd4edcd90fa1e31365ef67f1", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_resource_manifest_projection_v1", "3cd01a2d4f1d7137938175f527cfa959abc6d4b58ecee67e8b4147e555a97ce0", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_manifest_projection_v1", "58a596ee5db1133a14b969f8a11e852965dafd3ffd4a3cdb02aa93c039864941", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_producer_projection_v1", "ae7c519c17008cc1b509729d41251152180a17948b77c81290f822cebfcf02c5", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_validate_write_projection_v1", "90ae833648360b5bc15c603ab0e2a66c21d9248eb76380f53b29af955ab8f7a7", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_match_selector_v1", "19b7dc0be8c2f1bf9b52942baf08f4d796fd308324f785b67e9b61d4c35178f9", "v", "search_path=pg_catalog,pg_temp", true},
