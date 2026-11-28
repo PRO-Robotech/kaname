@@ -13,7 +13,7 @@ import (
 
 // RejectAccessLabelsWrite закрывает путь, пока обработчик не подключён к
 // защищённой записи. Явная маска учитывает очистку с пустым proto3 map.
-func RejectAccessLabelsWrite(labels map[string]string, mask []string) error {
+func RejectAccessLabelsWrite[K ~string, V ~string](labels map[K]V, mask []string) error {
 	if len(labels) > 0 || AccessLabelsMaskRequested(mask) {
 		return status.Error(codes.FailedPrecondition, "Protected accessLabels writer unavailable")
 	}
