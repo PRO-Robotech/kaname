@@ -459,14 +459,8 @@ func childAuthorityFinalWriteGate(once, body, final *ast.FuncDecl) bool {
 // Именованные результаты принадлежат попытке. Единственная отложенная
 // функция закрывает попытку и обнуляет версию при ненулевой ошибке.
 func childAuthorityAttemptCleanup(once *ast.FuncDecl) bool {
-	if once == nil || once.Body == nil || once.Type.Results == nil || len(once.Type.Results.List) != 2 {
+	if once == nil || once.Body == nil || !censusNamedResults(once.Type, "version", "err") {
 		return false
-	}
-	for i, name := range []string{"version", "err"} {
-		names := once.Type.Results.List[i].Names
-		if len(names) != 1 || names[0].Name != name {
-			return false
-		}
 	}
 	var cleanup *ast.DeferStmt
 	for _, stmt := range once.Body.List {
@@ -632,6 +626,19 @@ func childAuthoritySingleResult(fn *ast.FuncDecl, empty string, partial *ast.Ret
 	return censusReturns(fn.Body, func(ret *ast.ReturnStmt) bool {
 		return ret == last || ret == partial || censusErrorReturn(ret, empty)
 	})
+}
+
+func censusNamedResults(signature *ast.FuncType, expected ...string) bool {
+	if signature.Results == nil || len(signature.Results.List) != len(expected) {
+		return false
+	}
+	for i, name := range expected {
+		names := signature.Results.List[i].Names
+		if len(names) != 1 || names[0].Name != name {
+			return false
+		}
+	}
+	return true
 }
 
 func censusErrorReturn(ret *ast.ReturnStmt, empty string) bool {

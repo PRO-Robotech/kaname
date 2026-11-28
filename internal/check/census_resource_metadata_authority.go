@@ -439,8 +439,7 @@ func metadataWriterQuestion(files map[string]*ast.File) bool {
 	if write == nil || request == nil || request.Body == nil || len(request.Body.List) == 0 ||
 		!childAuthoritySame(request.Body.List[len(request.Body.List)-1], `return metadataMutation{kind: root.Type, table: "resource_mirror", id: root.ID, mode: mode, labels: maps.Clone(labels), accessLabels: maps.Clone(accessLabels), mask: fields}`) ||
 		!metadataPreparedMirrorWrite(write) ||
-		!metadataPreparedExecutor(files[metadataPG+"writer_protocol.go"],
-			routeFunction(files[metadataPG+"prepared_write.go"], "executePreparedAttempts")) {
+		!metadataPreparedExecutor(files[metadataPG+"writer_protocol.go"], files[metadataPG+"prepared_write.go"]) {
 		return false
 	}
 	file = files[metadataPG+"metadata_mutation_writer.go"]
@@ -549,8 +548,14 @@ SELECT obj->>'object_type',obj->>'object_id',obj->'labels',obj->'access_labels'
 }
 
 // Проверяем исполнение обоих callback и фиксацию той же транзакции до успеха.
-func metadataPreparedExecutor(protocol *ast.File, execute *ast.FuncDecl) bool {
-	if protocol == nil || execute == nil || execute.Body == nil {
+func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
+	execute := routeFunction(prepared, "executePreparedAttempts")
+	if protocol == nil || execute == nil || execute.Body == nil ||
+		!metadataPGXImport(prepared) ||
+		!metadataWholeBody(routeFunction(prepared, "preparedEntryFailure"),
+			"if cleanup == nil || cleanup == pgx.ErrTxClosed { return cause }",
+			"return &preparedCleanupFailure{cause, cleanup}") ||
+		!metadataWholeBody(routeMethod(prepared, "preparedCleanupFailure", "Unwrap"), "return []error{e.cause, e.cleanup}") {
 		return false
 	}
 	bindings := routeLocalBindings(execute)
@@ -573,7 +578,7 @@ func metadataPreparedExecutor(protocol *ast.File, execute *ast.FuncDecl) bool {
 			}
 			attempt, ok := call.Fun.(*ast.FuncLit)
 			if !ok || i+1 >= len(loop.Body.List) ||
-				!childAuthoritySame(loop.Body.List[i+1], "if last == nil { return nil }") || !metadataPreparedAttempt(attempt.Body) {
+				!childAuthoritySame(loop.Body.List[i+1], "if last == nil { return nil }") || !metadataPreparedAttempt(attempt) {
 				return false
 			}
 			success := loop.Body.List[i+1].(*ast.IfStmt).Body.List[0]
@@ -585,7 +590,11 @@ func metadataPreparedExecutor(protocol *ast.File, execute *ast.FuncDecl) bool {
 	return false
 }
 
-func metadataPreparedAttempt(body *ast.BlockStmt) bool {
+func metadataPreparedAttempt(attempt *ast.FuncLit) bool {
+	if !censusNamedResults(attempt.Type, "err") || !routeIdent(attempt.Type.Results.List[0].Type, "error") {
+		return false
+	}
+	body := attempt.Body
 	fn := &ast.FuncDecl{Body: body}
 	begin := childAuthorityStatementIndex(fn, "tx, err := open(attemptCtx)", `if err != nil {
  if !preparedNil(tx) {
@@ -594,11 +603,18 @@ func metadataPreparedAttempt(body *ast.BlockStmt) bool {
   return preparedEntryFailure(err, tx.Rollback(cleanup))
  }
  return err
-}`, "if preparedNil(tx) { return kaname.ErrInvalidAuthorityFencePlan }")
+}`, "if preparedNil(tx) { return kaname.ErrInvalidAuthorityFencePlan }", "committed := false", `defer func() {
+ if committed { return }
+ cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+ defer cancel()
+ err = preparedEntryFailure(err, tx.Rollback(cleanup))
+}()`, "if err = ctx.Err(); err != nil { return err }")
 	commit := childAuthorityStatementIndex(fn, "if err = action(attemptCtx, tx); err != nil { return err }",
 		"if err = ctx.Err(); err != nil { return err }", "commitStarted = true",
 		"if err = tx.Commit(attemptCtx); err != nil { return err }", "committed = true", "return nil")
-	if begin != 0 || commit <= begin || commit+6 != len(body.List) || routeLocalBindings(body)["tx"] != 1 {
+	// Смежные блоки исчерпывают тело: один defer владеет откатом и
+	// сохраняет ошибку попытки в именованном результате.
+	if begin != 0 || commit != 6 || commit+6 != len(body.List) || routeLocalBindings(body)["tx"] != 1 {
 		return false
 	}
 	last := body.List[len(body.List)-1]

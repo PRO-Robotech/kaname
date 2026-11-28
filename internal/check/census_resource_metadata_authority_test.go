@@ -75,6 +75,8 @@ func TestResourceMetadataQuestionsRequireWiredAuthorization(t *testing.T) {
 			"const authorityEntryAttempts = 3", "const authorityEntryAttempts = 0", true, false},
 		{"не вызван подготовленный action", metadataPG + "prepared_write.go",
 			"action(attemptCtx, tx)", "otherAction(attemptCtx, tx)", true, false},
+		{"откат теряет причину отказа", metadataPG + "prepared_write.go",
+			"err = preparedEntryFailure(err, tx.Rollback(cleanup))", "err = preparedEntryFailure(nil, tx.Rollback(cleanup))", true, false},
 		{"не зафиксирована подготовленная транзакция", metadataPG + "prepared_write.go",
 			"tx.Commit(attemptCtx)", "otherCommit(attemptCtx)", true, false},
 		{"отказ Update снят", metadataPG + "metadata_mutation_writer.go",
