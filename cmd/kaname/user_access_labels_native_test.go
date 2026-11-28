@@ -33,7 +33,10 @@ func TestUserAccessLabelsTwoNativeReplicas(t *testing.T) {
 	if os.Getenv("KANAME_ACCESS_LABEL_REPLICA_ACCEPTANCE") != "1" {
 		t.Skip("NOT_EXECUTED: requires the leased native access-label acceptance job and KANAME_RID_* frozen artifacts")
 	}
-	f := newInstallationNativeWorldConfigured(t, 7200, "", false, false, nativeWorldOptions{boundedPostgres: true})
+	f := newInstallationNativeWorldConfigured(t, 7200, "", false, false, nativeWorldOptions{
+		boundedPostgres: true,
+		operatorOnly:    true,
+	})
 	ctx, pool := f.given.ctx, f.given.pool
 	uid, account := string(f.given.user), f.tenantID
 	stop, cancel := context.WithTimeout(ctx, 20*time.Second)
