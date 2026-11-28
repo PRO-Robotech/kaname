@@ -176,9 +176,6 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 	"internal/repo/kaname/pg/service_account_repo.go::saWriter.Delete": {
 		SQL: 4, Class: BindingPairFallback, Why: bindingPairFallbackSQL,
 	},
-	"internal/repo/kaname/pg/user_repo.go::userReader.ListAccountsForUser": {
-		SQL: 2, Class: BindingPairFallback, Why: bindingPairFallbackSQL,
-	},
 	"internal/repo/kaname/pg/user_repo.go::userWriter.Delete": {
 		SQL: 4, Class: BindingPairFallback, Why: bindingPairFallbackSQL,
 	},

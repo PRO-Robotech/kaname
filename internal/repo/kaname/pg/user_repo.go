@@ -270,6 +270,15 @@ func (r *userReader) FindActiveByEmail(ctx context.Context, email domain.Email) 
 	return out, nil
 }
 
+// Обычное чтение профиля и проверка эффекта Unblock используют один выбор
+// субъектов. Истечение срока выдачи проверяется при допуске к ресурсам.
+const activeUserAccountBindingsSQL = `
+SELECT s.resource_id
+  FROM ONLY kaname.access_binding_subjects s
+  JOIN ONLY kaname.access_bindings b ON b.id = s.binding_id
+ WHERE s.subject_type = 'user' AND s.subject_id = $1
+   AND s.resource_type = 'account' AND b.status = 'ACTIVE'`
+
 // ListAccountsForUser — все Account'ы, где человек СОСТОИТ либо которыми
 // владеет. Снимок «мои аккаунты» собственного профиля (`AuthorizeService.WhoAmI`).
 //
@@ -283,12 +292,9 @@ func (r *userReader) FindActiveByEmail(ctx context.Context, email domain.Email) 
 //	UNION
 //	(3) аккаунты, на которые у principal есть ACTIVE AccessBinding
 //	    (resource_type='account', субъект — 'user' $1) — сюда попадает
-//	    приглашённый, чьё членство ещё «приглашён». Субъект — ЛЮБОЙ из субъектов
-//	    выдачи (kaname#888): одиночная пара строки выдачи называет только первого,
-//	    поэтому источник читается двумя ветвями — пара (выдача, заведённая до
-//	    набора субъектов, названа только ею) и набор `access_binding_subjects`,
-//	    чьи столбцы области ведёт индекс `access_binding_subjects_subject_scope_idx`
-//	    (subject_type, subject_id, resource_type, resource_id)
+//	    приглашённый, чьё членство ещё «приглашён». Все субъекты читаются
+//	    из набора access_binding_subjects по индексу субъекта и области.
+//	    Выдача в статусе ACTIVE остаётся в этом снимке до перевода в REVOKED.
 //
 // UNION автоматически устраняет дубли.
 //
@@ -314,17 +320,7 @@ func (r *userReader) ListAccountsForUser(ctx context.Context, userID domain.User
 		 WHERE m.user_id = $1 AND m.state = 'ACTIVE' AND u.invite_status = 'ACTIVE'
 		UNION
 		SELECT id FROM accounts WHERE owner_user_id = $1
-		UNION
-		SELECT resource_id FROM access_bindings
-		  WHERE subject_type = 'user' AND subject_id = $1
-		    AND resource_type = 'account' AND status = 'ACTIVE'
-		UNION
-		SELECT s.resource_id
-		  FROM access_binding_subjects s
-		  JOIN access_bindings b ON b.id = s.binding_id
-		 WHERE s.subject_type = 'user' AND s.subject_id = $1
-		   AND s.resource_type = 'account' AND b.status = 'ACTIVE'`,
-		string(userID))
+		UNION `+activeUserAccountBindingsSQL, string(userID))
 	if err != nil {
 		return nil, mapErr(err, "", string(userID))
 	}

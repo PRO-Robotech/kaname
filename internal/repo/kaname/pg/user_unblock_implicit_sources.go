@@ -30,22 +30,16 @@ func holdUserUnblockNativeScope(ctx context.Context, tx pgx.Tx, budget *relverdi
 	return ctx.Err()
 }
 
-// These are the two binding branches of userReader.ListAccountsForUser,
-// which expose account IDs even for an expired carrier still marked ACTIVE.
-// The holder set and every returned ID are held by the prior global locks.
+// The binding branch of userReader.ListAccountsForUser includes expired
+// bindings still marked ACTIVE. The prior global locks hold the holder set
+// and each returned account ID until the unblock decision.
 func readUserUnblockDisclosedAccounts(ctx context.Context, tx pgx.Tx, target domain.Subject,
 	budget *relverdict.AdministrativeReadBudget,
 ) ([]domain.AccountID, error) {
 	if err := chargeNativePolicyBudget(budget, 0, 1); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `
-SELECT resource_id FROM ONLY kaname.access_bindings
- WHERE subject_type='user' AND subject_id=$1 AND resource_type='account' AND status='ACTIVE'
-UNION ALL
-SELECT s.resource_id FROM ONLY kaname.access_binding_subjects s JOIN ONLY kaname.access_bindings b ON b.id=s.binding_id
- WHERE s.subject_type='user' AND s.subject_id=$1 AND s.resource_type='account' AND b.status='ACTIVE'
-LIMIT $2`, target.ID, budget.RemainingRows()+1)
+	rows, err := tx.Query(ctx, activeUserAccountBindingsSQL+"\nLIMIT $2", target.ID, budget.RemainingRows()+1)
 	if err != nil {
 		return nil, err
 	}

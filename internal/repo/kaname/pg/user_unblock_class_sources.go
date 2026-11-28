@@ -41,14 +41,13 @@ func captureUserUnblockClasses(ctx context.Context, w *semanticAuthorityWriteTx,
 	cutoff time.Time, budget *relverdict.AdministrativeReadBudget,
 ) (userUnblockClassSources, error) {
 	var out userUnblockClassSources
-	if err := chargeNativePolicyBudget(budget, 4, 1); err != nil {
+	if err := chargeNativePolicyBudget(budget, 3, 1); err != nil {
 		return out, err
 	}
 	var wildcard bool
 	if err := w.tx.QueryRow(ctx, `
  SELECT EXISTS(SELECT FROM ONLY kaname.relation_fact WHERE subject=$1)
      OR EXISTS(SELECT FROM ONLY kaname.access_binding_emitted_tuples WHERE fga_user=$1)
-     OR EXISTS(SELECT FROM ONLY kaname.access_bindings WHERE subject_type='user' AND subject_id='*')
      OR EXISTS(SELECT FROM ONLY kaname.access_binding_subjects WHERE subject_type='user' AND subject_id='*')`,
 		domain.LegacyPublicWildcardWord).Scan(&wildcard); err != nil {
 		return out, err
