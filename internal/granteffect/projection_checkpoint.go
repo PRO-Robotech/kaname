@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 
 	"github.com/PRO-Robotech/kaname/internal/catalog"
@@ -197,10 +198,13 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 		if labels == nil {
 			labels = map[string]string{}
 		}
-		grants := map[string][]string{}
-		for k, v := range s.Grants {
-			grants[k] = append([]string{}, v...)
-			sort.Strings(grants[k])
+		var grants map[string][]string
+		if s.Grants != nil {
+			grants = make(map[string][]string, len(s.Grants))
+			for k, v := range s.Grants {
+				grants[k] = append([]string{}, v...)
+				sort.Strings(grants[k])
+			}
 		}
 		var container *domain.ContainerSelector
 		if s.Container != nil {
@@ -244,12 +248,21 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 	// role_rule_selectors stores one row per (role_id, rule_fp). Compare all
 	// canonical stored fields before collapsing repeated fingerprints.
 	stored := rows[:0]
+	var prior row
 	for _, r := range rows {
-		if n := len(stored); n > 0 && stored[n-1].FP == r.FP {
-			if !reflect.DeepEqual(stored[n-1], r) {
+		if len(stored) > 0 && prior.FP == r.FP {
+			if !validDuplicateProjectionGrants(prior.Types, prior.Grants) || !validDuplicateProjectionGrants(r.Types, r.Grants) {
+				return nil, fmt.Errorf("invalid grants in duplicate selector projection rows for fingerprint %q", r.FP)
+			}
+			if !reflect.DeepEqual(prior, r) {
 				return nil, fmt.Errorf("conflicting selector projection rows for fingerprint %q", r.FP)
 			}
 			continue
+		}
+		prior = r
+		// Preserve the JSON encoding for a selector without a repeated fingerprint.
+		if r.Grants == nil {
+			r.Grants = map[string][]string{}
 		}
 		stored = append(stored, r)
 	}
@@ -295,6 +308,20 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 		Selectors    []row
 		Verbs        []domain.RoleVerb
 	}{caps, stored, vv})
+}
+
+// The writer requires computed grants. role_selector_verbs_valid allows an
+// empty map and requires a nonempty verb list for each key in the sorted types.
+func validDuplicateProjectionGrants(types []string, grants map[string][]string) bool {
+	if grants == nil {
+		return false
+	}
+	for typ, verbs := range grants {
+		if _, found := slices.BinarySearch(types, typ); !found || len(verbs) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Optional JSON keeps the previous field order and bytes for every old selector.

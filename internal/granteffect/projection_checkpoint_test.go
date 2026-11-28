@@ -91,19 +91,19 @@ func TestProjectionCheckpointDuplicateAuthoredRulesShareStoredProjection(t *test
 func TestProjectionJSONDeduplicatesCanonicalSelectorRows(t *testing.T) {
 	first := domain.RuleSelector{
 		RuleFP: "a", Arm: domain.ArmNames,
-		ObjectTypes: []string{"iam.account", "iam.project"}, ResourceNames: []string{"a", "z"},
-		Grants: map[string][]string{"iam.account": {"get", "list"}, "iam.project": {}},
+		ObjectTypes: []string{"iam.project", "iam.serviceAccount"}, ResourceNames: []string{"a", "z"},
+		Grants: map[string][]string{"iam.project": {"get"}, "iam.serviceAccount": {"get", "list"}},
 		Container: &domain.ContainerSelector{
-			Type: "iam.organization", Arm: domain.ArmNames, ResourceNames: []string{"a", "z"},
+			Type: "iam.account", Arm: domain.ArmNames, ResourceNames: []string{"a", "z"},
 		},
 	}
 	reordered := domain.RuleSelector{
 		RuleFP: "a", Arm: domain.ArmNames,
-		ObjectTypes: []string{"iam.project", "iam.account"}, ResourceNames: []string{"z", "a"},
+		ObjectTypes: []string{"iam.serviceAccount", "iam.project"}, ResourceNames: []string{"z", "a"},
 		MatchLabels: map[string]string{}, MatchAccessLabels: map[string]string{},
-		Grants: map[string][]string{"iam.project": nil, "iam.account": {"list", "get"}},
+		Grants: map[string][]string{"iam.serviceAccount": {"list", "get"}, "iam.project": {"get"}},
 		Container: &domain.ContainerSelector{
-			Type: "iam.organization", Arm: domain.ArmNames, ResourceNames: []string{"z", "a"},
+			Type: "iam.account", Arm: domain.ArmNames, ResourceNames: []string{"z", "a"},
 			MatchLabels: map[string]string{}, MatchAccessLabels: map[string]string{}, OwnerFP: "authoring-only",
 		},
 	}
@@ -142,6 +142,43 @@ func TestProjectionJSONRejectsConflictingSelectorRows(t *testing.T) {
 			for _, input := range [][]domain.RuleSelector{{first, other}, {other, first}} {
 				encoded, err := ProjectionJSON(input, nil)
 				require.ErrorContains(t, err, `conflicting selector projection rows for fingerprint "same"`)
+				require.Nil(t, encoded)
+			}
+		})
+	}
+}
+
+func TestProjectionJSONRejectsUnstorableGrantsInDuplicateRows(t *testing.T) {
+	computed := domain.RuleSelector{
+		RuleFP: "same", Arm: domain.ArmAnchor, ObjectTypes: []string{"iam.project"}, Grants: map[string][]string{},
+	}
+	single, err := ProjectionJSON([]domain.RuleSelector{computed}, nil)
+	require.NoError(t, err)
+	duplicate, err := ProjectionJSON([]domain.RuleSelector{computed, computed}, nil)
+	require.NoError(t, err)
+	require.Equal(t, single, duplicate)
+
+	uncomputed := computed
+	uncomputed.Grants = nil
+	encodedUncomputed, err := ProjectionJSON([]domain.RuleSelector{uncomputed}, nil)
+	require.NoError(t, err)
+	require.Equal(t, single, encodedUncomputed)
+
+	for _, tc := range []struct {
+		name   string
+		grants map[string][]string
+	}{
+		{"uncomputed", nil},
+		{"nil verb list", map[string][]string{"iam.project": nil}},
+		{"empty verb list", map[string][]string{"iam.project": {}}},
+		{"type outside selector", map[string][]string{"iam.account": {"get"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			malformed := computed
+			malformed.Grants = tc.grants
+			for _, input := range [][]domain.RuleSelector{{computed, malformed}, {malformed, computed}, {malformed, malformed}} {
+				encoded, err := ProjectionJSON(input, nil)
+				require.ErrorContains(t, err, `invalid grants in duplicate selector projection rows for fingerprint "same"`)
 				require.Nil(t, encoded)
 			}
 		})
