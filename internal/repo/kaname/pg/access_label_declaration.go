@@ -84,11 +84,12 @@ func (r *Repository) AddAccessLabelValues(ctx context.Context, d AccessLabelDecl
 		var overlap bool
 		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM kaname.authority_access_label_definition d
  WHERE (d.module,d.resource,d.label_key)=($1,$2,$3)
- AND (($6::text='cluster' AND d.scope_kind IN ('account','project'))
-   OR ($6<>'cluster' AND (d.scope_kind='cluster'
-     OR ($5::text<>'' AND d.scope_kind='account' AND d.scope_id=$4)
-     OR ($5='' AND d.scope_kind='project' AND EXISTS (
-       SELECT FROM ONLY kaname.projects p WHERE p.account_id=$4 AND p.id=d.scope_id)))))`,
+ AND CASE WHEN $6::text='cluster' THEN d.scope_kind<>'cluster'
+     ELSE d.scope_kind='cluster'
+       OR ($5::text<>'' AND d.scope_kind='account' AND d.scope_id=$4)
+       OR ($5='' AND d.scope_kind='project' AND EXISTS (
+         SELECT FROM ONLY kaname.projects p WHERE p.account_id=$4 AND p.id=d.scope_id))
+     END)`,
 			d.Module, d.Resource, d.Key, d.Account, d.Project, scope).Scan(&overlap)
 		if err != nil {
 			return err
