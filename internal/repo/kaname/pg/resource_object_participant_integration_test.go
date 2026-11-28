@@ -193,7 +193,7 @@ func (f *resourceParticipantFixture) signedUC(t *testing.T, tracer pgx.QueryTrac
 	require.NoError(t, err)
 	f.engine, err = runner.NewObjectReconciler(nil)
 	require.NoError(t, err)
-	uc := newRegisterUCWired(f.r.runtime).WithRegistrationAuthority(f.gate).WithObjectReconciler(f.engine, nil)
+	uc := newRegisterUCWired(f.r.runtime).WithRegistrationAuthority(f.gate).WithObjectReconciler(f.engine, nil).RequireSignedResourceDecisions()
 	require.NoError(t, uc.WithResourceDecisionRunner(runner))
 	return uc, executor
 }
@@ -221,6 +221,7 @@ func TestResourceParticipantActualRegisterUpdateUnregister(t *testing.T) {
 			// Будущий объект регистрируется после activation и подготовленной выдачи.
 			require.NoError(t, uc.Register(f.ctx, f.request(id, version, true)))
 			f.native(t, id, true)
+			f.assertRegistrationProjection(t, id, version)
 			var members, ledger int
 			require.NoError(t, f.r.admin.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_id=$2),(SELECT count(*) FROM kaname.access_binding_emitted_tuples WHERE binding_id=$1 AND member_object_id=$2)`, f.binding, id).Scan(&members, &ledger))
 			require.Positive(t, members)
@@ -250,6 +251,22 @@ func TestResourceParticipantActualRegisterUpdateUnregister(t *testing.T) {
 			authorityWaitReleased(t, executor)
 		})
 	}
+}
+
+// Read committed state through the independent admin pool. The test fixture
+// must supply the mirror row and parent edges through the signed command.
+func (f resourceParticipantFixture) assertRegistrationProjection(t *testing.T, id string, version time.Time) {
+	t.Helper()
+	var mirror bool
+	var chain []string
+	require.NoError(t, f.r.admin.QueryRow(f.ctx, `SELECT
+	    EXISTS (SELECT FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1
+	        AND source_version=$2 AND parent_project_id=$3 AND parent_account_id=$4 AND labels->>'visible'='yes'),
+	    ARRAY(SELECT parent_type || ':' || parent_id FROM kaname.resource_parent_edge
+	        WHERE object_type='vpc_network' AND object_id=$1 AND source_version=$2 ORDER BY depth)`,
+		id, version, f.scene.Project, f.scene.Account).Scan(&mirror, &chain))
+	require.True(t, mirror)
+	require.Equal(t, f.scene.ProjectChain(), chain)
 }
 
 type resourceApplyQuery struct{}
