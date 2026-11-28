@@ -115,6 +115,8 @@ package check
 import (
 	"fmt"
 	"strings"
+
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 // peoplePLpgSQL — язык тел, которые разбор читает как PL/pgSQL.
@@ -321,7 +323,13 @@ func scanPeopleMigration(rel, src string, half *PeopleAddressHalf, sc *peopleSca
 	// Звено — осколок, который приставляют во время исполнения; файл миграции
 	// осколком не бывает. Вложенные строки (динамический SQL) звеньями судятся.
 	p.noPieces = true
-	judgePeopleText(src, 0, p)
+	toks := sqlTokens(src)
+	judgePeopleTokens(toks, 0, p)
+	if rel == MigrationsDirRel+"/"+migrations.RegistryDeliveryFile {
+		if at, definition, ok := installedPeopleFreshness(src, toks); ok {
+			judgeNestedPeopleText(sqlTok{at: at, readings: []string{definition}}, 1, p, peopleRoutine{})
+		}
+	}
 	sc.collect(p, half, rel, true, func(at int) (int, string) {
 		if at > len(src) {
 			at = len(src)

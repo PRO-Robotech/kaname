@@ -699,7 +699,10 @@ func enclosingTarget(toks []sqlTok, dep []int, i int, opener string) peopleTable
 
 // judgePeopleText — разбор одного текста SQL на глубине вложенности строк depth.
 func judgePeopleText(src string, depth int, p *peopleText) {
-	toks := sqlTokens(src)
+	judgePeopleTokens(sqlTokens(src), depth, p)
+}
+
+func judgePeopleTokens(toks []sqlTok, depth int, p *peopleText) {
 	dep := sqlDepths(toks)
 	consumed := map[int]bool{}
 	// bodies — строки, являющиеся телом подпрограммы, по индексу лексемы;
