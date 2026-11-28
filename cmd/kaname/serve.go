@@ -2561,8 +2561,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return err
 		}
 		var oerr error
+		startupFacts := catalogSnapshot.Facts()
 		if publication == nil {
-			oerr = seed.BackfillOwnerBindings(startupCtx, pool)
+			oerr = seed.BackfillOwnerBindingsWithFacts(startupCtx, pool, startupFacts)
 		} else {
 			var pinned context.Context
 			var generation *publishedWriterGeneration
@@ -2598,7 +2599,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		var verbs seed.RoleVerbReseedCensus
 		var verr error
 		var verbsSnapshot *authzsnapshot.Snapshot
-		verbsCtx, verbsRepo, verbsFacts := startupCtx, kanameRepo, catalogSnapshot.Facts()
+		verbsCtx, verbsRepo, verbsFacts := startupCtx, kanameRepo, startupFacts
 		if publication != nil {
 			var generation *publishedWriterGeneration
 			verbsCtx, generation, verr = publication.writers.resolve(startupCtx)
