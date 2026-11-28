@@ -33,6 +33,9 @@ func prepareRolePolicyPool(ctx context.Context, cfg config.Config, primary *pgxp
 		}
 		return nil, nil, nil
 	}
+	if !cfg.AuthorityProtocol.Participant() {
+		return nil, nil, fmt.Errorf("repository.postgres.role-writer requires authority-protocol.participation=participant")
+	}
 	if primary == nil {
 		return nil, nil, fmt.Errorf("repository.postgres.role-writer requires the primary database pool")
 	}

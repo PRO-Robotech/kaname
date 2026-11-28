@@ -9,7 +9,7 @@ import (
 )
 
 // RoleWriterConfig задаёт отдельный LOGIN в основном PostgreSQL для
-// защищённых команд ролей FULL и метаданных привязок LEGACY/STAGED.
+// защищённых команд Gen1 и FULL в режиме participant.
 type RoleWriterConfig struct {
 	User            string `mapstructure:"user"`
 	PasswordFromEnv string `mapstructure:"password-from-env"`
