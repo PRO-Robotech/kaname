@@ -161,6 +161,9 @@ type crudProjectBody struct {
 }
 
 func (b *crudProjectBody) Insert(ctx context.Context, p domain.Project) (domain.Project, error) {
+	if len(p.AccessLabels) != 0 {
+		return b.w.insertProtectedProject(ctx, p)
+	}
 	if _, err := b.w.claim(ctx, "project.insert", p); err != nil {
 		return domain.Project{}, err
 	}

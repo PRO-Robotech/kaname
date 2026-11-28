@@ -166,6 +166,9 @@ func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 	require.Equal(t, map[string]string{"team": "ordinary"}, created.GetLabels())
 	require.Equal(t, map[string]string{"team": managed}, created.GetAccessLabels())
 	sevenCRUDCommitted(t, w, "iam.project.created", "project", "iam.project", created.GetId())
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.audit_outbox
+ WHERE event_type='iam.project.created' AND event_payload->>'resource_id'=$1
+ AND event_payload->'access_labels'=jsonb_build_object('team','managed')`, created.GetId()))
 	var storedMaps bool
 	require.NoError(t, w.r.admin.QueryRow(w.ctx, `SELECT labels=jsonb_build_object('team','ordinary')
  AND access_labels=jsonb_build_object('team','managed') FROM ONLY kaname.projects WHERE id=$1`, created.GetId()).Scan(&storedMaps))
@@ -185,6 +188,9 @@ func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 		AccountId: w.r.a, Name: "project-ordinary-label", Labels: map[string]string{"team": managed},
 	}, "")
 	require.Empty(t, ordinary.GetAccessLabels())
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.audit_outbox
+ WHERE event_type='iam.project.created' AND event_payload->>'resource_id'=$1
+ AND NOT (event_payload ? 'access_labels')`, ordinary.GetId()))
 	allowed, err = w.door.Check(w.ctx, "user:"+w.outsider, "v_get", "project:"+ordinary.GetId())
 	require.NoError(t, err)
 	require.False(t, allowed)

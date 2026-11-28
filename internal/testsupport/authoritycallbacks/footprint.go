@@ -144,7 +144,8 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		name, signature, digest, language, volatility, settings string
 		definer                                                 bool
 	}{
-		{"access_labels_immutable_v1", "access_labels_immutable_v1()", "7936e5a625a92d535536f9000e717a29f3781eb0256a886b0ad97e798aa1403b", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"access_labels_immutable_v1", "access_labels_immutable_v1()", "c2400e726ef4872cdbb897fc9977f65e74ee92fcb830957538313d14f65037d3", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"_authority_project_create_full_insert_origin_v1", "_authority_project_create_full_insert_origin_v1()", "cb2a8de964777160017e1da89de2bc027ab51624d18a082fc91270e76d89e772", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_project_create_gen1_insert_origin_v1", "_authority_project_create_gen1_insert_origin_v1()", "a0cd712a91bd6901b49ecd9744b9af1be4b0bf1e86c2a96773c09851810426af", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_resource_first_registration_mirror_origin_v1", "_authority_resource_first_registration_mirror_origin_v1()", "83e17aa04292b13f4c7dfe8eb11474b2c2149730ef0a17f335f881b7e15ff781", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_resource_first_registration_mirror_step_v1", "_authority_resource_first_registration_mirror_step_v1()", "a70cbd5452a9b6f35364a5113fe803e2a082434169fc435e4f2a7b8af2030b7a", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
@@ -153,7 +154,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"_authority_binding_mirror_store_v3", "_authority_binding_mirror_store_v3()", "94398fb5e832f685ced7c84e6975e21e04729db15a39893977cce3dc32809b61", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_aux_statement_v3", "_authority_crud_aux_statement_v3()", "8d2c6a5f46066b400d9c42c158a337eb784a405c895145beedc7205133be7bc6", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_aux_write_v3", "_authority_crud_aux_write_v3()", "5b549be379610152a2c2efc86836606fb82c298d885be0125cee3b535cf8cd32", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_crud_intent_v3", "_authority_crud_intent_v3(jsonb)", "7990d1ff3d4c15a3192a703b5a95ff8d21d55e431a6e8723a7436ad4667d762a", "plpgsql", "i", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_crud_intent_v3", "_authority_crud_intent_v3(jsonb)", "d028e9343ba2c732a8005633c836cd596e64912c1e43ee9f55cc05fd6a546bfb", "plpgsql", "i", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_manifest_domain_v3", "_authority_crud_manifest_domain_v3(jsonb)", "afbe1277600f8ec9aefc282bc668cf98b6d31a865b0c884dbce689b93d44d01e", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_require_completion_v3", "_authority_crud_require_completion_v3(jsonb)", "9a9d56a95bbb255d52eeddf6c07a6f5e5663490ded6d8a558d097848a885d75c", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_step_complete_v3", "_authority_crud_step_complete_v3(jsonb,integer)", "6a1951e0f4eb8b4dcd3a417f68938ac5e4771f04b1cf085938994dc45130e146", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},

@@ -225,16 +225,20 @@ func (u *CreateProjectUseCase) createWithWriter(ctx context.Context, p domain.Pr
 				return domain.Project{}, ierr
 			}
 			// Durable audit_outbox row atomic with the INSERT (запрет #10).
+			payload := map[string]any{
+				"actor":         actor,
+				"resource_type": "project",
+				"resource_id":   string(inserted.ID),
+				"account_id":    string(inserted.AccountID),
+				"name":          string(inserted.Name),
+			}
+			if len(inserted.AccessLabels) != 0 {
+				payload["access_labels"] = inserted.AccessLabels
+			}
 			if aerr := w.EmitAuditEvent(ctx, service.AuditEvent{
 				EventType:       auditEventProjectCreated,
 				TenantAccountID: string(inserted.AccountID),
-				Payload: map[string]any{
-					"actor":         actor,
-					"resource_type": "project",
-					"resource_id":   string(inserted.ID),
-					"account_id":    string(inserted.AccountID),
-					"name":          string(inserted.Name),
-				},
+				Payload:         payload,
 			}); aerr != nil {
 				return domain.Project{}, aerr
 			}

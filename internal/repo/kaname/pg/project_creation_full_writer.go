@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
+	"github.com/PRO-Robotech/corelib/db/pgfault"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
@@ -28,17 +30,20 @@ func (p *CRUDWriters) openFullProjectCreation(ctx context.Context, target domain
 		(actor.Type != domain.SubjectTypeUser && actor.Type != domain.SubjectTypeServiceAccount) {
 		return nil, iamerr.ErrUnauthenticated
 	}
-	if !nativeQuestionToken(string(target.ID)) || !nativeQuestionToken(string(target.AccountID)) || target.Validate() != nil ||
-		len(target.AccessLabels) != 0 {
+	target.Labels, target.AccessLabels = maps.Clone(target.Labels), maps.Clone(target.AccessLabels)
+	if !nativeQuestionToken(string(target.ID)) || !nativeQuestionToken(string(target.AccountID)) || target.Validate() != nil {
 		return nil, iamerr.ErrInvalidArg
 	}
-	target.Labels = maps.Clone(target.Labels)
 	input, err := json.Marshal(target)
 	if err != nil {
 		return nil, err
 	}
 	intent := crudIntent{Kind: "crud", Command: "project.create", Actor: subjectPolicyKey(actor), Input: input}
 	budget := preparedAdministrativeReadBudget(ctx)
+	mapSourceError := projectCreationSourceError
+	if len(target.AccessLabels) != 0 {
+		mapSourceError = projectCreationFullProtectedError
+	}
 	// Rediscover changed preclock sources in a new attempt using the same
 	// request budget. Each failed attempt must finish rollback first.
 	var last error
@@ -53,16 +58,16 @@ func (p *CRUDWriters) openFullProjectCreation(ctx context.Context, target domain
 		last = err
 		var cleanup interface{ PreparedCleanupFailed() bool }
 		if preparedSingleEntry(ctx) || (errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed()) {
-			return nil, projectCreationSourceError(err)
+			return nil, mapSourceError(err)
 		}
 		var pgErr *pgconn.PgError
 		classificationChanged := errors.Is(err, kaname.ErrAuthorityClassificationChanged) ||
-			(errors.As(err, &pgErr) && pgErr.Code == "P1034")
+			(errors.As(err, &pgErr) && (pgErr.Code == "P1034" || (len(target.AccessLabels) != 0 && pgErr.Code == "55P03")))
 		if !classificationChanged {
-			return nil, projectCreationSourceError(err)
+			return nil, mapSourceError(err)
 		}
 	}
-	return nil, projectCreationSourceError(errors.Join(kaname.ErrSourceUnconfirmed, last))
+	return nil, mapSourceError(errors.Join(kaname.ErrSourceUnconfirmed, last))
 }
 
 func (p *CRUDWriters) openFullProjectCreationAttempt(ctx context.Context, target domain.Project, actor domain.Subject,
@@ -185,6 +190,77 @@ func (p *CRUDWriters) prepareFullProjectCreation(ctx context.Context, tx pgx.Tx,
 		return nil, err
 	}
 	return newPreparedCRUDWriter(ctx, semantic, life, stage.encodedIntent)
+}
+
+func (w *preparedCRUDWriter) insertProtectedProject(ctx context.Context, target domain.Project) (domain.Project, error) {
+	var empty domain.Project
+	if w == nil || !w.lifetime.valid(w.authorityWriteTx, w.bundle) {
+		return empty, projectCreationSourceError(kaname.ErrSourceUnconfirmed)
+	}
+	input, err := json.Marshal(target)
+	if err != nil {
+		return empty, err
+	}
+	budget := w.producerBudget
+	if err = chargeNativePolicyBudget(budget, 0, 1); err != nil {
+		return empty, projectCreationSourceError(err)
+	}
+	var result struct {
+		Project struct {
+			ID           domain.ProjectID   `json:"id"`
+			AccountID    domain.AccountID   `json:"account_id"`
+			Name         domain.ProjectName `json:"name"`
+			Description  domain.Description `json:"description"`
+			Labels       domain.Labels      `json:"labels"`
+			AccessLabels domain.Labels      `json:"access_labels"`
+			CreatedAt    time.Time          `json:"created_at"`
+		} `json:"project"`
+		DecisionAt time.Time `json:"decision_at"`
+		Rows       int       `json:"rows"`
+		Reads      int       `json:"reads"`
+	}
+	const query = `SELECT kaname.authority_project_create_protected_insert_v1($1::jsonb,$2,$3)`
+	if err = w.tx.QueryRow(ctx, query, input, budget.RemainingRows(), budget.RemainingReads()).Scan(&result); err != nil {
+		protectedErr := projectCreationFullProtectedError(err)
+		if errors.Is(protectedErr, iamerr.ErrPermissionDenied) || errors.Is(protectedErr, iamerr.ErrUnavailable) {
+			return empty, protectedErr
+		}
+		hint := string(target.Name)
+		if pgfault.Classify(err).Class == pgfault.ForeignKey {
+			hint = string(target.AccountID)
+		}
+		return empty, mapErr(err, "", hint)
+	}
+	if err = chargeNativePolicyBudget(budget, result.Rows, result.Reads); err != nil {
+		return empty, projectCreationSourceError(err)
+	}
+	row := result.Project
+	if result.Rows < 1 || result.Reads < 1 || !result.DecisionAt.Equal(w.lifetime.at) ||
+		!row.CreatedAt.Equal(w.transactionAt) || row.ID != target.ID || row.AccountID != target.AccountID ||
+		row.Name != target.Name || row.Description != target.Description || row.Labels == nil ||
+		!maps.Equal(row.Labels, target.Labels) || !maps.Equal(row.AccessLabels, target.AccessLabels) {
+		return empty, projectCreationSourceError(kaname.ErrSourceUnconfirmed)
+	}
+	return domain.Project{
+		ID: row.ID, AccountID: row.AccountID, Name: row.Name, Description: row.Description,
+		Labels: row.Labels, AccessLabels: row.AccessLabels, CreatedAt: row.CreatedAt,
+	}, ctx.Err()
+}
+
+func projectCreationFullProtectedError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "42501":
+			if pgErr.ConstraintName == "project_create_apply" {
+				return iamerr.Wrapf(iamerr.ErrPermissionDenied, "Apply access label authority denied")
+			}
+			return errors.Join(iamerr.ErrUnavailable, err)
+		case "42883", "54000", "55P03", "P1036":
+			return errors.Join(iamerr.ErrUnavailable, err)
+		}
+	}
+	return projectCreationSourceError(err)
 }
 
 func projectCreationMethod(ctx context.Context, w *plannedSemanticWriteTx, account domain.ScopeAnchor, budget *relverdict.AdministrativeReadBudget) error {
