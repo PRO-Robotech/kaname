@@ -74,7 +74,7 @@ func TestModuleVerbRelation_TakesTheVerbOfTheObjectTypeFromTheCatalog(t *testing
 		{"токен права, глагол без отношения у типа", "vpc.networks.delete", "vpc_network", ""},
 		{"токен права чужого модуля", "compute.networks.get", "vpc_network", ""},
 		{"токен права модуля, не объявляющего тип", "billing.networks.get", "vpc_network", ""},
-		{"модуль вне каталога", "compute.instances.get", "compute_instance", ""},
+		{"модуль вне каталога", "unpublished.instances.get", "compute_instance", ""},
 		{"две части", "registry.get", "registry_repository", ""},
 		{"пустой глагол", "registry.repositories.", "registry_repository", ""},
 		{"пустое действие", "", "registry_repository", ""},
