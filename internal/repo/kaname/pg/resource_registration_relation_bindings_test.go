@@ -30,11 +30,12 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 			id := row["id"].(string)
 			parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: id}, row)
 			subs := resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: id}
-			parentCaptureRows(t, p.parents, subs)
+			subject := map[string]any{"binding_id": id, "subject_type": "user", "subject_id": "same-id", "ordinal": 0, "resource_type": "account", "resource_id": account}
 			if id == "acb-a-pending" {
 				parentCaptureRows(t, p.parents, subs,
-					map[string]any{"binding_id": id, "subject_type": "user", "subject_id": "same-id", "ordinal": 0, "resource_type": "account", "resource_id": account},
-					map[string]any{"binding_id": id, "subject_type": "group", "subject_id": "same-id", "ordinal": 1, "resource_type": "account", "resource_id": account})
+					subject, map[string]any{"binding_id": id, "subject_type": "group", "subject_id": "same-id", "ordinal": 1, "resource_type": "account", "resource_id": account})
+			} else {
+				parentCaptureRows(t, p.parents, subs, subject)
 			}
 		}
 		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceFactLedgerHolders, typ: "account", id: account},
@@ -59,7 +60,9 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 		require.Equal(t, "acb-a-pending", subjects[0].ID)
 		require.Equal(t, resourceSourceBindingSubjects, subjects[0].Kind)
 		require.Len(t, subjects[0].States, 2)
-		require.Equal(t, resourceProposalSource{Kind: resourceSourceBindingSubjects, Type: "binding", ID: "acb-z-active", States: []string{}}, subjects[1])
+		require.Equal(t, resourceSourceBindingSubjects, subjects[1].Kind)
+		require.Equal(t, "acb-z-active", subjects[1].ID)
+		require.Len(t, subjects[1].States, 1)
 		grants, err := c.relationGrantCandidates(t.Context(), granteffect.NewProofBudget())
 		require.NoError(t, err)
 		require.Len(t, grants, 3)
@@ -107,13 +110,24 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 		require.Nil(t, c)
 	})
+	t.Run("missing recipient rows", func(t *testing.T) {
+		p := initialRegistrationCaptureFixture(t)
+		row := binding("acb-missing-subjects", "ACTIVE")
+		parentCaptureRows(t, p.parents, scope, row)
+		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: "acb-missing-subjects"}, row)
+		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: "acb-missing-subjects"})
+		c, err := p.captureInitialRegistrationLabels(t.Context())
+		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+		require.Nil(t, c)
+	})
 	t.Run("ambiguous recipient", func(t *testing.T) {
 		p := initialRegistrationCaptureFixture(t)
 		row := binding("acb-unknown", "ACTIVE")
 		row["subject_id"] = "*"
 		parentCaptureRows(t, p.parents, scope, row)
 		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: "acb-unknown"}, row)
-		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: "acb-unknown"})
+		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: "acb-unknown"},
+			map[string]any{"binding_id": "acb-unknown", "subject_type": "user", "subject_id": "*", "ordinal": 0, "resource_type": "account", "resource_id": account})
 		c, err := p.captureInitialRegistrationLabels(t.Context())
 		require.NoError(t, err)
 		grants, err := c.relationGrantCandidates(t.Context(), granteffect.NewProofBudget())
@@ -143,7 +157,9 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 			r["target"] = map[string]any{"resources": []map[string]string{{"type": "iam.account", "id": account}}}
 		}},
 		{"foreign cluster", resourceSourceKey{kind: resourceSourceRegistrationOtherClusterRelations, typ: "cluster", id: domain.ClusterSingletonID},
-			func(r map[string]any) { r["scope"], r["resource_type"], r["resource_id"] = int(domain.ScopeCluster), "cluster", "foreign" }},
+			func(r map[string]any) {
+				r["scope"], r["resource_type"], r["resource_id"] = int(domain.ScopeCluster), "cluster", "foreign"
+			}},
 		{"non-system", scope, func(r map[string]any) { r["is_system"] = false }},
 		{"revoked pending", scope, func(r map[string]any) { r["revoked_at"] = deadline }},
 		{"unknown state", scope, func(r map[string]any) { r["status"] = "INVALID" }},

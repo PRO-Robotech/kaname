@@ -21,7 +21,7 @@ DECLARE
  stage oid;locks integer;expected jsonb;by_tuple jsonb;valid boolean;n integer;observed integer;
  token_bad constant text:=U&'[:#*\0001-\0020\007F-\00A0\1680\2000-\200A\2028\2029\202F\205F\3000]';
  comparison text;statement text;tuple_key text;wanted text;row_data jsonb;row_text text;
- root jsonb;subjects jsonb;normalized jsonb;first_pair jsonb;legacy jsonb;result jsonb;
+ root jsonb;subjects jsonb;normalized jsonb;first_pair jsonb;primary_subject jsonb;result jsonb;
  axis_receipts jsonb:='[]';roots jsonb[]:=ARRAY[]::jsonb[];bindings jsonb[]:=ARRAY[]::jsonb[];
  subject_total integer:=0;input_bytes bigint:=0;pos integer:=0;
 BEGIN
@@ -141,7 +141,7 @@ BEGIN
     IF cardinality(roots)>=16384 THEN RAISE EXCEPTION 'roleless binding count exceeds effect budget' USING ERRCODE='54000';END IF;
     roots:=array_append(roots,jsonb_build_object('id',row_data->'id','type',axis.typ,'scope_id',axis.id,
      'relation',row_data->'granted_relation','status',row_data->'status','expires_at',row_data->'expires_at',
-     'xmin',item.xmin,'tid',item.tid,'legacy',jsonb_build_array(row_data->'subject_type',row_data->'subject_id')));
+     'xmin',item.xmin,'tid',item.tid,'primary_subject',jsonb_build_array(row_data->'subject_type',row_data->'subject_id')));
    END LOOP;
   END LOOP;
   IF observed<>n THEN RAISE EXCEPTION 'roleless scope population changed' USING ERRCODE='P1034';END IF;
@@ -156,7 +156,9 @@ BEGIN
   IF expected-'states' IS DISTINCT FROM jsonb_build_object('kind',9,'type','binding','id',root->'id','projection','')
    OR jsonb_typeof(expected->'states') IS DISTINCT FROM 'array' THEN
    RAISE EXCEPTION 'roleless subject predicate differs' USING ERRCODE='42501';END IF;
-  n:=jsonb_array_length(expected->'states');subject_total:=subject_total+greatest(1,n);
+  n:=jsonb_array_length(expected->'states');
+  IF n=0 THEN RAISE EXCEPTION 'roleless recipient set is empty' USING ERRCODE='42501';END IF;
+  subject_total:=subject_total+n;
   logical_rows:=logical_rows+6*n+3;logical_reads:=logical_reads+5;
   IF n>32 OR subject_total>16384 OR logical_rows>p_rows OR logical_reads>p_reads THEN
    RAISE EXCEPTION 'roleless recipient budget exceeded' USING ERRCODE='54000';END IF;
@@ -170,29 +172,25 @@ BEGIN
   SELECT * INTO STRICT readback FROM kaname._authority_resource_source_wait_v2(expected,false,n,1);
   IF readback.logical_rows IS DISTINCT FROM n OR readback.logical_reads IS DISTINCT FROM 1 THEN
    RAISE EXCEPTION 'roleless subject source changed' USING ERRCODE='P1034';END IF;
-  subjects:=readback.held_rows;legacy:=root->'legacy';
-  IF n=0 THEN
-   normalized:=jsonb_build_array(jsonb_build_object('type',legacy->0,'id',legacy->1));
-  ELSE
-   SELECT count(DISTINCT ord)=n AND count(DISTINCT (typ COLLATE "C",id COLLATE "C"))=n AND
-    bool_and((ord>=0 AND b_id COLLATE "C"=root->>'id' AND scope_type COLLATE "C"=root->>'type' AND scope_id COLLATE "C"=root->>'scope_id') IS TRUE),
-    jsonb_agg(jsonb_build_object('type',typ,'id',id,'ordinal',ord,'xmin',xmin_value,'tid',tid_value) ORDER BY ord)
-   INTO valid,normalized FROM (
-    SELECT child#>>'{data,binding_id}' AS b_id,child#>>'{data,subject_type}' AS typ,child#>>'{data,subject_id}' AS id,
-     (child#>>'{data,ordinal}')::integer AS ord,child#>>'{data,resource_type}' AS scope_type,
-     child#>>'{data,resource_id}' AS scope_id,child->'xmin' AS xmin_value,child->'tid' AS tid_value
-    FROM jsonb_array_elements(subjects) AS c(child)
-   ) s;
-   first_pair:=jsonb_build_array(normalized#>'{0,type}',normalized#>'{0,id}');
-   IF valid IS DISTINCT FROM true OR ((coalesce(legacy->>0,'')<>'' OR coalesce(legacy->>1,'')<>'') AND first_pair IS DISTINCT FROM legacy) THEN
-    RAISE EXCEPTION 'roleless normalized recipient set differs' USING ERRCODE='42501';END IF;
-  END IF;
+  subjects:=readback.held_rows;primary_subject:=root->'primary_subject';
+  SELECT count(DISTINCT ord)=n AND count(DISTINCT (typ COLLATE "C",id COLLATE "C"))=n AND
+   bool_and((ord>=0 AND b_id COLLATE "C"=root->>'id' AND scope_type COLLATE "C"=root->>'type' AND scope_id COLLATE "C"=root->>'scope_id') IS TRUE),
+   jsonb_agg(jsonb_build_object('type',typ,'id',id,'ordinal',ord,'xmin',xmin_value,'tid',tid_value) ORDER BY ord)
+  INTO valid,normalized FROM (
+   SELECT child#>>'{data,binding_id}' AS b_id,child#>>'{data,subject_type}' AS typ,child#>>'{data,subject_id}' AS id,
+    (child#>>'{data,ordinal}')::integer AS ord,child#>>'{data,resource_type}' AS scope_type,
+    child#>>'{data,resource_id}' AS scope_id,child->'xmin' AS xmin_value,child->'tid' AS tid_value
+   FROM jsonb_array_elements(subjects) AS c(child)
+  ) s;
+  first_pair:=jsonb_build_array(normalized#>'{0,type}',normalized#>'{0,id}');
+  IF valid IS DISTINCT FROM true OR ((coalesce(primary_subject->>0,'')<>'' OR coalesce(primary_subject->>1,'')<>'') AND first_pair IS DISTINCT FROM primary_subject) THEN
+   RAISE EXCEPTION 'roleless normalized recipient set differs' USING ERRCODE='42501';END IF;
   IF EXISTS(SELECT FROM jsonb_array_elements(normalized) AS sub(x)
    WHERE coalesce(x->>'type','') NOT IN ('user','service_account','group','system_class') OR coalesce(x->>'id','')=''
     OR octet_length(x->>'id')>64 OR (x->>'id') COLLATE "C" ~ token_bad
     OR (x->>'type'='system_class' AND x->>'id' NOT IN ('anonymous','authenticated'))) THEN
    RAISE EXCEPTION 'roleless recipient invalid' USING ERRCODE='42501';END IF;
-  bindings:=array_append(bindings,(root-'legacy')||jsonb_build_object('recipients',normalized,'legacy_fallback',n=0,
+  bindings:=array_append(bindings,(root-'primary_subject')||jsonb_build_object('recipients',normalized,
    'subject_states_sha256',encode(sha256(convert_to((expected->'states')::text,'UTF8')),'hex')));
  END LOOP;
 

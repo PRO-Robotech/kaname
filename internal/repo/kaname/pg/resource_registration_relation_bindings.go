@@ -83,6 +83,9 @@ func captureInitialObjectRelationBindings(ctx context.Context, parents *resource
 			if err != nil {
 				return err
 			}
+			if len(subjectRows) == 0 {
+				return kaname.ErrSourceUnconfirmed
+			}
 			if len(subjectRows) > domain.MaxSubjectsPerBinding {
 				return kaname.ErrSourceReadLimit
 			}

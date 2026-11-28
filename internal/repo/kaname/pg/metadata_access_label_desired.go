@@ -72,7 +72,7 @@ func compileMetadataAccessLabelDesired(ctx context.Context, facts *catalog.Facts
 			return nil, err
 		}
 		in := envelope.Bindings[id]
-		if !nativeQuestionToken(id) || in.SubjectRows == nil || in.SelectorRows == nil || len(in.SubjectRows) > 4096 || len(in.SelectorRows) > 4096 {
+		if !nativeQuestionToken(id) || len(in.SubjectRows) == 0 || in.SelectorRows == nil || len(in.SubjectRows) > 4096 || len(in.SelectorRows) > 4096 {
 			return nil, kaname.ErrSourceUnconfirmed
 		}
 		binding, err := resourceCapturedBinding(in.Binding)
