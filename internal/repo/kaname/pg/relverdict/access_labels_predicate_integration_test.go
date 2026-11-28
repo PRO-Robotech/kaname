@@ -10,6 +10,8 @@ import (
 
 	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationscene"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -123,6 +125,74 @@ func TestAccessLabelsArriveInEveryNativeReadShape(t *testing.T) {
 	}
 }
 
+func nestedProtectedProjectOwnerProbeSQL() string {
+	return `WITH rs AS (
+ SELECT $4::text AS arm, $5::text AS container_type, $6::text AS container_arm,
+        $9::jsonb AS match_access_labels, $9::jsonb AS container_match_access_labels
+ ), b AS (SELECT $7::text AS resource_type, $8::text AS resource_id)
+ SELECT EXISTS (SELECT 1 FROM kaname.resource_parent_edge ce,rs,b
+ WHERE ce.object_type='project' AND ce.parent_type='account' AND ce.object_id=$1 AND ce.parent_id=$2` + nestedProtectedProjectOwnerPredicate(
+		"$3::text", "rs.arm = 'access_labels'", "rs.container_arm = 'access_labels'",
+	) + `)`
+}
+
+// Здесь реальная команда регистрации пишет зеркало и ребро. После коммита
+// проверяем условие владельца в родном SQL на записанной координате проекта.
+func TestNestedProtectedProjectReadsProducerChain(t *testing.T) {
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, pgtest.NewDB(t))
+	require.NoError(t, err)
+	pgtest.ClosePoolAtEnd(t, pool)
+	own := registrationscene.Seed(t, ctx, pool)
+	foreign := registrationscene.Seed(t, ctx, pool)
+
+	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		outcome, err := resource_mirror.UpsertTx(ctx, tx, resource_mirror.Row{
+			ObjectType:      "iam.project",
+			ObjectID:        own.Project,
+			ParentAccountID: own.Account,
+			ParentChain:     []string{"account:" + own.Account},
+		})
+		if err != nil {
+			return err
+		}
+		require.True(t, outcome.Applied)
+		return nil
+	}))
+
+	require.NoError(t, pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(reader pgx.Tx) error {
+		var chain []string
+		require.NoError(t, reader.QueryRow(ctx, `SELECT ARRAY(
+		  SELECT parent_type || ':' || parent_id FROM ONLY kaname.resource_parent_edge
+		   WHERE object_type='project' AND object_id=$1 ORDER BY depth
+		)`, own.Project).Scan(&chain))
+		require.Equal(t, []string{"account:" + own.Account}, chain)
+
+		query := nestedProtectedProjectOwnerProbeSQL()
+		// Пустая карта позволяет проверить условие владельца без signed writer.
+		// Непустые карты защищённых меток проверяет соседняя SQL-проба.
+		for _, c := range []struct {
+			name, scopeID, childArm, ownerArm string
+			want                              bool
+		}{
+			{"protected project in own scope", own.Account, "access_labels", "anchor", true},
+			{"protected project in foreign scope", foreign.Account, "access_labels", "anchor", false},
+			{"protected owner in own scope", own.Account, "labels", "access_labels", true},
+			{"protected owner in foreign scope", foreign.Account, "labels", "access_labels", false},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				var got bool
+				require.NoError(t, reader.QueryRow(ctx, query, own.Project, own.Account, "iam.project",
+					c.childArm, "iam.account", c.ownerArm, "account", c.scopeID, `{}`).Scan(&got))
+				require.Equal(t, c.want, got)
+			})
+		}
+		return nil
+	}))
+}
+
+// Фикстура исполняет оба читателя на заданных координатах. Унаследованные,
+// повторные рёбра и расходящийся владелец моделируют несовместимые проекции.
 func TestNestedProtectedProjectRequiresSameAccount(t *testing.T) {
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, pgtest.NewEmptyDB(t))
@@ -153,14 +223,7 @@ func TestNestedProtectedProjectRequiresSameAccount(t *testing.T) {
  ('ordinary','own',1),('fallback','own',1),('indirect','own',2),('repeated','own',1),('repeated','own',2);
  INSERT INTO kaname.edge_copy(object_id,parent_id,depth) VALUES ('copied','own',1);`)
 	require.NoError(t, err)
-	query := `WITH rs AS (
- SELECT $4::text AS arm, $5::text AS container_type, $6::text AS container_arm,
-        '{"trust":"yes"}'::jsonb AS match_access_labels, '{"trust":"yes"}'::jsonb AS container_match_access_labels
- ), b AS (SELECT $7::text AS resource_type, $8::text AS resource_id)
- SELECT EXISTS (SELECT 1 FROM kaname.resource_parent_edge ce,rs,b
- WHERE ce.object_type='project' AND ce.parent_type='account' AND ce.object_id=$1 AND ce.parent_id=$2` + nestedProtectedProjectOwnerPredicate(
-		"$3::text", "rs.arm = 'access_labels'", "rs.container_arm = 'access_labels'",
-	) + `)`
+	query := nestedProtectedProjectOwnerProbeSQL()
 	for _, c := range []struct {
 		name, project, edge, objectType, childArm, container, containerArm, scope, scopeID string
 		want                                                                               bool
@@ -184,7 +247,8 @@ func TestNestedProtectedProjectRequiresSameAccount(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var got bool
-			require.NoError(t, pool.QueryRow(ctx, query, c.project, c.edge, c.objectType, c.childArm, c.container, c.containerArm, c.scope, c.scopeID).Scan(&got))
+			require.NoError(t, pool.QueryRow(ctx, query, c.project, c.edge, c.objectType,
+				c.childArm, c.container, c.containerArm, c.scope, c.scopeID, `{"trust":"yes"}`).Scan(&got))
 			require.Equal(t, c.want, got)
 		})
 	}

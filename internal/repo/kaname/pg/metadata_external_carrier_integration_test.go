@@ -7,10 +7,15 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/pgtest"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationscene"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -177,7 +182,8 @@ func TestExternalMetadataCarrierCensusUsesExactCoordinateAndScope(t *testing.T) 
 			CREATE TABLE kaname.catalog_resource (
 				dotted text PRIMARY KEY, module text, object_type text, live boolean,
 				parent_names text[] DEFAULT '{}', parent_types text[] DEFAULT '{}',
-				writes text[] DEFAULT '{}', permanent_project boolean DEFAULT false
+				writes text[] DEFAULT '{}', permanent_project boolean DEFAULT false,
+				project_bindings_held boolean DEFAULT false
 			);
 			-- Каталог действий входит в общий census исходных таблиц даже
 			-- при пустой выборке привязок этого внешнего ресурса.
@@ -203,11 +209,9 @@ func TestExternalMetadataCarrierCensusUsesExactCoordinateAndScope(t *testing.T) 
 			('registry.registries','metadata/no-scope',NULL,NULL,'{}','{}'),
 			('registry.registries','metadata/moved-parent','prj-root------------','acc-root------------','{}','{}'),
 			('registry.registries','metadata/moved-scope','prj-root------------','acc-root------------','{}','{}'),
-			('registry.registries','metadata/moved-edge','prj-root------------','acc-root------------','{}','{}'),
 			('registry.unlisted','metadata/unlisted','prj-root------------','acc-root------------','{}','{}');
 			INSERT INTO kaname.object_project_binding VALUES ('registry_registry','metadata/moved-parent','prj-sibling');
 			INSERT INTO kaname.resource_registration_scope VALUES ('registry_registry','metadata/moved-scope','prj-root------------','acc-neighbor');
-			INSERT INTO kaname.resource_parent_edge VALUES ('registry_registry','metadata/moved-edge','project','prj-sibling',1);
 			INSERT INTO kaname.producer_source_receipt VALUES
 				('registry_registry','metadata/shared',2,'registry.registries',false),
 				('old_repository_model','metadata/alias',1,'registry.repositories',false);
@@ -224,7 +228,7 @@ func TestExternalMetadataCarrierCensusUsesExactCoordinateAndScope(t *testing.T) 
 			{"registry.registries", "metadata/absent"}, {"registry.registries", "metadata/no-project"},
 			{"registry.registries", "metadata/conflicting"}, {"registry.registries", "metadata/no-account"},
 			{"registry.registries", "metadata/no-scope"}, {"registry.registries", "metadata/moved-parent"},
-			{"registry.registries", "metadata/moved-scope"}, {"registry.registries", "metadata/moved-edge"},
+			{"registry.registries", "metadata/moved-scope"},
 			{"registry.unlisted", "metadata/unlisted"},
 		} {
 			key := resourceSourceKey{kind: resourceSourceMetadataBindings, typ: input.typ, id: input.id,
@@ -272,4 +276,92 @@ func TestExternalMetadataCarrierCensusUsesExactCoordinateAndScope(t *testing.T) 
 		require.Contains(t, capture.metadataParents.catalogs, confirmed.typ)
 		require.Contains(t, capture.entries, confirmed)
 	})
+}
+
+func TestExternalMetadataCarrierRejectsMovedProducerParentEdge(t *testing.T) {
+	ctx := t.Context()
+	db := cvPool(t)
+	scene := registrationscene.Seed(t, ctx, db)
+	sibling := ids.NewID(domain.PrefixProject)
+	const dotted, model, objectID = "registry.registries", "registry_registry", "metadata/moved-edge"
+	version := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	setup, err := db.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = setup.Rollback(ctx) }()
+	_, err = setup.Exec(ctx, `INSERT INTO kaname.projects(id,account_id,name) VALUES($1,$2,'scene-sibling')`, sibling, scene.Account)
+	require.NoError(t, err)
+	outcome, err := resource_mirror.UpsertTx(ctx, setup, resource_mirror.Row{
+		ObjectType: dotted, ObjectID: objectID, ParentProjectID: scene.Project, ParentAccountID: scene.Account,
+		SourceVersion: version, ParentChain: scene.ProjectChain(),
+	})
+	require.NoError(t, err)
+	require.True(t, outcome.Applied)
+	require.NoError(t, setup.Commit(ctx))
+
+	key := resourceSourceKey{kind: resourceSourceMetadataBindings, typ: dotted, id: objectID,
+		projection: `{"labels":{},"access_labels":{}}`}
+	read := func() (*resourceSourceCapture, []resourceSourceRow, error) {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, tx.Rollback(ctx)) }()
+		capture, err := newResourceSourceCapture(tx, &relverdict.AdministrativeReadBudget{}, &resourceAttemptLifetime{conn: tx.Conn()})
+		require.NoError(t, err)
+		rows, err := capture.read(ctx, tx, key)
+		return capture, rows, err
+	}
+	assertSources := func(capture *resourceSourceCapture, edgeProject string) {
+		t.Helper()
+		mirrorKey := resourceSourceKey{kind: resourceSourceMirror, typ: dotted, id: objectID}
+		mirrors, err := resourceDecodeRows[registrationProgramMirror](capture.entries[mirrorKey])
+		require.NoError(t, err)
+		require.Len(t, mirrors, 1)
+		sourceVersion, err := time.Parse(time.RFC3339Nano, mirrors[0].Version)
+		require.NoError(t, err)
+		require.WithinDuration(t, version, sourceVersion, 0)
+		require.Equal(t, registrationProgramMirror{
+			Type: dotted, ID: objectID, Project: scene.Project, Account: scene.Account,
+			Labels: map[string]string{}, AccessLabels: map[string]string{}, Version: mirrors[0].Version,
+		}, mirrors[0])
+		edgeKey := resourceSourceKey{kind: resourceSourceParentEdges, typ: model, id: objectID}
+		edges, err := resourceDecodeRows[registrationProgramEdge](capture.entries[edgeKey])
+		require.NoError(t, err)
+		coordinate := registrationProgramCoordinate{Type: model, ID: objectID}
+		require.ElementsMatch(t, []registrationProgramEdge{
+			{registrationProgramCoordinate: coordinate, Type: "project", ID: edgeProject, Depth: 1},
+			{registrationProgramCoordinate: coordinate, Type: "account", ID: scene.Account, Depth: 2},
+		}, edges)
+	}
+	capture, rows, err := read()
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	require.Contains(t, capture.entries, key)
+	assertSources(capture, scene.Project)
+
+	// Владелец тестовой схемы меняет только ближайшее ребро. Зеркало
+	// по-прежнему указывает на исходный проект того же аккаунта.
+	move, err := db.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = move.Rollback(ctx) }()
+	var ownerSession, permanent, held bool
+	require.NoError(t, move.QueryRow(ctx, `
+		SELECT current_user=session_user AND ns.nspowner=current_user::pg_catalog.regrole::oid,
+		       c.permanent_project,c.project_bindings_held
+		  FROM kaname.catalog_resource c
+		  JOIN pg_catalog.pg_namespace ns ON ns.nspname='kaname'
+		 WHERE c.dotted=$1 AND c.object_type=$2 AND c.live`, dotted, model).Scan(&ownerSession, &permanent, &held))
+	require.True(t, ownerSession)
+	require.False(t, permanent)
+	require.False(t, held)
+	tag, err := move.Exec(ctx, `UPDATE kaname.resource_parent_edge SET parent_id=$1
+		WHERE object_type=$2 AND object_id=$3 AND parent_type='project' AND parent_id=$4 AND depth=1`,
+		sibling, model, objectID, scene.Project)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	require.NoError(t, move.Commit(ctx))
+
+	capture, _, err = read()
+	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+	require.NotContains(t, capture.entries, key)
+	assertSources(capture, sibling)
 }
