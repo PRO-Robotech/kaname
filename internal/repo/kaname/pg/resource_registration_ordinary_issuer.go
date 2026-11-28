@@ -99,27 +99,6 @@ func ordinaryRegistrationGrantScopes(old, next []domain.ContainerScope) ([]domai
 	return ordered, owner, nil
 }
 
-// confirmBeforePrewait compares the complete OLD policy population while the
-// global coordinator is held and before prewait can create new write epochs.
-func (i *ordinaryRegistrationIssuer) confirmBeforePrewait(ctx context.Context, proposal *resourceDecisionProposal, w *authorityWriteTx) error {
-	if i == nil || i.stage == nil || i.stage.source == nil || i.plan == nil || i.plan.population == nil ||
-		!i.plan.population.valid() || i.plan.nativeBudget != i.stage.source.budget || !i.stage.source.sealed ||
-		i.proposal != nil || i.writer != nil || proposal == nil || proposal.enrolled || proposal.prepared != nil ||
-		proposal.lifetime != i.stage.source.lifetime || !proposal.lifetime.beforeDecision(w) ||
-		w.fence.mode != kaname.AuthorityFenceGlobal || len(w.fence.accounts) != 0 {
-		return kaname.ErrSourceUnconfirmed
-	}
-	actual, err := readPolicyPopulationToken(ctx, w.tx, i.plan.nativeBudget)
-	if err != nil {
-		return err
-	}
-	if actual != *i.plan.population {
-		return kaname.ErrAuthorityClassificationChanged
-	}
-	i.proposal, i.writer = proposal, w
-	return ctx.Err()
-}
-
 // recheck confirms exact epochs and the complete receipt population, including
 // absence past the last page, after the signed prewait and before final clock.
 func (i *ordinaryRegistrationIssuer) recheck(ctx context.Context, proposal *resourceDecisionProposal, w *authorityWriteTx) error {

@@ -132,16 +132,8 @@ func resourceSelectorObjectsSQL(key resourceSourceKey, limit int) (string, []any
 	return query, args, nil
 }
 
-func (p *resourceParentCapture) captureSelectorObjects(ctx context.Context, binding domain.AccessBindingID, selector domain.RuleSelector, scope domain.ScopeAnchor, target domain.AccessTarget) ([]domain.MirrorObject, error) {
-	return p.captureSelectorPredicate(ctx, binding, selector, scope, target, selector.RuleFP, false)
-}
-
 // Для owner-ветви сохраняем fingerprint исходного nested selector. Сервер
 // сверяет его container columns; синтетический owner FP не выдаётся за PK.
-func (p *resourceParentCapture) captureSelectorPredicate(ctx context.Context, binding domain.AccessBindingID, selector domain.RuleSelector, scope domain.ScopeAnchor, target domain.AccessTarget, sourceFP string, container bool) ([]domain.MirrorObject, error) {
-	return p.captureSelectorFrom(ctx, resourceSourceKey{kind: resourceSourceSelectorObjects, id: string(binding)}, selector, scope, target, sourceFP, container)
-}
-
 func (p *resourceParentCapture) captureSelectorFrom(
 	ctx context.Context, source resourceSourceKey, selector domain.RuleSelector, scope domain.ScopeAnchor,
 	target domain.AccessTarget, sourceFP string, container bool,

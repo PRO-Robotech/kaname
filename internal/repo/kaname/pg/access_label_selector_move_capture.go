@@ -154,9 +154,9 @@ func (p *resourceParentCapture) captureAccessLabelSelectorMove(
 		if err != nil {
 			return empty, err
 		}
-		anchor, err := accessLabelMoveRoleScope(authored)
-		if err != nil {
-			return empty, err
+		anchor, scopeErr := accessLabelMoveRoleScope(authored)
+		if scopeErr != nil {
+			return empty, scopeErr
 		}
 		scope := reconcile.BindingScope{Scope: anchor, Target: domain.AccessTarget{AllInScope: true}}
 		result.DefinitionCandidates, err = p.captureAccessLabelMoveDefinitionCandidates(ctx, result, scope, result.DefinitionTargets)

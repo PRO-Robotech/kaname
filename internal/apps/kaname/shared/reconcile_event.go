@@ -38,7 +38,7 @@ func IsRegistryRemovalType(objectType string) bool {
 	return objectType == "registry.registries" || objectType == "registry.repositories"
 }
 
-var ErrRegistryRemovalReconcilerAbsent = errors.New("Registry removal reconciler is absent")
+var ErrRegistryRemovalReconcilerAbsent = errors.New("the Registry removal reconciler is absent")
 
 // RegistryRemovalReconciler processes a Registry mirror deletion after commit.
 type RegistryRemovalReconciler interface {

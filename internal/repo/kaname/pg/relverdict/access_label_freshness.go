@@ -5,6 +5,7 @@ package relverdict
 
 import (
 	"fmt"
+
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 )
 
