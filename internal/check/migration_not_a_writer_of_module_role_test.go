@@ -79,8 +79,8 @@ func TestMODRD23MigrationDoesNotWriteARoleOfAManifestBearingModule(t *testing.T)
 
 	var (
 		blocks, names, tenantInserts, unreadable int
-		sites                     []check.MigrationRoleSite
-		parsedMigrated            = len(migs)
+		sites                                    []check.MigrationRoleSite
+		parsedMigrated                           = len(migs)
 	)
 	for _, rel := range migs.Rels() {
 		s, census := check.ScanMigrationRoleInserts(rel, []byte(migs[rel]))

@@ -13,12 +13,12 @@ import (
 )
 
 const (
-	roleGen1Apply = "_authority_role_gen1_apply_v1"
-	roleGen1Prior = "0a80b178e1cf7684d1f05aa641a2bfaef82720f0a3565d7d528c842be594b156"
-	roleGen1WithLabels = "c02eea92d884eddefdcc36cb24e5d8ee75ab9593faa8860f1b83fe5d372b7221"
-	roleFullInsert = "_authority_role_own_label_full_insert_v1"
-	roleFullBody = "bbb788d1dec1fd305e037b8708ac315f655e2836002bd5222b2485c7d9a8820e"
-	roleGen1UpPatchBody = "7ad43f2a5c489ee93751f94079f12d245f12fdfdc3a22cb8831200eb7f823880"
+	roleGen1Apply         = "_authority_role_gen1_apply_v1"
+	roleGen1Prior         = "0a80b178e1cf7684d1f05aa641a2bfaef82720f0a3565d7d528c842be594b156"
+	roleGen1WithLabels    = "c02eea92d884eddefdcc36cb24e5d8ee75ab9593faa8860f1b83fe5d372b7221"
+	roleFullInsert        = "_authority_role_own_label_full_insert_v1"
+	roleFullBody          = "bbb788d1dec1fd305e037b8708ac315f655e2836002bd5222b2485c7d9a8820e"
+	roleGen1UpPatchBody   = "7ad43f2a5c489ee93751f94079f12d245f12fdfdc3a22cb8831200eb7f823880"
 	roleGen1DownPatchBody = "33c5a92ac8a328b240153178901beca603f9a227b25ef1bf86ff95e1164cb573"
 )
 
@@ -50,7 +50,7 @@ func registryDeliveryRoutine(src string, toks []sqlTok, name, prefix, digest str
 		if found.verbatim {
 			return sqlTok{}, false
 		}
-		for j := i+6; j+1 < len(toks) && !isOp(toks[j], ';'); j++ {
+		for j := i + 6; j+1 < len(toks) && !isOp(toks[j], ';'); j++ {
 			body := toks[j]
 			if body.kind != sqlTokString || !body.verbatim || !isOp(toks[j+1], ';') ||
 				!isWordAt(toks, j-1, "as") {

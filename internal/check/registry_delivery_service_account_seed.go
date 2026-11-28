@@ -6,9 +6,9 @@ package check
 import "strings"
 
 const (
-	saApplyName = "authority_sa_create_apply_v1"
-	saApplySignature = saApplyName + "(timestamptz,integer,integer,oid,text)"
-	saInstallName = "authority_sa_create_install_v1"
+	saApplyName        = "authority_sa_create_apply_v1"
+	saApplySignature   = saApplyName + "(timestamptz,integer,integer,oid,text)"
+	saInstallName      = "authority_sa_create_install_v1"
 	saInstallSignature = saInstallName + "(regrole,regrole)"
 )
 

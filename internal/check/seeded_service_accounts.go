@@ -37,11 +37,11 @@ const saDeletePredicate = `\s*(?:=\s*(` + saLiteral + `)|IN\s*\(\s*(` + saLitera
 var (
 	reSAInsert = regexp.MustCompile(
 		`(?is)^INSERT\s+INTO\s+kaname\.service_accounts\s*\(([^)]*)\)\s*VALUES\s*\((.*)\)$`)
-	reSADeleteByID = regexp.MustCompile(`(?is)^DELETE\s+FROM\s+kaname\.service_accounts\s+WHERE\s+id` + saDeletePredicate)
+	reSADeleteByID   = regexp.MustCompile(`(?is)^DELETE\s+FROM\s+kaname\.service_accounts\s+WHERE\s+id` + saDeletePredicate)
 	reSADeleteByName = regexp.MustCompile(`(?is)^DELETE\s+FROM\s+kaname\.service_accounts\s+WHERE\s+name` + saDeletePredicate)
-	reSARename = regexp.MustCompile(`(?is)^UPDATE\s+kaname\.service_accounts\s+SET\s+name\s*=\s*(` + saLiteral + `)\s+WHERE\s+id\s*=\s*(` + saLiteral + `)$`)
-	reSQLSpaceRun = regexp.MustCompile(`\s+`)
-	reSQLLiteral  = regexp.MustCompile(`'((?:[^']|'')*)'`)
+	reSARename       = regexp.MustCompile(`(?is)^UPDATE\s+kaname\.service_accounts\s+SET\s+name\s*=\s*(` + saLiteral + `)\s+WHERE\s+id\s*=\s*(` + saLiteral + `)$`)
+	reSQLSpaceRun    = regexp.MustCompile(`\s+`)
+	reSQLLiteral     = regexp.MustCompile(`'((?:[^']|'')*)'`)
 )
 
 // SeededServiceAccount — посеянная служебная учётка.
