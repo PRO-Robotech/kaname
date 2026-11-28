@@ -76300,7 +76300,124 @@ BEGIN
         (52,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
          'a4b6f34d0f5e44315d17bca71dadaf72a33a3e5033be986c89c33c40eae79310',
          '5431fc25d537380679ebc390b7f81d620b5784cf9010d2b0d0646a5d0e74711b',jsonb_build_array(
-            jsonb_build_array($before$80478fbe64a77f856b2b74b543b8c94be1540a03de13b9719cad4e9019b85ccc$before$,$after$49b99ff4c511d48532083b7639726e037f8e3b798e61ff68d01c4e1eb22c920e$after$)))
+            jsonb_build_array($before$80478fbe64a77f856b2b74b543b8c94be1540a03de13b9719cad4e9019b85ccc$before$,$after$49b99ff4c511d48532083b7639726e037f8e3b798e61ff68d01c4e1eb22c920e$after$))),
+        (53,'authority_resource_registration_body_values_v2()',
+         '5b6874fecefa31784f2c36c000de243e911b678c32fc6b7db88b17a5ac28386d',
+         '67dca48e78f5c0d74605cba9eb4512158b0517c3ff57f7f19ceed6027712a697',jsonb_build_array(
+            jsonb_build_array($before$   WHERE w.value->>'table'='role_rule_selectors'
+   GROUP BY idx.command_no$before$,$after$   WHERE w.value->>'table'='role_rule_selectors'
+      OR (w.value->>'table',w.value->>'operation') IN (
+          ('roles','UPDATE'),
+          ('role_selector_verbs_pending','DELETE'),
+          ('access_binding_target_members','DELETE'),
+          ('access_binding_emitted_tuples','DELETE'),
+          ('resource_parent_edge','DELETE'))
+   GROUP BY idx.command_no$after$))),
+        (54,'authority_protocol_row_guard()',
+         '16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb',
+         'ba84402024dd09c92d92183ebcdad94d60cff44406505211b02a2e8507e75291',jsonb_build_array(
+            jsonb_build_array($before$THEN 'selector_write'
+    WHEN TG_TABLE_SCHEMA='kaname'$before$,$after$THEN 'selector_write'
+    WHEN TG_TABLE_SCHEMA='kaname' AND (
+     (TG_RELID='kaname.roles'::regclass AND TG_OP='UPDATE')
+     OR (TG_OP='DELETE' AND TG_RELID IN (
+      'kaname.role_selector_verbs_pending'::regclass,'kaname.access_binding_target_members'::regclass,'kaname.access_binding_emitted_tuples'::regclass,'kaname.resource_parent_edge'::regclass))
+    ) THEN 'withdrawal_indexed_write'
+    WHEN TG_TABLE_SCHEMA='kaname'$after$))),
+        (55,'_authority_resource_effect_applied_v2()',
+         'fc096bf9c89e4c2398e0283c81208ceb7d5c8c6759f408583b02bc794f949e4d',
+         '3a2caad806355386ac48e3ee2f3f2e17909b5adf8d5316a87c8de7fe8226a13e',jsonb_build_array(
+            jsonb_build_array($before$THEN 'selector_write'
+    WHEN TG_TABLE_SCHEMA='kaname'$before$,$after$THEN 'selector_write'
+    WHEN TG_TABLE_SCHEMA='kaname' AND (
+     (TG_RELID='kaname.roles'::regclass AND TG_OP='UPDATE')
+     OR (TG_OP='DELETE' AND TG_RELID IN (
+      'kaname.role_selector_verbs_pending'::regclass,'kaname.access_binding_target_members'::regclass,'kaname.access_binding_emitted_tuples'::regclass,'kaname.resource_parent_edge'::regclass))
+    ) THEN 'withdrawal_indexed_write'
+    WHEN TG_TABLE_SCHEMA='kaname'$after$),
+            jsonb_build_array($before$resource_projection.selected_mode='selector_write' AND manifest ? 'selector_original_ordinals'$before$,$after$resource_projection.selected_mode IN ('selector_write','withdrawal_indexed_write') AND manifest ? 'selector_original_ordinals'$after$),
+            jsonb_build_array($before$-- The checked bucket contains every selector effect for this command, with$before$,$after$-- The checked bucket contains every indexed effect for this command, with$after$))),
+        (56,'authority_binding_epoch_changed()',
+         '1c039bf640025395c6df63baf6526ed4d230959d7411bc198ca5580aeb23f712',
+         '87333063eb120126db65aea1a7a88dd51532e363e7162ec84e32e4a525f3b6f8',jsonb_build_array(
+            jsonb_build_array($before$THEN 'selector_write'
+   WHEN TG_TABLE_SCHEMA='kaname'$before$,$after$THEN 'selector_write'
+   WHEN TG_TABLE_SCHEMA='kaname' AND (
+    (TG_RELID='kaname.roles'::regclass AND TG_OP='UPDATE')
+    OR (TG_OP='DELETE' AND TG_RELID IN (
+     'kaname.role_selector_verbs_pending'::regclass,'kaname.access_binding_target_members'::regclass,'kaname.access_binding_emitted_tuples'::regclass,'kaname.resource_parent_edge'::regclass))
+   ) THEN 'withdrawal_indexed_write'
+   WHEN TG_TABLE_SCHEMA='kaname'$after$))),
+        (57,'authority_policy_changed()',
+         '2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61',
+         'f591fb2563bd479ada38021301279f33c5f33bbb33f5683caf10075163e9c5f0',jsonb_build_array(
+            jsonb_build_array($before$THEN 'selector_write'
+   WHEN TG_TABLE_SCHEMA='kaname'$before$,$after$THEN 'selector_write'
+   WHEN TG_TABLE_SCHEMA='kaname' AND (
+    (TG_RELID='kaname.roles'::regclass AND TG_OP='UPDATE')
+    OR (TG_OP='DELETE' AND TG_RELID IN (
+     'kaname.role_selector_verbs_pending'::regclass,'kaname.access_binding_target_members'::regclass,'kaname.access_binding_emitted_tuples'::regclass,'kaname.resource_parent_edge'::regclass))
+   ) THEN 'withdrawal_indexed_write'
+   WHEN TG_TABLE_SCHEMA='kaname'$after$))),
+        (58,'_authority_resource_manifest_projection_v1(text,integer)',
+         'f5ef4ea12ac3eec404ffa24975a39b785414ca9c1eb1d370f6f8c550dfca91dc',
+         '3cd01a2d4f1d7137938175f527cfa959abc6d4b58ecee67e8b4147e555a97ce0',jsonb_build_array(
+            jsonb_build_array($before$NOT IN ('full','selector_statement','selector_write','required','ordinal','withdrawal_role_write')$before$,$after$NOT IN ('full','selector_statement','selector_write','required','ordinal','withdrawal_role_write','withdrawal_indexed_write')$after$),
+            jsonb_build_array($before$CASE WHEN scope.mode='withdrawal_role_write' THEN jsonb_build_object($before$,$after$CASE WHEN scope.mode IN ('withdrawal_role_write','withdrawal_indexed_write') THEN jsonb_build_object($after$),
+            jsonb_build_array($before$          'writes',m.writes,
+          'epoch_write_keys'$before$,$after$          'writes',CASE WHEN scope.mode='withdrawal_role_write' THEN m.writes END,
+          'epoch_write_keys'$after$),
+            jsonb_build_array($before$AND CASE WHEN p_mode IN ('ordinal','selector_statement','withdrawal_role_write') THEN$before$,$after$AND CASE WHEN p_mode='withdrawal_indexed_write' THEN
+                    m.intent->'Action'='2'::jsonb AND m.registration_program_claimed AND m.object_command>0
+                   WHEN p_mode IN ('ordinal','selector_statement','withdrawal_role_write') THEN$after$),
+            jsonb_build_array($before$scope.mode='selector_write' AND m.registration_program_claimed AND m.object_command>0$before$,$after$scope.mode IN ('selector_write','withdrawal_indexed_write') AND m.registration_program_claimed AND m.object_command>0$after$),
+            jsonb_build_array($before$  header:=frame.write_header||jsonb_build_object('selector_original_ordinals',selector_ordinals);$before$,$after$  -- Other indexed tables use their established full-write matchers. Supply
+  -- the actual command array and the same key metadata beside the raw bucket.
+  header:=(CASE WHEN selected_mode='withdrawal_indexed_write' THEN
+    frame.withdrawal_role_write_header||jsonb_build_object('writes',writes)
+   ELSE frame.write_header END)||jsonb_build_object('selector_original_ordinals',selector_ordinals);$after$))),
+        (59,'_authority_unregister_role_order_guard_v1(jsonb,jsonb,jsonb)',
+         'b72a7c327b2e217eb45173937d90f2d80c95a832d5bd4298c8bdb574db8a2fce',
+         '92659cb6826974adb4e14eb59399b39d881ee8f41d1135b57d33057b19cbfba4',jsonb_build_array(
+            jsonb_build_array($before$ manifest:=kaname._authority_resource_manifest_v2();$before$,$after$ SELECT p.header INTO STRICT manifest FROM kaname._authority_resource_manifest_projection_v1('ordinal',NULL) p;$after$))),
+        (60,'_authority_access_label_generation_lifecycle_plan_v1(jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,integer,integer,integer)',
+         'aa3addfdc920e39202b722ec176c34c2b96b067b8d69e6f01ea455196b96df7b',
+         'f9df6970805b11e72016bc3e6fa6aecffa228031aa17723b5e0b5a6fa389e9f3',jsonb_build_array(
+            jsonb_build_array($before$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$before$,$after$f591fb2563bd479ada38021301279f33c5f33bbb33f5683caf10075163e9c5f0$after$))),
+        (61,'_authority_metadata_user_target_hold_v1(text,text,integer,integer)',
+         '438c4103e1f02536a7e7ce5fa331d8812dfcc20461f8769fc3ccad5a0c82179c',
+         'ef5fc994780b1b5b029a5e11c640463f0f4e93433bb8e2884d184836d882c406',jsonb_build_array(
+            jsonb_build_array($before$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$before$,$after$f591fb2563bd479ada38021301279f33c5f33bbb33f5683caf10075163e9c5f0$after$))),
+        (62,'_authority_crud_storage_v3()',
+         '6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a',
+         '50b8d5bc6bd20c6ff2cc4e625605909a9ca283898f39ec05b00558ac091ab24f',jsonb_build_array(
+            jsonb_build_array($before$5b6874fecefa31784f2c36c000de243e911b678c32fc6b7db88b17a5ac28386d$before$,$after$67dca48e78f5c0d74605cba9eb4512158b0517c3ff57f7f19ceed6027712a697$after$),
+            jsonb_build_array($before$fc096bf9c89e4c2398e0283c81208ceb7d5c8c6759f408583b02bc794f949e4d$before$,$after$3a2caad806355386ac48e3ee2f3f2e17909b5adf8d5316a87c8de7fe8226a13e$after$),
+            jsonb_build_array($before$1c039bf640025395c6df63baf6526ed4d230959d7411bc198ca5580aeb23f712$before$,$after$87333063eb120126db65aea1a7a88dd51532e363e7162ec84e32e4a525f3b6f8$after$),
+            jsonb_build_array($before$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$before$,$after$f591fb2563bd479ada38021301279f33c5f33bbb33f5683caf10075163e9c5f0$after$),
+            jsonb_build_array($before$f5ef4ea12ac3eec404ffa24975a39b785414ca9c1eb1d370f6f8c550dfca91dc$before$,$after$3cd01a2d4f1d7137938175f527cfa959abc6d4b58ecee67e8b4147e555a97ce0$after$),
+            jsonb_build_array($before$b72a7c327b2e217eb45173937d90f2d80c95a832d5bd4298c8bdb574db8a2fce$before$,$after$92659cb6826974adb4e14eb59399b39d881ee8f41d1135b57d33057b19cbfba4$after$),
+            jsonb_build_array($before$aa3addfdc920e39202b722ec176c34c2b96b067b8d69e6f01ea455196b96df7b$before$,$after$f9df6970805b11e72016bc3e6fa6aecffa228031aa17723b5e0b5a6fa389e9f3$after$))),
+        (63,'_authority_full_contract_storage_v3()',
+         'dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3',
+         '5da15ea6753b6adf145698ccff5ae2c3865cc5029e992fef2476fdcc5287f391',jsonb_build_array(
+            jsonb_build_array($before$16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb$before$,$after$ba84402024dd09c92d92183ebcdad94d60cff44406505211b02a2e8507e75291$after$),
+            jsonb_build_array($before$6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a$before$,$after$50b8d5bc6bd20c6ff2cc4e625605909a9ca283898f39ec05b00558ac091ab24f$after$))),
+        (64,'authority_metadata_service_account_access_label_ready_v1()',
+         '2cab869f6bf162d712b369bacfb52cce37c2bb32aeaf75e9ed697c4a10149c8c',
+         '0684849f816a988ed0f6c9e108c4585b3ecc324317343056d06106f7288ba07c',jsonb_build_array(
+            jsonb_build_array($before$16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb$before$,$after$ba84402024dd09c92d92183ebcdad94d60cff44406505211b02a2e8507e75291$after$),
+            jsonb_build_array($before$6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a$before$,$after$50b8d5bc6bd20c6ff2cc4e625605909a9ca283898f39ec05b00558ac091ab24f$after$),
+            jsonb_build_array($before$dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3$before$,$after$5da15ea6753b6adf145698ccff5ae2c3865cc5029e992fef2476fdcc5287f391$after$))),
+        (65,'_authority_metadata_user_exports_v1(oid,boolean)',
+         '49b99ff4c511d48532083b7639726e037f8e3b798e61ff68d01c4e1eb22c920e',
+         'a6a3ad9f7aa66237b63e1b35f3f6f0369e5c5758aca8260f38b6ed81593c29db',jsonb_build_array(
+            jsonb_build_array($before$438c4103e1f02536a7e7ce5fa331d8812dfcc20461f8769fc3ccad5a0c82179c$before$,$after$ef5fc994780b1b5b029a5e11c640463f0f4e93433bb8e2884d184836d882c406$after$),
+            jsonb_build_array($before$dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3$before$,$after$5da15ea6753b6adf145698ccff5ae2c3865cc5029e992fef2476fdcc5287f391$after$))),
+        (66,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         '5431fc25d537380679ebc390b7f81d620b5784cf9010d2b0d0646a5d0e74711b',
+         'a81a2175d87c9e1ef36c885f1bed809d731c0fbdce5cd0fc10e8bae1d86e58ec',jsonb_build_array(
+            jsonb_build_array($before$49b99ff4c511d48532083b7639726e037f8e3b798e61ff68d01c4e1eb22c920e$before$,$after$a6a3ad9f7aa66237b63e1b35f3f6f0369e5c5758aca8260f38b6ed81593c29db$after$)))
     ) AS edits(position,signature,prior,installed,body_edits) ORDER BY position LOOP
         fn:=to_regprocedure('kaname.'||item.signature);
         SELECT p.prosrc,pg_get_functiondef(p.oid),p.proacl INTO STRICT original,definition,original_acl
@@ -76404,6 +76521,123 @@ BEGIN
         RAISE EXCEPTION 'resource withdrawal projection predecessor storage differs' USING ERRCODE='55000';
     END IF;
     FOR item IN SELECT * FROM (VALUES
+        (-56,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         'a81a2175d87c9e1ef36c885f1bed809d731c0fbdce5cd0fc10e8bae1d86e58ec',
+         '5431fc25d537380679ebc390b7f81d620b5784cf9010d2b0d0646a5d0e74711b',jsonb_build_array(
+            jsonb_build_array($before$a6a3ad9f7aa66237b63e1b35f3f6f0369e5c5758aca8260f38b6ed81593c29db$before$,$after$49b99ff4c511d48532083b7639726e037f8e3b798e61ff68d01c4e1eb22c920e$after$))),
+        (-55,'_authority_metadata_user_exports_v1(oid,boolean)',
+         'a6a3ad9f7aa66237b63e1b35f3f6f0369e5c5758aca8260f38b6ed81593c29db',
+         '49b99ff4c511d48532083b7639726e037f8e3b798e61ff68d01c4e1eb22c920e',jsonb_build_array(
+            jsonb_build_array($before$5da15ea6753b6adf145698ccff5ae2c3865cc5029e992fef2476fdcc5287f391$before$,$after$dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3$after$),
+            jsonb_build_array($before$ef5fc994780b1b5b029a5e11c640463f0f4e93433bb8e2884d184836d882c406$before$,$after$438c4103e1f02536a7e7ce5fa331d8812dfcc20461f8769fc3ccad5a0c82179c$after$))),
+        (-54,'authority_metadata_service_account_access_label_ready_v1()',
+         '0684849f816a988ed0f6c9e108c4585b3ecc324317343056d06106f7288ba07c',
+         '2cab869f6bf162d712b369bacfb52cce37c2bb32aeaf75e9ed697c4a10149c8c',jsonb_build_array(
+            jsonb_build_array($before$5da15ea6753b6adf145698ccff5ae2c3865cc5029e992fef2476fdcc5287f391$before$,$after$dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3$after$),
+            jsonb_build_array($before$50b8d5bc6bd20c6ff2cc4e625605909a9ca283898f39ec05b00558ac091ab24f$before$,$after$6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a$after$),
+            jsonb_build_array($before$ba84402024dd09c92d92183ebcdad94d60cff44406505211b02a2e8507e75291$before$,$after$16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb$after$))),
+        (-53,'_authority_full_contract_storage_v3()',
+         '5da15ea6753b6adf145698ccff5ae2c3865cc5029e992fef2476fdcc5287f391',
+         'dc5c0c10da934f0bad0d74f5ab0cfa6c280a6c13da45d416f95c6ae6dda259d3',jsonb_build_array(
+            jsonb_build_array($before$50b8d5bc6bd20c6ff2cc4e625605909a9ca283898f39ec05b00558ac091ab24f$before$,$after$6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a$after$),
+            jsonb_build_array($before$ba84402024dd09c92d92183ebcdad94d60cff44406505211b02a2e8507e75291$before$,$after$16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb$after$))),
+        (-52,'_authority_crud_storage_v3()',
+         '50b8d5bc6bd20c6ff2cc4e625605909a9ca283898f39ec05b00558ac091ab24f',
+         '6ebc7d93826e04c810e686e0a97529027987a06e710202749559d12bdf9a727a',jsonb_build_array(
+            jsonb_build_array($before$f9df6970805b11e72016bc3e6fa6aecffa228031aa17723b5e0b5a6fa389e9f3$before$,$after$aa3addfdc920e39202b722ec176c34c2b96b067b8d69e6f01ea455196b96df7b$after$),
+            jsonb_build_array($before$92659cb6826974adb4e14eb59399b39d881ee8f41d1135b57d33057b19cbfba4$before$,$after$b72a7c327b2e217eb45173937d90f2d80c95a832d5bd4298c8bdb574db8a2fce$after$),
+            jsonb_build_array($before$3cd01a2d4f1d7137938175f527cfa959abc6d4b58ecee67e8b4147e555a97ce0$before$,$after$f5ef4ea12ac3eec404ffa24975a39b785414ca9c1eb1d370f6f8c550dfca91dc$after$),
+            jsonb_build_array($before$f591fb2563bd479ada38021301279f33c5f33bbb33f5683caf10075163e9c5f0$before$,$after$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$after$),
+            jsonb_build_array($before$87333063eb120126db65aea1a7a88dd51532e363e7162ec84e32e4a525f3b6f8$before$,$after$1c039bf640025395c6df63baf6526ed4d230959d7411bc198ca5580aeb23f712$after$),
+            jsonb_build_array($before$3a2caad806355386ac48e3ee2f3f2e17909b5adf8d5316a87c8de7fe8226a13e$before$,$after$fc096bf9c89e4c2398e0283c81208ceb7d5c8c6759f408583b02bc794f949e4d$after$),
+            jsonb_build_array($before$67dca48e78f5c0d74605cba9eb4512158b0517c3ff57f7f19ceed6027712a697$before$,$after$5b6874fecefa31784f2c36c000de243e911b678c32fc6b7db88b17a5ac28386d$after$))),
+        (-51,'_authority_metadata_user_target_hold_v1(text,text,integer,integer)',
+         'ef5fc994780b1b5b029a5e11c640463f0f4e93433bb8e2884d184836d882c406',
+         '438c4103e1f02536a7e7ce5fa331d8812dfcc20461f8769fc3ccad5a0c82179c',jsonb_build_array(
+            jsonb_build_array($before$f591fb2563bd479ada38021301279f33c5f33bbb33f5683caf10075163e9c5f0$before$,$after$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$after$))),
+        (-50,'_authority_access_label_generation_lifecycle_plan_v1(jsonb,jsonb,jsonb,jsonb,jsonb,jsonb,integer,integer,integer)',
+         'f9df6970805b11e72016bc3e6fa6aecffa228031aa17723b5e0b5a6fa389e9f3',
+         'aa3addfdc920e39202b722ec176c34c2b96b067b8d69e6f01ea455196b96df7b',jsonb_build_array(
+            jsonb_build_array($before$f591fb2563bd479ada38021301279f33c5f33bbb33f5683caf10075163e9c5f0$before$,$after$2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61$after$))),
+        (-49,'_authority_unregister_role_order_guard_v1(jsonb,jsonb,jsonb)',
+         '92659cb6826974adb4e14eb59399b39d881ee8f41d1135b57d33057b19cbfba4',
+         'b72a7c327b2e217eb45173937d90f2d80c95a832d5bd4298c8bdb574db8a2fce',jsonb_build_array(
+            jsonb_build_array($before$ SELECT p.header INTO STRICT manifest FROM kaname._authority_resource_manifest_projection_v1('ordinal',NULL) p;$before$,$after$ manifest:=kaname._authority_resource_manifest_v2();$after$))),
+        (-48,'_authority_resource_manifest_projection_v1(text,integer)',
+         '3cd01a2d4f1d7137938175f527cfa959abc6d4b58ecee67e8b4147e555a97ce0',
+         'f5ef4ea12ac3eec404ffa24975a39b785414ca9c1eb1d370f6f8c550dfca91dc',jsonb_build_array(
+            jsonb_build_array($before$  -- Other indexed tables use their established full-write matchers. Supply
+  -- the actual command array and the same key metadata beside the raw bucket.
+  header:=(CASE WHEN selected_mode='withdrawal_indexed_write' THEN
+    frame.withdrawal_role_write_header||jsonb_build_object('writes',writes)
+   ELSE frame.write_header END)||jsonb_build_object('selector_original_ordinals',selector_ordinals);$before$,$after$  header:=frame.write_header||jsonb_build_object('selector_original_ordinals',selector_ordinals);$after$),
+            jsonb_build_array($before$scope.mode IN ('selector_write','withdrawal_indexed_write') AND m.registration_program_claimed AND m.object_command>0$before$,$after$scope.mode='selector_write' AND m.registration_program_claimed AND m.object_command>0$after$),
+            jsonb_build_array($before$AND CASE WHEN p_mode='withdrawal_indexed_write' THEN
+                    m.intent->'Action'='2'::jsonb AND m.registration_program_claimed AND m.object_command>0
+                   WHEN p_mode IN ('ordinal','selector_statement','withdrawal_role_write') THEN$before$,$after$AND CASE WHEN p_mode IN ('ordinal','selector_statement','withdrawal_role_write') THEN$after$),
+            jsonb_build_array($before$          'writes',CASE WHEN scope.mode='withdrawal_role_write' THEN m.writes END,
+          'epoch_write_keys'$before$,$after$          'writes',m.writes,
+          'epoch_write_keys'$after$),
+            jsonb_build_array($before$CASE WHEN scope.mode IN ('withdrawal_role_write','withdrawal_indexed_write') THEN jsonb_build_object($before$,$after$CASE WHEN scope.mode='withdrawal_role_write' THEN jsonb_build_object($after$),
+            jsonb_build_array($before$NOT IN ('full','selector_statement','selector_write','required','ordinal','withdrawal_role_write','withdrawal_indexed_write')$before$,$after$NOT IN ('full','selector_statement','selector_write','required','ordinal','withdrawal_role_write')$after$))),
+        (-47,'authority_policy_changed()',
+         'f591fb2563bd479ada38021301279f33c5f33bbb33f5683caf10075163e9c5f0',
+         '2c22288121abdd2a04b927b05c841111b58d57090f3481c5e234aaa916078c61',jsonb_build_array(
+            jsonb_build_array($before$THEN 'selector_write'
+   WHEN TG_TABLE_SCHEMA='kaname' AND (
+    (TG_RELID='kaname.roles'::regclass AND TG_OP='UPDATE')
+    OR (TG_OP='DELETE' AND TG_RELID IN (
+     'kaname.role_selector_verbs_pending'::regclass,'kaname.access_binding_target_members'::regclass,'kaname.access_binding_emitted_tuples'::regclass,'kaname.resource_parent_edge'::regclass))
+   ) THEN 'withdrawal_indexed_write'
+   WHEN TG_TABLE_SCHEMA='kaname'$before$,$after$THEN 'selector_write'
+   WHEN TG_TABLE_SCHEMA='kaname'$after$))),
+        (-46,'authority_binding_epoch_changed()',
+         '87333063eb120126db65aea1a7a88dd51532e363e7162ec84e32e4a525f3b6f8',
+         '1c039bf640025395c6df63baf6526ed4d230959d7411bc198ca5580aeb23f712',jsonb_build_array(
+            jsonb_build_array($before$THEN 'selector_write'
+   WHEN TG_TABLE_SCHEMA='kaname' AND (
+    (TG_RELID='kaname.roles'::regclass AND TG_OP='UPDATE')
+    OR (TG_OP='DELETE' AND TG_RELID IN (
+     'kaname.role_selector_verbs_pending'::regclass,'kaname.access_binding_target_members'::regclass,'kaname.access_binding_emitted_tuples'::regclass,'kaname.resource_parent_edge'::regclass))
+   ) THEN 'withdrawal_indexed_write'
+   WHEN TG_TABLE_SCHEMA='kaname'$before$,$after$THEN 'selector_write'
+   WHEN TG_TABLE_SCHEMA='kaname'$after$))),
+        (-45,'_authority_resource_effect_applied_v2()',
+         '3a2caad806355386ac48e3ee2f3f2e17909b5adf8d5316a87c8de7fe8226a13e',
+         'fc096bf9c89e4c2398e0283c81208ceb7d5c8c6759f408583b02bc794f949e4d',jsonb_build_array(
+            jsonb_build_array($before$-- The checked bucket contains every indexed effect for this command, with$before$,$after$-- The checked bucket contains every selector effect for this command, with$after$),
+            jsonb_build_array($before$resource_projection.selected_mode IN ('selector_write','withdrawal_indexed_write') AND manifest ? 'selector_original_ordinals'$before$,$after$resource_projection.selected_mode='selector_write' AND manifest ? 'selector_original_ordinals'$after$),
+            jsonb_build_array($before$THEN 'selector_write'
+    WHEN TG_TABLE_SCHEMA='kaname' AND (
+     (TG_RELID='kaname.roles'::regclass AND TG_OP='UPDATE')
+     OR (TG_OP='DELETE' AND TG_RELID IN (
+      'kaname.role_selector_verbs_pending'::regclass,'kaname.access_binding_target_members'::regclass,'kaname.access_binding_emitted_tuples'::regclass,'kaname.resource_parent_edge'::regclass))
+    ) THEN 'withdrawal_indexed_write'
+    WHEN TG_TABLE_SCHEMA='kaname'$before$,$after$THEN 'selector_write'
+    WHEN TG_TABLE_SCHEMA='kaname'$after$))),
+        (-44,'authority_protocol_row_guard()',
+         'ba84402024dd09c92d92183ebcdad94d60cff44406505211b02a2e8507e75291',
+         '16ee560a2648cd06e9acb9ef4bf96799c7f3d6da92f0108b47be0c69a8fe31eb',jsonb_build_array(
+            jsonb_build_array($before$THEN 'selector_write'
+    WHEN TG_TABLE_SCHEMA='kaname' AND (
+     (TG_RELID='kaname.roles'::regclass AND TG_OP='UPDATE')
+     OR (TG_OP='DELETE' AND TG_RELID IN (
+      'kaname.role_selector_verbs_pending'::regclass,'kaname.access_binding_target_members'::regclass,'kaname.access_binding_emitted_tuples'::regclass,'kaname.resource_parent_edge'::regclass))
+    ) THEN 'withdrawal_indexed_write'
+    WHEN TG_TABLE_SCHEMA='kaname'$before$,$after$THEN 'selector_write'
+    WHEN TG_TABLE_SCHEMA='kaname'$after$))),
+        (-43,'authority_resource_registration_body_values_v2()',
+         '67dca48e78f5c0d74605cba9eb4512158b0517c3ff57f7f19ceed6027712a697',
+         '5b6874fecefa31784f2c36c000de243e911b678c32fc6b7db88b17a5ac28386d',jsonb_build_array(
+            jsonb_build_array($before$   WHERE w.value->>'table'='role_rule_selectors'
+      OR (w.value->>'table',w.value->>'operation') IN (
+          ('roles','UPDATE'),
+          ('role_selector_verbs_pending','DELETE'),
+          ('access_binding_target_members','DELETE'),
+          ('access_binding_emitted_tuples','DELETE'),
+          ('resource_parent_edge','DELETE'))
+   GROUP BY idx.command_no$before$,$after$   WHERE w.value->>'table'='role_rule_selectors'
+   GROUP BY idx.command_no$after$))),
         (-42,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
          '5431fc25d537380679ebc390b7f81d620b5784cf9010d2b0d0646a5d0e74711b',
          'a4b6f34d0f5e44315d17bca71dadaf72a33a3e5033be986c89c33c40eae79310',jsonb_build_array(
