@@ -223,7 +223,7 @@ func bindingGen1CreateError(err error, b domain.AccessBinding) error {
 		return errors.Join(iamerr.ErrPermissionDenied, err)
 	}
 	if pgerr.Code == "23505" || pgerr.Code == "23503" {
-		return mapErr(err, "", fmt.Sprintf("%s|%s:%s|%s", b.SubjectID, b.ResourceType, b.ResourceID, b.RoleID))
+		return mapErr(err, "", bindingCreateConflictHint(b))
 	}
 	return mapBindingObjectLabelError(err)
 }

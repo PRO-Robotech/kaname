@@ -201,6 +201,7 @@ func TestEnrolledGen1BindingProtectedCreateAuthorizationDoesNotAllocate(t *testi
 				ID: domain.AccessBindingID(id), GrantedByUserID: domain.UserID(actorID), RoleID: tc.role,
 				ResourceType: "account", ResourceID: r.a, Scope: domain.ScopeAccount, Target: domain.AccessTarget{AllInScope: true},
 				SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(recipient),
+				Subjects:     []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(recipient)}},
 				AccessLabels: domain.Labels{tc.key: "yes"},
 			}
 			before := sequenceState()
@@ -244,6 +245,7 @@ func TestEnrolledGen1BindingProtectedCreateAllowsReconcileACKDuringApplyHold(t *
 		ID: domain.AccessBindingID(id), GrantedByUserID: domain.UserID(actor), RoleID: role,
 		ResourceType: "account", ResourceID: r.a, Scope: domain.ScopeAccount, Target: domain.AccessTarget{AllInScope: true},
 		SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(recipient),
+		Subjects:     []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(recipient)}},
 		AccessLabels: domain.Labels{"local": "yes"},
 	}
 	result := make(chan error, 1)
@@ -300,7 +302,9 @@ func TestEnrolledGen1BindingProtectedCreateAllocatesAfterSubjectQueueLock(t *tes
 		ID: domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)), GrantedByUserID: domain.UserID(actor),
 		RoleID: bindingRow(t, r, carrier).RoleID, ResourceType: "account", ResourceID: r.a,
 		Scope: domain.ScopeAccount, Target: domain.AccessTarget{AllInScope: true},
-		SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(recipient), AccessLabels: domain.Labels{"local": "yes"},
+		SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(recipient),
+		Subjects:     []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(recipient)}},
+		AccessLabels: domain.Labels{"local": "yes"},
 	}
 	lock, err := r.admin.Begin(r.ctx)
 	require.NoError(t, err)
@@ -346,6 +350,7 @@ func TestEnrolledGen1BindingProtectedCreateRechecksAfterWait(t *testing.T) {
 				ID: domain.AccessBindingID(id), GrantedByUserID: domain.UserID(actor), RoleID: role,
 				ResourceType: "account", ResourceID: r.a, Scope: domain.ScopeAccount, Target: domain.AccessTarget{AllInScope: true},
 				SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(recipient),
+				Subjects:     []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(recipient)}},
 				AccessLabels: domain.Labels{"local": "yes"},
 			}
 			r = bindingFunctionalRequestRig(t, r, base)

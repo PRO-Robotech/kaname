@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/stretchr/testify/require"
 )
 
 const capabilityPortUpdateSQL = "UPDATE kaname.access_bindings SET grant_capability_version=1 WHERE id=$1 AND grant_capability_version=0"
@@ -162,6 +164,91 @@ func TestBindingCapabilityPortInsertSequenceAndErrors(t *testing.T) {
 			if !reflect.DeepEqual(got, wantCreated) {
 				t.Fatalf("результат Insert изменён: got=%+v want=%+v", got, wantCreated)
 			}
+		})
+	}
+}
+
+func TestProtectedBindingInsertMapsConflictFromCanonicalSource(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dbErr       *pgconn.PgError
+		wantErr     error
+		wantMessage string
+	}{
+		{
+			name:        "unique",
+			dbErr:       &pgconn.PgError{Code: "23505", ConstraintName: "access_bindings_active_grant_uniq"},
+			wantErr:     iamerr.ErrAlreadyExists,
+			wantMessage: "these permissions are already granted to usr_first----------- on project:prj_scope-----------",
+		},
+		{
+			name:        "role_reference",
+			dbErr:       &pgconn.PgError{Code: "23503", ConstraintName: "access_bindings_role_fk"},
+			wantErr:     iamerr.ErrReferenceMissing,
+			wantMessage: "Role rol_viewer---------- not found",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			b := capabilityPortTestBinding("ab_proposed")
+			b.AccessLabels = domain.Labels{"visibility": "shared"}
+			b.SubjectID = "stale"
+			tx := &capabilityPortTxStub{
+				queryRow: func(gotCtx context.Context, sql string, args ...any) pgx.Row {
+					require.Equal(t, ctx, gotCtx)
+					require.Equal(t, `SELECT `+abCols+` FROM kaname.authority_binding_create_protected_insert_v1($1::text)`, sql)
+					require.Equal(t, []any{string(b.ID)}, args)
+					return capabilityPortRowStub(func(...any) error { return tc.dbErr })
+				},
+			}
+			port := &capabilityBindingWriter{tx: tx}
+			got, err := port.Insert(ctx, b)
+			require.Zero(t, got)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantMessage, iamerr.StripSentinel(err))
+
+			err = bindingGen1CreateError(tc.dbErr, b)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantMessage, iamerr.StripSentinel(err))
+		})
+	}
+}
+
+func TestBindingGen1CreateErrorKeepsRoleWithoutCanonicalSource(t *testing.T) {
+	b := capabilityPortTestBinding("ab_proposed")
+	b.Subjects = nil
+	err := bindingGen1CreateError(&pgconn.PgError{Code: "23503", ConstraintName: "access_bindings_role_fk"}, b)
+	require.ErrorIs(t, err, iamerr.ErrReferenceMissing)
+	require.Equal(t, "Role rol_viewer---------- not found", iamerr.StripSentinel(err))
+}
+
+func TestProtectedBindingInsertRejectsInvalidCanonicalSourceBeforeSQL(t *testing.T) {
+	primary := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_first-----------"}
+	for _, tc := range []struct {
+		name     string
+		subjects []domain.Subject
+	}{
+		{name: "projection_only"},
+		{name: "invalid_later_subject", subjects: []domain.Subject{primary, {Type: domain.SubjectTypeGroup}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := capabilityPortTestBinding("ab_proposed")
+			b.AccessLabels = domain.Labels{"visibility": "shared"}
+			b.Subjects = tc.subjects
+			tx := &capabilityPortTxStub{
+				queryRow: func(context.Context, string, ...any) pgx.Row {
+					t.Fatal("invalid subjects reached the protected insert")
+					return nil
+				},
+				exec: func(context.Context, string, ...any) (pgconn.CommandTag, error) {
+					t.Fatal("invalid subjects reached the capability update")
+					return pgconn.CommandTag{}, nil
+				},
+			}
+			port := &capabilityBindingWriter{tx: tx}
+			got, err := port.Insert(t.Context(), b)
+			require.Zero(t, got)
+			require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 		})
 	}
 }

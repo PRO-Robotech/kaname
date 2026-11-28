@@ -84,10 +84,6 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 		Go: 2, Class: BindingPairProjection,
 		Why: "перенос колонок пары строки в поле проекции; набор загружается отдельно (ListSubjects*)",
 	},
-	"internal/repo/kaname/pg/binding_decision.go::prepareBindingSequenceProgram": {
-		Go: 4, Class: BindingPairProjection,
-		Why: "полный b.Subjects вместе с парой нормализуется; каждый normalized subject сериализуется в subjects без фильтра, а пара отдельно переносится в поля заголовка подготовленной create-программы",
-	},
 	"internal/repo/kaname/pg/resource_withdrawal_snapshot.go::resourceCapturedBinding": {
 		Go: 2, Class: BindingPairProjection,
 		Why: "декодер захваченного header переносит поля проекции; snapshot и captureBindings отдельно требуют захваченный полный набор того же binding ID до разворачивания выдачи",

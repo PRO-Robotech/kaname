@@ -118,6 +118,8 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		if err != nil {
 			return err
 		}
+	} else if len(b.Subjects) == 0 {
+		return kaname.ErrInvalidAuthorityFencePlan
 	}
 	// Discovery не судит authority: фиксирует ID до fences. Решение повторяется
 	// после всех waits. Отсутствие/замена GD не открывает обычный fallback.
@@ -543,6 +545,9 @@ func (w *capabilityBindingWriter) Insert(ctx context.Context, b domain.AccessBin
 	var created domain.AccessBinding
 	var err error
 	if len(b.AccessLabels) != 0 {
+		if _, err := domain.NormalizeSubjects(b.Subjects, "", ""); err != nil {
+			return domain.AccessBinding{}, kaname.ErrSourceUnconfirmed
+		}
 		created, err = scanAB(w.tx.QueryRow(ctx,
 			`SELECT `+abCols+` FROM kaname.authority_binding_create_protected_insert_v1($1::text)`, string(b.ID)))
 		if err == nil && !maps.Equal(created.AccessLabels, b.AccessLabels) {
@@ -551,8 +556,7 @@ func (w *capabilityBindingWriter) Insert(ctx context.Context, b domain.AccessBin
 		if err != nil {
 			var pgerr *pgconn.PgError
 			if errors.As(err, &pgerr) && (pgerr.Code == "23505" || pgerr.Code == "23503") {
-				idHint := fmt.Sprintf("%s|%s:%s|%s", b.SubjectID, b.ResourceType, b.ResourceID, b.RoleID)
-				err = mapErr(err, "", idHint)
+				err = mapErr(err, "", bindingCreateConflictHint(b))
 			} else {
 				err = mapBindingObjectLabelError(err)
 			}
@@ -636,7 +640,7 @@ func bindingSequenceInput(b domain.AccessBinding, actor domain.Subject, prepaid 
 		if err != nil {
 			return "", nil, err
 		}
-		normalized, err := domain.NormalizeSubjects(b.Subjects, b.SubjectType, b.SubjectID)
+		normalized, err := domain.NormalizeSubjects(b.Subjects, "", "")
 		if err != nil {
 			return "", nil, err
 		}
@@ -644,8 +648,9 @@ func bindingSequenceInput(b domain.AccessBinding, actor domain.Subject, prepaid 
 		for _, subject := range normalized {
 			subjects = append(subjects, map[string]string{"type": string(subject.Type), "id": string(subject.ID)})
 		}
+		primary := normalized[0]
 		input = map[string]any{
-			"id": string(b.ID), "subject_type": string(b.SubjectType), "subject_id": string(b.SubjectID),
+			"id": string(b.ID), "subject_type": string(primary.Type), "subject_id": string(primary.ID),
 			"role_id": string(b.RoleID), "resource_type": string(b.ResourceType), "resource_id": b.ResourceID,
 			"status": string(b.Status), "expires_at": b.ExpiresAt, "granted_by_user_id": string(b.GrantedByUserID),
 			"revoked_at": b.RevokedAt, "revoked_by_user_id": b.RevokedByUserID, "scope": int16(b.Scope),
@@ -688,6 +693,16 @@ func bindingSequenceInput(b domain.AccessBinding, actor domain.Subject, prepaid 
 	}
 	raw, err := json.Marshal(input)
 	return mode, raw, err
+}
+
+// The scope and role slots still identify the failed reference if a direct
+// call arrived without a valid primary subject.
+func bindingCreateConflictHint(b domain.AccessBinding) string {
+	var subjectID domain.SubjectID
+	if len(b.Subjects) > 0 && b.Subjects[0].Validate() == nil {
+		subjectID = b.Subjects[0].ID
+	}
+	return fmt.Sprintf("%s|%s:%s|%s", subjectID, b.ResourceType, b.ResourceID, b.RoleID)
 }
 
 // Для apply получаем правила той же строкой, которая удерживает роль.
