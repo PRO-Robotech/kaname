@@ -6,6 +6,7 @@ package granteffect
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 
 	"github.com/PRO-Robotech/kaname/internal/catalog"
@@ -175,9 +176,6 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 	}
 	rows := []row{}
 	for _, s := range selectors {
-		if len(s.ObjectTypes) == 0 {
-			continue
-		}
 		var arm string
 		switch s.Arm {
 		case domain.ArmAnchor:
@@ -218,6 +216,9 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 			if copy.MatchLabels == nil {
 				copy.MatchLabels = map[string]string{}
 			}
+			if len(copy.MatchAccessLabels) == 0 {
+				copy.MatchAccessLabels = nil
+			}
 			container = &copy
 		}
 		// Only the protected arm introduces the optional field. A malformed ordinary
@@ -230,9 +231,28 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 				return nil, err
 			}
 		}
-		rows = append(rows, row{s.RuleFP, arm, types, names, labels, container, s.CreatedBySubject, grants, s.MatchAccessLabels})
+		if len(types) == 0 {
+			continue
+		}
+		accessLabels := s.MatchAccessLabels
+		if len(accessLabels) == 0 {
+			accessLabels = nil
+		}
+		rows = append(rows, row{s.RuleFP, arm, types, names, labels, container, s.CreatedBySubject, grants, accessLabels})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].FP < rows[j].FP })
+	// role_rule_selectors stores one row per (role_id, rule_fp). Compare all
+	// canonical stored fields before collapsing repeated fingerprints.
+	stored := rows[:0]
+	for _, r := range rows {
+		if n := len(stored); n > 0 && stored[n-1].FP == r.FP {
+			if !reflect.DeepEqual(stored[n-1], r) {
+				return nil, fmt.Errorf("conflicting selector projection rows for fingerprint %q", r.FP)
+			}
+			continue
+		}
+		stored = append(stored, r)
+	}
 	vv := append([]domain.RoleVerb{}, verbs...)
 	sort.Slice(vv, func(i, j int) bool {
 		a, _ := json.Marshal(vv[i])
@@ -274,7 +294,7 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 		Capabilities []domain.GrantCapabilityRule
 		Selectors    []row
 		Verbs        []domain.RoleVerb
-	}{caps, rows, vv})
+	}{caps, stored, vv})
 }
 
 // Optional JSON keeps the previous field order and bytes for every old selector.
