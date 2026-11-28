@@ -51,6 +51,10 @@ func TestAccessLabelsNestedReaderTransferTwoNativeReplicas(t *testing.T) {
 
 	baseline := s.readTransferCohort(t, ctx, oldSubject, newSubject, time.Time{})
 	baseline.requireSettled(t, true, false, []string{operatorSubject, oldSubject})
+	bindingIDs := []string{oldBinding, newBinding, editorBinding}
+	beforeEffects := s.transferPersistedEffects(t, ctx, bindingIDs)
+	require.Positive(t, beforeEffects.audits, "исходная штатная запись меток оставила аудит")
+	require.Positive(t, beforeEffects.reconcile, "исходная штатная запись меток поставила пересчёт")
 
 	patch := map[string]any{"updateMask": "accessLabels", "accessLabels": map[string]string{"team": "after"}}
 	var refused struct {
@@ -70,6 +74,12 @@ func TestAccessLabelsNestedReaderTransferTwoNativeReplicas(t *testing.T) {
 	s.assertMetadata(t, "before")
 	afterRefusal := s.readTransferCohort(t, ctx, oldSubject, newSubject, time.Time{})
 	afterRefusal.requireSettled(t, true, false, baseline.Subjects)
+	afterEffects := s.transferPersistedEffects(t, ctx, bindingIDs)
+	require.True(t, beforeEffects.metadata == afterEffects.metadata, "отказ изменил строку или версию метаданных")
+	require.True(t, beforeEffects.sources == afterEffects.sources, "отказ изменил роль, привязку или журнал её проекции")
+	require.True(t, beforeEffects.facts == afterEffects.facts, "отказ изменил физические факты или поколение пересчёта")
+	require.Equal(t, beforeEffects.audits, afterEffects.audits, "отказ оставил аудит успешного изменения")
+	require.Equal(t, beforeEffects.reconcile, afterEffects.reconcile, "отказ поставил новый пересчёт")
 
 	var written struct {
 		installruntime.Operation
@@ -119,6 +129,7 @@ func TestAccessLabelsNestedReaderTransferTwoNativeReplicas(t *testing.T) {
 		"old_binding": oldBinding, "new_binding": newBinding, "editor_binding": editorBinding,
 		"editor_checks": editorChecks, "editor_patch_http_status": http.StatusForbidden,
 		"editor_patch_grpc_code": refused.Code, "editor_patch_refusal": refused.Message,
+		"editor_effects_unchanged": true, "cohort_observer": "registry_owner",
 		"operation": observed.ID, "baseline": baseline, "after_refusal": afterRefusal,
 		"first_after_ack": first, "settled_after_ack": final,
 	})
@@ -141,9 +152,59 @@ func (s *nestedReplicaScene) awaitTransferBindings(t *testing.T, old, next, edit
    AND relation='v_get' AND fga_user='user:'||$4)
  AND EXISTS(SELECT FROM ONLY kaname.access_binding_emitted_tuples
   WHERE binding_id=$3 AND member_object_type='registry.registries' AND member_object_id=$8
-   AND relation='v_update' AND fga_user='user:'||$6)`, oldBinding, newBinding, editorBinding, old, next, editor, s.repository, s.registry).Scan(&ready))
+   AND relation='v_update' AND fga_user='user:'||$6)
+ AND EXISTS(SELECT FROM ONLY kaname.relation_fact
+  WHERE (object_type,object_id,relation,subject)=('registry_repository',$7,'viewer','user:'||$4))
+ AND EXISTS(SELECT FROM ONLY kaname.relation_fact
+  WHERE (object_type,object_id,relation,subject)=('registry_registry',$8,'editor','user:'||$6))
+ AND NOT EXISTS(SELECT FROM ONLY kaname.authority_access_label_dirty_root
+  WHERE root_type='registry.registries' AND root_id=$8)`, oldBinding, newBinding, editorBinding, old, next, editor, s.repository, s.registry).Scan(&ready))
 		require.True(c, ready)
 	}, 45*time.Second, 50*time.Millisecond, "нужны две действующие привязки читателей и проекции исходного чтения и редактора")
+}
+
+type nestedTransferEffects struct {
+	metadata, sources, facts string
+	audits, reconcile        int
+}
+
+// One owner read observes the persisted rows together. Background
+// reconciliation can refresh the verification timestamp of the same member,
+// and delivery can update bookkeeping on an existing outbox row.
+func (s *nestedReplicaScene) transferPersistedEffects(t *testing.T, ctx context.Context, bindingIDs []string) nestedTransferEffects {
+	t.Helper()
+	var out nestedTransferEffects
+	err := s.f.given.pool.QueryRow(ctx, `WITH scene_bindings AS (
+ SELECT b.id,b.role_id,jsonb_build_array(b.xmin::text,b.ctid::text,to_jsonb(b)) AS state
+ FROM ONLY kaname.access_bindings b WHERE b.id=ANY($3::text[])
+)
+SELECT jsonb_build_array(m.xmin::text,m.ctid::text,to_jsonb(m))::text,
+ jsonb_build_object(
+  'bindings',(SELECT jsonb_agg(b.state ORDER BY b.id) FROM scene_bindings b),
+  'roles',(SELECT jsonb_agg(jsonb_build_array(r.xmin::text,r.ctid::text,to_jsonb(r)) ORDER BY r.id)
+   FROM ONLY kaname.roles r WHERE r.id IN (SELECT role_id FROM scene_bindings)),
+  'subjects',(SELECT jsonb_agg(to_jsonb(a) ORDER BY to_jsonb(a))
+   FROM ONLY kaname.access_binding_subjects a WHERE a.binding_id=ANY($3::text[])),
+  'members',(SELECT jsonb_agg(to_jsonb(a)-'updated_at' ORDER BY a.binding_id,a.role_id,a.rule_fp,a.object_type,a.object_id)
+   FROM ONLY kaname.access_binding_target_members a WHERE a.binding_id=ANY($3::text[])),
+  'outputs',(SELECT jsonb_agg(to_jsonb(a) ORDER BY to_jsonb(a))
+   FROM ONLY kaname.access_binding_emitted_tuples a WHERE a.binding_id=ANY($3::text[])))::text,
+ jsonb_build_object(
+  'facts',(SELECT jsonb_agg(jsonb_build_array(f.xmin::text,f.ctid::text,to_jsonb(f)) ORDER BY to_jsonb(f))
+   FROM ONLY kaname.relation_fact f WHERE (f.object_type,f.object_id) IN (('registry_registry',$1),('registry_repository',$2))),
+  'dirty_root',(SELECT to_jsonb(d) FROM ONLY kaname.authority_access_label_dirty_root d
+   WHERE (d.root_type,d.root_id)=('registry.registries',$1)),
+  'dirty_facts',(SELECT jsonb_agg(to_jsonb(d) ORDER BY to_jsonb(d)) FROM ONLY kaname.authority_access_label_dirty_fact d
+   WHERE (d.root_type,d.root_id)=('registry.registries',$1)))::text,
+ (SELECT count(*) FROM ONLY kaname.audit_outbox
+  WHERE event_type IN ('iam.resource_metadata.labels_updated','iam.resource_metadata.access_labels_updated')
+   AND (event_payload->>'resource_type',event_payload->>'resource_id') IN (('registry.registries',$1),('registry.repositories',$2))),
+ (SELECT count(*) FROM ONLY kaname.resource_reconcile_outbox
+  WHERE event_type='mirror.upsert' AND (object_type,object_id) IN (('registry.registries',$1),('registry.repositories',$2)))
+FROM ONLY kaname.resource_mirror m WHERE (m.object_type,m.object_id)=('registry.registries',$1)`,
+		s.registry, s.repository, bindingIDs).Scan(&out.metadata, &out.sources, &out.facts, &out.audits, &out.reconcile)
+	require.True(t, err == nil, "не удалось прочитать сохранённые эффекты для Registry")
+	return out
 }
 
 func (s *nestedReplicaScene) requireTransferEditor(t *testing.T, ctx context.Context, editor, binding, role string) map[string]nestedCheck {
