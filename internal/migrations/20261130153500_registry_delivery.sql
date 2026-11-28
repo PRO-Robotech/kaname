@@ -76021,7 +76021,136 @@ BEGIN
         (20,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
          '40acab31161def8dfbd4fe3c5364b06ba5aea551918bb405f7abd7c1ba239bf1',
          'efdf83ea0cd632ca47d2088f2c0ce3487acfe61d7e74c74801b7cd09c2a84fb2',jsonb_build_array(
-            jsonb_build_array($before$376edc541604f18368724e7472d8dc36849ccafafea48a20cf6e4454dcd4db5a$before$,$after$db435ad8a8cb801347b5aedf4d5af099f3ed169692eca79b01a6692777f73fdf$after$)))
+            jsonb_build_array($before$376edc541604f18368724e7472d8dc36849ccafafea48a20cf6e4454dcd4db5a$before$,$after$db435ad8a8cb801347b5aedf4d5af099f3ed169692eca79b01a6692777f73fdf$after$))),
+        (21,'_authority_resource_registration_store_v2(jsonb)',
+         'dc264ddd6cd90f698104551e0be54173d83d5576df7e0d75a1c75ad3133f3221',
+         '34935ac55ea9119931b9e71fc6c07933c9bd0b3b9cef01959a74c8de791e492c',jsonb_build_array(
+            jsonb_build_array($before$DECLARE proof jsonb;relation_id oid;field text;policy jsonb;binding_epochs jsonb;source_guards jsonb;$before$,$after$DECLARE proof jsonb;relation_id oid;field text;policy jsonb;binding_epochs jsonb;source_guards jsonb;grantee record;$after$),
+            jsonb_build_array($before$ relation_id:=kaname._authority_resource_manifest_create_v2();
+ INSERT INTO pg_temp.kaname_authority_resource_manifest($before$,$after$ relation_id:=kaname._authority_resource_manifest_create_v2();
+ IF p_compiled->'intent'->'Action'='2'::jsonb AND NOT ((p_compiled->'intent') ? 'kind') THEN
+  -- Keep the private relation's CREATE lock through the final clock and body.
+  IF to_regclass('pg_temp.kaname_authority_resource_selector_writes') IS NOT NULL THEN
+   RAISE EXCEPTION 'resource private selector storage already exists' USING ERRCODE='42501';END IF;
+  CREATE TEMP TABLE pg_temp.kaname_authority_resource_selector_writes(
+   command_no integer PRIMARY KEY,
+   backend text NOT NULL,transaction_id text NOT NULL,invoker_oid oid NOT NULL,nonce text NOT NULL,
+   full_write_count integer NOT NULL,program_command_count integer NOT NULL,
+   original_ordinals integer[] NOT NULL,writes jsonb NOT NULL
+  ) ON COMMIT DROP;
+  REVOKE ALL ON TABLE pg_temp.kaname_authority_resource_selector_writes FROM PUBLIC;
+  FOR grantee IN SELECT DISTINCT r.rolname FROM pg_catalog.pg_class c
+   CROSS JOIN LATERAL aclexplode(c.relacl) a
+   JOIN pg_catalog.pg_roles r ON r.oid=a.grantee
+   WHERE c.oid='pg_temp.kaname_authority_resource_selector_writes'::regclass AND a.grantee<>c.relowner
+  LOOP
+   EXECUTE format('REVOKE ALL ON TABLE pg_temp.kaname_authority_resource_selector_writes FROM %I',grantee.rolname);
+  END LOOP;
+ END IF;
+ INSERT INTO pg_temp.kaname_authority_resource_manifest($after$))),
+        (22,'authority_resource_registration_body_values_v2()',
+         'e17167b7131a1bc76a5c2b8b945b6c865a73bae8728e4edb6ae1b7ebde06fa39',
+         '5b6874fecefa31784f2c36c000de243e911b678c32fc6b7db88b17a5ac28386d',jsonb_build_array(
+            jsonb_build_array($before$DECLARE manifest jsonb;commands jsonb;audits jsonb;$before$,$after$DECLARE manifest jsonb;commands jsonb;audits jsonb;selector_storage oid;full_count integer;commands_count integer;$after$),
+            jsonb_build_array($before$ UPDATE pg_temp.kaname_authority_resource_manifest SET registration_program_claimed=true;$before$,$after$ IF manifest->'intent'->'Action'='2'::jsonb AND NOT ((manifest->'intent') ? 'kind') THEN
+  selector_storage:=to_regclass('pg_temp.kaname_authority_resource_selector_writes');
+  IF selector_storage IS NULL OR NOT EXISTS(
+   SELECT FROM pg_catalog.pg_class c WHERE c.oid=selector_storage
+    AND c.relowner=current_user::regrole AND c.relkind='r' AND c.relpersistence='t'
+  ) OR jsonb_typeof(manifest->'writes') IS DISTINCT FROM 'array' THEN
+   RAISE EXCEPTION 'resource private selector storage unavailable' USING ERRCODE='42501';END IF;
+  full_count:=jsonb_array_length(manifest->'writes');
+  commands_count:=jsonb_array_length(commands);
+  IF full_count>100000 THEN
+   RAISE EXCEPTION 'resource producer writes budget exceeded' USING ERRCODE='54000';END IF;
+  -- Row zero seals size and identity. Every other row is one active command's
+  -- selector candidates with the global ordinals and original JSONB values.
+  INSERT INTO pg_temp.kaname_authority_resource_selector_writes
+   (command_no,backend,transaction_id,invoker_oid,nonce,full_write_count,program_command_count,original_ordinals,writes)
+  SELECT bucket.command_no,manifest->>'backend',manifest->>'transaction_id',
+   (manifest->>'invoker_oid')::oid,manifest->>'nonce',full_count,commands_count,bucket.ordinals,bucket.writes
+  FROM (
+   SELECT 0 AS command_no,ARRAY[]::integer[] AS ordinals,'[]'::jsonb AS writes
+   UNION ALL
+   SELECT idx.command_no,array_agg(w.n::integer ORDER BY w.n),jsonb_agg(w.value ORDER BY w.n)
+   FROM jsonb_array_elements(manifest->'writes') WITH ORDINALITY AS w(value,n)
+   JOIN generate_series(1,commands_count) idx(command_no) ON w.value->'command'=to_jsonb(idx.command_no)
+   WHERE w.value->>'table'='role_rule_selectors'
+   GROUP BY idx.command_no
+  ) bucket;
+ END IF;
+ UPDATE pg_temp.kaname_authority_resource_manifest SET registration_program_claimed=true;$after$))),
+        (23,'_authority_resource_manifest_projection_v1(text,integer)',
+         '4a9d6e094f702423b515fad7b5501cf2573971b0cbf0b98aae6f766e22bb9774',
+         '2bcf9d09624c92439b299b22849f3ec41a29f6be64a16628feee3915be421582',jsonb_build_array(
+            jsonb_build_array($before$ current_commands jsonb;$before$,$after$ current_commands jsonb; selector_storage oid; selector_held boolean;$after$),
+            jsonb_build_array($before$        CASE WHEN scope.mode IN ('selector_statement','selector_write','required') THEN m.writes END AS projected_writes,
+        CASE WHEN scope.mode IN ('selector_statement','selector_write') THEN m.registration_program END AS program,$before$,$after$        choice.selector_indexed,
+        CASE WHEN scope.mode IN ('selector_statement','selector_write','required')
+          AND NOT choice.selector_indexed THEN m.writes END AS projected_writes,
+        CASE WHEN scope.mode IN ('selector_statement','selector_write')
+          AND NOT choice.selector_indexed THEN m.registration_program END AS program,$after$),
+            jsonb_build_array($before$  OFFSET 0
+ ) scope;
+ IF frame.abi$before$,$after$  OFFSET 0
+ ) scope
+ CROSS JOIN LATERAL (
+  SELECT (scope.mode='selector_write' AND m.registration_program_claimed AND m.object_command>0) AS selector_indexed
+  OFFSET 0
+ ) choice;
+ IF frame.abi$after$),
+            jsonb_build_array($before$ -- Проверяем все серверные свидетели по свежему снимку lock manager.$before$,$after$ IF frame.selector_indexed THEN
+  selector_storage:=to_regclass('pg_temp.kaname_authority_resource_selector_writes');
+ END IF;
+ -- Проверяем все серверные свидетели по свежему снимку lock manager.$after$),
+            jsonb_build_array($before$ ) END INTO relation_missing,advisory_missing FROM relation_check r;$before$,$after$ ) END,EXISTS(SELECT FROM held h WHERE h.locktype='relation'
+   AND h.relation=selector_storage AND h.mode='AccessExclusiveLock')
+ INTO relation_missing,advisory_missing,selector_held FROM relation_check r;$after$),
+            jsonb_build_array($before$ END IF;
+ writes_type:=jsonb_typeof(frame.projected_writes);$before$,$after$ ELSIF frame.selector_indexed THEN
+  IF NOT selector_held OR NOT EXISTS(SELECT FROM pg_catalog.pg_class c
+   WHERE c.oid=selector_storage AND c.relowner=current_user::regrole
+    AND c.relkind='r' AND c.relpersistence='t' AND NOT (c.relrowsecurity OR c.relforcerowsecurity)
+    AND NOT EXISTS(SELECT FROM aclexplode(c.relacl) a WHERE a.grantee<>c.relowner)
+    AND NOT EXISTS(SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attacl IS NOT NULL)
+  ) THEN RAISE EXCEPTION 'resource private selector storage invalid' USING ERRCODE='42501';END IF;
+  SELECT seal.full_write_count,seal.program_command_count,coalesce(bucket.writes,'[]'::jsonb)
+   INTO writes_count,command_count,writes
+  FROM ONLY pg_temp.kaname_authority_resource_selector_writes seal
+  LEFT JOIN ONLY pg_temp.kaname_authority_resource_selector_writes bucket
+   ON bucket.command_no=frame.command AND (bucket.backend,bucket.transaction_id,bucket.invoker_oid,bucket.nonce)
+    =(seal.backend,seal.transaction_id,seal.invoker_oid,seal.nonce)
+  WHERE seal.command_no=0 AND (seal.backend,seal.transaction_id,seal.invoker_oid,seal.nonce)
+    =(frame.backend,frame.transaction_id,frame.invoker_oid,frame.nonce);
+  IF NOT FOUND THEN RAISE EXCEPTION 'resource private selector storage mismatch' USING ERRCODE='42501';END IF;
+  header:=frame.write_header;
+  writes_type:='array';
+  RETURN;
+ END IF;
+ writes_type:=jsonb_typeof(frame.projected_writes);$after$))),
+        (24,'_authority_crud_storage_v3()',
+         '010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312',
+         '6b5550d72aa3ff95d8be1110b00a34bdce8327f67f18d74e45a078fb0395be23',jsonb_build_array(
+            jsonb_build_array($before$ ('_authority_resource_registration_store_v2(jsonb)','dc264ddd6cd90f698104551e0be54173d83d5576df7e0d75a1c75ad3133f3221',true,'v',true,'preserve'),$before$,$after$ ('_authority_resource_registration_store_v2(jsonb)','34935ac55ea9119931b9e71fc6c07933c9bd0b3b9cef01959a74c8de791e492c',true,'v',true,'preserve'),
+ ('authority_resource_registration_body_values_v2()','5b6874fecefa31784f2c36c000de243e911b678c32fc6b7db88b17a5ac28386d',true,'v',true,'preserve'),$after$),
+            jsonb_build_array($before$4a9d6e094f702423b515fad7b5501cf2573971b0cbf0b98aae6f766e22bb9774$before$,$after$2bcf9d09624c92439b299b22849f3ec41a29f6be64a16628feee3915be421582$after$))),
+        (25,'_authority_full_contract_storage_v3()',
+         'e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d',
+         'a272ec778e3dd74e91c9c12f4dc2c81353dffdee15516ef30602361a2435d44f',jsonb_build_array(
+            jsonb_build_array($before$010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312$before$,$after$6b5550d72aa3ff95d8be1110b00a34bdce8327f67f18d74e45a078fb0395be23$after$))),
+        (26,'authority_metadata_service_account_access_label_ready_v1()',
+         '8cf09dc02c1a2db43cea7f739f1e248707b6e0809af77a8d141c3cab133ac05e',
+         'd4b1c80ea1fee81d65b058db95c0ac5a9a8d5424304574187f7076305fb983f1',jsonb_build_array(
+            jsonb_build_array($before$010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312$before$,$after$6b5550d72aa3ff95d8be1110b00a34bdce8327f67f18d74e45a078fb0395be23$after$),
+            jsonb_build_array($before$e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d$before$,$after$a272ec778e3dd74e91c9c12f4dc2c81353dffdee15516ef30602361a2435d44f$after$))),
+        (27,'_authority_metadata_user_exports_v1(oid,boolean)',
+         'db435ad8a8cb801347b5aedf4d5af099f3ed169692eca79b01a6692777f73fdf',
+         'bac7515991c6cd878e7d5010b8abfa60565c999dd4ae2034af72da28a88401b7',jsonb_build_array(
+            jsonb_build_array($before$e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d$before$,$after$a272ec778e3dd74e91c9c12f4dc2c81353dffdee15516ef30602361a2435d44f$after$))),
+        (28,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         'efdf83ea0cd632ca47d2088f2c0ce3487acfe61d7e74c74801b7cd09c2a84fb2',
+         '82c807ed56c3794da421693d68cb621872422f9e379bf7228dea624ad3e89a87',jsonb_build_array(
+            jsonb_build_array($before$db435ad8a8cb801347b5aedf4d5af099f3ed169692eca79b01a6692777f73fdf$before$,$after$bac7515991c6cd878e7d5010b8abfa60565c999dd4ae2034af72da28a88401b7$after$)))
     ) AS edits(position,signature,prior,installed,body_edits) ORDER BY position LOOP
         fn:=to_regprocedure('kaname.'||item.signature);
         SELECT p.prosrc,pg_get_functiondef(p.oid),p.proacl INTO STRICT original,definition,original_acl
@@ -76125,6 +76254,135 @@ BEGIN
         RAISE EXCEPTION 'resource withdrawal projection predecessor storage differs' USING ERRCODE='55000';
     END IF;
     FOR item IN SELECT * FROM (VALUES
+        (-14,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         '82c807ed56c3794da421693d68cb621872422f9e379bf7228dea624ad3e89a87',
+         'efdf83ea0cd632ca47d2088f2c0ce3487acfe61d7e74c74801b7cd09c2a84fb2',jsonb_build_array(
+            jsonb_build_array($before$bac7515991c6cd878e7d5010b8abfa60565c999dd4ae2034af72da28a88401b7$before$,$after$db435ad8a8cb801347b5aedf4d5af099f3ed169692eca79b01a6692777f73fdf$after$))),
+        (-13,'_authority_metadata_user_exports_v1(oid,boolean)',
+         'bac7515991c6cd878e7d5010b8abfa60565c999dd4ae2034af72da28a88401b7',
+         'db435ad8a8cb801347b5aedf4d5af099f3ed169692eca79b01a6692777f73fdf',jsonb_build_array(
+            jsonb_build_array($before$a272ec778e3dd74e91c9c12f4dc2c81353dffdee15516ef30602361a2435d44f$before$,$after$e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d$after$))),
+        (-12,'authority_metadata_service_account_access_label_ready_v1()',
+         'd4b1c80ea1fee81d65b058db95c0ac5a9a8d5424304574187f7076305fb983f1',
+         '8cf09dc02c1a2db43cea7f739f1e248707b6e0809af77a8d141c3cab133ac05e',jsonb_build_array(
+            jsonb_build_array($before$a272ec778e3dd74e91c9c12f4dc2c81353dffdee15516ef30602361a2435d44f$before$,$after$e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d$after$),
+            jsonb_build_array($before$6b5550d72aa3ff95d8be1110b00a34bdce8327f67f18d74e45a078fb0395be23$before$,$after$010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312$after$))),
+        (-11,'_authority_full_contract_storage_v3()',
+         'a272ec778e3dd74e91c9c12f4dc2c81353dffdee15516ef30602361a2435d44f',
+         'e147cda51905c34ca4c1dcb0cdddc6d5d92a5fbf2f8362cc7a7144b900ae8f2d',jsonb_build_array(
+            jsonb_build_array($before$6b5550d72aa3ff95d8be1110b00a34bdce8327f67f18d74e45a078fb0395be23$before$,$after$010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312$after$))),
+        (-10,'_authority_crud_storage_v3()',
+         '6b5550d72aa3ff95d8be1110b00a34bdce8327f67f18d74e45a078fb0395be23',
+         '010711f9ff21d8af6feaea9cb72277d4ef0080d002f449e623cec0397e61c312',jsonb_build_array(
+            jsonb_build_array($before$2bcf9d09624c92439b299b22849f3ec41a29f6be64a16628feee3915be421582$before$,$after$4a9d6e094f702423b515fad7b5501cf2573971b0cbf0b98aae6f766e22bb9774$after$),
+            jsonb_build_array($before$ ('_authority_resource_registration_store_v2(jsonb)','34935ac55ea9119931b9e71fc6c07933c9bd0b3b9cef01959a74c8de791e492c',true,'v',true,'preserve'),
+ ('authority_resource_registration_body_values_v2()','5b6874fecefa31784f2c36c000de243e911b678c32fc6b7db88b17a5ac28386d',true,'v',true,'preserve'),$before$,$after$ ('_authority_resource_registration_store_v2(jsonb)','dc264ddd6cd90f698104551e0be54173d83d5576df7e0d75a1c75ad3133f3221',true,'v',true,'preserve'),$after$))),
+        (-9,'_authority_resource_manifest_projection_v1(text,integer)',
+         '2bcf9d09624c92439b299b22849f3ec41a29f6be64a16628feee3915be421582',
+         '4a9d6e094f702423b515fad7b5501cf2573971b0cbf0b98aae6f766e22bb9774',jsonb_build_array(
+            jsonb_build_array($before$ ELSIF frame.selector_indexed THEN
+  IF NOT selector_held OR NOT EXISTS(SELECT FROM pg_catalog.pg_class c
+   WHERE c.oid=selector_storage AND c.relowner=current_user::regrole
+    AND c.relkind='r' AND c.relpersistence='t' AND NOT (c.relrowsecurity OR c.relforcerowsecurity)
+    AND NOT EXISTS(SELECT FROM aclexplode(c.relacl) a WHERE a.grantee<>c.relowner)
+    AND NOT EXISTS(SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attacl IS NOT NULL)
+  ) THEN RAISE EXCEPTION 'resource private selector storage invalid' USING ERRCODE='42501';END IF;
+  SELECT seal.full_write_count,seal.program_command_count,coalesce(bucket.writes,'[]'::jsonb)
+   INTO writes_count,command_count,writes
+  FROM ONLY pg_temp.kaname_authority_resource_selector_writes seal
+  LEFT JOIN ONLY pg_temp.kaname_authority_resource_selector_writes bucket
+   ON bucket.command_no=frame.command AND (bucket.backend,bucket.transaction_id,bucket.invoker_oid,bucket.nonce)
+    =(seal.backend,seal.transaction_id,seal.invoker_oid,seal.nonce)
+  WHERE seal.command_no=0 AND (seal.backend,seal.transaction_id,seal.invoker_oid,seal.nonce)
+    =(frame.backend,frame.transaction_id,frame.invoker_oid,frame.nonce);
+  IF NOT FOUND THEN RAISE EXCEPTION 'resource private selector storage mismatch' USING ERRCODE='42501';END IF;
+  header:=frame.write_header;
+  writes_type:='array';
+  RETURN;
+ END IF;
+ writes_type:=jsonb_typeof(frame.projected_writes);$before$,$after$ END IF;
+ writes_type:=jsonb_typeof(frame.projected_writes);$after$),
+            jsonb_build_array($before$ ) END,EXISTS(SELECT FROM held h WHERE h.locktype='relation'
+   AND h.relation=selector_storage AND h.mode='AccessExclusiveLock')
+ INTO relation_missing,advisory_missing,selector_held FROM relation_check r;$before$,$after$ ) END INTO relation_missing,advisory_missing FROM relation_check r;$after$),
+            jsonb_build_array($before$ IF frame.selector_indexed THEN
+  selector_storage:=to_regclass('pg_temp.kaname_authority_resource_selector_writes');
+ END IF;
+ -- Проверяем все серверные свидетели по свежему снимку lock manager.$before$,$after$ -- Проверяем все серверные свидетели по свежему снимку lock manager.$after$),
+            jsonb_build_array($before$  OFFSET 0
+ ) scope
+ CROSS JOIN LATERAL (
+  SELECT (scope.mode='selector_write' AND m.registration_program_claimed AND m.object_command>0) AS selector_indexed
+  OFFSET 0
+ ) choice;
+ IF frame.abi$before$,$after$  OFFSET 0
+ ) scope;
+ IF frame.abi$after$),
+            jsonb_build_array($before$        choice.selector_indexed,
+        CASE WHEN scope.mode IN ('selector_statement','selector_write','required')
+          AND NOT choice.selector_indexed THEN m.writes END AS projected_writes,
+        CASE WHEN scope.mode IN ('selector_statement','selector_write')
+          AND NOT choice.selector_indexed THEN m.registration_program END AS program,$before$,$after$        CASE WHEN scope.mode IN ('selector_statement','selector_write','required') THEN m.writes END AS projected_writes,
+        CASE WHEN scope.mode IN ('selector_statement','selector_write') THEN m.registration_program END AS program,$after$),
+            jsonb_build_array($before$ current_commands jsonb; selector_storage oid; selector_held boolean;$before$,$after$ current_commands jsonb;$after$))),
+        (-8,'authority_resource_registration_body_values_v2()',
+         '5b6874fecefa31784f2c36c000de243e911b678c32fc6b7db88b17a5ac28386d',
+         'e17167b7131a1bc76a5c2b8b945b6c865a73bae8728e4edb6ae1b7ebde06fa39',jsonb_build_array(
+            jsonb_build_array($before$ IF manifest->'intent'->'Action'='2'::jsonb AND NOT ((manifest->'intent') ? 'kind') THEN
+  selector_storage:=to_regclass('pg_temp.kaname_authority_resource_selector_writes');
+  IF selector_storage IS NULL OR NOT EXISTS(
+   SELECT FROM pg_catalog.pg_class c WHERE c.oid=selector_storage
+    AND c.relowner=current_user::regrole AND c.relkind='r' AND c.relpersistence='t'
+  ) OR jsonb_typeof(manifest->'writes') IS DISTINCT FROM 'array' THEN
+   RAISE EXCEPTION 'resource private selector storage unavailable' USING ERRCODE='42501';END IF;
+  full_count:=jsonb_array_length(manifest->'writes');
+  commands_count:=jsonb_array_length(commands);
+  IF full_count>100000 THEN
+   RAISE EXCEPTION 'resource producer writes budget exceeded' USING ERRCODE='54000';END IF;
+  -- Row zero seals size and identity. Every other row is one active command's
+  -- selector candidates with the global ordinals and original JSONB values.
+  INSERT INTO pg_temp.kaname_authority_resource_selector_writes
+   (command_no,backend,transaction_id,invoker_oid,nonce,full_write_count,program_command_count,original_ordinals,writes)
+  SELECT bucket.command_no,manifest->>'backend',manifest->>'transaction_id',
+   (manifest->>'invoker_oid')::oid,manifest->>'nonce',full_count,commands_count,bucket.ordinals,bucket.writes
+  FROM (
+   SELECT 0 AS command_no,ARRAY[]::integer[] AS ordinals,'[]'::jsonb AS writes
+   UNION ALL
+   SELECT idx.command_no,array_agg(w.n::integer ORDER BY w.n),jsonb_agg(w.value ORDER BY w.n)
+   FROM jsonb_array_elements(manifest->'writes') WITH ORDINALITY AS w(value,n)
+   JOIN generate_series(1,commands_count) idx(command_no) ON w.value->'command'=to_jsonb(idx.command_no)
+   WHERE w.value->>'table'='role_rule_selectors'
+   GROUP BY idx.command_no
+  ) bucket;
+ END IF;
+ UPDATE pg_temp.kaname_authority_resource_manifest SET registration_program_claimed=true;$before$,$after$ UPDATE pg_temp.kaname_authority_resource_manifest SET registration_program_claimed=true;$after$),
+            jsonb_build_array($before$DECLARE manifest jsonb;commands jsonb;audits jsonb;selector_storage oid;full_count integer;commands_count integer;$before$,$after$DECLARE manifest jsonb;commands jsonb;audits jsonb;$after$))),
+        (-7,'_authority_resource_registration_store_v2(jsonb)',
+         '34935ac55ea9119931b9e71fc6c07933c9bd0b3b9cef01959a74c8de791e492c',
+         'dc264ddd6cd90f698104551e0be54173d83d5576df7e0d75a1c75ad3133f3221',jsonb_build_array(
+            jsonb_build_array($before$ relation_id:=kaname._authority_resource_manifest_create_v2();
+ IF p_compiled->'intent'->'Action'='2'::jsonb AND NOT ((p_compiled->'intent') ? 'kind') THEN
+  -- Keep the private relation's CREATE lock through the final clock and body.
+  IF to_regclass('pg_temp.kaname_authority_resource_selector_writes') IS NOT NULL THEN
+   RAISE EXCEPTION 'resource private selector storage already exists' USING ERRCODE='42501';END IF;
+  CREATE TEMP TABLE pg_temp.kaname_authority_resource_selector_writes(
+   command_no integer PRIMARY KEY,
+   backend text NOT NULL,transaction_id text NOT NULL,invoker_oid oid NOT NULL,nonce text NOT NULL,
+   full_write_count integer NOT NULL,program_command_count integer NOT NULL,
+   original_ordinals integer[] NOT NULL,writes jsonb NOT NULL
+  ) ON COMMIT DROP;
+  REVOKE ALL ON TABLE pg_temp.kaname_authority_resource_selector_writes FROM PUBLIC;
+  FOR grantee IN SELECT DISTINCT r.rolname FROM pg_catalog.pg_class c
+   CROSS JOIN LATERAL aclexplode(c.relacl) a
+   JOIN pg_catalog.pg_roles r ON r.oid=a.grantee
+   WHERE c.oid='pg_temp.kaname_authority_resource_selector_writes'::regclass AND a.grantee<>c.relowner
+  LOOP
+   EXECUTE format('REVOKE ALL ON TABLE pg_temp.kaname_authority_resource_selector_writes FROM %I',grantee.rolname);
+  END LOOP;
+ END IF;
+ INSERT INTO pg_temp.kaname_authority_resource_manifest($before$,$after$ relation_id:=kaname._authority_resource_manifest_create_v2();
+ INSERT INTO pg_temp.kaname_authority_resource_manifest($after$),
+            jsonb_build_array($before$DECLARE proof jsonb;relation_id oid;field text;policy jsonb;binding_epochs jsonb;source_guards jsonb;grantee record;$before$,$after$DECLARE proof jsonb;relation_id oid;field text;policy jsonb;binding_epochs jsonb;source_guards jsonb;$after$))),
         (-6,'authority_metadata_user_install_v1(regrole,regrole,boolean)',
          'efdf83ea0cd632ca47d2088f2c0ce3487acfe61d7e74c74801b7cd09c2a84fb2',
          '40acab31161def8dfbd4fe3c5364b06ba5aea551918bb405f7abd7c1ba239bf1',jsonb_build_array(
