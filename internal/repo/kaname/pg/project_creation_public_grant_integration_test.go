@@ -5,6 +5,7 @@ package pg_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -184,6 +186,44 @@ func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, allowed)
 
+	const failedAudit = "test_project_initial_access_label_audit_failure"
+	const failedName = "project-protected-audit-failure"
+	_, err = w.r.admin.Exec(w.ctx, `ALTER TABLE kaname.audit_outbox ADD CONSTRAINT `+failedAudit+`
+ CHECK (event_type <> 'iam.project.created' OR event_payload->>'name' IS DISTINCT FROM '`+failedName+`')`)
+	require.NoError(t, err)
+	removeFault := func() {
+		_, dropErr := w.r.admin.Exec(context.WithoutCancel(w.ctx),
+			`ALTER TABLE kaname.audit_outbox DROP CONSTRAINT IF EXISTS `+failedAudit)
+		require.NoError(t, dropErr)
+	}
+	t.Cleanup(removeFault)
+	before = sevenCRUDSnapshot(t, w)
+	observed := make(chan error, 1)
+	faultHandler := projectapp.NewHandler(projectapp.NewCreateProjectUseCase(w.full, w.ops).
+		WithProjectCreateWriter(tracedProjectCreation{ProjectCreateWriterFactory: w.factory, test: t, attemptError: observed}).
+		WithObjectReconciler(engine), nil, nil, get, nil)
+	faultRequest := request(failedName, "team", managed)
+	op, err := faultHandler.Create(declarerCtx(w.ctx, w.actor), faultRequest)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	failed := awaitOperation(t, w.ctx, w.ops, op.GetId())
+	require.NotNil(t, failed.Error)
+	require.Nil(t, failed.Response)
+	select {
+	case attemptErr := <-observed:
+		var pgErr *pgconn.PgError
+		require.True(t, errors.As(attemptErr, &pgErr), "%v", attemptErr)
+		require.Equal(t, "23514", pgErr.Code)
+		require.Equal(t, failedAudit, pgErr.ConstraintName)
+	default:
+		t.Fatal("the signed writer did not reach the audit insert")
+	}
+	require.Equal(t, before, sevenCRUDSnapshot(t, w))
+	removeFault()
+	retried := invoke(w.actor, faultRequest, "")
+	require.Equal(t, map[string]string{"team": managed}, retried.GetAccessLabels())
+	sevenCRUDCommitted(t, w, "iam.project.created", "project", "iam.project", retried.GetId())
+
 	ordinary := invoke(w.owner, &iamv1.CreateProjectRequest{
 		AccountId: w.r.a, Name: "project-ordinary-label", Labels: map[string]string{"team": managed},
 	}, "")
@@ -263,7 +303,8 @@ func createProjectWithHeldGrant(t *testing.T, w sevenCRUDPublicWorld, req *iamv1
 
 type tracedProjectCreation struct {
 	kaname.ProjectCreateWriterFactory
-	test *testing.T
+	test         *testing.T
+	attemptError chan<- error
 }
 
 func (w tracedProjectCreation) ExecutePreparedWrite(ctx context.Context, open func(context.Context) (kaname.Writer, error), action func(context.Context, kaname.Writer) error) error {
@@ -275,6 +316,9 @@ func (w tracedProjectCreation) ExecutePreparedWrite(ctx context.Context, open fu
 	err := executor.ExecutePreparedWrite(ctx, open, action)
 	if err != nil {
 		w.test.Logf("FULL Project.Create transaction: %v", err)
+		if w.attemptError != nil {
+			w.attemptError <- err
+		}
 	}
 	return err
 }
