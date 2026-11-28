@@ -126,7 +126,8 @@ type crudAccountBody struct {
 func (b *crudAccountBody) Insert(ctx context.Context, a domain.Account) (domain.Account, error) {
 	var out domain.Account
 	var err error
-	if len(a.AccessLabels) != 0 {
+	protected := len(a.AccessLabels) != 0
+	if protected {
 		out, err = b.w.insertProtectedAccount(ctx, a)
 	} else {
 		if _, err := b.w.claim(ctx, "account.insert", a); err != nil {
@@ -140,9 +141,15 @@ func (b *crudAccountBody) Insert(ctx context.Context, a domain.Account) (domain.
 	// Deferred quota/admission входят в ту же закрытую команду, а не в следующий
 	// шаг. Все их physical locks уже удержаны до единственного final clock.
 	if _, err = b.w.tx.Exec(ctx, `SET CONSTRAINTS kaname.accounts_quota_count, kaname.accounts_rate_admission IMMEDIATE`); err != nil {
+		if protected {
+			return domain.Account{}, accountCreationAttemptError(ctx, err, a)
+		}
 		return domain.Account{}, mapErr(err, "Account.Create", string(a.ID))
 	}
 	if _, err = b.w.tx.Exec(ctx, `SET CONSTRAINTS kaname.accounts_quota_count, kaname.accounts_rate_admission DEFERRED`); err != nil {
+		if protected {
+			return domain.Account{}, accountCreationAttemptError(ctx, err, a)
+		}
 		return domain.Account{}, err
 	}
 	return out, nil

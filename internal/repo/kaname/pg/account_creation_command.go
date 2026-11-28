@@ -196,6 +196,11 @@ func accountCreationWriteError(err error, account domain.Account) error {
 	if errors.Is(err, iamerr.ErrAborted) {
 		return err
 	}
+	if preparedCleanupFailed(err) || errors.Is(err, kaname.ErrAuthorityClassificationChanged) ||
+		errors.Is(err, kaname.ErrSourceUnconfirmed) || errors.Is(err, kaname.ErrSourceReadLimit) ||
+		errors.Is(err, kaname.ErrSemanticIdentityUnavailable) {
+		return errors.Join(iamerr.ErrUnavailable, err)
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
@@ -208,14 +213,11 @@ func accountCreationWriteError(err error, account domain.Account) error {
 				return iamerr.Wrapf(iamerr.ErrPermissionDenied, "Apply access label authority denied")
 			}
 			return errors.Join(iamerr.ErrUnavailable, err)
-		case "42883", "54000", "55P03", "P1036":
+		case "42883", "54000", "55P03", "P1034", "P1036":
 			return errors.Join(iamerr.ErrUnavailable, err)
 		default:
 			return mapErr(err, "Account.Create", string(account.ID))
 		}
-	}
-	if errors.Is(err, kaname.ErrAuthorityClassificationChanged) || errors.Is(err, kaname.ErrSourceUnconfirmed) || errors.Is(err, kaname.ErrSourceReadLimit) || errors.Is(err, kaname.ErrSemanticIdentityUnavailable) {
-		return errors.Join(iamerr.ErrUnavailable, err)
 	}
 	return err
 }

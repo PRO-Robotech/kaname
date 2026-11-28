@@ -42,7 +42,7 @@ func (w *preparedCRUDWriter) insertProtectedAccount(ctx context.Context, target 
 	}
 	const query = `SELECT kaname.authority_account_create_full_protected_insert_v1($1::jsonb,$2,$3)`
 	if err := w.tx.QueryRow(ctx, query, input, budget.RemainingRows(), budget.RemainingReads()).Scan(&result); err != nil {
-		return empty, accountCreationWriteError(err, target)
+		return empty, accountCreationAttemptError(ctx, err, target)
 	}
 	if err := chargeNativePolicyBudget(budget, result.Rows, result.Reads); err != nil {
 		return empty, accountCreationWriteError(err, target)
@@ -59,4 +59,12 @@ func (w *preparedCRUDWriter) insertProtectedAccount(ctx context.Context, target 
 		ID: row.ID, OwnerUserID: row.OwnerUserID, Name: row.Name, Description: row.Description,
 		Labels: row.Labels, AccessLabels: row.AccessLabels, CreatedAt: row.CreatedAt,
 	}, ctx.Err()
+}
+
+func accountCreationAttemptError(ctx context.Context, err error, target domain.Account) error {
+	if preparedSingleEntry(ctx) && preparedRetryable(err, false) {
+		// The executor needs the original conflict until it completes rollback and restages.
+		return err
+	}
+	return accountCreationWriteError(err, target)
 }
