@@ -1,6 +1,8 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Acceptance: docs/engineering/acceptance/account-id-may-be-supplied-at-create.md §2, Р4.
+
 -- Keep occupied Account.Create on its authorized INSERT refusal path. The
 -- captured OLD row and prospective INSERT have the same ID but different images.
 
