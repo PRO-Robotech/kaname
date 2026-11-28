@@ -78,6 +78,7 @@ type catalogGrantDeclaration struct {
 	withdrawalAuthority grantpolicy.WithdrawalAuthority
 	fullMethod          string
 	catalogCoordinate   catalogGrantVerb
+	dispatchMethod      string
 	dispatch            authz.RPCEntry
 	contract            check.ContractMethod
 	dispatchReason      string
@@ -87,6 +88,8 @@ type catalogGrantCensus struct {
 	examined, changing int
 	findings           []string
 }
+
+const invalidCatalogGrantCheckRoute = "объявленная проверка не подтверждена точным RPC каталога и действующим маршрутом авторизации"
 
 // judgeCatalogGrantDeclarations сверяет весь переданный каталог с декларациями.
 // Тип эффекта и наличие проверки поступают от владельцев исполняемых операций.
@@ -134,6 +137,9 @@ func judgeCatalogGrantDeclarations(verbs []catalogGrantVerb, declarations []cata
 		if declaration.withdrawalAuthority != grantpolicy.NoWithdrawalAuthority && !withdrawal {
 			add(verb, "полномочие чистого отзыва не подтверждено для RPC, координаты, эффекта и действующей авторизации")
 		}
+		if declaration.requiresCheck && !catalogGrantCheckValid(declaration) {
+			add(verb, invalidCatalogGrantCheckRoute)
+		}
 		switch declaration.effect {
 		case grantpolicy.UnchangedAccess, grantpolicy.AuthorityInput:
 			if declaration.direction != grantpolicy.UnspecifiedDirection {
@@ -143,7 +149,7 @@ func judgeCatalogGrantDeclarations(verbs []catalogGrantVerb, declarations []cata
 			// Чистый отзыв остаётся в M: полномочие меняет основание допуска,
 			// но не факт изменения держателей или яруса.
 			census.changing++
-			if !catalogGrantCheckValid(declaration) && !withdrawal {
+			if !declaration.requiresCheck && !withdrawal {
 				add(verb, "нет обязательной проверки права выдавать или подтверждённого полномочия чистого отзыва")
 			}
 		default:
@@ -322,12 +328,39 @@ func validCatalogWithdrawal(d catalogGrantDeclaration) bool {
 	}
 }
 
-// Внутренний слушатель не вызывает OwnDoor. Для этих RPC обработчик
-// подтверждает system_admin сам, а аннотации задают тот же контракт на краю.
-func catalogGrantCheckValid(d catalogGrantDeclaration) bool {
-	if !d.requiresCheck {
+// Дескриптор, координата и запись карты OwnDoor подтверждают один маршрут.
+// Исполнение проверки в обработчике и writer требует проверки веток записи.
+func validCatalogGrantCheckRoute(d catalogGrantDeclaration) bool {
+	if d.contract.FullMethod == "" || d.fullMethod != "/"+d.contract.FullMethod ||
+		d.fullMethod != d.dispatchMethod || !d.coordinate.complete() || d.coordinate != d.catalogCoordinate {
 		return false
 	}
+
+	a, entry := d.contract.Annotations, d.dispatch
+	if a.ScopeFiltered || entry.ScopeFiltered {
+		return false
+	}
+	if a.Permission == catalogderive.ExemptPermission {
+		switch d.dispatchReason {
+		case "SELF_SERVICE", "HANDLER_DECIDES", "INTERNAL_LISTENER":
+			return entry.Public && entry.Relation == "" && entry.Extract == nil && entry.Permission == "" &&
+				a.RequiredRelation == "" && a.ScopeObjectType == "" && a.ScopeFromRequestField == "" &&
+				a.ScopeObjectTypeFromRequest == ""
+		default:
+			return false
+		}
+	}
+	return !entry.Public && d.dispatchReason == "" && entry.Relation != "" && entry.Relation == a.RequiredRelation &&
+		entry.Extract != nil && entry.Permission == a.Permission && entry.HideExistence == a.HideExistence &&
+		a.ScopeObjectType != "" && a.ScopeFromRequestField != ""
+}
+
+func catalogGrantCheckValid(d catalogGrantDeclaration) bool {
+	if !validCatalogGrantCheckRoute(d) {
+		return false
+	}
+	// Внутренний слушатель не вызывает OwnDoor. Для этих RPC обработчик
+	// подтверждает system_admin сам, а аннотации задают тот же контракт на краю.
 	var action string
 	var request any
 	direction := grantpolicy.ExpandsOrMixesAccess
@@ -344,10 +377,8 @@ func catalogGrantCheckValid(d catalogGrantDeclaration) bool {
 	}
 	a := d.contract.Annotations
 	if d.coordinate != (catalogGrantVerb{"iam", "interactiveClient", "internal" + action}) ||
-		d.coordinate != d.catalogCoordinate || d.fullMethod != "/"+d.contract.FullMethod ||
 		d.effect != grantpolicy.ChangesHolders || d.direction != direction ||
-		d.dispatch.Public || d.dispatch.ScopeFiltered || d.dispatch.Relation != "system_admin" ||
-		d.dispatch.Extract == nil || a.Permission != "iam.interactive_clients."+action ||
+		d.dispatch.Public || d.dispatch.Relation != "system_admin" || a.Permission != "iam.interactive_clients."+action ||
 		a.RequiredRelation != "system_admin" || a.ScopeObjectType != "cluster" ||
 		a.ScopeFromRequestField != "*" || a.ScopeObjectTypeFromRequest != "" {
 		return false
@@ -374,15 +405,20 @@ func validScopedCatalogWithdrawal(d catalogGrantDeclaration, relation, objectTyp
 }
 
 func TestCatalogGrantDeclarationDecision(t *testing.T) {
-	create := catalogGrantVerb{"iam", "accessBinding", "create"}
-	update := catalogGrantVerb{"iam", "role", "update"}
-	list := catalogGrantVerb{"iam", "accessBinding", "list"}
-	verbs := []catalogGrantVerb{create, update, list}
-	declared := []catalogGrantDeclaration{
-		{coordinate: create, effect: grantpolicy.ChangesHolders, requiresCheck: true},
-		{coordinate: update, effect: grantpolicy.ChangesTier, requiresCheck: true},
-		{coordinate: list, effect: grantpolicy.UnchangedAccess},
+	inventory := readCatalogGrantInventory(t)
+	owners := append(access_binding.GrantDeclarations(), role.GrantDeclarations()...)
+	routed := func(method string) catalogGrantDeclaration {
+		t.Helper()
+		index := slices.IndexFunc(owners, func(d grantpolicy.CatalogDeclaration) bool { return d.FullMethod == method })
+		require.NotEqual(t, -1, index, "нет действующей декларации %s", method)
+		return catalogGrantDeclarationOf(t, inventory, owners[index])
 	}
+	create := routed(iamv1.AccessBindingService_Create_FullMethodName)
+	update := routed(iamv1.RoleService_Update_FullMethodName)
+	list := routed(iamv1.AccessBindingService_List_FullMethodName)
+	twin := routed(iamv1.AccessBindingService_Update_FullMethodName)
+	verbs := []catalogGrantVerb{create.coordinate, update.coordinate, list.coordinate}
+	declared := []catalogGrantDeclaration{create, update, list}
 
 	t.Run("законный близнец", func(t *testing.T) {
 		got := judgeCatalogGrantDeclarations(verbs, declared)
@@ -393,17 +429,52 @@ func TestCatalogGrantDeclarationDecision(t *testing.T) {
 	t.Run("новый глагол меняет ярус", func(t *testing.T) {
 		newVerb := catalogGrantVerb{"iam", "accessBinding", "promote"}
 		expanded := append([]catalogGrantVerb{newVerb}, verbs...)
-		withoutCheck := append([]catalogGrantDeclaration{{coordinate: newVerb, effect: grantpolicy.ChangesTier, direction: grantpolicy.ExpandsOrMixesAccess}}, declared...)
-		refused := judgeCatalogGrantDeclarations(expanded, withoutCheck)
+		newDeclaration := catalogGrantDeclaration{coordinate: newVerb, effect: grantpolicy.ChangesTier, direction: grantpolicy.ExpandsOrMixesAccess}
+		refused := judgeCatalogGrantDeclarations(expanded, append([]catalogGrantDeclaration{newDeclaration}, declared...))
 		require.Equal(t, 4, refused.examined)
 		require.Equal(t, 3, refused.changing)
 		require.Equal(t, []string{"iam.accessBinding.promote: нет обязательной проверки права выдавать или подтверждённого полномочия чистого отзыва"}, refused.findings)
 
-		withCheck := append([]catalogGrantDeclaration{{coordinate: newVerb, effect: grantpolicy.ChangesTier, direction: grantpolicy.ExpandsOrMixesAccess, requiresCheck: true}}, declared...)
-		accepted := judgeCatalogGrantDeclarations(expanded, withCheck)
+		newDeclaration.requiresCheck = true
+		claimed := judgeCatalogGrantDeclarations(expanded, append([]catalogGrantDeclaration{newDeclaration}, declared...))
+		require.Equal(t, refused.examined, claimed.examined)
+		require.Equal(t, refused.changing, claimed.changing)
+		require.Equal(t, []string{newVerb.String() + ": " + invalidCatalogGrantCheckRoute}, claimed.findings)
+
+		require.Equal(t, catalogGrantVerb{"iam", "accessBinding", "update"}, twin.coordinate)
+		require.True(t, twin.requiresCheck)
+		accepted := judgeCatalogGrantDeclarations(append([]catalogGrantVerb{twin.coordinate}, verbs...),
+			append([]catalogGrantDeclaration{twin}, declared...))
 		require.Equal(t, refused.examined, accepted.examined)
 		require.Equal(t, refused.changing, accepted.changing)
 		require.Empty(t, accepted.findings)
+	})
+	t.Run("точный маршрут проверки", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			change func(*catalogGrantDeclaration)
+		}{
+			{"отсутствует полное имя RPC", func(d *catalogGrantDeclaration) { d.fullMethod = "" }},
+			{"отсутствует метод дескриптора", func(d *catalogGrantDeclaration) { d.contract.FullMethod = "" }},
+			{"отсутствует строка RPC каталога", func(d *catalogGrantDeclaration) { d.catalogCoordinate = catalogGrantVerb{} }},
+			{"отсутствует маршрут", func(d *catalogGrantDeclaration) { d.dispatchMethod = "" }},
+			{"маршрут другого RPC", func(d *catalogGrantDeclaration) { d.dispatchMethod = create.dispatchMethod }},
+			{"другое отношение на маршруте", func(d *catalogGrantDeclaration) { d.dispatch.Relation = "other" }},
+			{"извлекатель отсутствует", func(d *catalogGrantDeclaration) { d.dispatch.Extract = nil }},
+			{"заимствован RPC с согласованным маршрутом", func(d *catalogGrantDeclaration) {
+				*d = create
+				d.coordinate = update.coordinate
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				changed := update
+				tc.change(&changed)
+				got := judgeCatalogGrantDeclarations([]catalogGrantVerb{update.coordinate}, []catalogGrantDeclaration{changed})
+				require.Equal(t, 1, got.examined)
+				require.Equal(t, 1, got.changing)
+				require.Equal(t, []string{update.coordinate.String() + ": " + invalidCatalogGrantCheckRoute}, got.findings)
+			})
+		}
 	})
 	t.Run("отсутствие декларации", func(t *testing.T) {
 		got := judgeCatalogGrantDeclarations(verbs, declared[1:])
@@ -602,7 +673,9 @@ func TestCatalogGrantNewTierVerbJoinsOwnCatalog(t *testing.T) {
 
 	expanded := src.inventory(t)
 	require.Equal(t, key, expanded.methods[promote])
+	require.Equal(t, promote, expanded.contracts["/"+promote].FullMethod)
 	require.Contains(t, expanded.manifestRows, key)
+	require.NotContains(t, expanded.dispatch, "/"+promote)
 	declarations := catalogGrantDeclarations(t, expanded)
 	undeclared := judgeCatalogGrantDeclarations(expanded.verbs, declarations)
 	require.Equal(t, before.examined+1, undeclared.examined)
@@ -621,10 +694,10 @@ func TestCatalogGrantNewTierVerbJoinsOwnCatalog(t *testing.T) {
 	require.ElementsMatch(t, append(before.findings, key.String()+": нет обязательной проверки права выдавать или подтверждённого полномочия чистого отзыва"), denied.findings)
 
 	owner.RequiresCheck = true
-	allowed := judge(owner)
-	require.Equal(t, denied.examined, allowed.examined)
-	require.Equal(t, denied.changing, allowed.changing)
-	require.ElementsMatch(t, before.findings, allowed.findings)
+	unrouted := judge(owner)
+	require.Equal(t, denied.examined, unrouted.examined)
+	require.Equal(t, denied.changing, unrouted.changing)
+	require.ElementsMatch(t, append(before.findings, key.String()+": "+invalidCatalogGrantCheckRoute), unrouted.findings)
 }
 
 func TestCatalogGrantBindingCreateJoinsProduction(t *testing.T) {
@@ -742,13 +815,23 @@ func TestCatalogGrantDeclarationsCoverOwnCatalog(t *testing.T) {
 func catalogGrantDeclarationOf(t *testing.T, inventory catalogGrantInventory, owner grantpolicy.CatalogDeclaration) catalogGrantDeclaration {
 	t.Helper()
 	coordinate := declaredCatalogGrantVerb(t, inventory, owner)
+	dispatch, exists := inventory.dispatch.Lookup(owner.FullMethod)
+	var dispatchMethod string
+	if exists {
+		dispatchMethod = owner.FullMethod
+	}
 	return catalogGrantDeclaration{
-		coordinate: coordinate,
-		effect:     owner.Effect, direction: owner.Direction, requiresCheck: owner.RequiresCheck,
-		withdrawalAuthority: owner.WithdrawalAuthority, fullMethod: owner.FullMethod,
-		catalogCoordinate: inventory.methods[strings.TrimPrefix(owner.FullMethod, "/")],
-		dispatch:          inventory.dispatch[owner.FullMethod],
-		contract:          inventory.contracts[owner.FullMethod], dispatchReason: inventory.dispatchReasons[owner.FullMethod],
+		coordinate:          coordinate,
+		effect:              owner.Effect,
+		direction:           owner.Direction,
+		requiresCheck:       owner.RequiresCheck,
+		withdrawalAuthority: owner.WithdrawalAuthority,
+		fullMethod:          owner.FullMethod,
+		catalogCoordinate:   inventory.methods[strings.TrimPrefix(owner.FullMethod, "/")],
+		dispatchMethod:      dispatchMethod,
+		dispatch:            dispatch,
+		contract:            inventory.contracts[owner.FullMethod],
+		dispatchReason:      inventory.dispatchReasons[owner.FullMethod],
 	}
 }
 
