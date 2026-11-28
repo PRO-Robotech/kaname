@@ -20,7 +20,7 @@ func TestResourceRegistrationProposal_RetentionAbsenceIsNotEmptyProof(t *testing
 	registration := &resourceRegistrationPreparation{input: kaname.ResourceDecisionIntent{Action: kaname.ResourceDecisionUnregister}, parents: parents}
 	withdrawal := &resourceWithdrawalBody{preparation: registration,
 		plan: resourceeffect.WithdrawalPlan{Steps: []resourceeffect.WithdrawalStep{{
-			Roles: []resourceeffect.RoleWithdrawal{{ID: "role-a", Retain: &resourceeffect.CapabilityRetention{}}},
+			Roles: []resourceeffect.RoleWithdrawal{{ID: "role-a--------------", Retain: &resourceeffect.CapabilityRetention{}}},
 		}}}, retained: map[resourceWithdrawalRoleStep][]domain.GrantCapabilityRule{}}
 	unregistration := &resourceUnregistrationPreparation{registration: registration, withdrawal: withdrawal,
 		root: resourceUnregisteredObject{modelType: "probe_item", id: "x", catalog: resourceCatalogRow{
@@ -28,11 +28,11 @@ func TestResourceRegistrationProposal_RetentionAbsenceIsNotEmptyProof(t *testing
 	stage := &resourceRegistrationStage{registration: registration, unregistration: unregistration, source: source}
 	_, err := makeResourceRegistrationEffectProposal(stage)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed, "missing retention must not serialize as an empty safe projection")
-	withdrawal.retained[resourceWithdrawalRoleStep{step: 0, role: "role-a"}] = []domain.GrantCapabilityRule{}
+	withdrawal.retained[resourceWithdrawalRoleStep{step: 0, role: "role-a--------------"}] = []domain.GrantCapabilityRule{}
 	proposal, err := makeResourceRegistrationEffectProposal(stage)
 	require.NoError(t, err)
 	require.Len(t, proposal.Retained, 1)
-	require.Equal(t, domain.RoleID("role-a"), proposal.Retained[0].Role)
+	require.Equal(t, domain.RoleID("role-a--------------"), proposal.Retained[0].Role)
 	require.Empty(t, proposal.Retained[0].Rules)
 	withdrawal.retained[resourceWithdrawalRoleStep{step: 0, role: "foreign-role"}] = []domain.GrantCapabilityRule{}
 	_, err = makeResourceRegistrationEffectProposal(stage)

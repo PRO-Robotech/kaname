@@ -24,27 +24,27 @@ import (
 func TestInviteDecisionIntentIsBoundToAuthenticatedActor(t *testing.T) {
 	for _, typ := range []string{"user", "service_account"} {
 		t.Run(typ, func(t *testing.T) {
-			id := "usr_actor"
+			id := "usr_actor-----------"
 			if typ == "service_account" {
-				id = "sva_actor"
+				id = "sva_actor-----------"
 			}
 			ctx := operations.WithPrincipal(context.Background(), operations.Principal{Type: typ, ID: id})
-			in := kaname.InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectType(typ), ID: domain.SubjectID(id)}, CandidateUserID: "usr_candidate", AccountID: "acc_account", Email: "new@example.invalid", GrantedBy: domain.UserID(id)}
+			in := kaname.InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectType(typ), ID: domain.SubjectID(id)}, CandidateUserID: "usr_candidate-------", AccountID: "acc_account---------", Email: "new@example.invalid", GrantedBy: domain.UserID(id)}
 			if typ == "user" {
 				in.InvitedBy = domain.UserID(id)
 			}
 			require.NoError(t, validateInviteIntent(ctx, in))
 			forged := in
-			forged.Actor.ID = "usr_other"
+			forged.Actor.ID = "usr_other-----------"
 			require.ErrorIs(t, validateInviteIntent(ctx, forged), iamerr.ErrPermissionDenied)
 			forged = in
-			forged.GrantedBy = "usr_other"
+			forged.GrantedBy = "usr_other-----------"
 			require.ErrorIs(t, validateInviteIntent(ctx, forged), iamerr.ErrPermissionDenied)
 			forged = in
-			forged.ProjectID = "prj_project"
+			forged.ProjectID = "prj_project---------"
 			require.ErrorIs(t, validateInviteIntent(ctx, forged), kaname.ErrInvalidAuthorityFencePlan)
 			forged = in
-			forged.CandidateUserID = "sva_wrong_kind"
+			forged.CandidateUserID = "sva_wrong_kind------"
 			require.ErrorIs(t, validateInviteIntent(ctx, forged), kaname.ErrInvalidAuthorityFencePlan)
 			canceled, cancel := context.WithCancel(ctx)
 			cancel()
@@ -56,8 +56,8 @@ func TestInviteDecisionIntentIsBoundToAuthenticatedActor(t *testing.T) {
 func TestInviteeWriteUsesPreparedIdentityAndAccount(t *testing.T) {
 	ctx := context.Background()
 	intent := kaname.InviteDecisionIntent{
-		CandidateUserID: "usr_candidate",
-		AccountID:       "acc_invitation",
+		CandidateUserID: "usr_candidate-------",
+		AccountID:       "acc_invitation------",
 		Email:           "new@example.invalid",
 		InvitedBy:       "usr_inviter",
 	}
@@ -69,10 +69,10 @@ func TestInviteeWriteUsesPreparedIdentityAndAccount(t *testing.T) {
 		name   string
 		change func(*domain.User)
 	}{
-		{"другая личность", func(u *domain.User) { u.ID = "usr_other" }},
-		{"другой аккаунт", func(u *domain.User) { u.AccountID = "acc_other" }},
+		{"другая личность", func(u *domain.User) { u.ID = "usr_other-----------" }},
+		{"другой аккаунт", func(u *domain.User) { u.AccountID = "acc_other-----------" }},
 		{"другая почта", func(u *domain.User) { u.Email = "other@example.invalid" }},
-		{"другой приглашающий", func(u *domain.User) { u.InvitedBy = "usr_other" }},
+		{"другой приглашающий", func(u *domain.User) { u.InvitedBy = "usr_other-----------" }},
 		{"иной статус", func(u *domain.User) { u.InviteStatus = domain.InviteStatusActive }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,7 +97,7 @@ func TestInviteeWriteUsesPreparedIdentityAndAccount(t *testing.T) {
 	}{
 		{"новая личность", inviteIdentityPlan{recipient: candidate.ID}, candidate.ID, true, false},
 		{"существующая глобальная личность", inviteIdentityPlan{recipient: "usr_existing", existing: true, status: domain.InviteStatusActive}, "usr_existing", false, false},
-		{"идентичность изменилась", inviteIdentityPlan{recipient: candidate.ID}, "usr_other", true, true},
+		{"идентичность изменилась", inviteIdentityPlan{recipient: candidate.ID}, "usr_other-----------", true, true},
 		{"глобальная строка появилась", inviteIdentityPlan{recipient: candidate.ID}, candidate.ID, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,20 +123,20 @@ func TestInviteeWriteUsesPreparedIdentityAndAccount(t *testing.T) {
 	}
 }
 func TestInviteDecisionRootsDeclareOptionalCapabilityBeforeDiscovery(t *testing.T) {
-	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor"}
+	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor-----------"}
 	q := newNativePolicyQuestions()
-	require.NoError(t, q.invite(actor, "acc_account", "prj_project", "rol_role"))
+	require.NoError(t, q.invite(actor, "acc_account---------", "prj_project---------", "rol_role------------"))
 	roots, err := q.ordered(context.Background())
 	require.NoError(t, err)
 	require.Len(t, roots, 7)
 	for _, rel := range []string{"editor", "admin", "owner"} {
-		_, found := q.roots[nativePolicyQuestion{"user:usr_actor", rel, "account", "acc_account"}]
+		_, found := q.roots[nativePolicyQuestion{"user:usr_actor-----------", rel, "account", "acc_account---------"}]
 		require.True(t, found)
 	}
-	_, found := q.roots[nativePolicyQuestion{"user:usr_actor", "admin", "project", "prj_project"}]
+	_, found := q.roots[nativePolicyQuestion{"user:usr_actor-----------", "admin", "project", "prj_project---------"}]
 	require.True(t, found)
 	base := newNativePolicyQuestions()
-	require.NoError(t, base.invite(actor, "acc_account", "", ""))
+	require.NoError(t, base.invite(actor, "acc_account---------", "", ""))
 	require.Len(t, base.roots, 4)
 }
 func TestInviteEditorUnknownProvenanceDoesNotBecomeOrdinaryAllow(t *testing.T) {
@@ -161,10 +161,10 @@ func TestInviteDecisionMissingRunnerAndPrivateBindingCopy(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.False(t, called)
-	p := &preparedInvite{binding: domain.AccessBinding{Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "usr_recipient"}}}}
+	p := &preparedInvite{binding: domain.AccessBinding{Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "usr_recipient-------"}}}}
 	copy := p.Binding()
-	copy.Subjects[0].ID = "usr_actor"
-	require.Equal(t, domain.SubjectID("usr_recipient"), p.Binding().Subjects[0].ID)
+	copy.Subjects[0].ID = "usr_actor-----------"
+	require.Equal(t, domain.SubjectID("usr_recipient-------"), p.Binding().Subjects[0].ID)
 	err = &inviteCleanupError{context.Canceled}
 	require.ErrorIs(t, err, context.Canceled)
 }
@@ -268,7 +268,7 @@ func (r *inviteSourceRows) Next() bool { r.at++; return r.at <= len(r.keys) }
 func (r *inviteSourceRows) Scan(dest ...any) error {
 	if r.subjects {
 		*dest[0].(*domain.SubjectType) = domain.SubjectTypeUser
-		*dest[1].(*domain.SubjectID) = "usr_actor"
+		*dest[1].(*domain.SubjectID) = "usr_actor-----------"
 		return nil
 	}
 	for i := range dest {
@@ -300,9 +300,9 @@ func (tx *inviteSourceTx) QueryRow(_ context.Context, query string, args ...any)
 		}
 		*dest[0].(*string) = string(args[0].(domain.AccessBindingID))
 		*dest[1].(*string) = "user"
-		*dest[2].(*string) = "usr_actor"
+		*dest[2].(*string) = "usr_actor-----------"
 		*dest[4].(*string) = "account"
-		*dest[5].(*string) = "acc_account"
+		*dest[5].(*string) = "acc_account---------"
 		*dest[6].(*string) = "ACTIVE"
 		*dest[14].(*[]byte) = []byte(`{}`)
 		*dest[15].(*[]byte) = []byte(`{"allInScope":true}`)
@@ -325,7 +325,7 @@ func (tx *inviteSourceTx) Query(_ context.Context, query string, _ ...any) (pgx.
 	}
 	keys := make([][3]string, 256)
 	for i := range keys {
-		keys[i] = [3]string{fmt.Sprintf("acb_%04d", i), "account", "acc_account"}
+		keys[i] = [3]string{fmt.Sprintf("acb_%04d", i), "account", "acc_account---------"}
 	}
 	return &inviteSourceRows{keys: keys}, nil
 }
@@ -342,7 +342,7 @@ func TestInviteAccountEditorCompleteTailAndSharedBudget(t *testing.T) {
 			if mode == "tail_cancel" {
 				tx.cancel = cancel
 			}
-			s := &inviteAccountSources{nativeAdministrativeSources: nativeAdministrativeSources{w: &authorityWriteTx{writeTx: &writeTx{readTx: readTx{tx: tx}}, fence: authorityFence{mode: kaname.AuthorityFenceGlobal, decisionAt: time.Now()}}}, actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor"}}
+			s := &inviteAccountSources{nativeAdministrativeSources: nativeAdministrativeSources{w: &authorityWriteTx{writeTx: &writeTx{readTx: readTx{tx: tx}}, fence: authorityFence{mode: kaname.AuthorityFenceGlobal, decisionAt: time.Now()}}}, actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor-----------"}}
 			budget := &relverdict.AdministrativeReadBudget{}
 			if mode == "shared_exhausted" {
 				require.NoError(t, budget.Charge(0, 4096-514))
@@ -350,7 +350,7 @@ func TestInviteAccountEditorCompleteTailAndSharedBudget(t *testing.T) {
 			if mode == "already_exhausted" {
 				require.NoError(t, budget.Charge(0, 4096))
 			}
-			allowed, err := s.verify(ctx, relverdict.AdministrativeFact{ObjectType: "account", ObjectID: "acc_account", Relation: "editor", Subject: "user:usr_actor"}, budget)
+			allowed, err := s.verify(ctx, relverdict.AdministrativeFact{ObjectType: "account", ObjectID: "acc_account---------", Relation: "editor", Subject: "user:usr_actor-----------"}, budget)
 			switch mode {
 			case "complete":
 				require.NoError(t, err)
@@ -379,25 +379,25 @@ func TestInviteAccountEditorCompleteTailAndSharedBudget(t *testing.T) {
 }
 
 func TestInviteDecisionPreparedBindingCannotChangeAxes(t *testing.T) {
-	in := kaname.InviteDecisionIntent{AccountID: "acc_account", ProjectID: "prj_project", RoleID: "rol_role", BindingID: "acb_binding", GrantedBy: "usr_actor"}
-	p := &preparedInvite{recipient: "usr_recipient", binding: inviteBinding(in, "usr_recipient")}
+	in := kaname.InviteDecisionIntent{AccountID: "acc_account---------", ProjectID: "prj_project---------", RoleID: "rol_role------------", BindingID: "acb_binding---------", GrantedBy: "usr_actor-----------"}
+	p := &preparedInvite{recipient: "usr_recipient-------", binding: inviteBinding(in, "usr_recipient-------")}
 	writer := &inviteBindingWriter{prepared: p}
 	for _, axis := range []string{"binding", "role", "project", "subject", "target", "audit"} {
 		t.Run(axis, func(t *testing.T) {
 			b := p.Binding()
 			switch axis {
 			case "binding":
-				b.ID = "acb_other"
+				b.ID = "acb_other-----------"
 			case "role":
-				b.RoleID = "rol_other"
+				b.RoleID = "rol_other-----------"
 			case "project":
-				b.ResourceID = "prj_other"
+				b.ResourceID = "prj_other-----------"
 			case "subject":
-				b.Subjects[0].ID = "usr_other"
+				b.Subjects[0].ID = "usr_other-----------"
 			case "target":
 				b.Target.AllInScope = false
 			case "audit":
-				b.GrantedByUserID = "usr_other"
+				b.GrantedByUserID = "usr_other-----------"
 			}
 			_, err := writer.Insert(context.Background(), b)
 			require.ErrorIs(t, err, kaname.ErrInvalidAuthorityFencePlan)

@@ -17,7 +17,7 @@ func initialRegistrationTestEdge(typ, id, parentType, parentID string, depth int
 }
 
 func TestInitialRegistrationClusterPaths(t *testing.T) {
-	const project, account, cluster = "prj-next", "acc-next", domain.ClusterSingletonID
+	const project, account, cluster = "prj-next------------", "acc-next------------", domain.ClusterSingletonID
 	projectAccount := initialRegistrationTestEdge("project", project, "account", account, 1)
 	projectCluster := initialRegistrationTestEdge("project", project, "cluster", cluster, 1)
 	accountCluster := initialRegistrationTestEdge("account", account, "cluster", cluster, 1)
@@ -33,7 +33,7 @@ func TestInitialRegistrationClusterPaths(t *testing.T) {
 	t.Run("account fallback without folded cluster and both model paths", func(t *testing.T) {
 		p := initialRegistrationCaptureFixture(t)
 		parentCaptureRows(t, p.parents, scopeKey(resourceSourcePointerFacts, "account", account),
-			map[string]any{"object_type": "account", "object_id": account, "relation": "owner", "subject": "user:usr-owner", "condition_name": "", "condition_params": map[string]any{}})
+			map[string]any{"object_type": "account", "object_id": account, "relation": "owner", "subject": "user:usr-owner-----------", "condition_name": "", "condition_params": map[string]any{}})
 		parentCaptureRows(t, p.parents, scopeKey(resourceSourcePointerFacts, "project", project),
 			map[string]any{"object_type": "project", "object_id": project, "relation": "account", "subject": "account:" + account, "condition_name": "", "condition_params": map[string]any{}},
 			map[string]any{"object_type": "project", "object_id": project, "relation": "cluster", "subject": "cluster:" + cluster, "condition_name": "", "condition_params": map[string]any{}})

@@ -21,22 +21,22 @@ func registrationSemanticProgramFixture(t *testing.T) (domain.ResourceRef, servi
 	var program registrationSemanticProgram
 	require.NoError(t, json.Unmarshal([]byte(`{
  "before": {
-  "mirror": {"object_type":"registry.repository","object_id":"r","parent_project_id":"prj_a","parent_account_id":"acc_a","labels":{"team":"old"},"access_labels":{"team":"protected"},"source_version":"2026-11-27T00:00:00+00:00"},
+  "mirror": {"object_type":"registry.repository","object_id":"r","parent_project_id":"prj_a---------------","parent_account_id":"acc_a---------------","labels":{"team":"old"},"access_labels":{"team":"protected"},"source_version":"2026-11-27T00:00:00+00:00"},
   "edges":[{"object_type":"registry_repository","object_id":"r","parent_type":"registry","parent_id":"p","depth":1}],
-  "scopes":[{"object_type":"registry_repository","object_id":"r","project_id":"prj_a","account_id":"acc_a"}],
+  "scopes":[{"object_type":"registry_repository","object_id":"r","project_id":"prj_a---------------","account_id":"acc_a---------------"}],
   "binding":null,"pointers":[],"receipts":[],
-  "facts":[{"object_type":"registry_repository","object_id":"r","relation":"owner","subject":"user:usr_target","condition_name":"","condition_params":{}}]
+  "facts":[{"object_type":"registry_repository","object_id":"r","relation":"owner","subject":"user:usr_target----------","condition_name":"","condition_params":{}}]
  },
  "after": {
-  "mirror": {"object_type":"registry.repository","object_id":"r","parent_project_id":"prj_a","parent_account_id":"acc_a","labels":{"team":"old"},"access_labels":{"team":"protected"},"source_version":"2026-11-27T01:00:00+00:00"},
+  "mirror": {"object_type":"registry.repository","object_id":"r","parent_project_id":"prj_a---------------","parent_account_id":"acc_a---------------","labels":{"team":"old"},"access_labels":{"team":"protected"},"source_version":"2026-11-27T01:00:00+00:00"},
   "edges":[{"object_type":"registry_repository","object_id":"r","parent_type":"registry","parent_id":"p","depth":1}],
-  "scopes":[{"object_type":"registry_repository","object_id":"r","project_id":"prj_a","account_id":"acc_a"}],
+  "scopes":[{"object_type":"registry_repository","object_id":"r","project_id":"prj_a---------------","account_id":"acc_a---------------"}],
   "binding":null,"pointers":[],"receipts":[]
  },
  "images":[], "fold_images":[]
 }`), &program))
 	root := domain.ResourceRef{Type: "registry.repository", ID: "r"}
-	tuple := service.RelationTuple{Object: "registry_repository:r", Relation: "owner", User: "user:usr_target"}
+	tuple := service.RelationTuple{Object: "registry_repository:r", Relation: "owner", User: "user:usr_target----------"}
 	return root, tuple, program
 }
 
@@ -63,8 +63,8 @@ func TestRegistrationSemanticProgramDistinguishesProjectionFromAuthority(t *test
 		p.After.Receipts = append(p.After.Receipts, registrationProgramReceipt{
 			registrationProgramCoordinate: registrationProgramCoordinate{Type: "registry_repository", ID: "r"},
 			Kind:                          domain.RegistrationOwnerReceipt, Module: "registry", CatalogType: root.Type,
-			Relation: "owner", SubjectType: domain.SubjectTypeUser, SubjectID: "usr_target",
-			Scopes: []domain.ContainerScope{{Registered: true, AccountID: "acc_a", ProjectID: "prj_a"}},
+			Relation: "owner", SubjectType: domain.SubjectTypeUser, SubjectID: "usr_target----------",
+			Scopes: []domain.ContainerScope{{Registered: true, AccountID: "acc_a---------------", ProjectID: "prj_a---------------"}},
 			Active: &active, Versionless: &versionless, Invalidation: &invalidation, Version: registrationAfterVersion, Receipt: 1,
 		})
 		got, err := classifyRegistrationProgram(root, tuple, p)
@@ -90,7 +90,7 @@ func TestRegistrationSemanticProgramDistinguishesProjectionFromAuthority(t *test
 		required := true
 		p.FoldImages = append(p.FoldImages, registrationProgramImage{
 			Table: "relation_fact", Operation: "INSERT", Required: &required, Old: json.RawMessage(`null`),
-			New: json.RawMessage(`{"object_type":"registry_repository","object_id":"r","relation":"owner","subject":"user:usr_target","condition_name":"","condition_params":{}}`),
+			New: json.RawMessage(`{"object_type":"registry_repository","object_id":"r","relation":"owner","subject":"user:usr_target----------","condition_name":"","condition_params":{}}`),
 		})
 		got, err := classifyRegistrationProgram(root, tuple, p)
 		require.NoError(t, err)

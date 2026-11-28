@@ -280,24 +280,31 @@ func TestBAT1_10_TheRefusalIsSingleAndIsNoOracle(t *testing.T) {
 	repo := newBasicAuthority(t, pool)
 	ctx := context.Background()
 
-	good := mintUserCredential(t, pool, "uoc_0000000000000bat7", "usr0000000000000bat1")
+	const goodID = "uoc0000000000000bat7"
+	good := mintUserCredential(t, pool, goodID, "usr0000000000000bat1")
 	p, err := credsecret.Parse(good)
 	require.NoError(t, err)
 
 	// Неизвестный идентификатор — форма годна, строки нет.
-	unknownID := "uoc_0000000000000bat9"
+	unknownID := "uoc0000000000000bat9"
 	unknown, _, err := credsecret.Mint(unknownID)
 	require.NoError(t, err)
 
 	// Верный идентификатор, чужая секретная часть: разбор её отвергнет раньше
 	// (контрольная сумма покрывает обе части), поэтому здесь проверяется
 	// ИМЕННО хранилище — строку с верным id и негодным хешем.
-	other, _, err := credsecret.Mint("uoc_0000000000000bat7")
+	other, _, err := credsecret.Mint(goodID)
 	require.NoError(t, err)
 	require.NotEqual(t, good, other)
 
+	badChecksum := "000000"
+	if p.Checksum == badChecksum {
+		badChecksum = "000001"
+	}
+	bad := credsecret.Mark + goodID + "_" + p.SecretPart + badChecksum
+
 	var msgs []string
-	for _, in := range []string{unknown, other, "kacho_uoc_0000000000000bat7_" + p.SecretPart + "000000"} {
+	for _, in := range []string{unknown, other, bad} {
 		_, rerr := repo.ResolveBasic(ctx, in)
 		require.Error(t, rerr)
 		msgs = append(msgs, rerr.Error())

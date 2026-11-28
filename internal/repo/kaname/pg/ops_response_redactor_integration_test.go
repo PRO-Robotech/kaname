@@ -66,8 +66,8 @@ func TestKAC164_RedactSAKeyClientSecret_FullFlow(t *testing.T) {
 
 	// 1. Persist an un-resolved Operation.
 	op := operations.Operation{
-		ID:          "iop_kac164_redact_test",
-		Description: "Issue SA key for sva_test",
+		ID:          "iop_kac164_redact_te",
+		Description: "Issue SA key for sva_test------------",
 		CreatedAt:   time.Now().UTC().Truncate(time.Second),
 		ModifiedAt:  time.Now().UTC().Truncate(time.Second),
 		Principal:   operations.SystemPrincipal(),
@@ -81,8 +81,8 @@ func TestKAC164_RedactSAKeyClientSecret_FullFlow(t *testing.T) {
 	//    longer knows the field, and it must stay an unknown field rather than
 	//    fail the read or the redaction.
 	key := &iamv1.ServiceAccountOAuthClient{
-		Id:        "soc_kac164test01",
-		SvaId:     "sva_test",
+		Id:        "sockac164test0100000",
+		SvaId:     "sva_test------------",
 		CreatedAt: timestamppb.Now(),
 	}
 	key.ProtoReflect().SetUnknown(protowire.AppendString(
@@ -130,7 +130,7 @@ func TestKAC164_RedactSAKeyClientSecret_FullFlow(t *testing.T) {
 		assert.Equal(t, "provider_client_kac164", out.ClientId,
 			"post-redact: client_id must be unchanged")
 		require.NotNil(t, out.Key)
-		assert.Equal(t, "soc_kac164test01", out.Key.Id,
+		assert.Equal(t, "sockac164test0100000", out.Key.Id,
 			"post-redact: key.id must be unchanged")
 		// The reserved field of the stored response survives as unknown bytes:
 		// the redaction rewrote the row and neither dropped nor rejected them.
@@ -185,7 +185,7 @@ func TestKAC164_RedactSAKey_OpWithoutResponse_NoError(t *testing.T) {
 	opsRepo := operations.NewRepo(pool, "kaname")
 
 	op := operations.Operation{
-		ID:          "iop_kac164_noresp",
+		ID:          "iop_kac164_noresp---",
 		Description: "marked-error before MarkDone",
 		CreatedAt:   time.Now().UTC().Truncate(time.Second),
 		ModifiedAt:  time.Now().UTC().Truncate(time.Second),

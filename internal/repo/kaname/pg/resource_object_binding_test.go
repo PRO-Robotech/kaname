@@ -21,7 +21,7 @@ func TestResourceCapturedRoleRequiresActualLifecycleAndProjectionIdentity(t *tes
 		{"withdrawn", "false", domain.RoleLifecycleWithdrawn},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := json.RawMessage(`{"id":"rol_object","rules":[],"permissions":[],"labels":{},"live":` + tc.live + `}`)
+			raw := json.RawMessage(`{"id":"rol_object----------","rules":[],"permissions":[],"labels":{},"live":` + tc.live + `}`)
 			role, err := resourceCapturedMaterializingRole(raw, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.state, role.Lifecycle.State)
@@ -30,8 +30,8 @@ func TestResourceCapturedRoleRequiresActualLifecycleAndProjectionIdentity(t *tes
 		})
 	}
 	for _, raw := range []json.RawMessage{
-		json.RawMessage(`{"id":"rol_object","rules":[],"permissions":[],"labels":{}}`),
-		json.RawMessage(`{"id":"rol_object","rules":[],"permissions":[],"labels":{},"live":null}`),
+		json.RawMessage(`{"id":"rol_object----------","rules":[],"permissions":[],"labels":{}}`),
+		json.RawMessage(`{"id":"rol_object----------","rules":[],"permissions":[],"labels":{},"live":null}`),
 	} {
 		_, err := resourceCapturedMaterializingRole(raw, nil)
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)

@@ -33,7 +33,7 @@ func TestEV66_BasicCredentialOfTheUnverifiedIsRefused(t *testing.T) {
 	f := newAssertionFixture(t)
 	authority := newBasicAuthority(t, f.pool)
 	h := internaliam.NewHandler(internaliam.NewLookupSubjectUseCase(nil), nil).WithBasicCredentialResolver(authority)
-	const id = "uoc_addr0000000000001"
+	const id = "uocaddr0000000000001"
 	presented := f.mintUserSecret(t, id)
 	stranger, _, err := credsecret.Mint(basicLaneStrangerID)
 	require.NoError(t, err)

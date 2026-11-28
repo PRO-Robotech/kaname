@@ -17,16 +17,16 @@ import (
 func resourceEffectProposalFixture() (*resourceObjectPreparation, domain.MembershipTuple) {
 	tuple := domain.MembershipTuple{User: "user:user", Relation: "v_get", Object: "network:network"}
 	coord := reconcile.MemberCoord{ObjectType: "vpc.network", ObjectID: "network"}
-	old := reconcile.CapturedObjectDiff{Binding: reconcile.BindingScope{BindingID: "old", RoleID: "role", Active: true, Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "user"}}},
-		Current: []domain.TargetMember{{BindingID: "old", RoleID: "role", RuleFP: "old-rule", ObjectType: coord.ObjectType, ObjectID: coord.ObjectID, VerificationStatus: domain.VerificationActive}},
+	old := reconcile.CapturedObjectDiff{Binding: reconcile.BindingScope{BindingID: "old", RoleID: "role----------------", Active: true, Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "user"}}},
+		Current: []domain.TargetMember{{BindingID: "old", RoleID: "role----------------", RuleFP: "old-rule", ObjectType: coord.ObjectType, ObjectID: coord.ObjectID, VerificationStatus: domain.VerificationActive}},
 		Ledger:  []reconcile.LedgerRow{{Member: coord, Tuple: tuple}}, Live: map[reconcile.MemberCoord]bool{coord: true}}
-	fresh := reconcile.CapturedObjectDiff{Binding: reconcile.BindingScope{BindingID: "new", RoleID: "role", Active: true, Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "user"}}}, Additive: true,
+	fresh := reconcile.CapturedObjectDiff{Binding: reconcile.BindingScope{BindingID: "new", RoleID: "role----------------", Active: true, Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "user"}}}, Additive: true,
 		Desired: []reconcile.DesiredMember{{Derivation: "ordinary", RuleFP: "new-rule", ObjectType: coord.ObjectType, ObjectID: coord.ObjectID, Status: domain.VerificationActive, Tuples: []domain.MembershipTuple{tuple}}},
 		Live:    map[reconcile.MemberCoord]bool{coord: true}}
 	return &resourceObjectPreparation{source: &resourceSourceCapture{budget: &relverdict.AdministrativeReadBudget{}, entries: map[resourceSourceKey][]resourceSourceRow{
-		{kind: resourceSourceRoleSelectors, typ: "role", id: "role"}:            {},
-		{kind: resourceSourceMirror, typ: coord.ObjectType, id: coord.ObjectID}: {},
-	}}, root: &resourceOutputCapture{bindings: map[string]domain.AccessBinding{"old": {ID: "old", RoleID: "role"}, "new": {ID: "new", RoleID: "role"}}},
+		{kind: resourceSourceRoleSelectors, typ: "role", id: "role----------------"}: {},
+		{kind: resourceSourceMirror, typ: coord.ObjectType, id: coord.ObjectID}:      {},
+	}}, root: &resourceOutputCapture{bindings: map[string]domain.AccessBinding{"old": {ID: "old", RoleID: "role----------------"}, "new": {ID: "new", RoleID: "role----------------"}}},
 		inputs: []reconcile.CapturedObjectDiff{old, fresh}}, tuple
 }
 
@@ -66,7 +66,7 @@ func TestResourceEffectProposalPreholdsDeleteReleasedByExpiredOtherCarrier(t *te
 }
 
 func TestResourceEffectProposalRejectsMissingWitnessAndCancelledCapture(t *testing.T) {
-	for _, key := range []resourceSourceKey{{kind: resourceSourceRoleSelectors, typ: "role", id: "role"}, {kind: resourceSourceMirror, typ: "vpc.network", id: "network"}} {
+	for _, key := range []resourceSourceKey{{kind: resourceSourceRoleSelectors, typ: "role", id: "role----------------"}, {kind: resourceSourceMirror, typ: "vpc.network", id: "network"}} {
 		p, _ := resourceEffectProposalFixture()
 		delete(p.source.entries, key)
 		_, err := compileResourceObjectEffectProposal(context.Background(), p)

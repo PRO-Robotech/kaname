@@ -16,17 +16,17 @@ import (
 )
 
 func TestUserMetadataOperationBindsProtectedMarkerResourceAndPrincipal(t *testing.T) {
-	caller := operations.Principal{Type: "service_account", ID: "svaoperator", DisplayName: "operator"}
+	caller := operations.Principal{Type: "service_account", ID: "svaoperator---------", DisplayName: "operator"}
 	ctx := operations.WithPrincipal(t.Context(), caller)
 	ctx = callerorigin.WithAssurance(callerorigin.With(ctx, callerorigin.PresentedCredential), "1")
-	op, err := operations.NewFromContext(ctx, domain.PrefixOperationIAM, "Update user usrperson",
-		&iamv1.UpdateUserMetadata{UserId: "usrperson", AccountId: "acclisting", ProtectedLabels: true})
+	op, err := operations.NewFromContext(ctx, domain.PrefixOperationIAM, "Update user usrperson-----------",
+		&iamv1.UpdateUserMetadata{UserId: "usrperson-----------", AccountId: "acclisting----------", ProtectedLabels: true})
 	require.NoError(t, err)
-	op.ResourceID = "usrperson"
+	op.ResourceID = "usrperson-----------"
 	accepted, err := newUserMetadataOperation(ctx, op)
 	require.NoError(t, err)
-	require.Equal(t, "acclisting", accepted.account)
-	require.Equal(t, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "svaoperator"}, accepted.actor)
+	require.Equal(t, "acclisting----------", accepted.account)
+	require.Equal(t, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "svaoperator---------"}, accepted.actor)
 	require.True(t, accepted.protectedLabels)
 	require.NotSame(t, op.Metadata, accepted.pending.Metadata)
 	t.Run("patch matches marker", func(t *testing.T) {
@@ -37,20 +37,20 @@ func TestUserMetadataOperationBindsProtectedMarkerResourceAndPrincipal(t *testin
 		require.NoError(t, err)
 		require.False(t, acceptedOrdinary.protectedLabels)
 		writer := &userAccessLabelsWriter{}
-		_, _, err = writer.UpdateUserAccessLabels(ctx, "usrperson", nil, domain.Labels{}, accepted.actor, ordinary)
+		_, _, err = writer.UpdateUserAccessLabels(ctx, "usrperson-----------", nil, domain.Labels{}, accepted.actor, ordinary)
 		require.ErrorIs(t, err, iamerr.ErrFailedPrecondition)
-		_, _, err = writer.UpdateUserAccessLabels(ctx, "usrperson", nil, nil, accepted.actor, op)
+		_, _, err = writer.UpdateUserAccessLabels(ctx, "usrperson-----------", nil, nil, accepted.actor, op)
 		require.ErrorIs(t, err, iamerr.ErrFailedPrecondition)
 	})
 	t.Run("different resource", func(t *testing.T) {
 		changed := op
-		changed.ResourceID = "usrother"
+		changed.ResourceID = "usrother------------"
 		_, err := newUserMetadataOperation(ctx, changed)
 		require.ErrorIs(t, err, iamerr.ErrFailedPrecondition)
 	})
 	t.Run("different pending principal", func(t *testing.T) {
 		changed := op
-		changed.Principal.ID = "svaother"
+		changed.Principal.ID = "svaother------------"
 		_, err := newUserMetadataOperation(ctx, changed)
 		require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
 	})

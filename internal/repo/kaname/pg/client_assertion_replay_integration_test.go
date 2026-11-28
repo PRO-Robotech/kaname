@@ -57,7 +57,7 @@ func TestClientAssertionReplay_ConcurrentRedeemAdmitsExactlyOne(t *testing.T) {
 	repo := kanamepg.NewClientAssertionReplayRepo(pool)
 
 	const (
-		clientID    = "uoc-concurrent-one"
+		clientID    = "uocc0ncvrrent0ne0000"
 		assertionID = "jti-concurrent-one"
 		racers      = 16
 	)
@@ -128,7 +128,7 @@ func TestClientAssertionReplay_GuaranteeSpansTheFleetNotTheProcess(t *testing.T)
 	instanceA := kanamepg.NewClientAssertionReplayRepo(poolA)
 	instanceB := kanamepg.NewClientAssertionReplayRepo(poolB)
 
-	const clientID = "uoc-fleet"
+	const clientID = "uocf1eet000000000000"
 	expiresAt := time.Now().UTC().Add(5 * time.Minute)
 
 	// Положительный контроль: утверждение, предъявленное ВТОРОМУ экземпляру

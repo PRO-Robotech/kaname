@@ -149,7 +149,7 @@ SET created_at=$2::timestamptz-interval '1 hour',expires_at=$2 WHERE id=$1 AND s
 	clusterUser := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(ownerUser)}
 	clusterSA := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(clusterRecipient.ID)}
 	// A second holder has durable pending authority and no emitted tuple.
-	const pendingRelationID = "acb-first-registration-pending-relation"
+	const pendingRelationID = "acb-first-registrati"
 	_, err = clusterSetup.Exec(r.ctx, `INSERT INTO kaname.access_bindings
  (id,subject_type,subject_id,granted_relation,is_system,resource_type,resource_id,status)
  VALUES ($1,'service_account',$2,'fga_writer',true,'account',$3,'PENDING')`,

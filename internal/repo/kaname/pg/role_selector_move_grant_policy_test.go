@@ -13,16 +13,16 @@ import (
 
 func TestRoleSelectorMoveTakesForeignFocalFromPredicateWithoutDescendants(t *testing.T) {
 	source, _, _ := resourceSourceFixture(t)
-	parent := domain.ResourceRef{Type: "iam.account", ID: "acc-one"}
-	outside := domain.ResourceRef{Type: "iam.account", ID: "acc-two"}
+	parent := domain.ResourceRef{Type: "iam.account", ID: "acc-one-------------"}
+	outside := domain.ResourceRef{Type: "iam.account", ID: "acc-two-------------"}
 	metadataKey := func(kind resourceSourceKind, ref domain.ResourceRef) resourceSourceKey {
 		return resourceSourceKey{kind: kind, typ: ref.Type, id: ref.ID}
 	}
 	source.entries[metadataKey(resourceSourceMetadataBindings, parent)] = []resourceSourceRow{
-		{value: json.RawMessage(`{"binding_id":"acb-foreign","changes":true}`)},
+		{value: json.RawMessage(`{"binding_id":"acb-foreign---------","changes":true}`)},
 	}
 	source.entries[metadataKey(resourceSourceMetadataAuthoredBindings, parent)] = []resourceSourceRow{
-		{value: json.RawMessage(`{"binding_id":"acb-foreign","changes":true}`)},
+		{value: json.RawMessage(`{"binding_id":"acb-foreign---------","changes":true}`)},
 		{value: json.RawMessage(`{"binding_id":"acb-cover-only","changes":false}`)},
 	}
 	source.entries[metadataKey(resourceSourceMetadataBindings, outside)] = []resourceSourceRow{
@@ -33,12 +33,12 @@ func TestRoleSelectorMoveTakesForeignFocalFromPredicateWithoutDescendants(t *tes
 		captured: accessLabelSelectorMoveCapture{
 			proof: &accessLabelMoveRRProof{source: source},
 			Collateral: []accessLabelSelectorMoveScope{{
-				Carrier: accessLabelSelectorMoveCarrier{Binding: domain.AccessBinding{ID: "acb-foreign"}},
+				Carrier: accessLabelSelectorMoveCarrier{Binding: domain.AccessBinding{ID: "acb-foreign---------"}},
 			}},
 		},
 		replay: &accessLabelMoveSourceReplay{parents: &resourceParentCapture{source: source}},
 	}
 	foci, _, err := stage.selectorMoveGrantFoci(t.Context(), accessLabelMoveCopies{parent: {"team": "new"}})
 	require.NoError(t, err)
-	require.Equal(t, map[domain.AccessBindingID][]domain.ResourceRef{"acb-foreign": {parent}}, foci)
+	require.Equal(t, map[domain.AccessBindingID][]domain.ResourceRef{"acb-foreign---------": {parent}}, foci)
 }

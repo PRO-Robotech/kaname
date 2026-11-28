@@ -28,10 +28,10 @@ func registrationMemberBundle(t *testing.T) *granteffect.Bundle {
 func TestRegistrationModernMemberLedgerNeedsExactEmittingMember(t *testing.T) {
 	ctx := t.Context()
 	bundle := registrationMemberBundle(t)
-	scope := domain.ScopeAnchor{Type: "account", ID: "acc-a"}
-	role := domain.Role{ID: "rol-modern", Rules: domain.Rules{{Module: "iam", Resources: []string{"account"}, Verbs: []string{"*"}}}, Lifecycle: domain.RoleLifecycle{State: domain.RoleLifecycleDeclared}}
-	holder := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-recipient"}
-	b := domain.AccessBinding{ID: "acb-modern", RoleID: role.ID, SubjectType: holder.Type, SubjectID: holder.ID, Subjects: []domain.Subject{holder}, Scope: domain.ScopeAccount, ResourceType: "account", ResourceID: scope.ID, Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true}}
+	scope := domain.ScopeAnchor{Type: "account", ID: "acc-a---------------"}
+	role := domain.Role{ID: "rol-modern----------", Rules: domain.Rules{{Module: "iam", Resources: []string{"account"}, Verbs: []string{"*"}}}, Lifecycle: domain.RoleLifecycle{State: domain.RoleLifecycleDeclared}}
+	holder := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-recipient-------"}
+	b := domain.AccessBinding{ID: "acb-modern----------", RoleID: role.ID, SubjectType: holder.Type, SubjectID: holder.ID, Subjects: []domain.Subject{holder}, Scope: domain.ScopeAccount, ResourceType: "account", ResourceID: scope.ID, Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true}}
 	ref := domain.ResourceRef{Type: "iam.account", ID: scope.ID}
 	objectKey := resourceSourceKey{kind: resourceSourceIAMObject, typ: ref.Type, id: ref.ID}
 	memberKey := resourceSourceKey{kind: resourceSourceObjectMembers, typ: ref.Type, id: ref.ID}
@@ -48,7 +48,7 @@ func TestRegistrationModernMemberLedgerNeedsExactEmittingMember(t *testing.T) {
 			m["verification_status"] = "PENDING_VERIFICATION"
 		}, false},
 		{"foreign binding", func(m map[string]any, _ *initialRegistrationLedgerHolder, _ *initialRegistrationBindingGrant) {
-			m["binding_id"] = "acb-foreign"
+			m["binding_id"] = "acb-foreign---------"
 		}, false},
 		{"different subject", func(_ map[string]any, h *initialRegistrationLedgerHolder, _ *initialRegistrationBindingGrant) {
 			h.tuple.User = "user:usr-foreign"
@@ -62,7 +62,7 @@ func TestRegistrationModernMemberLedgerNeedsExactEmittingMember(t *testing.T) {
 			source := &resourceSourceCapture{lifetime: &resourceAttemptLifetime{bundle: bundle}, entries: map[resourceSourceKey][]resourceSourceRow{}}
 			parents := &resourceParentCapture{source: source}
 			parentCaptureRows(t, parents, objectKey, map[string]any{"id": ref.ID, "labels": map[string]string{}, "access_labels": map[string]string{}})
-			h := initialRegistrationLedgerHolder{tuple: domain.MembershipTuple{User: "user:usr-recipient", Relation: "admin", Object: "account:" + ref.ID}, member: ref, binding: b, role: role, recipient: holder}
+			h := initialRegistrationLedgerHolder{tuple: domain.MembershipTuple{User: "user:usr-recipient-------", Relation: "admin", Object: "account:" + ref.ID}, member: ref, binding: b, role: role, recipient: holder}
 			g := &initialRegistrationBindingGrant{binding: granteffect.Binding{SourceID: string(b.ID), Role: role, Scope: scope, Target: b.Target, Recipient: holder, Subjects: b.Subjects, CapabilityVersion: 1}}
 			row := map[string]any{"binding_id": b.ID, "role_id": role.ID, "rule_fp": "scope_self", "object_type": ref.Type, "object_id": ref.ID, "verification_status": "ACTIVE"}
 			tc.alter(row, &h, g)
@@ -80,9 +80,9 @@ func TestRegistrationModernMemberLedgerNeedsExactEmittingMember(t *testing.T) {
 
 func TestRegistrationOwnerScopeSelfNeedsNativeOwnerAndActiveMember(t *testing.T) {
 	bundle := registrationMemberBundle(t)
-	account := domain.ResourceRef{Type: "iam.account", ID: "acc-a"}
+	account := domain.ResourceRef{Type: "iam.account", ID: "acc-a---------------"}
 	scope := domain.ScopeAnchor{Type: "account", ID: account.ID}
-	owner := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-owner"}
+	owner := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-owner-----------"}
 	rule := domain.Rule{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}
 	role := domain.Role{ID: domain.OwnerRoleID, ClusterID: domain.ClusterSingletonID, IsSystem: true,
 		Rules: domain.Rules{rule}, Lifecycle: domain.RoleLifecycle{State: domain.RoleLifecycleDeclared}}
@@ -106,7 +106,7 @@ func TestRegistrationOwnerScopeSelfNeedsNativeOwnerAndActiveMember(t *testing.T)
 			parents := &resourceParentCapture{source: source}
 			parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceIAMObject, typ: account.Type, id: account.ID},
 				map[string]any{"id": account.ID, "labels": map[string]string{}, "access_labels": map[string]string{}})
-			binding := domain.AccessBinding{ID: "acb-owner", RoleID: role.ID, SubjectType: owner.Type, SubjectID: owner.ID, Subjects: []domain.Subject{owner},
+			binding := domain.AccessBinding{ID: "acb-owner-----------", RoleID: role.ID, SubjectType: owner.Type, SubjectID: owner.ID, Subjects: []domain.Subject{owner},
 				Scope: domain.ScopeAccount, ResourceType: "account", ResourceID: scope.ID, Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true}}
 			member := func(fp string, status domain.VerificationStatus) map[string]any {
 				return map[string]any{"binding_id": binding.ID, "role_id": role.ID, "rule_fp": fp, "object_type": account.Type, "object_id": account.ID, "verification_status": status}

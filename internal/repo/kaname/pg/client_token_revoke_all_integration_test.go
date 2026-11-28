@@ -177,9 +177,9 @@ func TestClientTokenOwnLane_RevokeAllCutoffRefusesAKeyIssuedNoLaterThanIt(t *tes
 			contour := ctBuild(t, f, now)
 
 			const (
-				keyBeforeID = "uoc_rvka0000000000001"
-				keyAfterID  = "uoc_rvka0000000000002"
-				saKeyID     = "soc_rvka0000000000003"
+				keyBeforeID = "uocrvka0000000000001"
+				keyAfterID  = "uocrvka0000000000002"
+				saKeyID     = "socrvka0000000000003"
 			)
 			before := ctNewKey(t)
 			f.seedUserClient(t, keyBeforeID, before.publicPEM, tokenpolicy.AlgES256, nil)

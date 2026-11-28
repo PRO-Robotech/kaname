@@ -71,7 +71,7 @@ EXECUTE FUNCTION kaname._authority_metadata_access_label_freshness_v1();`} {
 				_, err = owner.Exec(ctx, sql)
 				require.NoError(t, err)
 			}
-			rootType, rootID := "iam.account", "account-1"
+			rootType, rootID := "iam.account", "account-1-----------"
 			if table == "projects" {
 				rootType, rootID = "iam.project", "project-1"
 			}

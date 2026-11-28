@@ -30,14 +30,14 @@ func TestAccessLabelSelectorMoveCountsEffectsAcrossBindings(t *testing.T) {
 	protected, predicates, err := legacy.PlanAccessLabelSelectorMoves(moves, domain.PolicyOfRole(false, ""), facts)
 	require.NoError(t, err)
 
-	copyKey := domain.ResourceRef{Type: "iam.project", ID: "prj-copy"}
-	removedKey := domain.ResourceRef{Type: "iam.project", ID: "prj-no-copy"}
-	absentKey := domain.ResourceRef{Type: "iam.project", ID: "prj-absent"}
+	copyKey := domain.ResourceRef{Type: "iam.project", ID: "prj-copy------------"}
+	removedKey := domain.ResourceRef{Type: "iam.project", ID: "prj-no-copy---------"}
+	absentKey := domain.ResourceRef{Type: "iam.project", ID: "prj-absent----------"}
 	graphs := make(map[domain.ResourceRef]accessLabelMoveGraph)
 	graphs[absentKey] = accessLabelMoveGraph{}
 	for _, key := range []domain.ResourceRef{copyKey, removedKey} {
 		graphs[key] = accessLabelMoveGraph{Present: true, Object: domain.MirrorObject{
-			ObjectType: key.Type, ObjectID: key.ID, ParentAccountIDs: []string{"acc-move"},
+			ObjectType: key.Type, ObjectID: key.ID, ParentAccountIDs: []string{"acc-move------------"},
 			Labels: map[string]string{"team": "red"}, AccessLabels: map[string]string{"owner": "support"},
 		}}
 	}
@@ -53,7 +53,7 @@ func TestAccessLabelSelectorMoveCountsEffectsAcrossBindings(t *testing.T) {
 		proposed := role
 		proposed.Rules = after
 		binding := domain.AccessBinding{
-			ID: id, RoleID: roleID, ResourceType: "account", ResourceID: "acc-move",
+			ID: id, RoleID: roleID, ResourceType: "account", ResourceID: "acc-move------------",
 			Scope: domain.ScopeAccount, Status: domain.AccessBindingStatusActive,
 			SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(subject),
 		}
@@ -64,7 +64,7 @@ func TestAccessLabelSelectorMoveCountsEffectsAcrossBindings(t *testing.T) {
 		}
 	}
 	decision := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
-	moved := carrier("acb-moved", "rol-moved", "usr-original", legacy, protected, copyKey, removedKey, absentKey)
+	moved := carrier("acb-moved", "rol-moved-----------", "usr-original", legacy, protected, copyKey, removedKey, absentKey)
 	for _, ref := range []domain.ResourceRef{copyKey, removedKey} {
 		moved.Carrier.Members = append(moved.Carrier.Members, domain.TargetMember{
 			BindingID: moved.Carrier.Binding.ID, RoleID: moved.Carrier.Binding.RoleID,
@@ -78,24 +78,24 @@ func TestAccessLabelSelectorMoveCountsEffectsAcrossBindings(t *testing.T) {
 			})
 		}
 	}
-	expired := carrier("acb-expired", "rol-moved", "usr-expired", legacy, protected, copyKey, removedKey)
+	expired := carrier("acb-expired", "rol-moved-----------", "usr-expired", legacy, protected, copyKey, removedKey)
 	expired.Carrier.Binding.ExpiresAt = &decision
-	stale := domain.MembershipTuple{User: "user:usr-expired", Relation: "v_get", Object: "project:prj-copy"}
-	shared := domain.MembershipTuple{User: "user:usr-original", Relation: "v_get", Object: "project:prj-copy"}
+	stale := domain.MembershipTuple{User: "user:usr-expired", Relation: "v_get", Object: "project:prj-copy------------"}
+	shared := domain.MembershipTuple{User: "user:usr-original", Relation: "v_get", Object: "project:prj-copy------------"}
 	for _, tuple := range []domain.MembershipTuple{stale, shared} {
 		expired.Carrier.Ledger = append(expired.Carrier.Ledger, reconcile.LedgerRow{
 			Member: reconcile.MemberCoord{ObjectType: copyKey.Type, ObjectID: copyKey.ID}, Tuple: tuple,
 		})
 	}
 	expired.Carrier.Ledger = append(expired.Carrier.Ledger, moved.Carrier.Ledger[2])
-	neighbor := carrier("acb-neighbor", "rol-neighbor", "usr-neighbor", protected, protected, copyKey, removedKey)
+	neighbor := carrier("acb-neighbor--------", "rol-neighbor--------", "usr-neighbor--------", protected, protected, copyKey, removedKey)
 	orphan := reconcile.LedgerRow{
 		Member: reconcile.MemberCoord{ObjectType: removedKey.Type, ObjectID: removedKey.ID},
-		Tuple:  domain.MembershipTuple{User: "user:usr-neighbor", Relation: "v_get", Object: "project:prj-no-copy"},
+		Tuple:  domain.MembershipTuple{User: "user:usr-neighbor--------", Relation: "v_get", Object: "project:prj-no-copy---------"},
 	}
 	surplus := reconcile.LedgerRow{
 		Member: reconcile.MemberCoord{ObjectType: copyKey.Type, ObjectID: copyKey.ID},
-		Tuple:  domain.MembershipTuple{User: "user:usr-neighbor", Relation: "v_update", Object: "project:prj-copy"},
+		Tuple:  domain.MembershipTuple{User: "user:usr-neighbor--------", Relation: "v_update", Object: "project:prj-copy------------"},
 	}
 	neighbor.Carrier.Members = []domain.TargetMember{{
 		BindingID: neighbor.Carrier.Binding.ID, RoleID: neighbor.Carrier.Binding.RoleID,
@@ -103,19 +103,19 @@ func TestAccessLabelSelectorMoveCountsEffectsAcrossBindings(t *testing.T) {
 		VerificationStatus: domain.VerificationActive,
 	}}
 	neighbor.Carrier.Ledger = []reconcile.LedgerRow{orphan, surplus}
-	pending := carrier("acb-pending", "rol-neighbor", "usr-pending", protected, protected, copyKey)
+	pending := carrier("acb-pending---------", "rol-neighbor--------", "usr-pending", protected, protected, copyKey)
 	pending.Carrier.Binding.Status = domain.AccessBindingStatusPending
 	pending.Before.Active, pending.Proposed.Active = false, false
 	scopes := []accessLabelSelectorMoveScope{moved, neighbor, expired, pending}
 	effect, err := compileAccessLabelMoveEffect(t.Context(), facts, scopes, graphs, copies, nil, decision, &relverdict.AdministrativeReadBudget{})
 	require.NoError(t, err)
 	require.Equal(t, []domain.MembershipTuple{
-		{User: "user:usr-neighbor", Relation: "v_get", Object: "project:prj-copy"},
-		{User: "user:usr-neighbor", Relation: "viewer", Object: "project:prj-copy"},
+		{User: "user:usr-neighbor--------", Relation: "v_get", Object: "project:prj-copy------------"},
+		{User: "user:usr-neighbor--------", Relation: "viewer", Object: "project:prj-copy------------"},
 	}, effect.Added, "копия может расширить права другой роли с прежним защищённым селектором")
 	require.Equal(t, []domain.MembershipTuple{
-		{User: "user:usr-original", Relation: "v_get", Object: "project:prj-no-copy"},
-		{User: "user:usr-original", Relation: "viewer", Object: "project:prj-no-copy"},
+		{User: "user:usr-original", Relation: "v_get", Object: "project:prj-no-copy---------"},
+		{User: "user:usr-original", Relation: "viewer", Object: "project:prj-no-copy---------"},
 	}, effect.Removed)
 	require.Len(t, effect.Bindings, 4)
 	pendingEffect := effect.Bindings[3]
@@ -124,7 +124,7 @@ func TestAccessLabelSelectorMoveCountsEffectsAcrossBindings(t *testing.T) {
 	require.Empty(t, pendingEffect.Coordinates[0].Before)
 	require.Len(t, pendingEffect.Coordinates[0].Proposed, 1, "будущий доступ отдельно измерен")
 	require.Contains(t, pendingEffect.Coordinates[0].Proposed[0].Tuples, domain.MembershipTuple{
-		User: "user:usr-pending", Relation: "v_get", Object: "project:prj-copy",
+		User: "user:usr-pending", Relation: "v_get", Object: "project:prj-copy------------",
 	})
 	coordinates := effect.Bindings[0].Coordinates
 	require.Len(t, coordinates, 3)
@@ -197,11 +197,11 @@ func TestAccessLabelMoveNewForeignMatchProducesRejectedAudit(t *testing.T) {
 		Verbs:     []catalog.VerbRow{{Module: "iam", Resource: "project", Verb: "get", PerObject: true}},
 	}})
 	require.NoError(t, err)
-	ref := domain.ResourceRef{Type: "iam.project", ID: "prj-copied"}
-	old := domain.MirrorObject{ObjectType: ref.Type, ObjectID: ref.ID, ParentAccountIDs: []string{"acc-other"},
+	ref := domain.ResourceRef{Type: "iam.project", ID: "prj-copied----------"}
+	old := domain.MirrorObject{ObjectType: ref.Type, ObjectID: ref.ID, ParentAccountIDs: []string{"acc-other-----------"},
 		Labels: map[string]string{"team": "blue"}}
 	copies := accessLabelMoveCopies{ref: {"team": "blue"}}
-	role := domain.Role{ID: "rol-neighbor", Rules: domain.Rules{{
+	role := domain.Role{ID: "rol-neighbor--------", Rules: domain.Rules{{
 		Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}, MatchAccessLabels: copies[ref],
 	}}}
 	role.Lifecycle.State = domain.RoleLifecycleDeclared
@@ -212,12 +212,12 @@ func TestAccessLabelMoveNewForeignMatchProducesRejectedAudit(t *testing.T) {
 	}{
 		{"вся область", domain.AccessTarget{AllInScope: true}, true},
 		{"цель называет чужой объект", domain.AccessTarget{Resources: []domain.ResourceRef{ref}}, true},
-		{"цель называет другой объект", domain.AccessTarget{Resources: []domain.ResourceRef{{Type: ref.Type, ID: "prj-elsewhere"}}}, false},
+		{"цель называет другой объект", domain.AccessTarget{Resources: []domain.ResourceRef{{Type: ref.Type, ID: "prj-elsewhere-------"}}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := parentCaptureFixture(t)
-			binding := domain.AccessBinding{ID: "acb-neighbor", RoleID: role.ID, ResourceType: "account", ResourceID: "acc-home",
-				Scope: domain.ScopeAccount, Target: tc.target, Status: domain.AccessBindingStatusActive, SubjectType: domain.SubjectTypeUser, SubjectID: "usr-neighbor"}
+			binding := domain.AccessBinding{ID: "acb-neighbor--------", RoleID: role.ID, ResourceType: "account", ResourceID: "acc-home------------",
+				Scope: domain.ScopeAccount, Target: tc.target, Status: domain.AccessBindingStatusActive, SubjectType: domain.SubjectTypeUser, SubjectID: "usr-neighbor--------"}
 			scope := bindingScopeFrom(facts, binding, role)
 			coordinates, err := p.captureAccessLabelMoveCarrierOverlay(t.Context(), scope, map[string][]domain.MirrorObject{
 				ref.Type: {overlaySelectorMoveLabels(old, copies)},

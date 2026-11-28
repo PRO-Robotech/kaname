@@ -125,7 +125,7 @@ func TestF2_14_MirrorIdentifierDoesNotResolveTheClient(t *testing.T) {
 	ctx := context.Background()
 	f := newAssertionFixture(t)
 
-	const ourID = "uoc_bbbbbbbbbbbbbbbbb"
+	const ourID = "uocbbbbbbbbbbbbbbbbb"
 	const foreignName = "kaname-usr-mirror-0001"
 	f.seedUserClient(t, ourID, testPublicKeyPEM, "ES256", nil)
 
@@ -173,7 +173,7 @@ func TestF2_44_InteractiveClientDoesNotResolveAtAll(t *testing.T) {
 	// Положительный контроль: идентификатор ИЗ реестра, способного к
 	// утверждению, резолвится. Без него проба зелена на разрешении, не
 	// находящем никого.
-	const ourID = "soc_ddddddddddddddddd"
+	const ourID = "socddddddddddddddddd"
 	f.seedSAClient(t, ourID, testPublicKeyPEM, "ES256")
 	row, err := f.repo.ResolveAssertionClient(ctx, ourID)
 	require.NoError(t, err)
@@ -216,7 +216,7 @@ func TestF2_30_OwnerStateReachesTheCallerForBothNonActiveValues(t *testing.T) {
 	ctx := context.Background()
 	f := newAssertionFixture(t)
 
-	const clientID = "uoc_ggggggggggggggggg"
+	const clientID = "uocggggggggggggggggg"
 	f.seedUserClient(t, clientID, testPublicKeyPEM, "ES256", nil)
 
 	// ACTIVE — положительный контроль.

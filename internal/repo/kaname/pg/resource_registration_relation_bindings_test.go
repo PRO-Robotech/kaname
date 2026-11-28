@@ -14,7 +14,7 @@ import (
 )
 
 func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
-	const account = "acc-next"
+	const account = "acc-next------------"
 	scope := resourceSourceKey{kind: resourceSourceRegistrationScopeRelations, typ: "account", id: account}
 	deadline := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
 	binding := func(id, status string) map[string]any {
@@ -43,7 +43,7 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourcePointerFacts, typ: "account", id: account},
 			map[string]any{"object_type": "account", "object_id": account, "relation": "cluster", "subject": "cluster:" + domain.ClusterSingletonID,
 				"condition_name": "", "condition_params": map[string]any{}},
-			map[string]any{"object_type": "account", "object_id": account, "relation": "owner", "subject": "user:usr-owner",
+			map[string]any{"object_type": "account", "object_id": account, "relation": "owner", "subject": "user:usr-owner-----------",
 				"condition_name": "", "condition_params": map[string]any{}},
 			map[string]any{"object_type": "account", "object_id": account, "relation": "viewer", "subject": "user:same-id",
 				"condition_name": "", "condition_params": map[string]any{}})
@@ -51,7 +51,7 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 		require.NoError(t, err)
 		scopes := c.relationHolds.Scopes
 		require.Len(t, scopes, 4)
-		require.Equal(t, []string{"prj-next", account, domain.ClusterSingletonID, domain.ClusterSingletonID},
+		require.Equal(t, []string{"prj-next------------", account, domain.ClusterSingletonID, domain.ClusterSingletonID},
 			[]string{scopes[0].ID, scopes[1].ID, scopes[2].ID, scopes[3].ID})
 		require.Equal(t, resourceSourceRegistrationOtherClusterRelations, scopes[3].Kind)
 		require.Equal(t, []string{}, scopes[3].States)
@@ -90,22 +90,22 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 	})
 	t.Run("point passport changed", func(t *testing.T) {
 		p := initialRegistrationCaptureFixture(t)
-		row := binding("acb-stale", "ACTIVE")
+		row := binding("acb-stale-----------", "ACTIVE")
 		parentCaptureRows(t, p.parents, scope, row)
 		row["expires_at"] = nil
-		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: "acb-stale"}, row)
+		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: "acb-stale-----------"}, row)
 		c, err := p.captureInitialRegistrationLabels(t.Context())
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 		require.Nil(t, c)
 	})
 	t.Run("subject points to another scope", func(t *testing.T) {
 		p := initialRegistrationCaptureFixture(t)
-		row := binding("acb-wrong-scope", "ACTIVE")
+		row := binding("acb-wrong-scope-----", "ACTIVE")
 		parentCaptureRows(t, p.parents, scope, row)
-		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: "acb-wrong-scope"}, row)
-		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: "acb-wrong-scope"},
-			map[string]any{"binding_id": "acb-wrong-scope", "subject_type": "user", "subject_id": "same-id", "ordinal": 0,
-				"resource_type": "account", "resource_id": "acc-other"})
+		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: "acb-wrong-scope-----"}, row)
+		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: "acb-wrong-scope-----"},
+			map[string]any{"binding_id": "acb-wrong-scope-----", "subject_type": "user", "subject_id": "same-id", "ordinal": 0,
+				"resource_type": "account", "resource_id": "acc-other-----------"})
 		c, err := p.captureInitialRegistrationLabels(t.Context())
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 		require.Nil(t, c)
@@ -122,12 +122,12 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 	})
 	t.Run("ambiguous recipient", func(t *testing.T) {
 		p := initialRegistrationCaptureFixture(t)
-		row := binding("acb-unknown", "ACTIVE")
+		row := binding("acb-unknown---------", "ACTIVE")
 		row["subject_id"] = "*"
 		parentCaptureRows(t, p.parents, scope, row)
-		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: "acb-unknown"}, row)
-		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: "acb-unknown"},
-			map[string]any{"binding_id": "acb-unknown", "subject_type": "user", "subject_id": "*", "ordinal": 0, "resource_type": "account", "resource_id": account})
+		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: "acb-unknown---------"}, row)
+		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: "acb-unknown---------"},
+			map[string]any{"binding_id": "acb-unknown---------", "subject_type": "user", "subject_id": "*", "ordinal": 0, "resource_type": "account", "resource_id": account})
 		c, err := p.captureInitialRegistrationLabels(t.Context())
 		require.NoError(t, err)
 		grants, err := c.relationGrantCandidates(t.Context(), granteffect.NewProofBudget())
@@ -136,7 +136,7 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 	})
 	t.Run("revoked without residue", func(t *testing.T) {
 		p := initialRegistrationCaptureFixture(t)
-		retired := binding("acb-revoked", "REVOKED")
+		retired := binding("acb-revoked---------", "REVOKED")
 		retired["target"] = map[string]any{"obsolete_layout": true}
 		retired["revoked_at"] = deadline
 		parentCaptureRows(t, p.parents, scope, retired)
@@ -145,7 +145,7 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 		require.Empty(t, c.relationBindings)
 		require.NotNil(t, c.relationHolds.Subjects)
 		require.Empty(t, c.relationHolds.Subjects)
-		_, loaded := c.source.entries[resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: "acb-revoked"}]
+		_, loaded := c.source.entries[resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: "acb-revoked---------"}]
 		require.False(t, loaded)
 	})
 	for _, tc := range []struct {

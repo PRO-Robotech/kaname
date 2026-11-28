@@ -14,7 +14,7 @@ import (
 
 func TestInitialRegistrationScopeReceiptMatchesCapturedRows(t *testing.T) {
 	reg := initialRegistrationCaptureFixture(t)
-	census := &initialRegistrationBindingCensus{registration: reg, counts: []int{3, 1, 0, 0}, scopeIDs: []string{"acb-2", "acb-3", "acb-1"}}
+	census := &initialRegistrationBindingCensus{registration: reg, counts: []int{3, 1, 0, 0}, scopeIDs: []string{"acb-2", "acb-3", "acb-1---------------"}}
 	fields := map[string]any{
 		"object_type": reg.row.ObjectType, "object_id": reg.row.ObjectID, "project_id": reg.row.ParentProjectID, "account_id": reg.row.ParentAccountID,
 		"scope_counts": census.counts, "scope_binding_ids": census.scopeIDs, "logical_rows": 6, "logical_reads": 21, "absence_reads": 16,
@@ -41,13 +41,13 @@ func TestInitialRegistrationScopeReceiptMatchesCapturedRows(t *testing.T) {
 	}{
 		{"wrong_axis", "scope_counts", []int{1, 3, 0, 0}},
 		{"null_count", "scope_counts", []any{3, 1, nil, 0}},
-		{"wrong_order", "scope_binding_ids", []string{"acb-1", "acb-2", "acb-3"}},
+		{"wrong_order", "scope_binding_ids", []string{"acb-1---------------", "acb-2", "acb-3"}},
 		{"wrong_id", "scope_binding_ids", []string{"acb-2", "acb-3", "acb-4"}},
 		{"missing_project_row_cost", "logical_rows", 5},
 		{"extra_row_cost", "logical_rows", 7},
 		{"wrong_read_cost", "logical_reads", 20},
 		{"other_object", "object_id", "other"},
-		{"other_project", "project_id", "prj-other"},
+		{"other_project", "project_id", "prj-other-----------"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			copy := maps.Clone(fields)

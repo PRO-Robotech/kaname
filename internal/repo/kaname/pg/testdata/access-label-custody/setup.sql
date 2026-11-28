@@ -32,5 +32,5 @@ BEGIN
  INTO STRICT result FROM pg_temp.kaname_authority_sequence_program p WHERE singleton;
  RETURN result;
 END $$;
-INSERT INTO kaname.accounts(id,access_labels) VALUES ('account-1','{"env":"A"}');
+INSERT INTO kaname.accounts(id,access_labels) VALUES ('account-1-----------','{"env":"A"}');
 INSERT INTO kaname.projects(id,access_labels) VALUES ('project-1','{"env":"A"}');

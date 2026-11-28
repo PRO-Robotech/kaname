@@ -21,7 +21,7 @@ func TestResourceObjectFinalCommandsUseHeldClockAndAttempt(t *testing.T) {
 			expires := lifetime.at.Add(offset)
 			binding := domain.AccessBinding{ID: "abn_clock", ExpiresAt: &expires}
 			input := reconcile.CapturedObjectDiff{
-				Binding: reconcile.BindingScope{BindingID: binding.ID, RoleID: "rol_clock", Active: true}, Additive: true,
+				Binding: reconcile.BindingScope{BindingID: binding.ID, RoleID: "rol_clock-----------", Active: true}, Additive: true,
 				Desired: []reconcile.DesiredMember{{RuleFP: "rule_clock", ObjectType: "vpc.subnet", ObjectID: "sub_clock", Status: domain.VerificationActive, Tuples: []domain.MembershipTuple{{User: "user:usr_clock", Relation: "viewer", Object: "subnet:sub_clock"}}}},
 				Live:    map[reconcile.MemberCoord]bool{{ObjectType: "vpc.subnet", ObjectID: "sub_clock"}: true},
 			}

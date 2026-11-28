@@ -64,10 +64,10 @@ const cutoffDoorRefusalText = "subject cutoff needs a pool or a transaction"
 // проверку входа, а не вид исполнителя.
 func cutoffDoorInput() (domain.UserTokenRevocation, domain.UserID) {
 	return domain.UserTokenRevocation{
-		UserID:       "usr0000000000000cut01",
+		UserID:       "usr0000000000000cut0",
 		RevokeBefore: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC),
 		Reason:       "logout",
-	}, "usr0000000000000admin"
+	}, "usr0000000000000admi"
 }
 
 // recordingCutoffStatements — регистратор операторов: что исполнителю подали,

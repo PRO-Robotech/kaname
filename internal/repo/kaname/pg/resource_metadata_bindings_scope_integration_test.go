@@ -33,8 +33,8 @@ func TestAccountMetadataCensusIncludesOnlyItsProjectBindings(t *testing.T) {
 			match_labels jsonb, match_access_labels jsonb, container_type text, container_arm text,
 			container_resource_names text[], container_match_labels jsonb, container_match_access_labels jsonb
 		);
-		INSERT INTO kaname.accounts VALUES ('acc-root','{}','{"team":"before"}');
-		INSERT INTO kaname.projects VALUES ('prj-inside','acc-root'),('prj-foreign','acc-other');
+		INSERT INTO kaname.accounts VALUES ('acc-root------------','{}','{"team":"before"}');
+		INSERT INTO kaname.projects VALUES ('prj-inside','acc-root------------'),('prj-foreign','acc-other-----------');
 		INSERT INTO kaname.roles VALUES (
 			'rol-nested',
 			'[{"module":"iam","resources":["account"],"match_access_labels":{"team":"after"},"children":[{"resources":["project"],"verbs":["get"]}]}]',
@@ -49,10 +49,10 @@ func TestAccountMetadataCensusIncludesOnlyItsProjectBindings(t *testing.T) {
 		INSERT INTO kaname.roles VALUES ('rol-unrelated','[]',false);
 		INSERT INTO kaname.access_bindings VALUES
 			('acb-inside','rol-nested','project','prj-inside','PENDING',NULL),
-			('acb-foreign','rol-nested','project','prj-foreign','ACTIVE',NULL),
-			('acb-revoked','rol-historical','project','prj-inside','REVOKED',now()),
+			('acb-foreign---------','rol-nested','project','prj-foreign','ACTIVE',NULL),
+			('acb-revoked---------','rol-historical','project','prj-inside','REVOKED',now()),
 			('acb-unrelated','rol-unrelated','project','prj-inside','REVOKED',now()),
-			('acb-missing','rol-historical','project','prj-absent','REVOKED',now()),
+			('acb-missing','rol-historical','project','prj-absent----------','REVOKED',now()),
 			('acb-revoked-foreign','rol-historical','project','prj-foreign','REVOKED',now());
 	`)
 	require.NoError(t, err)
@@ -62,7 +62,7 @@ func TestAccountMetadataCensusIncludesOnlyItsProjectBindings(t *testing.T) {
 		resourceSourceMetadataBindingCoverage:  "покрытие",
 	} {
 		t.Run(name, func(t *testing.T) {
-			key := resourceSourceKey{kind: kind, typ: "iam.account", id: "acc-root",
+			key := resourceSourceKey{kind: kind, typ: "iam.account", id: "acc-root------------",
 				projection: `{"labels":{},"access_labels":{"team":"after"}}`}
 			query, args, err := resourceMetadataBindingsSQL(key, 20)
 			require.NoError(t, err)
@@ -103,7 +103,7 @@ func TestAccountMetadataCensusIncludesOnlyItsProjectBindings(t *testing.T) {
 			_, err = db.Exec(ctx, prefix+body)
 			require.NoError(t, err, definition.name)
 		}
-		key := resourceSourceKey{kind: resourceSourceMetadataHistoricalCarriers, typ: "iam.account", id: "acc-root",
+		key := resourceSourceKey{kind: resourceSourceMetadataHistoricalCarriers, typ: "iam.account", id: "acc-root------------",
 			projection: `{"labels":{},"access_labels":{"team":"after"}}`}
 		query, args, err := resourceSourceSQL(key, 20)
 		require.NoError(t, err)
@@ -124,7 +124,7 @@ func TestAccountMetadataCensusIncludesOnlyItsProjectBindings(t *testing.T) {
 		}
 		require.NoError(t, rows.Err())
 		require.Equal(t, map[string]string{
-			"acb-inside": "rol-nested", "acb-revoked": "rol-historical", "acb-missing": "rol-historical",
+			"acb-inside": "rol-nested", "acb-revoked---------": "rol-historical", "acb-missing": "rol-historical",
 		}, carriers)
 	})
 }
@@ -158,16 +158,16 @@ func TestRoleMetadataCensusRequiresFiniteNestedContainerType(t *testing.T) {
 		INSERT INTO kaname.role_rule_selectors VALUES
 			('rol-nested',ARRAY['iam.role'],'labels','{}','{"team":"after"}','{}','iam.account','anchor','{}','{}','{}');
 		INSERT INTO kaname.access_bindings VALUES
-			('acb-container','rol-nested','account','acc-root','PENDING',NULL,
-			 '{"resources":[{"type":"iam.account","id":"acc-root"}]}'),
-			('acb-role-only','rol-nested','account','acc-root','ACTIVE',NULL,
-			 '{"resources":[{"type":"iam.role","id":"rol-focus"}]}'),
-			('acb-foreign-type','rol-nested','account','acc-root','ACTIVE',NULL,
-			 '{"resources":[{"type":"iam.project","id":"prj-elsewhere"}]}'),
-			('acb-all','rol-nested','account','acc-root','ACTIVE',NULL,'{"allInScope":true}'),
-			('acb-malformed','rol-malformed','account','acc-root','ACTIVE',NULL,
+			('acb-container','rol-nested','account','acc-root------------','PENDING',NULL,
+			 '{"resources":[{"type":"iam.account","id":"acc-root------------"}]}'),
+			('acb-role-only','rol-nested','account','acc-root------------','ACTIVE',NULL,
+			 '{"resources":[{"type":"iam.role","id":"rol-focus-----------"}]}'),
+			('acb-foreign-type','rol-nested','account','acc-root------------','ACTIVE',NULL,
+			 '{"resources":[{"type":"iam.project","id":"prj-elsewhere-------"}]}'),
+			('acb-all','rol-nested','account','acc-root------------','ACTIVE',NULL,'{"allInScope":true}'),
+			('acb-malformed','rol-malformed','account','acc-root------------','ACTIVE',NULL,
 			 '{"resources":[{"type":"iam.serviceAccount","id":"sva-outside"}]}'),
-			('acb-unresolved','rol-unresolved','account','acc-root','ACTIVE',NULL,
+			('acb-unresolved','rol-unresolved','account','acc-root------------','ACTIVE',NULL,
 			 '{"resources":[{"type":"iam.serviceAccount","id":"sva-outside"}]}');
 	`)
 	require.NoError(t, err)
@@ -181,8 +181,8 @@ func TestRoleMetadataCensusRequiresFiniteNestedContainerType(t *testing.T) {
 		{"projected", resourceSourceMetadataBindingCoverage, []string{"acb-container", "acb-all"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			key := resourceSourceKey{kind: tt.kind, typ: "iam.role", id: "rol-focus",
-				projection: `{"labels":{"team":"after"},"access_labels":{},"role":{"account":"acc-root","old_labels":{"team":"before"}}}`}
+			key := resourceSourceKey{kind: tt.kind, typ: "iam.role", id: "rol-focus-----------",
+				projection: `{"labels":{"team":"after"},"access_labels":{},"role":{"account":"acc-root------------","old_labels":{"team":"before"}}}`}
 			query, args, err := resourceMetadataBindingsSQL(key, 20)
 			require.NoError(t, err)
 			rows, err := db.Query(t.Context(), query, args...)

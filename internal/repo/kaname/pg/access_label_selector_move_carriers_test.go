@@ -18,7 +18,7 @@ import (
 
 func TestAccessLabelSelectorMoveCarrierCensusKeepsDormantStoredMembers(t *testing.T) {
 	source, tx, _ := resourceSourceFixture(t)
-	role := domain.RoleID("rol-census")
+	role := domain.RoleID("rol-census----------")
 	at := time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC)
 	makeRow := func(value map[string]any) resourceSourceRow {
 		raw, err := json.Marshal(value)
@@ -28,8 +28,8 @@ func TestAccessLabelSelectorMoveCarrierCensusKeepsDormantStoredMembers(t *testin
 	makeBinding := func(id string, status domain.AccessBindingStatus, expiry, revoked *time.Time) resourceSourceRow {
 		return makeRow(map[string]any{
 			"id": id, "role_id": role, "status": status, "created_at": at.Add(-time.Hour),
-			"expires_at": expiry, "revoked_at": revoked, "resource_type": "account", "resource_id": "acc-census",
-			"scope": domain.ScopeAccount, "subject_type": "user", "subject_id": "usr-primary",
+			"expires_at": expiry, "revoked_at": revoked, "resource_type": "account", "resource_id": "acc-census----------",
+			"scope": domain.ScopeAccount, "subject_type": "user", "subject_id": "usr-primary---------",
 			"labels": map[string]string{}, "target": map[string]bool{"allInScope": true},
 		})
 	}
@@ -50,19 +50,19 @@ func TestAccessLabelSelectorMoveCarrierCensusKeepsDormantStoredMembers(t *testin
 		return resourceSourceKey{kind: k, typ: "binding", id: id}
 	}
 	for _, id := range []string{"active", "expires-now", "pending", "revoked"} {
-		source.entries[bindingKey(resourceSourceBindingSubjects, id)] = []resourceSourceRow{makeSubject(id, "usr-primary", "acc-census", 1)}
+		source.entries[bindingKey(resourceSourceBindingSubjects, id)] = []resourceSourceRow{makeSubject(id, "usr-primary---------", "acc-census----------", 1)}
 		source.entries[bindingKey(resourceSourceBindingMembers, id)] = nil
 		source.entries[bindingKey(resourceSourceBindingLedger, id)] = nil
 	}
 	revokedSubjects := bindingKey(resourceSourceBindingSubjects, "revoked")
-	source.entries[revokedSubjects] = append(source.entries[revokedSubjects], makeSubject("revoked", "usr-other", "acc-census", 0))
+	source.entries[revokedSubjects] = append(source.entries[revokedSubjects], makeSubject("revoked", "usr-other-----------", "acc-census----------", 0))
 	source.entries[bindingKey(resourceSourceBindingMembers, "revoked")] = []resourceSourceRow{makeRow(map[string]any{
 		"binding_id": "revoked", "role_id": role, "rule_fp": "public_reader:old@authenticated",
 		"object_type": "registry.registries", "object_id": "reg-retained", "verification_status": "ACTIVE",
 	})}
 	source.entries[bindingKey(resourceSourceBindingLedger, "revoked")] = []resourceSourceRow{makeRow(map[string]any{
 		"binding_id": "revoked", "member_object_type": "registry.registries", "member_object_id": "reg-retained",
-		"fga_user": "user:usr-primary", "relation": "v_get", "object": "registry_registry:reg-retained",
+		"fga_user": "user:usr-primary---------", "relation": "v_get", "object": "registry_registry:reg-retained",
 	})}
 
 	got, err := readAccessLabelSelectorMoveCarriers(t.Context(), tx, source, role)
@@ -73,13 +73,13 @@ func TestAccessLabelSelectorMoveCarrierCensusKeepsDormantStoredMembers(t *testin
 	require.False(t, got[2].activeAt(at))
 	require.False(t, got[3].activeAt(at))
 	require.Equal(t, domain.AccessBindingID("revoked"), got[3].Binding.ID)
-	require.Equal(t, []domain.Subject{{Type: domain.SubjectTypeUser, ID: "usr-other"}, {Type: domain.SubjectTypeUser, ID: "usr-primary"}}, got[3].Binding.Subjects)
+	require.Equal(t, []domain.Subject{{Type: domain.SubjectTypeUser, ID: "usr-other-----------"}, {Type: domain.SubjectTypeUser, ID: "usr-primary---------"}}, got[3].Binding.Subjects)
 	require.Equal(t, map[domain.ResourceRef]bool{{Type: "registry.registries", ID: "reg-retained"}: true}, got[3].Coordinates)
 	require.Len(t, got[3].Members, 1)
 	require.Equal(t, "public_reader:old@authenticated", got[3].Members[0].RuleFP)
 	require.Len(t, got[3].Ledger, 1)
 
-	source.entries[revokedSubjects][1] = makeSubject("revoked", "usr-other", "acc-mismatch", 0)
+	source.entries[revokedSubjects][1] = makeSubject("revoked", "usr-other-----------", "acc-mismatch", 0)
 	got, err = readAccessLabelSelectorMoveCarriers(t.Context(), tx, source, role)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 	require.Nil(t, got)
@@ -122,7 +122,7 @@ func TestAccessLabelSelectorMoveCaptureBindsRequestToRoleVersion(t *testing.T) {
 		Verbs:     []catalog.VerbRow{{Module: "iam", Resource: "project", Verb: "get", PerObject: true}},
 	}})
 	require.NoError(t, err)
-	roleID := domain.RoleID("rol-census")
+	roleID := domain.RoleID("rol-census----------")
 	declared := domain.Rules{{
 		Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"},
 		MatchLabels: map[string]string{"team": "red"},
@@ -130,7 +130,7 @@ func TestAccessLabelSelectorMoveCaptureBindsRequestToRoleVersion(t *testing.T) {
 	rules, err := domain.EncodeRules(declared)
 	require.NoError(t, err)
 	raw, err := json.Marshal(map[string]any{
-		"id": roleID, "account_id": "acc-census", "rules": json.RawMessage(rules),
+		"id": roleID, "account_id": "acc-census----------", "rules": json.RawMessage(rules),
 		"permissions": []string{}, "labels": map[string]string{}, "live": true,
 	})
 	require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestAccessLabelSelectorMoveCaptureBindsRequestToRoleVersion(t *testing.T) {
 	source.entries[roleKey] = []resourceSourceRow{{state: string(state), value: raw}}
 	source.entries[resourceSourceKey{kind: resourceSourceRoleSelectors, typ: "role", id: string(roleID)}] = nil
 	source.entries[resourceSourceKey{kind: resourceSourceRoleBindings, typ: "role", id: string(roleID)}] = nil
-	scope := domain.ScopeAnchor{Type: "account", ID: "acc-census"}
+	scope := domain.ScopeAnchor{Type: "account", ID: "acc-census----------"}
 	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceAccount, typ: scope.Type, id: scope.ID}, map[string]string{"id": scope.ID})
 	predicate, err := json.Marshal(resourceSelectorPredicate{
 		RuleFP: declared[0].Fingerprint(), Arm: domain.ArmLabels, Scope: scope, Labels: declared[0].MatchLabels, Targets: []string{},

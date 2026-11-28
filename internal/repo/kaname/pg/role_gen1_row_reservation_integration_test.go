@@ -124,7 +124,7 @@ GRANT EXECUTE ON FUNCTION role_gen1_probe.held`+args+` TO `+pgx.Identifier{login
 		var name, id, acct, project, version string
 		var mask []string
 		if create {
-			name, id, project, mask = "role_gen1_created", "rol_gen1_new", prj, []string{}
+			name, id, project, mask = "role_gen1_created", "rol_gen1_new--------", prj, []string{}
 		} else {
 			name, id, acct, mask = string(old.Name), string(old.ID), string(old.AccountID), []string{"labels"}
 			require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT xmin::text,jsonb_build_array(xmin::text,ctid::text,to_jsonb(t))
@@ -262,7 +262,7 @@ func TestRoleGen1EnrolledDiscovery(t *testing.T) {
 			for _, create := range []bool{true, false} {
 				req := kaname.RoleMutationRequest{Role: old, Update: !create, Create: create, Rules: create}
 				if create {
-					req.Role.ID = "rol_gen1_discovery_new"
+					req.Role.ID = "rol_gen1_discovery_n"
 					req.Role.Name = "role_gen1_discovery_new"
 				} else {
 					req.Role.Description = "discovered metadata"
@@ -303,7 +303,7 @@ func TestRoleGen1EnrolledMethodTierGrantAtFinalClock(t *testing.T) {
 	var version string
 	require.NoError(t, r.admin.QueryRow(r.ctx, "SELECT xmin::text FROM ONLY kaname.roles WHERE id=$1", old.ID).Scan(&version))
 	grantRoleGen1Probe(t, r, login, false)
-	next := domain.Role{ID: "rol_gen1_new_review", AccountID: domain.AccountID(r.a), Name: "role_gen1_review", Rules: domain.Rules{rule}}
+	next := domain.Role{ID: "rol_gen1_new_review-", AccountID: domain.AccountID(r.a), Name: "role_gen1_review", Rules: domain.Rules{rule}}
 	create := kaname.RoleMutationRequest{Role: next, Create: true, Rules: true}
 	old.Description = "reviewed"
 	update := kaname.RoleMutationRequest{Role: old, Update: true, UpdateMask: []string{"description"}, ExpectedVersion: version}

@@ -67,7 +67,7 @@ func TestContainmentAudit_ProjectScope_TenantIsAccount(t *testing.T) {
 	}
 	roleID := seedRulesRole(t, ctx, pool, fx.repo, fx.prj, "audittenrole", domain.Rules{rule})
 
-	// Matches labels but lives under prj_other (foreign scope) → REJECTED → containment audit.
+	// Matches labels but lives under prj_other----------- (foreign scope) → REJECTED → containment audit.
 	seedMirrorRow(t, ctx, pool, "compute.instance", "i-aud-foreign", string(fx.prjOth), string(fx.accID),
 		map[string]string{"env": "prod"}, time.Now())
 	bid := insertThinBinding(t, ctx, fx.repo, fx.member, roleID, fx.prj)

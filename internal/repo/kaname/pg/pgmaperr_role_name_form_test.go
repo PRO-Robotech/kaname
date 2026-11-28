@@ -47,7 +47,7 @@ func TestWrapPgErr_RoleNameForm_IsOurDefectNotCallerInput(t *testing.T) {
 				Message:        secretMessage,
 				Detail:         secretDetail,
 			}
-			err := wrapPgErr(pgErr, "role", "rol-1")
+			err := wrapPgErr(pgErr, "role", "rol-1---------------")
 
 			if stderrors.Is(err, iamerr.ErrInvalidArg) {
 				t.Fatalf("отказ формы имени роли объявлен ошибкой ВВОДА — вызывающий "+

@@ -30,9 +30,9 @@ func TestRoleSelectorMoveUsesCapturedCoordinateAndSharedEffectLimit(t *testing.T
 			ref: {Present: true, Object: domain.MirrorObject{ObjectType: ref.Type, ObjectID: ref.ID}},
 		},
 	}}
-	grant := accessLabelMoveGrant{BindingID: "acb-one", Scope: domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID},
-		Recipient: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-one"},
-		Tuple:     domain.MembershipTuple{User: "user:usr-one", Relation: "admin", Object: "account:" + ref.ID},
+	grant := accessLabelMoveGrant{BindingID: "acb-one-------------", Scope: domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID},
+		Recipient: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-one-------------"},
+		Tuple:     domain.MembershipTuple{User: "user:usr-one-------------", Relation: "admin", Object: "account:" + ref.ID},
 	}
 	accountEffects, err := s.compileGrantEffects(t.Context(), bundle, []accessLabelMoveGrant{grant}, &relverdict.AdministrativeReadBudget{})
 	require.NoError(t, err)

@@ -41,7 +41,7 @@ func TestBindingDecisionEntryFailureKeepsBackendClassification(t *testing.T) {
 			require.NoError(t, err)
 			defer pool.Close()
 			writers := &GrantPolicyWriters{repo: New(pool, nil)}
-			actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_entry_probe"}
+			actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_entry_probe-----"}
 			proposed := domain.AccessBinding{ID: "ab_entry_probe"}
 			called := 0
 			apply := func(context.Context, kaname.SemanticAuthorityWriter, domain.AccessBinding, domain.Role) error {
@@ -78,7 +78,7 @@ func TestBindingDecisionEntryValidationAndCancellationStayDistinct(t *testing.T)
 	// Пустой Repository делает любое ошибочное продвижение к Acquire заметным:
 	// эти отказы обязаны произойти до обращения к pool.
 	writers := &GrantPolicyWriters{repo: &Repository{}}
-	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_entry_probe"}
+	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_entry_probe-----"}
 	proposed := domain.AccessBinding{ID: "ab_entry_probe"}
 	called := 0
 	t.Cleanup(func() { require.Zero(t, called, "входной отказ дошёл до бизнес-тела") })

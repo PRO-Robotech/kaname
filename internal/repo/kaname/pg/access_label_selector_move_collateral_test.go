@@ -19,10 +19,10 @@ func TestAccessLabelMoveCollateralBindingsUnionsCapturedPredicates(t *testing.T)
 	ref := domain.ResourceRef{Type: "iam.serviceAccount", ID: "svc-1"}
 	old := domain.MirrorObject{
 		ObjectType: ref.Type, ObjectID: ref.ID, Labels: map[string]string{"team": "red"},
-		AccessLabels: map[string]string{"zone": "west"}, ParentAccountIDs: []string{"acc-a"},
+		AccessLabels: map[string]string{"zone": "west"}, ParentAccountIDs: []string{"acc-a---------------"},
 	}
 	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceIAMObject, typ: ref.Type, id: ref.ID}, map[string]any{
-		"id": ref.ID, "account_id": "acc-a", "labels": old.Labels, "access_labels": old.AccessLabels,
+		"id": ref.ID, "account_id": "acc-a---------------", "labels": old.Labels, "access_labels": old.AccessLabels,
 	})
 	next := old
 	next.AccessLabels = map[string]string{"team": "red", "zone": "west"}
@@ -35,9 +35,9 @@ func TestAccessLabelMoveCollateralBindingsUnionsCapturedPredicates(t *testing.T)
 	parentCaptureRows(t, p, key(resourceSourceMetadataBindings), hit("changed", true), hit("own", true))
 	parentCaptureRows(t, p, key(resourceSourceMetadataAuthoredBindings), hit("only-authored", true), hit("changed", true))
 	parentCaptureRows(t, p, key(resourceSourceMetadataBindingCoverage), hit("covers", false), hit("changed", true))
-	parentCaptureRows(t, p, key(resourceSourceMetadataHistoricalCarriers), map[string]string{"binding_id": "revoked", "role_id": "rol-other"})
+	parentCaptureRows(t, p, key(resourceSourceMetadataHistoricalCarriers), map[string]string{"binding_id": "revoked", "role_id": "rol-other-----------"})
 	for _, id := range []string{"changed", "only-authored", "covers", "revoked", "own"} {
-		owner := "rol-other"
+		owner := "rol-other-----------"
 		if id == "own" {
 			owner = "rol-moving"
 		}
@@ -55,8 +55,8 @@ func TestAccessLabelMoveCollateralBindingsUnionsCapturedPredicates(t *testing.T)
 func TestAccessLabelMoveCollateralScopesKeepPendingCandidatesAndRevokedLedger(t *testing.T) {
 	p := parentCaptureFixture(t)
 	const typ = "registry.registries"
-	const roleID domain.RoleID = "rol-foreign"
-	const id domain.AccessBindingID = "acb-foreign"
+	const roleID domain.RoleID = "rol-foreign---------"
+	const id domain.AccessBindingID = "acb-foreign---------"
 	const account = "acc-owner"
 	predicate := map[string]string{"team": "red"}
 	role := domain.Rules{{Module: "registry", Resources: []string{"registries"}, Verbs: []string{"get"}, MatchAccessLabels: predicate}}

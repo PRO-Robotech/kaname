@@ -237,8 +237,8 @@ func TestF2_39_F2_40_ClientCredentialsContourIssuesForBothClientKinds(t *testing
 
 	userKey, saKey := ctNewKey(t), ctNewKey(t)
 	const (
-		userClientID = "uoc_ctnr0000000000001"
-		saClientID   = "soc_ctnr0000000000002"
+		userClientID = "uocctnr0000000000001"
+		saClientID   = "socctnr0000000000002"
 	)
 	f.seedUserClient(t, userClientID, userKey.publicPEM, tokenpolicy.AlgES256, nil)
 	f.seedSAClient(t, saClientID, saKey.publicPEM, tokenpolicy.AlgES256)

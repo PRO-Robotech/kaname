@@ -391,7 +391,7 @@ func TestResourceParticipantGlobalWaitOneConnectionAndClosedIdentity(t *testing.
 	engine, err := p.NewObjectReconciler(nil)
 	require.NoError(t, err)
 	require.NoError(t, engine.ReconcileObject(r.ctx, "vpc.network", "absent-object"))
-	require.ErrorContains(t, engine.ReconcileBinding(r.ctx, domain.AccessBindingID("acb-not-a-sweep")), "single object intent")
+	require.ErrorContains(t, engine.ReconcileBinding(r.ctx, domain.AccessBindingID("acb-not-a-sweep-----")), "single object intent")
 	authorityWaitReleased(t, pool)
 	_, err = pool.Exec(r.ctx, `UPDATE kaname.accounts SET description='raw forbidden' WHERE id=$1`, r.a)
 	var pe *pgconn.PgError

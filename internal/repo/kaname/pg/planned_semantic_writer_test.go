@@ -13,24 +13,24 @@ import (
 )
 
 func TestPreparedSemanticReadIntentKeepsExplicitActorAndQuestions(t *testing.T) {
-	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_reader"}
-	intent := kaname.AuthorityWriteIntent{Kind: kaname.AuthorityBinding, Bundle: nativeBoundaryBundle(t), Owners: []kaname.AuthorityOwnerRef{{Kind: "account", ID: "acc_a"}}, Plan: kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceAccounts, Accounts: []domain.AccountID{"acc_a"}}}
-	read := kaname.SemanticReadIntent{Actor: actor, Roles: []domain.RoleID{"role_a"}, Native: []kaname.SemanticNativeQuestion{{Relation: "admin", Object: "account:acc_a"}}}
+	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_reader----------"}
+	intent := kaname.AuthorityWriteIntent{Kind: kaname.AuthorityBinding, Bundle: nativeBoundaryBundle(t), Owners: []kaname.AuthorityOwnerRef{{Kind: "account", ID: "acc_a---------------"}}, Plan: kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceAccounts, Accounts: []domain.AccountID{"acc_a---------------"}}}
+	read := kaname.SemanticReadIntent{Actor: actor, Roles: []domain.RoleID{"role_a"}, Native: []kaname.SemanticNativeQuestion{{Relation: "admin", Object: "account:acc_a---------------"}}}
 	got, err := semanticReadRequest(intent, read)
 	require.NoError(t, err)
 	require.False(t, got.global)
 	require.Equal(t, actor, got.actor)
-	require.Equal(t, []domain.AccountID{"acc_a"}, got.additionalAccounts)
+	require.Equal(t, []domain.AccountID{"acc_a---------------"}, got.additionalAccounts)
 	require.Equal(t, []domain.RoleID{"role_a"}, got.readRoles)
 	questions, err := got.nativeQuestions.ordered(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, []nativePolicyQuestion{{subject: "user:usr_reader", relation: "admin", objectType: "account", objectID: "acc_a"}}, questions)
+	require.Equal(t, []nativePolicyQuestion{{subject: "user:usr_reader----------", relation: "admin", objectType: "account", objectID: "acc_a---------------"}}, questions)
 	read.Roles[0] = "role_other"
 	read.Native[0].Object = "account:other"
-	intent.Plan.Accounts[0] = "acc_other"
+	intent.Plan.Accounts[0] = "acc_other-----------"
 	require.Equal(t, []domain.RoleID{"role_a"}, got.readRoles)
-	require.Equal(t, []domain.AccountID{"acc_a"}, got.additionalAccounts)
-	require.Contains(t, got.nativeQuestions.roots, nativePolicyQuestion{"user:usr_reader", "admin", "account", "acc_a"})
+	require.Equal(t, []domain.AccountID{"acc_a---------------"}, got.additionalAccounts)
+	require.Contains(t, got.nativeQuestions.roots, nativePolicyQuestion{"user:usr_reader----------", "admin", "account", "acc_a---------------"})
 	read.Native = nil
 	got, err = semanticReadRequest(intent, read)
 	require.NoError(t, err)
@@ -42,8 +42,8 @@ func TestPreparedSemanticReadIntentRejectsWildcardAndMalformedRoots(t *testing.T
 	for _, read := range []kaname.SemanticReadIntent{
 		{},
 		{Actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "*"}},
-		{Actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_a"}, Native: []kaname.SemanticNativeQuestion{{Relation: "admin", Object: "account"}}},
-		{Actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_a"}, Roles: []domain.RoleID{"*"}},
+		{Actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_a---------------"}, Native: []kaname.SemanticNativeQuestion{{Relation: "admin", Object: "account"}}},
+		{Actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_a---------------"}, Roles: []domain.RoleID{"*"}},
 	} {
 		_, err := semanticReadRequest(intent, read)
 		require.Error(t, err)
@@ -51,8 +51,8 @@ func TestPreparedSemanticReadIntentRejectsWildcardAndMalformedRoots(t *testing.T
 }
 
 func TestPreparedSemanticWriterRejectsEscapedReadsBeforeSQL(t *testing.T) {
-	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_reader"}
-	foreign := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_foreign"}
+	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_reader----------"}
+	foreign := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_foreign---------"}
 	w := &plannedSemanticWriteTx{semanticAuthorityWriteTx: &semanticAuthorityWriteTx{authorityWriteTx: &authorityWriteTx{}}, actor: actor}
 	// У writer намеренно нет transaction: любой SQL здесь был бы ошибкой теста.
 	_, err := w.AdmitSourceActor(context.Background(), foreign)
@@ -65,7 +65,7 @@ func TestPreparedSemanticWriterRejectsEscapedReadsBeforeSQL(t *testing.T) {
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 	_, _, err = w.RoleProjectionCheckpoint(context.Background(), "role_not_captured")
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
-	allowed, err := w.SemanticRelationChecker().Check(context.Background(), "user:usr_reader", "admin", "account:acc_a")
+	allowed, err := w.SemanticRelationChecker().Check(context.Background(), "user:usr_reader----------", "admin", "account:acc_a---------------")
 	require.False(t, allowed)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 	w.closed = true
@@ -73,7 +73,7 @@ func TestPreparedSemanticWriterRejectsEscapedReadsBeforeSQL(t *testing.T) {
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err = w.SemanticRelationChecker().Check(ctx, "user:usr_reader", "admin", "account:acc_a")
+	_, err = w.SemanticRelationChecker().Check(ctx, "user:usr_reader----------", "admin", "account:acc_a---------------")
 	require.ErrorIs(t, err, context.Canceled)
 }
 

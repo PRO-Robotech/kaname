@@ -42,10 +42,10 @@ func TestAccessLabelMoveCopyPlanRetainsOnlyPhysicalProjectSource(t *testing.T) {
 	source, rr, _ := resourceSourceFixture(t)
 	parents, err := newResourceParentCapture(rr, source)
 	require.NoError(t, err)
-	ref := domain.ResourceRef{Type: "iam.project", ID: "prj-copy"}
-	const nativeRow = `{"id":"prj-copy","labels":{"stage":"native","local":"native"},"access_labels":{"other":"kept"}}`
+	ref := domain.ResourceRef{Type: "iam.project", ID: "prj-copy------------"}
+	const nativeRow = `{"id":"prj-copy------------","labels":{"stage":"native","local":"native"},"access_labels":{"other":"kept"}}`
 	const nativePhysical = `["95","(0,8)",` + nativeRow + `]`
-	const mirrorPhysical = `["97","(0,3)",{"object_type":"iam.project","object_id":"prj-copy","labels":{"stage":"mirror"}}]`
+	const mirrorPhysical = `["97","(0,3)",{"object_type":"iam.project","object_id":"prj-copy------------","labels":{"stage":"mirror"}}]`
 	source.entries[resourceSourceKey{kind: resourceSourceIAMObject, typ: ref.Type, id: ref.ID}] =
 		[]resourceSourceRow{{state: nativePhysical, value: json.RawMessage(nativeRow)}}
 	mirrorKey := resourceSourceKey{kind: resourceSourceMirror, typ: ref.Type, id: ref.ID}
@@ -55,13 +55,13 @@ func TestAccessLabelMoveCopyPlanRetainsOnlyPhysicalProjectSource(t *testing.T) {
 	}}
 	raw, err := parents.captureAccessLabelMoveCopyPlan(t.Context(), overlay, false)
 	require.NoError(t, err)
-	require.JSONEq(t, `[{"root_type":"iam.project","root_id":"prj-copy","physical":`+nativePhysical+`,
+	require.JSONEq(t, `[{"root_type":"iam.project","root_id":"prj-copy------------","physical":`+nativePhysical+`,
 		"new_access_labels":{"stage":"mirror","local":"native","other":"kept"},
 		"project_source":{"mirror_physical":`+mirrorPhysical+`,"definition":false}}]`, string(raw))
 
 	raw, err = parents.captureAccessLabelMoveCopyPlan(t.Context(), overlay, true)
 	require.NoError(t, err)
-	require.JSONEq(t, `[{"root_type":"iam.project","root_id":"prj-copy","physical":`+nativePhysical+`,
+	require.JSONEq(t, `[{"root_type":"iam.project","root_id":"prj-copy------------","physical":`+nativePhysical+`,
 		"new_access_labels":{"stage":"mirror","local":"native","other":"kept"},
 		"project_source":{"mirror_physical":`+mirrorPhysical+`,"definition":true}}]`, string(raw))
 
@@ -72,6 +72,6 @@ func TestAccessLabelMoveCopyPlanRetainsOnlyPhysicalProjectSource(t *testing.T) {
 	delete(overlay[ref].AccessLabels, "stage")
 	raw, err = parents.captureAccessLabelMoveCopyPlan(t.Context(), overlay, true)
 	require.NoError(t, err)
-	require.JSONEq(t, `[{"root_type":"iam.project","root_id":"prj-copy","physical":`+nativePhysical+`,
+	require.JSONEq(t, `[{"root_type":"iam.project","root_id":"prj-copy------------","physical":`+nativePhysical+`,
 		"new_access_labels":{"local":"native","other":"kept"}}]`, string(raw))
 }

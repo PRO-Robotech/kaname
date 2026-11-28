@@ -110,7 +110,7 @@ func capturedFixture(t *testing.T, count int) (*capturedTx, *producerPopulationC
 	t.Helper()
 	tx := &capturedTx{conn: &pgx.Conn{}, current: map[producerReceiptKey]string{}, settings: capturedSettings{"repeatable read", "on"}}
 	for i := 0; i < count; i++ {
-		tx.current[producerReceiptKey{"registration_owner", "iam", "account", fmt.Sprintf("acc_%04d", i), "owner", "user", "usr_native"}] = fmt.Sprintf("xmin=100,ctid=(1,%d),active=true", i)
+		tx.current[producerReceiptKey{"registration_owner", "iam", "account", fmt.Sprintf("acc_%04d", i), "owner", "user", "usr_native----------"}] = fmt.Sprintf("xmin=100,ctid=(1,%d),active=true", i)
 	}
 	capture, err := captureProducerPopulation(context.Background(), tx, nativeBoundaryBundle(t), nativeBoundaryActor(), &relverdict.AdministrativeReadBudget{})
 	require.NoError(t, err)
@@ -151,7 +151,7 @@ func TestCapturedProducerFullRRPagesBudgetAndCancellation(t *testing.T) {
 }
 func TestCapturedProducerExactCurrentRereadIgnoresNewForeignReceipt(t *testing.T) {
 	tx, c := capturedFixture(t, 2)
-	foreign := producerReceiptKey{"registration_owner", "iam", "account", "foreign_new", "owner", "user", "usr_native"}
+	foreign := producerReceiptKey{"registration_owner", "iam", "account", "foreign_new", "owner", "user", "usr_native----------"}
 	tx.current[foreign] = "a new unlocked receipt"
 	w := capturedWriter(tx, c)
 	require.NoError(t, c.bind(w.authorityWriteTx, c.bundle, c.budget))
@@ -327,7 +327,7 @@ func TestCapturedUnboundNativeBudgetStopsBeforeAdmissionSQL(t *testing.T) {
 	require.NoError(t, c.budget.Charge(0, 4094)) // RR settings и capture page уже потратили два чтения
 	before := tx.rowQueries
 	for i := 0; i < 2; i++ {
-		allowed, err := newLiveAdministrativeChecker(w.authorityWriteTx, c.bundle).Check(context.Background(), "user:"+string(c.actor.ID), "admin", "account:acc_a")
+		allowed, err := newLiveAdministrativeChecker(w.authorityWriteTx, c.bundle).Check(context.Background(), "user:"+string(c.actor.ID), "admin", "account:acc_a---------------")
 		require.False(t, allowed)
 		require.ErrorIs(t, err, kaname.ErrSourceReadLimit)
 	}

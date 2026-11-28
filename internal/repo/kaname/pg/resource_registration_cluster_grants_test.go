@@ -18,9 +18,9 @@ func TestInitialRegistrationClusterAdminSources(t *testing.T) {
 	const cluster = domain.ClusterSingletonID
 	issued := time.Date(2000, 1, 10, 12, 0, 0, 0, time.UTC)
 	expired := issued.Add(time.Hour)
-	user := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-example"}
-	machine := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-example"}
-	other := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-other"}
+	user := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-example---------"}
+	machine := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-example---------"}
+	other := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-other-----------"}
 	grantRow := func(id string, subject domain.Subject, until any) map[string]any {
 		return map[string]any{"id": id, "cluster_id": cluster, "subject_type": subject.Type, "subject_id": subject.ID,
 			"granted_by": "bootstrap", "granted_at": issued, "granted_until": until}

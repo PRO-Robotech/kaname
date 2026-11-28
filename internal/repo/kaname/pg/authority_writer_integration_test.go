@@ -139,8 +139,8 @@ func TestAuthorityWriterRejectsPlanBeforeOpeningTransaction(t *testing.T) {
 	}
 	plans := []kaname.AuthorityFencePlan{
 		{}, {Mode: 99}, {Mode: kaname.AuthorityFenceAccounts},
-		authorityAccounts(""), authorityAccounts(" acc-a"), authorityAccounts("acc-a\x00"),
-		{Mode: kaname.AuthorityFenceGlobal, Accounts: []domain.AccountID{"acc-a"}},
+		authorityAccounts(""), authorityAccounts(" acc-a---------------"), authorityAccounts("acc-a---------------\x00"),
+		{Mode: kaname.AuthorityFenceGlobal, Accounts: []domain.AccountID{"acc-a---------------"}},
 		{Mode: kaname.AuthorityFenceAccounts, Accounts: tooMany},
 	}
 	for i, plan := range plans {
@@ -161,9 +161,9 @@ func TestAuthorityWriterSameAccountAndGlobalBarriers(t *testing.T) {
 		name          string
 		first, second kaname.AuthorityFencePlan
 	}{
-		{"same-account", authorityAccounts("acc-a"), authorityAccounts("acc-a")},
-		{"account-before-global", authorityAccounts("acc-a"), global},
-		{"global-before-account", global, authorityAccounts("acc-a")},
+		{"same-account", authorityAccounts("acc-a---------------"), authorityAccounts("acc-a---------------")},
+		{"account-before-global", authorityAccounts("acc-a---------------"), global},
+		{"global-before-account", global, authorityAccounts("acc-a---------------")},
 		{"global-before-global", global, global},
 	}
 	for _, tc := range cases {
@@ -193,18 +193,18 @@ func TestAuthorityWriterDifferentAccountsAndSnapshotCopies(t *testing.T) {
 	ctx, pool, repo := authorityTestDB(t)
 	// Фикстура подтверждает различие физических ключей, а не предполагает его.
 	var distinct bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT hashtext('acc-a') <> hashtext('acc-b')`).Scan(&distinct))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT hashtext('acc-a---------------') <> hashtext('acc-b---------------')`).Scan(&distinct))
 	require.True(t, distinct)
-	plan := authorityAccounts("acc-a", "acc-a")
+	plan := authorityAccounts("acc-a---------------", "acc-a---------------")
 	first := authorityOpen(t, ctx, repo, plan)
 	plan.Accounts[0] = "acc-mutated"
 	got := first.AuthorityFence().Accounts()
-	require.Equal(t, []domain.AccountID{"acc-a"}, got)
+	require.Equal(t, []domain.AccountID{"acc-a---------------"}, got)
 	got[0] = "acc-mutated-again"
-	require.Equal(t, []domain.AccountID{"acc-a"}, first.AuthorityFence().Accounts())
+	require.Equal(t, []domain.AccountID{"acc-a---------------"}, first.AuthorityFence().Accounts())
 	secondCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	second := authorityOpen(t, secondCtx, repo, authorityAccounts("acc-b"))
+	second := authorityOpen(t, secondCtx, repo, authorityAccounts("acc-b---------------"))
 	require.NoError(t, second.Commit(ctx))
 	require.NoError(t, first.Rollback(ctx))
 	// Rollback освобождает и cluster, и account barrier.

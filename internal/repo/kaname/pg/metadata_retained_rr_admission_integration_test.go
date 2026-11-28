@@ -54,7 +54,7 @@ func testMetadataRetainedRRAdmission(t *testing.T, heldReplay bool) {
 				}
 				// Удалённый member отсутствует среди editor outputs. Только настоящий
 				// historical census ведёт от root к этому retained carrier.
-				memberID = "prj-rr-stale-member"
+				memberID = "prj-rr-stale-member-"
 				var memberPresent bool
 				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS(SELECT 1 FROM kaname.projects WHERE id=$1)`, memberID).Scan(&memberPresent))
 				require.False(t, memberPresent)

@@ -45,7 +45,7 @@ func TestRoleMoveCopyAuthorityChecksOnlyFinalKeysFromHeldRoots(t *testing.T) {
 		{"оставшийся неразрешённый ключ", r.a, actor, all, false, true},
 		{"подменённое значение", r.a, actor, map[string]string{"stage": "other"}, false, true},
 		{"чужой объект", r.b, actor, map[string]string{"stage": "ready"}, false, true},
-		{"чужой актёр", r.a, "usr-other", map[string]string{"stage": "ready"}, false, true},
+		{"чужой актёр", r.a, "usr-other-----------", map[string]string{"stage": "ready"}, false, true},
 		{"повтор того же объекта", r.a, actor, map[string]string{"stage": "ready"}, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -57,17 +57,17 @@ func TestCaptureResourceGenerationAdmitsInstalledServiceAccountRoot(t *testing.T
 func TestCaptureResourceGenerationIncludesBindingRootOutsideFactOutput(t *testing.T) {
 	parents := parentCaptureFixture(t)
 	parents.tx = generationObservationTx{row: generationObservationRow{roots: [][]string{
-		{"iam.accessBinding", "acb-root"},
+		{"iam.accessBinding", "acb-root------------"},
 	}}}
 	const model = "iam_access_binding"
 	identity := domain.CatalogTypeIdentity{Dotted: "iam.accessBinding", Module: "iam", ObjectType: model}
 	parents.catalogs[model] = &resourceCatalogCapture{input: model, rows: []resourceCatalogRow{{identity: identity, live: true}}}
-	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceIAMObject, typ: "iam.accessBinding", id: "acb-root"},
-		map[string]any{"id": "acb-root", "resource_type": "account", "resource_id": "account-root"})
+	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceIAMObject, typ: "iam.accessBinding", id: "acb-root------------"},
+		map[string]any{"id": "acb-root------------", "resource_type": "account", "resource_id": "account-root"})
 	got, err := captureResourceGeneration(context.Background(), parents, "project", "project-output", false)
 	require.NoError(t, err)
 	require.NotNil(t, got.fingerprint)
-	require.Equal(t, []string{"project:project-output", model + ":acb-root"}, got.outputRefs)
+	require.Equal(t, []string{"project:project-output", model + ":acb-root------------"}, got.outputRefs)
 	require.Empty(t, got.externalRoots)
 	require.False(t, got.directGroup)
 

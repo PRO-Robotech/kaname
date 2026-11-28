@@ -18,26 +18,26 @@ import (
 func TestUserUnblockHeldSourcesUseOneFinalClock(t *testing.T) {
 	issued := time.Unix(1700000000, 0).UTC()
 	until := issued.Add(time.Second)
-	target := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-held"}
-	group := domain.Subject{Type: domain.SubjectTypeGroup, ID: "grp-held"}
-	role := domain.Role{ID: "rol-held"}
+	target := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-held------------"}
+	group := domain.Subject{Type: domain.SubjectTypeGroup, ID: "grp-held------------"}
+	role := domain.Role{ID: "rol-held------------"}
 	direct := grantsource.BindingSource{
-		Binding:   domain.AccessBinding{ID: "acb-direct", Status: domain.AccessBindingStatusActive, RoleID: role.ID, ExpiresAt: &until},
+		Binding:   domain.AccessBinding{ID: "acb-direct----------", Status: domain.AccessBindingStatusActive, RoleID: role.ID, ExpiresAt: &until},
 		Recipient: target, Role: &role,
 	}
 	inherited := grantsource.BindingSource{
-		Binding:   domain.AccessBinding{ID: "acb-inherited", Status: domain.AccessBindingStatusActive, System: true, GrantedRelation: "viewer"},
+		Binding:   domain.AccessBinding{ID: "acb-inherited-------", Status: domain.AccessBindingStatusActive, System: true, GrantedRelation: "viewer"},
 		Recipient: group,
 	}
 	s := &userUnblockHeldSources{
 		target: target, cutoff: issued,
 		population: grantsource.RestorePopulation{Bindings: []grantsource.BindingSource{direct, inherited}},
 		cluster: &serviceAccountStateClusterGrant{
-			present: true, id: "cag-held", grantedUntil: pgtype.Timestamptz{Time: until, Valid: true},
+			present: true, id: "cag_0000000000000he1d", grantedUntil: pgtype.Timestamptz{Time: until, Valid: true},
 		},
 		projections: map[domain.RoleID]restoreRoleProjection{role.ID: {checkpoint: granteffect.ProjectionCheckpoint{ModelID: "held"}}},
 	}
-	fact := restoreStandingFact{"account", "acc-held", "editor", "user:usr-held"}
+	fact := restoreStandingFact{"account", "acc-held", "editor", "user:usr-held------------"}
 	s.standing = []restoreStandingFact{fact}
 	s.materialized.facts = []serviceAccountMaterializedSource{{
 		binding: direct.Binding.ID, objectType: fact.objectType, objectID: fact.objectID,

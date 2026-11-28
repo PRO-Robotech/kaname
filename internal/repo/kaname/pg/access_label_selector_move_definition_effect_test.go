@@ -18,7 +18,7 @@ func TestAccessLabelMoveDefinitionCandidatesUseProposedOwnersAndCopies(t *testin
 	rootFilter := map[string]string{"team": "red", "zone": "west"}
 	childFilter := map[string]string{"stage": "prod"}
 	zone := map[string]string{"zone": "west"}
-	role := domain.Role{ID: "rol-move", AccountID: "acc-move", Rules: domain.Rules{
+	role := domain.Role{ID: "rol-move------------", AccountID: "acc-move------------", Rules: domain.Rules{
 		{Module: "registry", Resources: []string{"registries"}, Verbs: []string{"update"}, MatchLabels: rootFilter,
 			Children: []domain.Rule{{Resources: []string{"repositories"}, Verbs: []string{"get"}, MatchLabels: childFilter}}},
 		{Module: "registry", Resources: []string{"registries"}, Verbs: []string{"get"}, MatchLabels: zone},
@@ -86,7 +86,7 @@ func TestAccessLabelMoveDefinitionCandidatesUseProposedOwnersAndCopies(t *testin
 	require.NotContains(t, old, domain.ResourceRef{Type: repo, ID: "child-of-partial"})
 
 	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceMirror, typ: repo, id: "child-of-partial"}, map[string]any{
-		"object_type": repo, "object_id": "child-of-partial", "parent_account_id": "acc-other", "access_labels": childFilter,
+		"object_type": repo, "object_id": "child-of-partial", "parent_account_id": "acc-other-----------", "access_labels": childFilter,
 	})
 	_, err = p.captureAccessLabelMoveDefinitionCandidates(t.Context(), captured, scope, old)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)

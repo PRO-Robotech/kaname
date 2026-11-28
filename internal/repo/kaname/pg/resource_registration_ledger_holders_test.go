@@ -17,7 +17,7 @@ import (
 func TestInitialRegistrationLedgerHoldersKeepIndependentCarriers(t *testing.T) {
 	p := initialRegistrationCaptureFixture(t)
 	parents := p.parents
-	const account = "acc-next"
+	const account = "acc-next------------"
 	actor := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "same-id"}
 	tuple := domain.MembershipTuple{User: "service_account:same-id", Relation: "fga_writer", Object: "account:" + account}
 	key := resourceSourceKey{kind: resourceSourceFactLedgerHolders, typ: "account", id: account}
@@ -35,8 +35,8 @@ func TestInitialRegistrationLedgerHoldersKeepIndependentCarriers(t *testing.T) {
 			map[string]any{"binding_id": id, "subject_type": typ, "subject_id": actor.ID, "ordinal": 0})
 	}
 	seed("acb-active", actor.Type, "ACTIVE")
-	seed("acb-other", domain.SubjectTypeUser, "REVOKED")
-	parentCaptureRows(t, parents, key, row("acb-active"), row("acb-other"))
+	seed("acb-other-----------", domain.SubjectTypeUser, "REVOKED")
+	parentCaptureRows(t, parents, key, row("acb-active"), row("acb-other-----------"))
 
 	capture, err := p.captureInitialRegistrationLabels(context.Background())
 	require.NoError(t, err)
@@ -48,11 +48,11 @@ func TestInitialRegistrationLedgerHoldersKeepIndependentCarriers(t *testing.T) {
 		byID[holder.binding.ID] = holder
 	}
 	require.Equal(t, actor, byID["acb-active"].recipient)
-	require.Equal(t, domain.AccessBindingStatusRevoked, byID["acb-other"].binding.Status)
-	require.Zero(t, byID["acb-other"].recipient, "an equal ID with a different subject type is not a match")
+	require.Equal(t, domain.AccessBindingStatusRevoked, byID["acb-other-----------"].binding.Status)
+	require.Zero(t, byID["acb-other-----------"].recipient, "an equal ID with a different subject type is not a match")
 
 	t.Run("member holder survives an empty current membership", func(t *testing.T) {
-		member := row("acb-other")
+		member := row("acb-other-----------")
 		member["source"] = "member"
 		member["member_object_type"] = "iam.account"
 		member["member_object_id"] = account
@@ -79,7 +79,7 @@ func TestInitialRegistrationLedgerHoldersKeepIndependentCarriers(t *testing.T) {
 		malformed := row("acb-active")
 		malformed["source"] = "member"
 		malformed["member_object_type"] = "iam.account"
-		malformed["member_object_id"] = "acc-other"
+		malformed["member_object_id"] = "acc-other-----------"
 		parentCaptureRows(t, parents, key, malformed)
 		capture, err := p.captureInitialRegistrationLabels(context.Background())
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
@@ -88,10 +88,10 @@ func TestInitialRegistrationLedgerHoldersKeepIndependentCarriers(t *testing.T) {
 }
 
 func TestInitialRegistrationRelationHoldersKeepTypedFoldAndLifecycle(t *testing.T) {
-	const account = "acc-next"
+	const account = "acc-next------------"
 	expiry := time.Date(2026, time.November, 26, 1, 0, 0, 0, time.UTC)
 	fact := resourceSourceRow{value: []byte(`{
-		"object_type":"account","object_id":"acc-next","relation":"fga_writer",
+		"object_type":"account","object_id":"acc-next------------","relation":"fga_writer",
 		"subject":"service_account:same-id","condition_name":"","condition_params":{}
 	}`)}
 	held := func(id, user string, typ domain.SubjectType) initialRegistrationLedgerHolder {

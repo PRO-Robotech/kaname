@@ -79,8 +79,8 @@ func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t 
 	deletedActor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(deletedUser)}
 	reads := []kaname.SemanticReadIntent{}
 	for _, subject := range []domain.Subject{actor, saActor,
-		{Type: domain.SubjectTypeUser, ID: "usr-provenance-absent"},
-		{Type: domain.SubjectTypeServiceAccount, ID: "sva-provenance-absent"},
+		{Type: domain.SubjectTypeUser, ID: "usr-provenance-absen"},
+		{Type: domain.SubjectTypeServiceAccount, ID: "sva-provenance-absen"},
 		{Type: domain.SubjectTypeUser, ID: domain.SubjectID(standalone.ID)}, deletedActor} {
 		reads = append(reads, kaname.SemanticReadIntent{Actor: subject, Native: []kaname.SemanticNativeQuestion{{Relation: publicReadRelation, Object: publicReadObject(id)}}})
 	}
@@ -182,8 +182,8 @@ func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t 
 		require.False(t, allowed)
 	}
 	absent(saActor)
-	absent(domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-provenance-absent"})
-	absent(domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-provenance-absent"})
+	absent(domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-provenance-absen"})
+	absent(domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-provenance-absen"})
 	// Положительная коллизия теперь содержит ОБЕ реальные строки, а не phantom SA.
 	_, err = w.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{ID: domain.ServiceAccountID(actor.ID), AccountID: domain.AccountID(scene.Account), Name: "provenance-collision", CreatedBy: actor})
 	require.NoError(t, err)

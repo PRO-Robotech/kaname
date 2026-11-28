@@ -123,7 +123,7 @@ func BindingCapturedGroupDifferentialForTest(t *testing.T, ctx context.Context, 
 			require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 			_, err = captured.CurrentMembersForObject(ctx, binding, "iam.account", id)
 			require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
-			_, err = captured.LedgerTuplesForMember(ctx, binding, reconcile.MemberCoord{ObjectType: coord.ObjectType, ObjectID: "grp_wrong"})
+			_, err = captured.LedgerTuplesForMember(ctx, binding, reconcile.MemberCoord{ObjectType: coord.ObjectType, ObjectID: "grp_wrong-----------"})
 			require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 			_, _, _, err = sequence.captureGroup(ctx, legacy, "")
 			require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
@@ -152,7 +152,7 @@ func BindingCapturedGroupDifferentialForTest(t *testing.T, ctx context.Context, 
 				func(row *resourceSourceRow) {
 					var value map[string]any
 					require.NoError(t, json.Unmarshal(row.value, &value))
-					value["object_id"] = "grp_wrong"
+					value["object_id"] = "grp_wrong-----------"
 					row.value, err = json.Marshal(value)
 					require.NoError(t, err)
 					var envelope []json.RawMessage

@@ -43,7 +43,7 @@ func TestAccessLabelMoveReplayChecksEmptyPredicateAndExactRequest(t *testing.T) 
 	source, rr, _ := resourceSourceFixture(t)
 	p, err := newResourceParentCapture(rr, source)
 	require.NoError(t, err)
-	role := domain.Role{ID: "rol-replay", AccountID: "acc-replay", ResourceVersion: "29", Rules: domain.Rules{{
+	role := domain.Role{ID: "rol-replay----------", AccountID: "acc-replay----------", ResourceVersion: "29", Rules: domain.Rules{{
 		Module: "registry", Resources: []string{"registries"}, Verbs: []string{"get"},
 		MatchLabels: map[string]string{"team": "red"},
 	}}}
@@ -96,7 +96,7 @@ func TestAccessLabelMoveReplayChecksEmptyPredicateAndExactRequest(t *testing.T) 
 	require.Zero(t, rc.predicateReads)
 
 	req.Role.Rules = after
-	req.Role.AccountID = "acc-alien"
+	req.Role.AccountID = "acc-alien-----------"
 	require.ErrorIs(t, recheck(), kaname.ErrSourceUnconfirmed, "подмена владельца")
 	require.Zero(t, rc.predicateReads)
 	req.Role.AccountID = role.AccountID

@@ -282,7 +282,7 @@ func TestGroupLifecycleParticipantRollbackClosedAndIndependentAccounts(t *testin
 	engine, err := p.NewGroupObjectReconciler(slog.Default())
 	require.NoError(t, err)
 	require.Error(t, engine.ReconcileObject(r.ctx, "iam.group", string(g.ID)))
-	require.Error(t, engine.ReconcileBinding(r.ctx, domain.AccessBindingID("acb-no-whole-scan")))
+	require.Error(t, engine.ReconcileBinding(r.ctx, domain.AccessBindingID("acb-no-whole-scan---")))
 	authorityWaitReleased(t, r.runtime)
 }
 

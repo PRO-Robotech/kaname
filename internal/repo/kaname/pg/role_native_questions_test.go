@@ -80,7 +80,7 @@ func roleQuestionFixture(n int) *roleQuestionTx {
 	return tx
 }
 func roleQuestionRequest() roleNativeRequest {
-	return roleNativeRequest{role: domain.Role{ID: "rol_target", AccountID: "acc_home", Rules: domain.Rules{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"bind"}, ResourceNames: []string{"rol_reference"}}}}, content: true}
+	return roleNativeRequest{role: domain.Role{ID: "rol_target----------", AccountID: "acc_home------------", Rules: domain.Rules{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"bind"}, ResourceNames: []string{"rol_reference"}}}}, content: true}
 }
 func TestRoleNativeQuestionsFullCarrierTailAndMethodReferences(t *testing.T) {
 	for _, size := range []int{255, 256, 257} {
@@ -91,12 +91,12 @@ func TestRoleNativeQuestionsFullCarrierTailAndMethodReferences(t *testing.T) {
 			require.Equal(t, size, rows)
 			require.Equal(t, 1+size/256, tx.calls)
 			for _, root := range []nativePolicyQuestion{
-				{"user:usr_native", "system_admin", "cluster", domain.ClusterSingletonID},
-				{"user:usr_native", "admin", "account", "acc_home"},
-				{"user:usr_native", "v_update", "iam_role", "rol_target"},
-				{"user:usr_native", "viewer", "iam_role", "rol_reference"},
-				{"user:usr_native", "v_list", "iam_role", "rol_reference"},
-				{"user:usr_native", "admin", "account", fmt.Sprintf("acc_%04d", size-1)},
+				{"user:usr_native----------", "system_admin", "cluster", domain.ClusterSingletonID},
+				{"user:usr_native----------", "admin", "account", "acc_home------------"},
+				{"user:usr_native----------", "v_update", "iam_role", "rol_target----------"},
+				{"user:usr_native----------", "viewer", "iam_role", "rol_reference"},
+				{"user:usr_native----------", "v_list", "iam_role", "rol_reference"},
+				{"user:usr_native----------", "admin", "account", fmt.Sprintf("acc_%04d", size-1)},
 			} {
 				require.Contains(t, q.roots, root)
 			}
@@ -144,10 +144,10 @@ func TestRoleNativeQuestionsExplicitMetadataProjectSystemAndNoScope(t *testing.T
 		typ      string
 		failure  bool
 	}{
-		{name: "account_create", role: domain.Role{AccountID: "acc_home"}, create: true, object: "acc_home", relation: "editor", typ: "account"},
-		{name: "project_create", role: domain.Role{ProjectID: "prj_home"}, create: true, object: "prj_home", relation: "editor", typ: "project"},
-		{name: "system_update", role: domain.Role{ID: "rol_system", IsSystem: true, ClusterID: domain.ClusterID(domain.ClusterSingletonID)}, object: "rol_system", relation: "v_update", typ: "iam_role"},
-		{name: "no_scope", role: domain.Role{ID: "rol_bad"}, failure: true},
+		{name: "account_create", role: domain.Role{AccountID: "acc_home------------"}, create: true, object: "acc_home------------", relation: "editor", typ: "account"},
+		{name: "project_create", role: domain.Role{ProjectID: "prj_home------------"}, create: true, object: "prj_home------------", relation: "editor", typ: "project"},
+		{name: "system_update", role: domain.Role{ID: "rol_system----------", IsSystem: true, ClusterID: domain.ClusterID(domain.ClusterSingletonID)}, object: "rol_system----------", relation: "v_update", typ: "iam_role"},
+		{name: "no_scope", role: domain.Role{ID: "rol_bad-------------"}, failure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx := roleQuestionFixture(257)
@@ -157,7 +157,7 @@ func TestRoleNativeQuestionsExplicitMetadataProjectSystemAndNoScope(t *testing.T
 				require.Nil(t, q)
 			} else {
 				require.NoError(t, err)
-				require.Contains(t, q.roots, nativePolicyQuestion{"user:usr_native", tc.relation, tc.typ, tc.object})
+				require.Contains(t, q.roots, nativePolicyQuestion{"user:usr_native----------", tc.relation, tc.typ, tc.object})
 			}
 			require.Zero(t, rows)
 			require.Zero(t, tx.calls)

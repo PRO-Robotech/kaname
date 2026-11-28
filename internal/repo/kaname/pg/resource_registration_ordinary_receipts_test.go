@@ -19,8 +19,8 @@ func TestOrdinaryRegistrationReceiptsRequireActualScopesAndRetirementOrder(t *te
 	receipt := registrationProgramReceipt{
 		registrationProgramCoordinate: coordinate,
 		Kind:                          domain.RegistrationOwnerReceipt, Module: "registry", CatalogType: root.Type,
-		Relation: "owner", SubjectType: domain.SubjectTypeUser, SubjectID: "usr_target",
-		Scopes: []domain.ContainerScope{{Registered: true, AccountID: "acc_a", ProjectID: "prj_a"}},
+		Relation: "owner", SubjectType: domain.SubjectTypeUser, SubjectID: "usr_target----------",
+		Scopes: []domain.ContainerScope{{Registered: true, AccountID: "acc_a---------------", ProjectID: "prj_a---------------"}},
 		Active: &active, Versionless: &versionless, Invalidation: &invalidation, Version: registrationBeforeVersion, Receipt: 1,
 	}
 	census := ordinaryRegistrationEffectCensus{work: granteffect.NewProofBudget()}
@@ -35,19 +35,19 @@ func TestOrdinaryRegistrationReceiptsRequireActualScopesAndRetirementOrder(t *te
 	require.NoError(t, err)
 	require.Len(t, grants, 1)
 	for source := range grants {
-		require.Equal(t, domain.ScopeAnchor{Type: "project", ID: "prj_a"}, source.scope)
+		require.Equal(t, domain.ScopeAnchor{Type: "project", ID: "prj_a---------------"}, source.scope)
 		require.Equal(t, receipt.SubjectID, source.source.Recipient.ID)
 	}
 
 	state.retirements = []registrationReceiptRetirement{{
-		registrationProgramCoordinate: coordinate, Relation: "owner", Subject: "user:usr_target", Through: registrationBeforeVersion,
+		registrationProgramCoordinate: coordinate, Relation: "owner", Subject: "user:usr_target----------", Through: registrationBeforeVersion,
 	}}
 	grants, err = census.externalRegistrationGrants(state)
 	require.NoError(t, err)
 	require.Empty(t, grants)
 
 	state.retirements = nil
-	state.scopes[0].Account = "acc_other"
+	state.scopes[0].Account = "acc_other-----------"
 	_, err = census.externalRegistrationGrants(state)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 }

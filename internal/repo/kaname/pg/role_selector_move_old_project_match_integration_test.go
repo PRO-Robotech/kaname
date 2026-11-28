@@ -12,10 +12,10 @@ import (
 
 func TestRoleSelectorMoveOldProjectMatchUsesWholeChildAndOwner(t *testing.T) {
 	r, _ := writerProtocolRigBeforePreparation(t)
-	const rules = `[{"module":"iam","resources":["account"],"verbs":["get"],"resource_names":["acc-graph"],
+	const rules = `[{"module":"iam","resources":["account"],"verbs":["get"],"resource_names":["acc-graph-----------"],
 		"children":[{"resources":["project"],"verbs":["get"],"match_labels":{"team":"blue","stage":"prod"}}]}]`
-	const account = `{"id":"acc-graph","labels":{},"access_labels":{}}`
-	const mirror = `{"object_type":"iam.project","object_id":"prj-child","parent_account_id":"acc-graph","parent_project_id":"",
+	const account = `{"id":"acc-graph-----------","labels":{},"access_labels":{}}`
+	const mirror = `{"object_type":"iam.project","object_id":"prj-child-----------","parent_account_id":"acc-graph-----------","parent_project_id":"",
 		"labels":{"team":"blue","stage":"prod","excluded":"value"}}`
 	for _, test := range []struct {
 		name   string
@@ -24,16 +24,16 @@ func TestRoleSelectorMoveOldProjectMatchUsesWholeChildAndOwner(t *testing.T) {
 		mirror string
 		match  bool
 	}{
-		{"контейнер в конечной цели", `["account","acc-graph"]`, `{"resources":[{"type":"iam.account","id":"acc-graph"}]}`, mirror, true},
-		{"цель называет ребёнка", `["account","acc-graph"]`, `{"resources":[{"type":"iam.project","id":"prj-child"}]}`, mirror, false},
+		{"контейнер в конечной цели", `["account","acc-graph-----------"]`, `{"resources":[{"type":"iam.account","id":"acc-graph-----------"}]}`, mirror, true},
+		{"цель называет ребёнка", `["account","acc-graph-----------"]`, `{"resources":[{"type":"iam.project","id":"prj-child-----------"}]}`, mirror, false},
 		{"контейнер вне области", `["account","acc-foreign"]`, `{"allInScope":true}`, mirror, false},
-		{"частичное совпадение", `["account","acc-graph"]`, `{"allInScope":true}`,
-			`{"object_type":"iam.project","object_id":"prj-child","parent_account_id":"acc-graph","parent_project_id":"","labels":{"team":"blue"}}`, false},
+		{"частичное совпадение", `["account","acc-graph-----------"]`, `{"allInScope":true}`,
+			`{"object_type":"iam.project","object_id":"prj-child-----------","parent_account_id":"acc-graph-----------","parent_project_id":"","labels":{"team":"blue"}}`, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var pairs []byte
 			err := r.admin.QueryRow(r.ctx, `SELECT kaname._authority_role_move_old_project_match_v1(
-				$1::jsonb,0,0,$2::jsonb,$3::jsonb,$4::jsonb,$5::jsonb,'prj-child','acc-graph')`,
+				$1::jsonb,0,0,$2::jsonb,$3::jsonb,$4::jsonb,$5::jsonb,'prj-child-----------','acc-graph-----------')`,
 				rules, test.scope, test.target, account, test.mirror).Scan(&pairs)
 			require.NoError(t, err)
 			if test.match {
@@ -45,8 +45,8 @@ func TestRoleSelectorMoveOldProjectMatchUsesWholeChildAndOwner(t *testing.T) {
 	}
 	var pairs []byte
 	err := r.admin.QueryRow(r.ctx, `SELECT kaname._authority_role_move_old_project_match_v1(
-		$1::jsonb,0,-1,'["account","acc-graph"]'::jsonb,'{"allInScope":true}'::jsonb,
-		$2::jsonb,$3::jsonb,'prj-child','acc-graph')`, rules, account, mirror).Scan(&pairs)
+		$1::jsonb,0,-1,'["account","acc-graph-----------"]'::jsonb,'{"allInScope":true}'::jsonb,
+		$2::jsonb,$3::jsonb,'prj-child-----------','acc-graph-----------')`, rules, account, mirror).Scan(&pairs)
 	var pgErr *pgconn.PgError
 	require.ErrorAs(t, err, &pgErr)
 	require.Equal(t, "42501", pgErr.Code)
@@ -81,27 +81,27 @@ func TestRoleSelectorMoveProjectCopyPairsFollowEligibleBindings(t *testing.T) {
 func TestRoleSelectorMoveProjectCopyDerivesAllMatchingHolders(t *testing.T) {
 	r, _ := writerProtocolRigBeforePreparation(t)
 	const graph = `{
-		"project_id":"prj-child","native":["1","(0,1)",{"account_id":"acc-a"}],
-		"graph":{"present":true,"current_accounts":["acc-a"],"current_project":"",
-			"projection":{"object_type":"iam.project","object_id":"prj-child","parent_account_id":"acc-a",
+		"project_id":"prj-child-----------","native":["1","(0,1)",{"account_id":"acc-a---------------"}],
+		"graph":{"present":true,"current_accounts":["acc-a---------------"],"current_project":"",
+			"projection":{"object_type":"iam.project","object_id":"prj-child-----------","parent_account_id":"acc-a---------------",
 				"parent_project_id":"","labels":{"stage":"mirror","team":"blue"}},
 			"ancestors":[
-				{"object_type":"iam.account","object_id":"acc-a","present":true,
-					"projection":{"id":"acc-a","labels":{},"access_labels":{}}},
-				{"object_type":"iam.account","object_id":"acc-b","present":true,
-					"projection":{"id":"acc-b","labels":{},"access_labels":{}}}
+				{"object_type":"iam.account","object_id":"acc-a---------------","present":true,
+					"projection":{"id":"acc-a---------------","labels":{},"access_labels":{}}},
+				{"object_type":"iam.account","object_id":"acc-b---------------","present":true,
+					"projection":{"id":"acc-b---------------","labels":{},"access_labels":{}}}
 			]}}`
 	const role = `{
-		"live":true,"is_system":false,"account_id":"acc-a",
-		"rules":[{"module":"iam","resources":["account"],"verbs":["get"],"resource_names":["acc-a"],
+		"live":true,"is_system":false,"account_id":"acc-a---------------",
+		"rules":[{"module":"iam","resources":["account"],"verbs":["get"],"resource_names":["acc-a---------------"],
 			"children":[{"resources":["project"],"verbs":["get"],"match_labels":{"stage":"mirror","team":"blue"}}]}]
 	}`
 	const holders = `{
-		"b-active":{"class":"ACTIVE","scope":["account","acc-a"],"target":{"resources":[{"type":"iam.account","id":"acc-a"}]}},
+		"b-active":{"class":"ACTIVE","scope":["account","acc-a---------------"],"target":{"resources":[{"type":"iam.account","id":"acc-a---------------"}]}},
 		"b-backup":{"class":"PENDING","scope":["cluster","cluster_root"],"target":{"allInScope":true}},
-		"b-other-owner":{"class":"ACTIVE","scope":["cluster","cluster_root"],"target":{"resources":[{"type":"iam.account","id":"acc-b"}]}},
-		"b-other-scope":{"class":"ACTIVE","scope":["account","acc-b"],"target":{"allInScope":true}},
-		"b-child-target":{"class":"ACTIVE","scope":["account","acc-a"],"target":{"resources":[{"type":"iam.project","id":"prj-child"}]}}
+		"b-other-owner":{"class":"ACTIVE","scope":["cluster","cluster_root"],"target":{"resources":[{"type":"iam.account","id":"acc-b---------------"}]}},
+		"b-other-scope":{"class":"ACTIVE","scope":["account","acc-b---------------"],"target":{"allInScope":true}},
+		"b-child-target":{"class":"ACTIVE","scope":["account","acc-a---------------"],"target":{"resources":[{"type":"iam.project","id":"prj-child-----------"}]}}
 	}`
 	const moves = `[{"rule_index":0,"child_index":0}]`
 	const positions = `SELECT kaname._authority_role_move_project_copy_support_v1(

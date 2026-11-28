@@ -16,7 +16,7 @@ import (
 
 func TestAccessLabelMoveDefinitionTargetsUseHeldAccountAndProject(t *testing.T) {
 	const typ = "registry.registries"
-	role := domain.Role{ID: "rol-move", AccountID: "acc-move", Rules: domain.Rules{{
+	role := domain.Role{ID: "rol-move------------", AccountID: "acc-move------------", Rules: domain.Rules{{
 		Module: "registry", Resources: []string{"registries"}, Verbs: []string{"get"},
 		MatchLabels: map[string]string{"team": "red"},
 	}}}
@@ -43,7 +43,7 @@ func TestAccessLabelMoveDefinitionTargetsUseHeldAccountAndProject(t *testing.T) 
 	require.Equal(t, 9, args[1])
 
 	const id = "target"
-	project := resourceSourceKey{kind: resourceSourceProject, typ: "project", id: "prj-move"}
+	project := resourceSourceKey{kind: resourceSourceProject, typ: "project", id: "prj-move------------"}
 	parentCaptureRows(t, p, key, map[string]string{"object_type": typ, "object_id": id})
 	parentCaptureRows(t, p, project, map[string]string{"id": project.id, "account_id": scope.ID})
 	mirror := resourceSourceKey{kind: resourceSourceMirror, typ: typ, id: id}
@@ -93,7 +93,7 @@ func TestAccessLabelMoveDefinitionTargetsUseHeldAccountAndProject(t *testing.T) 
 func TestAccessLabelMoveCopyTargetsDoNotWidenAfterClockWait(t *testing.T) {
 	at := time.Unix(1234, 0)
 	expires := at.Add(time.Second)
-	ref := domain.ResourceRef{Type: "iam.project", ID: "prj-target"}
+	ref := domain.ResourceRef{Type: "iam.project", ID: "prj-target----------"}
 	captured := accessLabelSelectorMoveCapture{
 		BindingTargets: accessLabelMoveTargetCensus{{
 			carrier: accessLabelSelectorMoveCarrier{Binding: domain.AccessBinding{

@@ -29,7 +29,7 @@ func (c *bindingBodyCapture) Exec(_ context.Context, sql string, args ...any) (p
 }
 
 func TestBindingCommandBatchBodyMatchesOriginalStores(t *testing.T) {
-	m := domain.TargetMember{BindingID: "ab", RoleID: "role", RuleFP: "rule", ObjectType: "iam.group", ObjectID: "group", VerificationStatus: domain.VerificationActive}
+	m := domain.TargetMember{BindingID: "ab", RoleID: "role----------------", RuleFP: "rule", ObjectType: "iam.group", ObjectID: "group", VerificationStatus: domain.VerificationActive}
 	duplicate, otherRule, otherRole := m, m, m
 	duplicate.VerificationStatus = domain.VerificationRejected
 	otherRule.RuleFP = "other-rule"

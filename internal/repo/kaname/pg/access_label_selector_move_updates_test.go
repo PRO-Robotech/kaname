@@ -23,7 +23,7 @@ func (f moveUpdateChecker) Check(ctx context.Context, subject, relation, object 
 func TestAccessLabelMoveChecksExactObjectUpdates(t *testing.T) {
 	ctx := context.Background()
 	actor := nativeBoundaryActor()
-	project := domain.ResourceRef{Type: "iam.project", ID: "prj_copy"}
+	project := domain.ResourceRef{Type: "iam.project", ID: "prj_copy------------"}
 	repo := domain.ResourceRef{Type: "registry.repo", ID: "repo_copy"}
 	expired := domain.ResourceRef{Type: "registry.repo", ID: "repo_expired"}
 	updates := accessLabelMoveObjectUpdates{project: "project", repo: "reg_repo", expired: "reg_repo"}
@@ -39,21 +39,21 @@ func TestAccessLabelMoveChecksExactObjectUpdates(t *testing.T) {
 	questions, _, err := discoverRoleNativeQuestions(ctx, tx, actor, request, budget)
 	require.NoError(t, err)
 	require.Zero(t, tx.calls, "перенос использует уже прочитанных носителей")
-	require.Contains(t, questions.roots, nativePolicyQuestion{"user:usr_native", "v_update", "iam_role", "rol_target"})
-	require.Contains(t, questions.roots, nativePolicyQuestion{"user:usr_native", "v_update", "project", "prj_copy"})
-	require.Contains(t, questions.roots, nativePolicyQuestion{"user:usr_native", "v_update", "reg_repo", "repo_copy"})
-	require.Contains(t, questions.roots, nativePolicyQuestion{"user:usr_native", "v_update", "reg_repo", "repo_expired"})
+	require.Contains(t, questions.roots, nativePolicyQuestion{"user:usr_native----------", "v_update", "iam_role", "rol_target----------"})
+	require.Contains(t, questions.roots, nativePolicyQuestion{"user:usr_native----------", "v_update", "project", "prj_copy------------"})
+	require.Contains(t, questions.roots, nativePolicyQuestion{"user:usr_native----------", "v_update", "reg_repo", "repo_copy"})
+	require.Contains(t, questions.roots, nativePolicyQuestion{"user:usr_native----------", "v_update", "reg_repo", "repo_expired"})
 
 	var checked []string
 	checker := moveUpdateChecker(func(_ context.Context, subject, relation, object string) (bool, error) {
-		require.Equal(t, "user:usr_native", subject)
+		require.Equal(t, "user:usr_native----------", subject)
 		require.Equal(t, "v_update", relation)
 		checked = append(checked, object)
 		return object != "reg_repo:repo_copy", nil
 	})
 	copies := accessLabelMoveCopies{project: {"team": "red"}, repo: {"team": "red"}}
 	require.ErrorIs(t, updates.require(ctx, checker, actor, copies), iamerr.ErrPermissionDenied)
-	require.Equal(t, []string{"project:prj_copy", "reg_repo:repo_copy"}, checked)
+	require.Equal(t, []string{"project:prj_copy------------", "reg_repo:repo_copy"}, checked)
 
 	unheld := domain.ResourceRef{Type: "other.repo", ID: repo.ID}
 	checked = nil

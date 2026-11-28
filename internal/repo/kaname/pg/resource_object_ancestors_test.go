@@ -17,14 +17,14 @@ func TestResourceObjectAncestorCaptureUsesStoredLiveMirrorProjection(t *testing.
 	parentCaptureObject(t, c, "tag", "tag-a", "", domain.WritePolicy{})
 	c.catalogs["example.tag"] = c.catalogs["tag"]
 	parentCaptureObject(t, c, "item", "item-a", "project-a", domain.WritePolicy{})
-	parentCaptureProject(t, c, "project-a", "account-a")
+	parentCaptureProject(t, c, "project-a", "account-a-----------")
 	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourceMirror, typ: "example.item", id: "item-a"}, map[string]any{"object_type": "example.item", "object_id": "item-a", "parent_project_id": "project-a", "labels": map[string]string{"match": "yes"}})
 	c.catalogs["box"] = &resourceCatalogCapture{input: "box", rows: []resourceCatalogRow{{identity: domain.CatalogTypeIdentity{Dotted: "example.box", ObjectType: "box", Module: "example"}, live: false}}}
 	c.catalogs["project"] = &resourceCatalogCapture{input: "project"}
 	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourceParentEdges, typ: "tag", id: "tag-a"}, map[string]any{"parent_type": "project", "parent_id": "project-a", "depth": 3}, map[string]any{"parent_type": "item", "parent_id": "item-a", "depth": 1}, map[string]any{"parent_type": "box", "parent_id": "box-a", "depth": 2})
 	objects, err := c.captureObjectAncestors(context.Background(), "example.tag", "tag-a", true)
 	require.NoError(t, err)
-	require.Equal(t, []domain.MirrorObject{{ObjectType: "example.item", ObjectID: "item-a", ParentProjectID: "project-a", ParentAccountIDs: []string{"account-a"}, Labels: map[string]string{"match": "yes"}}}, objects)
+	require.Equal(t, []domain.MirrorObject{{ObjectType: "example.item", ObjectID: "item-a", ParentProjectID: "project-a", ParentAccountIDs: []string{"account-a-----------"}, Labels: map[string]string{"match": "yes"}}}, objects)
 	// Retired catalog не порождает mirror read; его отсутствие из результата
 	// подтверждено catalog witness, а не предположением о текущем pointer graph.
 	_, read := c.source.entries[resourceSourceKey{kind: resourceSourceMirror, typ: "example.box", id: "box-a"}]

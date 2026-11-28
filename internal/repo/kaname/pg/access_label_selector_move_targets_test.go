@@ -18,7 +18,7 @@ import (
 func TestAccessLabelMoveBindingTargetsReadOldPredicateWithoutGrants(t *testing.T) {
 	const parentType, childType = "vpc.network", "vpc.subnet"
 	parentLabels, childLabels := map[string]string{"team": "red"}, map[string]string{"stage": "prod"}
-	role := domain.Role{ID: "rol-move", Rules: domain.Rules{{
+	role := domain.Role{ID: "rol-move------------", Rules: domain.Rules{{
 		Module: "vpc", Resources: []string{"network"}, Verbs: []string{"update"}, MatchLabels: parentLabels,
 		Children: []domain.Rule{{Resources: []string{"subnet"}, Verbs: []string{"get"}, MatchLabels: childLabels}},
 	}}}
@@ -43,8 +43,8 @@ func TestAccessLabelMoveBindingTargetsReadOldPredicateWithoutGrants(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := parentCaptureFixture(t)
-			binding := domain.AccessBinding{ID: "acb-move", RoleID: role.ID, Scope: domain.ScopeAccount,
-				ResourceType: "account", ResourceID: "acc-a", Target: tc.target, Status: domain.AccessBindingStatusActive}
+			binding := domain.AccessBinding{ID: "acb-move------------", RoleID: role.ID, Scope: domain.ScopeAccount,
+				ResourceType: "account", ResourceID: "acc-a---------------", Target: tc.target, Status: domain.AccessBindingStatusActive}
 			bs := reconcile.BindingScope{BindingID: binding.ID, RoleID: string(role.ID), Scope: scopeAnchorFor(binding),
 				Target: tc.target, Selectors: sels, Active: true, Subjects: []domain.Subject{{Type: domain.SubjectTypeSystemClass, ID: domain.ClassAnonymous}}}
 			for _, selector := range sels {
@@ -79,15 +79,15 @@ func TestAccessLabelMoveBindingTargetsReadOldPredicateWithoutGrants(t *testing.T
 					map[string]any{"object_type": typ, "object_id": id, "parent_account_id": account, "labels": labels})
 			}
 			for _, id := range tc.parents {
-				account := "acc-a"
+				account := "acc-a---------------"
 				if id == "outside" {
-					account = "acc-b"
+					account = "acc-b---------------"
 				}
 				object(parentType, id, account, parentLabels)
 			}
-			object(childType, "child", "acc-a", childLabels)
-			object(childType, "wrong-label", "acc-a", nil)
-			object(childType, "wrong-account", "acc-b", childLabels)
+			object(childType, "child", "acc-a---------------", childLabels)
+			object(childType, "wrong-label", "acc-a---------------", nil)
+			object(childType, "wrong-account", "acc-b---------------", childLabels)
 			for model, dotted := range map[string]string{"vpc_network": parentType, "vpc_subnet": childType} {
 				catalog := &resourceCatalogCapture{rows: []resourceCatalogRow{{live: true, identity: domain.CatalogTypeIdentity{Dotted: dotted, ObjectType: model}}}}
 				p.catalogs[model], p.catalogs[dotted] = catalog, catalog

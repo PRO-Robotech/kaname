@@ -34,10 +34,10 @@ func TestOrdinaryRegistrationNewRootRequiresHeldAncestorMember(t *testing.T) {
 	require.NoError(t, err)
 	root := domain.ResourceRef{Type: "registry.registries", ID: "reg-new"}
 	rootKey := domain.ScopeAnchor{Type: "registry_registry", ID: root.ID}
-	account := domain.ScopeAnchor{Type: "account", ID: "acc-a"}
+	account := domain.ScopeAnchor{Type: "account", ID: "acc-a---------------"}
 	accountObject := domain.MirrorObject{ObjectType: "iam.account", ObjectID: account.ID, ParentAccountIDs: []string{account.ID}}
 	member := domain.ResourceRef{Type: accountObject.ObjectType, ID: accountObject.ObjectID}
-	project := domain.MirrorObject{ObjectType: "iam.project", ObjectID: "prj-a", ParentAccountIDs: []string{account.ID}}
+	project := domain.MirrorObject{ObjectType: "iam.project", ObjectID: "prj-a---------------", ParentAccountIDs: []string{account.ID}}
 	toProject := authzmodel.EffectHop{From: rootKey.Type, Pointer: "project", To: "project"}
 	toAccount := authzmodel.EffectHop{From: "project", Pointer: "account", To: account.Type}
 	newRoot := granteffect.ResourceRegistrationImage{
@@ -53,9 +53,9 @@ func TestOrdinaryRegistrationNewRootRequiresHeldAncestorMember(t *testing.T) {
 	at := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 	recipient := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "svc-fixture"}
 	rules := domain.Rules{{Module: "iam", Resources: []string{"account"}, Verbs: []string{"*"}}}
-	role := domain.Role{ID: "rol-scoped", Rules: rules, Lifecycle: domain.RoleLifecycle{State: domain.RoleLifecycleDeclared}}
+	role := domain.Role{ID: "rol-scoped----------", Rules: rules, Lifecycle: domain.RoleLifecycle{State: domain.RoleLifecycleDeclared}}
 	binding := domain.AccessBinding{
-		ID: "acb-scoped", RoleID: role.ID, Subjects: []domain.Subject{recipient},
+		ID: "acb-scoped----------", RoleID: role.ID, Subjects: []domain.Subject{recipient},
 		Scope: domain.ScopeAccount, ResourceType: "account", ResourceID: account.ID,
 		Target: domain.AccessTarget{AllInScope: true}, Status: domain.AccessBindingStatusActive,
 	}

@@ -41,9 +41,9 @@ func resourceRegistrationPrepareFixture(t *testing.T) (*resourceParentCapture, *
 	c.tx = tx
 	c.source.stageTX = tx
 	parentCaptureObject(t, c, "object", "key", "project-old", domain.WritePolicy{Pointers: []domain.ParentPointer{{Name: "parent", Type: "project"}}})
-	parentCaptureProject(t, c, "project-old", "account-old")
+	parentCaptureProject(t, c, "project-old", "account-old---------")
 	parentCaptureProject(t, c, "project-new", "account-new")
-	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourceRegistrationScopes, typ: "object", id: "key"}, map[string]any{"project_id": "project-old", "account_id": "account-old"})
+	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourceRegistrationScopes, typ: "object", id: "key"}, map[string]any{"project_id": "project-old", "account_id": "account-old---------"})
 	module := resourceModuleIdentity{serviceName: "example", catalogModule: "example", actor: authzguard.ServiceAccountIDForService("example")}
 	in := kaname.ResourceDecisionIntent{Action: kaname.ResourceDecisionRegister, Tuple: service.RelationTuple{User: "project:project-new", Relation: "parent", Object: "object:key"}, Mirror: service.ResourceMirrorRow{ObjectType: "object", ObjectID: "key"}}
 	return c, tx, module, in
@@ -54,8 +54,8 @@ func TestResourceRegistrationPrepareRequiresBothOwnersWithoutActorHome(t *testin
 	require.NoError(t, err)
 	fence, err := prepared.footprint.local()
 	require.NoError(t, err)
-	require.Equal(t, []domain.AccountID{"account-new", "account-old"}, fence.registration)
-	require.Equal(t, []domain.AccountID{"account-new", "account-old"}, fence.plan.Accounts)
+	require.Equal(t, []domain.AccountID{"account-new", "account-old---------"}, fence.registration)
+	require.Equal(t, []domain.AccountID{"account-new", "account-old---------"}, fence.plan.Accounts)
 	require.Empty(t, prepared.row.ParentProjectID, "подготовка не дописывает claims из derived scope")
 	require.Empty(t, prepared.row.ParentAccountID)
 	require.Equal(t, "example.object", prepared.row.ObjectType)
@@ -90,7 +90,7 @@ func TestResourceRegistrationPrepareRetiredPolicyCannotRegister(t *testing.T) {
 	in.Action = kaname.ResourceDecisionUnregister
 	prepared, err := prepareResourceRegistration(context.Background(), c, module, in)
 	require.NoError(t, err, "снятие использует сохранённый owner, а не live write policy")
-	require.Equal(t, []domain.ContainerScope{{Registered: true, ProjectID: "project-old", AccountID: "account-old"}}, prepared.oldScopes)
+	require.Equal(t, []domain.ContainerScope{{Registered: true, ProjectID: "project-old", AccountID: "account-old---------"}}, prepared.oldScopes)
 	require.Empty(t, prepared.newScopes)
 }
 func TestResourceRegistrationPrepareUnknownOldScopeDoesNotAuthorizeMove(t *testing.T) {

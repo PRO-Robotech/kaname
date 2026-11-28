@@ -112,7 +112,7 @@ func TestFullWriterContractSameBundleExcludesAlreadyRunningStagedRepo(t *testing
 	current, err := full.ParticipantAuthorityWriter(r.ctx, r.intent(r.a))
 	require.NoError(t, err)
 	lifecycleWriterCleanup(t, current)
-	group := domain.Group{ID: "grp-full-contract", AccountID: domain.AccountID(r.a), Name: "full-contract"}
+	group := domain.Group{ID: "grp-full-contract---", AccountID: domain.AccountID(r.a), Name: "full-contract"}
 	_, err = current.GroupsW().Insert(r.ctx, group)
 	require.NoError(t, err)
 	require.NoError(t, current.Commit(r.ctx))

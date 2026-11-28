@@ -25,7 +25,7 @@ func TestAccessLabelMoveRetainedSourcesCaptureExactOutputsAndUntouchedCarrier(t 
 	for _, name := range []string{"cluster", "iam.cluster"} {
 		p.catalogs[name] = &resourceCatalogCapture{input: name}
 	}
-	const id = "acb-untouched"
+	const id = "acb-untouched-------"
 	const role = "rol-untouched"
 	key := func(kind resourceSourceKind, typ, id string) resourceSourceKey {
 		return resourceSourceKey{kind: kind, typ: typ, id: id}

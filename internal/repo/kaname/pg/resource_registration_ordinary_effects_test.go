@@ -37,13 +37,13 @@ func TestOrdinaryRegistrationAbsentGrantDestinationRequiresHeldOwner(t *testing.
 	next.Ancestors[1].Path = []authzmodel.EffectHop{toAccount}
 	require.Empty(t, registrationDestinationAccounts(next, program.After.Scopes))
 	next.Ancestors[1].Path = []authzmodel.EffectHop{toProject, toAccount}
-	next.Ancestors[0].Object.ParentAccountIDs = []string{"acc_other"}
+	next.Ancestors[0].Object.ParentAccountIDs = []string{"acc_other-----------"}
 	require.Empty(t, registrationDestinationAccounts(next, program.After.Scopes))
 	next.Ancestors[0].Object.ParentAccountIDs = []string{account.ID}
-	next.Object.ParentProjectID = "prj_other"
+	next.Object.ParentProjectID = "prj_other-----------"
 	require.Empty(t, registrationDestinationAccounts(next, program.After.Scopes))
 	next.Object.ParentProjectID = ""
-	next.Object.ParentAccountIDs = []string{"acc_other"}
+	next.Object.ParentAccountIDs = []string{"acc_other-----------"}
 	require.Empty(t, registrationDestinationAccounts(next, program.After.Scopes))
 }
 
@@ -53,7 +53,7 @@ func TestOrdinaryRegistrationGrantRequiresAbsentOrSameScopeOld(t *testing.T) {
 	program.Before.Mirror = json.RawMessage("null")
 	require.True(t, program.absentGrantDestinationEligible())
 
-	program.Before.Scopes[0].Account = "acc_other"
+	program.Before.Scopes[0].Account = "acc_other-----------"
 	require.False(t, program.absentGrantDestinationEligible())
 	program.Before.Scopes = []registrationProgramScope{}
 	require.False(t, program.absentGrantDestinationEligible(), "an unexplained prior source is not first registration")
@@ -74,7 +74,7 @@ func TestOrdinaryRegistrationDeduplicatesOnlyCoveredRolelessClusterHolder(t *tes
 	holder := initialRegistrationRelationGrant{
 		source: granteffect.Direct{
 			ObjectType: "cluster", ObjectID: domain.ClusterSingletonID, Relation: "system_admin",
-			Recipient: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_admin"},
+			Recipient: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_admin-----------"},
 		},
 		binding: domain.AccessBinding{Status: domain.AccessBindingStatusActive, ExpiresAt: &until},
 		folded:  true,
@@ -86,8 +86,8 @@ func TestOrdinaryRegistrationDeduplicatesOnlyCoveredRolelessClusterHolder(t *tes
 		name string
 		edit func(*initialRegistrationRelationGrant)
 	}{
-		{"different recipient", func(g *initialRegistrationRelationGrant) { g.source.Recipient.ID = "usr_other" }},
-		{"authored role", func(g *initialRegistrationRelationGrant) { g.binding.RoleID = "rol_authored" }},
+		{"different recipient", func(g *initialRegistrationRelationGrant) { g.source.Recipient.ID = "usr_other-----------" }},
+		{"authored role", func(g *initialRegistrationRelationGrant) { g.binding.RoleID = "rol_authored--------" }},
 		{"conditional", func(g *initialRegistrationRelationGrant) { g.source.Condition.Name = "expires_at" }},
 		{"not folded", func(g *initialRegistrationRelationGrant) { g.folded = false }},
 		{"not emitted", func(g *initialRegistrationRelationGrant) { g.emitted = false }},

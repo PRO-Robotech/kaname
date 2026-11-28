@@ -31,7 +31,7 @@ func TestAccessLabelMoveCopiesFromSelectedProjectProjection(t *testing.T) {
 	require.NoError(t, err)
 	role := domain.Rules{
 		{Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}, MatchLabels: map[string]string{"team": "direct"}},
-		{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}, ResourceNames: []string{"acc-graph"}, Children: []domain.Rule{
+		{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}, ResourceNames: []string{"acc-graph-----------"}, Children: []domain.Rule{
 			{Resources: []string{"project"}, Verbs: []string{"get"}, MatchLabels: map[string]string{"team": "nested"}},
 		}},
 	}
@@ -41,12 +41,12 @@ func TestAccessLabelMoveCopiesFromSelectedProjectProjection(t *testing.T) {
 		{RuleIndex: 1, ChildIndex: &child, Fingerprint: role[1].Children[0].Fingerprint()},
 	}, domain.PolicyOfRole(false, ""), facts)
 	require.NoError(t, err)
-	ref := domain.ResourceRef{Type: "iam.project", ID: "prj-child"}
-	own := domain.MirrorObject{ObjectType: ref.Type, ObjectID: ref.ID, ParentAccountIDs: []string{"acc-own"},
+	ref := domain.ResourceRef{Type: "iam.project", ID: "prj-child-----------"}
+	own := domain.MirrorObject{ObjectType: ref.Type, ObjectID: ref.ID, ParentAccountIDs: []string{"acc-own-------------"},
 		Labels: map[string]string{"team": "direct"}, AccessLabels: map[string]string{"owner": "kept"}}
-	leaf := domain.MirrorObject{ObjectType: ref.Type, ObjectID: ref.ID, ParentAccountIDs: []string{"acc-graph"},
+	leaf := domain.MirrorObject{ObjectType: ref.Type, ObjectID: ref.ID, ParentAccountIDs: []string{"acc-graph-----------"},
 		Labels: map[string]string{"team": "nested"}, AccessLabels: map[string]string{"team": "stale"}}
-	account := domain.MirrorObject{ObjectType: "iam.account", ObjectID: "acc-graph", ParentAccountIDs: []string{"acc-graph"}}
+	account := domain.MirrorObject{ObjectType: "iam.account", ObjectID: "acc-graph-----------", ParentAccountIDs: []string{"acc-graph-----------"}}
 	graph := accessLabelMoveGraph{Present: true, Object: own, Project: &resourceeffect.ProjectGraphProjection{
 		Object: &leaf, Ancestors: []domain.MirrorObject{account},
 	}}
@@ -92,19 +92,19 @@ func TestAccessLabelMoveCopiesFromSelectedProjectProjection(t *testing.T) {
 		p.catalogs["iam.account"] = &resourceCatalogCapture{rows: []resourceCatalogRow{
 			{identity: domain.CatalogTypeIdentity{Dotted: "iam.account", ObjectType: "account"}, live: true},
 		}}
-		parentCaptureProject(t, p, ref.ID, "acc-own")
+		parentCaptureProject(t, p, ref.ID, "acc-own-------------")
 		parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceIAMObject, typ: ref.Type, id: ref.ID},
-			map[string]any{"id": ref.ID, "account_id": "acc-own", "labels": own.Labels, "access_labels": own.AccessLabels})
+			map[string]any{"id": ref.ID, "account_id": "acc-own-------------", "labels": own.Labels, "access_labels": own.AccessLabels})
 		parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceMirror, typ: ref.Type, id: ref.ID},
-			map[string]any{"object_type": ref.Type, "object_id": ref.ID, "parent_account_id": "acc-graph", "labels": leaf.Labels})
+			map[string]any{"object_type": ref.Type, "object_id": ref.ID, "parent_account_id": "acc-graph-----------", "labels": leaf.Labels})
 		parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceParentEdges, typ: "project", id: ref.ID},
 			resourceObjectParentEdge{Type: "account", ID: account.ObjectID, Depth: 1})
 		parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceIAMObject, typ: account.ObjectType, id: account.ObjectID},
 			map[string]string{"id": account.ObjectID})
 		captured := accessLabelSelectorMoveCapture{
-			Before: domain.Role{ID: "rol-local", AccountID: "acc-graph", Rules: role}, Moves: moves, ProposedRules: proposed,
+			Before: domain.Role{ID: "rol-local-----------", AccountID: "acc-graph-----------", Rules: role}, Moves: moves, ProposedRules: proposed,
 		}
-		scope := reconcile.BindingScope{Scope: domain.ScopeAnchor{Type: "account", ID: "acc-graph"}, Target: domain.AccessTarget{AllInScope: true}}
+		scope := reconcile.BindingScope{Scope: domain.ScopeAnchor{Type: "account", ID: "acc-graph-----------"}, Target: domain.AccessTarget{AllInScope: true}}
 		_, err := p.captureAccessLabelMoveDefinitionCandidates(t.Context(), captured, scope, map[domain.ResourceRef][]int{ref: {1}})
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed, "совпадение зеркала не разрешает запись в аккаунт собственной строки")
 	})

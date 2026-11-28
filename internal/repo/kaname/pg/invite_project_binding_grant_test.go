@@ -15,8 +15,8 @@ import (
 )
 
 func TestInviteProjectBindingPathRequiresCanonicalFoldedAndAdoptedEdges(t *testing.T) {
-	project := domain.ScopeAnchor{Type: "project", ID: "prj-invite"}
-	account := domain.ScopeAnchor{Type: "account", ID: "acc-invite"}
+	project := domain.ScopeAnchor{Type: "project", ID: "prj-invite----------"}
+	account := domain.ScopeAnchor{Type: "account", ID: "acc-invite----------"}
 	cluster := domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}
 	edge := func(from, to domain.ScopeAnchor, depth int) resourceSourceRow {
 		return resourceSourceRow{value: json.RawMessage(fmt.Sprintf(`{"object_type":%q,"object_id":%q,"parent_type":%q,"parent_id":%q,"depth":%d}`, from.Type, from.ID, to.Type, to.ID, depth))}

@@ -135,7 +135,7 @@ func TestMigration0027_TargetMembersRekey(t *testing.T) {
 	acc := seedAccount(t, ctx, repo, "tmrk-acc", owner)
 	prj := seedProject(t, ctx, repo, acc.ID, "tmrk-prj")
 	roleID := seedCustomRoleSQL(t, ctx, pool, acc.ID, "tmrk_role")
-	bindingID := "acb_tmrk_1"
+	bindingID := "acb_tmrk_1----------"
 	_, err = pool.Exec(ctx, bindingset.With(`
 		INSERT INTO kaname.access_bindings (id, subject_type, subject_id, role_id, resource_type, resource_id, status)
 		VALUES ($1, 'user', $2, $3, 'project', $4, 'ACTIVE')`),

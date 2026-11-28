@@ -63,7 +63,7 @@ func TestInitialRegistrationFoldedGrantSources(t *testing.T) {
 						"subject": tc.subject, "condition_name": "", "condition_params": map[string]string{}})
 			}
 			if tc.state != "" {
-				id := "acb-provenance"
+				id := "acb-provenance------"
 				b := map[string]any{"id": id, "role_id": nil, "is_system": true, "granted_relation": "admin", "status": tc.state,
 					"subject_type": "user", "subject_id": "recipient", "resource_type": "account", "resource_id": account,
 					"scope": int(domain.ScopeAccount), "expires_at": tc.expiry, "target": map[string]bool{"allInScope": true}}

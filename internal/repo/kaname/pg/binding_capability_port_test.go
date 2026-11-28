@@ -84,14 +84,14 @@ func capabilityPortStampQuery(t *testing.T, ctx context.Context, proposedID stri
 func capabilityPortTestBinding(id domain.AccessBindingID) domain.AccessBinding {
 	expires := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
 	return domain.AccessBinding{
-		ID: id, SubjectType: domain.SubjectTypeUser, SubjectID: "usr_first",
-		RoleID: "rol_viewer", ResourceType: "project", ResourceID: "prj_scope",
+		ID: id, SubjectType: domain.SubjectTypeUser, SubjectID: "usr_first-----------",
+		RoleID: "rol_viewer----------", ResourceType: "project", ResourceID: "prj_scope-----------",
 		Scope: domain.ScopeProject, Status: "ACTIVE", ExpiresAt: &expires,
 		CreatedAt:          time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC),
-		DeletionProtection: true, DelegationID: "gdl_source",
+		DeletionProtection: true, DelegationID: "gdl_source----------",
 		Subjects: []domain.Subject{
-			{Type: domain.SubjectTypeUser, ID: "usr_first"},
-			{Type: domain.SubjectTypeUser, ID: "usr_second"},
+			{Type: domain.SubjectTypeUser, ID: "usr_first-----------"},
+			{Type: domain.SubjectTypeUser, ID: "usr_second----------"},
 		},
 		Target: domain.AccessTarget{AllInScope: true},
 	}
@@ -175,8 +175,8 @@ func TestBindingCapabilityPortDelegatesLedgerWithoutUpdate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			tuples := []ab.RelationTuple{
-				{User: "user:usr_first", Relation: "viewer", Object: "project:prj_scope"},
-				{User: "project:prj_scope", Relation: "project", Object: "iam_access_binding:ab_created"},
+				{User: "user:usr_first-----------", Relation: "viewer", Object: "project:prj_scope-----------"},
+				{User: "project:prj_scope-----------", Relation: "project", Object: "iam_access_binding:ab_created"},
 			}
 			wantTuples := append([]ab.RelationTuple(nil), tuples...)
 			calls := 0
@@ -233,10 +233,10 @@ func TestInviteBindingCapabilityPortPreparedDelegation(t *testing.T) {
 					var wantErr error
 					switch name {
 					case "different_subjects":
-						input.Subjects[1].ID = "usr_other"
+						input.Subjects[1].ID = "usr_other-----------"
 						wantErr = kaname.ErrInvalidAuthorityFencePlan
 					case "different_scope":
-						input.ResourceID = "prj_other"
+						input.ResourceID = "prj_other-----------"
 						wantErr = kaname.ErrInvalidAuthorityFencePlan
 					case "empty_prepared_id":
 						prepared.binding.ID = ""

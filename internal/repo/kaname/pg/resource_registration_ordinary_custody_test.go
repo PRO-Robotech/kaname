@@ -29,7 +29,7 @@ func TestOrdinaryRegistrationCustodyConfirmsExactPhysicalTransfer(t *testing.T) 
 			p.Before.Mirror = p.After.Mirror
 		},
 		"former root fact": func(_ *ordinaryRegistrationRecipients, p *registrationSemanticProgram) {
-			p.Before.Facts = []registrationProgramFact{{Relation: "project", Subject: "project:prj_a"}}
+			p.Before.Facts = []registrationProgramFact{{Relation: "project", Subject: "project:prj_a---------------"}}
 		},
 		"wrong witness account": func(_ *ordinaryRegistrationRecipients, p *registrationSemanticProgram) {
 			p.WithdrawalCustody.Account = "acc_c"
@@ -79,10 +79,10 @@ func TestOrdinaryRegistrationCustodyUsesCanonicalPathWithOmittedClaims(t *testin
 		Object: domain.MirrorObject{ObjectType: "registry.repository", ObjectID: "r"},
 		Ancestors: []granteffect.RegistrationAncestor{
 			{Path: []authzmodel.EffectHop{project}, Object: domain.MirrorObject{
-				ObjectType: "iam.project", ObjectID: "prj_b", ParentAccountIDs: []string{"acc_b"},
+				ObjectType: "iam.project", ObjectID: "prj_b---------------", ParentAccountIDs: []string{"acc_b---------------"},
 			}},
 			{Path: []authzmodel.EffectHop{project, account}, Object: domain.MirrorObject{
-				ObjectType: "iam.account", ObjectID: "acc_b", ParentAccountIDs: []string{"acc_b"},
+				ObjectType: "iam.account", ObjectID: "acc_b---------------", ParentAccountIDs: []string{"acc_b---------------"},
 			}},
 		},
 	}
@@ -91,17 +91,17 @@ func TestOrdinaryRegistrationCustodyUsesCanonicalPathWithOmittedClaims(t *testin
 	require.Empty(t, image.Object.ParentAccountIDs)
 	require.ErrorIs(t, confirmOrdinaryStoredTopology(nil, image, program, nil), kaname.ErrSourceUnconfirmed)
 
-	image.Ancestors[1].Object.ObjectID = "acc_a"
+	image.Ancestors[1].Object.ObjectID = "acc_a---------------"
 	require.ErrorIs(t, confirmOrdinaryStoredTopology(nil, image, program, program.WithdrawalCustody), kaname.ErrSourceUnconfirmed)
 }
 
 func ordinaryRegistrationCustodyFixture(t *testing.T) (*ordinaryRegistrationRecipients, service.RelationTuple, registrationSemanticProgram) {
 	t.Helper()
 	_, tuple, program := registrationSemanticProgramFixture(t)
-	tuple.Relation, tuple.User = "project", "project:prj_b"
+	tuple.Relation, tuple.User = "project", "project:prj_b---------------"
 	coordinate := registrationProgramCoordinate{Type: "registry_repository", ID: "r"}
-	oldScope := registrationProgramScope{registrationProgramCoordinate: coordinate, Project: "prj_a", Account: "acc_a"}
-	newScope := registrationProgramScope{registrationProgramCoordinate: coordinate, Project: "prj_b", Account: "acc_b"}
+	oldScope := registrationProgramScope{registrationProgramCoordinate: coordinate, Project: "prj_a---------------", Account: "acc_a---------------"}
+	newScope := registrationProgramScope{registrationProgramCoordinate: coordinate, Project: "prj_b---------------", Account: "acc_b---------------"}
 	program.WithdrawalCustody = &registrationWithdrawalCustody{
 		registrationProgramCoordinate: coordinate, Project: oldScope.Project, Account: oldScope.Account, CatalogType: "registry.repository",
 		RemovedVersion: "2026-11-27T00:00:00Z", DeleteThrough: "2026-11-27T00:00:01Z",
@@ -111,7 +111,7 @@ func ordinaryRegistrationCustodyFixture(t *testing.T) (*ordinaryRegistrationReci
 	program.Before.Scopes, program.After.Scopes = []registrationProgramScope{oldScope}, []registrationProgramScope{newScope}
 	program.Before.Facts = []registrationProgramFact{}
 	program.Before.Retirements = []registrationReceiptRetirement{{
-		registrationProgramCoordinate: coordinate, Relation: "project", Subject: "project:prj_a", Through: program.WithdrawalCustody.DeleteThrough,
+		registrationProgramCoordinate: coordinate, Relation: "project", Subject: "project:prj_a---------------", Through: program.WithdrawalCustody.DeleteThrough,
 	}}
 	program.After.Mirror = json.RawMessage(`{"object_type":"registry.repository","object_id":"r","parent_project_id":"","parent_account_id":"","labels":{},"access_labels":{},"source_version":"2026-11-27T00:00:02Z"}`)
 	encode := func(value any) json.RawMessage {
@@ -127,7 +127,7 @@ func ordinaryRegistrationCustodyFixture(t *testing.T) (*ordinaryRegistrationReci
 	}
 	program.FoldImages = []registrationProgramImage{{
 		Table: "relation_fact", Operation: "INSERT", Required: &required, Old: null,
-		New: json.RawMessage(`{"object_type":"registry_repository","object_id":"r","relation":"project","subject":"project:prj_b","condition_name":"","condition_params":{}}`),
+		New: json.RawMessage(`{"object_type":"registry_repository","object_id":"r","relation":"project","subject":"project:prj_b---------------","condition_name":"","condition_params":{}}`),
 	}}
 	key := domain.ScopeAnchor{Type: coordinate.Type, ID: coordinate.ID}
 	source := &resourceSourceCapture{sealed: true, entries: map[resourceSourceKey][]resourceSourceRow{

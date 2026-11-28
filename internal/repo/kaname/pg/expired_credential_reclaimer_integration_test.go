@@ -408,7 +408,7 @@ func TestCredRcl11_RevokingALiveCredentialStillLeavesACutOffRow(t *testing.T) {
 	ctx := context.Background()
 	f := newReclaimFixture(t)
 
-	const id = "uoc_rcm00000000000g01"
+	const id = "uocrcm00000000000g01"
 	f.putUserCred(t, id, 30*24*time.Hour, liveFor(30*24*time.Hour)) // ДЕЙСТВУЕТ
 
 	_, err := f.pool.Exec(ctx, `DELETE FROM kaname.user_oauth_clients WHERE id = $1`, id)
@@ -467,7 +467,7 @@ func TestCredRcl21_CascadedTrustedIssuersAreCountedInTheAuditRow(t *testing.T) {
 	ctx := context.Background()
 	f := newReclaimFixture(t)
 
-	const id = "soc_rcm00000000000j01"
+	const id = "socrcm00000000000j01"
 	f.putSACred(t, id, 90*24*time.Hour, time.Hour)
 	for i, iss := range []string{"https://idp-a.example.invalid", "https://idp-b.example.invalid"} {
 		_, err := f.pool.Exec(ctx, `
@@ -509,7 +509,7 @@ func TestCredRcl10_PlatformRemovalIsAuditedUnderItsOwnEventType(t *testing.T) {
 	ctx := context.Background()
 	f := newReclaimFixture(t)
 
-	const id = "uoc_rcm00000000000k01"
+	const id = "uocrcm00000000000k01"
 	f.putUserCred(t, id, 30*24*time.Hour, time.Hour)
 
 	r := kanamepg.NewExpiredCredentialReclaimer(f.pool, "kaname")

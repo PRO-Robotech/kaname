@@ -14,19 +14,19 @@ import (
 )
 
 func TestUserChildGrantInventoryValidatesNativeAncestorFacts(t *testing.T) {
-	ref := domain.ResourceRef{Type: "project", ID: "prj-a"}
-	object := domain.MirrorObject{ObjectType: "iam.project", ObjectID: ref.ID, ParentAccountIDs: []string{"acc-a"}}
+	ref := domain.ResourceRef{Type: "project", ID: "prj-a---------------"}
+	object := domain.MirrorObject{ObjectType: "iam.project", ObjectID: ref.ID, ParentAccountIDs: []string{"acc-a---------------"}}
 	policy := domain.WritePolicy{Pointers: []domain.ParentPointer{{Name: "account", Type: "account"}}}
-	valid := childInventoryTestFact(t, ref, "account", "account:acc-a", "")
-	want := []childRegistrationNamedEdge{{relation: "account", parent: domain.ResourceRef{Type: "account", ID: "acc-a"}}}
+	valid := childInventoryTestFact(t, ref, "account", "account:acc-a---------------", "")
+	want := []childRegistrationNamedEdge{{relation: "account", parent: domain.ResourceRef{Type: "account", ID: "acc-a---------------"}}}
 	got, err := childRegistrationAncestorPointers(ref, object, policy, []resourceSourceRow{valid})
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 	for _, rows := range [][]resourceSourceRow{
 		{},
-		{childInventoryTestFact(t, ref, "account", "account:acc-b", "")},
-		{childInventoryTestFact(t, ref, "account", "user:acc-a", "")},
-		{childInventoryTestFact(t, ref, "account", "account:acc-a", "fresh")},
+		{childInventoryTestFact(t, ref, "account", "account:acc-b---------------", "")},
+		{childInventoryTestFact(t, ref, "account", "user:acc-a---------------", "")},
+		{childInventoryTestFact(t, ref, "account", "account:acc-a---------------", "fresh")},
 		{valid, valid},
 	} {
 		_, err := childRegistrationAncestorPointers(ref, object, policy, rows)
@@ -35,10 +35,10 @@ func TestUserChildGrantInventoryValidatesNativeAncestorFacts(t *testing.T) {
 }
 
 func TestUserChildGrantInventoryKeepsFactAndHolderEvidenceSeparate(t *testing.T) {
-	ref := domain.ResourceRef{Type: "account", ID: "acc-a"}
+	ref := domain.ResourceRef{Type: "account", ID: "acc-a---------------"}
 	object := domain.MirrorObject{ObjectType: "iam.account", ObjectID: ref.ID}
 	recipient := domain.Subject{Type: domain.SubjectTypeUser, ID: "user-a"}
-	viewer := domain.MembershipTuple{Object: "account:acc-a", Relation: "viewer", User: "user:user-a"}
+	viewer := domain.MembershipTuple{Object: "account:acc-a---------------", Relation: "viewer", User: "user:user-a"}
 	conditional := domain.MembershipTuple{Object: viewer.Object, Relation: "editor", User: viewer.User}
 	facts := make(map[domain.MembershipTuple]bool)
 	rows := []resourceSourceRow{
@@ -48,7 +48,7 @@ func TestUserChildGrantInventoryKeepsFactAndHolderEvidenceSeparate(t *testing.T)
 	require.NoError(t, childRegistrationIndexFacts(ref, rows, facts))
 	require.Equal(t, map[domain.MembershipTuple]bool{viewer: true, conditional: false}, facts)
 	require.ErrorIs(t, childRegistrationIndexFacts(ref, rows[:1], facts), kaname.ErrSourceUnconfirmed)
-	other := domain.ResourceRef{Type: ref.Type, ID: "acc-b"}
+	other := domain.ResourceRef{Type: ref.Type, ID: "acc-b---------------"}
 	require.ErrorIs(t, childRegistrationIndexFacts(other, rows, facts), kaname.ErrSourceUnconfirmed)
 
 	binding := domain.AccessBinding{ID: "ab-a", Status: domain.AccessBindingStatusActive, Scope: domain.ScopeAccount,
@@ -64,7 +64,7 @@ func TestUserChildGrantInventoryKeepsFactAndHolderEvidenceSeparate(t *testing.T)
 	_, err = childRegistrationClassifyHolder(row, object, facts[conditional], true)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 
-	row.binding.RoleID, row.binding.GrantedRelation = "role-a", ""
+	row.binding.RoleID, row.binding.GrantedRelation = "role-a--------------", ""
 	row.role.ID, row.member = row.binding.RoleID, domain.ResourceRef{Type: object.ObjectType, ID: object.ObjectID}
 	got, err = childRegistrationClassifyHolder(row, object, facts[conditional], true)
 	require.NoError(t, err)
@@ -98,23 +98,23 @@ func TestUserChildGrantInventoryReadsServingViewAndAllBindingScopes(t *testing.T
 func TestUserChildCanonicalGrantUsesSelectedServedDestinationAccounts(t *testing.T) {
 	serving := []domain.ResourceRef{
 		{Type: "cluster", ID: domain.ClusterSingletonID},
-		{Type: "project", ID: "prj-a"},
-		{Type: "account", ID: "acc-a"},
-		{Type: "account", ID: "acc-b"},
-		{Type: "account", ID: "acc-unselected"},
+		{Type: "project", ID: "prj-a---------------"},
+		{Type: "account", ID: "acc-a---------------"},
+		{Type: "account", ID: "acc-b---------------"},
+		{Type: "account", ID: "acc-unselected------"},
 	}
 	scopes := []domain.ContainerScope{
-		{Registered: true, ProjectID: "prj-a", AccountID: "acc-a"},
-		{Registered: true, ProjectID: "prj-aa", AccountID: "acc-a"},
-		{Registered: true, AccountID: "acc-b"},
+		{Registered: true, ProjectID: "prj-a---------------", AccountID: "acc-a---------------"},
+		{Registered: true, ProjectID: "prj-aa--------------", AccountID: "acc-a---------------"},
+		{Registered: true, AccountID: "acc-b---------------"},
 	}
 	got, err := childDestinationAccounts(scopes, serving)
 	require.NoError(t, err)
-	require.Equal(t, []domain.ScopeAnchor{{Type: "account", ID: "acc-a"}, {Type: "account", ID: "acc-b"}}, got)
+	require.Equal(t, []domain.ScopeAnchor{{Type: "account", ID: "acc-a---------------"}, {Type: "account", ID: "acc-b---------------"}}, got)
 	for _, unconfirmed := range [][]domain.ContainerScope{
 		nil,
-		{{Registered: true, AccountID: "acc-unserved"}},
-		{{Registered: false, AccountID: "acc-a"}},
+		{{Registered: true, AccountID: "acc-unserved--------"}},
+		{{Registered: false, AccountID: "acc-a---------------"}},
 		{{Registered: true, AccountID: domain.ClusterSingletonID}},
 	} {
 		_, err := childDestinationAccounts(unconfirmed, serving)

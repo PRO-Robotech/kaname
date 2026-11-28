@@ -59,7 +59,7 @@ func TestBindingRecipientPreflightClassifiesOnlyTypedAbsence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx := &principalPreflightTx{rowError: tc.failure}
-			b := domain.AccessBinding{Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "sva-existing-other-type"}}}
+			b := domain.AccessBinding{Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "sva-existing-other-t"}}}
 			err := bindingDecisionPreflight(context.Background(), tx, b, true)
 			require.Equal(t, tc.want, err)
 			require.Equal(t, "SELECT 1 FROM kaname.users WHERE id=$1 FOR KEY SHARE", tx.query)
@@ -142,7 +142,7 @@ func TestPolicyDiscoveryChargesPriorRecipientReadsBeforeSQL(t *testing.T) {
 		t.Run(fmt.Sprint(tc.reads), func(t *testing.T) {
 			tx := &principalPreflightTx{}
 			writers := &GrantPolicyWriters{repo: &Repository{}}
-			_, err := writers.discoverPolicyPlanWithRows(context.Background(), tx, policyWriteRequest{actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-budget"}, nativeQuestions: newNativePolicyQuestions(), consumedReads: tc.reads}, 32)
+			_, err := writers.discoverPolicyPlanWithRows(context.Background(), tx, policyWriteRequest{actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-budget----------"}, nativeQuestions: newNativePolicyQuestions(), consumedReads: tc.reads}, 32)
 			require.ErrorIs(t, err, tc.want)
 			require.Zero(t, tx.queries, "полный prior read budget проверяется до следующего SQL")
 		})

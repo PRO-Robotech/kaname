@@ -18,11 +18,11 @@ func TestAccessLabelMoveCarrierCandidatesExpandNestedFiniteTargetAfterCopy(t *te
 	parent := domain.ResourceRef{Type: parentType, ID: "partial-root"}
 	child := domain.ResourceRef{Type: childType, ID: "new-child"}
 	ledger := domain.ResourceRef{Type: childType, ID: "old-ledger-entry"}
-	account := domain.ResourceRef{Type: "iam.account", ID: "acc-move"}
+	account := domain.ResourceRef{Type: "iam.account", ID: "acc-move------------"}
 	parentLabels := map[string]string{"team": "red", "zone": "west"}
 	zone := map[string]string{"zone": "west"}
 	childLabels := map[string]string{"stage": "prod"}
-	role := domain.Role{ID: "rol-move", AccountID: domain.AccountID(account.ID), Rules: domain.Rules{
+	role := domain.Role{ID: "rol-move------------", AccountID: domain.AccountID(account.ID), Rules: domain.Rules{
 		{Module: "registry", Resources: []string{"registries"}, Verbs: []string{"update"}, MatchLabels: parentLabels,
 			Children: []domain.Rule{{Resources: []string{"repositories"}, Verbs: []string{"get"}, MatchAccessLabels: childLabels}}},
 		{Module: "registry", Resources: []string{"registries"}, Verbs: []string{"get"}, MatchLabels: zone},
@@ -39,8 +39,8 @@ func TestAccessLabelMoveCarrierCandidatesExpandNestedFiniteTargetAfterCopy(t *te
 		t.Run(string(status), func(t *testing.T) {
 			p := parentCaptureFixture(t)
 			target := domain.AccessTarget{Resources: []domain.ResourceRef{parent}}
-			subject := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-move"}
-			binding := domain.AccessBinding{ID: "acb-move", RoleID: role.ID, Scope: domain.ScopeAccount,
+			subject := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-move------------"}
+			binding := domain.AccessBinding{ID: "acb-move------------", RoleID: role.ID, Scope: domain.ScopeAccount,
 				ResourceType: "account", ResourceID: account.ID, Target: target, Status: status, CreatedAt: time.Unix(123456, 0),
 				SubjectType: subject.Type, SubjectID: subject.ID, Subjects: []domain.Subject{subject}}
 			before := reconcile.BindingScope{BindingID: binding.ID, RoleID: string(role.ID), Scope: scopeAnchorFor(binding),

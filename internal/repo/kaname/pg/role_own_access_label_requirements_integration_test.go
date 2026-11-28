@@ -89,7 +89,7 @@ func TestRoleOwnAccessLabelRequirementsUseHeldProjectParent(t *testing.T) {
 
 func TestRoleOwnAccessLabelRetentionProtectsPhysicalOutputs(t *testing.T) {
 	r, _ := writerProtocolRigBeforePreparation(t)
-	const roleID = "rol-own-retention"
+	const roleID = "rol-own-retention---"
 	const query = `WITH image AS (SELECT jsonb_build_object('id',$1::text,'account_id',$2::text,
 		'labels','{}'::jsonb,'rules','[]'::jsonb,'access_labels','{"team":"protected"}'::jsonb) body)
 		SELECT (kaname._authority_role_own_label_retention_hold_v1(body,

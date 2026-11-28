@@ -58,7 +58,7 @@ func TestRoleSelectorMoveBindingNewKeepsRecipientsAndRejectsChangedCensus(t *tes
 	require.NoError(t, err)
 	// Конечная цель называет два проекта. Один выбран именованным правилом,
 	// у второго подтверждается отсутствие родной строки.
-	const pendingTarget = `{"resources":[{"type":"iam.project","id":"prj-named"},{"type":"iam.project","id":"prj-other"}]}`
+	const pendingTarget = `{"resources":[{"type":"iam.project","id":"prj-named"},{"type":"iam.project","id":"prj-other-----------"}]}`
 	_, err = seed.Exec(r.ctx, `UPDATE kaname.access_bindings SET target=$2::jsonb WHERE id=$1`, pending, pendingTarget)
 	require.NoError(t, err)
 	project := ids.NewID("prj")
@@ -74,12 +74,12 @@ func TestRoleSelectorMoveBindingNewKeepsRecipientsAndRejectsChangedCensus(t *tes
 	// Реестр старой координаты сохранён под активной выдачей. Ожидающая
 	// выдача сохраняет собственную историю до активации.
 	_, err = seed.Exec(r.ctx, `INSERT INTO kaname.access_binding_target_members(binding_id,role_id,rule_fp,object_type,object_id,verification_status)
-		VALUES($1,$3,'previous-project','iam.project',$4,'ACTIVE'),($2,$3,'pending-project','iam.project','prj-other','ACTIVE')`,
+		VALUES($1,$3,'previous-project','iam.project',$4,'ACTIVE'),($2,$3,'pending-project','iam.project','prj-other-----------','ACTIVE')`,
 		active, pending, role, project)
 	require.NoError(t, err)
 	_, err = seed.Exec(r.ctx, `INSERT INTO kaname.access_binding_emitted_tuples(binding_id,member_object_type,member_object_id,fga_user,relation,object,source)
 		VALUES($1,'iam.project',$4,'user:'||$3::text,'v_get','iam_project:'||$4::text,'member'),
-		($2,'iam.project','prj-other','user:'||$3::text,'v_get','iam_project:prj-other','member')`, active, pending, actor, project)
+		($2,'iam.project','prj-other-----------','user:'||$3::text,'v_get','iam_project:prj-other-----------','member')`, active, pending, actor, project)
 	require.NoError(t, err)
 	// Собственный проект записан под r.b. Единственный потомок r.a задаётся
 	// парой физического зеркала и ребра в модельном словаре живого каталога.
@@ -577,8 +577,8 @@ func TestRoleSelectorMoveBindingNewKeepsRecipientsAndRejectsChangedCensus(t *tes
 		require.Contains(t, projectCensus.Source.Projects, id)
 		require.Nil(t, projectCensus.Source.Projects[id])
 	}
-	require.Contains(t, projectCensus.Source.Projects, "prj-other")
-	require.Nil(t, projectCensus.Source.Projects["prj-other"])
+	require.Contains(t, projectCensus.Source.Projects, "prj-other-----------")
+	require.Nil(t, projectCensus.Source.Projects["prj-other-----------"])
 
 	require.Equal(t, map[string]string{active: "ACTIVE", pending: "PENDING", independent: "ACTIVE", revoked: "REVOKED"}, decision.Status)
 	scope := []string{"account", r.a}
@@ -593,7 +593,7 @@ func TestRoleSelectorMoveBindingNewKeepsRecipientsAndRejectsChangedCensus(t *tes
 	require.NoError(t, err)
 	require.JSONEq(t, string(wanted), string(decision.New))
 	require.Len(t, decision.Positions, 4)
-	require.Equal(t, "pending_absence", decision.Positions["iam.project:prj-other"].State)
+	require.Equal(t, "pending_absence", decision.Positions["iam.project:prj-other-----------"].State)
 	scopeRow := decision.Positions["iam.account:"+r.a]
 	require.Equal(t, "present", scopeRow.State)
 	require.Equal(t, r.a, scopeRow.Row.ID)
@@ -620,7 +620,7 @@ func TestRoleSelectorMoveBindingNewKeepsRecipientsAndRejectsChangedCensus(t *tes
 			if item.Predicate.Arm == int(domain.ArmNames) {
 				require.Equal(t, []string{namedProject}, item.ObjectIDs)
 			} else {
-				require.Equal(t, []string{namedProject, "prj-other"}, item.ObjectIDs)
+				require.Equal(t, []string{namedProject, "prj-other-----------"}, item.ObjectIDs)
 			}
 			continue
 		}
@@ -882,7 +882,7 @@ func TestRoleSelectorMoveBindingNewKeepsRecipientsAndRejectsChangedCensus(t *tes
 			// Пустой родитель не добавляет потомков. Члены и журнал физических
 			// привязок этой роли по-прежнему требуют проверки четырёх проектов.
 			require.Len(t, held.Projects, 4)
-			for _, id := range []string{"prj-other", oldMemberProject, oldLedgerProject} {
+			for _, id := range []string{"prj-other-----------", oldMemberProject, oldLedgerProject} {
 				require.Contains(t, held.Projects, id)
 				require.JSONEq(t, "null", string(held.Projects[id]))
 			}
@@ -1012,7 +1012,7 @@ func TestRoleSelectorMoveBindingNewKeepsRecipientsAndRejectsChangedCensus(t *tes
 	require.NoError(t, json.Unmarshal(raw, &removed))
 	require.Equal(t, map[string]string{"previous-project": "ACTIVE"}, removed.RemoveMembers)
 	require.Len(t, removed.RemoveLedger, 1)
-	require.NoError(t, tx.QueryRow(r.ctx, certifyProject, projectProposal(pending, "prj-other", emptyProject)).Scan(&raw))
+	require.NoError(t, tx.QueryRow(r.ctx, certifyProject, projectProposal(pending, "prj-other-----------", emptyProject)).Scan(&raw))
 	require.NoError(t, json.Unmarshal(raw, &prospective))
 	require.False(t, prospective.Present)
 	require.Equal(t, "PENDING", prospective.Class)
@@ -1022,7 +1022,7 @@ func TestRoleSelectorMoveBindingNewKeepsRecipientsAndRejectsChangedCensus(t *tes
 		BindingID: domain.AccessBindingID(pending), RoleID: role, Scope: domain.ScopeAnchor{Type: "account", ID: r.a},
 		Policy: domain.PolicyOfRole(false, ""), Selectors: projectProjection.Selectors, Active: true,
 		Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(second)}},
-		Target:   domain.AccessTarget{Resources: []domain.ResourceRef{{Type: "iam.project", ID: namedProject}, {Type: "iam.project", ID: "prj-other"}}},
+		Target:   domain.AccessTarget{Resources: []domain.ResourceRef{{Type: "iam.project", ID: namedProject}, {Type: "iam.project", ID: "prj-other-----------"}}},
 	}
 	pendingDesired, err := resourceeffect.CompileProjectObjectDesired(facts, pendingBinding, own,
 		resourceeffect.ProjectGraphProjection{ConfirmedAbsent: domain.ResourceRef{Type: own.ObjectType, ID: own.ObjectID}})
@@ -1045,7 +1045,7 @@ func TestRoleSelectorMoveBindingNewKeepsRecipientsAndRejectsChangedCensus(t *tes
 	whole := []pg.AccessLabelMoveCoordinateEffect{
 		{Resource: domain.ResourceRef{Type: "iam.account", ID: r.a}, Present: true, Before: pendingAccount, Proposed: pendingAccount},
 		{Resource: domain.ResourceRef{Type: "iam.project", ID: namedProject}, Present: true, Before: pendingDesired, Proposed: pendingDesired},
-		{Resource: domain.ResourceRef{Type: "iam.project", ID: "prj-other"}},
+		{Resource: domain.ResourceRef{Type: "iam.project", ID: "prj-other-----------"}},
 	}
 	wholeProposal := func(coordinates []pg.AccessLabelMoveCoordinateEffect) json.RawMessage {
 		t.Helper()

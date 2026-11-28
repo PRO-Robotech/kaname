@@ -49,7 +49,7 @@ func TestPreparedMetadataPatchKeepsLabelNamespacesIndependent(t *testing.T) {
 }
 
 func TestProtectedMetadataUpdateKeepsExactPreparedFields(t *testing.T) {
-	request := metadataMutation{kind: "project", table: "projects", typ: "project", id: "prj1",
+	request := metadataMutation{kind: "project", table: "projects", typ: "project", id: "prj1----------------",
 		mode: metadataMutationAccessLabels, accessLabels: domain.Labels{"team": "a"}}
 	for _, mask := range [][]string{{"access_labels"}, {"access_labels", "description"}} {
 		request.mask = mask
@@ -64,7 +64,7 @@ func TestProtectedMetadataUpdateKeepsExactPreparedFields(t *testing.T) {
 		require.Equal(t, "access_labels", mask[0])
 
 		other := request
-		other.id = "prj2"
+		other.id = "prj2----------------"
 		_, err = command.ordinaryMask(other)
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 		other = request
@@ -130,7 +130,7 @@ func TestServiceAccountProtectedCapabilityAndMixedClear(t *testing.T) {
 	var installed any = &serviceAccountAccessLabelMetadataWriters{}
 	_, ok = installed.(kaname.ServiceAccountAccessLabelsWriterFactory)
 	require.True(t, ok)
-	request := metadataMutation{kind: "service_account", table: "service_accounts", typ: "iam_service_account", id: "sva-root",
+	request := metadataMutation{kind: "service_account", table: "service_accounts", typ: "iam_service_account", id: "sva-root------------",
 		mode: metadataMutationAccessLabels, labels: domain.Labels{"ordinary": "keep"}, mask: []string{"labels", "access_labels"}}
 	patch, err := prepareMetadataMutationPatch(request)
 	require.NoError(t, err)

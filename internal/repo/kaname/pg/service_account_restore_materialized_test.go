@@ -47,17 +47,17 @@ func TestServiceAccountRestoreNestedProjectProducesTupleFromOwnerGraph(t *testin
 	}})
 	require.NoError(t, err)
 	child := domain.RuleSelector{RuleFP: "child", Arm: domain.ArmLabels, ObjectTypes: []string{projectType}, Verbs: []string{"get"},
-		MatchLabels: map[string]string{"team": "blue"}, Container: &domain.ContainerSelector{Type: accountType, OwnerFP: "owner", Arm: domain.ArmNames, ResourceNames: []string{"acc_owner"}}}
-	bs := reconcile.BindingScope{Scope: domain.ScopeAnchor{Type: "account", ID: "acc_owner"}, Active: true,
-		Subjects: []domain.Subject{{Type: domain.SubjectTypeServiceAccount, ID: "sva_bound"}}, Policy: domain.TenantPolicy(),
-		Target: domain.AccessTarget{Resources: []domain.ResourceRef{{Type: accountType, ID: "acc_owner"}}}, Selectors: []domain.RuleSelector{child}}
-	project := domain.MirrorObject{ObjectType: projectType, ObjectID: "project", ParentAccountIDs: []string{"acc_owner"},
+		MatchLabels: map[string]string{"team": "blue"}, Container: &domain.ContainerSelector{Type: accountType, OwnerFP: "owner", Arm: domain.ArmNames, ResourceNames: []string{"acc_owner-----------"}}}
+	bs := reconcile.BindingScope{Scope: domain.ScopeAnchor{Type: "account", ID: "acc_owner-----------"}, Active: true,
+		Subjects: []domain.Subject{{Type: domain.SubjectTypeServiceAccount, ID: "sva_bound-----------"}}, Policy: domain.TenantPolicy(),
+		Target: domain.AccessTarget{Resources: []domain.ResourceRef{{Type: accountType, ID: "acc_owner-----------"}}}, Selectors: []domain.RuleSelector{child}}
+	project := domain.MirrorObject{ObjectType: projectType, ObjectID: "project", ParentAccountIDs: []string{"acc_owner-----------"},
 		Labels: map[string]string{"team": "native"}, AccessLabels: map[string]string{"team": "protected"}}
 	mirror := project
 	mirror.Labels, mirror.AccessLabels = map[string]string{"team": "blue"}, nil
-	owner := domain.MirrorObject{ObjectType: accountType, ObjectID: "acc_owner", ParentAccountIDs: []string{"acc_owner"}}
+	owner := domain.MirrorObject{ObjectType: accountType, ObjectID: "acc_owner-----------", ParentAccountIDs: []string{"acc_owner-----------"}}
 	graph := resourceeffect.ProjectGraphProjection{Object: &mirror, Ancestors: []domain.MirrorObject{owner}}
-	tuple := domain.MembershipTuple{User: "service_account:sva_bound", Relation: "v_get", Object: "project:project"}
+	tuple := domain.MembershipTuple{User: "service_account:sva_bound-----------", Relation: "v_get", Object: "project:project"}
 	produced, err := reconcile.ProducesObjectTuple(facts, bs, project, nil, tuple)
 	require.NoError(t, err)
 	require.False(t, produced)

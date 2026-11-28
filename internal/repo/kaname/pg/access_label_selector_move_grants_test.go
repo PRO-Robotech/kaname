@@ -18,13 +18,13 @@ import (
 
 func selectorMoveGrantScope(id domain.AccessBindingID, role domain.RoleID, status domain.AccessBindingStatus, expiry *time.Time, subjects ...domain.Subject) accessLabelSelectorMoveScope {
 	b := domain.AccessBinding{
-		ID: id, RoleID: role, ResourceType: "account", ResourceID: "acc-one", Scope: domain.ScopeAccount,
+		ID: id, RoleID: role, ResourceType: "account", ResourceID: "acc-one-------------", Scope: domain.ScopeAccount,
 		Status: status, ExpiresAt: expiry, Subjects: subjects,
 	}
 	scope := reconcile.BindingScope{BindingID: b.ID, RoleID: string(role), Subjects: subjects, Scope: scopeAnchorFor(b)}
 	return accessLabelSelectorMoveScope{
 		Carrier: accessLabelSelectorMoveCarrier{Binding: b}, Before: scope, Proposed: scope,
-		Coordinates: []domain.ResourceRef{{Type: "iam.project", ID: "prj-one"}},
+		Coordinates: []domain.ResourceRef{{Type: "iam.project", ID: "prj-one-------------"}},
 	}
 }
 
@@ -35,7 +35,7 @@ func selectorMoveGrantEffect(scope accessLabelSelectorMoveScope, pending bool, b
 
 func selectorMoveGrantMembers(tuples ...domain.MembershipTuple) []resourceeffect.ObjectDesiredMember {
 	return []resourceeffect.ObjectDesiredMember{{
-		ObjectType: "iam.project", ObjectID: "prj-one", RuleFP: "rule", Derivation: "ordinary",
+		ObjectType: "iam.project", ObjectID: "prj-one-------------", RuleFP: "rule", Derivation: "ordinary",
 		Status: domain.VerificationActive, Tuples: tuples,
 	}}
 }
@@ -44,7 +44,7 @@ func TestAccessLabelMoveGrantResidualRequiresMatchingLifetime(t *testing.T) {
 	at := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
 	short, long := at.Add(time.Hour), at.Add(2*time.Hour)
 	subject := domain.Subject{Type: domain.SubjectTypeGroup, ID: "team"}
-	tuple := domain.MembershipTuple{User: "group:team#member", Relation: "viewer", Object: "project:prj-one"}
+	tuple := domain.MembershipTuple{User: "group:team#member", Relation: "viewer", Object: "project:prj-one-------------"}
 	for _, tc := range []struct {
 		name                     string
 		priorStatus, grantStatus domain.AccessBindingStatus
@@ -92,7 +92,7 @@ func TestAccessLabelMoveGrantResidualDistinguishesTypedRecipientsAndCarriers(t *
 	at := time.Now().UTC()
 	user := domain.Subject{Type: domain.SubjectTypeUser, ID: "same"}
 	group := domain.Subject{Type: domain.SubjectTypeGroup, ID: "same"}
-	before := domain.MembershipTuple{User: "user:same", Relation: "viewer", Object: "project:prj-one"}
+	before := domain.MembershipTuple{User: "user:same", Relation: "viewer", Object: "project:prj-one-------------"}
 	after := before
 	after.User = "group:same#member"
 	moved := selectorMoveGrantScope("first", "moved", domain.AccessBindingStatusPending, nil, user, group)
@@ -116,12 +116,12 @@ func TestAccessLabelMoveGrantResidualRejectsIncompleteCensus(t *testing.T) {
 	user := domain.Subject{Type: domain.SubjectTypeUser, ID: "same"}
 	scope := selectorMoveGrantScope("one", "moved", domain.AccessBindingStatusActive, nil, user)
 	capture := accessLabelSelectorMoveCapture{Before: domain.Role{ID: "moved"}, Carriers: []accessLabelSelectorMoveScope{scope}}
-	bad := domain.MembershipTuple{User: "group:same#member", Relation: "viewer", Object: "project:prj-one"}
-	good := domain.MembershipTuple{User: "user:same", Relation: "viewer", Object: "project:prj-one"}
+	bad := domain.MembershipTuple{User: "group:same#member", Relation: "viewer", Object: "project:prj-one-------------"}
+	good := domain.MembershipTuple{User: "user:same", Relation: "viewer", Object: "project:prj-one-------------"}
 	missing := selectorMoveGrantEffect(scope, false, nil, selectorMoveGrantMembers(good))
 	missing.Coordinates[0].Present = false
 	foreign := selectorMoveGrantMembers(good)
-	foreign[0].ObjectID = "prj-other"
+	foreign[0].ObjectID = "prj-other-----------"
 	rejected := selectorMoveGrantMembers(good)
 	rejected[0].Status = domain.VerificationRejected
 	for _, effects := range [][]accessLabelMoveBindingEffect{

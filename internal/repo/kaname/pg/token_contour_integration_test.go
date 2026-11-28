@@ -127,7 +127,7 @@ func TestTokenContour_MintedTokenVerifiesAgainstOurPublishedSet(t *testing.T) {
 	// И токен ДРУГОГО субъекта отзывом не задет: отзыв адресный, а не
 	// «закрыть всех».
 	other, err := signer.Sign(ctx, tokensigner.Request{
-		Subject: "sva-other", Audience: []string{"registry.kacho.local"},
+		Subject: "sva-other-----------", Audience: []string{"registry.kacho.local"},
 		TokenType: "at+jwt", TTL: 5 * time.Minute,
 	})
 	require.NoError(t, err)

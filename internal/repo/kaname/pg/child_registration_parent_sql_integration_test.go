@@ -59,8 +59,8 @@ func TestChildRegistrationParentSQL_ZeroChildrenExactAndClosed(t *testing.T) {
 			selectors := rules.MaterializingSelectors()
 			require.Len(t, selectors, 2)
 			binding := resourceeffect.ObjectBinding{
-				BindingID: "acb_parent", RoleID: "rol_parent", Active: true,
-				Scope:  domain.ScopeAnchor{Type: "account", ID: "account_one"},
+				BindingID: "acb_parent----------", RoleID: "rol_parent----------", Active: true,
+				Scope:  domain.ScopeAnchor{Type: "account", ID: "account_one---------"},
 				Policy: domain.TenantPolicy(), Selectors: selectors,
 				Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "u"}},
 				Target:   domain.AccessTarget{Resources: []domain.ResourceRef{{Type: "probe.boxes", ID: "one"}}},
@@ -68,7 +68,7 @@ func TestChildRegistrationParentSQL_ZeroChildrenExactAndClosed(t *testing.T) {
 			targetJSON, err := relverdict.EncodeTarget(binding.Target)
 			require.NoError(t, err)
 			parent := domain.MirrorObject{ObjectType: "probe.boxes", ObjectID: "one",
-				ParentAccountIDs: []string{"account_one"}, Labels: map[string]string{"team": "red"}}
+				ParentAccountIDs: []string{"account_one---------"}, Labels: map[string]string{"team": "red"}}
 			desired, err := resourceeffect.CompileObjectDesired(facts, binding, parent, nil)
 			require.NoError(t, err)
 			require.Len(t, desired, 2)
@@ -93,29 +93,29 @@ func TestChildRegistrationParentSQL_ZeroChildrenExactAndClosed(t *testing.T) {
 				}
 				sources = append(sources, map[string]any{"kind": kind, "type": typ, "id": id, "projection": "", "states": states})
 			}
-			capture(8, "binding", "acb_parent", map[string]any{
-				"id": "acb_parent", "role_id": "rol_parent", "status": "ACTIVE",
-				"subject_type": "user", "subject_id": "u", "resource_type": "account", "resource_id": "account_one",
+			capture(8, "binding", "acb_parent----------", map[string]any{
+				"id": "acb_parent----------", "role_id": "rol_parent----------", "status": "ACTIVE",
+				"subject_type": "user", "subject_id": "u", "resource_type": "account", "resource_id": "account_one---------",
 				"scope": int(domain.ScopeAccount), "target": json.RawMessage(targetJSON),
 			})
-			capture(9, "binding", "acb_parent") // Используется основной субъект выдачи.
-			capture(12, "role", "rol_parent", map[string]any{
-				"id": "rol_parent", "live": true, "is_system": false, "cluster_id": nil, "owner_module": nil,
+			capture(9, "binding", "acb_parent----------") // Используется основной субъект выдачи.
+			capture(12, "role", "rol_parent----------", map[string]any{
+				"id": "rol_parent----------", "live": true, "is_system": false, "cluster_id": nil, "owner_module": nil,
 				"rules": json.RawMessage(rulesJSON),
 			})
 			var selectorRows []map[string]any
 			for _, selector := range selectors {
-				row := map[string]any{"role_id": "rol_parent", "rule_fp": selector.RuleFP, "object_types": selector.ObjectTypes}
+				row := map[string]any{"role_id": "rol_parent----------", "rule_fp": selector.RuleFP, "object_types": selector.ObjectTypes}
 				if selector.Container != nil {
 					row["container_type"] = selector.Container.Type
 				}
 				selectorRows = append(selectorRows, row)
 			}
-			capture(13, "role", "rol_parent", selectorRows...)
+			capture(13, "role", "rol_parent----------", selectorRows...)
 			for _, id := range []string{"one", "two"} {
 				capture(2, "probe.boxes", id, map[string]any{
 					"object_type": "probe.boxes", "object_id": id,
-					"parent_account_id": "account_one", "parent_project_id": "", "labels": parent.Labels,
+					"parent_account_id": "account_one---------", "parent_project_id": "", "labels": parent.Labels,
 				})
 				capture(3, "odd_box", id)
 			}
@@ -133,7 +133,7 @@ func TestChildRegistrationParentSQL_ZeroChildrenExactAndClosed(t *testing.T) {
   kaname._authority_resource_ancestor_graph_v2(idx,$2::jsonb,graph)->'ancestors') graph FROM p
 )
 SELECT kaname._authority_resource_coordinate_certificate_v2(idx,$2::jsonb,$3,graph,$5::jsonb) FROM g`,
-					sourceJSON, catalogJSON, "acb_parent", id, encode(members)).Scan(&certificate)
+					sourceJSON, catalogJSON, "acb_parent----------", id, encode(members)).Scan(&certificate)
 				return certificate, err
 			}
 			certificate, err := verify("one", desired)
