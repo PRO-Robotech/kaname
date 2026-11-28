@@ -50,7 +50,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"authority_protocol_row_guard", "f231ee57493649e350fa753a82678eb190d444360e701b8cf82eff1f92570023", "v"},
 		{"authority_protocol_row_scopes", "e45ac0e22f60f4dfee2d813f29a43a63d9859dc2c3551a3f4eeacf1103ee5d1d", "s"},
 		{"authority_protocol_row_scopes_before_binding", "635a0ee4afa8490d61d3023caa6e15c5fc57f244e2ae4b66a2466b1714062f63", "s"},
-		{"authority_protocol_statement_guard", "0c202656993fe696377665ee91157ff47babd158e8e60ef575b56b70ab80f159", "v"},
+		{"authority_protocol_statement_guard", "1d9268019040c219beed3b917b68952044da1cd5979a9f97aa546cf621f3b3db", "v"},
 	} {
 		var source, language, volatility, settings string
 		var definer bool
@@ -78,7 +78,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"_authority_compare_legacy_write_allowed_v2", "03256f78ee7927bdaf33de3e3253638159353d55866f315ab0517f5e3f0ecbcc", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_producer_resource_v2", "253224c60e5e78f0c262098f431f96b70000b84d5c184b71f7e00e0a674f0491", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_manifest_v2", "27ab08452bc8b5ba859822d6c896b232007ab623dd4edcd90fa1e31365ef67f1", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_resource_manifest_projection_v1", "ce03129a884b8f6196ab06d19b87836f69166092923a18989208afbf97329e5b", "v", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_resource_manifest_projection_v1", "5e7bf631ad10e4c9879863c20ff62c9bdc856a295416ab5e7f1beb84daf0058f", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_producer_projection_v1", "ae7c519c17008cc1b509729d41251152180a17948b77c81290f822cebfcf02c5", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_validate_write_projection_v1", "90ae833648360b5bc15c603ab0e2a66c21d9248eb76380f53b29af955ab8f7a7", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_match_selector_v1", "19b7dc0be8c2f1bf9b52942baf08f4d796fd308324f785b67e9b61d4c35178f9", "v", "search_path=pg_catalog,pg_temp", true},
