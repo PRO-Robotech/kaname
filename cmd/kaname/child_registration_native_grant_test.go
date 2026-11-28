@@ -63,8 +63,27 @@ func checkChildNativeRelation(t require.TestingT, f *installationNativeWorld, op
 	return response.Allowed
 }
 
+// Declare the issuer role before the fixture starts its asynchronous project and binding writes.
+func createNativeChildIssuerRole(t *testing.T, f *installationNativeWorld, effectRole string) string {
+	t.Helper()
+	role := f.ridOperation(t, http.MethodPost, "/iam/v1/roles", f.operator.Bearer(), map[string]any{
+		"name":           "child_effect_issuer",
+		"definitionTier": map[string]string{"tierType": "iam.account", "tierId": f.tenantID},
+		"rules": []map[string]any{
+			{"module": "iam", "resources": []string{"accessBinding"}, "verbs": []string{"create"}},
+			{"module": "iam", "resources": []string{"role"}, "verbs": []string{"bind"}, "resourceNames": []string{effectRole, domain.OwnerRoleID}},
+		},
+	}, 0)
+	var metadataAny anypb.Any
+	require.NoError(t, protojson.Unmarshal(role.Metadata, &metadataAny))
+	var issuerRole iamv1.CreateRoleMetadata
+	require.NoError(t, metadataAny.UnmarshalTo(&issuerRole))
+	require.NotEmpty(t, issuerRole.GetRoleId())
+	return issuerRole.GetRoleId()
+}
+
 func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, client iamv1.ChildRegistrationServiceClient,
-	registrar, recipient *installruntime.VerifiedOperator, registrarRole, effectRole string, scene nativeRegisteredChild,
+	registrar, recipient *installruntime.VerifiedOperator, registrarRole, effectRole, issuerRole string, scene nativeRegisteredChild,
 ) {
 	t.Helper()
 	const childType, childModel = "registry.childProbeChildren", "registry_child_probe_child"
@@ -97,20 +116,6 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 		"scopeType": "iam.account", "scopeId": f.tenantID,
 		"target": map[string]any{"allInScope": struct{}{}},
 	}, 0))
-	role := f.ridOperation(t, http.MethodPost, "/iam/v1/roles", f.operator.Bearer(), map[string]any{
-		"name":           "child_effect_issuer",
-		"definitionTier": map[string]string{"tierType": "iam.account", "tierId": f.tenantID},
-		"rules": []map[string]any{
-			{"module": "iam", "resources": []string{"accessBinding"}, "verbs": []string{"create"}},
-			{"module": "iam", "resources": []string{"role"}, "verbs": []string{"bind"}, "resourceNames": bindRoles},
-		},
-	}, 0)
-	var metadataAny anypb.Any
-	require.NoError(t, protojson.Unmarshal(role.Metadata, &metadataAny))
-	var issuerRole iamv1.CreateRoleMetadata
-	require.NoError(t, metadataAny.UnmarshalTo(&issuerRole))
-	require.NotEmpty(t, issuerRole.GetRoleId())
-
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		check, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
@@ -149,7 +154,7 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 	// This is the only authority change for the same authenticated actor.
 	// Both the recipient's effect and the pre-existing owner binding select the new Child.
 	issuerBinding := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accessBindings", f.operator.Bearer(), map[string]any{
-		"subjectType": "user", "subjectId": registrar.UserID(), "roleId": issuerRole.GetRoleId(),
+		"subjectType": "user", "subjectId": registrar.UserID(), "roleId": issuerRole,
 		"scopeType": "iam.account", "scopeId": f.tenantID,
 		"target": map[string]any{"allInScope": struct{}{}},
 	}, 0))
@@ -167,7 +172,7 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
    AND b.status='ACTIVE' AND b.revoked_at IS NULL AND b.expires_at IS NULL AND b.grant_capability_version=1),
  (SELECT count(*) FROM ONLY kaname.role_create_binding_rule WHERE role_id=$2),
  ARRAY(SELECT bound_role_id FROM ONLY kaname.role_bind_role_rule WHERE role_id=$2)`,
-			issuerBinding, issuerRole.GetRoleId(), f.tenantID, domain.ScopeAccount, registrar.UserID()).
+			issuerBinding, issuerRole, f.tenantID, domain.ScopeAccount, registrar.UserID()).
 			Scan(&held, &createRules, &boundRoles))
 		require.True(c, held, "issuer authority must belong to the ordinary registrar at the tenant scope")
 		require.Equal(c, 1, createRules)
@@ -225,7 +230,7 @@ func requireNativeChildHeldGrant(t *testing.T, f *installationNativeWorld, clien
 	var issuerRevoked bool
 	require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.access_bindings
  WHERE id=$1 AND role_id=$2 AND status='REVOKED' AND revoked_at IS NOT NULL)`,
-		issuerBinding, issuerRole.GetRoleId()).Scan(&issuerRevoked))
+		issuerBinding, issuerRole).Scan(&issuerRevoked))
 	require.True(t, issuerRevoked, "temporary issuer binding must be revoked before the tenant-cascade probe")
 	require.True(t, checkChildNativeRelation(t, f, recipient, childModel, child, childType+".get", ""))
 }

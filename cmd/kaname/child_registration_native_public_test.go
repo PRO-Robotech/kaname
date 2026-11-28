@@ -88,15 +88,6 @@ func runChildRegistrationNative(t *testing.T, published bool) {
 		f.tenantID, authzguard.RelationWriteRelation, "service_account:"+moduleID).Scan(&tenantWriter))
 	require.Equal(t, 1, tenantWriter, "Registry delivery must fold the tenant's installation writer")
 
-	scenes := []nativeRegisteredChild{{parent: "public-parent"}, {parent: "other-parent"}}
-	for i := range scenes {
-		scene := &scenes[i]
-		scene.project = ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(),
-			map[string]any{"accountId": f.tenantID, "name": "project-" + scene.parent}, 0))
-		requireNativeChildProjectStructure(t, f, scene.project)
-	}
-	require.NotEqual(t, scenes[0].project, scenes[1].project)
-
 	var roleID, readerRoleID, effectRoleID, tenantAdminRoleID string
 	for _, raw := range f.ridList(t, "/iam/v1/roles", "roles", nil) {
 		var role iamv1.Role
@@ -122,6 +113,16 @@ func runChildRegistrationNative(t *testing.T, published bool) {
 	require.NotEmpty(t, readerRoleID)
 	require.NotEmpty(t, effectRoleID)
 	require.NotEmpty(t, tenantAdminRoleID)
+	issuerRoleID := createNativeChildIssuerRole(t, f, effectRoleID)
+
+	scenes := []nativeRegisteredChild{{parent: "public-parent"}, {parent: "other-parent"}}
+	for i := range scenes {
+		scene := &scenes[i]
+		scene.project = ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(),
+			map[string]any{"accountId": f.tenantID, "name": "project-" + scene.parent}, 0))
+		requireNativeChildProjectStructure(t, f, scene.project)
+	}
+	require.NotEqual(t, scenes[0].project, scenes[1].project)
 	grantNativeRegistryAccountAdmin(t, f, f.tenantID, tenantAdminRoleID, moduleID)
 
 	moduleConn, err := f.wire.ModuleWriter(filepath.Join(f.session.Root, "pki"))
@@ -216,7 +217,7 @@ func runChildRegistrationNative(t *testing.T, published bool) {
 	requireNativeRegisteredChild(t, f, first)
 	requireNativeChildReadOnlyDenials(t, f, reader, readerRoleID, scenes)
 	children := iamv1.NewChildRegistrationServiceClient(publicConn)
-	requireNativeChildHeldGrant(t, f, children, reader, recipient, roleID, effectRoleID, first)
+	requireNativeChildHeldGrant(t, f, children, reader, recipient, roleID, effectRoleID, issuerRoleID, first)
 	requireNativeChildTenantCascadeGrant(t, f, children, reader, recipient, tenantAdminRoleID, first)
 	if published {
 		requireNativeChildPublicationChange(t, f, ctx, iamv1.NewChildRegistrationServiceClient(publicConn), module, first)
