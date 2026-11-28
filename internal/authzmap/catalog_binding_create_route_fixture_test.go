@@ -1,0 +1,135 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package authzmap_test
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestCatalogBindingCreateFullAdmissionSource(t *testing.T) {
+	const admission = `
+		actor, err := bindingDecisionActor(ctx)
+		if err != nil { return "", err }
+		checker, ok := u.decisions.(kaname.BindingAuthorizationDecisionRunner)
+		if !ok { return "", authzguard.PermissionDenied() }
+		err = checker.RunBindingAuthorizationDecision(ctx, actor, b, true, false, buildSubjectsDecisionTuples,
+			func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, r domain.Role) error {
+				return createGrantPolicy.Direct.Admission.Require(ctx, w, actor, current, r)
+			})
+		if err == nil { return "", nil }
+		if len(b.AccessLabels) != 0 || (!errors.Is(err, iamerr.ErrPermissionDenied) && !isPermissionDenied(err)) {
+			return "", bindingDecisionError(err)
+		}
+		runner, ok := u.decisions.(kaname.BindingAuthorizationDecisionRunner)
+		if !ok || u.delegated == nil { return "", bindingDecisionError(err) }
+		var captured domain.GrantDelegationID
+		err = runner.RunBindingAuthorizationDecision(ctx, actor, b, true, true, buildSubjectsDecisionTuples,
+			func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, r domain.Role) error {
+				if err := createGrantPolicy.Delegated.Admission.Require(ctx, w, actor, current, r); err != nil { return err }
+				captured = current.DelegationID
+				return nil
+			})
+		if err != nil { return "", bindingDecisionError(err) }
+		return captured, nil
+	`
+	require.True(t, bindingCreateFullAdmission(parseBindingCreateRouteFixture(t, admission)))
+	for _, test := range []struct{ name, before, after string }{
+		{"direct check in comment", "return createGrantPolicy.Direct.Admission.Require(ctx, w, actor, current, r)",
+			"// return createGrantPolicy.Direct.Admission.Require(ctx, w, actor, current, r)\nreturn nil"},
+		{"delegated check uses direct gate", "createGrantPolicy.Delegated.Admission", "createGrantPolicy.Direct.Admission"},
+		{"delegated receipt from proposal", "captured = current.DelegationID", "captured = b.DelegationID"},
+		{"delegated check uses wrong runner flag", "b, true, true, buildSubjectsDecisionTuples", "b, true, false, buildSubjectsDecisionTuples"},
+		{"local policy shadows catalogue policy", "checker, ok := u.decisions.", "createGrantPolicy := otherPolicy\nchecker, ok := u.decisions."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := replaceBindingCreateRouteFixture(t, admission, test.before, test.after)
+			require.False(t, bindingCreateFullAdmission(body))
+		})
+	}
+}
+
+func TestCatalogBindingCreateFullWriteSource(t *testing.T) {
+	const write = `
+		apply := func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, r domain.Role) error {
+			if b.DelegationID != "" {
+				if current.DelegationID != b.DelegationID || u.delegated == nil { return authzguard.PermissionDenied() }
+				if err := createGrantPolicy.Delegated.Write.Require(ctx, w, actor, current, r); err != nil { return err }
+			} else {
+				if current.DelegationID != "" { return authzguard.PermissionDenied() }
+				if err := createGrantPolicy.Direct.Write.Require(ctx, w, actor, current, r); err != nil { return err }
+			}
+			if err := u.validateStructuralGatesIn(ctx, w, r, current); err != nil { return err }
+			created, role, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)
+			return err
+		}
+		if b.DelegationID != "" {
+			runner, ok := u.decisions.(kaname.DelegatedBindingDecisionRunner)
+			if !ok { return nil, authzguard.PermissionDenied() }
+			err = runner.RunDelegatedBindingDecision(ctx, actor, b, buildSubjectsDecisionTuples, apply)
+		} else {
+			err = u.decisions.RunBindingDecision(ctx, actor, b, true, buildSubjectsDecisionTuples, apply)
+		}
+		if err != nil { return nil, bindingDecisionError(err) }
+		u.afterCreatedBinding(ctx, created, role)
+		return marshalAB(created)
+	`
+	require.True(t, bindingCreateFullWrite(parseBindingCreateRouteFixture(t, write)))
+	for _, test := range []struct{ name, before, after string }{
+		{"direct callback disconnected", "u.decisions.RunBindingDecision(ctx, actor, b, true, buildSubjectsDecisionTuples, apply)",
+			"u.decisions.RunBindingDecision(ctx, actor, b, true, buildSubjectsDecisionTuples, otherCallback)"},
+		{"delegated receipt no longer checked", "current.DelegationID != b.DelegationID || ", ""},
+		{"delegated write uses admission gate", "createGrantPolicy.Delegated.Write", "createGrantPolicy.Delegated.Admission"},
+		{"write before gate", "if b.DelegationID", "created, role, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)\nif b.DelegationID"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := replaceBindingCreateRouteFixture(t, write, test.before, test.after)
+			require.False(t, bindingCreateFullWrite(body))
+		})
+	}
+}
+
+func TestCatalogBindingCreateSignedApplySource(t *testing.T) {
+	const sql = `created, err := scanAB(tx.QueryRow(ctx, "SELECT " + abCols + " FROM kaname.authority_binding_gen1_create_apply_v1($1::timestamptz)", at))`
+	const apply = `
+		if checkOnly { return protectedBindingCreationGrant.Admission.Require(ctx, w, actor, b, role) }
+		if err := protectedBindingCreationGrant.Write.Require(ctx, w, actor, b, role); err != nil { return err }
+		if err := e.validate(ctx, w, role, b); err != nil { return err }
+		` + sql + `
+		if err != nil { return err }
+	`
+	require.True(t, bindingCreateSignedApply(parseBindingCreateRouteFixture(t, apply)))
+	for _, test := range []struct{ name, before, after string }{
+		{"admission call replaced by text", "return protectedBindingCreationGrant.Admission.Require(ctx, w, actor, b, role)",
+			"_ = \"protectedBindingCreationGrant.Admission.Require\"; return nil"},
+		{"write Grant result discarded", "if err := protectedBindingCreationGrant.Write.Require(ctx, w, actor, b, role); err != nil { return err }",
+			"_ = protectedBindingCreationGrant.Write.Require(ctx, w, actor, b, role)"},
+		{"signed SQL before write Grant", "if err := protectedBindingCreationGrant.Write.Require",
+			sql + "\nif err := protectedBindingCreationGrant.Write.Require"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := replaceBindingCreateRouteFixture(t, apply, test.before, test.after)
+			require.False(t, bindingCreateSignedApply(body))
+		})
+	}
+}
+
+func parseBindingCreateRouteFixture(t *testing.T, body string) []ast.Stmt {
+	t.Helper()
+	src := "package fixture\nfunc fixture() {\n" + body + "\n}"
+	file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", src, 0)
+	require.NoError(t, err)
+	return bindingCreateFunction(file, "", "fixture")
+}
+
+func replaceBindingCreateRouteFixture(t *testing.T, body, before, after string) []ast.Stmt {
+	t.Helper()
+	require.Contains(t, body, before)
+	return parseBindingCreateRouteFixture(t, strings.Replace(body, before, after, 1))
+}

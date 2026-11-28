@@ -78,6 +78,7 @@ type catalogGrantDeclaration struct {
 	requiresCheck       bool
 	bindingCreation     *grantpolicy.FullBindingCreationGrantPlan
 	protectedCreation   grantpolicy.BindingCreationGrantChecks
+	bindingCreateRoute  []string
 	withdrawalAuthority grantpolicy.WithdrawalAuthority
 	fullMethod          string
 	catalogCoordinate   catalogGrantVerb
@@ -93,6 +94,7 @@ type catalogGrantCensus struct {
 }
 
 const invalidCatalogGrantCheckRoute = "объявленная проверка не подтверждена точным RPC каталога и действующим маршрутом авторизации"
+const missingCatalogBindingCreateRoute = "отсутствует проверка вызовов Grant для AccessBinding.Create"
 
 // judgeCatalogGrantDeclarations сверяет весь переданный каталог с декларациями.
 // Тип эффекта и проверки поступают от владельцев исполняемых операций.
@@ -148,6 +150,12 @@ func judgeCatalogGrantDeclarations(verbs []catalogGrantVerb, declarations []cata
 				add(verb, invalidCatalogGrantCheckRoute)
 			} else if bindingCreation {
 				for _, finding := range missingCatalogBindingCreationChecks(declaration) {
+					add(verb, finding)
+				}
+				if declaration.bindingCreateRoute == nil {
+					add(verb, missingCatalogBindingCreateRoute)
+				}
+				for _, finding := range declaration.bindingCreateRoute {
 					add(verb, finding)
 				}
 			} else if declaration.bindingCreation != nil {
@@ -765,6 +773,9 @@ func TestCatalogGrantBindingCreateJoinsProduction(t *testing.T) {
 		edit func(*catalogGrantDeclaration)
 		want []string
 	}{
+		{"typed gates without route evidence", func(d *catalogGrantDeclaration) {
+			d.bindingCreateRoute = nil
+		}, []string{missingCatalogBindingCreateRoute}},
 		{"legacy flag cannot replace FULL plan", func(d *catalogGrantDeclaration) {
 			d.requiresCheck = true
 			d.bindingCreation = nil
@@ -913,9 +924,14 @@ func catalogGrantDeclarationOf(t *testing.T, inventory catalogGrantInventory, ow
 		dispatchMethod = owner.FullMethod
 	}
 	var protectedCreation grantpolicy.BindingCreationGrantChecks
+	var bindingCreateRoute []string
 	if owner.FullMethod == iamv1.AccessBindingService_Create_FullMethodName {
-		// Собственный источник Gen1: эти проверки вызывает подписанная команда.
 		protectedCreation = pg.ProtectedBindingCreationGrantProof()
+		wd, err := os.Getwd()
+		require.NoError(t, err)
+		root, err := platformtree.ModuleRootFrom(wd)
+		require.NoError(t, err)
+		bindingCreateRoute = verifyCatalogBindingCreateRoute(os.DirFS(root))
 	}
 	return catalogGrantDeclaration{
 		coordinate:          coordinate,
@@ -924,6 +940,7 @@ func catalogGrantDeclarationOf(t *testing.T, inventory catalogGrantInventory, ow
 		requiresCheck:       owner.RequiresCheck,
 		bindingCreation:     owner.BindingCreation,
 		protectedCreation:   protectedCreation,
+		bindingCreateRoute:  bindingCreateRoute,
 		withdrawalAuthority: owner.WithdrawalAuthority,
 		fullMethod:          owner.FullMethod,
 		catalogCoordinate:   inventory.methods[strings.TrimPrefix(owner.FullMethod, "/")],
