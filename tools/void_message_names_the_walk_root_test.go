@@ -92,9 +92,9 @@ func repoWithoutManifest(t *testing.T) string {
 }
 
 // voidCanonTree — дерево, на котором сверка канона даёт ИМЕННО VOID: канон несёт
-// только типы вне закрытого набора модулей, а манифесты всех шести модулей
-// ресурсов не объявляют. Тогда находок нет (каждый модуль манифест несёт) и
-// сверять при этом нечего — блоков, принадлежащих модулям, ноль.
+// только типы вне закрытого набора модулей, включая внутренние координаты
+// выдачи. Манифесты всех шести модулей не объявляют ресурсов. Каждый манифест
+// присутствует, и число блоков, принадлежащих модулям, равно нулю.
 func voidCanonTree(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
@@ -113,7 +113,7 @@ type synthetic_type_outside_every_module
   relations
     define anchor: [anchor]
 `
-	if err := os.WriteFile(filepath.Join(dir, "fga_model.fga"), []byte(canon), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "fga_model.fga"), canonWithNativeCapabilities(canon), 0o600); err != nil {
 		t.Fatalf("запись канона: %v", err)
 	}
 	for _, m := range []string{"iam", "vpc", "compute", "loadbalancer", "registry", "storage"} {

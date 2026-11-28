@@ -84,12 +84,29 @@ func TestInviteSpecializesMembershipOnPerson(t *testing.T) {
 
 	image, err := b.PrepareInviteMembership(u, true, []domain.Account{other}, a, domain.ClusterSingletonID)
 	require.NoError(t, err)
-	compiled := b.CompileDirect(src)
-	require.True(t, compiled.Complete())
-	// Three path specializations share one source compilation. Allow enough
-	// work for the specializations and less than three source compilations.
-	limited := &ProofBudget{remaining: 2 * compiled.steps}
-	delta := completeMetadata(t, image.Direct(src, limited))
+	compiled := complete(t, b.CompileDirect(src))
+	require.Positive(t, compiled.steps)
+	require.NotEmpty(t, compiled.effects)
+	require.Len(t, image.before, 1)
+	require.Len(t, image.after, 2)
+
+	// One compilation serves three paths. Each path charges one setup step,
+	// one step to scan each source effect, then the effect and its constraints
+	// again during specialization, including effects that do not match.
+	perPath := 1 + len(compiled.effects)
+	for _, effect := range compiled.effects {
+		perPath += 1 + len(effect.Constraints)
+	}
+	wantCharge := compiled.steps + 3*perPath
+	exact := &ProofBudget{remaining: wantCharge}
+	delta := completeMetadata(t, image.Direct(src, exact))
+	require.Zero(t, exact.remaining)
 	require.Empty(t, delta.Before.Effects())
 	require.NotEmpty(t, delta.After.Effects())
+
+	tooTight := &ProofBudget{remaining: wantCharge - 1}
+	blocked := image.Direct(src, tooTight)
+	require.True(t, blocked.Before.Complete())
+	require.False(t, blocked.After.Complete())
+	require.True(t, hasObligation(blocked.After, "structural_limit"))
 }

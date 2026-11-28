@@ -20,7 +20,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/grantcapability"
 )
 
 // TestCatalogPairsAlwaysResolveBackToTheirType — каждая пара, которую отдал
@@ -51,25 +55,49 @@ func TestCatalogPairsAlwaysResolveBackToTheirType(t *testing.T) {
 		}
 	}
 
-	// Тот же вопрос со стороны посева: его строки производны от Catalog(), и
-	// расхождение здесь означало бы, что производная разошлась с источником.
-	seeded := authzmap.CatalogSeedResources()
-	if len(seeded) == 0 {
-		t.Fatal("перечень посева пуст: сверять нечего")
-	}
-	for _, r := range seeded {
-		if _, ok := authzmap.ObjectType(r.Module, r.Resource); !ok {
-			misses++
-			t.Errorf("строка посева %q не резолвится в тип", r.Dotted)
-		}
-		if want := r.Module + "." + r.Resource; r.Dotted != want {
-			t.Errorf("точечный ключ строки посева %q не равен склейке её сегментов %q — "+
-				"два написания одной пары разойдутся молча", r.Dotted, want)
-		}
-	}
+	t.Logf("осмотрено: пар перечня сборки %d; промахов %d", len(entries), misses)
+}
 
-	t.Logf("осмотрено: пар перечня сборки %d, строк посева %d; промахов %d",
-		len(entries), len(seeded), misses)
+func TestCatalogSeedResourcesCarryOrdinaryTypesAndTheExactApplyCapability(t *testing.T) {
+	ordinary := make(map[string]string)
+	for _, entry := range authzmap.Catalog() {
+		typ, ok := authzmap.ObjectType(entry.Module, entry.Resource)
+		require.True(t, ok, "%s.%s", entry.Module, entry.Resource)
+		ordinary[entry.Module+"."+entry.Resource] = typ
+	}
+	require.NotEmpty(t, ordinary)
+
+	apply, ok := domain.GrantCapabilityApplyAccessLabel.RuleRef()
+	require.True(t, ok)
+	_, ordinaryApply := authzmap.ObjectType(apply.Module, apply.Resource)
+	require.False(t, ordinaryApply)
+
+	want := len(ordinary)
+	seeded := authzmap.CatalogSeedResources()
+	require.Len(t, seeded, want+1)
+	applyRows := 0
+	for _, r := range seeded {
+		require.Equal(t, r.Module+"."+r.Resource, r.Dotted)
+		if r.Dotted == apply.Dotted() {
+			require.Equal(t, grantcapability.AccessLabelObjectType, r.ObjectType)
+			applyRows++
+			continue
+		}
+		typ, present := ordinary[r.Dotted]
+		require.True(t, present, "лишняя или повторная строка посева %q", r.Dotted)
+		require.Equal(t, typ, r.ObjectType, "строка посева %q", r.Dotted)
+		delete(ordinary, r.Dotted)
+	}
+	require.Empty(t, ordinary, "обычные пары, потерянные при посеве")
+	require.Equal(t, 1, applyRows)
+
+	var applyVerbs []authzmap.CatalogSeedVerb
+	for _, v := range authzmap.CatalogSeedVerbs() {
+		if v.Module == apply.Module && v.Resource == apply.Resource {
+			applyVerbs = append(applyVerbs, v)
+		}
+	}
+	require.Equal(t, []authzmap.CatalogSeedVerb{{Module: apply.Module, Resource: apply.Resource, Verb: apply.Verb}}, applyVerbs)
 }
 
 // TestCatalogKeysSplitOnTheFirstDot — обратность разбиения и склейки, спрошенная

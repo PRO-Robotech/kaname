@@ -31,7 +31,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/identityquota"
-	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/interactive_client"
+	interactiveclient "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/interactive_client"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"

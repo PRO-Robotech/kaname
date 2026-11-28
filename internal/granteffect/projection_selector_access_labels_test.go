@@ -3,9 +3,10 @@
 package granteffect
 
 import (
+	"testing"
+
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestProjectionJSONProtectedSelectorPreservesLegacyBytes(t *testing.T) {

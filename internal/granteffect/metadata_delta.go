@@ -19,7 +19,6 @@ import (
 // обязательно для внешней координаты и берётся из удержанного каталога.
 // Писатель подтверждает OLD, точную правку, область и полноту источников.
 type MetadataObject struct {
-	registration bool
 	roleMutation bool
 	Type, ID     string
 	CatalogType  string `json:",omitempty"`

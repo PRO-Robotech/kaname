@@ -17,6 +17,9 @@ func accountCreationRows() catalog.Halves {
 	rows := bundleRows()
 	rows.Live.Resources[0].ParentTypes = []string{"cluster"}
 	rows.Live.Resources[0].ParentNames = []string{"cluster"}
+	// Подстановка владельца выводит admin, когда аккаунт объявляет delete.
+	rows.Live.Verbs = append(rows.Live.Verbs,
+		catalog.VerbRow{Module: "iam", Resource: "account", Verb: "delete", PerObject: true})
 	for _, res := range []catalog.ResourceRow{
 		{Module: "iam", Resource: "project", ObjectType: "project", ParentTypes: []string{"account", "cluster"}, ParentNames: []string{"account", "cluster"}},
 		{Module: "iam", Resource: "accessBinding", ObjectType: "iam_access_binding", ParentTypes: []string{"project", "account", "cluster"}, ParentNames: []string{"project", "account", "cluster"}},

@@ -6,6 +6,7 @@ package grantpolicy
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/grantcapability"
+	"github.com/PRO-Robotech/kaname/internal/grantcoverage"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/grantsource"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -159,20 +161,34 @@ func TestUserUnblockSelfCannotAuthorizeAnExtraModelEffect(t *testing.T) {
 	base := metadataPolicyBundle(t)
 	var halves catalog.Halves
 	require.NoError(t, json.Unmarshal(base.CanonicalCatalog(), &halves))
+	const extraRelation = "extra_self_relation"
 	dsl := strings.Replace(authzmodel.DSL, "    define token_issuer: subject",
-		"    define token_issuer: subject\n    define extra_self_relation: subject", 1)
+		"    define token_issuer: subject\n    define "+extraRelation+": subject", 1)
 	require.NotEqual(t, authzmodel.DSL, dsl)
-	bundle, err := granteffect.NewBundle(t.Context(), dsl, halves, granteffect.ProjectorVersion)
+
+	admission, err := authzmodel.Admit(dsl)
+	require.NoError(t, err)
+	require.True(t, admission.TerminatedAtD7)
+	require.Len(t, admission.Findings, 1)
+	require.Equal(t, authzmodel.RuleD7Prefix, admission.Findings[0].Rule)
+	_, err = granteffect.NewBundle(t.Context(), dsl, halves, granteffect.ProjectorVersion)
+	require.ErrorIs(t, err, granteffect.ErrInvalidBundle)
+
+	// The lower-level compiler lets the test exercise the unblock check in
+	// isolation with the same extra effect that bundle admission rejects.
+	compiler, err := granteffect.New(dsl, halves)
 	require.NoError(t, err)
 	target := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_target"}
 	source := kaname.CanonicalDirectSource{SourceKind: kaname.CanonicalUserSelf, Recipient: target, ObjectType: "iam_user",
 		ObjectID: string(target.ID), SourceID: string(target.ID), Relation: "subject"}
-	compile := func(b *granteffect.Bundle) granteffect.Set {
-		return b.CompileDirect(granteffect.Direct{SourceID: source.SourceID, ObjectType: source.ObjectType,
-			ObjectID: source.ObjectID, Relation: source.Relation, Recipient: target})
-	}
-	require.NoError(t, requireCanonicalUnblockSelf(compile(base), source, target, granteffect.NewProofBudget()))
-	drifted := compile(bundle)
+	direct := granteffect.Direct{SourceID: source.SourceID, ObjectType: source.ObjectType,
+		ObjectID: source.ObjectID, Relation: source.Relation, Recipient: target}
+	require.NoError(t, requireCanonicalUnblockSelf(base.CompileDirect(direct), source, target, granteffect.NewProofBudget()))
+	drifted := compiler.CompileDirect(direct)
 	require.True(t, drifted.Complete(), "%+v", drifted.Obligations())
+	require.True(t, slices.ContainsFunc(drifted.Effects(), func(effect granteffect.Effect) bool {
+		return effect.Type == source.ObjectType &&
+			effect.Action == (grantcoverage.Action{Kind: grantcoverage.Relation, Name: extraRelation})
+	}), "mutation must add an effect on the target type to exercise the unblock check")
 	require.ErrorIs(t, requireCanonicalUnblockSelf(drifted, source, target, granteffect.NewProofBudget()), kaname.ErrSourceUnconfirmed)
 }

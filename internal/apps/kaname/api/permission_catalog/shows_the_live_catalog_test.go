@@ -26,11 +26,11 @@
 // Проба, утверждающая только снятие, зеленела бы на витрине, которая просто
 // пересекает перечень сборки с живыми строками; проба, утверждающая только
 // заведение, — на витрине, которая их объединяет. Расхождение ловит ровно ПАРА:
-// перечень витрины обязан РАВНЯТЬСЯ живым строкам, а не быть с ними в каком-либо
-// отношении включения.
+// перечень витрины обязан РАВНЯТЬСЯ живым строкам объектных типов.
 package permission_catalog
 
 import (
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -40,6 +40,8 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/grantcapability"
 )
 
 func TestCatalogReturnsTheConfirmedRevisionPinnedToThisRequest(t *testing.T) {
@@ -127,6 +129,35 @@ func catalogOverHalves(t *testing.T, halves catalog.Halves) *iamv1.ListPermissio
 		t.Fatalf("ListPermissionCatalog вернул ошибку: %v", err)
 	}
 	return resp
+}
+
+func TestCatalogOffersOrdinaryLiveTypesWithAnAuthoringCapabilityPresent(t *testing.T) {
+	rows := liveRows()
+	rows.Resources = append(rows.Resources, catalog.ResourceRow{
+		Module: "billing", Resource: "container", ObjectType: "billing_container",
+	})
+	ordinary := catalogOverRows(t, rows)
+
+	apply, _ := domain.GrantCapabilityApplyAccessLabel.RuleRef()
+	rows.Modules = append(rows.Modules, apply.Module)
+	rows.Resources = append(rows.Resources, catalog.ResourceRow{
+		Module: apply.Module, Resource: apply.Resource, ObjectType: grantcapability.AccessLabelObjectType,
+	})
+	rows.Verbs = append(rows.Verbs, catalog.VerbRow{Module: apply.Module, Resource: apply.Resource, Verb: apply.Verb})
+	resp := catalogOverRows(t, rows)
+	pairs := responsePairs(resp)
+	if _, ok := pairs[apply.Dotted()]; ok {
+		t.Errorf("управляющее право %s предложено в перечне объектных ресурсов", apply.Dotted())
+	}
+	if container := pairs["billing.container"]; container == nil || len(container.GetVerbs()) != 0 || container.GetHasVerbRelations() {
+		t.Errorf("живой тип billing.container без объектных глаголов должен быть в витрине, получено %v", container)
+	}
+	if invoice := pairs["billing.invoice"]; invoice == nil || !slices.Equal(invoice.GetVerbs(), []string{"get", "list", "update"}) {
+		t.Errorf("живой тип billing.invoice должен сохранить свои глаголы, получено %v", invoice)
+	}
+	if !slices.Equal(resp.GetClosedVerbs(), ordinary.GetClosedVerbs()) {
+		t.Errorf("closed_verbs: с управляющим правом %v, без него %v", resp.GetClosedVerbs(), ordinary.GetClosedVerbs())
+	}
 }
 
 // TestCatalogOffersExactlyTheLiveRows — перечень витрины РАВЕН живым строкам.
