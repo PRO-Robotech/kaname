@@ -114,7 +114,7 @@ SELECT current_user=session_user AND EXISTS(
     AND p.proargnames=ARRAY['p_runtime','p_runtime_name'] AND p.proargmodes IS NULL AND p.proallargtypes IS NULL
     AND p.pronargdefaults=0 AND p.provariadic=0 AND p.prosupport=0
     AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
-    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='938b2e480dd692e7342719ed9ae920b7fcfcb88e56998027fa06d42157eea8cb'
+    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='fb5c0d5c2c45147181bb11447dc616c262d0bcd6fafeb56c2faffff349aadd17'
     AND has_function_privilege(p.oid,'EXECUTE')
     AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc a WHERE a.pronamespace=n.oid AND a.proname=p.proname AND a.oid<>p.oid)
     AND NOT EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a

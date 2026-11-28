@@ -68,7 +68,7 @@ func NewStagedProjectCreation(ctx context.Context, primary, seat *Repository, bu
 	return &enrolledProjectCreation{login: login}, nil
 }
 
-const projectCreationGen1ReadyDigest = "f5641b7b3bfe5731e77b2639c75c303c86dccff9f36065f05441c12aeb2d8bee"
+const projectCreationGen1ReadyDigest = "c13c805f5d88c66a69e13f3408cea37f64a4aeb7cb782b47f29123925c2d334a"
 
 const projectCreationGen1ReadinessSQL = `
 SELECT current_user=session_user AND EXISTS(

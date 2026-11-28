@@ -163,16 +163,31 @@ func (s *stagedAccountCreation) execute(ctx context.Context, a *accountCreationA
 			Access      domain.Labels      `json:"access_labels"`
 			Created     time.Time          `json:"created_at"`
 		} `json:"account"`
-		Binding domain.AccessBindingID `json:"binding_id"`
+		Binding    domain.AccessBindingID `json:"binding_id"`
+		DecisionAt time.Time              `json:"decision_at"`
+		Rows       int                    `json:"rows"`
+		Reads      int                    `json:"reads"`
 	}
 	if err = chargeNativePolicyBudget(budget, 1, 1); err != nil {
 		return empty, err
 	}
-	if err = a.QueryRow(ctx, `SELECT kaname.authority_account_create_apply_v1($1)`, at).Scan(&out); err != nil {
+	if len(request.Account.AccessLabels) == 0 {
+		err = a.QueryRow(ctx, `SELECT kaname.authority_account_create_apply_v1($1)`, at).Scan(&out)
+	} else {
+		err = a.QueryRow(ctx, `SELECT kaname.authority_account_create_apply_protected_v1($1,$2,$3)`,
+			at, budget.RemainingRows(), budget.RemainingReads()).Scan(&out)
+		if err == nil {
+			if out.Rows < 1 || out.Reads < 1 || !out.DecisionAt.Equal(at) {
+				return empty, kaname.ErrSourceUnconfirmed
+			}
+			err = chargeNativePolicyBudget(budget, out.Rows, out.Reads)
+		}
+	}
+	if err != nil {
 		return empty, err
 	}
 	got := out.Account
-	if out.Binding != request.OwnerBindingID || got.ID != request.Account.ID || got.Owner != request.Account.OwnerUserID || got.Name != request.Account.Name || got.Description != request.Account.Description || got.Labels == nil || !maps.Equal(got.Labels, request.Account.Labels) || got.Access == nil || len(got.Access) != 0 || !got.Created.Equal(transactionAt) {
+	if out.Binding != request.OwnerBindingID || got.ID != request.Account.ID || got.Owner != request.Account.OwnerUserID || got.Name != request.Account.Name || got.Description != request.Account.Description || got.Labels == nil || !maps.Equal(got.Labels, request.Account.Labels) || got.Access == nil || !maps.Equal(got.Access, request.Account.AccessLabels) || !got.Created.Equal(transactionAt) {
 		return empty, kaname.ErrSourceUnconfirmed
 	}
 	return domain.Account{ID: got.ID, OwnerUserID: got.Owner, Name: got.Name, Description: got.Description, Labels: got.Labels, AccessLabels: got.Access, CreatedAt: got.Created}, ctx.Err()
@@ -188,7 +203,12 @@ func stagedAccountCreationError(err error, r kaname.AccountCreateAuthority) erro
 			return mapErr(err, "", string(r.Account.OwnerUserID))
 		case "23505":
 			return mapErr(err, "", accountInsertHint(r.Account.ID, r.Account.Name))
-		case "42501", "42883", "54000", "P1036":
+		case "42501":
+			if pgErr.ConstraintName == "account_create_apply" {
+				return iamerr.Wrapf(iamerr.ErrPermissionDenied, "Apply access label authority denied")
+			}
+			return errors.Join(iamerr.ErrUnavailable, err)
+		case "42883", "54000", "55P03", "P1036":
 			return errors.Join(iamerr.ErrUnavailable, err)
 		default:
 			return mapErr(err, "Account.Create", string(r.Account.ID))

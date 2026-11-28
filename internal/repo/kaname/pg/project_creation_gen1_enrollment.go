@@ -164,7 +164,7 @@ expected(signature,digest,args,result,volatility,definer,exported) AS (VALUES
   ('authority_access_label_definition_hold_v1(text,text,text,text,text,uuid,bigint,text,text,text)','b859960574d437d1422b8bf6e2a46eff5c76967dcdbb50c709056dbefb69c912',ARRAY['p_scope_kind','p_scope_id','p_module','p_resource','p_key','p_id','p_revision','p_xmin','p_ctid','p_value'],'boolean','v',false,false),
   ('_authority_resource_access_label_sources_hold_v1(text,text,jsonb,integer,integer)','6c5d4260df16a17e56fe6c12b3490282fb182f8f3985d44411f9f6be02b82e56',ARRAY['p_actor_type','p_actor_id','p_requirements','p_rows','p_reads'],'jsonb','v',false,false),
   ('_authority_resource_access_label_sources_require_v1(jsonb,jsonb,timestamptz,integer,integer)','cc67f3220faa4440e9afbd81e9f644833871b85f598df52c77c7a5339716c416',ARRAY['p_receipt','p_requirements','p_at','p_rows','p_reads'],'jsonb','v',false,false),
-  ('_authority_project_create_gen1_dependencies_v1(oid)','ba6c1ae20caf67889fdba72f91e8858ffe2ed3c148909a42a9b2477ceb0fc217',ARRAY['p_executor'],'boolean','s',false,false),
+  ('_authority_project_create_gen1_dependencies_v1(oid)','532c35dcc25182276ab68e83c8433b0cfbdc2198cd97b8aa95aaadfc8dca7001',ARRAY['p_executor'],'boolean','s',false,false),
   ('_authority_project_create_gen1_proof_v1(boolean)','0cdf21bb311344ad340ac4ba04678e95171fc07b62fa251ee755792fc52dd857',ARRAY['p_finalized'],'jsonb','v',false,false),
   ('_authority_project_create_gen1_complete_v1()','c61e77a83e5a4aae56c1ccc29197d0d4c9d12ccf68a2a6d07862f7b6a8f5405e',NULL,'trigger','v',true,false),
   ('_authority_project_create_gen1_insert_v1()','8be709a54bde23d91e82ba744b1ec1203be033ccb02b5723b4925f60a29a2c55',NULL,'trigger','v',true,false),
