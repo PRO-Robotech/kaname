@@ -428,22 +428,22 @@ $previous$,$changed$   AND (expected.signature NOT IN ('authority_role_own_reten
 $changed$),
 jsonb_build_array($previous$56662ba1337ceda189bd29d1ed556137474b893c8e7e2734523882bb6ca2497a$previous$,$changed$356f8675c1178649bcfa79d36511ebffeedf8356e32bb413b72bab2530fa9fbd$changed$)
 )),
-        ('_authority_metadata_user_exports_v1(oid,boolean)','9a0dbb7cc11715ad6c05ee499847f652ede948bb88ed1cc0f367076d6999c536','9709ce90cc251c6b1f4937183af4b442fe87684378074defb8cf4404d12b9010',$edits$[
+        ('_authority_metadata_user_exports_v1(oid,boolean)','888278327db79ba1f5bdd44ee9abaaaae29ffe74df77605d05fb47ba4f4de75a','5f081ebb884718eecc5e7b403fe82406eb0992db0591e005cc4f022343a890a8',$edits$[
  [
   "48f44cd8eadf1007eae45239697420115bec4d556aa17692f3c246459799b28b",
   "16aa3deb3beac2153f40f9b242a5884ef4738fb3cfe0d8a846ace7fb3b7e23c4"
  ]
 ]$edits$::jsonb),
-        ('authority_metadata_service_account_access_label_ready_v1()','1cb0f2e6f82399fcc2aa4d294f16f11d3dd0a6fb3732d8365ae378ba56570b70','9aebda29a2c2348af52decce151a4df0a9b33abff28751cf304e9ef7ad4ffbe6',$edits$[
+        ('authority_metadata_service_account_access_label_ready_v1()','22ac4d38ac626357ba876c05c047638793efd94071fd1971209d275d9346c90c','133015267f0f6fd282cef6ea6cf64709874bc64e073feb97cd0c0bc2b68b8bdc',$edits$[
  [
   "48f44cd8eadf1007eae45239697420115bec4d556aa17692f3c246459799b28b",
   "16aa3deb3beac2153f40f9b242a5884ef4738fb3cfe0d8a846ace7fb3b7e23c4"
  ]
 ]$edits$::jsonb),
-        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','2c29848ecad3724a4bcfb48e8c643cf2bdd3c63810c471d4998c42f87a4cf53f','1110985bf8517c278cacc780ece159b8c6c1c6e2dd7fa3a935458129db0e03f8',$edits$[
+        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','a23735af51322ee3dc1468b43075f9a3044a9e16fac293c396f087458141bdef','baa1d1cbefde0d7cfec4a6e4a301389d03990260d7f3d2610256ae204b7252a4',$edits$[
  [
-  "9a0dbb7cc11715ad6c05ee499847f652ede948bb88ed1cc0f367076d6999c536",
-  "9709ce90cc251c6b1f4937183af4b442fe87684378074defb8cf4404d12b9010"
+  "888278327db79ba1f5bdd44ee9abaaaae29ffe74df77605d05fb47ba4f4de75a",
+  "5f081ebb884718eecc5e7b403fe82406eb0992db0591e005cc4f022343a890a8"
  ]
 ]$edits$::jsonb)
     ) AS x(signature,prior,installed,edits) LOOP
@@ -493,19 +493,19 @@ BEGIN
         RAISE EXCEPTION 'role access label predecessor storage differs' USING ERRCODE='55000';
     END IF;
     FOR item IN SELECT * FROM (VALUES
-        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','1110985bf8517c278cacc780ece159b8c6c1c6e2dd7fa3a935458129db0e03f8','2c29848ecad3724a4bcfb48e8c643cf2bdd3c63810c471d4998c42f87a4cf53f',$edits$[
+        ('authority_metadata_user_install_v1(regrole,regrole,boolean)','baa1d1cbefde0d7cfec4a6e4a301389d03990260d7f3d2610256ae204b7252a4','a23735af51322ee3dc1468b43075f9a3044a9e16fac293c396f087458141bdef',$edits$[
  [
-  "9709ce90cc251c6b1f4937183af4b442fe87684378074defb8cf4404d12b9010",
-  "9a0dbb7cc11715ad6c05ee499847f652ede948bb88ed1cc0f367076d6999c536"
+  "5f081ebb884718eecc5e7b403fe82406eb0992db0591e005cc4f022343a890a8",
+  "888278327db79ba1f5bdd44ee9abaaaae29ffe74df77605d05fb47ba4f4de75a"
  ]
 ]$edits$::jsonb),
-        ('authority_metadata_service_account_access_label_ready_v1()','9aebda29a2c2348af52decce151a4df0a9b33abff28751cf304e9ef7ad4ffbe6','1cb0f2e6f82399fcc2aa4d294f16f11d3dd0a6fb3732d8365ae378ba56570b70',$edits$[
+        ('authority_metadata_service_account_access_label_ready_v1()','133015267f0f6fd282cef6ea6cf64709874bc64e073feb97cd0c0bc2b68b8bdc','22ac4d38ac626357ba876c05c047638793efd94071fd1971209d275d9346c90c',$edits$[
  [
   "16aa3deb3beac2153f40f9b242a5884ef4738fb3cfe0d8a846ace7fb3b7e23c4",
   "48f44cd8eadf1007eae45239697420115bec4d556aa17692f3c246459799b28b"
  ]
 ]$edits$::jsonb),
-        ('_authority_metadata_user_exports_v1(oid,boolean)','9709ce90cc251c6b1f4937183af4b442fe87684378074defb8cf4404d12b9010','9a0dbb7cc11715ad6c05ee499847f652ede948bb88ed1cc0f367076d6999c536',$edits$[
+        ('_authority_metadata_user_exports_v1(oid,boolean)','5f081ebb884718eecc5e7b403fe82406eb0992db0591e005cc4f022343a890a8','888278327db79ba1f5bdd44ee9abaaaae29ffe74df77605d05fb47ba4f4de75a',$edits$[
  [
   "16aa3deb3beac2153f40f9b242a5884ef4738fb3cfe0d8a846ace7fb3b7e23c4",
   "48f44cd8eadf1007eae45239697420115bec4d556aa17692f3c246459799b28b"
