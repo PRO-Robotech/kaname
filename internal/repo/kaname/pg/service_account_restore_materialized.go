@@ -41,13 +41,13 @@ type serviceAccountMaterializedSource struct {
 
 // The ordinary fact arm has no binding status or expiry predicate. This
 // typed, indexed recipient lookup also captures inactive binding parents.
-// The subject table contains the legacy first recipient by DB constraint.
+// The binding subject set covers every recipient by DB constraint.
 const serviceAccountRestoreCarriersSQL = `SELECT s.binding_id,coalesce(b.state,''),coalesce(b.account,'')
- FROM (SELECT r.binding_id FROM ONLY kaname.access_binding_subjects r WHERE r.subject_type=$1 AND r.subject_id=$2 LIMIT $3) s
+ FROM (SELECT recipient.binding_id FROM ONLY kaname.access_binding_subjects recipient WHERE recipient.subject_type=$1 AND recipient.subject_id=$2 LIMIT $3) s
  LEFT JOIN LATERAL (
-   SELECT jsonb_build_array(r.xmin::text,r.ctid::text)::text state,
-          kaname.authority_protocol_row_account('access_bindings',to_jsonb(r)) account
-   FROM ONLY kaname.access_bindings r WHERE r.id=s.binding_id OFFSET 0
+   SELECT jsonb_build_array(binding_row.xmin::text,binding_row.ctid::text)::text state,
+          kaname.authority_protocol_row_account('access_bindings',to_jsonb(binding_row)) account
+   FROM ONLY kaname.access_bindings binding_row WHERE binding_row.id=s.binding_id OFFSET 0
  ) b ON true`
 
 // The binding prefix bounds the search to its own ledger. The literal FGA
