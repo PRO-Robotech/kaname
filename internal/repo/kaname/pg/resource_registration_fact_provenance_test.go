@@ -75,7 +75,9 @@ func TestInitialRegistrationFoldedGrantSources(t *testing.T) {
 				}
 				addRow(resourceSourceKey{kind: resourceSourceRegistrationScopeRelations, typ: "account", id: account}, b)
 				addRow(resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: id}, b)
-				parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: id})
+				addRow(resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: id},
+					map[string]any{"binding_id": id, "subject_type": "user", "subject_id": "recipient", "ordinal": 0,
+						"resource_type": "account", "resource_id": account})
 				if tc.emit {
 					addRow(resourceSourceKey{kind: resourceSourceFactLedgerHolders, typ: "account", id: account},
 						map[string]any{"binding_id": id, "source": "binding", "fga_user": tc.subject, "relation": tc.relation, "object": "account:" + account})
