@@ -4,6 +4,7 @@
 package pg_test
 
 import (
+	"context"
 	"log/slog"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -22,6 +24,20 @@ import (
 )
 
 func TestInitialClusterAccessLabelApplyGen1ExactAndRevocable(t *testing.T) {
+	testInitialClusterAccessLabelApplyExactAndRevocable(t, false, false)
+}
+
+func TestInitialClusterAccessLabelApplyFULLExactAndRevocable(t *testing.T) {
+	t.Run("canonical", func(t *testing.T) {
+		testInitialClusterAccessLabelApplyExactAndRevocable(t, true, false)
+	})
+	t.Run("published", func(t *testing.T) {
+		testInitialClusterAccessLabelApplyExactAndRevocable(t, true, true)
+	})
+}
+
+func testInitialClusterAccessLabelApplyExactAndRevocable(t *testing.T, full, published bool) {
+	t.Helper()
 	r, owner := writerProtocolRigBeforePreparation(t)
 	chosen := seedMemberUser(t, r.ctx, r.admin, r.a, "cluster-apply-chosen")
 	other := seedMemberUser(t, r.ctx, r.admin, r.b, "cluster-apply-other")
@@ -55,12 +71,10 @@ func TestInitialClusterAccessLabelApplyGen1ExactAndRevocable(t *testing.T) {
 	foreignScope := declare(r.a, "account", "tenant-classification", "internal")
 	foreignResource := declare("", "project", "project-classification", "internal")
 	neighbor := declare("", "account", "classification-neighbor", "internal")
-	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
-
 	in := kanamepg.InitialClusterAccessLabelApply{
 		Recipient: domain.UserID(chosen), DefinitionID: domain.AccessLabelDefinitionID(exact.ID), ExpectedRevision: exact.Revision,
 	}
-	type counts struct{ roles, bindings, projections, receipts, grants int }
+	type counts struct{ roles, bindings, projections, receipts, grants, admins int }
 	state := func() counts {
 		t.Helper()
 		var out counts
@@ -68,12 +82,55 @@ func TestInitialClusterAccessLabelApplyGen1ExactAndRevocable(t *testing.T) {
  (SELECT count(*) FROM ONLY kaname.roles), (SELECT count(*) FROM ONLY kaname.access_bindings),
  (SELECT count(*) FROM ONLY kaname.authority_role_access_label_rule),
  (SELECT count(*) FROM ONLY kaname.authority_initial_cluster_apply_issuance),
- (SELECT count(*) FROM ONLY kaname.audit_outbox WHERE event_type='iam.access_binding.granted')`).
-			Scan(&out.roles, &out.bindings, &out.projections, &out.receipts, &out.grants))
+ (SELECT count(*) FROM ONLY kaname.audit_outbox WHERE event_type='iam.access_binding.granted'),
+ (SELECT count(*) FROM ONLY kaname.cluster_admin_grants)`).
+			Scan(&out.roles, &out.bindings, &out.projections, &out.receipts, &out.grants, &out.admins))
 		return out
 	}
 	baseline := state()
-	_, err = r.repo.IssueInitialStagedClusterAccessLabelApply(r.ctx, in, r.bundle)
+	issue := func(ctx context.Context, repo *kanamepg.Repository, in kanamepg.InitialClusterAccessLabelApply) (kanamepg.InitialAccessLabelApplyResult, error) {
+		return repo.IssueInitialStagedClusterAccessLabelApply(ctx, in, r.bundle)
+	}
+	var fullContract *kanamepg.FullWriterContract
+	if full {
+		r.repo, fullContract = fullContractActivate(t, r)
+		_, err = owner.IssueInitialStagedClusterAccessLabelApply(r.ctx, in, r.bundle)
+		require.Error(t, err, "Gen1 entry must reject an active FULL contract")
+		issue = func(ctx context.Context, repo *kanamepg.Repository, in kanamepg.InitialClusterAccessLabelApply) (kanamepg.InitialAccessLabelApplyResult, error) {
+			return repo.IssueInitialClusterAccessLabelApply(ctx, in, r.bundle)
+		}
+	} else {
+		require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
+		_, err = owner.IssueInitialClusterAccessLabelApply(r.ctx, in, r.bundle)
+		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+	}
+	if published {
+		first, err := owner.BootstrapCatalogPublication(r.ctx, r.bundle, nil)
+		require.NoError(t, err)
+		current, err := kanamepg.NewPublishedFullWriterContract(r.ctx, r.repo, first)
+		require.NoError(t, err)
+		second := appendActivationPublication(t, r, current, 2)
+		_, err = owner.IssueInitialPublishedClusterAccessLabelApply(r.ctx, in, second)
+		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+		advanced, err := owner.AdvanceNextCatalogPublication(r.ctx, second)
+		require.NoError(t, err)
+		require.True(t, advanced)
+		_, err = owner.IssueInitialPublishedClusterAccessLabelApply(r.ctx, in, first)
+		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+		_, err = owner.IssueInitialClusterAccessLabelApply(r.ctx, in, r.bundle)
+		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+		publication, err := owner.LoadPublicationAuthorityBundle(r.ctx)
+		require.NoError(t, err)
+		require.Equal(t, second.Revision, publication.Revision)
+		fullContract, err = kanamepg.NewPublishedFullWriterContract(r.ctx, r.repo, publication)
+		require.NoError(t, err)
+		r.repo, err = r.repo.WithFullWriterContract(fullContract)
+		require.NoError(t, err)
+		issue = func(ctx context.Context, repo *kanamepg.Repository, in kanamepg.InitialClusterAccessLabelApply) (kanamepg.InitialAccessLabelApplyResult, error) {
+			return repo.IssueInitialPublishedClusterAccessLabelApply(ctx, in, publication)
+		}
+	}
+	_, err = issue(r.ctx, r.repo, in)
 	requireAccessDefinitionSQLState(t, err, "42501")
 	_, err = r.runtime.Exec(r.ctx, `SELECT kaname._authority_initial_cluster_apply_project_v1($1::uuid,$2,$3,$4)`,
 		in.DefinitionID, in.ExpectedRevision, in.Recipient, ids.NewID(domain.PrefixRole))
@@ -96,9 +153,9 @@ func TestInitialClusterAccessLabelApplyGen1ExactAndRevocable(t *testing.T) {
 		{"wrong-resource", chosen, foreignResource},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := owner.IssueInitialStagedClusterAccessLabelApply(r.ctx, kanamepg.InitialClusterAccessLabelApply{
+			_, err := issue(r.ctx, owner, kanamepg.InitialClusterAccessLabelApply{
 				Recipient: domain.UserID(tc.recipient), DefinitionID: domain.AccessLabelDefinitionID(tc.definition.ID), ExpectedRevision: tc.definition.Revision,
-			}, r.bundle)
+			})
 			requireAccessDefinitionSQLState(t, err, "42501")
 		})
 	}
@@ -111,7 +168,7 @@ func TestInitialClusterAccessLabelApplyGen1ExactAndRevocable(t *testing.T) {
 	results := make(chan result, 2)
 	for range 2 {
 		go func() {
-			issued, err := owner.IssueInitialStagedClusterAccessLabelApply(r.ctx, in, r.bundle)
+			issued, err := issue(r.ctx, owner, in)
 			results <- result{issued, err}
 		}()
 	}
@@ -120,11 +177,11 @@ func TestInitialClusterAccessLabelApplyGen1ExactAndRevocable(t *testing.T) {
 	require.NoError(t, second.err)
 	require.Equal(t, first.issued, second.issued)
 	issued := first.issued
-	require.Equal(t, counts{baseline.roles + 1, baseline.bindings + 1, baseline.projections + 1, baseline.receipts + 1, baseline.grants + 1}, state())
+	require.Equal(t, counts{baseline.roles + 1, baseline.bindings + 1, baseline.projections + 1, baseline.receipts + 1, baseline.grants + 1, baseline.admins}, state())
 
 	twin := in
 	twin.Recipient = domain.UserID(other)
-	_, err = owner.IssueInitialStagedClusterAccessLabelApply(r.ctx, twin, r.bundle)
+	_, err = issue(r.ctx, owner, twin)
 	require.ErrorContains(t, err, "первая выдача уже записана")
 
 	binding := bindingRow(t, r, issued.BindingID)
@@ -168,29 +225,34 @@ func TestInitialClusterAccessLabelApplyGen1ExactAndRevocable(t *testing.T) {
 	require.Equal(t, in.DefinitionID, effects[0].DefinitionID)
 	require.NotEqual(t, domain.AccessLabelDefinitionID(neighbor.ID), effects[0].DefinitionID)
 
-	staged := withdrawalParticipant(t, r, nil)
-	require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
+	withdrawal := withdrawalParticipant(t, r, nil)
+	if !full {
+		require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
+	}
 	plans, err := authzmodel.New(r.bundle.ModelSource())
 	require.NoError(t, err)
 	relations := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
 	ops := operations.NewRepo(r.runtime, "kaname")
 	ctx := declarerCtx(r.ctx, revoker)
-	revoke := bindingapp.NewRevokeAccessBindingUseCase(r.repo, ops).WithBindingWithdrawal(staged).WithRelationStore(relations, slog.Default())
+	if fullContract != nil {
+		ctx = fullContract.Context(ctx)
+	}
+	revoke := bindingapp.NewRevokeAccessBindingUseCase(r.repo, ops).WithBindingWithdrawal(withdrawal).WithRelationStore(relations, slog.Default())
 	op, err := revoke.Execute(ctx, issued.BindingID)
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, ctx, ops, op.ID).Error)
 	require.Equal(t, domain.AccessBindingStatusRevoked, bindingRow(t, r, issued.BindingID).Status)
-	repeated, err := owner.IssueInitialStagedClusterAccessLabelApply(r.ctx, in, r.bundle)
+	repeated, err := issue(r.ctx, owner, in)
 	require.NoError(t, err)
 	require.Equal(t, issued, repeated)
 	require.Equal(t, domain.AccessBindingStatusRevoked, bindingRow(t, r, issued.BindingID).Status)
 
-	remove := bindingapp.NewDeleteAccessBindingUseCase(r.repo, ops).WithBindingWithdrawal(staged).WithRelationStore(relations, slog.Default())
+	remove := bindingapp.NewDeleteAccessBindingUseCase(r.repo, ops).WithBindingWithdrawal(withdrawal).WithRelationStore(relations, slog.Default())
 	op, err = remove.Execute(ctx, issued.BindingID)
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, ctx, ops, op.ID).Error)
-	repeated, err = owner.IssueInitialStagedClusterAccessLabelApply(r.ctx, in, r.bundle)
+	repeated, err = issue(r.ctx, owner, in)
 	require.NoError(t, err)
 	require.Equal(t, issued, repeated)
-	require.Equal(t, counts{baseline.roles + 1, baseline.bindings, baseline.projections + 1, baseline.receipts + 1, baseline.grants + 1}, state())
+	require.Equal(t, counts{baseline.roles + 1, baseline.bindings, baseline.projections + 1, baseline.receipts + 1, baseline.grants + 1, baseline.admins}, state())
 }

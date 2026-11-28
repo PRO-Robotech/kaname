@@ -24,8 +24,26 @@ type InitialClusterAccessLabelApply struct {
 	ExpectedRevision int64
 }
 
-// IssueInitialStagedClusterAccessLabelApply installs one exact Apply grant through the migration owner.
+// IssueInitialClusterAccessLabelApply installs one exact Apply grant through the migration owner in FULL.
+func (r *Repository) IssueInitialClusterAccessLabelApply(ctx context.Context, in InitialClusterAccessLabelApply, expected *granteffect.Bundle) (InitialAccessLabelApplyResult, error) {
+	return r.issueInitialClusterAccessLabelApply(ctx, in, expected, 0, "", false)
+}
+
+// IssueInitialPublishedClusterAccessLabelApply pins the live publication throughout FULL issuance.
+func (r *Repository) IssueInitialPublishedClusterAccessLabelApply(ctx context.Context, in InitialClusterAccessLabelApply, publication PublicationAuthorityBundle) (InitialAccessLabelApplyResult, error) {
+	if publication.Revision <= 0 || publication.Bundle == nil ||
+		publication.CatalogID != publication.Bundle.Identity().CatalogID {
+		return InitialAccessLabelApplyResult{}, kaname.ErrSemanticIdentityUnavailable
+	}
+	return r.issueInitialClusterAccessLabelApply(ctx, in, publication.Bundle, publication.Revision, publication.Digest, false)
+}
+
+// IssueInitialStagedClusterAccessLabelApply installs one exact Apply grant through the migration owner in Gen1.
 func (r *Repository) IssueInitialStagedClusterAccessLabelApply(ctx context.Context, in InitialClusterAccessLabelApply, expected *granteffect.Bundle) (InitialAccessLabelApplyResult, error) {
+	return r.issueInitialClusterAccessLabelApply(ctx, in, expected, 0, "", true)
+}
+
+func (r *Repository) issueInitialClusterAccessLabelApply(ctx context.Context, in InitialClusterAccessLabelApply, expected *granteffect.Bundle, revision int64, digest string, staged bool) (InitialAccessLabelApplyResult, error) {
 	subject := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(in.Recipient)}
 	if err := subject.Validate(); err != nil {
 		return InitialAccessLabelApplyResult{}, err
@@ -53,11 +71,17 @@ func (r *Repository) IssueInitialStagedClusterAccessLabelApply(ctx context.Conte
 
 	candidate := newInitialAccessLabelApplyCandidate()
 	var result InitialAccessLabelApplyResult
-	err := r.runInitialStagedAccessLabelApply(ctx, expected, func(ctx context.Context, tx pgx.Tx) error {
+	issue := func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		result, err = issueInitialClusterAccessLabelApplyTx(ctx, tx, in, subject, candidate)
 		return err
-	})
+	}
+	var err error
+	if staged {
+		err = r.runInitialStagedAccessLabelApply(ctx, expected, issue)
+	} else {
+		err = r.runInitialFullAccessLabelApply(ctx, expected, revision, digest, issue)
+	}
 	if err != nil {
 		return InitialAccessLabelApplyResult{}, err
 	}

@@ -89,20 +89,11 @@ func (r *Repository) issueInitialAccessLabelApply(ctx context.Context, in Initia
 		result, err = issueInitialAccessLabelApplyTx(ctx, tx, in, candidate)
 		return err
 	}
-	identity := expected.Identity()
 	var err error
 	if stagedAccount {
 		err = r.runInitialStagedAccessLabelApply(ctx, expected, issue)
 	} else {
-		var contract *authorityprotocol.FullContract
-		if revision == 0 {
-			contract, err = authorityprotocol.NewFullContract(ctx, r.master, identity.ModelID, identity.CatalogID, identity.ProjectorVersion)
-		} else {
-			contract, err = authorityprotocol.NewPublishedFullContract(ctx, r.master, identity.ModelID, identity.CatalogID, identity.ProjectorVersion, revision, digest)
-		}
-		if err == nil {
-			err = runFullInstallationTx(contract.Context(ctx), r.master, kaname.AuthorityRole, issue)
-		}
+		err = r.runInitialFullAccessLabelApply(ctx, expected, revision, digest, issue)
 	}
 	if err != nil {
 		return InitialAccessLabelApplyResult{}, err
@@ -115,6 +106,21 @@ func newInitialAccessLabelApplyCandidate() InitialAccessLabelApplyResult {
 		RoleID:    domain.RoleID(ids.NewID(domain.PrefixRole)),
 		BindingID: domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)),
 	}
+}
+
+func (r *Repository) runInitialFullAccessLabelApply(ctx context.Context, bundle *granteffect.Bundle, revision int64, digest string, issue func(context.Context, pgx.Tx) error) error {
+	id := bundle.Identity()
+	var contract *authorityprotocol.FullContract
+	var err error
+	if revision == 0 {
+		contract, err = authorityprotocol.NewFullContract(ctx, r.master, id.ModelID, id.CatalogID, id.ProjectorVersion)
+	} else {
+		contract, err = authorityprotocol.NewPublishedFullContract(ctx, r.master, id.ModelID, id.CatalogID, id.ProjectorVersion, revision, digest)
+	}
+	if err != nil {
+		return err
+	}
+	return runFullInstallationTx(contract.Context(ctx), r.master, kaname.AuthorityRole, issue)
 }
 
 func (r *Repository) runInitialStagedAccessLabelApply(ctx context.Context, bundle *granteffect.Bundle, issue func(context.Context, pgx.Tx) error) error {
