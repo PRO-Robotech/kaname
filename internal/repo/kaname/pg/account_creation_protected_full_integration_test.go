@@ -54,12 +54,14 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 	_, err := w.r.runtime.Exec(w.ctx, `SELECT kaname.authority_account_create_full_protected_insert_v1('{}'::jsonb,100000,4096)`)
 	requireAccessDefinitionSQLState(t, err, "42501")
 	uc := accountapp.NewCreateAccountUseCase(w.full, w.ops).WithRelationStore(w.door, nil).WithAccountCreateWriter(w.factory)
-	call := func(actor string, request domain.Account, want codes.Code, message string) (*iamv1.Account, *iamv1.CreateAccountMetadata) {
+	get := accountapp.NewGetAccountUseCase(w.full).WithRelationStore(w.door)
+	handler := accountapp.NewHandler(uc, nil, nil, get, nil)
+	call := func(actor string, request *iamv1.CreateAccountRequest, want codes.Code, message string) (*iamv1.Account, *iamv1.CreateAccountMetadata) {
 		t.Helper()
-		op, err := uc.Execute(declarerCtx(w.ctx, actor), request)
+		op, err := handler.Create(declarerCtx(w.ctx, actor), request)
 		require.NoError(t, err)
 		require.NotNil(t, op)
-		result := sevenCRUDOwnOperation(t, w, op.ID)
+		result := sevenCRUDOwnOperation(t, w, op.GetId())
 		meta := accountCreateGrantMetadata(t, result)
 		require.NotEmpty(t, meta.GetAccountId())
 		require.NotEmpty(t, meta.GetDefaultProjectId())
@@ -77,8 +79,8 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 		require.Equal(t, meta.GetAccountId(), out.GetId())
 		return &out, meta
 	}
-	protected := func(name string, key domain.LabelKey, value domain.LabelVal) domain.Account {
-		return domain.Account{Name: domain.AccountName(name), Labels: domain.Labels{key: "ordinary"}, AccessLabels: domain.Labels{key: value}}
+	protected := func(name, key, value string) *iamv1.CreateAccountRequest {
+		return &iamv1.CreateAccountRequest{Name: name, Labels: map[string]string{key: "ordinary"}, AccessLabels: map[string]string{key: value}}
 	}
 	before := accountCreationGrantSnapshot(t, w)
 	call(w.actor, protected("full-account-grant-refused", cohort, matched), codes.PermissionDenied, "Grant authority denied")
@@ -86,7 +88,7 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 	call(w.owner, protected("full-account-apply-refused", withheld, matched), codes.PermissionDenied, "Apply access label authority denied")
 	require.Equal(t, before, accountCreationGrantSnapshot(t, w))
 
-	ordinary, _ := call(w.actor, domain.Account{Name: "full-account-ordinary", Labels: domain.Labels{cohort: matched}}, codes.OK, "")
+	ordinary, _ := call(w.actor, &iamv1.CreateAccountRequest{Name: "full-account-ordinary", Labels: map[string]string{cohort: matched}}, codes.OK, "")
 	require.Empty(t, ordinary.GetAccessLabels())
 	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.audit_outbox
 		WHERE event_type='iam.account.created' AND event_payload->>'resource_id'=$1 AND NOT (event_payload ? 'access_labels')`, ordinary.GetId()))
@@ -101,9 +103,9 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 		private.GetId(), cohort, unmatched))
 
 	request := protected("full-account-protected", cohort, matched)
-	request.ID = domain.AccountID(ids.NewID(domain.PrefixAccount))
+	request.Id = ids.NewID(domain.PrefixAccount)
 	created, meta := call(w.owner, request, codes.OK, "")
-	require.Equal(t, string(request.ID), created.GetId())
+	require.Equal(t, request.GetId(), created.GetId())
 	require.Equal(t, map[string]string{cohort: "ordinary"}, created.GetLabels())
 	require.Equal(t, map[string]string{cohort: matched}, created.GetAccessLabels())
 	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.accounts a
@@ -124,6 +126,10 @@ func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
 	allowed, err := w.door.Check(w.ctx, "user:"+w.outsider, "v_get", "account:"+created.GetId())
 	require.NoError(t, err)
 	require.True(t, allowed)
+	read, err := handler.Get(declarerCtx(w.ctx, w.outsider), &iamv1.GetAccountRequest{AccountId: created.GetId()})
+	require.NoError(t, err)
+	require.Equal(t, created.GetLabels(), read.GetLabels())
+	require.Equal(t, created.GetAccessLabels(), read.GetAccessLabels())
 	allowed, err = w.door.Check(w.ctx, "user:"+w.outsider, "v_get", "account:"+ordinary.GetId())
 	require.NoError(t, err)
 	require.False(t, allowed)

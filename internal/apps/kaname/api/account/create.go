@@ -308,8 +308,13 @@ func (u *CreateAccountUseCase) Execute(ctx context.Context, a domain.Account) (*
 	if domain.IsPersonalAccountName(a.Name) {
 		return nil, shared.InvalidArg("name", reservedAccountNameRefusal)
 	}
-	if u.creationAuthorityRequired && !u.hasAccountCreationAuthority() {
-		return nil, shared.MapRepoErrAt(ctx, iamerr.ErrUnavailable)
+	if !u.hasAccountCreationAuthority() {
+		if err := shared.RejectAccessLabelsWrite(a.AccessLabels, nil); err != nil {
+			return nil, err
+		}
+		if u.creationAuthorityRequired {
+			return nil, shared.MapRepoErrAt(ctx, iamerr.ErrUnavailable)
+		}
 	}
 
 	op, err := operations.NewFromContext(ctx,

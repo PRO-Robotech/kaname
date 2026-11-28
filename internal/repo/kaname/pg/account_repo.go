@@ -247,6 +247,9 @@ func (w *accountWriter) Insert(ctx context.Context, a domain.Account) (domain.Ac
 
 // Prepared CRUD передаёт время из закрытой программы. Старый Insert сохраняет свои часы.
 func (w *accountWriter) insertAt(ctx context.Context, a domain.Account, now time.Time) (domain.Account, error) {
+	if len(a.AccessLabels) != 0 {
+		return domain.Account{}, iamerr.Wrapf(iamerr.ErrInvalidArg, "Account use of accessLabels requires the signed creation writer")
+	}
 	labelsJSON, err := marshalLabels(a.Labels)
 	if err != nil {
 		return domain.Account{}, iamerr.Wrapf(iamerr.ErrInvalidArg, "Illegal argument labels: %s", err.Error())

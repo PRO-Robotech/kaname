@@ -60,17 +60,15 @@ func (h *Handler) WithListAllOperations(uc *ListAllOperationsUseCase) *Handler {
 
 // Create — sync-validation + create Operation + spawn worker.
 func (h *Handler) Create(ctx context.Context, req *iamv1.CreateAccountRequest) (*operationpb.Operation, error) {
-	if err := shared.RejectAccessLabelsWrite(req.GetAccessLabels(), nil); err != nil {
-		return nil, err
-	}
 	a := domain.Account{
 		// Пусто — идентификатор чеканит генератор; указан — use-case судит его
 		// форму и право вызывающего задать его.
-		ID:          domain.AccountID(req.GetId()),
-		Name:        domain.AccountName(req.GetName()),
-		Description: domain.Description(req.GetDescription()),
-		Labels:      labelsFromProto(req.GetLabels()),
-		OwnerUserID: domain.UserID(req.GetOwnerUserId()),
+		ID:           domain.AccountID(req.GetId()),
+		Name:         domain.AccountName(req.GetName()),
+		Description:  domain.Description(req.GetDescription()),
+		Labels:       labelsFromProto(req.GetLabels()),
+		AccessLabels: labelsFromProto(req.GetAccessLabels()),
+		OwnerUserID:  domain.UserID(req.GetOwnerUserId()),
 	}
 	op, err := h.create.Execute(ctx, a)
 	if err != nil {

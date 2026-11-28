@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/corelib/operations"
+	accountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -17,6 +19,7 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
@@ -171,6 +174,27 @@ func TestStagedAccountCreateProtectedApplyAndGrant(t *testing.T) {
 			require.Equal(t, created.AccessLabels, read.AccessLabels)
 			require.True(t, created.CreatedAt.Equal(read.CreatedAt))
 
+			ops := operations.NewRepo(r.runtime, "kaname")
+			useCase := accountapp.NewCreateAccountUseCase(r.repo, ops).
+				WithRelationStore(door, nil).
+				WithAccountCreationCommand(command)
+			get := accountapp.NewGetAccountUseCase(r.repo).WithRelationStore(door)
+			handler := accountapp.NewHandler(useCase, nil, nil, get, nil)
+			labelKey := string(keys[1])
+			operation, err := handler.Create(declarerCtx(ctx, admin), &iamv1.CreateAccountRequest{
+				Name: phase + "-public-protected-account", Labels: map[string]string{labelKey: "ordinary"},
+				AccessLabels: map[string]string{labelKey: matched},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, operation)
+			done := awaitOperation(t, ctx, ops, operation.GetId())
+			require.Nil(t, done.Error)
+			require.NotNil(t, done.Response)
+			var publicAccount iamv1.Account
+			require.NoError(t, done.Response.UnmarshalTo(&publicAccount))
+			require.Equal(t, map[string]string{labelKey: "ordinary"}, publicAccount.GetLabels())
+			require.Equal(t, map[string]string{labelKey: matched}, publicAccount.GetAccessLabels())
+
 			engine := bindingStageEngine(t, r, nil)
 			for _, reader := range readers {
 				require.NoError(t, engine.ReconcileBinding(ctx, reader))
@@ -181,6 +205,10 @@ func TestStagedAccountCreateProtectedApplyAndGrant(t *testing.T) {
 			allowed, err = door.Check(ctx, "user:"+holder, "v_get", "account:"+string(created.ID))
 			require.NoError(t, err)
 			require.True(t, allowed)
+			publicRead, err := handler.Get(declarerCtx(ctx, holder), &iamv1.GetAccountRequest{AccountId: publicAccount.GetId()})
+			require.NoError(t, err)
+			require.Equal(t, publicAccount.GetLabels(), publicRead.GetLabels())
+			require.Equal(t, publicAccount.GetAccessLabels(), publicRead.GetAccessLabels())
 		})
 	}
 }

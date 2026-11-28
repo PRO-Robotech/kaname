@@ -47,7 +47,20 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/visibility"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
+
+func TestCreateAccountRejectsAccessLabelsWithoutProtectedWriter(t *testing.T) {
+	ops := newFakeOpsRepo()
+	handler := NewHandler(NewCreateAccountUseCase(newFakeRepo(), ops), nil, nil, nil, nil)
+	ctx := operations.WithPrincipal(context.Background(), operations.Principal{Type: "user", ID: "test-principal"})
+	op, err := handler.Create(ctx, &iamv1.CreateAccountRequest{
+		Name: "account-protected", AccessLabels: map[string]string{"team": "managed"},
+	})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.Nil(t, op)
+	require.Empty(t, ops.ops)
+}
 
 // ── invalid name → sync InvalidArgument ─────────────────────────────────────
 //
