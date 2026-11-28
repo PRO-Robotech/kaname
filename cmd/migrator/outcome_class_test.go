@@ -10,10 +10,10 @@
 // Читатель исхода наката — не человек, а шаг конвейера: он обязан отличить
 // «условие не создано» (базы нет, вердикта о дереве НЕТ НИ ОДНОГО) от «находка о
 // дереве» (накат отвергнут по существу). До этой правки читатель узнавал класс
-// ПОИСКОМ СЛОВ в выводе накатчика, и слова эти приезжали из ЭХА ВВОДА: отказ
-// «адрес базы не называет хоста» вкладывает в сообщение обеззараженную строку
-// подключения, а обеззараживание сохраняет запрос — значит `sslmode` в тексте
-// стоит всегда, потому что посадка стенда экспортирует `sslmode=require` всегда.
+// ПОИСКОМ СЛОВ в выводе накатчика. Прежний отказ о незаданном хосте печатал
+// строку подключения, в которой сохранялось `sslmode`. Сегодня этот отказ
+// сообщает причину без строки подключения. Чтобы проверить независимость от
+// текста, проба даёт этой причине и отказу транспорта одинаковый внешний текст.
 //
 // Предикат, ищущий в выводе то, что сам же в него и послал, НЕОПРОВЕРЖИМ — то
 // есть не замер. Сторона ошибки тут худшая из двух: дефект, о котором накатчик
@@ -31,10 +31,9 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // ЧЕМ ЭТИ ПРОБЫ ОТЛИЧАЮТСЯ ОТ ПРЕЖНИХ
 //
-// Ошибки здесь НЕ СОЧИНЕНЫ строкой: каждую производит настоящий путь продукта —
-// сборка наката (`buildRunner`) либо барьер готовности базы (`dbready.Wait`),
-// которому подставлен отказ пинга. Сочинённая строка доказывала бы совпадение
-// предиката с собственной формулировкой, а не классификацию продуктового отказа.
+// Причины производят сборка наката (`buildRunner`) и барьер готовности базы
+// (`dbready.Wait`), которому подставлен отказ пинга. Внешний текст подменяется
+// только поверх этой цепочки, чтобы сравнить два исхода при одинаковом выводе.
 //
 // Инъекция двусторонняя: у каждого класса есть законный близнец, отличающийся
 // ОДНИМ фактом, и ни одна проба не зеленеет на классификаторе-постоянной —
@@ -87,48 +86,64 @@ func failureFromReadinessBarrier(t *testing.T, pingErr error) error {
 	return fmt.Errorf("open db (driver=pgx): %w", err)
 }
 
-// failureFromRunnerBuild — НАСТОЯЩИЙ отказ сборки наката на заданном адресе базы.
+const outcomeProbePassword = "outcome-probe-secret"
+
+// noHostFailure — отказ сборки наката с диагнозом, пригодным для журнала.
 // Соединение не открывается: адрес без хоста отвергается до всякого ожидания.
-func failureFromRunnerBuild(t *testing.T, dsn string) error {
+func noHostFailure(t *testing.T, dsn string) error {
 	t.Helper()
 	_, err := buildRunner(&rootOptions{dialect: defaultDialect, dsn: dsn}, fstest.MapFS{})
 	if err == nil {
-		t.Fatalf("сборка наката приняла адрес %q — производитель ошибки сломан", dsn)
+		t.Fatal("сборка наката приняла адрес без хоста")
+	}
+	message := err.Error()
+	if strings.Contains(message, outcomeProbePassword) || strings.Contains(message, "sslmode") {
+		t.Fatal("отказ сборки раскрыл пароль или параметры строки подключения")
+	}
+	if !strings.Contains(message, "database address names no host") {
+		t.Fatalf("сборка наката отказала по другой причине: %q", message)
 	}
 	return err
 }
 
+type displayedOutcomeError struct {
+	cause   error
+	display string
+}
+
+func (e displayedOutcomeError) Error() string { return e.display }
+func (e displayedOutcomeError) Unwrap() error { return e.cause }
+
 // TestExitCodeForNamesTheClassOfTheFailureAndNotTheEchoOfTheInput — несущая проба.
 //
-// Каждый вход назван ДВУМЯ величинами: класс, который обязан быть назван, и
-// подстрока ЭХА ВВОДА, которую прежний читатель ловил в выводе. Там, где эхо
-// присутствует, а предмет отказа к соединению не относится, классификация обязана
-// назвать НАХОДКУ — иначе неверная посадка не краснеет ни разу.
+// Один текст с `sslmode` сопровождает два разных отказа. Требуемые коды
+// различаются, поэтому классификация по тексту провалит хотя бы один случай.
 func TestExitCodeForNamesTheClassOfTheFailureAndNotTheEchoOfTheInput(t *testing.T) {
+	clearAddressEnv(t)
+	const (
+		noHostDSN     = "postgres://kaname:" + outcomeProbePassword + "@:5432/kaname"
+		commonDisplay = "database connection check (sslmode configured)"
+	)
 	type outcomeCase struct {
 		name string
 		// err — ошибка настоящего пути продукта, а не сочинённая строка.
 		err error
 		// want — код выхода, которым накатчик обязан назвать класс.
-		want int
-		// echoOfInput — подстрока, которую прежний образец ловил в ЭХЕ ВВОДА.
-		// Непустая означает: эхо тут ЕСТЬ, и вердикт обязан его игнорировать.
-		echoOfInput string
+		want             int
+		wantDiagnostic   string
+		useCommonDisplay bool
 	}
 
 	cases := []outcomeCase{
 		{
-			// КЛАСС ЗАДАЧИ: эхо ввода совпадает, предмет отказа — посадка.
-			name:        "неверная посадка: адрес без хоста, а в эхе ввода стоит sslmode",
-			err:         failureFromRunnerBuild(t, "postgres://kaname:s3cr3t@:5432/kaname?sslmode=require"),
-			want:        exitFinding,
-			echoOfInput: "sslmode",
+			name:             "неверная посадка: адрес без хоста, sslmode задан",
+			err:              noHostFailure(t, noHostDSN+"?sslmode=require"),
+			want:             exitFinding,
+			useCommonDisplay: true,
 		},
 		{
-			// ЗАКОННЫЙ БЛИЗНЕЦ: тот же предмет, эха нет. Исход обязан совпасть —
-			// иначе класс отказа оказался бы функцией ввода, а не причины.
-			name: "неверная посадка: тот же адрес без хоста, но и без sslmode",
-			err:  failureFromRunnerBuild(t, "postgres://kaname:s3cr3t@:5432/kaname"),
+			name: "неверная посадка: адрес без хоста, sslmode опущен",
+			err:  noHostFailure(t, noHostDSN),
 			want: exitFinding,
 		},
 		{
@@ -140,19 +155,20 @@ func TestExitCodeForNamesTheClassOfTheFailureAndNotTheEchoOfTheInput(t *testing.
 				Net: "tcp",
 				Err: errors.New("connect: connection refused"),
 			}),
-			want: exitUnmet,
+			want:             exitUnmet,
+			useCommonDisplay: true,
 		},
 		{
 			// ЗАКОННЫЙ БЛИЗНЕЦ ПРЕДЫДУЩЕГО: тот же барьер, тот же путь, один
 			// изменённый факт — сервер ОТВЕТИЛ и назвал негодный пароль. Ждать
-			// тут нечего, это дефект настройки, и в эхе стоит слово `password`.
+			// тут нечего, это дефект настройки. Сервер называет тип отказа.
 			name: "сервер ответил: пароль негоден — ждать нечего",
 			err: failureFromReadinessBarrier(t, &pgconn.PgError{
 				Code:    "28P01",
 				Message: "password authentication failed for user \"kaname\"",
 			}),
-			want:        exitFinding,
-			echoOfInput: "password",
+			want:           exitFinding,
+			wantDiagnostic: "password authentication failed",
 		},
 		{
 			// Отказ, к базе не относящийся вовсе: назван неподдерживаемый диалект.
@@ -171,12 +187,17 @@ func TestExitCodeForNamesTheClassOfTheFailureAndNotTheEchoOfTheInput(t *testing.
 	seen := map[int]int{}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if c.echoOfInput != "" && !strings.Contains(c.err.Error(), c.echoOfInput) {
-				t.Fatalf("эха ввода %q в сообщении нет — проба утверждала бы не тот класс, "+
-					"который называет: %q", c.echoOfInput, c.err.Error())
+			if c.wantDiagnostic != "" && !strings.Contains(c.err.Error(), c.wantDiagnostic) {
+				t.Fatalf("ожидалась причина %q, получено %q", c.wantDiagnostic, c.err.Error())
 			}
 			if got := exitCodeFor(c.err); got != c.want {
 				t.Fatalf("exitCodeFor() = %d, want %d; сообщение: %q", got, c.want, c.err.Error())
+			}
+			if c.useCommonDisplay {
+				err := displayedOutcomeError{cause: c.err, display: commonDisplay}
+				if got := exitCodeFor(err); got != c.want {
+					t.Fatalf("exitCodeFor() с общим текстом %q = %d, want %d", err, got, c.want)
+				}
 			}
 		})
 		seen[c.want]++
