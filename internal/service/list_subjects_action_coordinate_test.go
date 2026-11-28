@@ -20,14 +20,14 @@ func TestListSubjects_BindsNamedActionsToLiveCoordinates(t *testing.T) {
 			{Module: "loadbalancer", Resource: "networkLoadBalancers", ObjectType: "nlb_network_load_balancer"},
 			{Module: "vpc", Resource: "network", ObjectType: "vpc_network"},
 			{Module: "vpc", Resource: "subnet", ObjectType: "vpc_subnet"},
-			{Module: "vendor", Resource: "delivery.object", ObjectType: "vendor_delivery_object"},
+			{Module: "vendor", Resource: "deliveryObject", ObjectType: "vendor_delivery_object"},
 		},
 		Verbs: []catalog.VerbRow{
 			{Module: "loadbalancer", Resource: "networkLoadBalancers", Verb: "get", PerObject: true},
 			{Module: "vpc", Resource: "network", Verb: "get", PerObject: true},
 			{Module: "vpc", Resource: "network", Verb: "list", PerObject: true},
 			{Module: "vpc", Resource: "subnet", Verb: "get", PerObject: true},
-			{Module: "vendor", Resource: "delivery.object", Verb: "inspect", PerObject: true},
+			{Module: "vendor", Resource: "deliveryObject", Verb: "inspect", PerObject: true},
 		},
 	}})
 	if err != nil {
@@ -42,8 +42,8 @@ func TestListSubjects_BindsNamedActionsToLiveCoordinates(t *testing.T) {
 		name, action, objectType, relation string
 	}{
 		{"canonical load balancer key", "loadbalancer.networkLoadBalancers.get", "nlb_network_load_balancer", "v_get"},
-		{"delivered exact key", "vendor.delivery.object.Inspect", "vendor_delivery_object", "v_inspect"},
-		{"undeclared delivery key", "vendor.delivery.other.inspect", "vendor_delivery_object", ""},
+		{"delivered exact key", "vendor.deliveryObject.Inspect", "vendor_delivery_object", "v_inspect"},
+		{"undeclared delivery key", "vendor.deliveryOther.inspect", "vendor_delivery_object", ""},
 		{"declared permission", "vpc.networks.Get", "vpc_network", "v_get"},
 		{"undeclared permission", "vpc.networks.list", "vpc_network", ""},
 		{"declared permission without live verb", "vpc.networks.delete", "vpc_network", ""},
