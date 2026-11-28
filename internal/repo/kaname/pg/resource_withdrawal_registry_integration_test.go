@@ -4,6 +4,7 @@
 package pg_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -37,6 +38,7 @@ func TestFullResourceUnregisterSubtractsRegistrySurvivorClaims(t *testing.T) {
 
 func testResourceUnregisterSubtractsRegistrySurvivorClaims(t *testing.T, flavor string) {
 	t.Helper()
+	setupStarted := time.Now()
 	f := newResourceParticipantFixture(t, false)
 	r := f.r
 	pool := r.admin
@@ -95,10 +97,10 @@ func testResourceUnregisterSubtractsRegistrySurvivorClaims(t *testing.T, flavor 
 		claims       []string
 		materialized *time.Time
 	}
-	read := func(binding domain.AccessBindingID, id string) coordinate {
+	read := func(t *testing.T, ctx context.Context, binding domain.AccessBindingID, id string) coordinate {
 		t.Helper()
 		var result coordinate
-		require.NoError(t, pool.QueryRow(r.ctx, `
+		require.NoError(t, pool.QueryRow(ctx, `
 SELECT
  (SELECT count(*) FROM kaname.access_binding_target_members
   WHERE binding_id=$1 AND object_type=$2 AND object_id=$3 AND verification_status='ACTIVE'),
@@ -151,7 +153,7 @@ SELECT
 		require.NoError(t, err)
 		require.NoError(t, w.Commit(r.ctx))
 		require.NoError(t, rec.ReconcileBinding(r.ctx, binding))
-		oldRemoved, oldKept := read(binding, removed), read(binding, kept)
+		oldRemoved, oldKept := read(t, r.ctx, binding, removed), read(t, r.ctx, binding, kept)
 		require.Positive(t, oldRemoved.rows, c.name)
 		require.Contains(t, oldRemoved.claims, "v_get", c.name)
 		require.Positive(t, oldKept.rows, c.name)
@@ -171,41 +173,54 @@ SELECT
 	require.NoError(t, gate.AuthorizeAccount(ctx, f.scene.Account))
 	runner, err := kanamepg.NewResourceDecisionRunner(ctx, repo, bundle, gate)
 	require.NoError(t, err)
-	native := func(t *testing.T, subject, id string, want bool) {
+	native := func(t *testing.T, ctx context.Context, subject, id string, want bool) {
 		t.Helper()
 		allowed, err := (delegationNativeDoor{r}).Check(ctx, subject, "v_get", publicReadObject(id))
 		require.NoError(t, err)
 		require.Equal(t, want, allowed)
 	}
 	for _, c := range checks {
-		native(t, c.subject, removed, true)
-		native(t, c.subject, kept, true)
+		native(t, ctx, c.subject, removed, true)
+		native(t, ctx, c.subject, kept, true)
 	}
-	mirrorExists := func(typ, id string) bool {
+	mirrorExists := func(ctx context.Context, typ, id string) bool {
 		t.Helper()
 		var live bool
 		require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM kaname.resource_mirror WHERE object_type=$1 AND object_id=$2)`,
 			typ, id).Scan(&live))
 		return live
 	}
-	require.True(t, mirrorExists(registry, removed))
+	require.True(t, mirrorExists(ctx, registry, removed))
 	var journalBefore, fgaBefore int64
 	require.NoError(t, pool.QueryRow(ctx, `SELECT
  (SELECT coalesce(max(sequence_no),0) FROM kaname.resource_journal),
  (SELECT coalesce(max(id),0) FROM kaname.fga_outbox)`).Scan(&journalBefore, &fgaBefore))
 
-	result, err := runner.RunResourceDecision(ctx, kaname.ResourceDecisionIntent{
+	setupDeadline, _ := ctx.Deadline()
+	t.Logf("REGISTRY_WITHDRAWAL_SETUP elapsed=%s inherited_remaining=%s",
+		time.Since(setupStarted), time.Until(setupDeadline))
+
+	// Preserve the staged identity and FULL/publication pin across phase deadlines.
+	callCtx, cancelCall := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	callStarted := time.Now()
+	result, err := runner.RunResourceDecision(callCtx, kaname.ResourceDecisionIntent{
 		Action: kaname.ResourceDecisionUnregister,
 		Tuple:  outboxtypes.RelationTuple{User: "project:" + f.scene.Project, Relation: "project", Object: "registry_registry:" + removed},
 		Mirror: outboxtypes.ResourceMirrorRow{ObjectType: "registry_registry", ObjectID: removed, SourceVersion: version.Add(time.Second)},
 	})
+	callElapsed, callDeadline := time.Since(callStarted), callCtx.Err() == context.DeadlineExceeded
+	cancelCall()
+	t.Logf("REGISTRY_WITHDRAWAL_CALL elapsed=%s deadline_exceeded=%t", callElapsed, callDeadline)
 	resourcePublicRequireNoError(t, err)
 	require.True(t, result.Changed)
-	require.False(t, mirrorExists(registry, removed))
-	require.True(t, mirrorExists(registry, kept))
-	require.True(t, mirrorExists(registry, parent))
-	require.True(t, mirrorExists(typ, removed))
-	require.True(t, mirrorExists(typ, kept))
+
+	checkCtx, cancelChecks := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancelChecks()
+	require.False(t, mirrorExists(checkCtx, registry, removed))
+	require.True(t, mirrorExists(checkCtx, registry, kept))
+	require.True(t, mirrorExists(checkCtx, registry, parent))
+	require.True(t, mirrorExists(checkCtx, typ, removed))
+	require.True(t, mirrorExists(checkCtx, typ, kept))
 
 	var deletedSubject string
 	for _, c := range checks {
@@ -213,12 +228,13 @@ SELECT
 			deletedSubject = c.subject
 		}
 		t.Run(c.name, func(t *testing.T) {
-			require.Equal(t, c.kept, read(c.binding, kept), "FP changes preserve existing member visibility and materialization time")
-			native(t, c.subject, kept, true)
-			native(t, c.subject, removed, !c.losesGrant)
+			require.Equal(t, c.kept, read(t, checkCtx, c.binding, kept),
+				"FP changes preserve existing member visibility and materialization time")
+			native(t, checkCtx, c.subject, kept, true)
+			native(t, checkCtx, c.subject, removed, !c.losesGrant)
 			var roleHeld, bindingHeld bool
 			var roleUpdates, exactRoleUpdates int
-			require.NoError(t, pool.QueryRow(ctx, `SELECT
+			require.NoError(t, pool.QueryRow(checkCtx, `SELECT
  EXISTS(SELECT FROM kaname.roles WHERE id=$1 AND live),
  EXISTS(SELECT FROM kaname.access_bindings WHERE id=$2 AND role_id=$1 AND status='ACTIVE' AND revoked_at IS NULL),
  count(*),
@@ -233,18 +249,18 @@ WHERE resource_kind='iam_role' AND resource_id=$1 AND sequence_no>$3`,
 			require.Equal(t, 1, roleUpdates)
 			require.Equal(t, 1, exactRoleUpdates)
 			if c.losesGrant {
-				after := read(c.binding, removed)
+				after := read(t, checkCtx, c.binding, removed)
 				require.Zero(t, after.rows)
 				require.Empty(t, after.claims)
 				require.Nil(t, after.materialized)
 			} else {
-				require.Equal(t, c.removed, read(c.binding, removed))
+				require.Equal(t, c.removed, read(t, checkCtx, c.binding, removed))
 			}
 		})
 	}
 	require.NotEmpty(t, deletedSubject)
 	var repoEvents, exactDeletes int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*),count(*) FILTER (
+	require.NoError(t, pool.QueryRow(checkCtx, `SELECT count(*),count(*) FILTER (
  WHERE event_type='fga.tuple.delete'
  AND payload=jsonb_build_object('object',$2::text,'user',$4::text,'relation','v_get'))
 FROM kaname.fga_outbox WHERE id>$1 AND payload->>'object' IN ($2,$3)`,
