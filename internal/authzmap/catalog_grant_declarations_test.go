@@ -145,7 +145,7 @@ func judgeCatalogGrantDeclarations(verbs []catalogGrantVerb, declarations []cata
 		bindingCreation := declaration.fullMethod == iamv1.AccessBindingService_Create_FullMethodName ||
 			declaration.coordinate == (catalogGrantVerb{"iam", "accessBinding", "create"})
 		checkDeclared := declaration.requiresCheck || bindingCreation || declaration.bindingCreation != nil ||
-			isCatalogBootstrapMintDeclaration(declaration)
+			isCatalogBootstrapMintDeclaration(declaration) || isCatalogResourceCreationDeclaration(declaration)
 		if checkDeclared {
 			if !catalogGrantCheckValid(declaration) {
 				add(verb, invalidCatalogGrantCheckRoute)
@@ -404,6 +404,9 @@ func validCatalogGrantCheckRoute(d catalogGrantDeclaration) bool {
 }
 
 func catalogGrantCheckValid(d catalogGrantDeclaration) bool {
+	if isCatalogResourceCreationDeclaration(d) {
+		return validCatalogResourceCreationCheck(d)
+	}
 	if isCatalogBootstrapMintDeclaration(d) {
 		return validCatalogBootstrapMintCheck(d)
 	}
@@ -1139,7 +1142,11 @@ func TestCatalogProtectedCreatesAndRoleUpdateRequireGrant(t *testing.T) {
 			d.requiresCheck = false
 			uncovered := judgeCatalogGrantDeclarations(verbs, []catalogGrantDeclaration{d})
 			require.Equal(t, accepted.changing, uncovered.changing)
-			require.Equal(t, []string{tc.coordinate.String() + ": нет обязательной проверки права выдавать или подтверждённого полномочия чистого отзыва"}, uncovered.findings)
+			finding := "нет обязательной проверки права выдавать или подтверждённого полномочия чистого отзыва"
+			if isCatalogResourceCreationDeclaration(d) {
+				finding = invalidCatalogGrantCheckRoute
+			}
+			require.Equal(t, []string{tc.coordinate.String() + ": " + finding}, uncovered.findings)
 		})
 	}
 }
