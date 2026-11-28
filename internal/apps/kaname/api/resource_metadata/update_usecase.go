@@ -14,6 +14,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -111,5 +112,13 @@ func metadataOperationResult(op *operations.Operation, pending operations.Operat
 }
 
 func unconfirmedOperation(id string) error {
-	return status.Errorf(codes.Unavailable, "cannot confirm terminal state of operation %s", id)
+	unavailable := status.New(codes.Unavailable, shared.UnavailableMessage)
+	withOperation, err := unavailable.WithDetails(&errdetails.ResourceInfo{
+		ResourceType: "operation",
+		ResourceName: id,
+	})
+	if err != nil {
+		return unavailable.Err()
+	}
+	return withOperation.Err()
 }
