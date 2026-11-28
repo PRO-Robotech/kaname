@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -61,7 +62,15 @@ func (p *CRUDWriters) AccountCreateWriter(ctx context.Context, r kaname.AccountC
 	if !r.HasIssuedIDOrigin() {
 		return nil, iamerr.ErrPermissionDenied
 	}
-	return p.openCRUD(ctx, "account.create", r, a)
+	if len(r.Account.AccessLabels) == 0 {
+		return p.openCRUD(ctx, "account.create", r, a)
+	}
+	r.Account.Labels, r.Account.AccessLabels = maps.Clone(r.Account.Labels), maps.Clone(r.Account.AccessLabels)
+	if r.Account.Validate() != nil {
+		return nil, iamerr.ErrInvalidArg
+	}
+	writer, err := p.openCRUD(ctx, "account.create", r, a)
+	return writer, accountCreationWriteError(err, r.Account)
 }
 func (p *CRUDWriters) AccountDeleteWriter(ctx context.Context, id domain.AccountID, a domain.Subject) (kaname.SemanticAuthorityWriter, error) {
 	return p.openCRUD(ctx, "account.delete", id, a)

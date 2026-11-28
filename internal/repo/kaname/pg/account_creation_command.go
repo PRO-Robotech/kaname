@@ -87,7 +87,7 @@ func (s *stagedAccountCreation) CreateAccount(ctx context.Context, request kanam
 		return err
 	})
 	if err != nil {
-		return domain.Account{}, stagedAccountCreationError(err, request)
+		return domain.Account{}, accountCreationWriteError(err, request.Account)
 	}
 	return created, nil
 }
@@ -192,7 +192,7 @@ func (s *stagedAccountCreation) execute(ctx context.Context, a *accountCreationA
 	}
 	return domain.Account{ID: got.ID, OwnerUserID: got.Owner, Name: got.Name, Description: got.Description, Labels: got.Labels, AccessLabels: got.Access, CreatedAt: got.Created}, ctx.Err()
 }
-func stagedAccountCreationError(err error, r kaname.AccountCreateAuthority) error {
+func accountCreationWriteError(err error, account domain.Account) error {
 	if errors.Is(err, iamerr.ErrAborted) {
 		return err
 	}
@@ -200,9 +200,9 @@ func stagedAccountCreationError(err error, r kaname.AccountCreateAuthority) erro
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
 		case "23503":
-			return mapErr(err, "", string(r.Account.OwnerUserID))
+			return mapErr(err, "", string(account.OwnerUserID))
 		case "23505":
-			return mapErr(err, "", accountInsertHint(r.Account.ID, r.Account.Name))
+			return mapErr(err, "", accountInsertHint(account.ID, account.Name))
 		case "42501":
 			if pgErr.ConstraintName == "account_create_apply" {
 				return iamerr.Wrapf(iamerr.ErrPermissionDenied, "Apply access label authority denied")
@@ -211,7 +211,7 @@ func stagedAccountCreationError(err error, r kaname.AccountCreateAuthority) erro
 		case "42883", "54000", "55P03", "P1036":
 			return errors.Join(iamerr.ErrUnavailable, err)
 		default:
-			return mapErr(err, "Account.Create", string(r.Account.ID))
+			return mapErr(err, "Account.Create", string(account.ID))
 		}
 	}
 	if errors.Is(err, kaname.ErrAuthorityClassificationChanged) || errors.Is(err, kaname.ErrSourceUnconfirmed) || errors.Is(err, kaname.ErrSourceReadLimit) || errors.Is(err, kaname.ErrSemanticIdentityUnavailable) {

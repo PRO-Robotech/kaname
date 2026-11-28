@@ -144,7 +144,8 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		name, signature, digest, language, volatility, settings string
 		definer                                                 bool
 	}{
-		{"access_labels_immutable_v1", "access_labels_immutable_v1()", "ac1cfb554274cb2814bd01a1cd1d089637a050fd71d566278210c5c25863823f", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"access_labels_immutable_v1", "access_labels_immutable_v1()", "59ed716e9e2130b0494b5712978833c5696101b832e33b0d7ab5e020ac93cea4", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
+		{"_authority_account_create_full_insert_origin_v1", "_authority_account_create_full_insert_origin_v1()", "0947440d173bf9a32ca6858a129b5c590a6149683b5d03aed69cb14a7330c637", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_account_create_gen1_insert_origin_v1", "_authority_account_create_gen1_insert_origin_v1()", "40b1ed222192fae5c1788f7b8f6ecc8fd106413ce0d7ff1b9bf4971b4711755b", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_project_create_full_insert_origin_v1", "_authority_project_create_full_insert_origin_v1()", "cb2a8de964777160017e1da89de2bc027ab51624d18a082fc91270e76d89e772", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_project_create_gen1_insert_origin_v1", "_authority_project_create_gen1_insert_origin_v1()", "a0cd712a91bd6901b49ecd9744b9af1be4b0bf1e86c2a96773c09851810426af", "plpgsql", "v", "search_path=pg_catalog,pg_temp", false},

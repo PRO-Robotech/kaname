@@ -1,0 +1,137 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg_test
+
+import (
+	"testing"
+
+	"github.com/PRO-Robotech/corelib/ids"
+	accountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func TestFullAccountCreateProtectedApplyAndGrant(t *testing.T) {
+	const cohort = "signup-cohort"
+	const withheld = "withheld-cohort"
+	const matched = "shared"
+	const unmatched = "private"
+	cluster := domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}
+	var reader domain.AccessBindingID
+	w := sevenCRUDPublicFixture(t, "account.create", "", func(w *sevenCRUDPublicWorld) {
+		r := w.r
+		require.NoError(t, pgx.BeginFunc(r.ctx, r.admin, func(tx pgx.Tx) error {
+			if _, _, err := kanamepg.NewClusterAdminGrantWriter(r.admin).Grant(r.ctx, tx, domain.GrantSubjectTypeUser, domain.SubjectID(w.owner), w.owner); err != nil {
+				return err
+			}
+			return kanamepg.NewFGAOutboxEmitter().EmitWriteTx(r.ctx, tx, fgaTuplesGrantSystemAdmin(w.owner))
+		}))
+		owner := lifecycleOwner(r)
+		definition, err := owner.AddAccessLabelValues(r.ctx, kanamepg.AccessLabelDeclaration{
+			Cluster: true, Module: "iam", Resource: "account", Key: cohort, Values: []string{matched, unmatched},
+		})
+		require.NoError(t, err)
+		_, err = owner.AddAccessLabelValues(r.ctx, kanamepg.AccessLabelDeclaration{
+			Cluster: true, Module: "iam", Resource: "account", Key: withheld, Values: []string{matched},
+		})
+		require.NoError(t, err)
+		for _, issuer := range []struct{ user, role string }{
+			{w.actor, "full-account-create-member-apply"}, {w.owner, "full-account-create-admin-apply"},
+		} {
+			seedMetadataActualApplyForSubject(t, r, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(issuer.user)},
+				cluster, domain.RoleName(issuer.role), nil, definition.ID)
+		}
+		reader = scopedGroupLifecycleBinding(t, r, cluster, w.outsider, "full-account-protected-reader", domain.Rule{
+			Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}, MatchAccessLabels: map[string]string{cohort: matched},
+		})
+	})
+	_, err := w.r.runtime.Exec(w.ctx, `SELECT kaname.authority_account_create_full_protected_insert_v1('{}'::jsonb,100000,4096)`)
+	requireAccessDefinitionSQLState(t, err, "42501")
+	uc := accountapp.NewCreateAccountUseCase(w.full, w.ops).WithRelationStore(w.door, nil).WithAccountCreateWriter(w.factory)
+	call := func(actor string, request domain.Account, want codes.Code, message string) (*iamv1.Account, *iamv1.CreateAccountMetadata) {
+		t.Helper()
+		op, err := uc.Execute(declarerCtx(w.ctx, actor), request)
+		require.NoError(t, err)
+		require.NotNil(t, op)
+		result := sevenCRUDOwnOperation(t, w, op.ID)
+		meta := accountCreateGrantMetadata(t, result)
+		require.NotEmpty(t, meta.GetAccountId())
+		require.NotEmpty(t, meta.GetDefaultProjectId())
+		if want != codes.OK {
+			require.NotNil(t, result.Error)
+			require.Equal(t, want, status.FromProto(result.Error).Code(), "%v", result.Error)
+			require.Contains(t, result.Error.Message, message)
+			require.Nil(t, result.Response)
+			return nil, meta
+		}
+		require.Nil(t, result.Error)
+		require.NotNil(t, result.Response)
+		var out iamv1.Account
+		require.NoError(t, result.Response.UnmarshalTo(&out))
+		require.Equal(t, meta.GetAccountId(), out.GetId())
+		return &out, meta
+	}
+	protected := func(name string, key domain.LabelKey, value domain.LabelVal) domain.Account {
+		return domain.Account{Name: domain.AccountName(name), Labels: domain.Labels{key: "ordinary"}, AccessLabels: domain.Labels{key: value}}
+	}
+	before := accountCreationGrantSnapshot(t, w)
+	call(w.actor, protected("full-account-grant-refused", cohort, matched), codes.PermissionDenied, "Grant authority denied")
+	require.Equal(t, before, accountCreationGrantSnapshot(t, w))
+	call(w.owner, protected("full-account-apply-refused", withheld, matched), codes.PermissionDenied, "Apply access label authority denied")
+	require.Equal(t, before, accountCreationGrantSnapshot(t, w))
+
+	ordinary, _ := call(w.actor, domain.Account{Name: "full-account-ordinary", Labels: domain.Labels{cohort: matched}}, codes.OK, "")
+	require.Empty(t, ordinary.GetAccessLabels())
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.audit_outbox
+		WHERE event_type='iam.account.created' AND event_payload->>'resource_id'=$1 AND NOT (event_payload ? 'access_labels')`, ordinary.GetId()))
+	require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.resource_reconcile_outbox
+		WHERE event_type='mirror.upsert' AND object_type='iam.account' AND object_id=$1`, ordinary.GetId()))
+
+	private, _ := call(w.actor, protected("full-account-private", cohort, unmatched), codes.OK, "")
+	require.Equal(t, map[string]string{cohort: unmatched}, private.GetAccessLabels())
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.audit_outbox
+		WHERE event_type='iam.account.created' AND event_payload->>'resource_id'=$1
+		AND event_payload->>'id_source'='generated' AND event_payload->'access_labels'=jsonb_build_object($2::text,$3::text)`,
+		private.GetId(), cohort, unmatched))
+
+	request := protected("full-account-protected", cohort, matched)
+	request.ID = domain.AccountID(ids.NewID(domain.PrefixAccount))
+	created, meta := call(w.owner, request, codes.OK, "")
+	require.Equal(t, string(request.ID), created.GetId())
+	require.Equal(t, map[string]string{cohort: "ordinary"}, created.GetLabels())
+	require.Equal(t, map[string]string{cohort: matched}, created.GetAccessLabels())
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM ONLY kaname.accounts a
+		JOIN ONLY kaname.projects p ON p.account_id=a.id AND p.id=$2 AND p.name='default' AND p.xmin=a.xmin
+		JOIN ONLY kaname.access_bindings b ON b.resource_type='account' AND b.resource_id=a.id
+			AND b.role_id=$6 AND b.deletion_protection AND b.status='ACTIVE' AND b.xmin=a.xmin
+		JOIN ONLY kaname.audit_outbox e ON e.event_type='iam.account.created' AND e.tenant_account_id=a.id
+			AND e.event_payload->>'resource_id'=a.id AND e.event_payload->>'actor'=$5
+			AND e.event_payload->>'id_source'='supplied' AND e.event_payload->'access_labels'=a.access_labels AND e.xmin=a.xmin
+		JOIN ONLY kaname.resource_reconcile_outbox q ON q.event_type='mirror.upsert'
+			AND q.object_type='iam.account' AND q.object_id=a.id AND q.xmin=a.xmin
+		WHERE a.id=$1 AND a.owner_user_id=$5 AND a.labels=$3::jsonb AND a.access_labels=$4::jsonb`,
+		created.GetId(), meta.GetDefaultProjectId(), request.Labels, request.AccessLabels, w.owner, domain.OwnerRoleID))
+
+	r := w.r
+	r.repo, r.ctx = w.full, w.ctx
+	require.NoError(t, bindingStageEngine(t, r, nil).ReconcileBinding(w.ctx, reader))
+	allowed, err := w.door.Check(w.ctx, "user:"+w.outsider, "v_get", "account:"+created.GetId())
+	require.NoError(t, err)
+	require.True(t, allowed)
+	allowed, err = w.door.Check(w.ctx, "user:"+w.outsider, "v_get", "account:"+ordinary.GetId())
+	require.NoError(t, err)
+	require.False(t, allowed)
+	allowed, err = w.door.Check(w.ctx, "user:"+w.outsider, "v_get", "account:"+private.GetId())
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	before = accountCreationGrantSnapshot(t, w)
+	call(w.owner, request, codes.AlreadyExists, "Account "+created.GetId()+" already exists")
+	require.Equal(t, before, accountCreationGrantSnapshot(t, w))
+}

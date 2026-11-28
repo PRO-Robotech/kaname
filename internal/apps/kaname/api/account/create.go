@@ -412,16 +412,20 @@ func (u *CreateAccountUseCase) doCreate(ctx context.Context, request kanamerepo.
 			return createdAccountAttempt{}, rerr
 		}
 		// Durable audit_outbox compliance row in the SAME writer-tx (запрет #10).
+		payload := map[string]any{
+			"actor":         actor,
+			"resource_type": "account",
+			"resource_id":   string(inserted.ID),
+			"name":          string(inserted.Name),
+			"id_source":     request.IDSource,
+		}
+		if len(inserted.AccessLabels) != 0 {
+			payload["access_labels"] = inserted.AccessLabels
+		}
 		if aerr := w.EmitAuditEvent(ctx, service.AuditEvent{
 			EventType:       auditEventAccountCreated,
 			TenantAccountID: string(inserted.ID),
-			Payload: map[string]any{
-				"actor":         actor,
-				"resource_type": "account",
-				"resource_id":   string(inserted.ID),
-				"name":          string(inserted.Name),
-				"id_source":     request.IDSource,
-			},
+			Payload:         payload,
 		}); aerr != nil {
 			return createdAccountAttempt{}, aerr
 		}
@@ -515,6 +519,11 @@ func (u *CreateAccountUseCase) doCreate(ctx context.Context, request kanamerepo.
 			TenantAccountID: string(inserted.ID),
 		}); aerr != nil {
 			return createdAccountAttempt{}, aerr
+		}
+		if len(inserted.AccessLabels) != 0 {
+			if rerr := w.EmitReconcileEvent(ctx, shared.ReconcileEventUpsert, "iam.account", string(inserted.ID)); rerr != nil {
+				return createdAccountAttempt{}, rerr
+			}
 		}
 
 		return createdAccountAttempt{inserted, createdBinding}, nil

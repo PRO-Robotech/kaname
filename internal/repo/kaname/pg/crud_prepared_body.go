@@ -124,10 +124,16 @@ type crudAccountBody struct {
 }
 
 func (b *crudAccountBody) Insert(ctx context.Context, a domain.Account) (domain.Account, error) {
-	if _, err := b.w.claim(ctx, "account.insert", a); err != nil {
-		return domain.Account{}, err
+	var out domain.Account
+	var err error
+	if len(a.AccessLabels) != 0 {
+		out, err = b.w.insertProtectedAccount(ctx, a)
+	} else {
+		if _, err := b.w.claim(ctx, "account.insert", a); err != nil {
+			return domain.Account{}, err
+		}
+		out, err = b.accountWriter.insertAt(ctx, a, b.w.transactionAt)
 	}
-	out, err := b.accountWriter.insertAt(ctx, a, b.w.transactionAt)
 	if err != nil {
 		return domain.Account{}, err
 	}

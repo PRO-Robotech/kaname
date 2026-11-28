@@ -27,7 +27,7 @@ func TestStagedAccountCreatePreservesPublicRefusals(t *testing.T) {
 		{"KQ004", "", "identity has reached its admission rate", iamerr.ErrQuotaRateExceeded, "identity has reached its admission rate"},
 	} {
 		t.Run(tc.code+tc.constraint, func(t *testing.T) {
-			err := stagedAccountCreationError(&pgconn.PgError{Code: tc.code, ConstraintName: tc.constraint, Message: tc.message}, r)
+			err := accountCreationWriteError(&pgconn.PgError{Code: tc.code, ConstraintName: tc.constraint, Message: tc.message}, r.Account)
 			require.ErrorIs(t, err, tc.want)
 			require.Equal(t, tc.text, iamerr.StripSentinel(err))
 		})
