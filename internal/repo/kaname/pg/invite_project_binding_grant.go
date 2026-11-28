@@ -39,14 +39,23 @@ type inviteProjectBindingInputs struct {
 	DirectProjectCluster bool
 }
 
-func captureInviteProjectBindingGrant(ctx context.Context, parents *resourceParentCapture, binding domain.AccessBinding, oldRole domain.Role, actor domain.Subject, accountID domain.AccountID, work *granteffect.ProofBudget) (*inviteProjectBindingGrant, error) {
+func captureInviteProjectBindingGrant(
+	ctx context.Context,
+	parents *resourceParentCapture,
+	binding domain.AccessBinding,
+	recipientID domain.UserID,
+	oldRole domain.Role,
+	actor domain.Subject,
+	accountID domain.AccountID,
+	work *granteffect.ProofBudget,
+) (*inviteProjectBindingGrant, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	recipient := domain.Subject{Type: domain.SubjectTypeUser, ID: binding.SubjectID}
+	recipient := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(recipientID)}
 	exactBinding := inviteBinding(kaname.InviteDecisionIntent{
 		BindingID: binding.ID, ProjectID: domain.ProjectID(binding.ResourceID), RoleID: oldRole.ID, GrantedBy: binding.GrantedByUserID,
-	}, domain.UserID(recipient.ID))
+	}, recipientID)
 	if parents == nil || parents.source == nil || parents.source.lifetime == nil || work == nil || recipient.Validate() != nil ||
 		!nativeQuestionToken(string(binding.ID)) || !nativeQuestionToken(string(oldRole.ID)) || !nativeQuestionToken(string(recipient.ID)) ||
 		!reflect.DeepEqual(binding, exactBinding) || domain.ScopeProject.ValidateAgainst("project", binding.ResourceID) != nil ||

@@ -207,7 +207,7 @@ func readInviteRenewalRegistration(t *testing.T, f inviteDecisionFixture, email 
 func TestInviteFiniteDeadlineRenewalRejectsStandingSources(t *testing.T) {
 	f := newInviteDecisionFixture(t)
 	base := context.WithoutCancel(f.r.ctx)
-	for _, source := range []string{"direct", "secondary", "group", "materialized", "installation"} {
+	for _, source := range []string{"direct", "secondary", "revoked-secondary", "group", "materialized", "installation"} {
 		t.Run(source, func(t *testing.T) {
 			attempt := f
 			attempt.r = bindingFunctionalRequestRig(t, f.r, base)
@@ -230,23 +230,32 @@ func TestInviteFiniteDeadlineRenewalRejectsStandingSources(t *testing.T) {
 
 func seedInviteRenewalSource(t *testing.T, f inviteDecisionFixture, user domain.UserID, source string) {
 	t.Helper()
+	primary := f.actor
+	if source == "revoked-secondary" {
+		primary = bindingPublicOwner(t, f.r)
+	}
 	w, err := lifecycleOwner(f.r).Writer(f.r.ctx)
 	require.NoError(t, err)
 	defer policyFixtureRollback(w)
 	subject := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(user)}
 	switch source {
-	case "direct", "secondary":
+	case "direct", "secondary", "revoked-secondary":
 		carriers := []domain.Subject{subject}
-		if source == "secondary" {
-			carriers = []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(f.actor)}, subject}
+		if source != "direct" {
+			carriers = []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(primary)}, subject}
 		}
-		_, err := bindingset.Insert(f.r.ctx, w.AccessBindingsW(), domain.AccessBinding{
+		binding, err := bindingset.Insert(f.r.ctx, w.AccessBindingsW(), domain.AccessBinding{
 			ID: domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)), RoleID: f.role,
 			SubjectType: carriers[0].Type, SubjectID: carriers[0].ID, Subjects: carriers,
 			ResourceType: "project", ResourceID: string(f.project), Scope: domain.ScopeProject,
 			Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true},
 		})
 		require.NoError(t, err)
+		if source == "revoked-secondary" {
+			revoked, err := w.AccessBindingsW().RevokeGuarded(f.r.ctx, binding.ID, domain.UserID(f.actor))
+			require.NoError(t, err)
+			require.Equal(t, domain.AccessBindingStatusRevoked, revoked.Status)
+		}
 	case "group":
 		group, err := w.GroupsW().Insert(f.r.ctx, domain.Group{
 			ID: domain.GroupID(ids.NewID(domain.PrefixGroup)), AccountID: domain.AccountID(f.r.a), Name: "renewal-group",

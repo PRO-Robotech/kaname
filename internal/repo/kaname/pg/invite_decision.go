@@ -186,7 +186,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 			if err = questions.bindingRole(in.Actor, domain.ScopeAnchor{Type: "project", ID: string(in.ProjectID)}, oldRole); err != nil {
 				return err
 			}
-			bindingGrant, err = captureInviteProjectBindingGrant(ctx, parents, binding, oldRole, in.Actor, in.AccountID, work)
+			bindingGrant, err = captureInviteProjectBindingGrant(ctx, parents, binding, identity.recipient, oldRole, in.Actor, in.AccountID, work)
 			if err != nil {
 				return err
 			}

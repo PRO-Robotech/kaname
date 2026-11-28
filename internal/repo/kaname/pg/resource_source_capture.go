@@ -269,15 +269,15 @@ func resourceSourceSQL(k resourceSourceKey, limit int) (string, []any, error) {
 		}
 		// A new human must not acquire pre-existing direct or group rights
 		// when the invited identity becomes eligible for public authorization.
+		// Every stored binding's header pair belongs to its subject set.
 		return `SELECT 'present'::text,'true'::text WHERE EXISTS (
-  SELECT FROM ONLY kaname.access_bindings WHERE subject_type='user' AND subject_id=$1
-  UNION ALL SELECT FROM ONLY kaname.access_binding_subjects WHERE subject_type='user' AND subject_id=$1
-  UNION ALL SELECT FROM ONLY kaname.group_members WHERE member_type='user' AND member_id=$1
-  UNION ALL SELECT FROM ONLY kaname.accounts WHERE owner_user_id=$1
-  UNION ALL SELECT FROM ONLY kaname.cluster_admin_grants WHERE cluster_id=$2 AND subject_type='user' AND subject_id=$1
-  UNION ALL SELECT FROM ONLY kaname.producer_source_receipt
-    WHERE active AND kind='registration_owner' AND subject_type='user' AND subject_id=$1
-  UNION ALL SELECT FROM ONLY kaname.relation_fact WHERE subject='user:'||$1
+  SELECT FROM ONLY kaname.access_binding_subjects s WHERE s.subject_type='user' AND s.subject_id=$1
+  UNION ALL SELECT FROM ONLY kaname.group_members gm WHERE gm.member_type='user' AND gm.member_id=$1
+  UNION ALL SELECT FROM ONLY kaname.accounts a WHERE a.owner_user_id=$1
+  UNION ALL SELECT FROM ONLY kaname.cluster_admin_grants g WHERE g.cluster_id=$2 AND g.subject_type='user' AND g.subject_id=$1
+  UNION ALL SELECT FROM ONLY kaname.producer_source_receipt r
+    WHERE r.active AND r.kind='registration_owner' AND r.subject_type='user' AND r.subject_id=$1
+  UNION ALL SELECT FROM ONLY kaname.relation_fact f WHERE f.subject='user:'||$1
  )`, []any{k.id, domain.ClusterSingletonID}, nil
 	case resourceSourceRoleFocalVerbs:
 		if k.typ != "iam.role" || k.projection != "" {
@@ -427,7 +427,7 @@ func readResourceSourceRows(ctx context.Context, tx pgx.Tx, k resourceSourceKey,
 	case resourceSourceServiceAccountIdentityResidue:
 		reads = 5
 	case resourceSourceInviteIdentityResidue:
-		reads = 7
+		reads = 6
 	}
 	if err = chargeNativePolicyBudget(budget, 0, reads); err != nil {
 		return nil, err
