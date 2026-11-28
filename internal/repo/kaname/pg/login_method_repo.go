@@ -63,8 +63,7 @@ const loginMethodsTable = "user_login_methods"
 func isLoginMethodsTable(name string) bool { return name == loginMethodsTable }
 
 func isLoginMethodShareLockContext(where string) bool {
-	const statement = "LOCK TABLE ONLY kaname." + loginMethodsTable + " IN SHARE MODE NOWAIT"
-	return strings.Contains(where, statement)
+	return strings.Contains(where, "LOCK TABLE ONLY kaname."+loginMethodsTable+" IN SHARE MODE NOWAIT")
 }
 
 // LoginMethodRepo — хранилище способа входа и подтверждённости адреса.
