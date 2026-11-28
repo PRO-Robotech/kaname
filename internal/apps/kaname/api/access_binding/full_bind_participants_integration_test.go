@@ -6,10 +6,7 @@ package access_binding_test
 import (
 	"context"
 	"log/slog"
-	"strings"
-	"time"
 
-	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	accessbindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
@@ -26,8 +23,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -50,6 +45,11 @@ func (w *fullBindWorld) installFullBindParticipants(observers ...fullBindSelecto
 // Конкретный мир объявляет только известные статические регистрации, для
 // которых после activation нет producer. Общие runtime writers не меняются.
 func (w *fullBindWorld) installFullBindParticipantsWithRegistrationExceptions(disabled []domain.DisabledRegistrationModule, observers ...fullBindSelectorObserverFactory) {
+	w.t.Helper()
+	w.installFullBindParticipantsWithRegistration(disabled, false, observers...)
+}
+
+func (w *fullBindWorld) installFullBindParticipantsWithRegistration(disabled []domain.DisabledRegistrationModule, firstRegistration bool, observers ...fullBindSelectorObserverFactory) {
 	w.t.Helper()
 	ownerPool, ownerRepo := w.pool, w.repo
 	require.LessOrEqual(w.t, len(observers), 1)
@@ -108,35 +108,15 @@ func (w *fullBindWorld) installFullBindParticipantsWithRegistrationExceptions(di
 	bundle, err := granteffect.NewBundle(w.ctx, composed, halves, granteffect.ProjectorVersion, report.KeyTerms...)
 	require.NoError(w.t, err)
 	roster := fbInstallResourceRegistrationWriter(w.t, w.ctx, ownerRepo, ownerPool, w.accA, true, disabled...)
+	if firstRegistration {
+		fbSeedResourceRegistrationGrant(w.t, w.ctx, ownerPool, w.usrA)
+	}
 	require.NoError(w.t, ownerRepo.PrepareAuthorityBundle(w.ctx, bundle))
 	facts, err := catalog.NewFacts(halves)
 	require.NoError(w.t, err)
 	source := catalog.Fixed{F: facts}
 
-	// Отдельная LOGIN connection: SET ROLE поверх migration owner не годится.
-	login := "full_bind_runtime_" + strings.ReplaceAll(ids.NewID("rol"), "-", "_")
-	quoted := pgx.Identifier{login}.Sanitize()
-	password := ids.NewID("pwd")
-	_, err = ownerPool.Exec(w.ctx, "CREATE ROLE "+quoted+" LOGIN PASSWORD '"+strings.ReplaceAll(password, "'", "''")+"' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT")
-	require.NoError(w.t, err)
-	w.t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = ownerPool.Exec(ctx, "DROP OWNED BY "+quoted)
-		_, _ = ownerPool.Exec(ctx, "DROP ROLE "+quoted)
-	})
-	_, err = ownerPool.Exec(w.ctx, `SELECT kaname.authority_protocol_grant_runtime($1::regrole)`, login)
-	require.NoError(w.t, err)
-	cfg := ownerPool.Config()
-	cfg.ConnConfig.User, cfg.ConnConfig.Password = login, password
-	cfg.AfterConnect = nil
-	runtime, err := pgxpool.NewWithConfig(w.ctx, cfg)
-	require.NoError(w.t, err)
-	w.t.Cleanup(runtime.Close)
-	var current, session string
-	require.NoError(w.t, runtime.QueryRow(w.ctx, `SELECT current_user,session_user`).Scan(&current, &session))
-	require.Equal(w.t, login, current)
-	require.Equal(w.t, login, session)
+	runtime := fbOpenAuthorityLogin(w.t, w.ctx, ownerPool, "")
 	repo := kanamepg.New(runtime, nil)
 	require.NoError(w.t, repo.ValidateAuthorityRuntime(w.ctx))
 	handed, err := repo.LoadAuthorityBundle(w.ctx, composed, report.KeyTerms...)
@@ -153,6 +133,9 @@ func (w *fullBindWorld) installFullBindParticipantsWithRegistrationExceptions(di
 	require.NoError(w.t, rec.WithStagedBindingReconciler(stages))
 	door := authzcascade.WrapAdmitted(relverdict.NewAsker(runtime), personmarks.New(runtime))
 	resourceDecisions, resourceGate, registrationContext := fbFullResourceRegistration(w.t, w.ctx, repo, handed, door, roster)
+	if firstRegistration {
+		resourceDecisions = fbInstallFirstRegistration(w.t, w.ctx, ownerPool, runtime, repo, handed, resourceDecisions)
+	}
 	objects, err := resourceDecisions.NewObjectReconciler(slog.Default())
 	require.NoError(w.t, err)
 	require.NoError(w.t, rec.WithObjectReconciler(objects))
