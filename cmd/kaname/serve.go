@@ -652,7 +652,18 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 
 	// После применения ролей посев получает свой документ и только выбранную
 	// часть доставки. Зарегистрированный участник использует подписанный вход.
+	var installationDelegationWriter kanamerepo.GrantDelegationWriterFactory
 	if cfg.AuthorityProtocol.Participant() {
+		if hasInstallationDelegations(appliedManifests) {
+			primary, bundle := kanameRepo, stagedCredentialBundle
+			if fullStartup != nil {
+				primary, bundle = fullStartup.primary, fullStartup.bundle
+			}
+			installationDelegationWriter, err = kanamepg.NewGrantDelegationParticipant(installationCtx, primary, bundle)
+			if err != nil {
+				return startupFailureAt(fmt.Errorf("installation delegation authority: %w", err))
+			}
+		}
 		seedExecutor, err := prepareSignedModuleSeedExecutor(installationCtx, kanameRepo, rolePool, fullStartup, stagedCredentialBundle)
 		if err != nil {
 			return startupFailureAt(err)
@@ -696,7 +707,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if installationDependencies.decorateInstallationRepository != nil {
 		installationRepo = installationDependencies.decorateInstallationRepository(installationRepo)
 	}
-	if err := applyInstallationDelegations(installationCtx, logger, installationAuthn, installationRepo, installationReader, opsRepo, catalogSnapshot, installationRelations, preparedModel.plans, installationTarget(cfg.ModuleSeedInstaller), installationPageSize, appliedManifests, installationDependencies.afterCompletedInstallationPair); err != nil {
+	if err := applyInstallationDelegations(installationCtx, logger, installationAuthn, installationRepo, installationReader,
+		opsRepo, catalogSnapshot, installationRelations, preparedModel.plans, installationTarget(cfg.ModuleSeedInstaller),
+		installationPageSize, appliedManifests, installationDelegationWriter, installationDependencies.afterCompletedInstallationPair); err != nil {
 		return startupFailureAt(err)
 	}
 

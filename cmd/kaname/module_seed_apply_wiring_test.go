@@ -376,7 +376,7 @@ func TestParticipantStartupUsesOnlySignedSeedAfterPreflight(t *testing.T) {
 		return true
 	})
 	for _, name := range []string{"loadDeliveredManifests", "loadOwnManifest", "applyImageModuleRoles", "prepareSignedModuleSeedExecutor",
-		"applySignedModuleSeed", "applyModuleSeed", "RequireClusterAdmin", "InstallationAccounts", "applyInstallationDelegations"} {
+		"applySignedModuleSeed", "applyModuleSeed", "RequireClusterAdmin", "InstallationAccounts", "NewGrantDelegationParticipant", "applyInstallationDelegations"} {
 		if len(calls[name]) != 1 {
 			t.Fatalf("serve.go должен вызывать %s ровно один раз, найдено %d", name, len(calls[name]))
 		}
@@ -390,13 +390,21 @@ func TestParticipantStartupUsesOnlySignedSeedAfterPreflight(t *testing.T) {
 	if constructor.Pos() < seedBranch.Body.Pos() || constructor.Pos() > signed.Pos() {
 		t.Fatal("участник должен открыть подписанного исполнителя до применения посева")
 	}
-	for _, name := range []string{"loadDeliveredManifests", "loadOwnManifest", "applyImageModuleRoles", "RequireClusterAdmin", "InstallationAccounts"} {
+	for _, name := range []string{"loadDeliveredManifests", "loadOwnManifest", "applyImageModuleRoles", "RequireClusterAdmin", "InstallationAccounts", "NewGrantDelegationParticipant"} {
 		if calls[name][0].Pos() > signed.Pos() {
 			t.Errorf("подписанный посев опережает %s", name)
 		}
 	}
-	if signed.Pos() > calls["applyInstallationDelegations"][0].Pos() {
+	delegations := calls["applyInstallationDelegations"][0]
+	if signed.Pos() > delegations.Pos() {
 		t.Fatal("делегирование установки опережает подписанный посев")
+	}
+	const delegationAuthorityArg = 12
+	if len(delegations.Args) <= delegationAuthorityArg {
+		t.Fatal("подписанный участник делегирования не доезжает до установщика")
+	}
+	if id, ok := delegations.Args[delegationAuthorityArg].(*ast.Ident); !ok || id.Name != "installationDelegationWriter" {
+		t.Fatal("установщик должен получить участника делегирования выбранного поколения")
 	}
 	if len(signed.Args) != 6 {
 		t.Fatalf("подписанный посев получил %d аргументов, нужны отдельно свой документ, выбранные манифесты и их байты", len(signed.Args))
