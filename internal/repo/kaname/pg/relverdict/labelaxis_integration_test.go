@@ -21,8 +21,8 @@ package relverdict_test
 // Отрицание без положительного близнеца неотличимо от «путь мёртв»: запрос,
 // который не находит НИЧЕГО НИКОГДА, отвечает «нет» и на снятой метке — и такой
 // ответ читается как исправная работа. Именно так дефект и дожил до сюда.
-// Поэтому каждая проба снимает метку (право обязано уйти) И возвращает её (право
-// обязано вернуться): две стороны одного предиката, ни одна не достаточна.
+// Поэтому прямая проба проверяет совпадение метки, отказ и повторное совпадение
+// для того же объекта. Каждый обратный вопрос проверяет совпадение и отказ.
 
 import (
 	"context"
@@ -54,7 +54,8 @@ type iamDirectProbe struct {
 	objectID string
 	// seedSQL — $1 идентификатор, $2 метки (jsonb).
 	seedSQL string
-	// relabelSQL — $1 идентификатор, $2 новые метки: смена метки одним UPDATE.
+	// relabelSQL — $1 идентификатор, $2 новые метки. Для защищённых типов
+	// каждое состояние создаётся исходным INSERT в своей точке сохранения.
 	relabelSQL string
 	// readVerb — ДЕЙСТВИЕ ЧТЕНИЯ ЭТОГО ТИПА. Пусто означает `get`.
 	//
@@ -112,13 +113,11 @@ var iamDirectProbes = []iamDirectProbe{
 		objectType: "iam_service_account", objectID: "sac-9",
 		seedSQL: `INSERT INTO kaname.service_accounts (id, account_id, name, labels)
 		          VALUES ($1, 'acc-1', 'probe-sa', $2::jsonb)`,
-		relabelSQL: `UPDATE kaname.service_accounts SET labels = $2::jsonb WHERE id = $1`,
 	},
 	{
 		objectType: "iam_group", objectID: "grp-9",
 		seedSQL: `INSERT INTO kaname.groups (id, account_id, name, labels)
 		          VALUES ($1, 'acc-1', 'probe-group', $2::jsonb)`,
-		relabelSQL: `UPDATE kaname.groups SET labels = $2::jsonb WHERE id = $1`,
 	},
 	{
 		objectType: "iam_role", objectID: "rol-9", readVerb: "list",
@@ -140,6 +139,40 @@ var iamDirectProbes = []iamDirectProbe{
 		          VALUES ($1, 'user', 'usr-1', 'rol-lbl', 'project', 'prj-1', 'ACTIVE', $2::jsonb)`,
 		relabelSQL: `UPDATE kaname.access_bindings SET labels = $2::jsonb WHERE id = $1`,
 	},
+}
+
+// labelFixture сохраняет тот же ID, предка и выдачу для всех состояний метки.
+// Для группы и сервисного аккаунта исходный посев в точке сохранения даёт
+// проверить чтение без защищённого UPDATE метаданных.
+func (p iamDirectProbe) labelFixture(t *testing.T, ctx context.Context, tx pgx.Tx) func(string) pgx.Tx {
+	var fixture pgx.Tx
+	return func(labels string) pgx.Tx {
+		t.Helper()
+		if fixture != nil {
+			if p.relabelSQL != "" {
+				exec(t, ctx, fixture, p.relabelSQL, p.objectID, labels)
+				return fixture
+			}
+			if err := fixture.Rollback(ctx); err != nil {
+				t.Fatalf("откат состояния метки %s:%s: %v", p.objectType, p.objectID, err)
+			}
+		}
+
+		fixture = tx
+		if p.relabelSQL == "" {
+			var err error
+			fixture, err = tx.Begin(ctx)
+			if err != nil {
+				t.Fatalf("точка сохранения для %s:%s: %v", p.objectType, p.objectID, err)
+			}
+		}
+		exec(t, ctx, fixture, p.seedSQL, p.objectID, labels)
+		exec(t, ctx, fixture,
+			`INSERT INTO kaname.resource_parent_edge
+			   (object_type, object_id, parent_type, parent_id, depth)
+			 VALUES ($1, $2, 'account', $3, 1)`, p.objectType, p.objectID, labelScopeAccount)
+		return fixture
+	}
 }
 
 // probeTypes — типы проб как МНОЖЕСТВО: порядок объявления к предмету сверки
@@ -188,14 +221,11 @@ func askLabelled(t *testing.T, ctx context.Context, tx pgx.Tx,
 func TestAsk_LabelGrantReachesEveryIAMDirectType(t *testing.T) {
 	for _, p := range iamDirectProbes {
 		t.Run(p.objectType, func(t *testing.T) {
-			withTx(t, func(ctx context.Context, tx pgx.Tx) {
-				seedTenant(t, ctx, tx)
-				seedLabelGrant(t, ctx, tx, p.objectType, p.verb())
-				exec(t, ctx, tx, p.seedSQL, p.objectID, `{"env":"prod"}`)
-				exec(t, ctx, tx,
-					`INSERT INTO kaname.resource_parent_edge
-					   (object_type, object_id, parent_type, parent_id, depth)
-					 VALUES ($1, $2, 'account', $3, 1)`, p.objectType, p.objectID, labelScopeAccount)
+			withTx(t, func(ctx context.Context, base pgx.Tx) {
+				seedTenant(t, ctx, base)
+				seedLabelGrant(t, ctx, base, p.objectType, p.verb())
+				fixture := p.labelFixture(t, ctx, base)
+				tx := fixture(`{"env":"prod"}`)
 
 				if got := askLabelled(t, ctx, tx, p.objectType, p.objectID, p.relation()); got != relverdict.Allow {
 					t.Fatalf("меточная выдача не достала %s:%s — вердикт %v; на этом типе "+
@@ -204,7 +234,7 @@ func TestAsk_LabelGrantReachesEveryIAMDirectType(t *testing.T) {
 				}
 
 				// Сторона ОТРИЦАНИЯ: метка снята — право обязано уйти.
-				exec(t, ctx, tx, p.relabelSQL, p.objectID, `{"env":"dev"}`)
+				tx = fixture(`{"env":"dev"}`)
 				if got := askLabelled(t, ctx, tx, p.objectType, p.objectID, p.relation()); got != relverdict.Deny {
 					t.Fatalf("после смены метки право на %s:%s осталось: %v",
 						p.objectType, p.objectID, got)
@@ -212,7 +242,7 @@ func TestAsk_LabelGrantReachesEveryIAMDirectType(t *testing.T) {
 
 				// Сторона ПОЛОЖИТЕЛЬНАЯ: метка возвращена — право обязано вернуться.
 				// Без неё отрицание выше зеленеет на мёртвом пути.
-				exec(t, ctx, tx, p.relabelSQL, p.objectID, `{"env":"prod"}`)
+				tx = fixture(`{"env":"prod"}`)
 				if got := askLabelled(t, ctx, tx, p.objectType, p.objectID, p.relation()); got != relverdict.Allow {
 					t.Fatalf("метка возвращена, а право на %s:%s не вернулось: %v — значит "+
 						"отрицание выше ничего не утверждало", p.objectType, p.objectID, got)
@@ -296,14 +326,11 @@ func TestEveryIAMDirectAxisHasAProbe(t *testing.T) {
 func TestReverseAnswersReachEveryIAMDirectType(t *testing.T) {
 	for _, p := range iamDirectProbes {
 		t.Run(p.objectType, func(t *testing.T) {
-			withTx(t, func(ctx context.Context, tx pgx.Tx) {
-				seedTenant(t, ctx, tx)
-				seedLabelGrant(t, ctx, tx, p.objectType, p.verb())
-				exec(t, ctx, tx, p.seedSQL, p.objectID, `{"env":"prod"}`)
-				exec(t, ctx, tx,
-					`INSERT INTO kaname.resource_parent_edge
-					   (object_type, object_id, parent_type, parent_id, depth)
-					 VALUES ($1, $2, 'account', $3, 1)`, p.objectType, p.objectID, labelScopeAccount)
+			withTx(t, func(ctx context.Context, base pgx.Tx) {
+				seedTenant(t, ctx, base)
+				seedLabelGrant(t, ctx, base, p.objectType, p.verb())
+				fixture := p.labelFixture(t, ctx, base)
+				tx := fixture(`{"env":"prod"}`)
 
 				ids, _, err := relverdict.List(ctx, tx, relverdict.ListQuery{
 					Subject: "user:usr-1", ObjectType: p.objectType, Relation: p.relation(),
@@ -339,7 +366,7 @@ func TestReverseAnswersReachEveryIAMDirectType(t *testing.T) {
 				// Отрицание рядом с каждым из трёх: метка снята — все три обязаны
 				// перестать называть. Без него положительные утверждения выше
 				// зеленели бы и на запросе, который разрешает всё.
-				exec(t, ctx, tx, p.relabelSQL, p.objectID, `{"env":"dev"}`)
+				tx = fixture(`{"env":"dev"}`)
 				ids, _, err = relverdict.List(ctx, tx, relverdict.ListQuery{
 					Subject: "user:usr-1", ObjectType: p.objectType, Relation: p.relation(),
 				})
