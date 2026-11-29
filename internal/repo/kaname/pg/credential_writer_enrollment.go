@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const credentialExecutorLoginMismatch = "credential executor connection does not match the primary database and LOGIN"
+const credentialExecutorLoginMismatch = "credential executor connection does not match the primary database and LOGIN" // #nosec G101 -- This is a diagnostic message about a connection mismatch.
 
 // WriterEnrollment pins one already installed authority generation.
 // Revision zero denotes either Gen1 or static FULL.

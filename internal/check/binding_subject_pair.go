@@ -538,7 +538,7 @@ func bindingPairCanonicalCalls(f *ast.File, info *types.Info, fields map[types.O
 			return true
 		}
 		var receiver *types.Var
-		var pair [2]token.Pos
+		var subjectType, subjectID token.Pos
 		for i, arg := range call.Args {
 			sel, ok := arg.(*ast.SelectorExpr)
 			if !ok {
@@ -562,13 +562,15 @@ func bindingPairCanonicalCalls(f *ast.File, info *types.Info, fields map[types.O
 				return true
 			}
 			receiver = object
-			if i > 0 {
-				pair[i-1] = sel.Sel.Pos()
+			switch i {
+			case 1:
+				subjectType = sel.Sel.Pos()
+			case 2:
+				subjectID = sel.Sel.Pos()
 			}
 		}
-		for _, pos := range pair {
-			out[pos] = true
-		}
+		out[subjectType] = true
+		out[subjectID] = true
 		return true
 	})
 	return out

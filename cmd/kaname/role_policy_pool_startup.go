@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 
 	coredb "github.com/PRO-Robotech/corelib/db"
@@ -54,8 +55,11 @@ func prepareRolePolicyPool(ctx context.Context, cfg config.Config, primary *pgxp
 	roleConfig := primary.Config()
 	roleConfig.ConnConfig.User = settings.User
 	roleConfig.ConnConfig.Password = password
-	if settings.MaxConns > 0 {
-		roleConfig.MaxConns = int32(settings.MaxConns)
+	if maxConns := settings.MaxConns; maxConns > 0 {
+		if maxConns > math.MaxInt32 {
+			return nil, nil, fmt.Errorf("repository.postgres.role-writer.max-conns must be zero or a positive int32")
+		}
+		roleConfig.MaxConns = int32(maxConns)
 	}
 	roleConfig.MinConns = min(roleConfig.MinConns, roleConfig.MaxConns)
 	roleConfig.MinIdleConns = min(roleConfig.MinIdleConns, roleConfig.MaxConns)

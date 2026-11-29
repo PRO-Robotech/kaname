@@ -77,6 +77,7 @@ func (a *userTokenIssueAuthority) waitStorage(ctx context.Context, tx pgx.Tx, bu
 	return s, nil
 }
 
+// #nosec G101 -- SQL placeholders and type casts for a composite row. Credential values are bound at execution.
 const userTokenIssueImageParameters = `$1,$2,
  ROW($3::text,$4::text,$5::text,$6::text,$7::timestamptz,$8::timestamptz,$9::timestamptz,
      $10::text,$11::text,$12::text,$13::jsonb,$14::text,coalesce($15::bytea,''::bytea))::kaname.user_oauth_clients,$16`

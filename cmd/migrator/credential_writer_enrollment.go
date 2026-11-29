@@ -25,7 +25,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const credentialWriterEnrollmentAction = "enroll-credential-writers"
+const credentialWriterEnrollmentAction = "enroll-credential-writers" // #nosec G101 -- This is a CLI subcommand name.
 const userUnblockEnrollmentAction = "enroll-user-unblock"
 const roleGen1EnrollmentAction = "enroll-role-gen1"
 const projectCreateGen1EnrollmentAction = "enroll-project-create-gen1"
