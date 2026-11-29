@@ -50925,6 +50925,7 @@ $ready$;
 CREATE FUNCTION kaname.authority_sa_key_issue_install_v1(p_runtime regrole,p_executor regrole,p_bootstrap_pem_sha256 text)
 RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $install$
 DECLARE grant_row record; fn regprocedure; grantee name;
+    pinned_runtime oid; pinned_pem_sha256 text; requested_pem_sha256 text;
 BEGIN
     PERFORM kaname.authority_protocol_require_owner();
     PERFORM kaname.authority_protocol_drain();
@@ -50935,16 +50936,28 @@ BEGIN
           AND kaname._authority_role_actor_ordinary_login_v1(r.oid) AND kaname._authority_role_actor_ordinary_login_v1(s.oid)
           AND NOT EXISTS(SELECT FROM pg_auth_members WHERE roleid=s.oid)
     ) OR NOT EXISTS(SELECT FROM ONLY kaname.authority_semantic_identity WHERE singleton AND phase IN ('prepared','active'))
-       OR (p_bootstrap_pem_sha256 IS NOT NULL AND p_bootstrap_pem_sha256 COLLATE "C" !~ '^[0-9a-f]{64}$') THEN
+       OR (p_bootstrap_pem_sha256 IS NOT NULL AND p_bootstrap_pem_sha256 COLLATE "C" <> ''
+           AND p_bootstrap_pem_sha256 COLLATE "C" !~ '^[0-9a-f]{64}$') THEN
        RAISE EXCEPTION 'SA key issuance requires the signed identity and enrolled LOGIN pair' USING ERRCODE='42501';
     END IF;
     LOCK TABLE ONLY kaname.service_account_oauth_clients, ONLY kaname.federated_trusted_issuers IN ACCESS EXCLUSIVE MODE;
     LOCK TABLE ONLY kaname.authority_sa_key_bootstrap_pin IN SHARE ROW EXCLUSIVE MODE;
-    IF kaname._authority_sa_key_bootstrap_pin_closed_v1() IS DISTINCT FROM true
-       OR kaname._authority_sa_key_bootstrap_mapping_matches_v1(p_bootstrap_pem_sha256) IS DISTINCT FROM true THEN
-       RAISE EXCEPTION 'SA key enrollment requires closed bootstrap storage and a matching existing mapping' USING ERRCODE='42501';
+    IF kaname._authority_sa_key_bootstrap_pin_closed_v1() IS DISTINCT FROM true THEN
+       RAISE EXCEPTION 'SA key enrollment requires closed bootstrap storage' USING ERRCODE='42501';
     END IF;
-    INSERT INTO kaname.authority_sa_key_bootstrap_pin VALUES(true,p_runtime::oid,p_bootstrap_pem_sha256)
+    -- Empty selects the current pin. NULL still explicitly requests no verifier.
+    SELECT runtime_oid,pem_sha256 INTO pinned_runtime,pinned_pem_sha256
+        FROM ONLY kaname.authority_sa_key_bootstrap_pin WHERE singleton;
+    requested_pem_sha256:=CASE WHEN p_bootstrap_pem_sha256 COLLATE "C" = ''
+        THEN pinned_pem_sha256 ELSE p_bootstrap_pem_sha256 END;
+    IF pinned_pem_sha256 IS NOT NULL AND (pinned_runtime IS DISTINCT FROM p_runtime::oid
+       OR requested_pem_sha256 COLLATE "C" IS DISTINCT FROM pinned_pem_sha256) THEN
+       RAISE EXCEPTION 'SA key enrollment must preserve the existing bootstrap LOGIN and verifier pin' USING ERRCODE='42501';
+    END IF;
+    IF kaname._authority_sa_key_bootstrap_mapping_matches_v1(requested_pem_sha256) IS DISTINCT FROM true THEN
+       RAISE EXCEPTION 'SA key enrollment requires a matching existing bootstrap mapping' USING ERRCODE='42501';
+    END IF;
+    INSERT INTO kaname.authority_sa_key_bootstrap_pin VALUES(true,p_runtime::oid,requested_pem_sha256)
         ON CONFLICT(singleton) DO UPDATE SET runtime_oid=EXCLUDED.runtime_oid,pem_sha256=EXCLUDED.pem_sha256;
     FOREACH fn IN ARRAY ARRAY[
         'kaname.authority_sa_key_issue_ready_v1(oid,text,text,text,text,bigint,text)'::regprocedure,

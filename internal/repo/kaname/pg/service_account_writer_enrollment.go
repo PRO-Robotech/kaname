@@ -74,22 +74,9 @@ func (target WriterEnrollment) installServiceAccountWriters(ctx context.Context,
 	if err := requireCredentialWriterProof(ctx, tx, serviceAccountWriterInstallersSQL); err != nil {
 		return err
 	}
-	// Keep another owner drain from committing between reading the previous
-	// pin and entering the SAKey installer. The drain permits AccessShare.
-	if err := requireCredentialWriterProof(ctx, tx, `SELECT 'accounts'=ANY(kaname.authority_protocol_tables())`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `LOCK TABLE kaname.accounts IN ACCESS SHARE MODE NOWAIT`); err != nil {
-		return err
-	}
-	const readPin = `SELECT coalesce(nullif($1::text,''),(SELECT pem_sha256 FROM ONLY kaname.authority_sa_key_bootstrap_pin
-		WHERE singleton AND runtime_oid=$2::oid))`
-	var pin *string
-	if err := tx.QueryRow(ctx, readPin, bootstrapPEMSHA256, pair.runtime).Scan(&pin); err != nil {
-		return err
-	}
+	// The installer resolves an omitted fingerprint under its own drain.
 	const installKey = `SELECT kaname.authority_sa_key_issue_install_v1($1::oid::regrole,$2::oid::regrole,$3::text)`
-	if _, err := tx.Exec(ctx, installKey, pair.runtime, pair.executor, pin); err != nil {
+	if _, err := tx.Exec(ctx, installKey, pair.runtime, pair.executor, bootstrapPEMSHA256); err != nil {
 		return fmt.Errorf("install SAKey.Issue: %w", err)
 	}
 	// The SAKey installer enters the drain, and ServiceAccount.Create requires
@@ -137,7 +124,7 @@ WITH expected(signature,args,digest) AS (VALUES
 	('authority_sa_create_install_v1(regrole,regrole)',ARRAY['p_runtime','p_executor'],
 		'35c9397f372979b2a428bda0d6982a4638b3725df62596885e5aa8f6b24a7267'),
 	('authority_sa_key_issue_install_v1(regrole,regrole,text)',ARRAY['p_runtime','p_executor','p_bootstrap_pem_sha256'],
-		'd75bc96a016a05ca21ae2b1cf95cb9b6ef5b1773298a83011dc67ed977dc1c33'))
+		'56b977de43c49a0f5ae73b072479f02c8151531a2e25efd774e9c2db085624c3'))
 SELECT NOT EXISTS(SELECT FROM expected e WHERE NOT EXISTS(
 	SELECT FROM pg_proc p
 	JOIN pg_namespace n ON n.oid=p.pronamespace AND n.nspowner=p.proowner

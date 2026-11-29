@@ -58,6 +58,10 @@ func TestSAKeyBootstrapConfirmsExistingMapping(t *testing.T) {
 	assertMintBoundary(privatePEM, false)
 
 	require.NoError(t, install(fingerprint))
+	// The pin is bound before the bootstrap mapping exists.
+	requireAccessDefinitionSQLState(t, install(otherFingerprint), "42501")
+	requireAccessDefinitionSQLState(t, install(nil), "42501")
+	require.NoError(t, install(""))
 	require.NoError(t, ready())
 	assertMintBoundary(privatePEM, true)
 	assertMintBoundary(privatePEM, true)
