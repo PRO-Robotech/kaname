@@ -95,7 +95,12 @@ VALUES($1,'cluster_root',$2,$3,'raw','[]',
 
 	first, err := owner.ApplyModuleRolesGen1(ctx, bundle, m, kanamepg.ModuleSeedDelivered, rights)
 	require.NoError(t, err)
-	require.Equal(t, moduleroles.Report{Module: module, SectionDeclared: true, Declared: 1, Written: 1, Names: []string{roleName}}, first)
+	require.Equal(t, module, first.Census.Module)
+	require.Equal(t, 1, first.Census.Declared)
+	require.Equal(t, 1, first.Census.OfThisModule)
+	require.Equal(t, first.Census.LiveExamined, first.Census.OfThisModule+first.Census.OtherModule+first.Census.WithoutOwner)
+	require.Equal(t, moduleroles.Report{Module: module, SectionDeclared: true, Declared: 1, Written: 1,
+		Names: []string{roleName}, Census: first.Census}, first)
 	var storedDescription string
 	var refs, verbs []string
 	var selectors int
@@ -129,7 +134,8 @@ FROM ONLY kaname.roles r WHERE r.id=$1 AND r.name=$2 AND r.owner_module=$3 AND r
 	startup := moduleroles.NewApplier(moduleroles.WithModuleSeedRoleProjection(moduleroles.NewRepoTxRunner(r.repo), bundle, nil, []*manifest.Manifest{m}), rights)
 	repeated, err := startup.Apply(ctx, m, moduleroles.BootActorID)
 	require.NoError(t, err)
-	require.Equal(t, moduleroles.Report{Module: module, SectionDeclared: true, Declared: 1, Unchanged: 1}, repeated)
+	require.Equal(t, moduleroles.Report{Module: module, SectionDeclared: true, Declared: 1,
+		Unchanged: 1, Census: first.Census}, repeated)
 	require.Equal(t, installed, snapshot(), "ordinary startup did not rewrite any installed role row")
 
 	modified := bytes.Replace(document, []byte(description), []byte("Uninstalled module reader fixture"), 1)
