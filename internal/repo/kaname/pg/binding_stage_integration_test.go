@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -230,11 +231,20 @@ func TestBindingStageLegacyLatePageAndMovedSourceRestageAtomically(t *testing.T)
 			epochsBefore := stageEpochSource(t, r)
 			require.Zero(t, stageCount(t, r, id), "до apply stage не пишет domain")
 			want := 257
+			changedGroup := groups[0]
 			switch change {
 			case "last-page-insert":
-				stageSeedGroups(t, r, r.a, 1, "late")
-				_, err := r.admin.Exec(r.ctx, `UPDATE kaname.groups SET labels='{"tier":"blue"}' WHERE account_id=$1 AND name='stage-late-0'`, r.a)
+				// The owner inserts a group with matching labels on the final page.
+				changedGroup = slices.Max(groups) + "z"
+				writer, err := lifecycleOwner(r).Writer(r.ctx)
 				require.NoError(t, err)
+				defer func() { _ = writer.Rollback(context.WithoutCancel(r.ctx)) }()
+				_, err = writer.GroupsW().Insert(r.ctx, domain.Group{
+					ID: domain.GroupID(changedGroup), AccountID: domain.AccountID(r.a),
+					Name: "stage-late-0", Labels: domain.Labels{"tier": "blue"},
+				})
+				require.NoError(t, err)
+				require.NoError(t, writer.Commit(r.ctx))
 				want++
 			case "label-change":
 				_, err := r.runtime.Exec(r.ctx, `UPDATE kaname.groups SET labels='{"tier":"red"}' WHERE id=$1`, groups[0])
@@ -251,6 +261,12 @@ func TestBindingStageLegacyLatePageAndMovedSourceRestageAtomically(t *testing.T)
 			require.NoError(t, <-done)
 			require.GreaterOrEqual(t, b.stages.Load(), int32(2), "stale diff обязан полностью re-stage")
 			require.Equal(t, want, stageCount(t, r, id))
+			var active bool
+			require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT EXISTS (
+				SELECT FROM kaname.access_binding_target_members
+				WHERE binding_id=$1 AND object_type='iam.group' AND object_id=$2 AND verification_status='ACTIVE'
+			)`, string(id), changedGroup).Scan(&active))
+			require.Equal(t, change == "last-page-insert", active)
 		})
 	}
 }
