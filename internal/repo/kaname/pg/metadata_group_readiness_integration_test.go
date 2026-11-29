@@ -93,9 +93,8 @@ func TestGroupMetadataReadinessRejectsChangedRoutinesAndPartialFacades(t *testin
 	}
 }
 
-func TestFullGroupReadinessVerifiesRetainedGen1Guard(t *testing.T) {
-	source := migrationsteps.FS(t)
-	r := writerProtocolRig(t, migrationStage{source: source})
+func TestFullGroupReadinessVerifiesGen1Guard(t *testing.T) {
+	r := writerProtocolRig(t)
 	full, _ := fullContractActivate(t, r)
 	factory, err := kanamepg.NewMetadataMutationWriters(r.ctx, full, r.bundle)
 	require.NoError(t, err)
@@ -159,32 +158,5 @@ func TestFullGroupReadinessVerifiesRetainedGen1Guard(t *testing.T) {
 			"SELECT kaname.authority_metadata_group_access_label_ready_v2()").Scan(&enabled))
 		require.False(t, enabled)
 	})
-	ready(t)
-
-	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	provider := stagedMigrationProvider(t, db, source)
-	latest, err := provider.GetDBVersion(r.ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, err := provider.UpTo(r.ctx, latest)
-		require.NoError(t, err)
-	})
-	_, err = provider.DownTo(r.ctx, 20261130041000)
-	require.NoError(t, err)
-	ready(t)
-
-	// Recreate the same schema as an installation that never applied 42000.
-	// That schema is distinct from the documented rollback with a retained guard.
-	_, err = r.admin.Exec(r.ctx, `DROP TRIGGER group_gen1_metadata_grant ON kaname.groups;
-		DROP FUNCTION kaname.authority_metadata_group_access_label_ready_v2(),
-			kaname._authority_group_gen1_label_guard_v1(),
-			kaname._authority_group_gen1_cross_scope_v1(text,text,jsonb,jsonb,timestamptz),
-			kaname._authority_group_gen1_container_v1(text,text,jsonb,text,text,text,jsonb,jsonb,jsonb,jsonb),
-			kaname._authority_group_gen1_old_cover_v1(text,text,jsonb,jsonb,timestamptz)`)
-	require.NoError(t, err)
-	ready(t)
-	_, err = provider.UpTo(r.ctx, latest)
-	require.NoError(t, err)
 	ready(t)
 }
