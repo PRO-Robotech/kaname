@@ -45,6 +45,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/handler/ceremonyhttp"
@@ -95,17 +96,28 @@ func stopGRPCBounded(srv grpcStopper, timeout time.Duration) {
 	}
 }
 
-// installationRepositoryDecorator — внутренний шов композиции. Опубликованная
-// точка входа всегда передаёт nil; конфигурация или RPC не могут его выбрать.
-type installationRepositoryDecorator func(kanamerepo.Repository) kanamerepo.Repository
-
 type installationServeDependencies struct {
-	decorateInstallationRelations  func(authzguard.RelationChecker) authzguard.RelationChecker
-	decorateInstallationRepository installationRepositoryDecorator
-	observeCredential              func(string, string)
-	decorateInstallationReader     func(*kanamepg.InstallationReader) installationReadSource
-	installationPageSize           int
-	afterCompletedInstallationPair func(context.Context, installationCompletedPair) error
+	decorateInstallationRelations      func(authzguard.RelationChecker) authzguard.RelationChecker
+	beforeInstallationDelegationWriter func(context.Context) error
+	observeCredential                  func(string, string)
+	decorateInstallationReader         func(*kanamepg.InstallationReader) installationReadSource
+	installationPageSize               int
+	afterCompletedInstallationPair     func(context.Context, installationCompletedPair) error
+}
+
+// An in-process observer may pause or return an error before the real writer
+// opens. It receives neither the proposal nor a transaction it can replace.
+// The published entry point, configuration and RPCs have no such observer.
+type installationDelegationWriterObserver struct {
+	factory kanamerepo.GrantDelegationWriterFactory
+	before  func(context.Context) error
+}
+
+func (o installationDelegationWriterObserver) GrantDelegationWriter(ctx context.Context, mutation kanamerepo.GrantDelegationMutation, proposed domain.GrantDelegation) (kanamerepo.Writer, error) {
+	if err := o.before(ctx); err != nil {
+		return nil, err
+	}
+	return o.factory.GrantDelegationWriter(ctx, mutation, proposed)
 }
 
 func runServe(cfg config.Config, optional ...installationServeDependencies) error {
@@ -704,8 +716,11 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if fullStartup != nil {
 		installationRepo = fullStartup.primary
 	}
-	if installationDependencies.decorateInstallationRepository != nil {
-		installationRepo = installationDependencies.decorateInstallationRepository(installationRepo)
+	if before := installationDependencies.beforeInstallationDelegationWriter; before != nil {
+		if installationDelegationWriter == nil {
+			return startupFailureAt(fmt.Errorf("installation writer observer requires a protected delegation writer"))
+		}
+		installationDelegationWriter = installationDelegationWriterObserver{factory: installationDelegationWriter, before: before}
 	}
 	if err := applyInstallationDelegations(installationCtx, logger, installationAuthn, installationRepo, installationReader,
 		opsRepo, catalogSnapshot, installationRelations, preparedModel.plans, installationTarget(cfg.ModuleSeedInstaller),

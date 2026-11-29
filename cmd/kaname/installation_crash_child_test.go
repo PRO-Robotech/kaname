@@ -182,8 +182,13 @@ func TestRID02OwnedInstallationChild(t *testing.T) {
 		}
 	}
 	ops := &rid02CrashOperations{Repo: normal, observed: observed}
-	repo := &rid02CrashRepo{Repository: kanamepg.New(pool, nil), operation: observed, boundary: boundary}
-	create := gdapp.NewCreateGrantDelegationUseCase(repo, ops, snapshot).WithRelationStore(relations, logger).WithInstallationModel(model.plans)
+	primary := kanamepg.New(pool, nil)
+	bundle, err := loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, primary, model)
+	require.NoError(t, err)
+	factory, err := kanamepg.NewGrantDelegationParticipant(ctx, primary, bundle)
+	require.NoError(t, err)
+	repo := &rid02CrashRepo{Repository: primary, factory: factory, operation: observed, boundary: boundary}
+	create := gdapp.NewCreateGrantDelegationUseCase(repo, ops, snapshot).WithRelationStore(relations, logger).WithInstallationModel(model.plans).WithAuthorityWriter(repo)
 	op, err := create.ExecuteInstallation(verified, input.Input)
 	require.NoError(t, err)
 	// Ждём настоящего отправленного исполнителя, а не только видимый бит done (Cancel
