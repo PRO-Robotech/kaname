@@ -537,9 +537,8 @@ func TestCapturedProducerActualNonemptyPublicationD1AndRestage(t *testing.T) {
 	require.EqualValues(t, 0, pool.Stat().AcquiredConns())
 }
 
-// Обе разрешённые формы writer доходят до ошибочного физического Commit.
-// Первая вставка настоящая, вторая конфликтует с её PK; rollback PostgreSQL
-// должен убрать первую строку и вернуть единственный lease даже при ошибке.
+// Обе формы writer доходят до физического Commit после ошибки PostgreSQL.
+// Вставка настоящая, поэтому rollback должен убрать её и вернуть lease.
 func TestCapturedPhysicalCommitFailureActualWritersReleaseLease(t *testing.T) {
 	r := writerProtocolRig(t)
 	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
@@ -578,8 +577,7 @@ func TestCapturedPhysicalCommitFailureActualWritersReleaseLease(t *testing.T) {
 		require.NoError(t, e)
 		_, e = w.RolesW().Insert(ctx, role)
 		require.NoError(t, e)
-		_, e = w.RolesW().Insert(ctx, role)
-		require.Error(t, e)
+		kanamepg.AbortCapturedProducerTransactionForTest(t, ctx, w)
 		require.ErrorIs(t, w.Commit(ctx), pgx.ErrTxCommitRollback)
 		require.ErrorIs(t, token.Validate(w, actor, w.AuthorityFence().DecisionAt()), kaname.ErrSourceUnconfirmed)
 		_, e = w.(kaname.CapturedProducerPopulationReader).CapturedProducerPopulation(ctx, actor)

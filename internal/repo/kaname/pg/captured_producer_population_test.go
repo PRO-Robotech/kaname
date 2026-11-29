@@ -16,6 +16,7 @@ import (
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -299,6 +300,25 @@ func TestCapturedPreparedRoleCommitPreconditionsInvalidateEvidence(t *testing.T)
 		})
 	}
 }
+func AbortCapturedProducerTransactionForTest(t *testing.T, ctx context.Context, writer kaname.SemanticAuthorityWriter) {
+	t.Helper()
+	var tx pgx.Tx
+	switch w := writer.(type) {
+	case *semanticAuthorityWriteTx:
+		tx = w.tx
+	case *preparedRoleWriteTx:
+		tx = w.tx
+	default:
+		t.Fatalf("unexpected captured producer writer %T", writer)
+	}
+	require.Equal(t, byte('T'), tx.Conn().PgConn().TxStatus())
+	_, err := tx.Exec(ctx, "SELECT 1 / 0")
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "22012", pgErr.Code)
+	require.Equal(t, byte('E'), tx.Conn().PgConn().TxStatus())
+}
+
 func TestCapturedPhysicalCommitFailureInvalidatesBothKnownWriterForms(t *testing.T) {
 	for _, wrapper := range []bool{false, true} {
 		tx, c := capturedFixture(t, 1)
