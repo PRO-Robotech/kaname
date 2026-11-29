@@ -77206,6 +77206,7 @@ SELECT pg_temp.kaname_registry_delivery_require_drain();
 -- +goose StatementBegin
 CREATE FUNCTION kaname._authority_module_seed_grant_plan_v1(p_approval_id uuid,p_subjects jsonb) RETURNS jsonb
 LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $plan$
+<<grant_plan>>
 DECLARE
     approval kaname.authority_module_seed_approval%ROWTYPE;
     action jsonb;
@@ -77291,7 +77292,7 @@ BEGIN
         SELECT count(*),min(hit.image::text)::jsonb INTO held_count,binding_image
         FROM (
             SELECT to_jsonb(b) image FROM ONLY kaname.access_bindings b
-            WHERE (b.subject_type,b.subject_id,b.resource_type,b.resource_id)=(subject_kind,subject_id,'cluster','cluster_root')
+            WHERE (b.subject_type,b.subject_id,b.resource_type,b.resource_id)=(subject_kind,grant_plan.subject_id,'cluster','cluster_root')
                 AND b.revoked_at IS NULL AND b.granted_relation=coalesce(action->>'granted_relation','')
                 AND b.role_id IS NOT DISTINCT FROM role_row_id
             LIMIT 2 FOR UPDATE OF b NOWAIT
@@ -77310,13 +77311,14 @@ BEGIN
                 OR binding_image->'target' IS DISTINCT FROM '{"allInScope":true}'::jsonb
                 OR binding_image->>'target_digest' IS DISTINCT FROM 'all'
                 OR binding_image->'grant_capability_version' IS DISTINCT FROM '0'::jsonb
-                OR binding_image->'access_labels' IS DISTINCT FROM '{}'::jsonb THEN
+                OR binding_image->'access_labels' IS DISTINCT FROM '{}'::jsonb
+                OR binding_image->>'narrowed_at' IS NOT NULL OR binding_image->>'delegation_id' IS NOT NULL THEN
                 RAISE EXCEPTION 'module seed natural grant is occupied by a different carrier' USING ERRCODE='P1036';
             END IF;
         ELSE
             binding_id:='acb'||substr(md5('system-grant:'||fga_user||':'||
                 CASE WHEN kind='grant_role' THEN 'role:'||role_name ELSE granted_relation END||':cluster:cluster_root'),1,17);
-            PERFORM FROM ONLY kaname.access_bindings b WHERE b.id=binding_id FOR UPDATE OF b NOWAIT;
+            PERFORM FROM ONLY kaname.access_bindings b WHERE b.id=grant_plan.binding_id FOR UPDATE OF b NOWAIT;
             IF FOUND THEN
                 RAISE EXCEPTION 'module seed derived grant ID is occupied by another carrier' USING ERRCODE='P1036';
             END IF;
@@ -77326,7 +77328,7 @@ BEGIN
             'ordinal',0,'resource_type','cluster','resource_id','cluster_root');
         tuple_image:=CASE WHEN kind='grant_relation' THEN
             jsonb_build_object('binding_id',binding_id,'fga_user',fga_user,'relation',granted_relation,
-                'object','cluster:cluster_root','source','binding') END;
+                'object','cluster:cluster_root','source','binding','member_object_type','','member_object_id','') END;
 
         IF kind='grant_relation' THEN
             SELECT to_jsonb(f) INTO fact_image FROM ONLY kaname.relation_fact f
@@ -77341,7 +77343,7 @@ BEGIN
         IF binding_image IS NOT NULL THEN
             SELECT count(*),min(hit.image::text)::jsonb INTO held_count,actual
             FROM (
-                SELECT to_jsonb(s) image FROM ONLY kaname.access_binding_subjects s WHERE s.binding_id=binding_id
+                SELECT to_jsonb(s) image FROM ONLY kaname.access_binding_subjects s WHERE s.binding_id=grant_plan.binding_id
                 LIMIT 2 FOR SHARE OF s NOWAIT
             ) hit;
             IF held_count<>1 OR actual IS DISTINCT FROM child_image THEN
@@ -77349,11 +77351,11 @@ BEGIN
             END IF;
             SELECT count(*),min(hit.image::text)::jsonb INTO held_count,actual
             FROM (
-                SELECT to_jsonb(t) image FROM ONLY kaname.access_binding_emitted_tuples t WHERE t.binding_id=binding_id
+                SELECT to_jsonb(t) image FROM ONLY kaname.access_binding_emitted_tuples t WHERE t.binding_id=grant_plan.binding_id
                 LIMIT 2 FOR SHARE OF t NOWAIT
             ) hit;
             IF held_count>1 OR actual IS DISTINCT FROM tuple_image
-                OR EXISTS(SELECT FROM ONLY kaname.access_binding_target_members t WHERE t.binding_id=binding_id) THEN
+                OR EXISTS(SELECT FROM ONLY kaname.access_binding_target_members t WHERE t.binding_id=grant_plan.binding_id) THEN
                 RAISE EXCEPTION 'module seed existing grant has a different emitted tuple or target set' USING ERRCODE='P1036';
             END IF;
             CONTINUE;
@@ -77364,7 +77366,7 @@ BEGIN
             'status','ACTIVE','expires_at',NULL,'granted_by_user_id','','revoked_at',NULL,'revoked_by_user_id',NULL,
             'scope',1,'deletion_protection',true,'labels','{}'::jsonb,'access_labels','{}'::jsonb,
             'target','{"allInScope":true}'::jsonb,'target_digest','all','granted_relation',granted_relation,'is_system',true,
-            'grant_capability_version',0);
+            'grant_capability_version',0,'revocation_reason',NULL,'narrowed_at',NULL,'delegation_id',NULL);
         effects:=effects||jsonb_build_array(jsonb_build_object('action',action_ordinal,'kind',kind,
             'new',binding_image,'child',child_image,'tuple',tuple_image));
     END LOOP;
@@ -77383,6 +77385,280 @@ BEGIN
         CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
         LEFT JOIN pg_catalog.pg_roles r ON r.oid=a.grantee
         WHERE p.oid='kaname._authority_module_seed_grant_plan_v1(uuid,jsonb)'::regprocedure AND a.grantee<>p.proowner
+    LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s',entry.fn,
+            CASE WHEN entry.grantee=0 THEN 'PUBLIC' ELSE quote_ident(entry.rolname) END);
+    END LOOP;
+END;
+$acl$;
+-- +goose StatementEnd
+
+-- #1043 module seed effect sequencing
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_sequence_plan_v1(p_effects jsonb) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $journal$
+DECLARE
+    effect jsonb;
+    kind text;
+    relation_name text;
+    resource_kind text;
+    operation text;
+    event_type text;
+    owner_image jsonb;
+    new_image jsonb;
+    old_image jsonb;
+    row_value jsonb;
+    tuple_payload jsonb;
+    ordinal integer:=0;
+    journals jsonb:='[]';
+BEGIN
+    PERFORM kaname.authority_protocol_require_owner();
+    FOR effect IN SELECT value FROM jsonb_array_elements(p_effects) LOOP
+        kind:=effect->>'kind';
+        new_image:=effect->'new';
+        old_image:=nullif(effect->'old','null'::jsonb);
+        operation:=CASE WHEN old_image IS NULL THEN 'INSERT' ELSE 'UPDATE' END;
+        ordinal:=ordinal+1;
+        IF kind IN ('grant_relation','grant_role') THEN
+            journals:=journals||jsonb_build_array(
+                kaname._authority_binding_journal_v3('access_bindings','INSERT',NULL,new_image,new_image,ordinal),
+                kaname._authority_binding_journal_v3('access_binding_subjects','INSERT',NULL,effect->'child',new_image,ordinal+1));
+            ordinal:=ordinal+1;
+        ELSE
+            CASE kind
+            WHEN 'upsert_service_account' THEN
+                relation_name:='service_accounts';
+                resource_kind:='iam_service_account';
+            WHEN 'upsert_group' THEN
+                relation_name:='groups';
+                resource_kind:='iam_group';
+            WHEN 'join_group' THEN
+                relation_name:='group_members';
+                resource_kind:='iam_group';
+            ELSE
+                RAISE EXCEPTION 'unknown module seed journal origin' USING ERRCODE='42501';
+            END CASE;
+            owner_image:=CASE WHEN kind='join_group' THEN effect->'group' ELSE new_image END;
+            event_type:=CASE WHEN kind='join_group' OR operation='UPDATE' THEN 'UPDATED' ELSE 'CREATED' END;
+            row_value:=jsonb_build_object('resource_kind',resource_kind,'resource_id',owner_image->>'id',
+                'project_id',kaname.resource_journal_project(resource_kind,owner_image),
+                'scope',kaname.resource_journal_scope(resource_kind,owner_image),'event_type',event_type,
+                'payload',jsonb_build_object('id',owner_image->>'id'));
+            journals:=journals||jsonb_build_array(jsonb_build_object('ordinal',ordinal,'table','resource_journal',
+                'origin',jsonb_build_object('table',relation_name,'operation',operation,
+                    'when','AFTER','old',old_image,'new',new_image),'row',row_value,'stamp','transaction'));
+        END IF;
+
+        IF kind IN ('join_group','grant_relation') THEN
+            tuple_payload:=CASE kind WHEN 'join_group' THEN effect->'tuple' ELSE jsonb_build_object(
+                'user',effect#>>'{tuple,fga_user}','object',effect#>>'{tuple,object}',
+                'relation',effect#>>'{tuple,relation}') END;
+            ordinal:=ordinal+1;
+            journals:=journals||jsonb_build_array(jsonb_build_object('ordinal',ordinal,'table','fga_outbox',
+                'origin',jsonb_build_object('family','module_seed','action',effect->'action'),
+                'row',jsonb_build_object('event_type','fga.tuple.write','payload',tuple_payload),'stamp','transaction'));
+        END IF;
+    END LOOP;
+    RETURN journals;
+END;
+$journal$;
+-- +goose StatementEnd
+
+-- Native creation triggers accept the same exact source image that their
+-- existing AFTER origin and journal triggers consume. An unregistered slot
+-- belongs to the current approval and backend, and can only be used once.
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_creation_v1(p_rel oid,p_new jsonb) RETURNS boolean
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $creation$
+DECLARE
+    proof jsonb;
+    program jsonb;
+    relation_name text;
+BEGIN
+    IF pg_trigger_depth()<>1 OR current_setting('role')<>'none'
+        OR p_rel NOT IN ('kaname.service_accounts'::regclass::oid,'kaname.groups'::regclass::oid)
+        OR to_regclass('pg_temp.kaname_authority_sequence_program') IS NULL THEN
+        RETURN false;
+    END IF;
+    SELECT q.proof,q.header INTO STRICT proof,program FROM kaname._authority_sequence_probe_v3() q;
+    IF program->>'family' IS DISTINCT FROM 'cluster' OR program#>>'{frozen,mode}' IS DISTINCT FROM 'module_seed'
+        OR jsonb_typeof(program->'selected') IS DISTINCT FROM 'array'
+        OR proof->>'kind' IS DISTINCT FROM 'cluster' OR proof->>'mode' IS DISTINCT FROM 'global'
+        OR proof->>'purpose' IS DISTINCT FROM 'participant' OR proof->>'consumer_abi' IS DISTINCT FROM '2'
+        OR proof->>'consumer_profile' IS DISTINCT FROM 'typed'
+        OR proof->>'invoker_oid' IS DISTINCT FROM kaname._authority_role_actor_login_current_v1()->>'invoker_oid'
+        OR p_new->'access_labels' IS DISTINCT FROM '{}'::jsonb THEN
+        RETURN false;
+    END IF;
+    relation_name:=CASE p_rel WHEN 'kaname.service_accounts'::regclass::oid THEN 'service_accounts' ELSE 'groups' END;
+    RETURN EXISTS (
+        SELECT FROM ONLY pg_temp.kaname_authority_sequence_effects e
+        WHERE e.nonce=(proof->>'nonce')::uuid AND e.table_name='resource_journal' AND e.selected
+            AND NOT e.registered AND NOT e.claimed AND NOT e.consumed
+            AND e.origin=jsonb_build_object('table',relation_name,'operation','INSERT','when','AFTER','old',NULL,'new',p_new)
+    );
+END;
+$creation$;
+-- +goose StatementEnd
+
+-- Execute only the frozen owner program. The ordinals are the original
+-- manifest order, and the normal sequence owns every journal/outbox row.
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_materialize_v1() RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $apply$
+DECLARE
+    proof jsonb;
+    program jsonb;
+    effect jsonb;
+    kind text;
+    new_image jsonb;
+    old_image jsonb;
+    actual jsonb;
+    tuple_payload jsonb;
+    event_row jsonb;
+    outbox_id bigint;
+    written_accounts integer:=0;
+    written_groups integer:=0;
+    written_joins integer:=0;
+    written_grants integer:=0;
+    quota_exists boolean;
+    quota_limit bigint;
+BEGIN
+    PERFORM kaname.authority_protocol_require_owner();
+    proof:=kaname.authority_protocol_attestation();
+    program:=kaname._authority_sequence_store_v3();
+    IF pg_trigger_depth()<>0 OR program->>'family' IS DISTINCT FROM 'cluster'
+        OR program#>>'{frozen,mode}' IS DISTINCT FROM 'module_seed'
+        OR jsonb_typeof(program#>'{frozen,effects}') IS DISTINCT FROM 'array'
+        OR jsonb_typeof(program->'selected') IS DISTINCT FROM 'array'
+        OR proof->>'kind' IS DISTINCT FROM 'cluster' OR proof->>'mode' IS DISTINCT FROM 'global'
+        OR proof->>'purpose' IS DISTINCT FROM 'participant' OR proof->>'consumer_abi' IS DISTINCT FROM '2'
+        OR proof->>'consumer_profile' IS DISTINCT FROM 'typed'
+        OR proof->>'invoker_oid' IS DISTINCT FROM kaname._authority_role_actor_login_current_v1()->>'invoker_oid' THEN
+        RAISE EXCEPTION 'module seed effects lack their frozen cluster program' USING ERRCODE='42501';
+    END IF;
+
+    FOR effect IN SELECT value FROM jsonb_array_elements(program#>'{frozen,effects}') LOOP
+        kind:=effect->>'kind';
+        new_image:=effect->'new';
+        old_image:=nullif(effect->'old','null'::jsonb);
+        CASE kind
+        WHEN 'upsert_service_account' THEN
+            IF old_image IS NULL THEN
+                INSERT INTO kaname.service_accounts AS s
+                SELECT x.* FROM jsonb_populate_record(NULL::kaname.service_accounts,new_image) x
+                RETURNING to_jsonb(s) INTO STRICT actual;
+                SELECT c.limit_value INTO quota_limit FROM ONLY kaname.own_ceilings c
+                WHERE c.kind='iam.serviceAccount.credential';
+                quota_exists:=FOUND;
+                SELECT to_jsonb(q) INTO actual
+                FROM ONLY kaname.project_resource_quotas q
+                WHERE (q.carrier_type,q.carrier_id,q.kind)=('iam.serviceAccount',new_image->>'id','iam.serviceAccount.credential');
+                IF quota_exists IS DISTINCT FROM FOUND OR (quota_exists AND actual IS DISTINCT FROM jsonb_build_object(
+                    'carrier_type','iam.serviceAccount','carrier_id',new_image->>'id','kind','iam.serviceAccount.credential',
+                    'used',0,'limit_value',quota_limit,'source_scope','DEFAULT','source_scope_id','',
+                    'limit_revision',0,'synced_at',transaction_timestamp(),'account_id',new_image->>'account_id',
+                    'created_at',transaction_timestamp(),'updated_at',transaction_timestamp())) THEN
+                    RAISE EXCEPTION 'module seed ServiceAccount quota image differs' USING ERRCODE='40001';
+                END IF;
+                SELECT to_jsonb(s) INTO STRICT actual FROM ONLY kaname.service_accounts s WHERE s.id=new_image->>'id';
+            ELSE
+                UPDATE ONLY kaname.service_accounts AS s SET description=new_image->>'description'
+                WHERE s.id=new_image->>'id' AND to_jsonb(s)=old_image
+                RETURNING to_jsonb(s) INTO STRICT actual;
+            END IF;
+            written_accounts:=written_accounts+1;
+        WHEN 'upsert_group' THEN
+            IF old_image IS NULL THEN
+                INSERT INTO kaname.groups AS g
+                SELECT x.* FROM jsonb_populate_record(NULL::kaname.groups,new_image) x
+                RETURNING to_jsonb(g) INTO STRICT actual;
+            ELSE
+                UPDATE ONLY kaname.groups AS g SET description=new_image->>'description'
+                WHERE g.id=new_image->>'id' AND to_jsonb(g)=old_image
+                RETURNING to_jsonb(g) INTO STRICT actual;
+            END IF;
+            written_groups:=written_groups+1;
+        WHEN 'join_group' THEN
+            INSERT INTO kaname.group_members AS m
+            SELECT x.* FROM jsonb_populate_record(NULL::kaname.group_members,new_image) x
+            RETURNING to_jsonb(m) INTO STRICT actual;
+            written_joins:=written_joins+1;
+        WHEN 'grant_relation','grant_role' THEN
+            INSERT INTO kaname.access_bindings AS b
+            SELECT x.* FROM jsonb_populate_record(NULL::kaname.access_bindings,new_image) x
+            RETURNING to_jsonb(b) INTO STRICT actual;
+            IF actual IS DISTINCT FROM new_image THEN
+                RAISE EXCEPTION 'module seed binding image differs' USING ERRCODE='40001';
+            END IF;
+            INSERT INTO kaname.access_binding_subjects AS s
+            SELECT x.* FROM jsonb_populate_record(NULL::kaname.access_binding_subjects,effect->'child') x
+            RETURNING to_jsonb(s) INTO STRICT actual;
+            IF actual IS DISTINCT FROM effect->'child' THEN
+                RAISE EXCEPTION 'module seed binding subject image differs' USING ERRCODE='40001';
+            END IF;
+            IF kind='grant_relation' THEN
+                INSERT INTO kaname.access_binding_emitted_tuples AS t
+                SELECT x.* FROM jsonb_populate_record(NULL::kaname.access_binding_emitted_tuples,effect->'tuple') x
+                RETURNING to_jsonb(t) INTO STRICT actual;
+                IF actual IS DISTINCT FROM effect->'tuple' THEN
+                    RAISE EXCEPTION 'module seed emitted tuple image differs' USING ERRCODE='40001';
+                END IF;
+            END IF;
+            actual:=new_image;
+            written_grants:=written_grants+1;
+        ELSE
+            RAISE EXCEPTION 'unknown frozen module seed effect' USING ERRCODE='42501';
+        END CASE;
+        IF actual IS DISTINCT FROM new_image THEN
+            RAISE EXCEPTION 'module seed written row image differs' USING ERRCODE='40001';
+        END IF;
+
+        IF kind IN ('join_group','grant_relation') THEN
+            tuple_payload:=CASE kind WHEN 'join_group' THEN effect->'tuple' ELSE jsonb_build_object(
+                'user',effect#>>'{tuple,fga_user}','object',effect#>>'{tuple,object}',
+                'relation',effect#>>'{tuple,relation}') END;
+            event_row:=jsonb_build_object('event_type','fga.tuple.write','payload',tuple_payload,
+                'created_at',transaction_timestamp());
+            outbox_id:=kaname._authority_sequence_claim_v3('fga_outbox',
+                jsonb_build_object('family','module_seed','action',effect->'action'),event_row);
+            INSERT INTO kaname.fga_outbox (id,event_type,payload,created_at)
+            VALUES (outbox_id,'fga.tuple.write',tuple_payload,transaction_timestamp());
+            IF NOT EXISTS (
+                SELECT FROM ONLY kaname.relation_fact f
+                WHERE (f.object_type,f.object_id,f.relation,f.subject)=(split_part(tuple_payload->>'object',':',1),
+                    split_part(tuple_payload->>'object',':',2),tuple_payload->>'relation',tuple_payload->>'user')
+                    AND f.condition_name='' AND f.condition_params='{}'::jsonb
+                    AND f.source_version=transaction_timestamp() AND f.created_at=transaction_timestamp()
+            ) THEN
+                RAISE EXCEPTION 'module seed direct fact was not folded exactly' USING ERRCODE='40001';
+            END IF;
+        END IF;
+    END LOOP;
+
+    PERFORM kaname._authority_sequence_complete_v3();
+    RETURN jsonb_build_object('approval_id',program#>'{frozen,approval_id}',
+        'written_accounts',written_accounts,'written_groups',written_groups,
+        'written_joins',written_joins,'written_grants',written_grants);
+END;
+$apply$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $acl$
+DECLARE entry record;
+BEGIN
+    FOR entry IN
+        SELECT p.oid::regprocedure AS fn,a.grantee,r.rolname
+        FROM pg_catalog.pg_proc p
+        CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+        LEFT JOIN pg_catalog.pg_roles r ON r.oid=a.grantee
+        WHERE p.oid IN ('kaname._authority_module_seed_sequence_plan_v1(jsonb)'::regprocedure,
+            'kaname._authority_module_seed_creation_v1(oid,jsonb)'::regprocedure,
+            'kaname._authority_module_seed_materialize_v1()'::regprocedure) AND a.grantee<>p.proowner
     LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s',entry.fn,
             CASE WHEN entry.grantee=0 THEN 'PUBLIC' ELSE quote_ident(entry.rolname) END);
@@ -77439,6 +77715,14 @@ REVOKE ALL ON FUNCTION pg_temp.kaname_registry_delivery_require_drain() FROM PUB
 
 SELECT pg_catalog.set_config('lock_timeout',
     pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);
+
+-- #1043 module seed effect sequencing
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+DROP FUNCTION kaname._authority_module_seed_materialize_v1();
+DROP FUNCTION kaname._authority_module_seed_creation_v1(oid,jsonb);
+DROP FUNCTION kaname._authority_module_seed_sequence_plan_v1(jsonb);
 
 -- #1043 module seed grant effects
 SELECT kaname.authority_protocol_require_owner();
