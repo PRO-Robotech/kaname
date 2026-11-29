@@ -164,6 +164,9 @@ RELEASE="${KANAME_STAND_RELEASE:-kaname}"
 IMAGE="${KANAME_STAND_IMAGE:-$DEFAULT_IMAGE}"
 DOMAIN="${KANAME_STAND_DOMAIN:-kaname.local}"
 PG_PASSWORD="${KANAME_STAND_PG_PASSWORD:-standpassword}"
+PG_IMAGE=mirror.gcr.io/library/postgres:16-alpine
+AUTHORITY_RUNTIME=kaname_chart_runtime
+AUTHORITY_EXECUTOR=kaname_chart_executor
 ALERT_RULES="${KANAME_STAND_ALERT_RULES:-on}"
 # АДРЕС УЗЛА БАЗЫ, НАЗВАННЫЙ ЯВНО, — КООРДИНАТА, А НЕ ПОСЛАБЛЕНИЕ ПОСАДКИ.
 # Умолчание — имя Service, то есть тот путь, которым базу адресует всякая
@@ -175,6 +178,7 @@ ALERT_RULES="${KANAME_STAND_ALERT_RULES:-on}"
 # скрипт». Она названа словом, а не оставлена на догадку: адрес пода до его
 # создания не существует, и вписать его в накладку заранее нельзя.
 DB_ADDR="${KANAME_STAND_DB_ADDR:-}"
+DB_HOST="$RELEASE-postgres.$NS.svc.cluster.local"
 
 # Имя края в SAN листа, которым прогонщик стоит на месте края у полосы входа.
 # Полоса разбирает из него короткое имя службы (`kacho-` снимается) и сравнивает
@@ -411,8 +415,18 @@ rollout_diagnostics() {
 		| head -n 80 || true
 }
 
+write_pg_secret() (
+	local name="$1" key="$2" file
+	file="$(mktemp "$WORK/pg-secret.XXXXXXXX")"
+	trap 'rm -f -- "$file"' EXIT
+	cat > "$file"
+	"${KCTL[@]}" -n "$NS" delete secret "$name" --ignore-not-found >/dev/null
+	"${KCTL[@]}" -n "$NS" create secret generic "$name" --from-file="$key=$file" >/dev/null
+)
+
 start_pg() {
 	"${KCTL[@]}" create namespace "$NS" >/dev/null 2>&1 || true
+	printf '%s' "$PG_PASSWORD" | write_pg_secret "$RELEASE-pg-owner" password
 	"${KCTL[@]}" -n "$NS" delete secret "$RELEASE-pg-tls" >/dev/null 2>&1 || true
 	"${KCTL[@]}" -n "$NS" create secret generic "$RELEASE-pg-tls" \
 		--from-file=tls.crt="$PKI/pg.crt" --from-file=tls.key="$PKI/pg.key" >/dev/null
@@ -445,18 +459,19 @@ spec:
         - { name: data, emptyDir: {} }
       initContainers:
         - name: prepare-tls
-          image: mirror.gcr.io/library/postgres:16-alpine
+          image: "$PG_IMAGE"
           command: ["/bin/sh","-c","cp /src/tls.crt /src/tls.key /pgtls/ && chown 70:70 /pgtls/tls.* && chmod 600 /pgtls/tls.key && chmod 644 /pgtls/tls.crt"]
           volumeMounts:
             - { name: tls-src, mountPath: /src, readOnly: true }
             - { name: tls, mountPath: /pgtls }
       containers:
         - name: postgres
-          image: mirror.gcr.io/library/postgres:16-alpine
+          image: "$PG_IMAGE"
           args: ["-c","ssl=on","-c","ssl_cert_file=/pgtls/tls.crt","-c","ssl_key_file=/pgtls/tls.key"]
           env:
             - { name: POSTGRES_USER,     value: iam }
-            - { name: POSTGRES_PASSWORD, value: "$PG_PASSWORD" }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: $RELEASE-pg-owner, key: password } }
             - { name: POSTGRES_DB,       value: kaname }
             - { name: PGDATA,            value: /var/lib/postgresql/data/pgdata }
           ports: [{ containerPort: 5432 }]
@@ -482,11 +497,21 @@ EOF
 		unmet "узел базы не поднялся за 180 с"
 		exit "$RC_UNMET"
 	}
-	if [ "$DB_ADDR" = "pod-ip" ]; then
-		DB_ADDR="$("${KCTL[@]}" -n "$NS" get pod -l "app=$RELEASE-postgres" \
-			-o jsonpath='{.items[0].status.podIP}' 2>/dev/null || true)"
-		[ -n "$DB_ADDR" ] || { unmet "адрес пода базы не прочитался"; exit "$RC_UNMET"; }
-		say "стенд: узел базы адресуется своим адресом $DB_ADDR"
+	if [ -n "$DB_ADDR" ]; then
+		local pg_ip service_ip
+		pg_ip="$("${KCTL[@]}" -n "$NS" get pod -l "app=$RELEASE-postgres" \
+			--field-selector=status.phase=Running -o jsonpath='{.items[0].status.podIP}')"
+		service_ip="$("${KCTL[@]}" -n "$NS" get svc "$RELEASE-postgres" -o jsonpath='{.spec.clusterIP}')"
+		if [ "$DB_ADDR" = "pod-ip" ]; then
+			[ -n "$pg_ip" ] || { unmet "адрес пода базы не прочитался"; exit "$RC_UNMET"; }
+			DB_ADDR="$pg_ip"
+		fi
+		case "$DB_ADDR" in
+			"$pg_ip"|"$service_ip"|"$RELEASE-postgres"|"$RELEASE-postgres.$NS"|"$RELEASE-postgres.$NS.svc"|"$DB_HOST")
+				DB_HOST="$DB_ADDR" ;;
+			*) unmet "адрес PostgreSQL не принадлежит базе стенда"; exit "$RC_UNMET" ;;
+		esac
+		say "стенд: узел базы адресуется своим адресом $DB_HOST"
 	fi
 	say "стенд: база поднята, канал шифруется (ssl=on)"
 }
@@ -558,11 +583,9 @@ EOF
 
 make_secrets() {
 	local s
-	for s in "$RELEASE-db" "$RELEASE-server-tls" "$RELEASE-client-tls" "$RELEASE-authn"; do
+	for s in "$RELEASE-server-tls" "$RELEASE-client-tls" "$RELEASE-authn"; do
 		"${KCTL[@]}" -n "$NS" delete secret "$s" >/dev/null 2>&1 || true
 	done
-	"${KCTL[@]}" -n "$NS" create secret generic "$RELEASE-db" \
-		--from-literal=password="$PG_PASSWORD" >/dev/null
 	"${KCTL[@]}" -n "$NS" create secret generic "$RELEASE-server-tls" \
 		--from-file=tls.crt="$PKI/srv.crt" --from-file=tls.key="$PKI/srv.key" \
 		--from-file=ca.crt="$PKI/ca.crt" >/dev/null
@@ -583,7 +606,7 @@ make_secrets() {
 	"${KCTL[@]}" -n "$NS" create secret generic "$RELEASE-authn" \
 		--from-literal=jwks-encryption-key-hex="$(openssl rand -hex 32)" \
 		--from-literal=second-factor-encryption-key-hex="$(openssl rand -hex 32)" >/dev/null
-	say "стенд: четыре секрета заведены (база · серверный лист · клиентский лист · величины authn: два ключа)"
+	say "стенд: заведены TLS-секреты службы и два ключа authn"
 	# Лист края — Secret'ом стенда, а не только файлом рабочего каталога: посев
 	# и прогон берут его ОТСЮДА (`seed-login-lane`), то есть предъявляется ровно
 	# тот лист, что выписан под этот УЦ, в каком бы каталоге ни шёл следующий шаг.
@@ -591,7 +614,7 @@ make_secrets() {
 	"${KCTL[@]}" -n "$NS" create secret generic "$RELEASE-edge-client-tls" \
 		--from-file=tls.crt="$PKI/edge.crt" --from-file=tls.key="$PKI/edge.key" \
 		--from-file=ca.crt="$PKI/ca.crt" >/dev/null
-	say "стенд: шестой секрет — клиентский лист с именем края"
+	say "стенд: заведён секрет клиентского листа с именем края"
 	# КЛЮЧ БУТСТРАП-КОНТУРА — седьмой секрет. Посев церемонии (`seed-ceremony`)
 	# заводит интерактивных клиентов ГЛАГОЛОМ `Create`, а у глагола пол —
 	# машинный `system_admin`; первое такое удостоверение на дереве без
@@ -607,7 +630,7 @@ make_secrets() {
 	"${KCTL[@]}" -n "$NS" delete secret "$RELEASE-bootstrap" >/dev/null 2>&1 || true
 	"${KCTL[@]}" -n "$NS" create secret generic "$RELEASE-bootstrap" \
 		--from-file=private-key-pem="$PKI/bootstrap-sa.key" >/dev/null
-	say "стенд: седьмой секрет — ключ бутстрап-контура для посева церемонии"
+	say "стенд: заведён секрет ключа бутстрап-контура для посева церемонии"
 }
 
 build_image() {
@@ -642,6 +665,197 @@ build_image() {
 	}
 }
 
+# DSN передаётся вводом в Secret. Экранируем пароль, включая пользовательское
+# значение KANAME_STAND_PG_PASSWORD.
+pg_dsn() {
+	python3 -c 'import sys, urllib.parse
+user, host = sys.argv[1:]
+if ":" in host and not host.startswith("["):
+    host = f"[{host}]"
+password = urllib.parse.quote(sys.stdin.read(), safe="")
+print(f"postgresql://{user}:{password}@{host}:5432/kaname?sslmode=require", end="")' "$1" "$DB_HOST"
+}
+
+# SQL использует клиент уже загруженного Postgres. Миграции и установка
+# подписанных команд исполняются из того же образа, что и Helm-релиз.
+prepare_authority() (
+	local runtime_password executor_password pin job="$RELEASE-authority-prepare" job_uid=""
+	local sql_created=0
+	runtime_password="$(openssl rand -hex 32)"
+	executor_password="$(openssl rand -hex 32)"
+	pin="$(openssl pkey -in "$PKI/bootstrap-sa.key" -pubout | sha256sum | cut -d' ' -f1)"
+	printf '%s' "$PG_PASSWORD" | pg_dsn iam | write_pg_secret "$RELEASE-db-owner" dsn
+	printf '%s' "$runtime_password" | write_pg_secret "$RELEASE-db" password
+	printf '%s' "$executor_password" | write_pg_secret "$RELEASE-db-executor" password
+	printf '%s' "$executor_password" | pg_dsn "$AUTHORITY_EXECUTOR" | write_pg_secret "$job-executor" dsn
+	trap '
+		if [ -n "$job_uid" ] && [ "$("${KCTL[@]}" -n "$NS" --request-timeout=10s get job "$job" -o "jsonpath={.metadata.uid}" 2>/dev/null)" = "$job_uid" ]; then
+			"${KCTL[@]}" -n "$NS" delete job "$job" --ignore-not-found --wait=false >/dev/null || true
+		fi
+		if [ "$sql_created" = 1 ]; then
+			"${KCTL[@]}" -n "$NS" delete configmap "$job" --ignore-not-found >/dev/null || true
+		fi
+		"${KCTL[@]}" -n "$NS" delete secret "$job-executor" --ignore-not-found >/dev/null || true
+	' EXIT
+	"${KCTL[@]}" -n "$NS" create configmap "$job" \
+		--from-file=logins.sql="$ROOT/tests/fixtures/stand-own-authority-logins.sql" \
+		--from-file=runtime-grants.sql="$ROOT/deploy/sql/authority-runtime-role.sql" \
+		--from-file=gen1.sql="$ROOT/tests/fixtures/stand-chart-authority-gen1.sql" >/dev/null
+	sql_created=1
+	job_uid="$("${KCTL[@]}" -n "$NS" create -f - -o 'jsonpath={.metadata.uid}' <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata: { name: $job, namespace: $NS }
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: { type: RuntimeDefault }
+      volumes:
+        - { name: sql, configMap: { name: $job } }
+      initContainers:
+        - name: migrate
+          image: "$IMAGE"
+          imagePullPolicy: Never
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              echo "STAND_PREPARE image revision"
+              test -n "\$STAND_REVISION"
+              test "\$(cat /etc/kacho/image-revision)" = "\$STAND_REVISION"
+              echo "STAND_PREPARE migrate up"
+              exec /usr/local/bin/kaname-migrator up
+          env:
+            - &ownerDsn { name: MIGRATOR_DSN, valueFrom: { secretKeyRef: { name: $RELEASE-db-owner, key: dsn } } }
+            - { name: STAND_REVISION, value: "$REVISION" }
+        - name: provision-logins
+          image: "$PG_IMAGE"
+          imagePullPolicy: IfNotPresent
+          securityContext: *restricted
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              echo "STAND_PREPARE create restricted logins"
+              {
+                printf '%s %s\n' '\set runtime_password' "\$RUNTIME_PASSWORD" '\set executor_password' "\$EXECUTOR_PASSWORD"
+                cat /fixtures/logins.sql
+              } | psql -Xw -v ON_ERROR_STOP=1 -v runtime_role="\$RUNTIME_ROLE" -v executor_role="\$EXECUTOR_ROLE" >/dev/null 2>&1
+              unset RUNTIME_PASSWORD EXECUTOR_PASSWORD
+              echo "STAND_PREPARE runtime ACL"
+              exec psql -Xw -v ON_ERROR_STOP=1 -v migration_role=iam -v runtime_role="\$RUNTIME_ROLE" -f /fixtures/runtime-grants.sql
+          volumeMounts: &sqlMounts
+            - { name: sql, mountPath: /fixtures, readOnly: true }
+          env:
+            - &pgHost { name: PGHOST, value: "$DB_HOST" }
+            - &pgUser { name: PGUSER, value: iam }
+            - &pgDatabase { name: PGDATABASE, value: kaname }
+            - &pgSsl { name: PGSSLMODE, value: require }
+            - &pgPassword { name: PGPASSWORD, valueFrom: { secretKeyRef: { name: $RELEASE-pg-owner, key: password } } }
+            - &runtimeRole { name: RUNTIME_ROLE, value: "$AUTHORITY_RUNTIME" }
+            - &executorRole { name: EXECUTOR_ROLE, value: "$AUTHORITY_EXECUTOR" }
+            - { name: RUNTIME_PASSWORD, valueFrom: { secretKeyRef: { name: $RELEASE-db, key: password } } }
+            - { name: EXECUTOR_PASSWORD, valueFrom: { secretKeyRef: { name: $RELEASE-db-executor, key: password } } }
+        - name: bootstrap-gen1
+          image: "$IMAGE"
+          imagePullPolicy: Never
+          securityContext: *restricted
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              echo "STAND_PREPARE bootstrap Gen1"
+              /usr/local/bin/kaname-migrator authority-bundle bootstrap --runtime-role "\$RUNTIME_ROLE" --image-only
+              echo "STAND_PREPARE activate Gen1"
+              /usr/local/bin/kaname-migrator authority-bundle activate --image-only
+              echo "STAND_PREPARE enroll credential writers"
+              exec /usr/local/bin/kaname-migrator authority-bundle enroll-credential-writers --gen1 --image-only \\
+                --runtime-role "\$RUNTIME_ROLE" --executor-role "\$EXECUTOR_ROLE" --executor-dsn-from-env STAND_EXECUTOR_DSN
+          env:
+            - *ownerDsn
+            - *runtimeRole
+            - *executorRole
+            - &executorDsn { name: STAND_EXECUTOR_DSN, valueFrom: { secretKeyRef: { name: $job-executor, key: dsn } } }
+        - name: install-gen1
+          image: "$PG_IMAGE"
+          imagePullPolicy: IfNotPresent
+          securityContext: *restricted
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              echo "STAND_PREPARE install binding, group and account commands"
+              exec psql -Xw -v ON_ERROR_STOP=1 -v runtime_role="\$RUNTIME_ROLE" -v executor_role="\$EXECUTOR_ROLE" -f /fixtures/gen1.sql
+          volumeMounts: *sqlMounts
+          env: [*pgHost, *pgUser, *pgDatabase, *pgSsl, *pgPassword, *runtimeRole, *executorRole]
+      containers:
+        - name: enroll-writers
+          image: "$IMAGE"
+          imagePullPolicy: Never
+          securityContext: *restricted
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              enroll() {
+                /usr/local/bin/kaname-migrator authority-bundle "\$@" --gen1 --image-only \\
+                  --runtime-role "\$RUNTIME_ROLE" --executor-role "\$EXECUTOR_ROLE" --executor-dsn-from-env STAND_EXECUTOR_DSN
+              }
+              echo "STAND_PREPARE enroll user unblock"
+              enroll enroll-user-unblock
+              echo "STAND_PREPARE enroll service account writers"
+              enroll enroll-service-account-writers --bootstrap-pem-sha256 "\$BOOTSTRAP_PEM_SHA256"
+              echo "STAND_PREPARE enroll module seed"
+              enroll enroll-module-seed
+              echo "STAND_PREPARE stage module seed"
+              exec /usr/local/bin/kaname-migrator authority-bundle stage-module-seed --gen1 --image-only
+          env:
+            - *ownerDsn
+            - *runtimeRole
+            - *executorRole
+            - *executorDsn
+            - { name: BOOTSTRAP_PEM_SHA256, value: "$pin" }
+EOF
+	)"
+	[ -n "$job_uid" ] || { unmet "UID Job подготовки Gen1 не прочитан"; return "$RC_UNMET"; }
+	local phase="" stage pod state deadline=$((SECONDS + 310))
+	while [ "$SECONDS" -lt "$deadline" ]; do
+		state="$("${KCTL[@]}" -n "$NS" --request-timeout=10s get job "$job" \
+			-o 'jsonpath={.metadata.uid}{" "}{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}')" || {
+			unmet "состояние Job подготовки Gen1 не прочитано"; return "$RC_UNMET"; }
+		[ "${state%% *}" = "$job_uid" ] || { unmet "изменился UID Job подготовки Gen1"; return "$RC_UNMET"; }
+		case "$state" in
+			*" Complete "*) say "стенд: подписанный профиль Gen1 подготовлен на базе стенда"; return 0 ;;
+			*" Failed "*) break ;;
+		esac
+		sleep 2
+	done
+	pod="$("${KCTL[@]}" -n "$NS" --request-timeout=10s get pod -l "batch.kubernetes.io/controller-uid=$job_uid" \
+		-o 'jsonpath={.items[0].metadata.name}' || true)"
+	if [ -n "$pod" ]; then
+		phase="$("${KCTL[@]}" -n "$NS" --request-timeout=10s get pod "$pod" \
+			-o 'jsonpath={range .status.initContainerStatuses[*]}{.name}={.state.waiting.reason}{.state.terminated.reason}{" "}{end}{range .status.containerStatuses[*]}{.name}={.state.waiting.reason}{.state.terminated.reason}{" "}{end}' || true)"
+		for stage in migrate provision-logins bootstrap-gen1 install-gen1 enroll-writers; do
+			"${KCTL[@]}" -n "$NS" --request-timeout=10s logs "$pod" -c "$stage" 2>/dev/null | grep '^STAND_PREPARE ' || true
+		done
+	fi
+	case "$phase" in
+		""|*ErrImage*|*ImagePullBackOff*)
+			unmet "Job подготовки Gen1 не получил образ или под: ${phase:-нет состояния}"
+			return "$RC_UNMET" ;;
+	esac
+	fail "Job подготовки Gen1 не завершился успешно: $phase"
+	return 1
+)
+
 # Накладка несёт ТОЛЬКО координаты этой установки. Посадку объявляет боевой
 # профиль чарта, и он подключается как есть — см. шапку.
 #
@@ -655,11 +869,13 @@ write_overlay() {
 image: "$IMAGE"
 imagePullPolicy: IfNotPresent
 db:
-  host: "${DB_ADDR:-$RELEASE-postgres.$NS.svc.cluster.local}"
-  user: iam
+  host: "$DB_HOST"
+  user: $AUTHORITY_RUNTIME
   name: kaname
   passwordSecretName: $RELEASE-db
   passwordSecretKey: password
+  migrationDSNSecretName: $RELEASE-db-owner
+  migrationDSNSecretKey: dsn
 authn:
   domain: $DOMAIN
   trustDomain: $DOMAIN
@@ -703,6 +919,8 @@ registrationAccountWriters:
   assignments: []
   disabled: []
   retire-cluster-writer: false
+authorityProtocol:
+  participation: participant
 authn:
   trustedForwarderSANs:
     - "spiffe://$DOMAIN/ns/$NS/sa/$RELEASE"
@@ -750,8 +968,14 @@ secrets:
   KANAME_BOOTSTRAP_SA_PRIVATE_KEY_PEM:
     secretName: $RELEASE-bootstrap
     secretKey: private-key-pem
+  KANAME_CHART_EXECUTOR_PASSWORD:
+    secretName: $RELEASE-db-executor
+    secretKey: password
 env:
   KANAME_AUTHN__BOOTSTRAP_MINT__ALLOWED_CLIENT_SANS: "spiffe://$DOMAIN/ns/$NS/sa/$RELEASE"
+  KANAME_REPOSITORY__POSTGRES__ROLE_WRITER__USER: "$AUTHORITY_EXECUTOR"
+  KANAME_REPOSITORY__POSTGRES__ROLE_WRITER__PASSWORD_FROM_ENV: "KANAME_CHART_EXECUTOR_PASSWORD"
+  KANAME_REPOSITORY__POSTGRES__ROLE_WRITER__MAX_CONNS: "4"
 EOF
 }
 
@@ -1102,24 +1326,40 @@ assert_posture() {
 	# Независимое подтверждение со стороны базы. Соединения самой проверки идут
 	# по локальному сокету и шифрованными не являются — поэтому считаются
 	# соединения ПОЛЬЗОВАТЕЛЯ службы, а не все подряд.
-	local pgpod encrypted plain
+	local pgpod pod_ip sessions runtime_tls executor_tls plain unexpected
 	pgpod="$("${KCTL[@]}" -n "$NS" get pod -l "app=$RELEASE-postgres" \
 		-o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
 	if [ -z "$pgpod" ]; then
 		unmet "пода базы нет — независимого подтверждения шифрования не будет"
 		exit "$RC_UNMET"
 	fi
-	encrypted="$("${KCTL[@]}" -n "$NS" exec "$pgpod" -c postgres -- psql -U iam -d kaname -tAc \
-		"SELECT count(*) FROM pg_stat_ssl s JOIN pg_stat_activity a USING (pid) WHERE a.datname=current_database() AND a.usename='iam' AND s.ssl;" 2>/dev/null | tr -d ' \r')"
-	plain="$("${KCTL[@]}" -n "$NS" exec "$pgpod" -c postgres -- psql -U iam -d kaname -tAc \
-		"SELECT count(*) FROM pg_stat_ssl s JOIN pg_stat_activity a USING (pid) WHERE a.datname=current_database() AND a.usename='iam' AND NOT s.ssl AND a.backend_type='client backend' AND a.client_addr IS NOT NULL;" 2>/dev/null | tr -d ' \r')"
-	say "  со стороны базы: соединений службы шифрованных ${encrypted:-?} · по сети открытым текстом ${plain:-?}"
-	if [ "${encrypted:-0}" -lt 1 ]; then
-		fail "база не видит НИ ОДНОГО шифрованного соединения службы — объявленная посадка не подтверждена"
+	pod_ip="$("${KCTL[@]}" -n "$NS" get pod "$pod" -o 'jsonpath={.status.podIP}' 2>/dev/null || true)"
+	[ -n "$pod_ip" ] || { unmet "адрес готового пода службы не прочитан"; exit "$RC_UNMET"; }
+	if ! sessions="$("${KCTL[@]}" -n "$NS" exec -i "$pgpod" -c postgres -- psql -Xw -U iam -d kaname -At -F ' ' \
+		-v ON_ERROR_STOP=1 -v pod_ip="$pod_ip" -v runtime="$AUTHORITY_RUNTIME" -v executor="$AUTHORITY_EXECUTOR" <<'SQL'
+SELECT count(*) FILTER (WHERE a.usename=:'runtime' AND s.ssl),
+       count(*) FILTER (WHERE a.usename=:'executor' AND s.ssl),
+       count(*) FILTER (WHERE NOT s.ssl),
+       count(*) FILTER (WHERE a.usename NOT IN (:'runtime', :'executor'))
+FROM pg_stat_ssl s JOIN pg_stat_activity a USING (pid)
+WHERE a.datname=current_database() AND a.backend_type='client backend' AND a.client_addr=:'pod_ip'::inet;
+SQL
+	)"; then
+		unmet "база не вернула перепись соединений готового пода"
+		exit "$RC_UNMET"
+	fi
+	if ! [[ "$sessions" =~ ^[0-9]+[[:space:]][0-9]+[[:space:]][0-9]+[[:space:]][0-9]+$ ]]; then
+		unmet "перепись соединений готового пода не прочитана"
+		exit "$RC_UNMET"
+	fi
+	read -r runtime_tls executor_tls plain unexpected <<< "$sessions"
+	say "  со стороны базы: TLS runtime=$runtime_tls executor=$executor_tls · открытый текст=$plain · прочие LOGIN=$unexpected"
+	if [ "$runtime_tls" -lt 1 ] || [ "$executor_tls" -lt 1 ]; then
+		fail "база не подтверждает оба шифрованных LOGIN готового пода службы"
 		rc=1
 	fi
-	if [ "${plain:-0}" -gt 0 ]; then
-		fail "база видит ${plain} сетевых соединений службы открытым текстом"
+	if [ "$plain" -gt 0 ] || [ "$unexpected" -gt 0 ]; then
+		fail "база видит открытый текст или непредусмотренный LOGIN готового пода службы"
 		rc=1
 	fi
 
@@ -1554,6 +1794,7 @@ case "${1:-}" in
 		start_mailbox
 		make_secrets
 		build_image
+		prepare_authority
 		write_overlay
 		install_chart
 		say "===== стенд поднят чартом (посадка own, условия набора полосы входа созданы), без платформы и без поставщика ====="
