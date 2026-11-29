@@ -33,11 +33,11 @@ func mirrorLocalityFixture(t *testing.T) (protocolRig, domain.AccessBindingID, s
 	require.NoError(t, err)
 	binding := groupLifecycleBinding(t, setup, r.a, uid, "mirror_"+ids.NewID("rol"), domain.Rule{Module: "vpc", Resources: []string{"network"}, Verbs: []string{"get"}})
 	id := ids.NewID("net")
-	// Native grant ищет область в канонических рёбрах, а не в parent_account_id зеркала.
-	// Команда зеркала валидирует и записывает цепь project → account до FULL activation.
-	// Здесь нет relation outbox: исходный oracle требует пустой журнал команд привязки.
+	// Посев выполняет владелец схемы через каноническую команду зеркала.
+	// Native grant читает записанные командой рёбра project → account.
+	// Посев не создаёт событий для целевого объекта в FGA outbox.
 	project := seedProject(t, ctx, lifecycleOwner(setup), domain.AccountID(r.a), "mirror-locality")
-	tx, err := r.runtime.Begin(ctx)
+	tx, err := r.admin.Begin(ctx)
 	require.NoError(t, err)
 	defer mirrorLocalityRollback(t, tx)
 	applied, _, err := kanamepg.NewResourceMirrorEmitter().UpsertTx(ctx, tx, service.ResourceMirrorRow{
@@ -50,6 +50,9 @@ func mirrorLocalityFixture(t *testing.T) (protocolRig, domain.AccessBindingID, s
 	_, err = tx.Exec(ctx, `INSERT INTO kaname.resource_registration_scope(object_type,object_id,project_id,account_id) VALUES('vpc_network',$1,$2,$3)`, id, string(project.ID), r.a)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
+	var outboxes int
+	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT count(*) FROM kaname.fga_outbox WHERE payload->>'object'='vpc_network:'||$1`, id).Scan(&outboxes))
+	require.Zero(t, outboxes)
 	return r, binding, id, uid
 }
 
@@ -81,14 +84,16 @@ func TestBindingMirrorLocalityFullCurrentRetainedAndDeleted(t *testing.T) {
 			// OLD claims настоящие: создаются исходным runtime reconciler до move/delete.
 			require.NoError(t, engine.ReconcileBinding(ctx, binding))
 			require.True(t, ledgerHasTuple(t, ctx, r.runtime, binding, "user:"+uid, "v_get", "vpc_network:"+id))
+			// Владелец задаёт точные расхождения current/retained для проверки
+			// локальности. Сам reconcile и чтение результата идут через runtime.
 			var err error
 			switch shape {
 			case "retained_foreign":
-				_, err = r.runtime.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.b)
+				_, err = r.admin.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.b)
 			case "current_foreign":
-				_, err = r.runtime.Exec(ctx, `UPDATE kaname.resource_mirror SET parent_account_id=$2 WHERE object_type='vpc.network' AND object_id=$1`, id, r.b)
+				_, err = r.admin.Exec(ctx, `UPDATE kaname.resource_mirror SET parent_account_id=$2 WHERE object_type='vpc.network' AND object_id=$1`, id, r.b)
 			case "deleted_retained":
-				_, err = r.runtime.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
+				_, err = r.admin.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
 			}
 			require.NoError(t, err)
 			global := shape == "retained_foreign" || shape == "current_foreign"
@@ -247,7 +252,7 @@ func TestBindingMirrorLocalitySignedNonManifestRetainedDenied(t *testing.T) {
 	mirrorLocalityError(t, err, "42501")
 	var pgerr *pgconn.PgError
 	require.ErrorAs(t, err, &pgerr)
-	require.Equal(t, "signed retained write requires prepared resource manifest", pgerr.Message)
+	require.Equal(t, "registration storage requires a signed write program", pgerr.Message)
 	var count int
 	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT count(*) FROM kaname.resource_registration_scope WHERE object_id=$1 AND account_id=$2`, id, r.b).Scan(&count))
 	require.Zero(t, count)
@@ -296,9 +301,10 @@ func TestBindingMirrorLocalityAbsentOwnerFailsBeforeEntry(t *testing.T) {
 	setup := r
 	setup.ctx = ctx
 	require.NoError(t, bindingStageEngine(t, setup, nil).ReconcileBinding(ctx, binding))
-	_, err := r.runtime.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
+	// Владелец удаляет записи current и retained. Проба runtime проверяет отказ при сохранённом ledger.
+	_, err := r.admin.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
 	require.NoError(t, err)
-	_, err = r.runtime.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
+	_, err = r.admin.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
 	require.NoError(t, err)
 	trace := &fullMeasurementTrace{}
 	r = fullMeasurementPool(t, r, trace)
