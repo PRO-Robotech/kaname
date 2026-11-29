@@ -76538,16 +76538,19 @@ LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $a
 $axes$;
 -- +goose StatementEnd
 
--- Called under the existing GLOBAL lifecycle/installation barrier. Acquire
--- the live role roots before reading their projections, in C name order.
+-- Capture either the held role root or the canonical authored image supplied by
+-- the owner stage. Runtime calls the live-only wrapper below.
 -- +goose StatementBegin
-CREATE FUNCTION kaname._authority_module_seed_role_witness_v1(
-    p_module text,p_actions jsonb,p_model text,p_catalog text,p_projector text
+CREATE FUNCTION kaname._authority_module_seed_role_snapshot_v1(
+    p_module text,p_actions jsonb,p_model text,p_catalog text,p_projector text,
+    p_selection text,p_declarations jsonb
 ) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $witness$
 DECLARE
     role_names text[];
     role_name text;
     role_row jsonb;
+    declaration jsonb;
+    use_declaration boolean;
     resolved_id text;
     bundle_catalog bytea;
     catalog_rows jsonb;
@@ -76556,8 +76559,9 @@ DECLARE
     actual jsonb;
     expected jsonb;
     apply_rows jsonb;
-    apply_check jsonb;
+    expected_apply jsonb;
     private_count integer;
+    expected_count integer;
     budget integer:=4096;
     captured jsonb;
     witness jsonb:='{}';
@@ -76565,12 +76569,18 @@ DECLARE
     empty_axes constant jsonb:='{"selectors":[],"verbs":[],"refs":[],"create_rules":[],"bind_rules":[],"pending":[]}';
 BEGIN
     PERFORM kaname.authority_protocol_require_owner();
-    IF jsonb_typeof(p_actions) IS DISTINCT FROM 'array' THEN
-        RAISE EXCEPTION 'module seed role witness requires the ordered plan' USING ERRCODE='42501';
+    IF jsonb_typeof(p_actions) IS DISTINCT FROM 'array'
+        OR jsonb_typeof(p_declarations) IS DISTINCT FROM 'object'
+        OR (p_selection IS NULL AND p_declarations<>'{}'::jsonb)
+        OR (p_selection IS NOT NULL AND p_selection NOT IN ('image-own','delivered')) THEN
+        RAISE EXCEPTION 'module seed role witness requires the ordered plan and role declarations' USING ERRCODE='42501';
     END IF;
     SELECT ARRAY(SELECT DISTINCT (action->>'role_id') COLLATE "C"
                  FROM jsonb_array_elements(p_actions) a(action)
                  WHERE action->>'kind'='grant_role' ORDER BY 1 LIMIT 4097) INTO role_names;
+    IF EXISTS (SELECT FROM jsonb_object_keys(p_declarations) x(name) WHERE NOT (x.name=ANY(role_names))) THEN
+        RAISE EXCEPTION 'module seed role declaration is outside the selected plan' USING ERRCODE='42501';
+    END IF;
     IF cardinality(role_names)=0 THEN
         RETURN witness;
     END IF;
@@ -76588,36 +76598,52 @@ BEGIN
         RAISE EXCEPTION 'module seed role projection authority unavailable' USING ERRCODE='P1036';
     END IF;
     catalog_rows:=convert_from(bundle_catalog,'UTF8')::jsonb;
-    -- In both approval and apply the same root lock conflicts with the native
-    -- role mutation. The GLOBAL barrier also excludes compatible regrain
-    -- writers which take SHARE on the root before updating their children.
+
+    -- Use the same order and root lock for both sources. The global barrier
+    -- also excludes compatibility regrain writers which take root SHARE.
     FOREACH role_name IN ARRAY role_names LOOP
         IF role_name IS NULL OR split_part(role_name,'.',1) IS DISTINCT FROM p_module
             OR position('.' IN role_name)=0 THEN
             RAISE EXCEPTION 'module seed role reference belongs to another module' USING ERRCODE='42501';
         END IF;
-        PERFORM FROM ONLY kaname.roles r
-        WHERE r.name=role_name AND r.is_system AND r.live FOR SHARE OF r NOWAIT;
-        IF NOT FOUND THEN
-            RAISE EXCEPTION 'module seed role % must be installed before approval or apply', role_name USING ERRCODE='P1036';
+        declaration:=p_declarations->role_name;
+        IF declaration IS NOT NULL AND (jsonb_typeof(declaration) IS DISTINCT FROM 'object'
+            OR declaration-ARRAY['id','rules','permissions']<>'{}'::jsonb
+            OR jsonb_typeof(declaration->'id') IS DISTINCT FROM 'string'
+            OR declaration->>'id'=''
+            OR jsonb_typeof(declaration->'rules') IS DISTINCT FROM 'array'
+            OR jsonb_typeof(declaration->'permissions') IS DISTINCT FROM 'array') THEN
+            RAISE EXCEPTION 'module seed role declaration shape differs' USING ERRCODE='42501';
         END IF;
-    END LOOP;
-    FOREACH role_name IN ARRAY role_names LOOP
-        SELECT r.id,to_jsonb(r) INTO STRICT resolved_id,role_row FROM ONLY kaname.roles r
-        WHERE r.name=role_name AND r.is_system AND r.live;
-        IF role_row->>'cluster_id' IS DISTINCT FROM 'cluster_root'
-            OR (role_row->>'owner_module' IS NOT NULL AND role_row->>'owner_module' IS DISTINCT FROM p_module)
+
+        SELECT r.id,to_jsonb(r) INTO resolved_id,role_row FROM ONLY kaname.roles r
+        WHERE r.name=role_name AND r.is_system AND (r.live OR r.id=declaration->>'id')
+        FOR SHARE OF r NOWAIT;
+        IF (role_row IS NULL AND declaration IS NULL)
+            OR (role_row IS NOT NULL AND (
+                role_row->>'cluster_id' IS DISTINCT FROM 'cluster_root'
+                OR (role_row->>'owner_module' IS NOT NULL AND role_row->>'owner_module' IS DISTINCT FROM p_module)))
             OR budget<2 THEN
-            RAISE EXCEPTION 'module seed role root or projection bound differs' USING ERRCODE='P1036';
+            RAISE EXCEPTION 'module seed role % or its projection is unavailable',role_name USING ERRCODE='P1036';
         END IF;
-        captured:=kaname._authority_role_gen1_projection_rows_v1(resolved_id,current_user::regrole::oid,budget-1);
-        budget:=budget-1-(captured->>'work')::integer;
-        actual:=captured->'old';
-        IF actual->'pending' IS DISTINCT FROM '[]'::jsonb
-            OR EXISTS (SELECT FROM jsonb_array_elements(actual->'bind_rules') b
-                       WHERE NOT EXISTS (SELECT FROM ONLY kaname.roles t
-                                         WHERE t.id=b->>'bound_role_id' AND t.live)) THEN
-            RAISE EXCEPTION 'module seed role projection is pending or its bound targets are unavailable' USING ERRCODE='P1036';
+        budget:=budget-1;
+        -- Image roles already live are kept by ApplyImage. The ordinary
+        -- delivered producer replaces authored fields but preserves labels.
+        use_declaration:=declaration IS NOT NULL
+            AND (p_selection='delivered' OR role_row->'live' IS DISTINCT FROM 'true'::jsonb);
+        IF use_declaration THEN
+            IF resolved_id IS NOT NULL AND resolved_id IS DISTINCT FROM declaration->>'id' THEN
+                RAISE EXCEPTION 'module seed declared role conflicts with the installed identity' USING ERRCODE='P1036';
+            END IF;
+            resolved_id:=declaration->>'id';
+            role_row:=to_jsonb(jsonb_populate_record(NULL::kaname.roles,jsonb_build_object(
+                'id',resolved_id,'name',role_name,'description','','cluster_id','cluster_root',
+                'rules',declaration->'rules','permissions',declaration->'permissions',
+                'is_system',true,'live',true,'owner_module',CASE WHEN p_selection='delivered' THEN p_module END,
+                'owner_module_live',true,
+                'labels',coalesce(role_row->'labels','{}'::jsonb),
+                'access_labels',coalesce(role_row->'access_labels','{}'::jsonb),
+                'created_at',transaction_timestamp(),'updated_at',transaction_timestamp())));
         END IF;
         split:=kaname._authority_resource_withdrawal_split_v2(role_row->'rules');
         IF split->'valid' IS DISTINCT FROM 'true'::jsonb THEN
@@ -76628,38 +76654,68 @@ BEGIN
         IF projected->'permissions' IS DISTINCT FROM role_row->'permissions' THEN
             RAISE EXCEPTION 'module seed role authored permissions differ' USING ERRCODE='P1036';
         END IF;
-        expected:=kaname._authority_resource_withdrawal_role_images_v2(
+        expected:=kaname._authority_module_seed_role_axes_v1(kaname._authority_resource_withdrawal_role_images_v2(
             role_row,role_row->'rules',projected,split->'capabilities',empty_axes,
-            catalog_rows,transaction_timestamp(),(role_row->>'updated_at')::timestamptz)->'projections';
-        actual:=kaname._authority_module_seed_role_axes_v1(actual);
-        IF actual IS DISTINCT FROM kaname._authority_module_seed_role_axes_v1(expected) THEN
-            RAISE EXCEPTION 'module seed role projection is incomplete or differs' USING ERRCODE='P1036';
-        END IF;
-        IF budget<1 THEN
-            RAISE EXCEPTION 'module seed role witness row budget exceeded' USING ERRCODE='54000';
-        END IF;
-        apply_check:=kaname.authority_access_label_role_projection_matches_v1(resolved_id,budget);
-        IF apply_check->'matches' IS DISTINCT FROM 'true'::jsonb THEN
-            RAISE EXCEPTION 'module seed role protected Apply projection differs' USING ERRCODE='P1036';
-        END IF;
-        budget:=budget-(apply_check->>'rows')::integer;
-        SELECT count(*)::integer,coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.rule_fp COLLATE "C",a.definition_id),'[]')
-        INTO private_count,apply_rows FROM (
-            SELECT r.* FROM ONLY kaname.authority_role_access_label_rule r WHERE r.role_id=resolved_id LIMIT (budget+1)
+            catalog_rows,transaction_timestamp(),(role_row->>'updated_at')::timestamptz)->'projections');
+        SELECT count(*)::integer,coalesce(jsonb_agg(
+            jsonb_build_object('role_id',resolved_id,'rule_fp',a.rule_fp,'definition_id',a.definition_id)
+            ORDER BY a.rule_fp COLLATE "C",a.definition_id),'[]')
+        INTO private_count,expected_apply FROM (
+            SELECT r.* FROM kaname.authority_access_label_role_compile_v1(role_row->'rules') r LIMIT (budget+1)
         ) a;
-        budget:=budget-private_count;
+        SELECT sum(jsonb_array_length(e.value))::integer INTO expected_count FROM jsonb_each(expected) e;
+        budget:=budget-expected_count-private_count;
         IF budget<0 THEN
             RAISE EXCEPTION 'module seed role witness row budget exceeded' USING ERRCODE='54000';
+        END IF;
+        IF use_declaration THEN
+            -- Reserve the same eventual held-row census as the live verifier.
+            IF budget<greatest(1,expected_count+private_count) THEN
+                RAISE EXCEPTION 'module seed role witness row budget exceeded' USING ERRCODE='54000';
+            END IF;
+            budget:=budget-expected_count-private_count;
+        ELSE
+            IF budget<1 THEN
+                RAISE EXCEPTION 'module seed role witness row budget exceeded' USING ERRCODE='54000';
+            END IF;
+            captured:=kaname._authority_role_gen1_projection_rows_v1(resolved_id,current_user::regrole::oid,budget);
+            budget:=budget-(captured->>'work')::integer;
+            actual:=captured->'old';
+            IF kaname._authority_module_seed_role_axes_v1(actual) IS DISTINCT FROM expected
+                OR EXISTS (SELECT FROM jsonb_array_elements(actual->'bind_rules') b
+                           WHERE NOT EXISTS(SELECT FROM ONLY kaname.roles t
+                                            WHERE t.id=b->>'bound_role_id' AND t.live)) THEN
+                RAISE EXCEPTION 'module seed role projection is pending, incomplete or has retired targets' USING ERRCODE='P1036';
+            END IF;
+            SELECT count(*)::integer,coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.rule_fp COLLATE "C",a.definition_id),'[]')
+            INTO private_count,apply_rows FROM (
+                SELECT r.* FROM ONLY kaname.authority_role_access_label_rule r WHERE r.role_id=resolved_id LIMIT (budget+1)
+            ) a;
+            budget:=budget-private_count;
+            IF budget<0 THEN
+                RAISE EXCEPTION 'module seed role witness row budget exceeded' USING ERRCODE='54000';
+            END IF;
+            IF apply_rows IS DISTINCT FROM expected_apply THEN
+                RAISE EXCEPTION 'module seed role protected Apply projection differs' USING ERRCODE='P1036';
+            END IF;
         END IF;
         stamp:='sha256:'||encode(sha256(convert_to(jsonb_build_array(
             'kaname/module-seed/role-witness/v1',p_model,p_catalog,p_projector,
             role_row-ARRAY['description','created_at','updated_at','retired_at','retired_reason','retired_by'],
-            actual,apply_rows)::text,'UTF8')),'hex');
+            expected,expected_apply)::text,'UTF8')),'hex');
         witness:=witness||jsonb_build_object(role_name,jsonb_build_object('id',resolved_id,'digest',stamp));
     END LOOP;
     RETURN witness;
 END;
 $witness$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_role_witness_v1(
+    p_module text,p_actions jsonb,p_model text,p_catalog text,p_projector text
+) RETURNS jsonb LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $live$
+    SELECT kaname._authority_module_seed_role_snapshot_v1(p_module,p_actions,p_model,p_catalog,p_projector,NULL,'{}'::jsonb)
+$live$;
 -- +goose StatementEnd
 
 CREATE TABLE kaname.authority_module_seed_approval (
@@ -76673,6 +76729,7 @@ CREATE TABLE kaname.authority_module_seed_approval (
     actions jsonb NOT NULL CHECK (kaname._authority_module_seed_actions_valid_v1(actions)),
     -- The insert guard consumes the exact compiler wire. Only JSONB is stored.
     action_wire bytea CHECK (action_wire IS NULL),
+    declared_role_sources jsonb CHECK (declared_role_sources IS NULL),
     role_witness jsonb NOT NULL CHECK (jsonb_typeof(role_witness)='object'),
     writer_contract integer NOT NULL CHECK (writer_contract IN (1,2)),
     model_id text COLLATE "C" NOT NULL CHECK (model_id ~ '^[0-9a-f]{64}$'),
@@ -76696,6 +76753,7 @@ ALTER TABLE kaname.authority_module_seed_approval
     ALTER COLUMN publication_digest SET STATISTICS 0,
     ALTER COLUMN actions SET STATISTICS 0,
     ALTER COLUMN role_witness SET STATISTICS 0,
+    ALTER COLUMN declared_role_sources SET STATISTICS 0,
     ALTER COLUMN action_wire SET STATISTICS 0;
 
 -- +goose StatementBegin
@@ -76761,12 +76819,14 @@ BEGIN
     IF FOUND AND (existing_approval.effect_digest,existing_approval.actions) IS DISTINCT FROM (NEW.effect_digest,NEW.actions) THEN
         RAISE EXCEPTION 'module seed approval conflicts with its immutable plan' USING ERRCODE='P1043';
     END IF;
-    NEW.role_witness:=kaname._authority_module_seed_role_witness_v1(
-        NEW.module,NEW.actions,NEW.model_id,NEW.catalog_id,NEW.projector_version);
+    NEW.role_witness:=kaname._authority_module_seed_role_snapshot_v1(
+        NEW.module,NEW.actions,NEW.model_id,NEW.catalog_id,NEW.projector_version,
+        NEW.selection,coalesce(NEW.declared_role_sources,'{}'::jsonb));
     IF existing_approval.approval_id IS NOT NULL AND existing_approval.role_witness IS DISTINCT FROM NEW.role_witness THEN
         RAISE EXCEPTION 'module seed approval conflicts with its immutable role witness' USING ERRCODE='P1043';
     END IF;
     NEW.action_wire:=NULL;
+    NEW.declared_role_sources:=NULL;
     RETURN NEW;
 END;
 $guard$;
@@ -76783,7 +76843,7 @@ ALTER TABLE kaname.authority_module_seed_approval ENABLE ALWAYS TRIGGER authorit
 CREATE FUNCTION kaname.authority_module_seed_approval_stage_v1(
     p_module text,p_selection text,p_document_revision bigint,p_document_digest text,p_raw_digest text,
     p_effect_digest text,p_action_wire bytea,p_writer_contract integer,p_model text,p_catalog text,p_projector text,
-    p_publication_revision bigint,p_publication_digest text
+    p_publication_revision bigint,p_publication_digest text,p_declared_role_sources jsonb
 ) RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $stage$
 DECLARE
     approved kaname.authority_module_seed_approval%ROWTYPE;
@@ -76796,9 +76856,9 @@ BEGIN
     END IF;
     -- BEFORE INSERT rechecks the true LOGIN and generation even on conflict.
     INSERT INTO kaname.authority_module_seed_approval
-        (module,selection,document_revision,document_digest,raw_digest,effect_digest,action_wire,
+        (module,selection,document_revision,document_digest,raw_digest,effect_digest,action_wire,declared_role_sources,
          writer_contract,model_id,catalog_id,projector_version,publication_revision,publication_digest)
-    VALUES (p_module,p_selection,p_document_revision,p_document_digest,p_raw_digest,p_effect_digest,p_action_wire,
+    VALUES (p_module,p_selection,p_document_revision,p_document_digest,p_raw_digest,p_effect_digest,p_action_wire,p_declared_role_sources,
             p_writer_contract,p_model,p_catalog,p_projector,wanted_publication_revision,wanted_publication_digest)
     ON CONFLICT ON CONSTRAINT authority_module_seed_approval_document DO NOTHING
     RETURNING * INTO approved;
@@ -76826,8 +76886,9 @@ REVOKE ALL ON TABLE kaname.authority_module_seed_approval FROM PUBLIC;
 REVOKE ALL ON FUNCTION kaname._authority_module_seed_actions_valid_v1(jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION kaname._authority_module_seed_role_axes_v1(jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION kaname._authority_module_seed_role_witness_v1(text,jsonb,text,text,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kaname._authority_module_seed_role_snapshot_v1(text,jsonb,text,text,text,text,jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION kaname._authority_module_seed_approval_guard_v1() FROM PUBLIC;
-REVOKE ALL ON FUNCTION kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text,jsonb) FROM PUBLIC;
 
 -- +goose StatementBegin
 DO $acl$
@@ -76846,8 +76907,9 @@ BEGIN
         WHERE p.oid IN ('kaname._authority_module_seed_actions_valid_v1(jsonb)'::regprocedure,
                         'kaname._authority_module_seed_role_axes_v1(jsonb)'::regprocedure,
                         'kaname._authority_module_seed_role_witness_v1(text,jsonb,text,text,text)'::regprocedure,
+                        'kaname._authority_module_seed_role_snapshot_v1(text,jsonb,text,text,text,text,jsonb)'::regprocedure,
                         'kaname._authority_module_seed_approval_guard_v1()'::regprocedure,
-                        'kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)'::regprocedure)
+                        'kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text,jsonb)'::regprocedure)
             AND a.grantee<>p.proowner
     LOOP
         EXECUTE format('REVOKE ALL ON %s %s FROM %I',entry.object_type,entry.object_name,entry.rolname);
@@ -76909,10 +76971,11 @@ SELECT pg_catalog.set_config('lock_timeout',
 SELECT kaname.authority_protocol_require_owner();
 SELECT pg_temp.kaname_registry_delivery_require_drain();
 
-DROP FUNCTION kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text);
+DROP FUNCTION kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text,jsonb);
 DROP TABLE kaname.authority_module_seed_approval;
 DROP FUNCTION kaname._authority_module_seed_approval_guard_v1();
 DROP FUNCTION kaname._authority_module_seed_role_witness_v1(text,jsonb,text,text,text);
+DROP FUNCTION kaname._authority_module_seed_role_snapshot_v1(text,jsonb,text,text,text,text,jsonb);
 DROP FUNCTION kaname._authority_module_seed_role_axes_v1(jsonb);
 DROP FUNCTION kaname._authority_module_seed_actions_valid_v1(jsonb);
 

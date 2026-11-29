@@ -317,38 +317,10 @@ func (a *Applier) apply(ctx context.Context, m *manifest.Manifest, actor, owner 
 			fmt.Errorf("%w: %s", ErrRetirementActorUnnamed, m.Module))
 	}
 
-	// Производитель правил спрашивается ПЕРВЫМ: без него ни одна форма права до
-	// строки роли не доезжает в том виде, в каком её объявили, — а отказ по
-	// дороге сказал бы о форме правила вместо провязки.
-	if a.rights == nil {
-		werr := fmt.Errorf("%w: %s", ErrRightsExportNotWired, m.Module)
-		return rep, refuse(codes.FailedPrecondition, werr.Error(),
-			LaneRightsExportNotWired, m.Module, "", werr)
-	}
-	exported, faults := a.rights.ExportRoleRules(m)
-
-	declared := make([]domain.Role, 0, len(m.Roles))
-	for i := range m.Roles {
-		mr := &m.Roles[i]
-		if mr.Tier == nil || mr.Tier.TierType != domain.ScopeTypeClusterDotted {
-			// Ярус аккаунта и проекта уезжает своим путём — `RoleService.Create`.
-			// Молча посчитать его «применённым» значило бы обещать запись,
-			// которой этот писатель не делает.
-			rep.Skipped++
-			continue
-		}
-		rules, produced := exported[mr.ID]
-		if !produced {
-			// Роль отвергнута производителем целиком. Находки СВОЕЙ роли и есть
-			// отказ: они называют недостающие имена, а собственного текста у
-			// применителя тут быть не может — перечень классов знает экспортёр.
-			return rep, namedRightRefusal(m.Module, mr.ID, faults)
-		}
-		r, err := roleOf(m.Module, owner, mr, rules)
-		if err != nil {
-			return rep, err
-		}
-		declared = append(declared, r)
+	declared, skipped, err := CompileClusterRoles(m, owner, a.rights)
+	rep.Skipped = skipped
+	if err != nil {
+		return rep, err
 	}
 	rep.Declared = len(declared)
 	// РАННЕГО ВЫХОДА ПО НУЛЮ ЗДЕСЬ БОЛЬШЕ НЕТ, и это несущее.
@@ -369,7 +341,7 @@ func (a *Applier) apply(ctx context.Context, m *manifest.Manifest, actor, owner 
 	// не знает, а восстанавливать имя разбором прозы — ровно то, против чего
 	// полоса и заводится.
 	var failed domain.RoleName
-	err := a.tx.RunInWriteTx(ctx, func(ctx context.Context, w RoleWriter) error {
+	err = a.tx.RunInWriteTx(ctx, func(ctx context.Context, w RoleWriter) error {
 		// Строка модуля — ПЕРВЫМ строчным замком, до строки роли и проекций
 		// (kaname#913). Ключ роли на модуль берёт тот же замок, но лишь на
 		// вставке и оживлении; при приведении правил первыми шли бы строки
@@ -451,6 +423,37 @@ func (a *Applier) apply(ctx context.Context, m *manifest.Manifest, actor, owner 
 		return rep, writeRefusal(m.Module, string(failed), err)
 	}
 	return rep, nil
+}
+
+// CompileClusterRoles derives the cluster role roots used by the module
+// applier. An empty owner selects an image role. The result carries no
+// authority to write a role.
+func CompileClusterRoles(m *manifest.Manifest, owner string, rights RightsExport) ([]domain.Role, int, error) {
+	if rights == nil {
+		werr := fmt.Errorf("%w: %s", ErrRightsExportNotWired, m.Module)
+		return nil, 0, refuse(codes.FailedPrecondition, werr.Error(),
+			LaneRightsExportNotWired, m.Module, "", werr)
+	}
+	exported, faults := rights.ExportRoleRules(m)
+	declared := make([]domain.Role, 0, len(m.Roles))
+	var skipped int
+	for i := range m.Roles {
+		mr := &m.Roles[i]
+		if mr.Tier == nil || mr.Tier.TierType != domain.ScopeTypeClusterDotted {
+			skipped++
+			continue
+		}
+		rules, produced := exported[mr.ID]
+		if !produced {
+			return nil, skipped, namedRightRefusal(m.Module, mr.ID, faults)
+		}
+		r, err := roleOf(m.Module, owner, mr, rules)
+		if err != nil {
+			return nil, skipped, err
+		}
+		declared = append(declared, r)
+	}
+	return declared, skipped, nil
 }
 
 // roleOf — объявленная роль в форме домена. Проверка домена стоит ЗДЕСЬ, до

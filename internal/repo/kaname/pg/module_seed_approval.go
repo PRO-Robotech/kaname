@@ -99,11 +99,15 @@ func (r *Repository) StageModuleSeedApproval(ctx context.Context, doc manifest.D
 				return kaname.ErrSemanticIdentityUnavailable
 			}
 		}
+		roleDeclarations, err := moduleSeedRoleDeclarations(ctx, tx, doc.Manifest, selection)
+		if err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, `
-SELECT kaname.authority_module_seed_approval_stage_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)::text`,
+SELECT kaname.authority_module_seed_approval_stage_v1($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)::text`,
 			plan.Module(), string(selection), revision, plan.DocumentDigest(), plan.RawDigest(), plan.EffectDigest(),
 			actions, target.WriterContract, target.ModelID, target.CatalogID, target.ProjectorVersion,
-			target.PublicationRevision, target.PublicationDigest,
+			target.PublicationRevision, target.PublicationDigest, roleDeclarations,
 		).Scan(&approvalID)
 	})
 	if err != nil {
