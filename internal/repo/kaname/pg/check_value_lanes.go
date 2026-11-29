@@ -29,8 +29,9 @@ package pg
 //
 // Вызывающий — всякий, кто присылает значение запросом: арендатор, соседняя
 // служба (регистрация ресурса, публикация чтения), модуль своим манифестом
-// (`InternalModuleService.Apply`), поставщик личности своим вебхуком. Посадка
-// вызывающим не считается: её величины судит страж старта, а не запрос.
+// (`InternalModuleService.Apply`), поставщик личности своим вебхуком, оператор
+// командой владельца БД. Посадка при старте вызывающим не считается: её
+// величины судит страж старта.
 //
 // # Форма переписи
 //
@@ -80,8 +81,29 @@ type checkTableLanes struct {
 // checkValueLanes — перепись проверок схемы. Основание — рядом с каждой
 // таблицей.
 var checkValueLanes = map[string]*checkTableLanes{
+	// AddAccessLabelValues принимает ключ и область от владельца. Начальную
+	// редакцию ставит DEFAULT, следующие вычисляет триггер значений.
+	"authority_access_label_definition": {
+		caller: []string{
+			"authority_access_label_definition_label_key_check",
+			"authority_access_label_scope",
+		},
+		service: []string{"authority_access_label_definition_revision_check"},
+	},
+	// Очередь пересчёта выводится из подтверждённых фактов и снимка корня.
+	"authority_access_label_dirty_fact": nil,
+	"authority_access_label_dirty_root": nil,
+	// Перечень допустимых значений присылает владелец в AddAccessLabelValues.
+	"authority_access_label_value": {caller: []string{"authority_access_label_value_label_value_check"}},
+	// Служба установки связывает LOGIN ролей исполнения и пишет их профили.
+	"authority_account_create_executor": nil,
+	"authority_group_create_executor":   nil,
+	"authority_project_create_executor": nil,
+	"authority_sa_create_executor":      nil,
 	// kaname#1034: закрытое поколение DB snapshot; caller его не присылает.
 	"authority_binding_epoch": nil,
+	// Служба резервирует запись журнала для удаления выдачи установленного типа.
+	"authority_binding_generation_deletion": nil,
 	// Закрытую квитанцию создаёт owner-программа после допуска: координата
 	// связана с точным образом регистрации, версия и время выбраны PostgreSQL,
 	// пользователь взят из подтверждённой личности.
@@ -106,9 +128,77 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// kaname#1034: закрытую строку команды Forward пишет служба; число эффектов
 	// вычисляет cardinality(payloads), вызывающий его и поля anchor не задаёт.
 	"authority_forward_emit_anchor_v4": nil,
+	// Владелец задаёт аккаунт и ожидаемую редакцию. Получателя разрешает запрос
+	// к аккаунту, идентификаторы выдачи генерирует служба, время ставит БД.
+	"authority_initial_access_label_apply_issuance": {
+		caller: []string{
+			"authority_initial_access_label_apply__definition_revision_check",
+			"authority_initial_access_label_apply_issuance_account_id_check",
+		},
+		service: []string{
+			"authority_initial_access_label_apply_is_recipient_user_id_check",
+			"authority_initial_access_label_apply_issuance_binding_id_check",
+			"authority_initial_access_label_apply_issuance_issued_at_check",
+			"authority_initial_access_label_apply_issuance_role_id_check",
+		},
+	},
+	// В кластерной команде аккаунт и проект заполняет программа, а длину
+	// идентификатора получателя определяет значение, присланное владельцем.
+	"authority_initial_apply_command": {caller: []string{"authority_initial_apply_cluster_target"}},
+	// Владелец задаёт получателя и ожидаемую редакцию. Идентификаторы выдачи
+	// генерирует служба, время ставит БД.
+	"authority_initial_cluster_apply_issuance": {
+		caller: []string{
+			"authority_initial_cluster_apply_issua_definition_revision_check",
+			"authority_initial_cluster_apply_issuanc_recipient_user_id_check",
+		},
+		service: []string{
+			"authority_initial_cluster_apply_issuance_binding_id_check",
+			"authority_initial_cluster_apply_issuance_issued_at_check",
+			"authority_initial_cluster_apply_issuance_role_id_check",
+		},
+	},
+	// stage-module-seed читает модуль, редакцию и поля действий из доставленного
+	// манифеста. Проверка действий судит и присланные строки, например описание.
+	// Источник документа и контракт выбирает команда из закрытых вариантов,
+	// отпечатки вычисляют загрузчик и компилятор. Команда читает идентичность
+	// и публикацию, а BEFORE INSERT строит свидетелей и очищает временные поля.
+	"authority_module_seed_approval": {
+		caller: []string{
+			"authority_module_seed_approval_actions_check",
+			"authority_module_seed_approval_document_revision_check",
+			"authority_module_seed_approval_module_check",
+		},
+		service: []string{
+			"authority_module_seed_approval_action_wire_check",
+			"authority_module_seed_approval_catalog_id_check",
+			"authority_module_seed_approval_catalog_witness",
+			"authority_module_seed_approval_declared_role_sources_check",
+			"authority_module_seed_approval_document_digest_check",
+			"authority_module_seed_approval_effect_digest_check",
+			"authority_module_seed_approval_model_id_check",
+			"authority_module_seed_approval_projector_version_check",
+			"authority_module_seed_approval_publication",
+			"authority_module_seed_approval_raw_digest_check",
+			"authority_module_seed_approval_role_witness_check",
+			"authority_module_seed_approval_selection_check",
+			"authority_module_seed_approval_writer_contract_check",
+		},
+	},
+	// Одноразовый билет пишет программа входа: субъект уже аутентифицирован,
+	// ветвь и пара LOGIN определены, материал сгенерирован и транзакцию привязывает БД.
+	"authority_personal_bootstrap_ticket": nil,
 	// kaname#1034: поколения источников и отложенная очередь их обновления
 	// принадлежат службе; runtime не может прислать или изменить эти значения.
 	"authority_policy_epoch": nil,
+	// Квитанция снятия строится из удержанного зеркала и подтверждённой отсечки.
+	"authority_resource_withdrawal_custody": nil,
+	// Проекция роли на определение доступа хранит отпечаток компилятора.
+	"authority_role_access_label_rule": {service: []string{"authority_role_access_label_rule_fp"}},
+	// Пары LOGIN и признаки установки пишет программа установки ролей.
+	"authority_role_actor_login":       nil,
+	"authority_role_gen1_installation": nil,
+	"authority_sa_key_bootstrap_pin":   nil,
 	// Выведенные строки материализации выдачи — служба раскладывает принятую
 	// выдачу в кортежи.
 	"access_binding_emitted_tuples": nil,
@@ -131,6 +221,7 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// и оно остаётся полосой ввода.
 	"access_bindings": {
 		caller: []string{
+			"access_labels_valid",
 			"access_bindings_expires_future_ck",
 			"access_bindings_grant_form_ck",
 			"access_bindings_labels_valid",
@@ -193,6 +284,7 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// отвечает тем же текстом, что тип (kaname#549, Р6).
 	"accounts": {
 		caller: []string{
+			"access_labels_valid",
 			"accounts_description_check", "accounts_labels_valid",
 			"accounts_name_is_not_a_foreign_id",
 		},
@@ -326,7 +418,7 @@ var checkValueLanes = map[string]*checkTableLanes{
 	"group_members": {caller: []string{"group_members_type_check"}},
 	// Описание и метки прислал вызывающий; форму имени служба судит сама (kacho#718).
 	"groups": {
-		caller:  []string{"groups_description_check", "groups_labels_valid"},
+		caller:  []string{"access_labels_valid", "groups_description_check", "groups_labels_valid"},
 		service: []string{"groups_name_check"},
 	},
 	// Сессия человека: дайджест предъявителя, способы, уровень, сроки и причину
@@ -392,7 +484,7 @@ var checkValueLanes = map[string]*checkTableLanes{
 	"project_resource_quotas": nil,
 	// Описание и метки прислал вызывающий; форму имени служба судит сама (kacho#718).
 	"projects": {
-		caller:  []string{"projects_description_check", "projects_labels_valid"},
+		caller:  []string{"access_labels_valid", "projects_description_check", "projects_labels_valid"},
 		service: []string{"projects_name_check"},
 	},
 	// Очередь компенсаций поставщика — пишет служба.
@@ -430,10 +522,15 @@ var checkValueLanes = map[string]*checkTableLanes{
 	"relation_fact": nil,
 	// Журнал ресурсов — событие пишет служба.
 	"resource_journal": nil,
-	// Зеркало чужого ресурса: тип и идентификатор прислала служба-владелец;
-	// метки служба сериализует в объект сама.
+	// Зеркало чужого ресурса: тип, идентификатор и метки доступа прислала
+	// служба-владелец. Форму объекта обычных меток задаёт сериализатор службы.
 	"resource_mirror": {
-		caller:  []string{"resource_mirror_id_nonempty", "resource_mirror_type_nonempty"},
+		caller: []string{
+			"access_labels_valid",
+			"resource_mirror_access_label_authoring_only",
+			"resource_mirror_id_nonempty",
+			"resource_mirror_type_nonempty",
+		},
 		service: []string{"resource_mirror_labels_object"},
 	},
 	// Цепь предков: идентификаторы объекта и родителя прислал владелец; типы
@@ -491,7 +588,9 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// модуля), форму объекта его меток ставит служба.
 	"role_rule_selectors": {
 		caller: []string{
+			"role_rule_selectors_access_labels_valid",
 			"role_rule_selectors_arm_shape",
+			"role_rule_selectors_container_access_labels_valid",
 			"role_rule_selectors_container_labels_valid",
 			"role_rule_selectors_container_not_own_type",
 			"role_rule_selectors_container_shape",
@@ -528,6 +627,8 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// ставит служба.
 	"roles": {
 		caller: []string{
+			"access_labels_valid",
+			"roles_access_label_rules_valid",
 			"roles_description_check",
 			"roles_labels_valid",
 			"roles_owner_module_name_prefix",
@@ -564,7 +665,7 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// Описание и метки прислал вызывающий; форму имени служба судит сама (kacho#718).
 	// Факт создателя (kaname#1003) служба берёт у принципала вызова, а не из запроса.
 	"service_accounts": {
-		caller: []string{"service_accounts_description_check", "service_accounts_labels_valid"},
+		caller: []string{"access_labels_valid", "service_accounts_description_check", "service_accounts_labels_valid"},
 		service: []string{
 			"service_accounts_creator_id_nonempty_ck",
 			"service_accounts_creator_pair_ck",
@@ -643,6 +744,7 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// вызывающий его не присылает, и отказ его проверки — дефект службы.
 	"users": {
 		caller: []string{
+			"access_labels_valid",
 			"users_display_name_check",
 			"users_email_check",
 			"users_external_id_check",
