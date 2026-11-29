@@ -177,6 +177,12 @@ func TestFullStartupProductionCompositionGrantsOnlyWithSeparateCreate(t *testing
 	seedWriter, err := kanamepg.New(ownerPool, nil).Writer(ctx)
 	require.NoError(t, err)
 	defer func() { _ = seedWriter.Rollback(ctx) }()
+	// Тот же структурный источник владельца и кластера, что у Account.Create.
+	// FULL Role.Create сверяет эти факты с уже сохранённой строкой аккаунта.
+	require.NoError(t, seedWriter.EmitFGARelationWrite(ctx, []service.RelationTuple{
+		{User: "user:" + ownerID, Relation: "owner", Object: "account:" + accountID},
+		{User: "cluster:" + domain.ClusterSingletonID, Relation: "cluster", Object: "account:" + accountID},
+	}))
 	project, err := seedWriter.ProjectsW().Insert(ctx, domain.Project{
 		ID: domain.ProjectID(ids.NewID(domain.PrefixProject)), AccountID: domain.AccountID(accountID),
 		Name: domain.ProjectName("startup-metadata-project"), Labels: domain.Labels{},
