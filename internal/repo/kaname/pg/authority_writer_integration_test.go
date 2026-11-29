@@ -84,6 +84,17 @@ func stagedMigrationProvider(t *testing.T, db *sql.DB, source fs.FS) *goose.Prov
 	return provider
 }
 
+func restoreStagedMigrationAtCleanup(t *testing.T, provider *goose.Provider, version int64) {
+	t.Helper()
+	t.Cleanup(func() {
+		// Восстановление всей цепочки получает свой дедлайн после проверок.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
+		_, err := provider.UpTo(ctx, version)
+		require.NoError(t, err)
+	})
+}
+
 func authorityOpen(t *testing.T, ctx context.Context, repo *kanamepg.Repository, plan kaname.AuthorityFencePlan) kaname.AuthorityWriter {
 	t.Helper()
 	w, err := repo.AuthorityWriter(ctx, plan)

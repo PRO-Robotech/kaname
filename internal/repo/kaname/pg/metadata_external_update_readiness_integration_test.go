@@ -4,9 +4,7 @@
 package pg_test
 
 import (
-	"context"
 	"testing"
-	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/testsupport/migrationsteps"
 	"github.com/jackc/pgx/v5"
@@ -88,13 +86,7 @@ func TestExternalMetadataRuntimeExecuteBackfillAndRollback(t *testing.T) {
 	latest, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, latest, version)
-	t.Cleanup(func() {
-		// Восстановление всей цепочки получает свой дедлайн после проверки ACL.
-		restore, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), 30*time.Second)
-		defer cancel()
-		_, err := provider.UpTo(restore, latest)
-		require.NoError(t, err)
-	})
+	restoreStagedMigrationAtCleanup(t, provider, latest)
 
 	// Каждый шаг миграции выполняет drain в своей свежей транзакции.
 	_, err = provider.DownTo(r.ctx, version)

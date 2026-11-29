@@ -25,10 +25,7 @@ func TestServiceAccountMetadataMigrationRoundTrip(t *testing.T) {
 	latest, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, latest, version)
-	t.Cleanup(func() {
-		_, err := provider.UpTo(r.ctx, latest)
-		require.NoError(t, err)
-	})
+	restoreStagedMigrationAtCleanup(t, provider, latest)
 	_, err = provider.DownTo(r.ctx, version)
 	require.NoError(t, err)
 
