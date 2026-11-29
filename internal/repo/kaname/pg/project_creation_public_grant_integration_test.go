@@ -50,13 +50,26 @@ func TestFullProjectCreatePublicHeldGrant(t *testing.T) {
 	require.NotEmpty(t, roleMetadata.GetRoleId())
 
 	holder := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.actor)}
+	materialized := make(chan error, 2)
 	bindingUC := bindingapp.NewCreateAccessBindingUseCase(w.full, w.ops, source).
-		WithBindingDecisions(policy).WithReconciler(engine).WithRelationStore(w.door, slog.Default())
+		WithBindingDecisions(policy).
+		WithReconciler(projectGrantBindingReconciler{Reconciler: engine, materialized: materialized}).
+		WithRelationStore(w.door, slog.Default())
 	bindingOp, err := bindingUC.Execute(owner, domain.AccessBinding{
 		RoleID: domain.RoleID(roleMetadata.GetRoleId()), Scope: domain.ScopeAccount, ResourceType: "account", ResourceID: w.r.a,
 		Subjects: []domain.Subject{holder}, Target: domain.AccessTarget{AllInScope: true},
 	})
 	sevenCRUDResult(t, w, bindingOp, err, codes.OK)
+	// Binding.Create completes before either detached materialization. Wait for
+	// both commits before capturing the state a refused Project.Create must retain.
+	for range 2 {
+		select {
+		case err := <-materialized:
+			require.NoError(t, err, "setup binding materialization")
+		case <-w.ctx.Done():
+			t.Fatalf("setup binding materialization did not finish: %v", w.ctx.Err())
+		}
+	}
 	var bindingID domain.AccessBindingID
 	require.NoError(t, w.r.runtime.QueryRow(w.ctx, `SELECT id FROM kaname.access_bindings
 		WHERE role_id=$1 AND resource_type='account' AND resource_id=$2 AND status='ACTIVE' AND grant_capability_version=1`,
@@ -72,7 +85,7 @@ func TestFullProjectCreatePublicHeldGrant(t *testing.T) {
 	req := &iamv1.CreateProjectRequest{AccountId: w.r.a, Name: "held-project-grant", Labels: map[string]string{"team": "blue"}}
 	before := sevenCRUDSnapshot(t, w)
 	denied := createProjectWithHeldGrant(t, w, req, w.actor, codes.PermissionDenied)
-	require.Equal(t, before, sevenCRUDSnapshot(t, w))
+	require.True(t, before == sevenCRUDSnapshot(t, w), "refused project creation changed the committed state")
 	require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.projects WHERE id=$1`, denied))
 
 	id := createProjectWithHeldGrant(t, w, req, w.owner, codes.OK)
@@ -81,6 +94,23 @@ func TestFullProjectCreatePublicHeldGrant(t *testing.T) {
 	sevenCRUDFact(t, w, "account:"+w.r.a, "account", "project:"+id, true)
 	sevenCRUDFact(t, w, "cluster:"+domain.ClusterSingletonID, "cluster", "project:"+id, true)
 	assertProjectCreationHolder(t, w, engine, bindingID, id, string(holder.ID))
+}
+
+type projectGrantBindingReconciler struct {
+	*reconcile.Reconciler
+	materialized chan<- error
+}
+
+func (r projectGrantBindingReconciler) ReconcileBindingForward(ctx context.Context, id domain.AccessBindingID) error {
+	err := r.Reconciler.ReconcileBindingForward(ctx, id)
+	r.materialized <- err
+	return err
+}
+
+func (r projectGrantBindingReconciler) ReconcileObjectForwardNoStale(ctx context.Context, kind, id string) error {
+	err := r.Reconciler.ReconcileObjectForwardNoStale(ctx, kind, id)
+	r.materialized <- err
+	return err
 }
 
 func TestFullProjectCreatePublicInitialAccessLabels(t *testing.T) {
