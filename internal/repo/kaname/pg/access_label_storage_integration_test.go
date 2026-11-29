@@ -99,7 +99,10 @@ func TestAccessLabelStorageKeepsOrdinaryEmptyCRUDAndRejectsOwnerBypass(t *testin
 	var denied *pgconn.PgError
 	require.ErrorAs(t, err, &denied)
 	require.Equal(t, "42501", denied.Code)
-	require.Contains(t, denied.Message, "access label mutation requires a protected writer")
+	require.Equal(t, "group metadata command requires final signed singleton", denied.Message)
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT description,access_labels::text FROM kaname.groups WHERE id='grp-empty-access'`).Scan(&description, &labels))
+	require.Equal(t, "ordinary update", description)
+	require.JSONEq(t, `{}`, labels)
 	result, err := r.runtime.Exec(r.ctx, `DELETE FROM kaname.groups WHERE id='grp-empty-access'`)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, result.RowsAffected())
