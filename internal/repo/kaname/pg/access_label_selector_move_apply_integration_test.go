@@ -4,9 +4,11 @@
 package pg_test
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -17,9 +19,38 @@ const moveIAMCopyHoldSQL = `SELECT kaname._authority_role_move_iam_copy_sources_
 
 func TestSelectorMoveIAMCopyHoldsPhysicalRootAndApplySources(t *testing.T) {
 	r, owner := writerProtocolRigBeforePreparation(t)
-	actor := bindingPublicOwner(t, r)
-	project := kac127SeedProject(t, r.ctx, r.admin, r.a, "copy")
-	sa := seedSA(t, r.ctx, owner, domain.AccountID(r.a), "copy-target")
+	// The copy sources start with ordinary labels and empty access labels.
+	labels := domain.Labels{"stage": "ready", "extra": "local"}
+	actor, account := kac127SeedUserAndAccountWithLabels(t, r.ctx, r.admin, "copy", labels)
+	r.a = account
+	var activeOwner bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS (
+	    SELECT 1 FROM kaname.accounts a
+	    JOIN kaname.users u ON (u.id,u.account_id)=(a.owner_user_id,a.id)
+	    JOIN kaname.memberships m ON (m.user_id,m.account_id)=(u.id,a.id)
+	    WHERE a.id=$1 AND u.id=$2 AND u.email_verified_at IS NOT NULL AND m.state='ACTIVE')`,
+		r.a, actor).Scan(&activeOwner))
+	require.True(t, activeOwner)
+	project := ids.NewID(domain.PrefixProject)
+	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.projects (id,account_id,name,labels)
+	    VALUES ($1,$2,'copy-target',$3)`, project, r.a, labels)
+	require.NoError(t, err)
+	creator := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(actor)}
+	writer, err := owner.Writer(r.ctx)
+	require.NoError(t, err)
+	defer func() { _ = writer.Rollback(context.WithoutCancel(r.ctx)) }()
+	sa, err := writer.ServiceAccountsW().Insert(r.ctx, domain.ServiceAccount{
+		ID: domain.ServiceAccountID(ids.NewID(domain.PrefixServiceAccount)), AccountID: domain.AccountID(r.a),
+		Name: "copy-target", Labels: labels, CreatedBy: creator,
+	})
+	require.NoError(t, err)
+	require.NoError(t, writer.Commit(r.ctx))
+	var creatorPersisted bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS (
+	    SELECT 1 FROM kaname.service_accounts
+	    WHERE id=$1 AND account_id=$2 AND created_by_type=$3 AND created_by_id=$4)`,
+		sa.ID, r.a, creator.Type, creator.ID).Scan(&creatorPersisted))
+	require.True(t, creatorPersisted)
 	type copyRoot struct {
 		resource, table, id, definition string
 		physical                        json.RawMessage
@@ -33,8 +64,8 @@ func TestSelectorMoveIAMCopyHoldsPhysicalRootAndApplySources(t *testing.T) {
 	for i := range roots {
 		root := &roots[i]
 		table := pgx.Identifier{"kaname", root.table}.Sanitize()
-		require.NoError(t, r.admin.QueryRow(r.ctx, `UPDATE `+table+` AS o SET labels='{"stage":"ready","extra":"local"}'
-		    WHERE id=$1 RETURNING jsonb_build_array(o.xmin::text,o.ctid::text,to_jsonb(o))`, root.id).Scan(&root.physical))
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT jsonb_build_array(o.xmin::text,o.ctid::text,to_jsonb(o))
+		    FROM ONLY `+table+` AS o WHERE o.id=$1`, root.id).Scan(&root.physical))
 		require.NoError(t, r.admin.QueryRow(r.ctx, `INSERT INTO kaname.authority_access_label_definition
 		    (scope_kind,scope_id,module,resource,label_key) VALUES ('account',$1,'iam',$2,'stage') RETURNING id::text`,
 			r.a, root.resource).Scan(&root.definition))
@@ -95,7 +126,7 @@ func TestSelectorMoveIAMCopyHoldsPhysicalRootAndApplySources(t *testing.T) {
 			requireAccessDefinitionSQLState(t, err, tc.state)
 		})
 	}
-	_, err := r.runtime.Exec(r.ctx, moveIAMCopyHoldSQL, "iam.account", root.id, root.physical, `{"stage":"ready"}`, actor, 1000)
+	_, err = r.runtime.Exec(r.ctx, moveIAMCopyHoldSQL, "iam.account", root.id, root.physical, `{"stage":"ready"}`, actor, 1000)
 	requireAccessDefinitionSQLState(t, err, "42501")
 
 	t.Run("one_missing_apply_denies_the_root", func(t *testing.T) {
