@@ -36,15 +36,27 @@ func TestResetSecondFactorStartupSignedAdmission(t *testing.T) {
 			ctx, owner, _, logger := bootRolesOnLiveBase(t)
 			t.Setenv(catalogSnapshotRefreshKnob, "30000")
 			actor, _ := fullStartupSeedPerson(t, ctx, owner, "reset actor")
+			expiredActor, _ := fullStartupSeedPerson(t, ctx, owner, "expired reset actor")
 			target, account := fullStartupSeedPerson(t, ctx, owner, "reset target")
 			seed, err := owner.Begin(ctx)
 			require.NoError(t, err)
 			defer func() { _ = seed.Rollback(ctx) }()
-			_, _, err = kanamepg.NewClusterAdminGrantWriter(owner).Grant(ctx, seed, domain.GrantSubjectTypeUser, domain.SubjectID(actor), actor)
-			require.NoError(t, err)
+			grants := kanamepg.NewClusterAdminGrantWriter(owner)
+			for _, subject := range []string{actor, expiredActor} {
+				_, created, err := grants.Grant(ctx, seed, domain.GrantSubjectTypeUser, domain.SubjectID(subject), actor)
+				require.NoError(t, err)
+				require.True(t, created)
+			}
 			require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(ctx, seed, []service.RelationTuple{
 				{User: "user:" + actor, Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID},
+				{User: "user:" + expiredActor, Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID},
 			}))
+			// Preserve a projected admin fact for an already expired grant before activating the guard.
+			expired, err := seed.Exec(ctx, `UPDATE ONLY kaname.cluster_admin_grants
+				SET granted_at=clock_timestamp()-interval '2 hours', granted_until=clock_timestamp()-interval '1 hour'
+				WHERE cluster_id=$1 AND subject_type='user' AND subject_id=$2`, domain.ClusterSingletonID, expiredActor)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, expired.RowsAffected())
 			require.NoError(t, seed.Commit(ctx))
 			seedFactors := func() {
 				t.Helper()
@@ -152,21 +164,16 @@ func TestResetSecondFactorStartupSignedAdmission(t *testing.T) {
 			}
 			assertRefusal(pin(presented(actor, "1")), codes.PermissionDenied)
 			assertRefusal(pin(presented(target, "2")), codes.PermissionDenied)
-			// Keep the projected method fact while the canonical grant expires.
-			expired, err := owner.Exec(ctx, `UPDATE ONLY kaname.cluster_admin_grants
-				SET granted_at=clock_timestamp()-interval '2 hours', granted_until=clock_timestamp()-interval '1 hour'
-				WHERE cluster_id=$1 AND subject_type='user' AND subject_id=$2`, domain.ClusterSingletonID, actor)
-			require.NoError(t, err)
-			require.EqualValues(t, 1, expired.RowsAffected())
-			var projected bool
-			require.NoError(t, owner.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.relation_fact
-				WHERE object_type='cluster' AND object_id=$1 AND relation='system_admin' AND subject=$2
-				AND condition_name='' AND condition_params='{}'::jsonb)`, domain.ClusterSingletonID, "user:"+actor).Scan(&projected))
+			var grantExpired, projected bool
+			require.NoError(t, owner.QueryRow(ctx, `SELECT
+				EXISTS(SELECT FROM ONLY kaname.cluster_admin_grants
+					WHERE cluster_id=$1 AND subject_type='user' AND subject_id=$2 AND granted_until<=clock_timestamp()),
+				EXISTS(SELECT FROM ONLY kaname.relation_fact
+					WHERE object_type='cluster' AND object_id=$1 AND relation='system_admin' AND subject='user:' || $2
+					AND condition_name='' AND condition_params='{}'::jsonb)`, domain.ClusterSingletonID, expiredActor).Scan(&grantExpired, &projected))
+			require.True(t, grantExpired)
 			require.True(t, projected)
-			assertRefusal(caller, codes.PermissionDenied)
-			_, err = owner.Exec(ctx, `UPDATE ONLY kaname.cluster_admin_grants SET granted_until=NULL
-				WHERE cluster_id=$1 AND subject_type='user' AND subject_id=$2`, domain.ClusterSingletonID, actor)
-			require.NoError(t, err)
+			assertRefusal(pin(presented(expiredActor, "2")), codes.PermissionDenied)
 
 			requestCtx, cancel := context.WithCancel(caller)
 			defer cancel()
