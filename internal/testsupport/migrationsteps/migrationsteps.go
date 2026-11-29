@@ -79,6 +79,13 @@ func FS(t testing.TB) fs.FS {
 		require.NoError(t, err)
 		require.Greater(t, version, previous, "Up source %s", name)
 		require.NotContains(t, result, name, "shipped migration conflicts with a reconstructed source")
+		if version == RegistryTip {
+			// Module seed setup follows the last original Up in the atomic delivery.
+			// Its teardown already precedes the first named Down section.
+			var found bool
+			section.Body, _, found = section.CutAtAnnotation(section.Body, "owner module seed approvals")
+			require.True(t, found, "module seed setup boundary after Up source %s", name)
+		}
 		upBody := originalBody(section)
 		downBody, ok := down[name]
 		require.True(t, ok, "Down source %s", name)
