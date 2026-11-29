@@ -145,10 +145,15 @@ func (s *nestedReplicaScene) writerProof(t *testing.T, operation string) nestedM
 
 func (s *nestedReplicaScene) decision(t *testing.T, ctx context.Context, allowed, pending bool, ack time.Time) nestedDecision {
 	t.Helper()
+	return s.repositoryDecision(t, ctx, s.repository, s.controls, allowed, pending, ack)
+}
+
+func (s *nestedReplicaScene) repositoryDecision(t *testing.T, ctx context.Context, repository string, controlIDs []string, allowed, pending bool, ack time.Time) nestedDecision {
+	t.Helper()
 	s.processes(t)
 	out := nestedDecision{Checks: map[string]nestedCheck{}}
 	subject := "user:" + s.subjects[0]
-	object := map[string]string{"type": "registry_repository", "id": s.repository}
+	object := map[string]string{"type": "registry_repository", "id": repository}
 	for _, relation := range []string{"v_get", "viewer", ""} {
 		req := map[string]any{"subject": subject, "resource": object, "action": "registry.repositories.get"}
 		key := relation
@@ -179,7 +184,7 @@ func (s *nestedReplicaScene) decision(t *testing.T, ctx context.Context, allowed
 		losing["user:"+id] = true
 	}
 	controls := map[string]bool{}
-	for _, id := range s.controls {
+	for _, id := range controlIDs {
 		controls["user:"+id] = true
 	}
 	seen, tokens := map[string]bool{}, map[string]bool{}
@@ -223,8 +228,8 @@ func (s *nestedReplicaScene) decision(t *testing.T, ctx context.Context, allowed
 		token = page.NextPageToken
 		if token == "" {
 			out.List.Complete = true
-			require.GreaterOrEqual(t, len(out.List.Pages), 2, "два независимых выданных субъекта требуют продолжения")
-			for _, id := range s.controls {
+			require.GreaterOrEqual(t, len(out.List.Pages), len(controlIDs), "независимые выдачи требуют продолжения списка")
+			for _, id := range controlIDs {
 				require.True(t, seen["user:"+id], "сохранённая выдача %s", id)
 			}
 			for id := range losing {

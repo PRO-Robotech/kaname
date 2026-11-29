@@ -42,6 +42,7 @@ type nestedReplicaScene struct {
 	f                             *installationNativeWorld
 	writer, reader                *nativeAccessLabelReplica
 	account, registry, repository string
+	neighbor, foreign             nestedRegistryPair
 	subjects, controls            []string
 	readerBearer, binding         string
 	controlBinding                string
@@ -49,8 +50,16 @@ type nestedReplicaScene struct {
 	migrationHead                 int64
 }
 
+type nestedRegistryPair struct {
+	registry, repository string
+}
+
 func (s *nestedReplicaScene) metadataPath() string {
-	return "/iam/v1/resourceMetadata/registry.registries?resourceId=" + url.QueryEscape(s.registry)
+	return nestedMetadataPath("registry.registries", s.registry)
+}
+
+func nestedMetadataPath(resourceType, id string) string {
+	return "/iam/v1/resourceMetadata/" + resourceType + "?resourceId=" + url.QueryEscape(id)
 }
 
 func (s *nestedReplicaScene) processes(t *testing.T) {
@@ -85,7 +94,18 @@ func nestedManifestReaderRole(id, value string) map[string]any {
 	}
 }
 
+type nestedReplicaOptions struct {
+	measureRevoke bool
+	scopeControls bool
+	definitions   []kanamepg.AccessLabelDeclaration
+}
+
 func startNestedReplicaScene(t *testing.T, subjectCount int, resourcePrefix string, measureRevoke bool, extraRoles ...map[string]any) (*nestedReplicaScene, map[string]string) {
+	t.Helper()
+	return startNestedReplicaSceneWithOptions(t, subjectCount, resourcePrefix, nestedReplicaOptions{measureRevoke: measureRevoke}, extraRoles...)
+}
+
+func startNestedReplicaSceneWithOptions(t *testing.T, subjectCount int, resourcePrefix string, options nestedReplicaOptions, extraRoles ...map[string]any) (*nestedReplicaScene, map[string]string) {
 	t.Helper()
 	if os.Getenv("KANAME_ACCESS_LABEL_REPLICA_ACCEPTANCE") != "1" {
 		t.Skip("NOT_EXECUTED: requires the leased native access-label acceptance job and frozen KANAME_RID_* artifacts")
@@ -142,7 +162,11 @@ func startNestedReplicaScene(t *testing.T, subjectCount int, resourcePrefix stri
 	require.Equal(t, f.operator.UserID(), membership.GetUserId())
 	require.Equal(t, iamv1.Membership_ACTIVE, membership.GetState())
 
-	f.writerPlan = installruntime.RegistryRegistrationWriterPlan([]string{account})
+	writerAccounts := []string{account}
+	if options.scopeControls {
+		writerAccounts = append(writerAccounts, f.tenantID)
+	}
+	f.writerPlan = installruntime.RegistryRegistrationWriterPlan(writerAccounts)
 	process := given.authority.applyNestedFullDelivery(t, f, delivery)
 	const fullInstall = "nested-access-labels-full-install"
 	ridAwaitRoleProjectionsAt(t, ctx, process, fullInstall)
@@ -168,7 +192,15 @@ func startNestedReplicaScene(t *testing.T, subjectCount int, resourcePrefix stri
 	// First registrations also need Grant on the account that holds the installation writer.
 	moduleID := authzguard.ServiceAccountIDForService("registry")
 	grantNativeRegistryAccountAdmin(t, f, account, roleIDs["iam.account.admin"], moduleID)
-	scene.register(t, project)
+	scene.register(t, scene.account, project, nestedRegistryPair{scene.registry, scene.repository})
+	if options.scopeControls {
+		scene.neighbor = nestedRegistryPair{resourcePrefix + "-neighbor-registry", resourcePrefix + "-neighbor-repository"}
+		scene.foreign = nestedRegistryPair{resourcePrefix + "-foreign-registry", resourcePrefix + "-foreign-repository"}
+		scene.register(t, scene.account, project, scene.neighbor)
+		grantNativeRegistryAccountAdmin(t, f, f.tenantID, roleIDs["iam.account.admin"], moduleID)
+		foreignProject := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/projects", f.operator.Bearer(), map[string]string{"accountId": f.tenantID, "name": "nested-access-labels-foreign"}, 0))
+		scene.register(t, f.tenantID, foreignProject, scene.foreign)
+	}
 	scene.readerBearer = given.readerBearer(t, f)
 	scene.subjects = given.subjects
 	scene.controls = given.controls
@@ -176,12 +208,12 @@ func startNestedReplicaScene(t *testing.T, subjectCount int, resourcePrefix stri
 	err = f.session.Stop(stop)
 	cancel()
 	require.NoError(t, err)
-	scene.publish(t, process, delivery.First)
-	if measureRevoke {
+	scene.publish(t, process, delivery.First, options.definitions)
+	if options.measureRevoke {
 		enableNativeAccessLabelPreflightTracking(t, ctx, f.given.pool)
 	}
 	authority := given.authority
-	scene.writer = startNativeAccessLabelReplicaWithLogging(t, f, "writer-a", installruntime.DefaultNativePorts(), authority.runtime, authority.executor, measureRevoke)
+	scene.writer = startNativeAccessLabelReplicaWithLogging(t, f, "writer-a", installruntime.DefaultNativePorts(), authority.runtime, authority.executor, options.measureRevoke)
 	scene.reader = startNativeAccessLabelReplica(t, f, "reader-b", installruntime.SecondNativePorts(), authority.runtime, authority.executor)
 	replicas := []*nativeAccessLabelReplica{scene.writer, scene.reader}
 	for _, r := range replicas {
@@ -229,22 +261,22 @@ func (s *nestedReplicaScene) writeObservation(t *testing.T, filename string, fie
 	require.NoError(t, os.WriteFile(filepath.Join(s.f.session.Root, filename), append(raw, '\n'), 0600))
 }
 
-func (s *nestedReplicaScene) register(t *testing.T, project string) {
+func (s *nestedReplicaScene) register(t *testing.T, account, project string, pair nestedRegistryPair) {
 	t.Helper()
 	conn, err := s.f.wire.ModuleWriter(filepath.Join(s.f.session.Root, "pki"))
 	require.NoError(t, err)
 	defer conn.Close()
 	client := iamv1.NewInternalIAMServiceClient(conn)
-	baseChain := []string{"project:" + project, "account:" + s.account}
+	baseChain := []string{"project:" + project, "account:" + account}
 	for _, entry := range []struct {
 		kind, object, relation, parent string
 		chain                          []string
 	}{
-		{"registry", "registry_registry:" + s.registry, "project", "project:" + project, baseChain},
-		{"repository", "registry_repository:" + s.repository, "parent", "registry_registry:" + s.registry, append([]string{"registry_registry:" + s.registry}, baseChain...)},
+		{"registry", "registry_registry:" + pair.registry, "project", "project:" + project, baseChain},
+		{"repository", "registry_repository:" + pair.repository, "parent", "registry_registry:" + pair.registry, append([]string{"registry_registry:" + pair.registry}, baseChain...)},
 	} {
 		for _, fact := range []struct{ relation, subject string }{{entry.relation, entry.parent}, {"owner", "user:" + s.f.operator.UserID()}} {
-			_, err := client.RegisterResource(s.f.given.ctx, &iamv1.RegisterResourceRequest{SubjectId: fact.subject, Relation: fact.relation, Object: entry.object, ParentProjectId: project, ParentAccountId: s.account, ParentChain: entry.chain, SourceVersion: timestamppb.Now()})
+			_, err := client.RegisterResource(s.f.given.ctx, &iamv1.RegisterResourceRequest{SubjectId: fact.subject, Relation: fact.relation, Object: entry.object, ParentProjectId: project, ParentAccountId: account, ParentChain: entry.chain, SourceVersion: timestamppb.Now()})
 			if err != nil {
 				capture, cancel := context.WithTimeout(context.WithoutCancel(s.f.given.ctx), 5*time.Second)
 				recordNativePostgresFailure(t, capture, s.f, "nested-registry-registration-postgres.log")
@@ -258,7 +290,7 @@ func (s *nestedReplicaScene) register(t *testing.T, project string) {
 	}
 }
 
-func (s *nestedReplicaScene) publish(t *testing.T, installed *installruntime.Process, document []byte) {
+func (s *nestedReplicaScene) publish(t *testing.T, installed *installruntime.Process, document []byte, extraDefinitions []kanamepg.AccessLabelDeclaration) {
 	t.Helper()
 	f := s.f
 	ctx := f.given.ctx
@@ -274,20 +306,43 @@ func (s *nestedReplicaScene) publish(t *testing.T, installed *installruntime.Pro
 	require.NoError(t, err)
 	require.Len(t, delivery, 1)
 	require.Equal(t, document, delivery[0].Bytes)
-	// Декларация создаётся тем же owner API, что и команда add-access-label.
-	definition, err := kanamepg.New(f.given.pool, nil).AddAccessLabelValues(ctx, kanamepg.AccessLabelDeclaration{Account: s.account, Module: "registry", Resource: "registries", Key: "team", Values: []string{"before", "after"}})
-	require.NoError(t, err)
-	nestedAuthorityAction(t, f, "issue-initial-access-label-apply", "--manifest-dir", dir, "--account", s.account, "--definition", definition.ID, "--expected-revision", strconv.FormatInt(definition.Revision, 10))
+	definitions := []kanamepg.AccessLabelDeclaration{{Module: "registry", Resource: "registries", Key: "team", Values: []string{"before", "after"}}}
+	definitions = append(definitions, extraDefinitions...)
+	if s.foreign != (nestedRegistryPair{}) {
+		for _, declaration := range definitions {
+			declaration.Account = f.tenantID
+			definitions = append(definitions, declaration)
+		}
+	}
+	for index, declaration := range definitions {
+		if declaration.Account == "" {
+			declaration.Account = s.account
+		}
+		// Декларация создаётся тем же owner API, что и команда add-access-label.
+		definition, err := kanamepg.New(f.given.pool, nil).AddAccessLabelValues(ctx, declaration)
+		require.NoError(t, err)
+		name := "nested-issue-initial-access-label-apply"
+		if index != 0 {
+			name += "-" + strconv.Itoa(index)
+		}
+		nestedAuthorityNamedAction(t, f, name, "issue-initial-access-label-apply", "--manifest-dir", dir,
+			"--account", declaration.Account, "--definition", definition.ID, "--expected-revision", strconv.FormatInt(definition.Revision, 10))
+	}
 	nestedAuthorityAction(t, f, "bootstrap-publication", "--manifest-dir", dir)
 }
 
 func nestedAuthorityAction(t *testing.T, f *installationNativeWorld, action string, args ...string) {
 	t.Helper()
+	nestedAuthorityNamedAction(t, f, "nested-"+action, action, args...)
+}
+
+func nestedAuthorityNamedAction(t *testing.T, f *installationNativeWorld, name, action string, args ...string) {
+	t.Helper()
 	config := filepath.Join(f.session.Root, "migrator.yaml")
 	environment := publicationNativeEnvironment(f.session.Environment, map[string]string{"KANAME_CONFIG_PATH": config})
 	binary := os.Getenv("KANAME_RID_MIGRATOR")
 	_ = publicationNativeDigest(t, binary)
-	command := startPublicationOwnerCommand(t, f.given.ctx, f.session.Root, "nested-"+action, environment, binary,
+	command := startPublicationOwnerCommand(t, f.given.ctx, f.session.Root, name, environment, binary,
 		append([]string{"authority-bundle", action}, args...)...)
 	command.await(t, 90*time.Second)
 }
