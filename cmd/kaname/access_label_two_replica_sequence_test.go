@@ -214,24 +214,38 @@ func runAccessLabelTwoReplicaSequence(t *testing.T, ctx context.Context,
 	}
 	observations.Baseline.nativeAccessLabelDecision = check(ctx, "baseline", true, false)
 	observations.PreflightAfterInitial = readNativeAccessLabelPreflight(t, ctx, ownerObserver, "initial", nativeAccessLabelPreflight{})
+	var previousEvent int64
+	require.NoError(t, ownerObserver.QueryRow(ctx, `SELECT coalesce(max(id),0)
+ FROM ONLY kaname.resource_reconcile_outbox
+ WHERE object_type='iam.account' AND object_id=$1 AND event_type='mirror.upsert'`, rootID).Scan(&previousEvent))
 	started := time.Now()
 	retained := finishUpdate(ctx, startUpdate(ctx, map[string]string{"team": "after", "keep": "yes"}))
 	observations.RetainedUpdateNS = retained.Sub(started).Nanoseconds()
 	check(ctx, "retained-after-update", true, false)
-	// Дожидаемся первого пересчёта, чтобы его рабочий процесс уже освободил
-	// блокировки источников, когда начнём удерживать строку старого факта.
-	require.Eventually(t, func() bool {
-		var losingPresent, keepingPresent bool
-		err := ownerObserver.QueryRow(ctx, `SELECT
+	// Подтверждение outbox наступает после обработки предыдущего изменения.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var losingPresent, keepingPresent, reconciled, clean bool
+		err := ownerObserver.QueryRow(ctx, `WITH events AS (
+ SELECT sent_at FROM ONLY kaname.resource_reconcile_outbox
+ WHERE id>$5 AND object_type='iam.account' AND object_id=$3 AND event_type='mirror.upsert'
+ ) SELECT
    EXISTS(SELECT 1 FROM kaname.access_binding_emitted_tuples WHERE binding_id=$1
     AND member_object_type='iam.account' AND member_object_id=$3 AND object='account:'||$3
     AND relation='v_get' AND fga_user=$4)
    , EXISTS(SELECT 1 FROM kaname.access_binding_emitted_tuples WHERE binding_id=$2
     AND member_object_type='iam.account' AND member_object_id=$3 AND object='account:'||$3
-    AND relation='v_get' AND fga_user=$4)`, losingBinding, keepingBinding, rootID, subject).Scan(&losingPresent, &keepingPresent)
+    AND relation='v_get' AND fga_user=$4)
+   , EXISTS(SELECT FROM events) AND NOT EXISTS(SELECT FROM events WHERE sent_at IS NULL)
+   , NOT EXISTS(SELECT FROM ONLY kaname.authority_access_label_dirty_root
+    WHERE root_type='iam.account' AND root_id=$3)`, losingBinding, keepingBinding, rootID, subject, previousEvent).
+			Scan(&losingPresent, &keepingPresent, &reconciled, &clean)
+		require.NoError(c, err)
+		require.False(c, losingPresent, "отозванный держатель предыдущего изменения ещё присутствует")
+		require.True(c, keepingPresent, "независимый держатель предыдущего изменения отсутствует")
+		require.True(c, reconciled, "воркер не подтвердил новое событие пересчёта")
+		require.True(c, clean, "предыдущее поколение пересчёта не снято")
 		observations.Retained.LosingHolderPresent = losingPresent
 		observations.Retained.KeepingHolderPresent = keepingPresent
-		return err == nil && !losingPresent && keepingPresent
 	}, 45*time.Second, 50*time.Millisecond)
 	observations.Retained.nativeAccessLabelDecision = check(ctx, "retained", true, false)
 	observations.PreflightAfterRetained = readNativeAccessLabelPreflight(t, ctx, ownerObserver, "retained", observations.PreflightAfterInitial)
@@ -264,9 +278,11 @@ func runAccessLabelTwoReplicaSequence(t *testing.T, ctx context.Context,
 	require.NoError(t, staging.QueryRow(pendingCtx, `SELECT pg_backend_pid()`).Scan(&stagingPID))
 	pendingOperation = startUpdate(pendingCtx, map[string]string{"team": "after", "keep": "no"})
 	require.False(t, pendingOperation.Done)
+	var waiting, done bool
+	var statusCode int
 	require.Eventually(t, func() bool {
-		var waiting bool
-		err := ownerObserver.QueryRow(pendingCtx, `SELECT count(*)=1
+		err := ownerObserver.QueryRow(pendingCtx, `SELECT
+			(SELECT count(*)=1
 			FROM pg_catalog.pg_locks AS account_lock
 			JOIN pg_catalog.pg_locks AS producer_lock USING(pid,database)
 			JOIN pg_catalog.pg_stat_activity AS session ON session.pid=account_lock.pid
@@ -277,10 +293,12 @@ func runAccessLabelTwoReplicaSequence(t *testing.T, ctx context.Context,
 			AND $1=ANY(pg_catalog.pg_blocking_pids(account_lock.pid))
 			AND session.application_name='writer-a' AND session.state='active' AND session.wait_event_type='Lock'
 			AND session.query='SELECT kaname.authority_metadata_access_label_retention_inputs_v1($1::jsonb,$2,$3,$4,$5)'
-			AND EXISTS(SELECT FROM ONLY kaname.operations WHERE id=$2 AND NOT done)`,
-			stagingPID, pendingOperation.ID).Scan(&waiting)
-		return err == nil && waiting
+			AND NOT op.done), op.done, coalesce(op.error_code,0)
+			FROM ONLY kaname.operations op WHERE op.id=$2`,
+			stagingPID, pendingOperation.ID).Scan(&waiting, &done, &statusCode)
+		return err == nil && (waiting || done)
 	}, 15*time.Second, 40*time.Millisecond, "Update должен ждать физической записи после захвата блокировки производителя")
+	require.True(t, waiting, "Update завершился до ожидаемой физической блокировки, код gRPC %d", statusCode)
 
 	// Удерживаем поколение и материальный viewer только после доказанной
 	// остановки производителя. Два захвата нужны для разных путей пересчёта.

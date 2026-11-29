@@ -73,9 +73,7 @@ func testAccessLabelsTwoNativeReplicas(t *testing.T, subjectCount int) {
 	// Начальная запись меток начинается после штатного пересчёта проекций.
 	ridAwaitRoleProjectionsAt(t, ctx, replicas[0].process, "account-labels-replica-a")
 	ridAwaitRoleProjectionsAt(t, ctx, replicas[1].process, "account-labels-replica-b")
-	if subjectCount == domain.MaxSubjectsPerBinding {
-		awaitNativeAccessLabelBackfill(t, ctx, replicas)
-	}
+	awaitNativeAccessLabelBackfill(t, ctx, replicas)
 	f.renewOperator(t, ctx)
 	continuing := func() {
 		for _, r := range replicas {
@@ -145,9 +143,7 @@ func testAccessLabelsTwoNativeReplicas(t *testing.T, subjectCount int) {
 		users = append(users, "user:"+subject["id"])
 	}
 	losing := makeBinding(a, b, "replica_old_reader", "team", "before")
-	if subjectCount == domain.MaxSubjectsPerBinding {
-		awaitNativeAccessLabelBaseline(t, ctx, pool, "first", []string{losing}, root, users)
-	}
+	awaitNativeAccessLabelBaseline(t, ctx, pool, "first", []string{losing}, root, users)
 	keeping := makeBinding(b, a, "replica_keep_reader", "keep", "yes")
 	require.NotEqual(t, losing, keeping)
 	// До первого чтения на втором экземпляре проверяем обе материализованные
