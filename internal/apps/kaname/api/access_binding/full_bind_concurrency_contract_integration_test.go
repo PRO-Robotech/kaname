@@ -617,6 +617,15 @@ func (w *fbRaceWriter) PromoteRoleCapabilities(ctx context.Context, id domain.Ro
 	}
 	return p.PromoteRoleCapabilities(ctx, id)
 }
+func (w *fbRaceWriter) RecordRoleContentApproval(ctx context.Context) error {
+	approval, ok := w.SemanticAuthorityWriter.(interface {
+		RecordRoleContentApproval(context.Context) error
+	})
+	if !ok {
+		return fmt.Errorf("actual writer lacks role content approval")
+	}
+	return approval.RecordRoleContentApproval(ctx)
+}
 func (w *fbRaceWriter) ApplyPreparedRoleTuples(ctx context.Context, id domain.RoleID) error {
 	p, ok := w.SemanticAuthorityWriter.(kaname.PreparedRoleTupleWriter)
 	if !ok {
