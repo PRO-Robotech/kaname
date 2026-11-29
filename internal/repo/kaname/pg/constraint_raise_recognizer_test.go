@@ -15,9 +15,10 @@ var (
 	constraintVariable    = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 )
 
-func raisedConstraintNames(src string) (names []string, unrecognized bool) {
+func raisedConstraintNames(src string, catalogSearchPath bool) (names []string, unrecognized bool) {
+	body := constraintSQLTokens(src)
 	var previous []string
-	for tokens := constraintSQLTokens(src); len(tokens) > 0; {
+	for tokens := body; len(tokens) > 0; {
 		end := slices.Index(tokens, ";")
 		if end < 0 {
 			end = len(tokens)
@@ -37,11 +38,12 @@ func raisedConstraintNames(src string) (names []string, unrecognized bool) {
 				names = append(names, value[1:len(value)-1])
 				continue
 			}
-			if adjacent && constraintVariable.MatchString(value) {
-				if forwardedConstraintName(previous, options, value) {
+			if adjacent && constraintVariable.MatchString(value) && plainConstraintVariable(body, value, catalogSearchPath) {
+				code := constraintRaiseCode(options)
+				if code == "sqlstate" && forwardedConstraintName(previous, value) {
 					continue
 				}
-				if choices := assignedConstraintNames(previous, value); choices != nil {
+				if choices := assignedConstraintNames(previous, value); code == "'23505'" && choices != nil {
 					names = append(names, choices...)
 					continue
 				}
@@ -54,6 +56,44 @@ func raisedConstraintNames(src string) (names []string, unrecognized bool) {
 		previous, tokens = stmt, tokens[end+1:]
 	}
 	return names, unrecognized
+}
+
+// The supported bodies declare the variable in the outer block as PostgreSQL
+// text. A narrower or coercing type can change a literal or caught constraint
+// name before RAISE reads it. Nested declarations and implicit loop variables
+// require scope analysis that this gate does not attempt.
+func plainConstraintVariable(body []string, variable string, catalogSearchPath bool) bool {
+	begin := slices.Index(body, "begin")
+	if begin < 1 || body[0] != "declare" {
+		return false
+	}
+	quotedVariable := `"` + variable + `"`
+	found := false
+	for declarations := body[1:begin]; len(declarations) > 0; {
+		end := slices.Index(declarations, ";")
+		if end < 0 {
+			return false
+		}
+		declaration := declarations[:end]
+		if len(declaration) > 0 && (declaration[0] == variable || declaration[0] == quotedVariable) {
+			qualified := slices.Equal(declaration[1:], []string{"pg_catalog", ".", "text"})
+			unqualified := catalogSearchPath && slices.Equal(declaration[1:], []string{"text"})
+			if found || (!qualified && !unqualified) {
+				return false
+			}
+			found = true
+		}
+		declarations = declarations[end+1:]
+	}
+	for i := begin + 1; i < len(body); i++ {
+		if body[i] == "declare" {
+			return false
+		}
+		if body[i] == "for" && i+1 < len(body) && (body[i+1] == variable || body[i+1] == quotedVariable) {
+			return false
+		}
+	}
+	return found
 }
 
 func constraintStatementStart(tokens []string, at int) bool {
@@ -81,6 +121,13 @@ func constraintRaiseOptions(stmt []string) (adjacent bool, options [][]string) {
 		return false, nil
 	}
 	start, depth := -1, 0
+	messageOnly := false
+	if raise+1 < len(stmt) {
+		switch stmt[raise+1] {
+		case "debug", "log", "info", "notice", "warning":
+			return false, nil
+		}
+	}
 	for i := raise + 1; i < len(stmt); i++ {
 		switch stmt[i] {
 		case "(", "[":
@@ -89,6 +136,11 @@ func constraintRaiseOptions(stmt []string) (adjacent bool, options [][]string) {
 			depth--
 		case "using":
 			if depth == 0 && start < 0 {
+				prefix := stmt[raise+1 : i]
+				if len(prefix) > 0 && prefix[0] == "exception" {
+					prefix = prefix[1:]
+				}
+				messageOnly = len(prefix) == 1 && strings.HasPrefix(prefix[0], "'")
 				start = i + 1
 			}
 		case ",":
@@ -101,23 +153,28 @@ func constraintRaiseOptions(stmt []string) (adjacent bool, options [][]string) {
 	if start >= 0 {
 		options = append(options, stmt[start:])
 	}
-	return raise == 0, options
+	return raise == 0 && messageOnly, options
+}
+
+// The dynamic forms have exactly one constraint and one explicit SQLSTATE
+// option. Duplicated options can raise a different error.
+func constraintRaiseCode(options [][]string) string {
+	if len(options) == 2 {
+		for _, option := range options {
+			if len(option) == 3 && option[0] == "errcode" && option[1] == "=" {
+				return option[2]
+			}
+		}
+	}
+	return ""
 }
 
 // The adjacent handler forwards the same caught SQLSTATE and CONSTRAINT_NAME.
 // It contributes no name of its own. A changed code or intervening statement
 // leaves the origin unproven.
-func forwardedConstraintName(previous []string, options [][]string, variable string) bool {
+func forwardedConstraintName(previous []string, variable string) bool {
 	want := []string{"exception", "when", "integrity_constraint_violation", "then", "get", "stacked", "diagnostics", variable, "=", "constraint_name"}
-	if len(previous) < len(want) || !slices.Equal(previous[len(previous)-len(want):], want) {
-		return false
-	}
-	for _, option := range options {
-		if slices.Equal(option, []string{"errcode", "=", "sqlstate"}) {
-			return true
-		}
-	}
-	return false
+	return len(previous) >= len(want) && slices.Equal(previous[len(previous)-len(want):], want)
 }
 
 // Only the immediately preceding assignment of a single searched CASE with
@@ -162,7 +219,7 @@ func constraintSQLTokens(src string) []string {
 			i++
 			continue
 		case strings.HasPrefix(src[i:], "--"):
-			end = strings.IndexByte(src[i:], '\n')
+			end = strings.IndexAny(src[i:], "\r\n")
 			if end < 0 {
 				return tokens
 			}
@@ -250,6 +307,8 @@ func constraintDollarQuoteEnd(src string, start int) int {
 }
 
 func TestRaisedConstraintNameForms(t *testing.T) {
+	const handlerDeclaration = `DECLARE failed_constraint text; BEGIN `
+	const caseDeclaration = `DECLARE conflict_name pg_catalog.text; BEGIN `
 	const handler = `EXCEPTION WHEN integrity_constraint_violation THEN
   GET STACKED DIAGNOSTICS failed_constraint=CONSTRAINT_NAME;`
 	const forward = `RAISE EXCEPTION 'sanitized constraint error' USING ERRCODE=SQLSTATE, CONSTRAINT=failed_constraint;`
@@ -257,9 +316,10 @@ func TestRaisedConstraintNameForms(t *testing.T) {
 	const raiseConflict = `RAISE EXCEPTION 'name already exists' USING ERRCODE='23505', CONSTRAINT=conflict_name;`
 
 	for _, tc := range []struct {
-		name, body   string
-		want         []string
-		unrecognized bool
+		name, body         string
+		want               []string
+		unrecognized       bool
+		withoutCatalogPath bool
 	}{
 		{
 			name: "only executable slots count",
@@ -277,63 +337,110 @@ END;`,
 		},
 		{
 			name: "adjacent diagnostics forwarding",
-			body: "BEGIN NULL; " + handler + " /* same handler */ " + forward + " END;",
+			body: handlerDeclaration + "NULL; " + handler + " /* same handler */ " + forward + " END;",
 		},
 		{
-			name: "adjacent two-literal CASE",
-			body: "BEGIN IF found THEN " + assignment + " -- same branch\n" + raiseConflict + " END IF; END;",
-			want: []string{"account_name_unique", "project_name_unique"},
+			name:               "adjacent two-literal CASE",
+			body:               caseDeclaration + "IF found THEN " + assignment + " -- same branch\n" + raiseConflict + " END IF; END;",
+			want:               []string{"account_name_unique", "project_name_unique"},
+			withoutCatalogPath: true,
+		},
+		{
+			name:         "diagnostics target may truncate its value",
+			body:         "DECLARE failed_constraint name; BEGIN NULL; " + handler + " " + forward + " END;",
+			unrecognized: true,
+		},
+		{
+			name:               "unqualified type without a confirmed search path",
+			body:               handlerDeclaration + "NULL; " + handler + " " + forward + " END;",
+			unrecognized:       true,
+			withoutCatalogPath: true,
+		},
+		{
+			name: "CASE assigned through a coercing type",
+			body: "DECLARE conflict_name boolean; BEGIN " +
+				"conflict_name:=CASE WHEN found THEN 'on' ELSE 'off' END; " + raiseConflict + " END;",
+			unrecognized: true,
+		},
+		{
+			name: "CASE variable shadowed by a nested declaration",
+			body: caseDeclaration + "DECLARE conflict_name boolean; BEGIN " +
+				"conflict_name:=CASE WHEN found THEN 'on' ELSE 'off' END; " + raiseConflict + " END; END;",
+			unrecognized: true,
+		},
+		{
+			name: "CASE variable shadowed by an implicit loop declaration",
+			body: caseDeclaration + `FOR "conflict_name" IN 1..2 LOOP ` +
+				"conflict_name:=CASE WHEN found THEN '001' ELSE '002' END; " + raiseConflict + " END LOOP; END;",
+			unrecognized: true,
+		},
+		{
+			name:         "carriage return ends a line comment",
+			body:         "BEGIN -- comment\r" + "RAISE EXCEPTION 'bad' USING CONSTRAINT=supplied; END;",
+			unrecognized: true,
 		},
 		{
 			name:         "diagnostics reassigned",
-			body:         "BEGIN NULL; " + handler + " failed_constraint := supplied; " + forward + " END;",
+			body:         handlerDeclaration + "NULL; " + handler + " failed_constraint := supplied; " + forward + " END;",
 			unrecognized: true,
 		},
 		{
 			name:         "diagnostics wrong variable",
-			body:         "BEGIN NULL; " + handler + strings.ReplaceAll(forward, "failed_constraint", "other") + " END;",
+			body:         handlerDeclaration + "NULL; " + handler + strings.ReplaceAll(forward, "failed_constraint", "other") + " END;",
 			unrecognized: true,
 		},
 		{
 			name:         "diagnostics wrong error code",
-			body:         "BEGIN NULL; " + handler + strings.ReplaceAll(forward, "SQLSTATE", "'23505'") + " END;",
+			body:         handlerDeclaration + "NULL; " + handler + strings.ReplaceAll(forward, "SQLSTATE", "'23505'") + " END;",
+			unrecognized: true,
+		},
+		{
+			name: "diagnostics with two error codes",
+			body: handlerDeclaration + "NULL; " + handler +
+				strings.ReplaceAll(forward, " USING ", " USING ERRCODE='23505', ") + " END;",
+			unrecognized: true,
+		},
+		{
+			name: "diagnostics with a preset error code",
+			body: handlerDeclaration + "NULL; " + handler +
+				strings.ReplaceAll(forward, "'sanitized constraint error'", "unique_violation") + " END;",
 			unrecognized: true,
 		},
 		{
 			name:         "diagnostics wrong handler",
-			body:         "BEGIN NULL; " + strings.ReplaceAll(handler, "integrity_constraint_violation", "OTHERS") + " " + forward + " END;",
+			body:         handlerDeclaration + "NULL; " + strings.ReplaceAll(handler, "integrity_constraint_violation", "OTHERS") + " " + forward + " END;",
 			unrecognized: true,
 		},
 		{
 			name:         "CASE reassigned",
-			body:         "BEGIN " + assignment + " conflict_name := supplied; " + raiseConflict + " END;",
+			body:         caseDeclaration + assignment + " conflict_name := supplied; " + raiseConflict + " END;",
 			unrecognized: true,
 		},
 		{
 			name:         "CASE in a different branch",
-			body:         "BEGIN IF found THEN " + assignment + " ELSE " + raiseConflict + " END IF; END;",
+			body:         caseDeclaration + "IF found THEN " + assignment + " ELSE " + raiseConflict + " END IF; END;",
 			unrecognized: true,
 		},
 		{
 			name: "CASE with nonliteral result",
-			body: "BEGIN " + strings.ReplaceAll(assignment, "'project_name_unique'", "coalesce(supplied, 'project_name_unique')") +
+			body: caseDeclaration + strings.ReplaceAll(assignment, "'project_name_unique'", "coalesce(supplied, 'project_name_unique')") +
 				raiseConflict + " END;",
 			unrecognized: true,
 		},
 		{
 			name: "CASE with additional dynamic branch",
-			body: "BEGIN " + strings.ReplaceAll(assignment, "WHEN held", "WHEN enabled THEN supplied WHEN held") +
+			body: caseDeclaration + strings.ReplaceAll(assignment, "WHEN held", "WHEN enabled THEN supplied WHEN held") +
 				raiseConflict + " END;",
 			unrecognized: true,
 		},
 		{
 			name:         "CASE hidden in a comment",
-			body:         "BEGIN /* " + assignment + " */ " + raiseConflict + " END;",
+			body:         caseDeclaration + "/* " + assignment + " */ " + raiseConflict + " END;",
 			unrecognized: true,
 		},
 		{
 			name:         "CASE hidden in a string",
-			body:         "BEGIN PERFORM $$" + assignment + "$$; " + raiseConflict + " END;",
+			body:         caseDeclaration + "PERFORM $$" + assignment + "$$; " + raiseConflict + " END;",
 			unrecognized: true,
 		},
 		{
@@ -341,9 +448,13 @@ END;`,
 			body:         `BEGIN RAISE EXCEPTION 'x' USING CONSTRAINT='name' || supplied; END;`,
 			unrecognized: true,
 		},
+		{
+			name: "notice does not raise a storage error",
+			body: `BEGIN RAISE NOTICE 'x' USING CONSTRAINT='notice_only'; END;`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, unrecognized := raisedConstraintNames(tc.body)
+			got, unrecognized := raisedConstraintNames(tc.body, !tc.withoutCatalogPath)
 			if !slices.Equal(got, tc.want) || unrecognized != tc.unrecognized {
 				t.Fatalf("names %v, unrecognized %t; want names %v, unrecognized %t", got, unrecognized, tc.want, tc.unrecognized)
 			}

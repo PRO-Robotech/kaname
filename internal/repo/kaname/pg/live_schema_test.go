@@ -147,6 +147,7 @@ WHERE ` + userSchemaFilter
 // обычной сессии молчит, и его имя сервер не назовёт.
 const liveFunctionsSQL = `
 SELECT n.nspname || '.' || p.proname, p.prosrc,
+       coalesce(p.proconfig && ARRAY['search_path=pg_catalog, pg_temp','search_path=pg_catalog,pg_temp'], false),
        p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype,
        EXISTS (SELECT 1 FROM pg_catalog.pg_trigger tg
                WHERE tg.tgfoid = p.oid AND tg.tgenabled IN ('O', 'A'))
@@ -200,13 +201,13 @@ func readLiveSchema(ctx context.Context, conn *pgx.Conn) (liveSchema, error) {
 	}
 	for rows.Next() {
 		var fn, src string
-		var isTrigger, executed bool
-		if err := rows.Scan(&fn, &src, &isTrigger, &executed); err != nil {
+		var catalogSearchPath, isTrigger, executed bool
+		if err := rows.Scan(&fn, &src, &catalogSearchPath, &isTrigger, &executed); err != nil {
 			rows.Close()
 			return s, fmt.Errorf("pg_proc: %w", err)
 		}
 		s.functionsRead++
-		names, unrecognized := raisedConstraintNames(src)
+		names, unrecognized := raisedConstraintNames(src, catalogSearchPath)
 		if unrecognized {
 			s.unrecognizedRaise = append(s.unrecognizedRaise, fn)
 		}
