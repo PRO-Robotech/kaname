@@ -68,8 +68,10 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 	} {
 		var matches bool
 		require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT EXISTS (SELECT FROM pg_catalog.pg_proc p
+ JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
  JOIN pg_catalog.pg_language l ON l.oid=p.prolang
- WHERE p.oid=pg_catalog.to_regprocedure($1) AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=$2
+ WHERE n.nspname||'.'||p.proname||'('||pg_catalog.pg_get_function_identity_arguments(p.oid)||')'=$1
+ AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=$2
  AND l.lanname=$3 AND p.provolatile::text=$4 AND p.prosecdef=$5
  AND p.proowner=(SELECT relowner FROM pg_catalog.pg_class WHERE oid='kaname.authority_writer_protocol'::regclass)
  AND replace(array_to_string(p.proconfig,';'),' ','')='search_path=pg_catalog,pg_temp'
