@@ -17,6 +17,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/webauthnverify"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -89,7 +90,15 @@ func TestAccessKeyRegistrationStartupReloadsSignedProfile(t *testing.T) {
 					},
 				})
 				require.Nil(t, op)
-				require.Equal(t, code, status.Code(err), "%v", err)
+				st := status.Convert(err)
+				require.Equal(t, code, st.Code(), "%v", err)
+				if code == codes.PermissionDenied {
+					details := st.Details()
+					require.Len(t, details, 1)
+					info, ok := details[0].(*errdetails.ErrorInfo)
+					require.True(t, ok)
+					require.Equal(t, accesskeys.ReasonSessionNotFresh, info.GetReason())
+				}
 			}
 
 			unsigned := makeServices()
@@ -109,10 +118,12 @@ func TestAccessKeyRegistrationStartupReloadsSignedProfile(t *testing.T) {
 			require.NoError(t, err)
 			check(pinned, svcs, codes.PermissionDenied)
 
+			// Refreshing the same runtime and executor pair preserves its signed enrollment.
 			_, err = owner.Exec(ctx, configure, runtimeName, login)
 			require.NoError(t, err)
-			_, _, err = load()
-			require.Error(t, err, "a role refresh removes the AccessKey-specific ACL")
+			pinned, svcs, err = load()
+			require.NoError(t, err)
+			check(pinned, svcs, codes.PermissionDenied)
 
 			_, err = owner.Exec(ctx, install, args...)
 			require.NoError(t, err)
