@@ -30,10 +30,12 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationscene"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Это конечные измерения §8.3, без нового SLO. Client SQL и CommandTag не
@@ -295,8 +297,71 @@ func (a *fullMeasurementAttempt) finish() {
 	a.HoldLowerNS, a.HoldUpperNS = &lower, &upper
 	a.HoldFrom, a.HoldTo = a.Entries[firstSuccess].Query.End, a.Terminal.Start
 }
+
+const (
+	fullMeasurementFirstRegistrationEntry    = "kaname.authority_resource_first_registration_prewait_v1("
+	fullMeasurementFirstRegistrationApply    = "kaname.authority_resource_first_registration_execute_v1("
+	fullMeasurementOrdinaryRegistrationEntry = "kaname._authority_ordinary_registration_prepare_v1("
+	fullMeasurementOrdinaryRegistrationApply = "kaname.authority_resource_ordinary_registration_apply_v1("
+)
+
 func fullMeasurementIsEntry(sql string) bool {
-	return strings.Contains(sql, "kaname.authority_protocol_enter_") || strings.Contains(sql, "kaname.authority_resource_enter_") || strings.Contains(sql, "kaname.authority_resource_source_enter_")
+	return strings.Contains(sql, "kaname.authority_protocol_enter_") ||
+		strings.Contains(sql, "kaname.authority_resource_enter_") ||
+		strings.Contains(sql, "kaname.authority_resource_source_enter_") ||
+		strings.Contains(sql, fullMeasurementFirstRegistrationEntry) ||
+		strings.Contains(sql, fullMeasurementOrdinaryRegistrationEntry)
+}
+
+func fullMeasurementReadEntry(t *testing.T, q fullMeasurementQuery) fullMeasurementEntry {
+	t.Helper()
+	entry := fullMeasurementEntry{Query: q}
+	switch {
+	case strings.Contains(q.SQL, fullMeasurementFirstRegistrationEntry):
+		// The enrolled SQL facade calls the FULL coordinator in GLOBAL mode.
+		entry.Mode, entry.Accounts = "global", []string{}
+	case strings.Contains(q.SQL, fullMeasurementOrdinaryRegistrationEntry):
+		// The ordinary facade receives the fence as SQL literals.
+		require.Contains(t, q.SQL, "'global',ARRAY[]::text[]")
+		entry.Mode, entry.Accounts = "global", []string{}
+	default:
+		require.Contains(t, q.SQL, "_v3(", "измеряется FULL entry")
+		if len(q.Args) >= 2 {
+			mode, modeOK := q.Args[0].(string)
+			accounts, accountsOK := q.Args[1].([]string)
+			if modeOK && accountsOK {
+				entry.Mode, entry.Accounts = mode, append([]string{}, accounts...)
+			}
+		}
+	}
+	return entry
+}
+
+func (a *fullMeasurementAttempt) committedCall(name string) bool {
+	if a.Terminal == nil || a.Terminal.CommandTag != "COMMIT" || a.Terminal.Error != "" ||
+		a.Terminal.TxBefore != "T" || a.Terminal.TxAfter != "I" {
+		return false
+	}
+	return slices.ContainsFunc(a.events, func(q fullMeasurementQuery) bool {
+		return q.Error == "" && q.TxBefore == "T" && q.TxAfter == "T" && strings.Contains(q.SQL, name)
+	})
+}
+
+func fullMeasurementRequireSignedRegistration(t *testing.T, attempts []*fullMeasurementAttempt, entryName, applyName string) {
+	t.Helper()
+	for _, attempt := range attempts {
+		if !attempt.committedCall(applyName) {
+			continue
+		}
+		for _, entry := range attempt.Entries {
+			if entry.Query.Error == "" && strings.Contains(entry.Query.SQL, entryName) {
+				require.Equal(t, "global", entry.Mode)
+				require.Empty(t, entry.Accounts)
+				return
+			}
+		}
+	}
+	t.Fatalf("missing committed signed registration with entry %s and apply %s", entryName, applyName)
 }
 
 var fullMeasurementDMLTarget = regexp.MustCompile(`(?is)^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+([a-z_][a-z_0-9.]*)`)
@@ -342,17 +407,7 @@ func fullMeasurementReport(t *testing.T, trace *fullMeasurementTrace, label stri
 		}
 		if fullMeasurementIsEntry(q.SQL) {
 			entries++
-			require.Contains(t, q.SQL, "_v3(", "измеряется FULL entry")
-			e := fullMeasurementEntry{Query: q}
-			if len(q.Args) >= 2 {
-				mode, modeOK := q.Args[0].(string)
-				accounts, accountsOK := q.Args[1].([]string)
-				if modeOK && accountsOK {
-					e.Mode = mode
-					e.Accounts = append([]string{}, accounts...)
-				}
-			}
-			a.Entries = append(a.Entries, e)
+			a.Entries = append(a.Entries, fullMeasurementReadEntry(t, q))
 		}
 		category := ""
 		if target := fullMeasurementDMLTarget.FindStringSubmatch(q.SQL); len(target) > 0 {
@@ -574,16 +629,41 @@ func TestFullProtocolReconcileDeltaMeasurements(t *testing.T) {
 	}
 }
 
-// Законный посев повторяет resourcePublicFixture, но role/binding принадлежат
-// account, а selector — чистый anchor. LABELS/NAMES и project scope здесь
-// сделали бы whole-binding reconcile global независимо от разных accounts.
-func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace) resourcePublicFixture {
+type fullMeasurementResource struct {
+	r                     protocolRig
+	ctx                   context.Context
+	scenes                [2]registrationscene.Scene
+	members               [2]string
+	bindings              [2]domain.AccessBindingID
+	dottedType, modelType string
+	uc                    *internaliam.RegisterResourceUseCase
+	runner                *kanamepg.ResourceDecisionRunner
+}
+
+func (f fullMeasurementResource) request(i int, id string, version time.Time) *iamv1.RegisterResourceRequest {
+	scene := f.scenes[i]
+	return &iamv1.RegisterResourceRequest{
+		SubjectId: "project:" + scene.Project, Relation: "project", Object: f.modelType + ":" + id,
+		ParentProjectId: scene.Project, ParentAccountId: scene.Account, ParentChain: scene.ProjectChain(),
+		Labels: map[string]string{"visible": "yes"}, SourceVersion: timestamppb.New(version),
+	}
+}
+
+func (f fullMeasurementResource) native(t *testing.T, ctx context.Context, scene int, id string, want bool) {
+	t.Helper()
+	allow, err := (delegationNativeDoor{f.r}).Check(ctx, "user:"+f.members[scene], "v_get", f.modelType+":"+id)
+	require.NoError(t, err)
+	require.Equal(t, want, allow, "reader %d on %s:%s", scene, f.modelType, id)
+}
+
+// Account-scoped bindings with anchor selectors keep whole-binding reconcile local.
+func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace, module, resource string) fullMeasurementResource {
 	t.Helper()
 	r := fullMeasurementRigContext(t, writerProtocolRig(t))
-	f := resourcePublicFixture{r: r}
+	f := fullMeasurementResource{r: r, dottedType: module + "." + resource}
 	f.scenes = [2]registrationscene.Scene{registrationscene.Seed(t, r.ctx, r.admin), registrationscene.Seed(t, r.ctx, r.admin)}
-	var err error
-	f.roster, err = moduleidentity.Parse([]string{"modules/kacho-vpc=module-writer"})
+	serviceName := "kacho-" + module
+	roster, err := moduleidentity.Parse([]string{"modules/" + serviceName + "=module-writer"})
 	require.NoError(t, err)
 	func() {
 		ctx, cancel := fullMeasurementContext(r.ctx, "")
@@ -594,15 +674,23 @@ func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace) r
 		}
 		require.NoError(t, e)
 		require.NotNil(t, w)
-		_, e = w.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{ID: domain.ServiceAccountID(authzguard.ServiceAccountIDForService("vpc")), AccountID: domain.AccountID(r.a), Name: "kacho-vpc", Description: "FULL throughput module identity"})
+		_, e = w.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{ID: domain.ServiceAccountID(authzguard.ServiceAccountIDForService(module)), AccountID: domain.AccountID(r.a), Name: serviceName, Description: "FULL registration module identity"})
 		require.NoError(t, e)
 		require.NoError(t, w.Commit(ctx))
 	}()
-	require.NoError(t, seed.ApplyRegistrationAccountWriters(r.ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), f.roster, f.writerPlan(true)))
-	var bootstrapHalves catalog.Halves
-	require.NoError(t, json.Unmarshal(r.bundle.CanonicalCatalog(), &bootstrapHalves))
-	bootstrapFacts, err := catalog.NewFacts(bootstrapHalves)
+	plan := seed.RegistrationWriterPlan{Assignments: []domain.RegistrationAccountWriter{
+		{AssignmentID: "full-registration-A", AccountID: f.scenes[0].Account, Module: module},
+		{AssignmentID: "full-registration-B", AccountID: f.scenes[1].Account, Module: module},
+	}}
+	require.NoError(t, seed.ApplyRegistrationAccountWriters(r.ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), roster, plan))
+	var halves catalog.Halves
+	require.NoError(t, json.Unmarshal(r.bundle.CanonicalCatalog(), &halves))
+	facts, err := catalog.NewFacts(halves)
 	require.NoError(t, err)
+	source := catalog.Fixed{F: facts}
+	modelType, ok := facts.FGAObjectType(f.dottedType)
+	require.True(t, ok, f.dottedType)
+	f.modelType = modelType
 	for i, scene := range f.scenes {
 		func() {
 			ctx, cancel := fullMeasurementContext(r.ctx, "")
@@ -610,8 +698,8 @@ func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace) r
 			f.members[i] = seedMemberUser(t, ctx, r.admin, scene.Account, fmt.Sprintf("full-reader-%d", i))
 			_, e := r.admin.Exec(ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, f.members[i])
 			require.NoError(t, e)
-			rules := domain.Rules{{Module: "vpc", Resources: []string{"network"}, Verbs: []string{"get"}}}
-			projection, e := bootstrapFacts.ProjectGrantRules(rules, domain.TenantPolicy())
+			rules := domain.Rules{{Module: module, Resources: []string{resource}, Verbs: []string{"get"}}}
+			projection, e := facts.ProjectGrantRules(rules, domain.TenantPolicy())
 			require.NoError(t, e)
 			require.NotEmpty(t, projection.Selectors)
 			for _, selector := range projection.Selectors {
@@ -634,28 +722,48 @@ func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace) r
 			require.NoError(t, e)
 			require.NoError(t, w.Commit(ctx))
 		}()
+		seedResourceParticipantGrant(t, r, scene, source, module, domain.ScopeAccount)
 	}
-	f.ctx = grpcsrv.WithCertIdentityIn(r.ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/kacho-vpc", true)
+	f.ctx = grpcsrv.WithCertIdentityIn(r.ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/"+serviceName, true)
 
 	f.r = fullMeasurementPool(t, f.r, trace)
-	f.r.repo, _ = fullContractActivate(t, f.r)
-	f.gate = authzguard.NewRelationWriteGate(delegationNativeDoor{f.r}).WithModuleRoster(f.roster)
+	seat, _, _ := roleActorFiniteLogin(t, f.r)
+	cfg := seat.Config()
+	cfg.MaxConns = f.r.runtime.Config().MaxConns
+	cfg.ConnConfig.Tracer = trace
+	seat.Close()
+	seat, err = pgxpool.NewWithConfig(f.r.ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(seat.Close)
+	full, contract := fullContractActivate(t, f.r)
+	f.r.repo = full
+	f.ctx = contract.Context(f.ctx)
+	gate := authzguard.NewRelationWriteGate(delegationNativeDoor{f.r}).WithModuleRoster(roster)
 	ctx, cancel := fullMeasurementContext(f.ctx, "")
 	defer cancel()
 	for _, scene := range f.scenes {
-		require.NoError(t, f.gate.AuthorizeAccount(ctx, scene.Account))
+		require.NoError(t, gate.AuthorizeAccount(ctx, scene.Account))
 	}
-	runner, err := kanamepg.NewResourceDecisionRunner(ctx, f.r.repo, f.r.bundle, f.gate)
+	runner, err := kanamepg.NewResourceDecisionRunner(ctx, f.r.repo, f.r.bundle, gate)
 	require.NoError(t, err)
-	logger := slog.Default()
-	f.engine, err = runner.NewObjectReconciler(logger)
+	seatRepo := kanamepg.New(seat, nil)
+	seatContract, err := kanamepg.NewFullWriterContract(ctx, seatRepo, f.r.bundle)
 	require.NoError(t, err)
-	var halves catalog.Halves
-	require.NoError(t, json.Unmarshal(f.r.bundle.CanonicalCatalog(), &halves))
-	facts, err := catalog.NewFacts(halves)
+	seatRepo, err = seatRepo.WithFullWriterContract(seatContract)
 	require.NoError(t, err)
-	f.uc = internaliam.NewRegisterResourceUseCase(kanamepg.NewFGAOutboxEmitter(), kanamepg.NewResourceMirrorEmitter(), kanamepg.NewRegistrationTxBeginner(f.r.runtime), kanamepg.NewCatalogTypeReader(), kanamepg.NewPublicReadPublisher(), accessbinding.NewUnregisteredKeyWithdrawal(kanamepg.NewUnregisteredKeyStore(), catalog.Fixed{F: facts}), kanamepg.NewRegistrationAudit(), kanamepg.NewRegistrationScopeReader()).WithRegistrationAuthority(f.gate).WithObjectReconciler(f.engine, logger).WithResidualTupleReader(kanamepg.NewResidualTupleReader(f.r.runtime))
-	require.NoError(t, f.uc.WithResourceDecisionRunner(runner))
+	policy, err := kanamepg.NewRolePolicyWriters(ctx, f.r.repo, seatRepo, f.r.bundle)
+	require.NoError(t, err)
+	runner, err = runner.WithInstalledFirstRegistration(ctx, policy)
+	require.NoError(t, err)
+	f.runner, err = runner.WithFullPublicationExecutor(ctx, policy)
+	require.NoError(t, err)
+	f.uc = internaliam.NewRegisterResourceUseCase(
+		kanamepg.NewFGAOutboxEmitter(), kanamepg.NewResourceMirrorEmitter(), kanamepg.NewRegistrationTxBeginner(f.r.runtime),
+		kanamepg.NewCatalogTypeReader(), kanamepg.NewPublicReadPublisher(),
+		accessbinding.NewUnregisteredKeyWithdrawal(kanamepg.NewUnregisteredKeyStore(), source),
+		kanamepg.NewRegistrationAudit(), kanamepg.NewRegistrationScopeReader(),
+	).WithRegistrationAuthority(gate).WithResidualTupleReader(kanamepg.NewResidualTupleReader(f.r.runtime)).RequireSignedResourceDecisions()
+	require.NoError(t, f.uc.WithResourceDecisionRunner(f.runner))
 	return f
 }
 
@@ -678,9 +786,13 @@ func TestFullProtocolPublicThroughputMeasurements(t *testing.T) {
 	}{{"sequential", 1, false}, {"two_workers_same_account", 2, false}, {"two_workers_different_accounts", 2, true}} {
 		t.Run(mode.name, func(t *testing.T) {
 			trace := &fullMeasurementTrace{}
-			f := fullMeasurementResourceFixture(t, trace)
+			f := fullMeasurementResourceFixture(t, trace, "vpc", "network")
 			f.r = fullMeasurementRigContext(t, f.r)
 			engine := bindingStageEngine(t, f.r, nil)
+			logger := slog.Default()
+			objectEngine, err := f.runner.NewObjectReconciler(logger)
+			require.NoError(t, err)
+			f.uc.WithObjectReconciler(objectEngine, logger)
 			// Одинаковая смесь: восемь новых Register и восемь no-op reconcile.
 			const operations = 16
 			results := make(chan fullMeasurementResult, operations)
@@ -737,10 +849,16 @@ func TestFullProtocolPublicThroughputMeasurements(t *testing.T) {
 				}
 				latencies = append(latencies, result.DurationNS)
 				fullMeasurementLog(t, "throughput_result", result)
-				for _, attempt := range fullMeasurementReport(t, trace, result.Label, time.Duration(result.DurationNS), result.Error == "") {
-					for _, entry := range attempt.Entries {
-						require.Equal(t, "accounts", entry.Mode, "измеряем account-scoped FULL workload")
-						require.Equal(t, []string{f.scenes[result.Scene].Account}, entry.Accounts)
+				attempts := fullMeasurementReport(t, trace, result.Label, time.Duration(result.DurationNS), result.Error == "")
+				if result.Kind == "register" && result.Error == "" {
+					fullMeasurementRequireSignedRegistration(t, attempts, fullMeasurementFirstRegistrationEntry, fullMeasurementFirstRegistrationApply)
+				}
+				for _, attempt := range attempts {
+					if result.Kind == "reconcile" {
+						for _, entry := range attempt.Entries {
+							require.Equal(t, "accounts", entry.Mode, "whole-binding reconcile requires the singleton account fence")
+							require.Equal(t, []string{f.scenes[result.Scene].Account}, entry.Accounts)
+						}
 					}
 					if attempt.HoldLowerNS != nil {
 						holds = append(holds, attempt)
@@ -754,30 +872,40 @@ func TestFullProtocolPublicThroughputMeasurements(t *testing.T) {
 				for _, b := range holds[i+1:] {
 					if a.Connection != b.Connection && a.HoldFrom.Before(b.HoldTo) && b.HoldFrom.Before(a.HoldTo) {
 						overlaps++
-						if !slices.Equal(a.Entries[0].Accounts, b.Entries[0].Accounts) {
+						if a.Entries[0].Mode == "accounts" && b.Entries[0].Mode == "accounts" &&
+							!slices.Equal(a.Entries[0].Accounts, b.Entries[0].Accounts) {
 							differentAccountOverlaps++
 						}
 					}
 				}
 			}
-			fullMeasurementLog(t, "throughput_observed_fences", map[string]any{"mode": mode.name, "proven_commit_intervals": len(holds), "overlapping_pairs": overlaps, "different_account_overlapping_pairs": differentAccountOverlaps, "scope_asserted": "accounts with exact requested singleton", "forced_contention": false, "absence_of_overlap_proves_serialization": false})
+			fullMeasurementLog(t, "throughput_observed_fences", map[string]any{"mode": mode.name, "proven_commit_intervals": len(holds), "overlapping_pairs": overlaps, "different_account_overlapping_pairs": differentAccountOverlaps, "registration_scope_asserted": "global", "binding_reconcile_scope_asserted": "accounts with exact requested singleton", "forced_contention": false, "absence_of_overlap_proves_serialization": false})
 			slices.Sort(latencies)
-			fullMeasurementLog(t, "throughput", map[string]any{"mode": mode.name, "operations": operations, "completed": completed, "errors": failed, "wall_ns": elapsed.Nanoseconds(), "completed_ops_per_second": float64(completed) / elapsed.Seconds(), "latency_ns_sorted": latencies, "pool_max_conns": f.r.runtime.Config().MaxConns, "request_timeout_seconds": 30})
+			fullMeasurementLog(t, "throughput", map[string]any{"mode": mode.name, "operations": operations, "completed": completed, "errors": failed, "wall_ns": elapsed.Nanoseconds(), "completed_ops_per_second": float64(completed) / elapsed.Seconds(), "latency_ns_sorted": latencies, "pool_max_conns_per_login": f.r.runtime.Config().MaxConns, "request_timeout_seconds": 30})
 			require.Equal(t, operations, completed)
 			require.Zero(t, failed)
-			// Каждый новый объект обязан иметь committed mirror и lawful ledger.
+			// Каждый новый объект обязан иметь committed mirror, lawful ledger и native verdict.
+			var verified int
 			for _, job := range requests {
-				if job.register {
-					ctx, cancel := fullMeasurementContext(f.ctx, "")
-					var mirror, ledger bool
-					err := f.r.runtime.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1 AND parent_account_id=$2),EXISTS(SELECT 1 FROM kaname.access_binding_emitted_tuples WHERE binding_id=$3 AND object=$4)`, job.id, f.scenes[job.scene].Account, f.bindings[job.scene], "vpc_network:"+job.id).Scan(&mirror, &ledger)
-					cancel()
-					require.NoError(t, err)
-					require.True(t, mirror)
-					require.True(t, ledger)
+				if !job.register {
+					continue
 				}
+				ctx, cancel := fullMeasurementContext(f.ctx, "")
+				scene := f.scenes[job.scene]
+				var mirror bool
+				err := f.r.runtime.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.resource_mirror
+WHERE (object_type,object_id,parent_account_id,parent_project_id)=($1,$2,$3,$4))`,
+					f.dottedType, job.id, scene.Account, scene.Project).Scan(&mirror)
+				require.NoError(t, err)
+				require.True(t, mirror)
+				require.True(t, ledgerHasTuple(t, ctx, f.r.runtime, f.bindings[job.scene], "user:"+f.members[job.scene], "v_get", f.modelType+":"+job.id))
+				f.native(t, ctx, job.scene, job.id, true)
+				f.native(t, ctx, 1-job.scene, job.id, false)
+				cancel()
+				verified++
 			}
-			fullMeasurementLog(t, "throughput_committed_effects", map[string]any{"registered_objects": 8, "mirror_and_ledger_verified": true, "mode": mode.name})
+			require.Equal(t, 8, verified)
+			fullMeasurementLog(t, "throughput_committed_effects", map[string]any{"registered_objects": verified, "mirror_and_ledger_verified": true, "native_verdicts_verified": true, "mode": mode.name})
 		})
 	}
 }

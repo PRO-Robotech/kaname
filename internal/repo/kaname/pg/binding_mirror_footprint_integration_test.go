@@ -5,7 +5,7 @@ package pg_test
 
 import (
 	"context"
-	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,10 +15,12 @@ import (
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func mirrorLocalityFixture(t *testing.T) (protocolRig, domain.AccessBindingID, string, string) {
@@ -275,38 +277,90 @@ func TestBindingMirrorLocalitySignedNonManifestRetainedDenied(t *testing.T) {
 
 func TestBindingMirrorLocalityFullRegistrationInvalidatesPreparedFootprint(t *testing.T) {
 	trace := &fullMeasurementTrace{}
-	f := fullMeasurementResourceFixture(t, trace)
-	ctx, cancel := fullMeasurementContext(f.ctx, "mirror_initial")
+	f := fullMeasurementResourceFixture(t, trace, "registry", "registries")
+	ctx, cancel := fullMeasurementContext(f.ctx, "")
 	defer cancel()
-	id := ids.NewID("net")
-	version := time.Now().UTC()
-	require.NoError(t, f.uc.Register(ctx, f.request(0, id, version)))
-	var beforeRoot, afterRoot int64
-	require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT revision FROM kaname.authority_binding_epoch WHERE scope=''`).Scan(&beforeRoot))
-	kanamepg.BindingMirrorStageForTest(t, ctx, f.r.repo, f.r.bundle, f.bindings[0], false, []string{f.scenes[0].Account}, func() {
-		moveCtx, stop := fullMeasurementContext(f.ctx, "mirror_move")
+	a, b := f.scenes[0], f.scenes[1]
+	id, retainedID := ids.NewID("reg"), ids.NewID("reg")
+	version := time.Now().UTC().Truncate(time.Microsecond)
+	withdrawAt, registerBAt := version.Add(time.Microsecond), version.Add(2*time.Microsecond)
+	var permanent bool
+	require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT permanent_project FROM ONLY kaname.catalog_resource
+WHERE dotted=$1 AND object_type=$2 AND live`, f.dottedType, f.modelType).Scan(&permanent))
+	require.False(t, permanent, "the transfer requires a movable Registry type")
+
+	tracedMutation := func(label string, call func(context.Context) error) []*fullMeasurementAttempt {
+		t.Helper()
+		callCtx, stop := fullMeasurementContext(f.ctx, label)
 		defer stop()
-		require.NoError(t, f.uc.Register(moveCtx, f.request(1, id, version.Add(time.Second))))
-	}, true)
-	require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT revision FROM kaname.authority_binding_epoch WHERE scope=''`).Scan(&afterRoot))
-	require.Equal(t, beforeRoot, afterRoot, "FULL invalidation использует preheld accounts, не root fallback")
-	f.native(t, 0, id, false)
-	f.native(t, 1, id, true)
-	for _, label := range []string{"mirror_initial", "mirror_move"} {
-		entries := 0
-		for _, q := range trace.get(label) {
-			if fullMeasurementIsEntry(q.SQL) {
-				entries++
-				require.Equal(t, "accounts", fmt.Sprint(q.Args[0]))
-			}
-			if strings.Contains(q.SQL, "resource_registration_scope") && strings.HasPrefix(strings.TrimSpace(q.SQL), "SELECT") {
-				// Конкретное отсутствие late discovery проверяет обязательный
-				// existing final-clock suite; здесь сохраняем actual SQL trace.
-				t.Logf("retained source query label=%s pid=%d sql=%s", label, q.PID, q.SQL)
-			}
-		}
-		require.Greater(t, entries, 0)
+		began := time.Now()
+		err := call(callCtx)
+		attempts := fullMeasurementReport(t, trace, label, time.Since(began), err == nil)
+		require.NoError(t, err)
+		return attempts
 	}
+	registerA := tracedMutation("mirror_register_a", func(callCtx context.Context) error {
+		return f.uc.Register(callCtx, f.request(0, id, version))
+	})
+	fullMeasurementRequireSignedRegistration(t, registerA, fullMeasurementFirstRegistrationEntry, fullMeasurementFirstRegistrationApply)
+	// Keep a live A source in the staged binding after the tested Registry is withdrawn.
+	require.NoError(t, f.uc.Register(ctx, f.request(0, retainedID, version)))
+	engine := bindingStageEngine(t, f.r, nil)
+	require.NoError(t, engine.ReconcileBinding(ctx, f.bindings[0]))
+	f.native(t, ctx, 0, id, true)
+	f.native(t, ctx, 1, id, false)
+	f.native(t, ctx, 0, retainedID, true)
+
+	withdraw := tracedMutation("mirror_withdraw_a", func(callCtx context.Context) error {
+		return f.uc.Unregister(callCtx, &iamv1.UnregisterResourceRequest{
+			SubjectId: "project:" + a.Project, Relation: "project", Object: f.modelType + ":" + id,
+			ParentProjectId: a.Project, SourceVersion: timestamppb.New(withdrawAt),
+		})
+	})
+	require.True(t, slices.ContainsFunc(withdraw, func(attempt *fullMeasurementAttempt) bool {
+		return attempt.committedCall("kaname.authority_resource_finalize_v2(") &&
+			attempt.committedCall("DELETE FROM ONLY kaname.resource_mirror")
+	}), "withdrawal must commit the signed mirror deletion")
+	var liveMirror, custody bool
+	require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT
+ EXISTS(SELECT FROM ONLY kaname.resource_mirror WHERE (object_type,object_id)=($1,$3)),
+ EXISTS(SELECT FROM ONLY kaname.authority_resource_withdrawal_custody
+        WHERE (catalog_type,object_type,object_id,project_id,account_id,removed_version,delete_through)=($1,$2,$3,$4,$5,$6,$7))`,
+		f.dottedType, f.modelType, id, a.Project, a.Account, version, withdrawAt).Scan(&liveMirror, &custody))
+	require.False(t, liveMirror)
+	require.True(t, custody)
+	f.native(t, ctx, 0, id, false)
+	f.native(t, ctx, 1, id, false)
+
+	epoch := func(scope string) int64 {
+		t.Helper()
+		var revision int64
+		require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT revision FROM ONLY kaname.authority_binding_epoch WHERE scope=$1`, scope).Scan(&revision))
+		return revision
+	}
+	beforeRoot, beforeA, beforeB := epoch(""), epoch(a.Account), epoch(b.Account)
+	// The callback runs after local capture and before entry. Only signed
+	// re-registration runs here, so the stale 40001 tests its epoch writes.
+	kanamepg.BindingMirrorStageForTest(t, ctx, f.r.repo, f.r.bundle, f.bindings[0], false, []string{a.Account}, func() {
+		registerB := tracedMutation("mirror_register_b", func(callCtx context.Context) error {
+			return f.uc.Register(callCtx, f.request(1, id, registerBAt))
+		})
+		fullMeasurementRequireSignedRegistration(t, registerB, fullMeasurementOrdinaryRegistrationEntry, fullMeasurementOrdinaryRegistrationApply)
+	}, true)
+	require.Equal(t, beforeRoot, epoch(""), "signed output preserves the root binding epoch")
+	require.Greater(t, epoch(a.Account), beforeA, "the retired scope invalidates the source-account capture")
+	require.Greater(t, epoch(b.Account), beforeB, "the new scope invalidates the destination account")
+	require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT
+ EXISTS(SELECT FROM ONLY kaname.resource_mirror
+        WHERE (object_type,object_id,parent_project_id,parent_account_id,source_version)=($1,$3,$4,$5,$6)),
+ EXISTS(SELECT FROM ONLY kaname.authority_resource_withdrawal_custody WHERE (object_type,object_id)=($2,$3))`,
+		f.dottedType, f.modelType, id, b.Project, b.Account, registerBAt).Scan(&liveMirror, &custody))
+	require.True(t, liveMirror)
+	require.False(t, custody)
+	require.NoError(t, engine.ReconcileBinding(ctx, f.bindings[1]))
+	f.native(t, ctx, 0, id, false)
+	f.native(t, ctx, 1, id, true)
+	f.native(t, ctx, 0, retainedID, true)
 }
 
 func TestBindingMirrorLocalityAbsentOwnerFailsBeforeEntry(t *testing.T) {
