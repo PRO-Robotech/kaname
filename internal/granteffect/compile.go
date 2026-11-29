@@ -26,10 +26,13 @@ type Compiler struct {
 	facts            *catalog.Facts
 	identity         grantcoverage.Identity
 	derivations      []authzmodel.EffectDerivation
+	derivationIndex  map[derivationSource][]int
 	authored         map[string]map[string]bool
 	parents          map[string][]authzmodel.EffectHop
 	modelObligations []Obligation
 }
+
+type derivationSource struct{ objectType, relation string }
 
 func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 func New(modelSource string, halves catalog.Halves) (*Compiler, error) {
@@ -111,6 +114,13 @@ func New(modelSource string, halves catalog.Halves) (*Compiler, error) {
 			}
 			c.derivations = append(c.derivations, ds...)
 		}
+	}
+	// Keep the canonical order and multiplicity of all admitted derivations.
+	// The reverse lookup lets each binding compiler visit only its source rows.
+	c.derivationIndex = make(map[derivationSource][]int)
+	for i, d := range c.derivations {
+		source := derivationSource{d.SourceType, d.SourceRelation}
+		c.derivationIndex[source] = append(c.derivationIndex[source], i)
 	}
 	return c, nil
 }

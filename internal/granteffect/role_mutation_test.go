@@ -9,6 +9,9 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/manifest"
+	"github.com/PRO-Robotech/kaname/internal/modelcompose"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -147,4 +150,58 @@ func TestRoleMutationSelectorSpecializesCanonicalWildcard(t *testing.T) {
 	require.Empty(t, suppressed.After.Effects())
 	b.Role.Rules = domain.Rules{{Module: "iam", Resources: []string{"*"}, Verbs: []string{"list"}}}
 	require.False(t, create.Binding(b, b.Role, b.CapabilityVersion).After.Complete())
+}
+
+func TestRoleMutationProofBudgetIgnoresUnrelatedDerivations(t *testing.T) {
+	raw, err := publicreadfixture.Read("registry.delegation-fixture.yaml")
+	require.NoError(t, err)
+	raw, err = publicreadfixture.WithWrites(raw)
+	require.NoError(t, err)
+	module, err := manifest.Load(raw)
+	require.NoError(t, err)
+	model, report, err := modelcompose.Compose(authzmodel.DSL, []*manifest.Manifest{module})
+	require.NoError(t, err)
+	halves := catalog.Halves{Live: catalog.Rows{
+		Modules:   []string{"iam"},
+		Resources: []catalog.ResourceRow{{Module: "iam", Resource: "role", ObjectType: "iam_role"}},
+		Verbs: []catalog.VerbRow{
+			{Module: "iam", Resource: "role", Verb: "list", PerObject: true},
+			{Module: "iam", Resource: "role", Verb: "update", PerObject: true},
+		},
+	}}
+	bundle, err := NewBundle(t.Context(), model, halves, ProjectorVersion, report.KeyTerms...)
+	require.NoError(t, err)
+	before := domain.Role{ID: "rol-focal", AccountID: "acc-a", Rules: domain.Rules{
+		{Module: "iam", Resources: []string{"role"}, Verbs: []string{"list"}},
+	}}
+	after := before
+	after.Rules = domain.Rules{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"list", "update"}}}
+	image, err := bundle.PrepareRoleSelectorMutation(&before, after)
+	require.NoError(t, err)
+
+	// The account fence boundary test has up to 256 holders. Each holder is
+	// evaluated for both the whole grant and its effect on the edited role.
+	const carriers = 256
+	work := NewProofBudget()
+	for _, recipient := range []domain.Subject{
+		{Type: domain.SubjectTypeServiceAccount, ID: "sva-recipient"},
+		{Type: domain.SubjectTypeGroup, ID: "grp-recipient"},
+	} {
+		oldBinding := Binding{SourceID: "acb-held", Role: before,
+			Scope: domain.ScopeAnchor{Type: "account", ID: "acc-a"}, Target: domain.AccessTarget{AllInScope: true},
+			Recipient: recipient, Subjects: []domain.Subject{recipient}}
+		nextBinding := oldBinding
+		nextBinding.Role, nextBinding.CapabilityVersion = after, 1
+		focal := image.Binding(oldBinding, after, nextBinding.CapabilityVersion)
+		// One bookkeeping step each for the full and focal OLD/NEW pairs.
+		carrierSteps := 2
+		for _, effects := range []Set{bundle.Compile(oldBinding), bundle.Compile(nextBinding), focal.Before, focal.After} {
+			require.True(t, effects.Complete(), "%v", effects.Obligations())
+			require.NotEmpty(t, effects.Effects())
+			_, _, steps := effects.Cost()
+			carrierSteps += steps
+		}
+		t.Logf("%s compilation cost per carrier: %d steps", recipient.Type, carrierSteps)
+		require.True(t, work.Charge(carrierSteps*carriers/2), "compilation exceeds the shared mutation budget")
+	}
 }

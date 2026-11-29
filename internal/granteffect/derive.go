@@ -18,18 +18,15 @@ func (c *Compiler) derive(s *Set, typ, rel string, region []Constraint, conditio
 	if s.limited {
 		return
 	}
-	found := false
-	for _, d := range c.derivations {
+	matches := c.derivationIndex[derivationSource{typ, rel}]
+	for _, i := range matches {
 		s.steps++
 		if s.steps > MaxSteps {
 			s.limited = true
 			s.obligations = append(s.obligations, Obligation{"work_limit", "reverse derivation", p})
 			return
 		}
-		if d.SourceType != typ || d.SourceRelation != rel {
-			continue
-		}
-		found = true
+		d := c.derivations[i]
 		constraints := cloneConstraints(region)
 		for i := range constraints {
 			constraints[i].Path = append(append([]authzmodel.EffectHop(nil), d.Path...), constraints[i].Path...)
@@ -47,7 +44,7 @@ func (c *Compiler) derive(s *Set, typ, rel string, region []Constraint, conditio
 			c.append(s, Effect{Kind: ScopeAdmin, Type: d.ObjectType, Constraints: constraints, Condition: condition, Provenance: ep})
 		}
 	}
-	if !found {
+	if len(matches) == 0 {
 		s.obligations = append(s.obligations, Obligation{"emitted_relation", typ + "." + rel, p})
 	}
 }
