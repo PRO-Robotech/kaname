@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -39,8 +40,13 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 
 	accessbindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
+	"github.com/PRO-Robotech/kaname/internal/manifest"
+	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
@@ -79,6 +85,57 @@ func newURXWorld(t *testing.T) *urxWorld {
 	require.NoError(t, err, "мир У: структурные факты аккаунта и проекта")
 	w.rewire()
 	return w
+}
+
+func newURXRegistryRemovalWorld(t *testing.T) *urxWorld {
+	t.Helper()
+	w := newURXWorld(t)
+	// Use the process model installed by TestMain and the catalog after delivery.
+	doc, err := atcProbemodDoc()
+	require.NoError(t, err)
+	m, err := manifest.Load(doc)
+	require.NoError(t, err)
+	model, report, err := modelcompose.Compose(authzmodel.DSL, []*manifest.Manifest{m})
+	require.NoError(t, err)
+	halves, err := kanamepg.NewCatalogRepo(w.pool).ReadCatalogHalves(w.ctx)
+	require.NoError(t, err)
+	bundle, err := granteffect.NewBundle(w.ctx, model, halves, granteffect.ProjectorVersion, report.KeyTerms...)
+	require.NoError(t, err)
+	require.NoError(t, w.repo.PrepareAuthorityBundle(w.ctx, bundle))
+
+	runtime := fbOpenAuthorityLogin(t, w.ctx, w.pool, "")
+	repo := kanamepg.New(runtime, nil)
+	handoff, err := repo.LoadAuthorityBundle(w.ctx, model, report.KeyTerms...)
+	require.NoError(t, err)
+	require.Equal(t, bundle.Identity(), handoff.Identity())
+	participant, err := kanamepg.NewResourceObjectParticipant(w.ctx, repo, handoff)
+	require.NoError(t, err)
+	removal, err := participant.NewObjectReconciler(nil)
+	require.NoError(t, err)
+	w.reg.WithObjectReconciler(&urxRegistryRemovalReconciler{Reconciler: w.rec, removal: removal, t: t}, nil)
+	return w
+}
+
+// The forward passes still use the fixture's existing reconciler and barriers.
+type urxRegistryRemovalReconciler struct {
+	*reconcile.Reconciler
+	removal *reconcile.Reconciler
+	t       *testing.T
+}
+
+func (r *urxRegistryRemovalReconciler) ReconcileRegistryRemoval(ctx context.Context, objectType, objectID string) error {
+	err := r.removal.ReconcileRegistryRemoval(ctx, objectType, objectID)
+	if err != nil {
+		// Unregister has already committed and does not surface this error.
+		// Report SQLSTATE without logging SQL parameters or database messages.
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			r.t.Errorf("post-commit Registry removal failed (SQLSTATE %s)", pgErr.Code)
+		} else {
+			r.t.Errorf("post-commit Registry removal failed (%T)", err)
+		}
+	}
+	return err
 }
 
 // rewire — обработчик выдач с чтениями и отзывом поверх ТЕКУЩЕГО каталожного факта

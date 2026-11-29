@@ -187,7 +187,7 @@ func (w *urxWorld) scopeFixture(base int) (key, binding string) {
 // Ветвь области: проход создания выдачи прочитал объекты области, в паузу снята
 // регистрация ключа — члена по снятому ключу нет.
 func TestUnregisterVsMirrorRead_ScopeHeldPassLeavesNoMember(t *testing.T) {
-	w := newURXWorld(t)
+	w := newURXRegistryRemovalWorld(t)
 	key, id := w.scopeFixture(9500)
 	hold, rec := w.heldRec()
 	reached, finished, release := hold.arm(branchScope, key)
@@ -217,7 +217,7 @@ func TestUnregisterVsMirrorRead_ScopeTwinWritesMember(t *testing.T) {
 // снятие регистрации идёт в эту паузу — оно не завершается раньше прохода, и его
 // пост-фиксационный проход снимает записанное.
 func TestUnregisterVsMirrorRead_ScopeWritingPassOutlivedByUnregister(t *testing.T) {
-	w := newURXWorld(t)
+	w := newURXRegistryRemovalWorld(t)
 	key, id := w.scopeFixture(9520)
 	hold := &forwardHold{TxRunner: kanamepg.NewReconcileAdapter(w.pool, catalog.Fixed{F: w.facts})}
 	rec := reconcile.New(hold, nil, catalog.Fixed{F: w.facts})
@@ -268,7 +268,7 @@ func (w *urxWorld) labelsFixture(base int) (key, binding string) {
 // Ветвь меток: проход прочитал объекты по меткам, в паузу снята регистрация
 // ключа — члена по снятому ключу нет.
 func TestUnregisterVsMirrorRead_LabelsHeldPassLeavesNoMember(t *testing.T) {
-	w := newURXWorld(t)
+	w := newURXRegistryRemovalWorld(t)
 	key, id := w.labelsFixture(9530)
 	hold, rec := w.heldRec()
 	reached, finished, release := hold.arm(branchLabels, key)
@@ -377,7 +377,7 @@ func TestUnregisterVsMirrorRead_AncestorsTwinWritesMember(t *testing.T) {
 // (40P01). Исход — как у последовательного выполнения: роль не называет ключ,
 // члена и факта по снятому ключу нет.
 func TestUnregisterVsMirrorRead_RoleNamingKeyAndScopeNoDeadlock(t *testing.T) {
-	w := newURXWorld(t)
+	w := newURXRegistryRemovalWorld(t)
 	key := raceKey(9570, 0)
 	w.registerRegistry(key)
 	role := w.seedRole("uo_scope_and_name", domain.Rules{
