@@ -33,16 +33,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/PRO-Robotech/corelib/pgtest"
 )
 
 func TestSixWithdrawnKinds_LeaveTheAccountingAndTheThreeLiveOnesStay(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer db.Close()
+	db := openMigratedIAM(t)
 
 	// Снятые — те, у кого списывающего триггера не было ни одного.
 	withdrawn := []string{

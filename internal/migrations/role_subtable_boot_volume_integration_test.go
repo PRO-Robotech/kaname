@@ -44,43 +44,27 @@ package migrations_test
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"sort"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 )
 
 // roleSubtables — три подтаблицы роли, чьё молчание и есть предмет пробы.
 var roleSubtables = []string{"role_verb", "role_rule_ref", "role_rule_selectors"}
 
-// freshIamPool — своя база с целиком накатанной цепью миграций и пул к ней.
-//
-// Пул, а не `*sql.DB`: полосы подъёма принимают `*pgxpool.Pool`. Цепь катается
-// здесь, потому что шаблон этого пакета ПУСТ намеренно (страж сноса ходит по
-// цепи сам) — взять мигрированную базу из шаблона тут нечем.
+// freshIamPool opens a pool on an isolated copy of the current schema.
 func freshIamPool(t *testing.T, ctx context.Context) *pgxpool.Pool {
 	t.Helper()
-	dsn := pgtest.NewEmptyDB(t)
-
-	db, err := sql.Open("pgx", dsn)
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
-	goose.SetLogger(goose.NopLogger())
-	require.NoError(t, goose.Up(db, "."), "цепь миграций обязана накатиться целиком")
-
+	dsn := pgtest.NewDB(t)
 	pool, err := pgxpool.New(ctx, dsn)
 	require.NoError(t, err)
 	pgtest.ClosePoolAtEnd(t, pool)

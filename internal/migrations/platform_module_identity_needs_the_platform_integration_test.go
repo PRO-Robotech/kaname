@@ -41,7 +41,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/corelib/platformmodules"
 )
 
@@ -78,7 +77,7 @@ func TestPlatformModuleIdentitiesNeedThePlatform(t *testing.T) {
 	if testing.Short() {
 		t.Skip("нужен Postgres: вердикт даёт ПРОГОН цепочки в пустую базу, а не разбор SQL")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
+	db := openMigratedIAM(t)
 
 	owners := moduleIdentityNames()
 	census := readStandaloneIdentities(t, db, owners)
@@ -115,7 +114,7 @@ func TestPlatformModuleIdentitiesLeaveNothingBehind(t *testing.T) {
 	if testing.Short() {
 		t.Skip("нужен Postgres: вердикт даёт ПРОГОН цепочки в пустую базу")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
+	db := openMigratedIAM(t)
 	owners := moduleIdentityNames()
 
 	ids := moduleIdentityIDs(t, db, owners)

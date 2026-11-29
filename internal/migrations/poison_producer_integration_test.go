@@ -70,15 +70,10 @@ package migrations_test
 
 import (
 	"context"
-	"database/sql"
 	"strings"
 	"testing"
 
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
-
-	"github.com/PRO-Robotech/corelib/pgtest"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 // poisonCase — одна негодная форма строки вместе с ОСНОВАНИЕМ, по которому она
@@ -104,14 +99,7 @@ func TestIntegration_UndecodableRowCannotBeWritten(t *testing.T) {
 		t.Skip("skipping integration test (requires Docker)")
 	}
 	ctx := context.Background()
-	db, err := sql.Open("pgx", pgtest.NewEmptyDB(t))
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
-	goose.SetLogger(goose.NopLogger())
-	require.NoError(t, goose.Up(db, "."), "цепь миграций обязана накатиться целиком")
+	db := openMigratedIAM(t)
 
 	cases := []poisonCase{
 		// ---- subject_change_outbox ------------------------------------------

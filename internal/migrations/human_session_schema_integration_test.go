@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
-	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/assurance"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
 )
@@ -31,7 +30,7 @@ func hsDB(t *testing.T) *sql.DB {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	return upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
+	return openMigratedIAM(t)
 }
 
 func hsSeedPerson(t *testing.T, db *sql.DB, tag string) string {
