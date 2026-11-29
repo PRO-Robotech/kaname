@@ -104,7 +104,41 @@ CROSS JOIN pg_catalog.pg_roles seat WHERE current_user=session_user AND runtime.
 	return e, nil
 }
 
+// Pin both owner closures before calling the readiness function. The
+// publication and each exact approval are checked again by the SQL command.
+const moduleSeedExecutionReadinessSQL = `
+WITH expected(signature,digest,volatility,result,argument_names) AS (VALUES
+ ('kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)',
+  '470859abddb1c9dccbec4a4aac2ac8382b1453414fe4764326a1781a3d6a8027','s','boolean',
+  ARRAY['p_runtime','p_runtime_name','p_writer_contract','p_model','p_catalog','p_projector','p_publication_revision','p_publication_digest']),
+ ('kaname.authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)',
+  '8fa103a976f44e6bfa93c14e6f1bab2be176e1b1a21502b091483867b256fb1b','v','jsonb',
+  ARRAY['p_module','p_selection','p_document_revision','p_document_digest','p_raw_digest','p_effect_digest','p_action_wire',
+        'p_writer_contract','p_model','p_catalog','p_projector','p_publication_revision','p_publication_digest'])
+)
+SELECT current_user=session_user AND NOT EXISTS (
+ SELECT FROM expected e WHERE NOT EXISTS (
+  SELECT FROM pg_catalog.pg_proc p
+  JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace AND n.nspowner=p.proowner
+  JOIN pg_catalog.pg_language l ON l.oid=p.prolang AND l.lanname='plpgsql'
+  WHERE n.nspname='kaname' AND p.oid=to_regprocedure(e.signature) AND p.prokind='f'
+   AND p.prosecdef AND p.provolatile::text=e.volatility AND p.prorettype=to_regtype(e.result)
+   AND p.proparallel='u' AND NOT (p.proretset OR p.proisstrict OR p.proleakproof)
+   AND p.proargnames=e.argument_names AND p.proargmodes IS NULL AND p.proallargtypes IS NULL
+   AND p.pronargdefaults=0 AND p.provariadic=0 AND p.prosupport=0 AND p.probin IS NULL AND p.prosqlbody IS NULL
+   AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+   AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=e.digest AND has_function_privilege(p.oid,'EXECUTE')
+   AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc s WHERE s.pronamespace=n.oid AND s.proname=p.proname AND s.oid<>p.oid)
+   AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+    WHERE a.grantee<>p.proowner AND (a.grantee<>current_user::regrole OR a.grantor<>p.proowner
+     OR a.is_grantable OR a.privilege_type<>'EXECUTE'))
+ )
+)`
+
 func (e *ModuleSeedExecutor) verifyAdmission(ctx context.Context, tx pgx.Tx) error {
+	if err := requireCredentialWriterProof(ctx, tx, moduleSeedExecutionReadinessSQL); err != nil {
+		return err
+	}
 	const ready = `SELECT current_user=session_user AND EXISTS (
  SELECT FROM pg_catalog.pg_roles seat WHERE seat.rolname=session_user AND seat.rolname::text=$9::text AND seat.oid=$10::oid)
  AND kaname.authority_module_seed_execute_ready_v1($1::oid,$2::text,$3::integer,$4::text,$5::text,$6::text,$7::bigint,$8::text) IS TRUE`

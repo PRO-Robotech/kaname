@@ -50,7 +50,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"authority_protocol_row_guard", "ba84402024dd09c92d92183ebcdad94d60cff44406505211b02a2e8507e75291", "v"},
 		{"authority_protocol_row_scopes", "e45ac0e22f60f4dfee2d813f29a43a63d9859dc2c3551a3f4eeacf1103ee5d1d", "s"},
 		{"authority_protocol_row_scopes_before_binding", "635a0ee4afa8490d61d3023caa6e15c5fc57f244e2ae4b66a2466b1714062f63", "s"},
-		{"authority_protocol_statement_guard", "1d9268019040c219beed3b917b68952044da1cd5979a9f97aa546cf621f3b3db", "v"},
+		{"authority_protocol_statement_guard", "56cd88c55faf299b1409b9e5fee7c947f23ed5fa9e482216fe653bdcb23e3c8c", "v"},
 	} {
 		var source, language, volatility, settings string
 		var definer bool
@@ -74,6 +74,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		name, digest, volatility, settings string
 		definer                            bool
 	}{
+		{"_authority_module_seed_statement_v1", "32b09974ff0356366fc82ab8408b5446cf6fee8792e5d33538c45e22b52b0442", "v", "search_path=pg_catalog,pg_temp", false},
 		{"_authority_protocol_attestation_v1_body", "2c6a618c91d3b7fff8a5e23734d8d7815d6c38cb9b82adacd2e472202584fc54", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_compare_legacy_write_allowed_v2", "03256f78ee7927bdaf33de3e3253638159353d55866f315ab0517f5e3f0ecbcc", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_producer_resource_v2", "253224c60e5e78f0c262098f431f96b70000b84d5c184b71f7e00e0a674f0491", "v", "search_path=pg_catalog,pg_temp", true},

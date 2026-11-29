@@ -88,13 +88,15 @@ func (p *RolePolicyWriters) verifyGroupCreation(ctx context.Context, staged bool
 const groupCreationReadinessSQL = `
 WITH abi AS (
     SELECT to_regprocedure('kaname.authority_group_create_gen1_enter_v1(text,text,text,text,text,text,text,jsonb,oid,text)') IS NOT NULL AS gen1,
-        to_regprocedure('kaname._authority_group_create_insert_origin_v1()') IS NOT NULL AS access_labels
+        to_regprocedure('kaname._authority_group_create_insert_origin_v1()') IS NOT NULL AS access_labels,
+        to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL AS signed_module_seed
 ),
 expected(signature,sha,definer,vol,result,exposed) AS(VALUES
     ('kaname.authority_group_create_ready_v1(oid,text)','cbd8e8e690ab765c5a589bbb1a56b17b26905efceeb8e903db0db10b878bc40d',true,'s','boolean',true),
     ('kaname.authority_group_create_apply_v1(timestamptz,integer,integer,oid,text)','f47321172ec9a23f795d10447298c9d9266e86707ea46e84f81dd7a02e53bebd',true,'v','jsonb',true),
     ('kaname.authority_group_create_prewait_v1(jsonb,text,text,text,integer,integer,oid,text)','d54fdd584260904f2ca216a2e260ef53df42bdef57ce6ebf8c04568118e9e03f',true,'v','jsonb',true),
     ('kaname._authority_group_create_surface_v1(oid)',CASE
+        WHEN (SELECT signed_module_seed FROM abi) THEN 'ac13d4db9963d5fdd46b913736e57d3dea5ad6d27f57d519c4e7d5eb5b4fc06f'
         WHEN (SELECT access_labels FROM abi) THEN '7b9626c45c5288b1ff12628fc78a895116f1593e7e21e7b97b1ae6ff4496d949'
         WHEN (SELECT gen1 FROM abi) THEN 'cf3fadd9a24152109c3aa6c21c28294a7a0bb40a28fc70ebd4e8330a61e86f0f'
         ELSE '9f7162c19f91b2ff54752fb3464ecb8c85449ff966082798f7fab465862a5479' END,false,'s','boolean',false),

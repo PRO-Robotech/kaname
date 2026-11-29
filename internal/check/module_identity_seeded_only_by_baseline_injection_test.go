@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 const (
@@ -229,5 +230,38 @@ func TestSeededServiceAccountsReadDOAndDoNotFoldUnprovenRoutine(t *testing.T) {
 	}
 	if len(unknown) != 1 || touched != 3 {
 		t.Fatalf("unknown=%v touched=%d, want one unproved write and three inspected writes", unknown, touched)
+	}
+}
+
+func TestRegistryDeliveryModuleSeedRequiresItsExactRuntimeOrigin(t *testing.T) {
+	t.Parallel()
+
+	raw, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := string(raw)
+	fold := func(source string) []string {
+		_, unknown, _ := check.FoldSeededServiceAccounts(
+			[]string{migrations.RegistryDeliveryFile}, map[string]string{migrations.RegistryDeliveryFile: source},
+		)
+		return unknown
+	}
+	if unknown := fold(original); len(unknown) != 0 {
+		t.Fatalf("approved runtime writer reported as migration seed: %v", unknown)
+	}
+	for name, change := range map[string][2]string{
+		"migration call":       {"-- +goose Down", "SELECT kaname._authority_module_seed_materialize_v1();\n-- +goose Down"},
+		"changed materializer": {"SET description=new_image->>'description'", "SET description='unapproved'"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			injected := strings.Replace(original, change[0], change[1], 1)
+			if injected == original {
+				t.Fatal("injection did not change the delivery")
+			}
+			if unknown := fold(injected); len(unknown) < 2 {
+				t.Fatalf("the ServiceAccount insert and update must both lose their runtime origin: %v", unknown)
+			}
+		})
 	}
 }

@@ -22,6 +22,7 @@ package check
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/PRO-Robotech/kaname/internal/migrations"
@@ -74,7 +75,7 @@ func FoldSeededServiceAccounts(ordered []string, bodies map[string]string) (
 		// нет ни в одном развёрнутом дереве, посевом не являются.
 		code := migrations.MigrationUpText(bodies[name])
 		toks := sqlTokens(code)
-		runtime := -1
+		var runtime []int
 		if name == migrations.RegistryDeliveryFile {
 			runtime = registryDeliveryServiceAccountRuntime(code, toks)
 		}
@@ -121,7 +122,7 @@ func FoldSeededServiceAccounts(ordered []string, bodies map[string]string) (
 	return alive, unknownForms, stmtsTouched
 }
 
-func walkSeededServiceAccountWrites(src string, toks []sqlTok, offset, depth, runtime int, executable bool, visit func(string, bool)) {
+func walkSeededServiceAccountWrites(src string, toks []sqlTok, offset, depth int, runtime []int, executable bool, visit func(string, bool)) {
 	for i, tok := range toks {
 		if tok.kind == sqlTokString {
 			for ri, text := range tok.readings {
@@ -160,7 +161,7 @@ func walkSeededServiceAccountWrites(src string, toks []sqlTok, offset, depth, ru
 			}
 		}
 		stmt := src[tok.at:end]
-		if (offset < 0 || offset+tok.at != runtime) && seededServiceAccountWrite(stmt) {
+		if (offset < 0 || !slices.Contains(runtime, offset+tok.at)) && seededServiceAccountWrite(stmt) {
 			visit(stmt, executable)
 		}
 	}
