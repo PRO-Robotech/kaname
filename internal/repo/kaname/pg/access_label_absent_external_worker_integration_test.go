@@ -13,7 +13,8 @@ import (
 )
 
 func TestResourceObjectAbsentExternalGeneration(t *testing.T) {
-	f := newResourcePublicFixture(t, 1)
+	f := newResourcePublicFixtureWithRegistrationGrant(t, 1)
+	uc := f.uc.RequireSignedResourceDecisions()
 	r := f.r
 	const root = "absent-generation-retired"
 	const other = "absent-generation-unregistered"
@@ -25,8 +26,8 @@ func TestResourceObjectAbsentExternalGeneration(t *testing.T) {
 	retire := func(scene int, id string) {
 		t.Helper()
 		req := f.request(scene, id, version)
-		require.NoError(t, f.uc.Register(f.ctx, req))
-		require.NoError(t, f.uc.Unregister(f.ctx, &iamv1.UnregisterResourceRequest{
+		require.NoError(t, uc.Register(f.ctx, req))
+		require.NoError(t, uc.Unregister(f.ctx, &iamv1.UnregisterResourceRequest{
 			SubjectId: req.SubjectId, Relation: req.Relation, Object: req.Object,
 			SourceVersion: timestamppb.New(version.Add(time.Second)),
 		}))

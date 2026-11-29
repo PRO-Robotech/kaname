@@ -56,6 +56,16 @@ func newResourcePublicFixture(t *testing.T, maxConns int32) resourcePublicFixtur
 
 func newResourcePublicFixtureWithNames(t *testing.T, maxConns int32, names [2][]string) resourcePublicFixture {
 	t.Helper()
+	return setupResourcePublicFixture(t, maxConns, names, false)
+}
+
+func newResourcePublicFixtureWithRegistrationGrant(t *testing.T, maxConns int32) resourcePublicFixture {
+	t.Helper()
+	return setupResourcePublicFixture(t, maxConns, [2][]string{}, true)
+}
+
+func setupResourcePublicFixture(t *testing.T, maxConns int32, names [2][]string, registrationGrant bool) resourcePublicFixture {
+	t.Helper()
 	r := writerProtocolRig(t)
 	cfg := r.runtime.Config()
 	cfg.MaxConns = maxConns
@@ -108,6 +118,11 @@ func newResourcePublicFixtureWithNames(t *testing.T, maxConns int32, names [2][]
 		require.NoError(t, e)
 		require.NoError(t, writer.Commit(r.ctx))
 	}
+	if registrationGrant {
+		for _, scene := range f.scenes {
+			seedResourceParticipantGrant(t, r, scene, source, "vpc", domain.ScopeAccount)
+		}
+	}
 	require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
 	f.gate = authzguard.NewRelationWriteGate(delegationNativeDoor{r}).WithModuleRoster(f.roster)
 	f.ctx = grpcsrv.WithCertIdentityIn(r.ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/kacho-vpc", true)
@@ -116,6 +131,11 @@ func newResourcePublicFixtureWithNames(t *testing.T, maxConns int32, names [2][]
 	}
 	runner, err := kanamepg.NewResourceDecisionRunner(r.ctx, r.repo, r.bundle, f.gate)
 	require.NoError(t, err)
+	if registrationGrant {
+		executor, _, _ := roleActorFiniteLogin(t, r)
+		runner, err = runner.WithGen1PublicationExecutor(r.ctx, kanamepg.New(executor, nil))
+		require.NoError(t, err)
+	}
 	logger := slog.New(slog.NewTextHandler(resourcePublicLogWriter{t: t}, &slog.HandlerOptions{
 		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
 			if err, ok := attr.Value.Any().(error); ok {
