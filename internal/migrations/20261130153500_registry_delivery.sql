@@ -77197,6 +77197,200 @@ END;
 $acl$;
 -- +goose StatementEnd
 
+-- #1043 module seed grant effects
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+-- Resolve the natural key before deriving a new binding ID. An incumbent
+-- binding can retain the hash of the cluster's former spelling.
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_grant_plan_v1(p_approval_id uuid,p_subjects jsonb) RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $plan$
+DECLARE
+    approval kaname.authority_module_seed_approval%ROWTYPE;
+    action jsonb;
+    action_ordinal bigint;
+    kind text;
+    subject_kind text;
+    subject_name text;
+    subject_account text;
+    subject_image jsonb;
+    subject_id text;
+    fga_user text;
+    role_name text;
+    role_row_id text;
+    granted_relation text;
+    binding_id text;
+    binding_key text;
+    binding_image jsonb;
+    child_image jsonb;
+    tuple_image jsonb;
+    fact_image jsonb;
+    actual jsonb;
+    held_count integer;
+    seen jsonb:='{}';
+    effects jsonb:='[]';
+BEGIN
+    PERFORM kaname.authority_protocol_require_owner();
+    IF current_setting('transaction_isolation')<>'read committed'
+       OR NOT EXISTS (SELECT FROM pg_catalog.pg_locks l
+           WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND l.granted
+             AND l.database=(SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname=current_database())
+             AND l.classid=1262569283::oid AND l.objid=0::oid AND l.objsubid=2 AND l.mode='ExclusiveLock') THEN
+        RAISE EXCEPTION 'module seed grant compilation requires the global authority barrier' USING ERRCODE='42501';
+    END IF;
+    SELECT a.* INTO STRICT approval FROM ONLY kaname.authority_module_seed_approval a
+    WHERE a.approval_id=p_approval_id FOR SHARE OF a NOWAIT;
+    IF approval.role_witness IS DISTINCT FROM kaname._authority_module_seed_role_witness_v1(
+        approval.module,approval.actions,approval.model_id,approval.catalog_id,approval.projector_version) THEN
+        RAISE EXCEPTION 'module seed owner role witness differs from the current role projection' USING ERRCODE='P1036';
+    END IF;
+    PERFORM FROM ONLY kaname.clusters c WHERE c.id='cluster_root' FOR SHARE OF c NOWAIT;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'module seed cluster anchor is unavailable' USING ERRCODE='P1036';
+    END IF;
+
+    FOR action,action_ordinal IN
+        SELECT value,ordinality FROM jsonb_array_elements(approval.actions) WITH ORDINALITY
+        WHERE value->>'kind' IN ('grant_role','grant_relation')
+    LOOP
+        kind:=action->>'kind';
+        IF (action->>'scope_kind',action->>'scope_id') IS DISTINCT FROM ('cluster'::text,'cluster_root'::text)
+            OR action->>'subject_kind' NOT IN ('group','serviceAccount') THEN
+            RAISE EXCEPTION 'module seed grant is outside its cluster anchor or subject types' USING ERRCODE='42501';
+        END IF;
+        subject_kind:=CASE action->>'subject_kind' WHEN 'group' THEN 'group' ELSE 'service_account' END;
+        subject_account:=kaname._authority_module_seed_account_v1(action->>'subject_account');
+        subject_name:=action->>'subject_name';
+        SELECT count(j.image),min(j.image::text)::jsonb INTO held_count,subject_image
+        FROM unnest(kaname._authority_module_seed_spellings_v1(subject_kind,subject_name)) n(name)
+        CROSS JOIN LATERAL (SELECT p_subjects->(jsonb_build_array(subject_kind,subject_account,n.name)::text) image) j
+        WHERE j.image IS NOT NULL;
+        IF held_count<>1 THEN
+            RAISE EXCEPTION 'module seed grant requires one subject declared in this approval' USING ERRCODE='42501';
+        END IF;
+        subject_id:=subject_image->>'id';
+        fga_user:=subject_kind||':'||subject_id||CASE WHEN subject_kind='group' THEN '#member' ELSE '' END;
+        role_name:=action->>'role_id';
+        role_row_id:=NULL;
+        granted_relation:=coalesce(action->>'granted_relation','');
+        IF kind='grant_role' THEN
+            role_row_id:=approval.role_witness->role_name->>'id';
+            IF nullif(role_row_id,'') IS NULL OR split_part(role_name,'.',1) IS DISTINCT FROM approval.module THEN
+                RAISE EXCEPTION 'module seed grant role is absent from the current owner role witness' USING ERRCODE='P1036';
+            END IF;
+        ELSIF granted_relation NOT IN ('system_viewer','fga_writer') THEN
+            RAISE EXCEPTION 'module seed grant relation is outside the signed policy' USING ERRCODE='42501';
+        END IF;
+
+        binding_key:=jsonb_build_array(fga_user,role_row_id,granted_relation)::text;
+        IF seen ? binding_key THEN
+            CONTINUE;
+        END IF;
+        seen:=jsonb_set(seen,ARRAY[binding_key],'true'::jsonb,true);
+        SELECT count(*),min(hit.image::text)::jsonb INTO held_count,binding_image
+        FROM (
+            SELECT to_jsonb(b) image FROM ONLY kaname.access_bindings b
+            WHERE (b.subject_type,b.subject_id,b.resource_type,b.resource_id)=(subject_kind,subject_id,'cluster','cluster_root')
+                AND b.revoked_at IS NULL AND b.granted_relation=coalesce(action->>'granted_relation','')
+                AND b.role_id IS NOT DISTINCT FROM role_row_id
+            LIMIT 2 FOR UPDATE OF b NOWAIT
+        ) hit;
+        IF held_count>1 THEN
+            RAISE EXCEPTION 'module seed natural grant key is ambiguous' USING ERRCODE='P1036';
+        END IF;
+        IF binding_image IS NOT NULL THEN
+            binding_id:=binding_image->>'id';
+            IF binding_image->'is_system' IS DISTINCT FROM 'true'::jsonb
+                OR binding_image->'deletion_protection' IS DISTINCT FROM 'true'::jsonb
+                OR binding_image->>'status' IS DISTINCT FROM 'ACTIVE'
+                OR binding_image->>'expires_at' IS NOT NULL
+                OR binding_image->>'granted_by_user_id' IS DISTINCT FROM ''
+                OR binding_image->'scope' IS DISTINCT FROM '1'::jsonb
+                OR binding_image->'target' IS DISTINCT FROM '{"allInScope":true}'::jsonb
+                OR binding_image->>'target_digest' IS DISTINCT FROM 'all'
+                OR binding_image->'grant_capability_version' IS DISTINCT FROM '0'::jsonb
+                OR binding_image->'access_labels' IS DISTINCT FROM '{}'::jsonb THEN
+                RAISE EXCEPTION 'module seed natural grant is occupied by a different carrier' USING ERRCODE='P1036';
+            END IF;
+        ELSE
+            binding_id:='acb'||substr(md5('system-grant:'||fga_user||':'||
+                CASE WHEN kind='grant_role' THEN 'role:'||role_name ELSE granted_relation END||':cluster:cluster_root'),1,17);
+            PERFORM FROM ONLY kaname.access_bindings b WHERE b.id=binding_id FOR UPDATE OF b NOWAIT;
+            IF FOUND THEN
+                RAISE EXCEPTION 'module seed derived grant ID is occupied by another carrier' USING ERRCODE='P1036';
+            END IF;
+        END IF;
+
+        child_image:=jsonb_build_object('binding_id',binding_id,'subject_type',subject_kind,'subject_id',subject_id,
+            'ordinal',0,'resource_type','cluster','resource_id','cluster_root');
+        tuple_image:=CASE WHEN kind='grant_relation' THEN
+            jsonb_build_object('binding_id',binding_id,'fga_user',fga_user,'relation',granted_relation,
+                'object','cluster:cluster_root','source','binding') END;
+
+        IF kind='grant_relation' THEN
+            SELECT to_jsonb(f) INTO fact_image FROM ONLY kaname.relation_fact f
+            WHERE (f.object_type,f.object_id,f.relation,f.subject)=('cluster','cluster_root',action->>'granted_relation',fga_user)
+            FOR SHARE OF f NOWAIT;
+            IF (binding_image IS NULL) IS DISTINCT FROM (fact_image IS NULL) OR (fact_image IS NOT NULL AND
+                (fact_image->>'condition_name',fact_image->'condition_params') IS DISTINCT FROM (''::text,'{}'::jsonb)) THEN
+                RAISE EXCEPTION 'module seed natural grant and its direct fact differ' USING ERRCODE='P1036';
+            END IF;
+        END IF;
+
+        IF binding_image IS NOT NULL THEN
+            SELECT count(*),min(hit.image::text)::jsonb INTO held_count,actual
+            FROM (
+                SELECT to_jsonb(s) image FROM ONLY kaname.access_binding_subjects s WHERE s.binding_id=binding_id
+                LIMIT 2 FOR SHARE OF s NOWAIT
+            ) hit;
+            IF held_count<>1 OR actual IS DISTINCT FROM child_image THEN
+                RAISE EXCEPTION 'module seed existing grant has a different subject set' USING ERRCODE='P1036';
+            END IF;
+            SELECT count(*),min(hit.image::text)::jsonb INTO held_count,actual
+            FROM (
+                SELECT to_jsonb(t) image FROM ONLY kaname.access_binding_emitted_tuples t WHERE t.binding_id=binding_id
+                LIMIT 2 FOR SHARE OF t NOWAIT
+            ) hit;
+            IF held_count>1 OR actual IS DISTINCT FROM tuple_image
+                OR EXISTS(SELECT FROM ONLY kaname.access_binding_target_members t WHERE t.binding_id=binding_id) THEN
+                RAISE EXCEPTION 'module seed existing grant has a different emitted tuple or target set' USING ERRCODE='P1036';
+            END IF;
+            CONTINUE;
+        END IF;
+
+        binding_image:=jsonb_build_object('id',binding_id,'subject_type',subject_kind,'subject_id',subject_id,
+            'role_id',role_row_id,'resource_type','cluster','resource_id','cluster_root','created_at',transaction_timestamp(),
+            'status','ACTIVE','expires_at',NULL,'granted_by_user_id','','revoked_at',NULL,'revoked_by_user_id',NULL,
+            'scope',1,'deletion_protection',true,'labels','{}'::jsonb,'access_labels','{}'::jsonb,
+            'target','{"allInScope":true}'::jsonb,'target_digest','all','granted_relation',granted_relation,'is_system',true,
+            'grant_capability_version',0);
+        effects:=effects||jsonb_build_array(jsonb_build_object('action',action_ordinal,'kind',kind,
+            'new',binding_image,'child',child_image,'tuple',tuple_image));
+    END LOOP;
+    RETURN effects;
+END;
+$plan$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $acl$
+DECLARE entry record;
+BEGIN
+    FOR entry IN
+        SELECT p.oid::regprocedure AS fn,a.grantee,r.rolname
+        FROM pg_catalog.pg_proc p
+        CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+        LEFT JOIN pg_catalog.pg_roles r ON r.oid=a.grantee
+        WHERE p.oid='kaname._authority_module_seed_grant_plan_v1(uuid,jsonb)'::regprocedure AND a.grantee<>p.proowner
+    LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s',entry.fn,
+            CASE WHEN entry.grantee=0 THEN 'PUBLIC' ELSE quote_ident(entry.rolname) END);
+    END LOOP;
+END;
+$acl$;
+-- +goose StatementEnd
+
 -- #1043 restore migration settings
 SELECT pg_catalog.set_config('check_function_bodies',
     pg_catalog.current_setting('kaname.registry_delivery_original_check_function_bodies'), true);
@@ -77245,6 +77439,12 @@ REVOKE ALL ON FUNCTION pg_temp.kaname_registry_delivery_require_drain() FROM PUB
 
 SELECT pg_catalog.set_config('lock_timeout',
     pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);
+
+-- #1043 module seed grant effects
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+DROP FUNCTION kaname._authority_module_seed_grant_plan_v1(uuid,jsonb);
 
 -- #1043 module seed subject and membership effects
 SELECT kaname.authority_protocol_require_owner();
