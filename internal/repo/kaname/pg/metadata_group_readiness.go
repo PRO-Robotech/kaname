@@ -35,14 +35,14 @@ WITH root AS (
 ), expected(signature, digest, result, argnames, definer, guarded_probe) AS (
     VALUES
         ('kaname.authority_metadata_group_access_label_ready_v1()',
-         'd34cb404f58b46ae78877e1f59acc0c48b8af1dde67cc90ef03ef585467758a8',
+         '3653f3771c71c4d8860520716bd6609b1a8fdc4e7ba5977c5a55871b99f7f753',
          'pg_catalog.bool', NULL::text[], true, false),
         ('kaname._authority_metadata_group_exports_v1(oid,boolean)',
-         'f57a9dd3f71ba48c51e8a1fcf1f1546325e5aa329232c8fea8b808fba13194b8',
+         '0629abdd9d97cdfbc737379d5cb442672937406b1588caf4e36addd62fdca083',
          'pg_catalog.regprocedure[]', ARRAY['p_runtime','p_require_private'], false, false)
     UNION ALL
     SELECT 'kaname.authority_metadata_group_access_label_ready_v2()',
-           '4784763846aec58f351bec0917e769db1a64ba15783ad0816a8c9d300860cba9',
+           '7dd98365869cb93780efefc37e0022131c38cc447feba3e6ca025d167eb23036',
            'pg_catalog.bool', NULL::text[], true, true
     FROM guarded WHERE present
 ), verified AS (
