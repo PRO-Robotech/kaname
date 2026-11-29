@@ -5,6 +5,7 @@ package check_test
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,8 +140,7 @@ func TestCensusDirectProducerRouteControls(t *testing.T) {
 		{"метод только в комментарии", "if err := w.reg.Register(nil,&api.RegisterResourceRequest{}); err != nil { panic(err) }", "/* w.reg.Register(nil,&api.RegisterResourceRequest{}) */"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			source := string(copy["fixture/world_test.go"])
 			require.Equal(t, 1, strings.Count(source, tc.old), "одно место мутации")
 			copy["fixture/world_test.go"] = []byte(strings.Replace(source, tc.old, tc.replacement, 1))
@@ -239,6 +239,10 @@ func TestCensusDirectParticipantOrdinarySQL(t *testing.T) {
 	const entry = "20261130090200_ordinary_registration_admission.sql"
 	const custody = "20261130152100_cross_project_resource_reregistration.sql"
 	const runtimeOID = "20261130152200_ordinary_registration_runtime_oid.sql"
+	producers, count, err := check.CensusDirectProducers(fixture)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.True(t, producers[directParticipantPackage])
 	for _, tc := range []struct{ name, file, old, replacement string }{
 		{"entry delegates to the wrong routine", entry, "RETURN kaname._authority_ordinary_registration_body_v1(", "RETURN kaname.other_registration("},
 		{"present only in a SQL comment", body, "INSERT INTO kaname.resource_registration_command(", "-- INSERT INTO kaname.resource_registration_command("},
@@ -256,21 +260,17 @@ func TestCensusDirectParticipantOrdinarySQL(t *testing.T) {
 			"'5ddcb4e2113b8485261005d6e7e9942ccd7fd65bd0a179dd92e736f2323761a8',\n   '5ddcb4e2113b8485261005d6e7e9942ccd7fd65bd0a179dd92e736f2323761a8',"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			producers, count, err := check.CensusDirectProducers(fixture)
-			require.NoError(t, err)
-			require.Equal(t, 1, count)
-			require.True(t, producers[directParticipantPackage])
+			copy := maps.Clone(fixture)
 			const rel = check.CensusDirectProducerMigrationPath
-			original := fixture[rel]
-			defer func() { fixture[rel] = original }()
+			original := copy[rel]
 			section := migrations.RegistryDeliveryUpSection(original, tc.file)
 			require.NotEmpty(t, section)
 			require.Equal(t, 1, bytes.Count(section, []byte(tc.old)))
 			require.Equal(t, 1, bytes.Count(original, section), "source section %s", tc.file)
 			start := bytes.Index(original, section)
 			mutated := bytes.Replace(section, []byte(tc.old), []byte(tc.replacement), 1)
-			fixture[rel] = bytes.Join([][]byte{original[:start], mutated, original[start+len(section):]}, nil)
-			producers, count, err = check.CensusDirectProducers(fixture)
+			copy[rel] = bytes.Join([][]byte{original[:start], mutated, original[start+len(section):]}, nil)
+			producers, count, err := check.CensusDirectProducers(copy)
 			require.NoError(t, err)
 			require.Zero(t, count)
 			require.Empty(t, producers)
@@ -279,8 +279,9 @@ func TestCensusDirectParticipantOrdinarySQL(t *testing.T) {
 }
 
 func TestCensusDirectProducerPreparedRowReferences(t *testing.T) {
-	corpus := directRouteCorpus(t)
 	const prepare = "internal/repo/kaname/pg/resource_registration_prepare.go"
+	fixture := directRouteFixture(directRouteCorpus(t))
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, change string
 		admitted     bool
@@ -296,9 +297,8 @@ func TestCensusDirectProducerPreparedRowReferences(t *testing.T) {
 		{"clear an independent copy", "labels := maps.Clone(prepared.row.Labels); clear(labels)", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := directRouteFixture(corpus)
-			requireDirectFixture(t, fixture)
-			source := mutateRouteFunction(t, prepare, string(fixture[prepare]), "", "prepareResourceRegistration", func(declaration string) string {
+			copy := maps.Clone(fixture)
+			source := mutateRouteFunction(t, prepare, string(copy[prepare]), "", "prepareResourceRegistration", func(declaration string) string {
 				const last = "return prepared, nil"
 				require.Equal(t, 1, strings.Count(declaration, last))
 				return strings.Replace(declaration, last, tc.change+"; "+last, 1)
@@ -306,8 +306,8 @@ func TestCensusDirectProducerPreparedRowReferences(t *testing.T) {
 			if strings.Contains(tc.change, "maps.Clone") {
 				source = strings.Replace(source, "import (", "import (\n\t\"maps\"", 1)
 			}
-			fixture[prepare] = []byte(source)
-			producers, count, err := check.CensusDirectProducers(fixture)
+			copy[prepare] = []byte(source)
+			producers, count, err := check.CensusDirectProducers(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, count)
@@ -321,7 +321,8 @@ func TestCensusDirectProducerPreparedRowReferences(t *testing.T) {
 }
 
 func TestCensusDirectProducerProductionEdges(t *testing.T) {
-	corpus := directRouteCorpus(t)
+	fixture := directRouteFixture(directRouteCorpus(t))
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct{ name, path, old, replacement string }{
 		{"prepared registration не зовёт emitter", "internal/repo/kaname/pg/resource_registration_executor.go", "NewResourceMirrorEmitter().UpsertTx(ctx,", "NewOtherEmitter().UpsertTx(ctx,"},
 		{"Register не зовёт свой helper", "internal/apps/kaname/api/internal_iam/register_resource.go", "uc.emit(ctx,", "uc.otherEmit(ctx,"},
@@ -337,8 +338,7 @@ func TestCensusDirectProducerProductionEdges(t *testing.T) {
 		{"adapter возвращает другую реализацию", "internal/repo/kaname/pg/resource_mirror_emitter.go", "return &ResourceMirrorEmitter{}", "return &OtherEmitter{}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			body := string(copy[tc.path])
 			require.Contains(t, body, tc.old)
 			copy[tc.path] = []byte(strings.ReplaceAll(body, tc.old, tc.replacement))
@@ -350,7 +350,7 @@ func TestCensusDirectProducerProductionEdges(t *testing.T) {
 	}
 	// Законная форма сохраняет identity imports и связи при смене всех локальных имён.
 	t.Run("локальные имена не являются allowlist", func(t *testing.T) {
-		copy := directRouteFixture(corpus)
+		copy := maps.Clone(fixture)
 		copy["fixture/world_test.go"] = []byte(strings.NewReplacer(
 			"app ", "iamapp ", "app.", "iamapp.", "world", "scene", "newWorld", "buildScene",
 			" reg ", " registrar ", ".reg ", ".registrar ", ".reg.", ".registrar.",
@@ -361,7 +361,7 @@ func TestCensusDirectProducerProductionEdges(t *testing.T) {
 		require.True(t, got["fixture/fixture"])
 	})
 	t.Run("RPC не получает разрешение от direct", func(t *testing.T) {
-		copy := directRouteFixture(corpus)
+		copy := maps.Clone(fixture)
 		direct, n, err := check.CensusDirectProducers(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, n)
@@ -374,8 +374,8 @@ func TestCensusDirectProducerProductionEdges(t *testing.T) {
 	})
 }
 
-// Каждый negative начинает с того же admitted lawful input, иначе F1 мог бы
-// снова сделать весь набор отрицаний бессодержательным.
+// Проверяем исходный корпус до запуска мутаций, чтобы отрицательные результаты
+// подтверждали потерю доказательства после изменения.
 func requireDirectFixture(t *testing.T, corpus map[string][]byte) {
 	t.Helper()
 	got, n, err := check.CensusDirectProducers(corpus)
@@ -385,9 +385,10 @@ func requireDirectFixture(t *testing.T, corpus map[string][]byte) {
 }
 
 func TestCensusDirectProducerDecisionConfiguration(t *testing.T) {
-	corpus := directRouteCorpus(t)
 	const uc = "internal/apps/kaname/api/internal_iam/register_resource.go"
 	const decisions = "internal/apps/kaname/api/internal_iam/resource_decision.go"
+	fixture := directRouteFixture(directRouteCorpus(t))
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, file, receiver, function, old, replacement string
 	}{
@@ -402,8 +403,7 @@ func TestCensusDirectProducerDecisionConfiguration(t *testing.T) {
 		{"выход между action и dispatch", uc, "RegisterResourceUseCase", "emit", "if decision := uc.resourceDecisionFor", "return \"\", false, false, nil; if decision := uc.resourceDecisionFor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			copy[tc.file] = []byte(mutateRouteFunction(t, tc.file, string(copy[tc.file]), tc.receiver, tc.function, func(declaration string) string {
 				require.Equal(t, 1, strings.Count(declaration, tc.old))
 				return strings.Replace(declaration, tc.old, tc.replacement, 1)
@@ -417,7 +417,8 @@ func TestCensusDirectProducerDecisionConfiguration(t *testing.T) {
 }
 
 func TestCensusDirectProducerTerminalBranches(t *testing.T) {
-	corpus := directRouteCorpus(t)
+	fixture := directRouteFixture(directRouteCorpus(t))
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, old, replacement string
 		admitted               bool
@@ -448,8 +449,7 @@ func TestCensusDirectProducerTerminalBranches(t *testing.T) {
 		{"F3 production-shaped error guard", "w := &world{}", `err := setup(); if err != nil {t.Fatalf("setup: %v",err)}; w := &world{}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			source := string(copy["fixture/world_test.go"])
 			require.Equal(t, 1, strings.Count(source, tc.old))
 			copy["fixture/world_test.go"] = []byte(strings.Replace(source, tc.old, tc.replacement, 1))
@@ -467,11 +467,12 @@ func TestCensusDirectProducerTerminalBranches(t *testing.T) {
 }
 
 func TestCensusDirectProducerWriteIntent(t *testing.T) {
-	corpus := directRouteCorpus(t)
 	const uc = "internal/apps/kaname/api/internal_iam/register_resource.go"
 	const executor = "internal/repo/kaname/pg/resource_registration_executor.go"
 	const mirror = "internal/repo/kaname/pg/resource_mirror_emitter.go"
 	const sql = "internal/repo/kaname/pg/resource_mirror/emitter.go"
+	fixture := directRouteFixture(directRouteCorpus(t))
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, file, receiver, method, old, replacement string
 		admitted                                       bool
@@ -504,8 +505,7 @@ func TestCensusDirectProducerWriteIntent(t *testing.T) {
 		{"canonical command exits before mutation", sql, "", "UpsertTx", "var outcome Outcome", "return Outcome{}, nil; var outcome Outcome", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			copy[tc.file] = []byte(mutateRouteFunction(t, tc.file, string(copy[tc.file]), tc.receiver, tc.method, func(declaration string) string {
 				require.Equal(t, 1, strings.Count(declaration, tc.old), "одна целевая позиция production source")
 				return strings.Replace(declaration, tc.old, tc.replacement, 1)
@@ -531,6 +531,8 @@ func TestCensusDirectProducerErrorBinding(t *testing.T) {
 	require.NoError(t, err)
 	require.Positive(t, count)
 	require.True(t, actual[directParticipantPackage])
+	fixture := directRouteFixture(corpus)
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, old, replacement string
 		admitted               bool
@@ -559,11 +561,11 @@ func TestCensusDirectProducerErrorBinding(t *testing.T) {
 		{"F3R2 fresh setup before constructor", "w := &world{}", `_, result := setupPair(); if result != nil {t.Fatalf("setup: %v", result)}; w := &world{}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
+			copy := maps.Clone(fixture)
 			if tc.name == "F3R2 shadow builtin error type" {
 				copy["fixture/world_test.go"] = []byte(strings.Replace(string(copy["fixture/world_test.go"]), "w := newWorld(t)", "_, result := setupPair(); if result != nil {t.Fatal(result)}; w := newWorld(t)", 1))
+				requireDirectFixture(t, copy)
 			}
-			requireDirectFixture(t, copy)
 			source := string(copy["fixture/world_test.go"])
 			require.Equal(t, 1, strings.Count(source, tc.old))
 			copy["fixture/world_test.go"] = []byte(strings.Replace(source, tc.old, tc.replacement, 1))
@@ -588,6 +590,8 @@ func TestCensusDirectProducerBooleanContinuation(t *testing.T) {
 	require.Positive(t, count)
 	require.True(t, actual[directParticipantPackage])
 	const file = "internal/apps/kaname/api/internal_iam/register_resource.go"
+	fixture := directRouteFixture(corpus)
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, prefix string
 		admitted     bool
@@ -620,8 +624,7 @@ func TestCensusDirectProducerBooleanContinuation(t *testing.T) {
 		{"F4R2 else continuation twin", "if ctx.Err() != nil {return} else {_ = 0};", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			copy[file] = []byte(mutateRouteFunction(t, file, string(copy[file]), "RegisterResourceUseCase", "emit", func(declaration string) string {
 				const target = "action := kanamerepo.ResourceDecisionUnregister"
 				require.Equal(t, 1, strings.Count(declaration, target))
@@ -649,6 +652,8 @@ func TestCensusDirectProducerConditionEvaluation(t *testing.T) {
 	require.Positive(t, count)
 	require.True(t, actual[directParticipantPackage])
 	const file = "internal/apps/kaname/api/internal_iam/register_resource.go"
+	fixture := directRouteFixture(corpus)
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, condition string
 		admitted        bool
@@ -684,8 +689,7 @@ func TestCensusDirectProducerConditionEvaluation(t *testing.T) {
 		{"F4R3 supported dynamic right or twin", "true || (ctx.Err() != nil)", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			copy[file] = []byte(mutateRouteFunction(t, file, string(copy[file]), "RegisterResourceUseCase", "emit", func(declaration string) string {
 				const target = "action := kanamerepo.ResourceDecisionUnregister"
 				require.Equal(t, 1, strings.Count(declaration, target))
