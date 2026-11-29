@@ -148,6 +148,20 @@ func TestModuleSeedExecutionPublishedCatalogProjection(t *testing.T) {
 	}
 	staged := storedApproval()
 
+	catalogMismatch := loadDelivery(strings.Replace(signedSeedDelivery, "      - {name: list, from: [super_admin]}\n", "", 1))
+	mismatchRevision, ok := catalogMismatch.Manifest.Revision()
+	require.True(t, ok)
+	require.Equal(t, revision, mismatchRevision)
+	require.NotEqual(t, plan.DocumentDigest(), catalogMismatch.Manifest.Digest())
+	refusedApproval, err := owner.StageModuleSeedApproval(ctx, catalogMismatch, kanamepg.ModuleSeedDelivered, target)
+	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+	require.Empty(t, refusedApproval)
+	var approvals int
+	require.NoError(t, r.admin.QueryRow(ctx, `SELECT count(*) FROM ONLY kaname.authority_module_seed_approval
+ WHERE module=$1`, module).Scan(&approvals))
+	require.Equal(t, 1, approvals, "a matching revision cannot approve a different catalog projection")
+	require.Equal(t, staged, storedApproval())
+
 	sibling, err := moduleseed.CompileSignedPlan(ctx, loadDelivery(signedSeedDelivery+"\n"))
 	require.NoError(t, err)
 	require.NotNil(t, sibling)
