@@ -181,7 +181,7 @@ func newAuthorityBundleCmd(opts *rootOptions) *cobra.Command {
 		root.AddCommand(cmd)
 	}
 	root.AddCommand(newFollowPublicationsCmd(opts), newRepairOrphanMirrorsCmd(opts))
-	root.AddCommand(newBootstrapPublicationCmd(opts), newStageModuleSeedCmd(opts))
+	root.AddCommand(newBootstrapPublicationCmd(opts), newStageModuleSeedCmd(opts), newApplyModuleRolesGen1Cmd(opts))
 	return root
 }
 

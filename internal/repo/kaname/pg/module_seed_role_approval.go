@@ -11,9 +11,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleroles"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
-	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
-	"github.com/PRO-Robotech/kaname/internal/manifest/roleexport"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -44,23 +42,11 @@ func moduleSeedRoleDeclarations(ctx context.Context, tx pgx.Tx, m *manifest.Mani
 	if err != nil {
 		return nil, err
 	}
-	facts, err := catalog.NewFacts(catalog.Halves{Live: rows.Live})
-	if err != nil {
-		return nil, err
-	}
 	registry, err := seed.LoadPermissionRegistry(ctx, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return nil, err
 	}
-	permissions := registry.All()
-	entries := make([]roleexport.CatalogEntry, 0, len(permissions))
-	for _, permission := range permissions {
-		entries = append(entries, roleexport.CatalogEntry{
-			FQN: permission.FQN, RequiredRelation: permission.RequiredRelation, ScopeObjectType: permission.ScopeExtractor.ObjectType,
-		})
-	}
-	actions, _ := roleexport.Attribute(entries)
-	rights, err := moduleroles.NewRightsExport(facts, actions)
+	rights, _, _, err := moduleroles.BuildCatalogRightsExport(rows.Live, registry)
 	if err != nil {
 		return nil, err
 	}

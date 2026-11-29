@@ -18,7 +18,9 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleseed"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/grantcoverage"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -36,6 +38,19 @@ type moduleSeedApprovalOptions struct {
 	publication           bool
 	expectedRevision      int64
 	expectedDigest        string
+}
+
+type moduleSeedDocuments struct {
+	own       manifest.DeliveredDocument
+	delivery  []manifest.DeliveredDocument
+	manifests []*manifest.Manifest
+}
+
+func (selected *moduleSeedApprovalOptions) registerSelectionFlags(cmd *cobra.Command) {
+	flags := cmd.Flags()
+	flags.BoolVar(&selected.gen1, "gen1", false, "Текущий Gen1 bundle в PREPARED или ACTIVE")
+	flags.BoolVar(&selected.imageOnly, "image-only", false, "Использовать только манифест образа")
+	flags.StringVar(&selected.manifestDir, "manifest-dir", "", "Использовать манифест образа и манифесты из каталога доставки")
 }
 
 func newStageModuleSeedCmd(opts *rootOptions) *cobra.Command {
@@ -59,11 +74,9 @@ func newStageModuleSeedCmd(opts *rootOptions) *cobra.Command {
 			return selected.stage(cmd, dsn)
 		},
 	}
+	selected.registerSelectionFlags(cmd)
 	flags := cmd.Flags()
-	flags.BoolVar(&selected.gen1, "gen1", false, "Текущий Gen1 bundle в PREPARED или ACTIVE")
 	flags.BoolVar(&selected.full, "full", false, "Текущий ACTIVE FULL bundle")
-	flags.BoolVar(&selected.imageOnly, "image-only", false, "Подтвердить только манифест образа")
-	flags.StringVar(&selected.manifestDir, "manifest-dir", "", "Подтвердить манифест образа и манифесты из каталога доставки")
 	flags.BoolVar(&selected.publication, "publication", false, "Связать подтверждение с активной редакцией PostgreSQL")
 	flags.Int64Var(&selected.expectedRevision, "expected-revision", 0, "При --publication требовать указанный номер редакции")
 	flags.StringVar(&selected.expectedDigest, "expected-digest", "", "При --publication требовать указанный SHA-256 digest редакции")
@@ -107,16 +120,16 @@ func moduleSeedOwnerDSN(opts *rootOptions) (string, error) {
 	return dsn, nil
 }
 
-func (selected moduleSeedApprovalOptions) stage(cmd *cobra.Command, ownerDSN string) error {
+func (selected moduleSeedApprovalOptions) loadDocuments() (moduleSeedDocuments, error) {
 	own, err := servicemanifest.Load()
 	if err != nil {
-		return err
+		return moduleSeedDocuments{}, err
 	}
 	var documents []manifest.DeliveredDocument
 	if selected.manifestDir != "" {
 		documents, err = manifest.LoadDeliveredDocuments(selected.manifestDir)
 		if err != nil {
-			return err
+			return moduleSeedDocuments{}, err
 		}
 	}
 	delivered := make([]*manifest.Manifest, 0, len(documents))
@@ -124,9 +137,19 @@ func (selected moduleSeedApprovalOptions) stage(cmd *cobra.Command, ownerDSN str
 		delivered = append(delivered, doc.Manifest)
 	}
 	if err := moduleseed.Preflight(own, delivered); err != nil {
+		return moduleSeedDocuments{}, err
+	}
+	return moduleSeedDocuments{
+		own:      manifest.DeliveredDocument{Manifest: own, Bytes: servicemanifest.Raw()},
+		delivery: documents, manifests: delivered,
+	}, nil
+}
+
+func (selected moduleSeedApprovalOptions) stage(cmd *cobra.Command, ownerDSN string) error {
+	documents, err := selected.loadDocuments()
+	if err != nil {
 		return err
 	}
-
 	ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 	defer cancel()
 	pool, err := pgxpool.New(ctx, ownerDSN)
@@ -146,17 +169,15 @@ func (selected moduleSeedApprovalOptions) stage(cmd *cobra.Command, ownerDSN str
 	}
 
 	repo := kanamepg.New(pool, nil)
-	target, err := selected.target(ctx, repo, kanamepg.NewCatalogRepo(pool), delivered)
+	target, err := selected.target(ctx, repo, kanamepg.NewCatalogRepo(pool), documents.manifests)
 	if err != nil {
 		return err
 	}
 	encoder := json.NewEncoder(cmd.OutOrStdout())
-	if err := stageModuleSeedDocument(ctx, repo, encoder, manifest.DeliveredDocument{
-		Manifest: own, Bytes: servicemanifest.Raw(),
-	}, kanamepg.ModuleSeedImageOwn, target); err != nil {
+	if err := stageModuleSeedDocument(ctx, repo, encoder, documents.own, kanamepg.ModuleSeedImageOwn, target); err != nil {
 		return err
 	}
-	for _, doc := range documents {
+	for _, doc := range documents.delivery {
 		if err := stageModuleSeedDocument(ctx, repo, encoder, doc, kanamepg.ModuleSeedDelivered, target); err != nil {
 			return err
 		}
@@ -185,35 +206,47 @@ func (selected moduleSeedApprovalOptions) target(
 		}, nil
 	}
 
-	source, report, err := modelcompose.Compose(authzmodel.DSL, delivered)
+	installed, _, err := selected.staticBundle(ctx, repo, catalogReader, delivered)
 	if err != nil {
 		return kanamepg.ModuleSeedApprovalTarget{}, err
+	}
+	writerContract := 1
+	if selected.full {
+		writerContract = 2
+	}
+	return kanamepg.ModuleSeedApprovalTarget{Identity: installed.Identity(), WriterContract: writerContract}, nil
+}
+
+func (selected moduleSeedApprovalOptions) staticBundle(
+	ctx context.Context, repo *kanamepg.Repository, catalogReader *kanamepg.CatalogRepo, delivered []*manifest.Manifest,
+) (*granteffect.Bundle, catalog.Rows, error) {
+	source, report, err := modelcompose.Compose(authzmodel.DSL, delivered)
+	if err != nil {
+		return nil, catalog.Rows{}, err
 	}
 	rows, err := catalogReader.ReadCatalogHalves(ctx)
 	if err != nil {
-		return kanamepg.ModuleSeedApprovalTarget{}, err
+		return nil, catalog.Rows{}, err
 	}
 	expected, _, err := authorityDeliveredBundle(ctx, source, report.KeyTerms, delivered, rows)
 	if err != nil {
-		return kanamepg.ModuleSeedApprovalTarget{}, err
+		return nil, catalog.Rows{}, err
 	}
 	installed, err := repo.LoadAuthorityBundle(ctx, source, report.KeyTerms...)
 	if err != nil {
-		return kanamepg.ModuleSeedApprovalTarget{}, err
+		return nil, catalog.Rows{}, err
 	}
 	if installed.Identity() != expected.Identity() {
-		return kanamepg.ModuleSeedApprovalTarget{}, kaname.ErrSemanticIdentityUnavailable
+		return nil, catalog.Rows{}, kaname.ErrSemanticIdentityUnavailable
 	}
 	if selected.full {
 		if err := repo.ValidateFullAuthorityBundle(ctx, installed); err != nil {
-			return kanamepg.ModuleSeedApprovalTarget{}, err
+			return nil, catalog.Rows{}, err
 		}
-		return kanamepg.ModuleSeedApprovalTarget{Identity: installed.Identity(), WriterContract: 2}, nil
+	} else if err := repo.ValidateStagedWriterContract(ctx); err != nil {
+		return nil, catalog.Rows{}, err
 	}
-	if err := repo.ValidateStagedWriterContract(ctx); err != nil {
-		return kanamepg.ModuleSeedApprovalTarget{}, err
-	}
-	return kanamepg.ModuleSeedApprovalTarget{Identity: installed.Identity(), WriterContract: 1}, nil
+	return installed, rows.Live, nil
 }
 
 func stageModuleSeedDocument(

@@ -23,6 +23,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/manifest/roleexport"
@@ -64,4 +66,57 @@ func NewRightsExport(facts roleexport.VerbFacts, actions []roleexport.Action) (R
 func (e catalogRightsExport) ExportRoleRules(m *manifest.Manifest) (map[string][]domain.Rule, []error) {
 	rules, faults, _ := roleexport.ExportRoleRules(e.facts, m, e.actions)
 	return rules, faults
+}
+
+// BuildCatalogRightsExport собирает ПРОИЗВОДИТЕЛЯ правил роли над живым каталогом
+// и встроенным каталогом прав.
+//
+// # Почему обе величины берутся у уже прочитанного, а не читаются заново
+//
+// Каталожный факт строится из строк, которые прочитал страж паритета; записи
+// каталога прав — из реестра, который процесс и так загружает для порога acr и
+// для подробностей отказа. Своего чтения ни у одной из двух здесь нет: второе
+// место об одном предмете разошлось бы с первым молча, и разошлось бы именно
+// там, где расхождение не видно — на исправном входе оба ответили бы «годно».
+//
+// # Записи, не приводящиеся к действию модуля, — НЕ отказ, и это сказано числом
+//
+// Каталог прав платформы несёт записи, чей полный путь к форме
+// `<владелец>.cloud.<модуль>.v1.<Служба>/<Глагол>` не приводится вовсе. Они законны и
+// к правам модуля отношения не имеют. Ронять на них пуск значило бы требовать от
+// каталога прав формы, которой он никогда не обещал; молчать о них — потерять
+// признак того, что приведение вдруг перестало работать целиком. Поэтому их
+// число ВОЗВРАЩАЕТСЯ и печатается рядом с числом приведённых.
+func BuildCatalogRightsExport(live catalog.Rows, reg *seed.PermissionRegistry) (
+	rights RightsExport, actions, unattributed int, err error,
+) {
+	// Снятая половина сюда НЕ подаётся, и это решение, а не пропуск: права роли
+	// считаются по ЖИВЫМ строкам, снятый ресурс прав не даёт. Перечень снятого у
+	// такого факта пуст, и читать его здесь некому — читает его только витрина
+	// разрешений, а она берёт факт у снимка, получающего обе половины.
+	facts, ferr := catalog.NewFacts(catalog.Halves{Live: live})
+	if ferr != nil {
+		return nil, 0, 0, fmt.Errorf("каталожный факт для правил роли: %w", ferr)
+	}
+	if reg == nil {
+		return nil, 0, 0, errors.New("каталог прав не подан: полноту поимённого перечня " +
+			"права роли считать нечем, и перечень, полный по НУЛЮ классов, полон тривиально")
+	}
+
+	rows := reg.All()
+	entries := make([]roleexport.CatalogEntry, 0, len(rows))
+	for _, r := range rows {
+		entries = append(entries, roleexport.CatalogEntry{
+			FQN:              r.FQN,
+			RequiredRelation: r.RequiredRelation,
+			ScopeObjectType:  r.ScopeExtractor.ObjectType,
+		})
+	}
+	attributed, faults := roleexport.Attribute(entries)
+
+	x, xerr := NewRightsExport(facts, attributed)
+	if xerr != nil {
+		return nil, len(attributed), len(faults), fmt.Errorf("производитель правил роли: %w", xerr)
+	}
+	return x, len(attributed), len(faults), nil
 }
