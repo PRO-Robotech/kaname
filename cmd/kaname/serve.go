@@ -599,6 +599,13 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if err != nil {
 		return startupFailureAt(fmt.Errorf("load permission catalog: %w", err))
 	}
+	var stagedCredentialBundle *granteffect.Bundle
+	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
+		stagedCredentialBundle, err = loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, kanameRepo, preparedModel)
+		if err != nil {
+			return startupFailureAt(err)
+		}
+	}
 
 	// ПРИМЕНЕНИЕ РОЛЕЙ ДОСТАВЛЕННОГО — ПОСЛЕ стража паритета каталога
 	// (задача kacho#2010).
@@ -621,7 +628,15 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if rrErr != nil {
 			return startupFailureAt(fmt.Errorf("роли модуля: %w", rrErr))
 		}
-		rolesApplier := moduleroles.NewApplier(moduleroles.NewRepoTxRunner(kanameRepo), rolesRights)
+		rolesTx := moduleroles.NewRepoTxRunner(kanameRepo)
+		if cfg.AuthorityProtocol.Participant() {
+			roleBundle := stagedCredentialBundle
+			if fullStartup != nil {
+				roleBundle = fullStartup.bundle
+			}
+			rolesTx = withModuleSeedRoleProjection(rolesTx, roleBundle, ownManifest, appliedManifests)
+		}
+		rolesApplier := moduleroles.NewApplier(rolesTx, rolesRights)
 		if raErr := applyDeliveredModuleRoles(ctx, logger, rolesApplier, appliedManifests); raErr != nil {
 			return startupFailureAt(raErr)
 		}
@@ -637,14 +652,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 
 	// После применения ролей посев получает свой документ и только выбранную
 	// часть доставки. Зарегистрированный участник использует подписанный вход.
-	var stagedCredentialBundle *granteffect.Bundle
 	if cfg.AuthorityProtocol.Participant() {
-		if fullStartup == nil {
-			stagedCredentialBundle, err = loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, kanameRepo, preparedModel)
-			if err != nil {
-				return startupFailureAt(err)
-			}
-		}
 		seedExecutor, err := prepareSignedModuleSeedExecutor(installationCtx, kanameRepo, rolePool, fullStartup, stagedCredentialBundle)
 		if err != nil {
 			return startupFailureAt(err)
