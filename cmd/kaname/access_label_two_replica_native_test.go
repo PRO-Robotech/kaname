@@ -59,7 +59,7 @@ func testAccessLabelsTwoNativeReplicas(t *testing.T, subjectCount int) {
 	// Исходный процесс уже выпустил удостоверение читателя. Готовим FULL
 	// и публикуем модель до старта обеих реплик.
 	before, headBefore := nativeAccessLabelMigrationRows(t, f)
-	nativeAccessLabelBootstrap(t, f)
+	nativeAccessLabelBootstrap(t, f, given.authority)
 	enableNativeAccessLabelPreflightTracking(t, ctx, pool)
 	authority := given.authority
 	replicas := []*nativeAccessLabelReplica{
@@ -469,7 +469,7 @@ func nativeAccessLabelMigrationRows(t *testing.T, f *installationNativeWorld) ([
 	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(v) ORDER BY id),'[]'::jsonb),COALESCE(max(version_id) FILTER (WHERE is_applied),0) FROM goose_db_version v`).Scan(&rows, &head))
 	return rows, head
 }
-func nativeAccessLabelBootstrap(t *testing.T, f *installationNativeWorld) {
+func nativeAccessLabelBootstrap(t *testing.T, f *installationNativeWorld, authority nativeAccessLabelAuthority) {
 	t.Helper()
 	ctx, pool := f.given.ctx, f.given.pool
 	owner := kanamepg.New(pool, nil)
@@ -502,4 +502,5 @@ func nativeAccessLabelBootstrap(t *testing.T, f *installationNativeWorld) {
 	bootstrap := startPublicationOwnerCommand(t, ctx, f.session.Root, "account-publication", publicationNativeEnvironment(f.session.Environment,
 		map[string]string{"KANAME_CONFIG_PATH": ownerFile}), migrator, "authority-bundle", "bootstrap-publication", "--image-only")
 	bootstrap.await(t, 90*time.Second)
+	authority.stagePublishedModuleSeed(t, f, "--image-only")
 }

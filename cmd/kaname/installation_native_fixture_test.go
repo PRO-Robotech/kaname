@@ -429,11 +429,22 @@ func (f *installationNativeWorld) renewOperator(t *testing.T, ctx context.Contex
 
 func (f *installationNativeWorld) apply(t *testing.T, input installruntime.DeliveryInput) *installruntime.Process {
 	t.Helper()
+	return f.applyDelivery(t, input, "")
+}
+
+func (f *installationNativeWorld) applyDelivery(t *testing.T, input installruntime.DeliveryInput, manifestDir string) *installruntime.Process {
+	t.Helper()
 	stop, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	require.NoError(t, f.session.Stop(stop))
 	cancel()
 	require.NoError(t, f.base.CheckSecretAbsence(append(f.creator.SecretMaterial(), f.operator.Bearer(), f.given.ic1.secret, f.given.session.bearer.CookieValue())...))
-	process, err := f.startInitialDelivery(t, input)
+	var process *installruntime.Process
+	var err error
+	if manifestDir == "" {
+		process, err = f.startInitialDelivery(t, input)
+	} else {
+		process, err = f.session.StartMountedDelivery(f.given.ctx, input, manifestDir)
+	}
 	require.NoError(t, err)
 	ready, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()

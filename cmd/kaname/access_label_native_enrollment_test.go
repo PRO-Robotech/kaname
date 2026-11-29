@@ -10,8 +10,10 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +116,7 @@ func (g *nativeAccessLabelGiven) readerBearer(t *testing.T, f *installationNativ
 
 type nativeAccessLabelAuthority struct {
 	runtime, executor *pgx.ConnConfig
+	seedOwner         *nativeRIDProtectedAuthority
 }
 
 func enrollNativeAccessLabelAuthority(t *testing.T, f *installationNativeWorld, nested bool) nativeAccessLabelAuthority {
@@ -196,7 +199,42 @@ func enrollNativeAccessLabelAuthority(t *testing.T, f *installationNativeWorld, 
 	require.NotNil(t, creation)
 	_, err = kanamepg.NewStagedSAKeyIssueWriter(ctx, primary, seat, handoff)
 	require.NoError(t, err)
-	return nativeAccessLabelAuthority{runtime: runtime, executor: executor}
+	a := nativeAccessLabelAuthority{runtime: runtime, executor: executor}
+	ownerDSN := owner.Config().ConnString()
+	executorURL, err := url.Parse(ownerDSN)
+	require.True(t, err == nil && (executorURL.Scheme == "postgres" || executorURL.Scheme == "postgresql") && executorURL.Host != "",
+		"migration owner connection must use the fixture PostgreSQL URL")
+	executorURL.User = url.UserPassword(executor.User, executor.Password)
+	migrator := os.Getenv("KANAME_RID_MIGRATOR")
+	a.seedOwner = &nativeRIDProtectedAuthority{
+		nativeAccessLabelAuthority: a,
+		migrator:                   migrator,
+		migratorSHA256:             publicationNativeDigest(t, migrator),
+		ownerDSN:                   ownerDSN,
+		executorDSN:                executorURL.String(),
+	}
+	enrollment, approval := a.stageModuleSeed(t, f, "--gen1", "--image-only")
+	requireRIDStockSeedApproval(t, enrollment, approval)
+	return a
+}
+
+func (a nativeAccessLabelAuthority) stageModuleSeed(t *testing.T, f *installationNativeWorld, args ...string) ([]byte, []byte) {
+	t.Helper()
+	enrollment := a.seedOwner.runOwner(t, f, "enroll-module-seed", a.seedOwner.enrollmentArgs(args...)...)
+	approval := a.seedOwner.runOwner(t, f, "stage-module-seed", args...)
+	return enrollment, approval
+}
+
+func (a nativeAccessLabelAuthority) stagePublishedModuleSeed(t *testing.T, f *installationNativeWorld, source ...string) {
+	t.Helper()
+	head, err := kanamepg.NewCatalogRepo(f.given.pool).LoadActivePublication(f.given.ctx)
+	require.NoError(t, err)
+	publication := []string{"--full", "--publication", "--expected-revision", strconv.FormatInt(head.Revision, 10),
+		"--expected-digest", head.Digest}
+	// Enrollment selects the publication itself. Approval also selects the
+	// exact set of mounted documents that the participant will apply.
+	a.seedOwner.runOwner(t, f, "enroll-module-seed", a.seedOwner.enrollmentArgs(publication...)...)
+	a.seedOwner.runOwner(t, f, "stage-module-seed", append(publication, source...)...)
 }
 
 func nativeAccessLabelBootstrapPin(t *testing.T, environment []string) string {
@@ -272,6 +310,7 @@ func (a nativeAccessLabelAuthority) applyNestedFullDelivery(t *testing.T, f *ins
 	for _, action := range []string{"stage-full", "activate-full", "verify-full"} {
 		nestedAuthorityAction(t, f, action, "--manifest-dir", dir)
 	}
+	a.stageModuleSeed(t, f, "--full", "--manifest-dir", dir)
 
 	const appName = "access-label-nested-full-delivery"
 	previous := f.session.Environment
@@ -279,7 +318,7 @@ func (a nativeAccessLabelAuthority) applyNestedFullDelivery(t *testing.T, f *ins
 		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "true",
 	})
 	defer func() { f.session.Environment = previous }()
-	process, err := f.session.StartCatalogOnly(f.given.ctx, input, f.writerPlan)
+	process, err := f.session.StartMountedCatalogOnly(f.given.ctx, input, f.writerPlan, dir)
 	require.NoError(t, err)
 	require.NoError(t, process.OwnsListeners(installruntime.DefaultNativePorts().All()...))
 	f.requireRegistrationWriterPlan(t, f.writerPlan)

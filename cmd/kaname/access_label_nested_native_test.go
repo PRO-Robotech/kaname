@@ -208,7 +208,7 @@ func startNestedReplicaSceneWithOptions(t *testing.T, subjectCount int, resource
 	err = f.session.Stop(stop)
 	cancel()
 	require.NoError(t, err)
-	scene.publish(t, process, delivery.First, options.definitions)
+	scene.publish(t, given.authority, process, delivery.First, options.definitions)
 	if options.measureRevoke {
 		enableNativeAccessLabelPreflightTracking(t, ctx, f.given.pool)
 	}
@@ -290,7 +290,7 @@ func (s *nestedReplicaScene) register(t *testing.T, account, project string, pai
 	}
 }
 
-func (s *nestedReplicaScene) publish(t *testing.T, installed *installruntime.Process, document []byte, extraDefinitions []kanamepg.AccessLabelDeclaration) {
+func (s *nestedReplicaScene) publish(t *testing.T, authority nativeAccessLabelAuthority, installed *installruntime.Process, document []byte, extraDefinitions []kanamepg.AccessLabelDeclaration) {
 	t.Helper()
 	f := s.f
 	ctx := f.given.ctx
@@ -329,6 +329,7 @@ func (s *nestedReplicaScene) publish(t *testing.T, installed *installruntime.Pro
 			"--account", declaration.Account, "--definition", definition.ID, "--expected-revision", strconv.FormatInt(definition.Revision, 10))
 	}
 	nestedAuthorityAction(t, f, "bootstrap-publication", "--manifest-dir", dir)
+	authority.stagePublishedModuleSeed(t, f, "--image-only")
 }
 
 func nestedAuthorityAction(t *testing.T, f *installationNativeWorld, action string, args ...string) {

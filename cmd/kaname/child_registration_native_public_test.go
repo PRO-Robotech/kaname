@@ -566,8 +566,10 @@ func startChildNativeFull(t *testing.T, f *installationNativeWorld, authority na
 	// подготавливает именно тот каталог, с которым запустится FULL.
 	dir := authority.prepareGen1Delivery(t, f, input.Manifests)
 	if published {
-		installChildNativeGen1Roles(t, f, authority, input)
+		authority.stageModuleSeed(t, f, "--gen1", "--manifest-dir", dir)
+		installChildNativeGen1Roles(t, f, authority, input, dir)
 		childNativeAuthorityAction(t, f, "bootstrap-publication", "--manifest-dir", dir)
+		authority.stagePublishedModuleSeed(t, f, "--manifest-dir", dir)
 	} else {
 		// Delivery activated the Gen1 bundle. Close it through the owner command
 		// before staging the same delivered model under the FULL contract.
@@ -575,6 +577,7 @@ func startChildNativeFull(t *testing.T, f *installationNativeWorld, authority na
 		for _, action := range []string{"stage-full", "activate-full", "verify-full"} {
 			childNativeAuthorityAction(t, f, action, "--manifest-dir", dir)
 		}
+		authority.stageModuleSeed(t, f, "--full", "--manifest-dir", dir)
 	}
 
 	const appName = "child-native-full"
@@ -582,14 +585,14 @@ func startChildNativeFull(t *testing.T, f *installationNativeWorld, authority na
 		authority.gen1Environment(f.session.Environment, appName),
 		map[string]string{"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "true"},
 	)
-	process := f.apply(t, input)
+	process := f.applyDelivery(t, input, dir)
 	rid09AwaitBaseRoleProjections(t, f.given.ctx, process)
 	// Start the Child scenarios after the startup pass stops changing policy epochs.
 	awaitNativeAccessLabelBackfill(t, f.given.ctx, []*nativeAccessLabelReplica{{name: appName, process: process}})
 	authority.requireProcessLogins(t, f, appName)
 }
 
-func installChildNativeGen1Roles(t *testing.T, f *installationNativeWorld, authority nativeAccessLabelAuthority, input installruntime.DeliveryInput) {
+func installChildNativeGen1Roles(t *testing.T, f *installationNativeWorld, authority nativeAccessLabelAuthority, input installruntime.DeliveryInput, manifestDir string) {
 	t.Helper()
 	// Publication activates the catalog. Install its delivered roles through Gen1 serve first.
 	const appName = "child-native-published-gen1-delivery"
@@ -598,7 +601,7 @@ func installChildNativeGen1Roles(t *testing.T, f *installationNativeWorld, autho
 	defer func() { f.session.Environment = previous }()
 
 	ctx := f.given.ctx
-	process, err := f.session.StartCatalogOnly(ctx, input.Manifests, input.RegistrationWriters)
+	process, err := f.session.StartMountedCatalogOnly(ctx, input.Manifests, input.RegistrationWriters, manifestDir)
 	require.NoError(t, err)
 	require.NoError(t, process.OwnsListeners(installruntime.DefaultNativePorts().All()...))
 	ridAwaitRoleProjectionsAt(t, ctx, process, appName)
