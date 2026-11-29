@@ -77065,7 +77065,7 @@ BEGIN
     END IF;
 
     FOR action,action_ordinal IN
-        SELECT value,ordinality FROM jsonb_array_elements(approval.actions) WITH ORDINALITY
+        SELECT value,ordinality FROM jsonb_array_elements(approval.actions) WITH ORDINALITY ORDER BY ordinality
     LOOP
         kind:=action->>'kind';
         CASE kind
@@ -77084,6 +77084,35 @@ BEGIN
                     PERFORM FROM ONLY kaname.service_accounts s WHERE s.id=row_id FOR UPDATE OF s NOWAIT;
                     IF FOUND THEN
                         RAISE EXCEPTION 'module seed ServiceAccount ID belongs to a different subject' USING ERRCODE='P1036';
+                    END IF;
+                    -- A deterministic ID must have no latent grants or
+                    -- producer state when the principal is first created.
+                    IF EXISTS(SELECT FROM ONLY kaname.cluster_admin_grants g WHERE g.subject_type='service_account' AND g.subject_id=row_id)
+                        OR EXISTS(SELECT FROM ONLY kaname.access_bindings b WHERE b.subject_type='service_account' AND b.subject_id=row_id)
+                        OR EXISTS(SELECT FROM ONLY kaname.access_binding_subjects x WHERE x.subject_type='service_account' AND x.subject_id=row_id)
+                        OR EXISTS(SELECT FROM ONLY kaname.group_members m WHERE m.member_type='service_account' AND m.member_id=row_id)
+                        OR EXISTS(SELECT FROM ONLY kaname.grant_delegations d WHERE d.active_delegate_id=row_id)
+                        OR EXISTS(SELECT FROM ONLY kaname.service_accounts c WHERE c.created_by_type='service_account' AND c.created_by_id=row_id)
+                        OR EXISTS(SELECT FROM ONLY kaname.producer_source_receipt r WHERE r.active AND r.subject_type='service_account' AND r.subject_id=row_id)
+                        OR EXISTS(SELECT FROM ONLY kaname.relation_fact f WHERE f.subject='service_account:'||row_id)
+                        OR EXISTS(SELECT FROM ONLY kaname.relation_fact f WHERE (f.object_type,f.object_id)=('iam_service_account',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.resource_mirror m WHERE (m.object_type,m.object_id)=('iam.serviceAccount',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.object_project_binding b WHERE (b.object_type,b.object_id)=('iam_service_account',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.producer_source_receipt r WHERE (r.object_type,r.object_id)=('iam_service_account',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.producer_source_receipt r WHERE (r.catalog_type,r.object_id)=('iam.serviceAccount',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.public_read_publication r WHERE (r.object_type,r.object_id)=('iam_service_account',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.resource_registration_scope r WHERE (r.object_type,r.object_id)=('iam_service_account',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.resource_registration_pointer r WHERE (r.object_type,r.object_id)=('iam_service_account',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.resource_registration_retirement r WHERE (r.object_type,r.object_id)=('iam_service_account',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.resource_parent_edge e WHERE (e.object_type,e.object_id)=('iam_service_account',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.resource_parent_edge e WHERE (e.parent_type,e.parent_id)=('iam_service_account',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.access_binding_target_members m WHERE (m.object_type,m.object_id)=('iam.serviceAccount',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.access_binding_emitted_tuples t WHERE t.object='iam_service_account:'||row_id)
+                        OR EXISTS(SELECT FROM ONLY kaname.access_binding_emitted_tuples t
+                            WHERE (t.member_object_type,t.member_object_id)=('iam.serviceAccount',row_id))
+                        OR EXISTS(SELECT FROM ONLY kaname.project_resource_quotas q
+                            WHERE (q.carrier_type,q.carrier_id,q.kind)=('iam.serviceAccount',row_id,'iam.serviceAccount.credential')) THEN
+                        RAISE EXCEPTION 'module seed ServiceAccount ID retains prior authority' USING ERRCODE='P1036';
                     END IF;
                 ELSIF NOT EXISTS (
                     SELECT FROM unnest(kaname._authority_module_seed_spellings_v1(actor_kind,actor_name)) n(name)
@@ -77253,7 +77282,7 @@ BEGIN
 
     FOR action,action_ordinal IN
         SELECT value,ordinality FROM jsonb_array_elements(approval.actions) WITH ORDINALITY
-        WHERE value->>'kind' IN ('grant_role','grant_relation')
+        WHERE value->>'kind' IN ('grant_role','grant_relation') ORDER BY ordinality
     LOOP
         kind:=action->>'kind';
         IF (action->>'scope_kind',action->>'scope_id') IS DISTINCT FROM ('cluster'::text,'cluster_root'::text)
@@ -77416,7 +77445,7 @@ DECLARE
     journals jsonb:='[]';
 BEGIN
     PERFORM kaname.authority_protocol_require_owner();
-    FOR effect IN SELECT value FROM jsonb_array_elements(p_effects) LOOP
+    FOR effect IN SELECT value FROM jsonb_array_elements(p_effects) WITH ORDINALITY ORDER BY ordinality LOOP
         kind:=effect->>'kind';
         new_image:=effect->'new';
         old_image:=nullif(effect->'old','null'::jsonb);
@@ -77477,6 +77506,7 @@ DECLARE
     proof jsonb;
     program jsonb;
     relation_name text;
+    current_effect jsonb;
 BEGIN
     IF pg_trigger_depth()<>1 OR current_setting('role')<>'none'
         OR p_rel NOT IN ('kaname.service_accounts'::regclass::oid,'kaname.groups'::regclass::oid)
@@ -77493,6 +77523,13 @@ BEGIN
         OR p_new->'access_labels' IS DISTINCT FROM '{}'::jsonb THEN
         RETURN false;
     END IF;
+    SELECT s.frozen->'current_effect' INTO STRICT current_effect FROM ONLY pg_temp.kaname_authority_sequence_program s
+    WHERE s.singleton AND s.nonce=(proof->>'nonce')::uuid;
+    IF current_effect->'new' IS DISTINCT FROM p_new OR current_effect->'old' IS DISTINCT FROM 'null'::jsonb
+        OR current_effect->>'kind' IS DISTINCT FROM CASE p_rel WHEN 'kaname.service_accounts'::regclass::oid
+            THEN 'upsert_service_account' ELSE 'upsert_group' END THEN
+        RETURN false;
+    END IF;
     relation_name:=CASE p_rel WHEN 'kaname.service_accounts'::regclass::oid THEN 'service_accounts' ELSE 'groups' END;
     RETURN EXISTS (
         SELECT FROM ONLY pg_temp.kaname_authority_sequence_effects e
@@ -77502,6 +77539,46 @@ BEGIN
     );
 END;
 $creation$;
+-- +goose StatementEnd
+
+-- Constrain the existing protocol statement guard to the current approved
+-- action. Completion keeps the cluster attestation for deferred sequence
+-- checks and closes all further effect statements in the same transaction.
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_statement_v1(p_rel oid,p_op text,p_proof jsonb,p_program jsonb)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $statement$
+DECLARE effect jsonb; kind text; operation text; allowed boolean;
+BEGIN
+    IF p_program->>'family' IS DISTINCT FROM 'cluster'
+        OR p_program#>>'{frozen,mode}' IS DISTINCT FROM 'module_seed'
+        OR jsonb_typeof(p_program->'selected') IS DISTINCT FROM 'array'
+        OR p_proof->>'kind' IS DISTINCT FROM 'cluster' OR p_proof->>'mode' IS DISTINCT FROM 'global'
+        OR p_proof->>'purpose' IS DISTINCT FROM 'participant' OR p_proof->>'consumer_abi' IS DISTINCT FROM '2'
+        OR p_proof->>'consumer_profile' IS DISTINCT FROM 'typed' THEN
+        RAISE EXCEPTION 'module seed effect statement escaped its approved program' USING ERRCODE='42501';
+    END IF;
+    SELECT s.frozen->'current_effect' INTO STRICT effect FROM ONLY pg_temp.kaname_authority_sequence_program s
+    WHERE s.singleton AND s.nonce=(p_proof->>'nonce')::uuid;
+    kind:=effect->>'kind';
+    operation:=CASE WHEN effect->'old' IS NULL OR effect->'old'='null'::jsonb THEN 'INSERT' ELSE 'UPDATE' END;
+    allowed:=CASE p_rel
+        WHEN 'kaname.service_accounts'::regclass::oid THEN kind='upsert_service_account' AND p_op=operation
+        WHEN 'kaname.groups'::regclass::oid THEN kind='upsert_group' AND p_op=operation
+        WHEN 'kaname.group_members'::regclass::oid THEN kind='join_group' AND p_op='INSERT'
+        WHEN 'kaname.access_bindings'::regclass::oid THEN kind IN ('grant_role','grant_relation') AND p_op='INSERT'
+        WHEN 'kaname.access_binding_subjects'::regclass::oid THEN kind IN ('grant_role','grant_relation') AND p_op='INSERT'
+        WHEN 'kaname.access_binding_emitted_tuples'::regclass::oid THEN kind='grant_relation' AND p_op='INSERT'
+        WHEN 'kaname.resource_journal'::regclass::oid THEN kind IS NOT NULL AND p_op='INSERT' AND pg_trigger_depth()>1
+        WHEN 'kaname.fga_outbox'::regclass::oid THEN kind IN ('join_group','grant_relation') AND p_op='INSERT'
+        WHEN 'kaname.relation_fact'::regclass::oid THEN kind IN ('join_group','grant_relation')
+            AND p_op IN ('INSERT','UPDATE') AND pg_trigger_depth()>1
+        ELSE false
+    END;
+    IF allowed IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'module seed effect statement is outside its current action' USING ERRCODE='42501';
+    END IF;
+END;
+$statement$;
 -- +goose StatementEnd
 
 -- Execute only the frozen owner program. The ordinals are the original
@@ -77541,7 +77618,10 @@ BEGIN
         RAISE EXCEPTION 'module seed effects lack their frozen cluster program' USING ERRCODE='42501';
     END IF;
 
-    FOR effect IN SELECT value FROM jsonb_array_elements(program#>'{frozen,effects}') LOOP
+    FOR effect IN SELECT value FROM jsonb_array_elements(program#>'{frozen,effects}') WITH ORDINALITY ORDER BY ordinality LOOP
+        UPDATE ONLY pg_temp.kaname_authority_sequence_program s
+        SET frozen=jsonb_set(s.frozen,'{current_effect}',effect,true)
+        WHERE s.singleton AND s.nonce=(proof->>'nonce')::uuid;
         kind:=effect->>'kind';
         new_image:=effect->'new';
         old_image:=nullif(effect->'old','null'::jsonb);
@@ -77639,6 +77719,9 @@ BEGIN
         END IF;
     END LOOP;
 
+    UPDATE ONLY pg_temp.kaname_authority_sequence_program s
+    SET frozen=s.frozen-'current_effect',frozen_mode='module_seed_complete'
+    WHERE s.singleton AND s.nonce=(proof->>'nonce')::uuid;
     PERFORM kaname._authority_sequence_complete_v3();
     RETURN jsonb_build_object('approval_id',program#>'{frozen,approval_id}',
         'written_accounts',written_accounts,'written_groups',written_groups,
@@ -77658,6 +77741,7 @@ BEGIN
         LEFT JOIN pg_catalog.pg_roles r ON r.oid=a.grantee
         WHERE p.oid IN ('kaname._authority_module_seed_sequence_plan_v1(jsonb)'::regprocedure,
             'kaname._authority_module_seed_creation_v1(oid,jsonb)'::regprocedure,
+            'kaname._authority_module_seed_statement_v1(oid,text,jsonb,jsonb)'::regprocedure,
             'kaname._authority_module_seed_materialize_v1()'::regprocedure) AND a.grantee<>p.proowner
     LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s',entry.fn,
@@ -77665,6 +77749,365 @@ BEGIN
     END LOOP;
 END;
 $acl$;
+-- +goose StatementEnd
+
+-- #1043 closed module seed executor
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_execute_profile_v1(
+    p_writer_contract integer,p_model text,p_catalog text,p_projector text,p_revision bigint,p_digest text
+) RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $profile$
+    SELECT EXISTS (
+        SELECT FROM ONLY kaname.authority_writer_contract c
+        WHERE c.singleton AND (c.required_contract,c.staged_contract)=(p_writer_contract,p_writer_contract)
+    ) AND kaname._authority_user_unblock_enrollment_profile_v1(p_model,p_catalog,p_projector,p_revision,p_digest) IS TRUE
+      AND kaname._authority_full_contract_storage_v3() IS TRUE
+$profile$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_execute_storage_v1(p_runtime oid,p_seat oid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $storage$
+    SELECT p_runtime<>p_seat AND EXISTS (
+        SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE c.oid='kaname.authority_module_seed_approval'::regclass
+            AND c.relowner=n.nspowner AND c.relowner=current_user::regrole
+            AND c.relkind='r' AND c.relpersistence='p'
+            AND NOT(c.relrowsecurity OR c.relforcerowsecurity OR c.relispartition OR c.relhasrules)
+            AND NOT EXISTS (SELECT FROM pg_inherits i WHERE c.oid IN (i.inhrelid,i.inhparent))
+            AND NOT EXISTS (
+                SELECT FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a WHERE a.grantee<>c.relowner)
+            AND NOT EXISTS (
+                SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) x
+                WHERE a.attrelid=c.oid AND x.grantee<>c.relowner)
+            AND (SELECT count(*) FROM pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal)=2
+            AND EXISTS (
+                SELECT FROM pg_trigger t WHERE t.tgrelid=c.oid AND t.tgname='authority_module_seed_approval_insert'
+                    AND t.tgenabled='A' AND t.tgtype=7
+                    AND t.tgfoid='kaname._authority_module_seed_approval_guard_v1()'::regprocedure)
+            AND EXISTS (
+                SELECT FROM pg_trigger t WHERE t.tgrelid=c.oid AND t.tgname='authority_module_seed_approval_immutable'
+                    AND t.tgenabled='A' AND t.tgtype=58
+                    AND t.tgfoid='kaname._authority_module_seed_approval_guard_v1()'::regprocedure)
+    ) AND NOT EXISTS (
+        SELECT FROM (VALUES
+            ('_authority_module_seed_approval_guard_v1()',false,false,'v',NULL),
+            ('_authority_module_seed_spellings_v1(text,text)',false,false,'i','3ba9166c0f31d3c80d99890a6158a395dd3a3888d155c3b1d8c1707a95b58bd4'),
+            ('_authority_module_seed_account_v1(text)',false,false,'v','82a6a39a6f27e8c42b692555724d36f9de06ec49e733ed6901751f0a44836bac'),
+            ('_authority_module_seed_subject_v1(text,text,text,jsonb)',false,false,'v','f51eed78bdfbee6e68f0062c386365b88e0139f6c6ca7e38c6f7aa6c42c09a5a'),
+            ('_authority_module_seed_group_id_v1()',false,false,'v','01e2137f6db268cd5fa0a835dda4b6ef59ce28585ab304000c853c35e66198a7'),
+            ('_authority_module_seed_role_witness_v1(text,jsonb,text,text,text)',false,false,'v',NULL),
+            ('_authority_module_seed_subject_plan_v1(uuid)',false,false,'v','fb8d6588e42902b2b02065b2c0f65b09dabfc9664e4754c684ea398c6c3ddbeb'),
+            ('_authority_module_seed_grant_plan_v1(uuid,jsonb)',false,false,'v','f40999345ead9a1c2555e902176c52dab14d4e80c6a6004f671a38176f91fe6b'),
+            ('_authority_module_seed_sequence_plan_v1(jsonb)',false,false,'s','beee2431008030da4b2274ba8a0ed1ca8341ac28f050072a01a58837ac733c00'),
+            ('_authority_module_seed_creation_v1(oid,jsonb)',false,false,'v','e8490eef8f0906704eb21657acb990df637ca2728376232cb77251c21a8de90f'),
+            ('_authority_module_seed_statement_v1(oid,text,jsonb,jsonb)',false,false,'v','32b09974ff0356366fc82ab8408b5446cf6fee8792e5d33538c45e22b52b0442'),
+            ('_authority_module_seed_materialize_v1()',false,false,'v','f43b6855619576049fcc4e1cbd008ad6be4c9f916e46b345628c3c1ea16ed4ed'),
+            ('_authority_module_seed_execute_profile_v1(integer,text,text,text,bigint,text)',false,false,'s','695f9e5005179652e52ec6f0f73cf99f9f894ea75b9e8aedc313026168a65bb8'),
+            ('authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)',true,true,'s','470859abddb1c9dccbec4a4aac2ac8382b1453414fe4764326a1781a3d6a8027'),
+            ('authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)',true,true,'v','8fa103a976f44e6bfa93c14e6f1bab2be176e1b1a21502b091483867b256fb1b')
+        ) e(signature,definer,exported,volatility,digest)
+        WHERE NOT EXISTS (
+            SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('kaname.'||e.signature)
+                AND p.proowner=current_user::regrole AND p.prokind='f'
+                AND p.prosecdef=e.definer AND p.provolatile::text=e.volatility
+                AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp'] AND p.pronargdefaults=0
+                AND (e.digest IS NULL OR encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=e.digest)
+                AND p.provariadic=0 AND NOT(p.proretset OR p.proisstrict OR p.proleakproof)
+                AND NOT EXISTS (
+                    SELECT FROM pg_proc s WHERE s.pronamespace=p.pronamespace AND s.proname=p.proname AND s.oid<>p.oid)
+                AND NOT EXISTS (
+                    SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                    WHERE a.grantee<>p.proowner AND (NOT e.exported OR a.grantee<>p_seat
+                        OR a.grantor<>p.proowner OR a.is_grantable OR a.privilege_type<>'EXECUTE'))
+                AND (NOT e.exported OR (has_function_privilege(p_seat,p.oid,'EXECUTE')
+                    AND NOT has_function_privilege(p_runtime,p.oid,'EXECUTE')))
+        )
+    ) AND EXISTS (
+        SELECT FROM pg_trigger t WHERE t.tgrelid='kaname.service_accounts'::regclass
+            AND t.tgname='service_accounts_create_command_guard' AND t.tgenabled IN ('O','A') AND t.tgtype=7
+            AND t.tgfoid='kaname._authority_sa_create_insert_guard_v1()'::regprocedure
+    ) AND EXISTS (
+        SELECT FROM pg_trigger t WHERE t.tgrelid='kaname.groups'::regclass
+            AND t.tgname='groups_creation_command_before_insert' AND t.tgenabled IN ('O','A') AND t.tgtype=7
+            AND t.tgfoid='kaname._authority_group_create_insert_v1()'::regprocedure
+    ) AND has_table_privilege(p_seat,'kaname.resource_journal','INSERT')
+      AND has_table_privilege(p_seat,'kaname.fga_outbox','INSERT')
+      AND has_sequence_privilege(p_seat,'kaname.resource_journal_sequence_no_seq','USAGE')
+      AND has_sequence_privilege(p_seat,'kaname.fga_outbox_id_seq','USAGE')
+$storage$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname.authority_module_seed_execute_ready_v1(
+    p_runtime oid,p_runtime_name text,p_writer_contract integer,p_model text,p_catalog text,p_projector text,
+    p_publication_revision bigint,p_publication_digest text
+) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $ready$
+DECLARE seat oid:=(kaname._authority_role_actor_login_current_v1()->>'invoker_oid')::oid;
+BEGIN
+    RETURN seat IS NOT NULL AND p_runtime IS NOT NULL AND NOT pg_is_in_recovery()
+        AND current_setting('role')='none' AND current_setting('session_replication_role')='origin'
+        AND pg_trigger_depth()=0 AND current_setting('transaction_isolation')='read committed'
+        AND kaname.authority_role_actor_pair_ready_v1(p_runtime,p_runtime_name) IS TRUE
+        AND kaname._authority_module_seed_execute_profile_v1(
+            p_writer_contract,p_model,p_catalog,p_projector,p_publication_revision,p_publication_digest) IS TRUE
+        AND kaname._authority_module_seed_execute_storage_v1(p_runtime,seat) IS TRUE;
+END;
+$ready$;
+-- +goose StatementEnd
+
+-- The request only identifies the approval. Its wire is checked against the
+-- fingerprint and exact immutable list, then discarded before preparation.
+-- +goose StatementBegin
+CREATE FUNCTION kaname.authority_module_seed_execute_v1(
+    p_module text,p_selection text,p_document_revision bigint,p_document_digest text,p_raw_digest text,
+    p_effect_digest text,p_action_wire bytea,p_writer_contract integer,p_model text,p_catalog text,p_projector text,
+    p_publication_revision bigint,p_publication_digest text
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $execute$
+DECLARE
+    pair kaname.authority_role_actor_login%ROWTYPE;
+    approval kaname.authority_module_seed_approval%ROWTYPE;
+    decision_at timestamptz;
+    action_text text;
+    subject_plan jsonb;
+    selected_effects jsonb;
+    sequence_plan jsonb;
+    selected_slots integer[];
+BEGIN
+    SELECT e.* INTO pair FROM ONLY kaname.authority_role_actor_login e WHERE e.singleton;
+    IF NOT FOUND OR kaname.authority_module_seed_execute_ready_v1(pair.runtime_oid,pair.runtime_name::text,
+        p_writer_contract,p_model,p_catalog,p_projector,p_publication_revision,p_publication_digest) IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'module seed execution requires its enrolled LOGIN and active authority identity' USING ERRCODE='P1036';
+    END IF;
+    IF p_module IS NULL OR p_module COLLATE "C" !~ '^[a-z][a-z0-9-]*$'
+        OR p_selection IS NULL OR NOT (p_selection='delivered' OR (p_selection,p_module)=('image-own','iam'))
+        OR p_document_revision<=0
+        OR coalesce(octet_length(p_action_wire),0) NOT BETWEEN 2 AND 1048576
+        OR p_effect_digest IS DISTINCT FROM 'sha256:'||encode(sha256(convert_to('kaname/module-seed/effect/v1','UTF8')||
+            decode('00','hex')||convert_to(p_module,'UTF8')||decode('00','hex')||p_action_wire),'hex') THEN
+        RAISE EXCEPTION 'module seed execution input is not the exact approved document plan' USING ERRCODE='22023';
+    END IF;
+    action_text:=convert_from(p_action_wire,'UTF8');
+    IF NOT (action_text IS JSON ARRAY WITH UNIQUE KEYS) THEN
+        RAISE EXCEPTION 'module seed execution requires an ordered JSON array with unique keys' USING ERRCODE='22023';
+    END IF;
+
+    decision_at:=kaname._authority_consumer_enter_contract_v3('global',ARRAY[]::text[],'[]'::jsonb,
+        'cluster',p_model,p_catalog,p_projector,'participant','typed',NULL,p_writer_contract);
+    LOCK TABLE ONLY kaname.publication_model_revision, ONLY kaname.authority_publication_activation IN SHARE MODE NOWAIT;
+    PERFORM FROM ONLY kaname.authority_role_actor_login e WHERE e.singleton
+        AND (e.runtime_oid,e.runtime_name,e.role_oid,e.role_name)
+            =(pair.runtime_oid,pair.runtime_name,pair.role_oid,pair.role_name) FOR SHARE OF e NOWAIT;
+    IF NOT FOUND OR kaname.authority_module_seed_execute_ready_v1(pair.runtime_oid,pair.runtime_name::text,
+        p_writer_contract,p_model,p_catalog,p_projector,p_publication_revision,p_publication_digest) IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'module seed execution enrollment or authority generation changed' USING ERRCODE='P1036';
+    END IF;
+
+    SELECT a.* INTO approval FROM ONLY kaname.authority_module_seed_approval a
+    WHERE a.module=p_module AND a.selection=p_selection AND a.document_digest=p_document_digest
+        AND a.raw_digest=p_raw_digest AND a.writer_contract=p_writer_contract
+        AND (a.model_id,a.catalog_id,a.projector_version)=(p_model,p_catalog,p_projector)
+        AND a.document_revision IS NOT DISTINCT FROM p_document_revision
+        AND a.publication_revision IS NOT DISTINCT FROM nullif(p_publication_revision,0)
+        AND a.publication_digest IS NOT DISTINCT FROM nullif(p_publication_digest,'')
+    FOR SHARE OF a NOWAIT;
+    IF NOT FOUND OR (approval.effect_digest,approval.actions) IS DISTINCT FROM (p_effect_digest,action_text::jsonb) THEN
+        RAISE EXCEPTION 'no owner approval for this exact module seed document and effect plan' USING ERRCODE='P1036';
+    END IF;
+
+    PERFORM FROM ONLY kaname.catalog_module m WHERE m.module=approval.module AND m.live
+        AND (approval.selection='image-own' OR (
+            m.applied_revision IS NOT DISTINCT FROM approval.document_revision
+            AND (approval.document_revision IS NULL OR m.applied_digest=approval.document_digest)))
+    FOR SHARE OF m NOWAIT;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'module seed approval does not match the applied module edition' USING ERRCODE='P1036';
+    END IF;
+    IF approval.selection='delivered' AND approval.publication_revision IS NOT NULL THEN
+        PERFORM FROM ONLY kaname.module_part_revision r
+        WHERE (r.module,r.revision,r.digest)=(approval.module,approval.document_revision,approval.document_digest)
+            AND 'sha256:'||encode(sha256(r.document),'hex')=approval.raw_digest FOR SHARE OF r NOWAIT;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'module seed approval does not match the committed publication document' USING ERRCODE='P1036';
+        END IF;
+    END IF;
+
+    -- Protect absent natural keys from concurrent maintenance as well as
+    -- protocol writers. The standard origin triggers still execute.
+    LOCK TABLE ONLY kaname.service_accounts, ONLY kaname.groups, ONLY kaname.group_members,
+        ONLY kaname.access_bindings, ONLY kaname.access_binding_subjects,
+        ONLY kaname.access_binding_emitted_tuples, ONLY kaname.access_binding_target_members,
+        ONLY kaname.relation_fact, ONLY kaname.project_resource_quotas IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+    LOCK TABLE ONLY kaname.own_ceilings IN SHARE MODE NOWAIT;
+    subject_plan:=kaname._authority_module_seed_subject_plan_v1(approval.approval_id);
+    selected_effects:=subject_plan->'effects'||kaname._authority_module_seed_grant_plan_v1(
+        approval.approval_id,subject_plan->'subjects');
+    sequence_plan:=kaname._authority_module_seed_sequence_plan_v1(selected_effects);
+    PERFORM kaname._authority_sequence_reserve_v3('cluster',sequence_plan,64);
+    PERFORM kaname._authority_sequence_freeze_v3(jsonb_build_object('mode','module_seed','approval_id',approval.approval_id,
+        'effect_digest',approval.effect_digest,'effects',selected_effects));
+    SELECT coalesce(array_agg(n ORDER BY n),ARRAY[]::integer[]) INTO selected_slots
+    FROM generate_series(1,jsonb_array_length(sequence_plan)) n;
+    PERFORM kaname._authority_sequence_select_v3(selected_slots,decision_at);
+    RETURN kaname._authority_module_seed_materialize_v1();
+END;
+$execute$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname.authority_module_seed_execute_enroll_v1(
+    p_runtime regrole,p_seat regrole,p_writer_contract integer,p_model text,p_catalog text,p_projector text,
+    p_publication_revision bigint,p_publication_digest text
+) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $enroll$
+DECLARE seat_name name; item record; fn regprocedure;
+BEGIN
+    PERFORM kaname.authority_protocol_require_owner();
+    PERFORM kaname.authority_protocol_drain();
+    IF session_user IS DISTINCT FROM current_user OR current_setting('role')<>'none'
+        OR current_setting('session_replication_role')<>'origin' OR pg_trigger_depth()<>0
+        OR kaname._authority_module_seed_execute_profile_v1(
+            p_writer_contract,p_model,p_catalog,p_projector,p_publication_revision,p_publication_digest) IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'module seed enrollment requires the owner LOGIN and active authority identity' USING ERRCODE='42501';
+    END IF;
+    SELECT e.role_name INTO STRICT seat_name FROM ONLY kaname.authority_role_actor_login e
+    JOIN pg_roles r ON (r.oid,r.rolname)=(e.runtime_oid,e.runtime_name)
+    JOIN pg_roles s ON (s.oid,s.rolname)=(e.role_oid,e.role_name)
+    WHERE e.singleton AND (e.runtime_oid,e.role_oid)=(p_runtime::oid,p_seat::oid)
+        AND e.runtime_oid<>e.role_oid AND has_schema_privilege(e.role_oid,'kaname','USAGE')
+        AND kaname._authority_role_actor_ordinary_login_v1(e.runtime_oid)
+        AND kaname._authority_role_actor_ordinary_login_v1(e.role_oid)
+        AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.roleid=e.role_oid)
+        AND has_function_privilege(e.role_oid,'kaname.authority_role_actor_pair_ready_v1(oid,text)','EXECUTE');
+    FOREACH fn IN ARRAY ARRAY[
+        'kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)'::regprocedure,
+        'kaname.authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)'::regprocedure
+    ] LOOP
+        FOR item IN SELECT a.grantee,r.rolname FROM pg_proc p
+            CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+            LEFT JOIN pg_roles r ON r.oid=a.grantee WHERE p.oid=fn AND a.grantee<>p.proowner
+        LOOP
+            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s CASCADE',fn,
+                CASE WHEN item.grantee=0 THEN 'PUBLIC' ELSE quote_ident(item.rolname) END);
+        END LOOP;
+        EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I',fn,seat_name);
+    END LOOP;
+    IF kaname._authority_module_seed_execute_storage_v1(p_runtime::oid,p_seat::oid) IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'module seed enrollment requires its intact effect graph' USING ERRCODE='55000';
+    END IF;
+END;
+$enroll$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $acl$
+DECLARE entry record;
+BEGIN
+    FOR entry IN SELECT p.oid::regprocedure AS fn,a.grantee,r.rolname FROM pg_proc p
+        CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+        LEFT JOIN pg_roles r ON r.oid=a.grantee
+        WHERE p.oid IN (
+            'kaname._authority_module_seed_execute_profile_v1(integer,text,text,text,bigint,text)'::regprocedure,
+            'kaname._authority_module_seed_execute_storage_v1(oid,oid)'::regprocedure,
+            'kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)'::regprocedure,
+            'kaname.authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)'::regprocedure,
+            'kaname.authority_module_seed_execute_enroll_v1(regrole,regrole,integer,text,text,text,bigint,text)'::regprocedure)
+            AND a.grantee<>p.proowner
+    LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s',entry.fn,
+            CASE WHEN entry.grantee=0 THEN 'PUBLIC' ELSE quote_ident(entry.rolname) END);
+    END LOOP;
+END;
+$acl$;
+-- +goose StatementEnd
+
+-- #1043 module seed origin seals
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+-- +goose StatementBegin
+DO $repin$
+DECLARE
+    item record;
+    fn regprocedure;
+    original text;
+    replacement text;
+    definition text;
+    marker text;
+    edit jsonb;
+BEGIN
+    FOR item IN SELECT * FROM (VALUES
+        ('_authority_sa_create_insert_guard_v1()',
+         'ae23dece91146d38c5b43a1bb2464ca0c9ca143bb8e7f53569cabf8065f508de',
+         '4d44abb71fe8bb5c5a2e9458bc24a1fe262fa55d983052d81d93d9662d927503',
+         $pairs$[["    IF NOT EXISTS(SELECT FROM ONLY kaname.authority_sa_create_executor WHERE singleton)", "    IF kaname._authority_module_seed_creation_v1(TG_RELID,to_jsonb(NEW)) THEN\n        RETURN NEW;\n    END IF;\n    IF NOT EXISTS(SELECT FROM ONLY kaname.authority_sa_create_executor WHERE singleton)"]]$pairs$::jsonb),
+        ('_authority_group_create_insert_v1()',
+         'f20fdb4c82e0ddd516caa6e2d1a733b0de3d68d0ce7cac40e613df6e384216c1',
+         '6a651bd63fea5537ed604e6db60783cbd958103683d11324126f07f725260fd6',
+         $pairs$[["    IF EXISTS(SELECT FROM ONLY kaname.authority_writer_contract c CROSS JOIN ONLY kaname.authority_semantic_identity a", "    IF kaname._authority_module_seed_creation_v1(TG_RELID,to_jsonb(NEW)) THEN\n        RETURN NEW;\n    END IF;\n    IF EXISTS(SELECT FROM ONLY kaname.authority_writer_contract c CROSS JOIN ONLY kaname.authority_semantic_identity a"]]$pairs$::jsonb),
+        ('authority_protocol_statement_guard()',
+         '1d9268019040c219beed3b917b68952044da1cd5979a9f97aa546cf621f3b3db',
+         '56cd88c55faf299b1409b9e5fee7c947f23ed5fa9e482216fe653bdcb23e3c8c',
+         $pairs$[[" SELECT q.proof,q.header INTO STRICT proof,sequence_program FROM kaname._authority_sequence_probe_v3() q;", " SELECT q.proof,q.header INTO STRICT proof,sequence_program FROM kaname._authority_sequence_probe_v3() q;\n IF sequence_program#>>'{frozen,mode}' IN ('module_seed','module_seed_complete') THEN\n  PERFORM kaname._authority_module_seed_statement_v1(TG_RELID,TG_OP,proof,sequence_program);\n END IF;"]]$pairs$::jsonb),
+        ('_authority_crud_storage_v3()',
+         '07a003b4d599d7de8849f25ff2970bf7d996db6cdba4c27e8cfc30bcfbcd305f',
+         'ad776da3cee460ed371a2579abf7845c9ce671ed6cdaf1053e7f3fee8abf7c8d',
+         $pairs$[["ae23dece91146d38c5b43a1bb2464ca0c9ca143bb8e7f53569cabf8065f508de", "4d44abb71fe8bb5c5a2e9458bc24a1fe262fa55d983052d81d93d9662d927503"], ["1d9268019040c219beed3b917b68952044da1cd5979a9f97aa546cf621f3b3db", "56cd88c55faf299b1409b9e5fee7c947f23ed5fa9e482216fe653bdcb23e3c8c"], ["e292dcf532087a0016193a7c9ed528ae3d6b0ed54d79250f567223e3426c5b13", "57e21eb5a22ca142cfa3ed0c34e7d6b7957c9ee347121c942394115ee52d43ef"]]$pairs$::jsonb),
+        ('_authority_full_contract_storage_v3()',
+         'd9e2bd6b97e29978ec478b5a6353b8235af17502fa922e91093bef62a67e4e4b',
+         '7163d4e345b7675029671056ec288a0395e770ab4f8bacd660304b359636ee5e',
+         $pairs$[["1d9268019040c219beed3b917b68952044da1cd5979a9f97aa546cf621f3b3db", "56cd88c55faf299b1409b9e5fee7c947f23ed5fa9e482216fe653bdcb23e3c8c"], ["07a003b4d599d7de8849f25ff2970bf7d996db6cdba4c27e8cfc30bcfbcd305f", "ad776da3cee460ed371a2579abf7845c9ce671ed6cdaf1053e7f3fee8abf7c8d"]]$pairs$::jsonb),
+        ('authority_metadata_service_account_access_label_ready_v1()',
+         '5b1af7b33da74dcb5b4761344462d3a74d614938140d5b0a9621ea5946005d87',
+         '4421947ae6d5b00188373de3a9b41d59d7100d11888e6364ed93635a1bd6a81f',
+         $pairs$[["07a003b4d599d7de8849f25ff2970bf7d996db6cdba4c27e8cfc30bcfbcd305f", "ad776da3cee460ed371a2579abf7845c9ce671ed6cdaf1053e7f3fee8abf7c8d"], ["d9e2bd6b97e29978ec478b5a6353b8235af17502fa922e91093bef62a67e4e4b", "7163d4e345b7675029671056ec288a0395e770ab4f8bacd660304b359636ee5e"]]$pairs$::jsonb),
+        ('_authority_metadata_user_exports_v1(oid,boolean)',
+         '4609719e654bb56dfb2bd7a1313eabaff65e9e236f0de8d81ba60138038ccb3e',
+         '3b384e3aa3d5433c7663bde3742112d1ad0b5d4cacb625a9c2ee947e004cb914',
+         $pairs$[["d9e2bd6b97e29978ec478b5a6353b8235af17502fa922e91093bef62a67e4e4b", "7163d4e345b7675029671056ec288a0395e770ab4f8bacd660304b359636ee5e"]]$pairs$::jsonb),
+        ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         '9212903505620e89e1d0db40df05a959b23d98397f089d76e399b2228d618e81',
+         '2bd086fe19bd7367fd66e4b8115a07166dde54e4b002835c91a3b80cf3157c01',
+         $pairs$[["4609719e654bb56dfb2bd7a1313eabaff65e9e236f0de8d81ba60138038ccb3e", "3b384e3aa3d5433c7663bde3742112d1ad0b5d4cacb625a9c2ee947e004cb914"]]$pairs$::jsonb),
+        ('_authority_group_create_surface_v1(oid)',
+         '7b9626c45c5288b1ff12628fc78a895116f1593e7e21e7b97b1ae6ff4496d949',
+         'ac13d4db9963d5fdd46b913736e57d3dea5ad6d27f57d519c4e7d5eb5b4fc06f',
+         $pairs$[["f20fdb4c82e0ddd516caa6e2d1a733b0de3d68d0ce7cac40e613df6e384216c1", "6a651bd63fea5537ed604e6db60783cbd958103683d11324126f07f725260fd6"]]$pairs$::jsonb),
+        ('authority_sa_create_ready_v1(oid,text)',
+         'e292dcf532087a0016193a7c9ed528ae3d6b0ed54d79250f567223e3426c5b13',
+         '57e21eb5a22ca142cfa3ed0c34e7d6b7957c9ee347121c942394115ee52d43ef',
+         $pairs$[["ae23dece91146d38c5b43a1bb2464ca0c9ca143bb8e7f53569cabf8065f508de", "4d44abb71fe8bb5c5a2e9458bc24a1fe262fa55d983052d81d93d9662d927503"]]$pairs$::jsonb)
+    ) expected(signature,before_hash,after_hash,edits) LOOP
+        fn:=to_regprocedure('kaname.'||item.signature);
+        SELECT p.prosrc,pg_get_functiondef(p.oid) INTO STRICT original,definition
+        FROM pg_proc p WHERE p.oid=fn AND p.proowner=current_user::regrole;
+        IF encode(sha256(convert_to(original,'UTF8')),'hex') IS DISTINCT FROM item.before_hash THEN
+            RAISE EXCEPTION 'module seed origin predecessor differs: %',fn USING ERRCODE='55000';
+        END IF;
+        replacement:=original;
+        FOR edit IN SELECT value FROM jsonb_array_elements(item.edits) LOOP
+            IF octet_length(replacement)-octet_length(replace(replacement,edit->>0,''))<>octet_length(edit->>0) THEN
+                RAISE EXCEPTION 'module seed origin edit is ambiguous: %',fn USING ERRCODE='55000';
+            END IF;
+            replacement:=replace(replacement,edit->>0,edit->>1);
+        END LOOP;
+        marker:=substring(left(definition,strpos(definition,original)-1) FROM '([$][[:alnum:]_]*[$])$');
+        IF marker IS NULL OR strpos(definition,marker||original||marker)=0 OR
+            encode(sha256(convert_to(replacement,'UTF8')),'hex') IS DISTINCT FROM item.after_hash THEN
+            RAISE EXCEPTION 'module seed origin replacement differs: %',fn USING ERRCODE='55000';
+        END IF;
+        EXECUTE replace(definition,marker||original||marker,quote_literal(replacement));
+        IF (SELECT encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') FROM pg_proc p WHERE p.oid=fn)
+            IS DISTINCT FROM item.after_hash THEN
+            RAISE EXCEPTION 'module seed origin installed body differs: %',fn USING ERRCODE='55000';
+        END IF;
+    END LOOP;
+    IF kaname._authority_full_contract_storage_v3() IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'module seed origin authority footprint differs' USING ERRCODE='55000';
+    END IF;
+END;
+$repin$;
 -- +goose StatementEnd
 
 -- #1043 restore migration settings
@@ -77716,11 +78159,110 @@ REVOKE ALL ON FUNCTION pg_temp.kaname_registry_delivery_require_drain() FROM PUB
 SELECT pg_catalog.set_config('lock_timeout',
     pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);
 
+-- #1043 module seed origin seals
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+-- +goose StatementBegin
+DO $repin$
+DECLARE
+    item record;
+    fn regprocedure;
+    original text;
+    replacement text;
+    definition text;
+    marker text;
+    edit jsonb;
+BEGIN
+    FOR item IN SELECT * FROM (VALUES
+        ('authority_sa_create_ready_v1(oid,text)',
+         '57e21eb5a22ca142cfa3ed0c34e7d6b7957c9ee347121c942394115ee52d43ef',
+         'e292dcf532087a0016193a7c9ed528ae3d6b0ed54d79250f567223e3426c5b13',
+         $pairs$[["4d44abb71fe8bb5c5a2e9458bc24a1fe262fa55d983052d81d93d9662d927503", "ae23dece91146d38c5b43a1bb2464ca0c9ca143bb8e7f53569cabf8065f508de"]]$pairs$::jsonb),
+        ('_authority_group_create_surface_v1(oid)',
+         'ac13d4db9963d5fdd46b913736e57d3dea5ad6d27f57d519c4e7d5eb5b4fc06f',
+         '7b9626c45c5288b1ff12628fc78a895116f1593e7e21e7b97b1ae6ff4496d949',
+         $pairs$[["6a651bd63fea5537ed604e6db60783cbd958103683d11324126f07f725260fd6", "f20fdb4c82e0ddd516caa6e2d1a733b0de3d68d0ce7cac40e613df6e384216c1"]]$pairs$::jsonb),
+        ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         '2bd086fe19bd7367fd66e4b8115a07166dde54e4b002835c91a3b80cf3157c01',
+         '9212903505620e89e1d0db40df05a959b23d98397f089d76e399b2228d618e81',
+         $pairs$[["3b384e3aa3d5433c7663bde3742112d1ad0b5d4cacb625a9c2ee947e004cb914", "4609719e654bb56dfb2bd7a1313eabaff65e9e236f0de8d81ba60138038ccb3e"]]$pairs$::jsonb),
+        ('_authority_metadata_user_exports_v1(oid,boolean)',
+         '3b384e3aa3d5433c7663bde3742112d1ad0b5d4cacb625a9c2ee947e004cb914',
+         '4609719e654bb56dfb2bd7a1313eabaff65e9e236f0de8d81ba60138038ccb3e',
+         $pairs$[["7163d4e345b7675029671056ec288a0395e770ab4f8bacd660304b359636ee5e", "d9e2bd6b97e29978ec478b5a6353b8235af17502fa922e91093bef62a67e4e4b"]]$pairs$::jsonb),
+        ('authority_metadata_service_account_access_label_ready_v1()',
+         '4421947ae6d5b00188373de3a9b41d59d7100d11888e6364ed93635a1bd6a81f',
+         '5b1af7b33da74dcb5b4761344462d3a74d614938140d5b0a9621ea5946005d87',
+         $pairs$[["7163d4e345b7675029671056ec288a0395e770ab4f8bacd660304b359636ee5e", "d9e2bd6b97e29978ec478b5a6353b8235af17502fa922e91093bef62a67e4e4b"], ["ad776da3cee460ed371a2579abf7845c9ce671ed6cdaf1053e7f3fee8abf7c8d", "07a003b4d599d7de8849f25ff2970bf7d996db6cdba4c27e8cfc30bcfbcd305f"]]$pairs$::jsonb),
+        ('_authority_full_contract_storage_v3()',
+         '7163d4e345b7675029671056ec288a0395e770ab4f8bacd660304b359636ee5e',
+         'd9e2bd6b97e29978ec478b5a6353b8235af17502fa922e91093bef62a67e4e4b',
+         $pairs$[["ad776da3cee460ed371a2579abf7845c9ce671ed6cdaf1053e7f3fee8abf7c8d", "07a003b4d599d7de8849f25ff2970bf7d996db6cdba4c27e8cfc30bcfbcd305f"], ["56cd88c55faf299b1409b9e5fee7c947f23ed5fa9e482216fe653bdcb23e3c8c", "1d9268019040c219beed3b917b68952044da1cd5979a9f97aa546cf621f3b3db"]]$pairs$::jsonb),
+        ('_authority_crud_storage_v3()',
+         'ad776da3cee460ed371a2579abf7845c9ce671ed6cdaf1053e7f3fee8abf7c8d',
+         '07a003b4d599d7de8849f25ff2970bf7d996db6cdba4c27e8cfc30bcfbcd305f',
+         $pairs$[["57e21eb5a22ca142cfa3ed0c34e7d6b7957c9ee347121c942394115ee52d43ef", "e292dcf532087a0016193a7c9ed528ae3d6b0ed54d79250f567223e3426c5b13"], ["56cd88c55faf299b1409b9e5fee7c947f23ed5fa9e482216fe653bdcb23e3c8c", "1d9268019040c219beed3b917b68952044da1cd5979a9f97aa546cf621f3b3db"], ["4d44abb71fe8bb5c5a2e9458bc24a1fe262fa55d983052d81d93d9662d927503", "ae23dece91146d38c5b43a1bb2464ca0c9ca143bb8e7f53569cabf8065f508de"]]$pairs$::jsonb),
+        ('authority_protocol_statement_guard()',
+         '56cd88c55faf299b1409b9e5fee7c947f23ed5fa9e482216fe653bdcb23e3c8c',
+         '1d9268019040c219beed3b917b68952044da1cd5979a9f97aa546cf621f3b3db',
+         $pairs$[[" SELECT q.proof,q.header INTO STRICT proof,sequence_program FROM kaname._authority_sequence_probe_v3() q;\n IF sequence_program#>>'{frozen,mode}' IN ('module_seed','module_seed_complete') THEN\n  PERFORM kaname._authority_module_seed_statement_v1(TG_RELID,TG_OP,proof,sequence_program);\n END IF;", " SELECT q.proof,q.header INTO STRICT proof,sequence_program FROM kaname._authority_sequence_probe_v3() q;"]]$pairs$::jsonb),
+        ('_authority_group_create_insert_v1()',
+         '6a651bd63fea5537ed604e6db60783cbd958103683d11324126f07f725260fd6',
+         'f20fdb4c82e0ddd516caa6e2d1a733b0de3d68d0ce7cac40e613df6e384216c1',
+         $pairs$[["    IF kaname._authority_module_seed_creation_v1(TG_RELID,to_jsonb(NEW)) THEN\n        RETURN NEW;\n    END IF;\n    IF EXISTS(SELECT FROM ONLY kaname.authority_writer_contract c CROSS JOIN ONLY kaname.authority_semantic_identity a", "    IF EXISTS(SELECT FROM ONLY kaname.authority_writer_contract c CROSS JOIN ONLY kaname.authority_semantic_identity a"]]$pairs$::jsonb),
+        ('_authority_sa_create_insert_guard_v1()',
+         '4d44abb71fe8bb5c5a2e9458bc24a1fe262fa55d983052d81d93d9662d927503',
+         'ae23dece91146d38c5b43a1bb2464ca0c9ca143bb8e7f53569cabf8065f508de',
+         $pairs$[["    IF kaname._authority_module_seed_creation_v1(TG_RELID,to_jsonb(NEW)) THEN\n        RETURN NEW;\n    END IF;\n    IF NOT EXISTS(SELECT FROM ONLY kaname.authority_sa_create_executor WHERE singleton)", "    IF NOT EXISTS(SELECT FROM ONLY kaname.authority_sa_create_executor WHERE singleton)"]]$pairs$::jsonb)
+    ) expected(signature,before_hash,after_hash,edits) LOOP
+        fn:=to_regprocedure('kaname.'||item.signature);
+        SELECT p.prosrc,pg_get_functiondef(p.oid) INTO STRICT original,definition
+        FROM pg_proc p WHERE p.oid=fn AND p.proowner=current_user::regrole;
+        IF encode(sha256(convert_to(original,'UTF8')),'hex') IS DISTINCT FROM item.before_hash THEN
+            RAISE EXCEPTION 'module seed origin predecessor differs: %',fn USING ERRCODE='55000';
+        END IF;
+        replacement:=original;
+        FOR edit IN SELECT value FROM jsonb_array_elements(item.edits) LOOP
+            IF octet_length(replacement)-octet_length(replace(replacement,edit->>0,''))<>octet_length(edit->>0) THEN
+                RAISE EXCEPTION 'module seed origin edit is ambiguous: %',fn USING ERRCODE='55000';
+            END IF;
+            replacement:=replace(replacement,edit->>0,edit->>1);
+        END LOOP;
+        marker:=substring(left(definition,strpos(definition,original)-1) FROM '([$][[:alnum:]_]*[$])$');
+        IF marker IS NULL OR strpos(definition,marker||original||marker)=0 OR
+            encode(sha256(convert_to(replacement,'UTF8')),'hex') IS DISTINCT FROM item.after_hash THEN
+            RAISE EXCEPTION 'module seed origin replacement differs: %',fn USING ERRCODE='55000';
+        END IF;
+        EXECUTE replace(definition,marker||original||marker,quote_literal(replacement));
+        IF (SELECT encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') FROM pg_proc p WHERE p.oid=fn)
+            IS DISTINCT FROM item.after_hash THEN
+            RAISE EXCEPTION 'module seed origin installed body differs: %',fn USING ERRCODE='55000';
+        END IF;
+    END LOOP;
+    IF kaname._authority_full_contract_storage_v3() IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'module seed origin authority footprint differs' USING ERRCODE='55000';
+    END IF;
+END;
+$repin$;
+-- +goose StatementEnd
+
+-- #1043 closed module seed executor
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+DROP FUNCTION kaname.authority_module_seed_execute_enroll_v1(regrole,regrole,integer,text,text,text,bigint,text);
+DROP FUNCTION kaname.authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text);
+DROP FUNCTION kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text);
+DROP FUNCTION kaname._authority_module_seed_execute_storage_v1(oid,oid);
+DROP FUNCTION kaname._authority_module_seed_execute_profile_v1(integer,text,text,text,bigint,text);
+
 -- #1043 module seed effect sequencing
 SELECT kaname.authority_protocol_require_owner();
 SELECT pg_temp.kaname_registry_delivery_require_drain();
 
 DROP FUNCTION kaname._authority_module_seed_materialize_v1();
+DROP FUNCTION kaname._authority_module_seed_statement_v1(oid,text,jsonb,jsonb);
 DROP FUNCTION kaname._authority_module_seed_creation_v1(oid,jsonb);
 DROP FUNCTION kaname._authority_module_seed_sequence_plan_v1(jsonb);
 
