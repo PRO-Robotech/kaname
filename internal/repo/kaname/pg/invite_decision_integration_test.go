@@ -313,22 +313,7 @@ func TestInviteDecisionOptionalOldAuthorityAndCarrierVersion(t *testing.T) {
 			// binding object's structural and inherited effects.
 			requireInviteGrantDenied(t, f, email, false, true)
 
-			// Grant exact project D3 through the strict binding writer and
-			// materialize it before retrying the same invite binding.
-			writers, err := kanamepg.NewGrantPolicyWriters(f.r.ctx, f.r.repo, f.r.bundle)
-			require.NoError(t, err)
-			create := bindingapp.NewCreateAccessBindingUseCase(f.r.repo, f.ops, rolePolicyCatalog(t, f.r)).WithBindingDecisions(writers)
-			grant, err := create.Execute(declarerCtx(f.r.ctx, grantor.actor), domain.AccessBinding{
-				RoleID: projectAdminRole, ResourceType: "project", ResourceID: scope.ID, Scope: domain.ScopeProject,
-				Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(f.actor)}},
-				Target:   domain.AccessTarget{AllInScope: true},
-			})
-			require.NoError(t, err)
-			require.NotNil(t, grant)
-			require.Nil(t, awaitDelegatedOperation(t, f.r.ctx, f.ops, grant.ID).Error)
-			var adminBindingID domain.AccessBindingID
-			require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT id FROM ONLY kaname.access_bindings WHERE role_id=$1 AND subject_id=$2 AND resource_type='project' AND resource_id=$3 AND status='ACTIVE'`, projectAdminRole, f.actor, scope.ID).Scan(&adminBindingID))
-			require.NoError(t, withdrawalParticipant(t, f.r, nil).ReconcileStagedBinding(f.r.ctx, adminBindingID, true, nil))
+			grantStrictInviteProjectAdmin(t, f, grantor.actor, projectAdminRole)
 
 			op := f.execute(t, email, false, true)
 			done := awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID)
@@ -354,6 +339,32 @@ func TestInviteDecisionOptionalOldAuthorityAndCarrierVersion(t *testing.T) {
 			authorityWaitReleased(t, f.r.runtime)
 		})
 	}
+}
+
+// Publish exact project D3 through the strict binding writer and reconcile its
+// projection before a subsequent invite captures the actor's OLD authority.
+func grantStrictInviteProjectAdmin(t *testing.T, f inviteDecisionFixture, grantor string, projectAdminRole domain.RoleID) {
+	t.Helper()
+	r := f.r
+	writers, err := kanamepg.NewGrantPolicyWriters(r.ctx, r.repo, r.bundle)
+	require.NoError(t, err)
+	create := bindingapp.NewCreateAccessBindingUseCase(r.repo, f.ops, rolePolicyCatalog(t, r)).WithBindingDecisions(writers)
+	subject := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(f.actor)}
+	grant, err := create.Execute(declarerCtx(r.ctx, grantor), domain.AccessBinding{
+		RoleID: projectAdminRole, ResourceType: "project", ResourceID: string(f.project), Scope: domain.ScopeProject,
+		Subjects: []domain.Subject{subject},
+		Target:   domain.AccessTarget{AllInScope: true},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, grant)
+	require.Nil(t, awaitDelegatedOperation(t, r.ctx, f.ops, grant.ID).Error)
+	var bindingID domain.AccessBindingID
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM ONLY kaname.access_bindings
+		WHERE role_id=$1 AND subject_type='user' AND subject_id=$2 AND resource_type='project' AND resource_id=$3 AND status='ACTIVE'`,
+		projectAdminRole, f.actor, f.project).Scan(&bindingID))
+	require.Equal(t, []domain.Subject{subject}, bindingRow(t, r, bindingID).Subjects)
+	require.NoError(t, withdrawalParticipant(t, r, nil).ReconcileStagedBinding(r.ctx, bindingID, true, nil))
+	require.True(t, ledgerHasTuple(t, r.ctx, r.admin, bindingID, "user:"+f.actor, "admin", "project:"+string(f.project)))
 }
 
 func TestInviteDecisionAdditionalBindingRequiresGrantForItsOwnObject(t *testing.T) {
@@ -1188,22 +1199,28 @@ func TestInviteDecisionSelfAndNewMembershipDoNotSupplyOldAuthority(t *testing.T)
 			}
 			var email domain.Email
 			require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT email FROM kaname.users WHERE id=$1`, recipient).Scan(&email))
-			var capRole domain.RoleID
+			var capRole, projectAdminRole domain.RoleID
+			grantor := f
 			if which == "self_old_covered" {
 				capRole = inviteCoverageHolder(t, f)
+				grantor.actor = bindingPublicOwner(t, f.r)
+				scope := domain.ScopeAnchor{Type: "project", ID: string(f.project)}
+				projectAdminRole = bindingRow(t, f.r, grantInviteScopeAdmin(t, grantor, scope)).RoleID
 			}
 			require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
-			if capRole != "" {
-				invitePromoteCoverage(t, f, capRole)
-			}
-			before := inviteAllArtifacts(t, f.r)
-			done := awaitDelegatedOperation(t, f.r.ctx, f.ops, f.execute(t, email, true, true).ID)
 			if which == "self_old_covered" {
+				invitePromoteCoverage(t, f, capRole)
+				requireInviteGrantDenied(t, f, email, true, true)
+				grantStrictInviteProjectAdmin(t, f, grantor.actor, projectAdminRole)
+				done := awaitDelegatedOperation(t, f.r.ctx, f.ops, f.execute(t, email, true, true).ID)
 				require.Nil(t, done.Error)
+				var bindingID domain.AccessBindingID
+				require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT id FROM ONLY kaname.access_bindings
+					WHERE role_id=$1 AND subject_type='user' AND subject_id=$2 AND resource_type='project' AND resource_id=$3
+						AND status='ACTIVE' AND grant_capability_version=1`, f.role, recipient, f.project).Scan(&bindingID))
+				require.Equal(t, []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(recipient)}}, bindingRow(t, f.r, bindingID).Subjects)
 			} else {
-				require.NotNil(t, done.Error)
-				require.EqualValues(t, codes.PermissionDenied, done.Error.Code)
-				require.Equal(t, before, inviteAllArtifacts(t, f.r))
+				requireInviteGrantDenied(t, f, email, true, true)
 			}
 			authorityWaitReleased(t, f.r.runtime)
 		})

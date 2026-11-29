@@ -248,7 +248,8 @@ func TestMetadataPhysicalRootWitness(t *testing.T) {
 		var denied *pgconn.PgError
 		require.ErrorAs(t, err, &denied)
 		require.Equal(t, "42501", denied.Code)
-		require.Contains(t, denied.Message, "requires a protected writer")
+		// The sequence header rejects an unsigned UPDATE before the custody guard.
+		require.Equal(t, "sequence program requires signed transaction", denied.Message)
 		require.NoError(t, writer.Rollback(ctx))
 		require.JSONEq(t, string(before), string(metadataPhysicalRootState(t, ctx, pool, firstType, objectID, false)), "owner witness не создаёт write admission")
 	})
