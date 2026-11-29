@@ -20,12 +20,17 @@ import (
 
 func registrationRRDB(t *testing.T) (context.Context, *pgx.Conn, *pgx.Conn, *pgx.Conn) {
 	t.Helper()
+	return registrationRRDBAt(t, "")
+}
+
+func registrationRRDBAt(t *testing.T, target string) (context.Context, *pgx.Conn, *pgx.Conn, *pgx.Conn) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
 	dsn := pgtest.NewEmptyDB(t)
 	runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
 	require.NoError(t, err)
-	require.NoError(t, runner.Up(ctx, ""))
+	require.NoError(t, runner.Up(ctx, target))
 	conns := make([]*pgx.Conn, 3)
 	for i := range conns {
 		conns[i], err = pgx.Connect(ctx, dsn)

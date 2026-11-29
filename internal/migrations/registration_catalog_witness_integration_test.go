@@ -56,6 +56,7 @@ func TestRegistrationCatalogWitness_EveryMintPhysicallyFences(t *testing.T) {
 
 func TestRegistrationCatalogWitness_MetadataCannotGrantAuthority(t *testing.T) {
 	ctx, admin, writer, _ := registrationRRDB(t)
+	const ensure = `SELECT kaname.registration_catalog_fence_ensure('registry','registries')`
 	allowed := fmt.Sprintf("fence_allowed_%d", writer.PgConn().PID())
 	denied := fmt.Sprintf("fence_denied_%d", writer.PgConn().PID())
 	noSelect := fmt.Sprintf("fence_no_select_%d", writer.PgConn().PID())
@@ -95,10 +96,22 @@ func TestRegistrationCatalogWitness_MetadataCannotGrantAuthority(t *testing.T) {
  OR has_table_privilege(current_user,'kaname.registration_catalog_fence','TRIGGER')
  FROM pg_roles WHERE rolname=current_user`).Scan(&elevated))
 		require.False(t, elevated, "actual ordinary writer has no superuser, role, schema or trigger authority")
-		_, err = tx.Exec(ctx, registrationRRCommand, "ordinary-writer")
-		require.NoError(t, err, "legitimate writer needs no new privilege authority")
-		_, err = tx.Exec(ctx, registrationRRCommand, "ordinary-writer-second")
+		before := registrationCatalogWrites(t, ctx, tx)
+		_, err = tx.Exec(ctx, ensure)
+		require.NoError(t, err, "ordinary catalog fence uses the existing invoker privileges")
+		minted := registrationCatalogWrites(t, ctx, tx)
+		require.Greater(t, minted, before)
+		var current string
+		require.NoError(t, tx.QueryRow(ctx, `SELECT pg_current_xact_id()::text`).Scan(&current))
+		require.Equal(t, current, registrationCatalogWitness(t, ctx, tx))
+		_, err = tx.Exec(ctx, ensure)
 		require.NoError(t, err)
+		require.Equal(t, minted, registrationCatalogWrites(t, ctx, tx), "an authorized invoker can reuse its physical fence")
+
+		// The same ordinary invoker still needs a signed program for permanent registration.
+		_, err = tx.Exec(ctx, registrationRRCommand, "ordinary-writer-without-program")
+		require.Equal(t, "42501", registrationRRState(err))
+		require.ErrorContains(t, err, "registration binding requires a signed write program")
 	})
 	for _, mode := range []string{"direct_mint", "role_after_mint", "raw_edge_without_held_select"} {
 		t.Run(mode, func(t *testing.T) {
@@ -106,7 +119,7 @@ func TestRegistrationCatalogWitness_MetadataCannotGrantAuthority(t *testing.T) {
 			require.NoError(t, err)
 			defer tx.Rollback(context.Background())
 			if mode != "direct_mint" {
-				_, err = tx.Exec(ctx, registrationRRCommand, "owner-before-role")
+				_, err = tx.Exec(ctx, ensure)
 				require.NoError(t, err)
 			}
 			role := denied
@@ -130,9 +143,14 @@ func TestRegistrationCatalogWitness_MetadataCannotGrantAuthority(t *testing.T) {
 }
 
 func TestRegistrationCatalogWitness_IdentityAndCardinality(t *testing.T) {
-	for _, mode := range []string{"delete_recreate", "move", "logical_update", "truncate", "reuse"} {
+	for _, mode := range []string{"delete_recreate", "move", "logical_update", "truncate", "truncate_pre_delivery", "reuse"} {
 		t.Run(mode, func(t *testing.T) {
-			ctx, _, writer, _ := registrationRRDB(t)
+			var target string
+			if mode == "truncate_pre_delivery" {
+				// Last schema before Registry delivery added protected catalog dependents.
+				target = "20261121160000"
+			}
+			ctx, _, writer, _ := registrationRRDBAt(t, target)
 			tx, err := writer.Begin(ctx)
 			require.NoError(t, err)
 			defer tx.Rollback(context.Background())
@@ -166,16 +184,34 @@ func TestRegistrationCatalogWitness_IdentityAndCardinality(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM kaname.object_project_binding WHERE object_id='fresh-flags' AND project_id='registrationRR-P'`).Scan(&n))
 				require.Equal(t, 1, n, "witness does not cache declaration fields")
-			case "truncate":
+			case "truncate", "truncate_pre_delivery":
 				// INSERT/UPDATE каталога оставили законный deferred callback.
 				// Исполняем его до TRUNCATE: PostgreSQL запрещает TRUNCATE с
 				// pending events; отключение стража исказило бы проверяемый мир.
 				_, err = tx.Exec(ctx, `SET CONSTRAINTS kaname.authority_catalog_changed IMMEDIATE`)
 				require.NoError(t, err)
-				_, err = tx.Exec(ctx, `TRUNCATE kaname.catalog_resource CASCADE`)
-				require.NoError(t, err)
-				require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM kaname.registration_catalog_fence`).Scan(&n))
-				require.Zero(t, n)
+				const truncate = `TRUNCATE kaname.catalog_resource CASCADE`
+				if mode == "truncate_pre_delivery" {
+					_, err = tx.Exec(ctx, truncate)
+					require.NoError(t, err)
+					require.NoError(t, tx.QueryRow(ctx, `SELECT count(*) FROM kaname.registration_catalog_fence`).Scan(&n))
+					require.Zero(t, n, "an admitted catalog truncate removes its witnesses")
+				} else {
+					const state = `SELECT (SELECT count(*) FROM kaname.catalog_resource),
+ (SELECT fence_xid::text FROM kaname.registration_catalog_fence WHERE catalog_module='registry' AND catalog_resource='witness_probe')`
+					var before, after int
+					var beforeXID, afterXID string
+					require.NoError(t, tx.QueryRow(ctx, state).Scan(&before, &beforeXID))
+					probe, err := tx.Begin(ctx)
+					require.NoError(t, err)
+					_, err = probe.Exec(ctx, truncate)
+					require.Equal(t, "42501", registrationRRState(err))
+					require.ErrorContains(t, err, "реестр accessLabels изменяется по определениям")
+					require.NoError(t, probe.Rollback(ctx))
+					require.NoError(t, tx.QueryRow(ctx, state).Scan(&after, &afterXID))
+					require.Equal(t, before, after, "rejected catalog cascade is atomic")
+					require.Equal(t, beforeXID, afterXID, "rejected catalog cascade preserves the witness")
+				}
 			case "reuse":
 				before := registrationCatalogWrites(t, ctx, tx)
 				var metadataBefore, metadataAfter int64
