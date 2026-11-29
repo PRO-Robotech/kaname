@@ -12,8 +12,12 @@ import (
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
+	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -125,9 +129,15 @@ func testRoleSelectorMoveUpdateNoCopy(t *testing.T, status domain.AccessBindingS
 	factory, err := kanamepg.NewRolePolicyWriters(r.ctx, shared, roleRepo, r.bundle)
 	require.NoError(t, err)
 	ops := operations.NewRepo(r.runtime, "kaname")
-	update := roleapp.NewUpdateRoleUseCase(shared, ops, rolePolicyCatalog(t, r)).
+	source := rolePolicyCatalog(t, r)
+	update := roleapp.NewUpdateRoleUseCase(shared, ops, source).
 		WithRoleAuthorityWriter(&finiteRoleWriterDiagnostic{RolePolicyWriters: factory, diagnostic: diagnostic}).
 		WithTupleReconciler(reconciler)
+	plans, err := authzmodel.New(r.bundle.ModelSource())
+	require.NoError(t, err)
+	door := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
+	get := roleapp.NewGetRoleUseCase(shared, source).WithRelationStore(door)
+	handler := roleapp.NewHandler(nil, update, nil, get, nil)
 
 	check := func(t *testing.T, user, rel, obj string, want bool) {
 		t.Helper()
@@ -142,8 +152,16 @@ func testRoleSelectorMoveUpdateNoCopy(t *testing.T, status domain.AccessBindingS
 		check(t, outsider, "v_get", "project:"+string(project.ID), false)
 	}
 
-	var version string
-	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT xmin::text FROM ONLY kaname.roles WHERE id=$1`, role.ID).Scan(&version))
+	readVersion := func(t *testing.T) string {
+		t.Helper()
+		ctx := contract.Context(declarerCtx(r.ctx, actor))
+		snapshot, err := handler.Get(ctx, &iamv1.GetRoleRequest{RoleId: string(role.ID)})
+		require.NoError(t, err)
+		require.Equal(t, string(role.ID), snapshot.GetId())
+		require.NotEmpty(t, snapshot.GetResourceVersion())
+		return snapshot.GetResourceVersion()
+	}
+	version := readVersion(t)
 	first := uint32(0)
 	request := &iamv1.UpdateRoleRequest{
 		RoleId: string(role.ID), ResourceVersion: version,
@@ -155,7 +173,6 @@ func testRoleSelectorMoveUpdateNoCopy(t *testing.T, status domain.AccessBindingS
 	if nested {
 		request.AccessLabelSelectorMove.Positions[0].ChildIndex = &first
 	}
-	handler := roleapp.NewHandler(nil, update, nil, nil, nil)
 	run := func(t *testing.T, user string) *operations.Operation {
 		t.Helper()
 		ctx := contract.Context(declarerCtx(r.ctx, user))
@@ -280,6 +297,7 @@ func testRoleSelectorMoveUpdateNoCopy(t *testing.T, status domain.AccessBindingS
 		denied := run(t, recipient)
 		require.NotNil(t, denied.Error)
 		require.Equal(t, int32(codes.PermissionDenied), denied.Error.GetCode(), "%v", denied.Error)
+		require.Equal(t, version, readVersion(t))
 		assertStored(t, old, "labels", 0, true)
 		require.Equal(t, before, grantState(t, false))
 		require.Equal(t, beforeWrites, countProjectWrite(t))
@@ -304,6 +322,7 @@ func testRoleSelectorMoveUpdateNoCopy(t *testing.T, status domain.AccessBindingS
 				require.NotNil(t, failed.Error)
 				require.Equal(t, int32(codes.FailedPrecondition), failed.Error.GetCode())
 			}
+			require.Equal(t, version, readVersion(t))
 			assertStored(t, old, "labels", 0, true)
 			require.Equal(t, before, grantState(t, false))
 			require.Equal(t, beforeWrites, countProjectWrite(t))
@@ -322,6 +341,7 @@ func testRoleSelectorMoveUpdateNoCopy(t *testing.T, status domain.AccessBindingS
 			check(t, outsider, "v_get", "project:"+string(project.ID), false)
 		}
 		require.Nil(t, done.Error, "%v", done.Error)
+		require.NotEqual(t, version, readVersion(t))
 		assertStored(t, next, "access_labels", 1, false)
 		require.Equal(t, beforeRights, grantState(t, active))
 		wantWrites := beforeWrites
@@ -344,7 +364,6 @@ func testRoleSelectorMoveUpdateNoCopy(t *testing.T, status domain.AccessBindingS
 			require.NoError(t, err)
 			staged, err := membership.NewBindingStageParticipant(ctx, slog.Default())
 			require.NoError(t, err)
-			source := rolePolicyCatalog(t, r)
 			engine := reconcile.New(kanamepg.NewReconcileAdapter(r.runtime, source), slog.Default(), source)
 			require.NoError(t, engine.WithStagedBindingReconciler(staged))
 			require.NoError(t, engine.ReconcileBinding(ctx, binding.ID))
