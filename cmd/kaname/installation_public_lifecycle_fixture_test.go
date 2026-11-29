@@ -637,7 +637,9 @@ func (w *ridLifecycleWorld) catalogOnly(t *testing.T) {
 	delete(seed, "grantDelegations")
 	raw, err := yaml.Marshal(doc)
 	require.NoError(t, err)
-	p, err := w.f.session.StartCatalogOnly(w.f.given.ctx, installruntime.RIDDeliveryFixture{First: raw}, w.delivery.RegistrationWriters)
+	input := installruntime.RIDDeliveryFixture{First: raw}
+	dir := w.f.prepareDeliveryMount(t, input, false)
+	p, err := w.f.session.StartMountedCatalogOnly(w.f.given.ctx, input, w.delivery.RegistrationWriters, dir)
 	require.NoError(t, err)
 	require.NoError(t, p.OwnsListeners(9090, 9091, 9095, 9096, 9097, 9098, 9099, 9100))
 	results, err := p.Results()

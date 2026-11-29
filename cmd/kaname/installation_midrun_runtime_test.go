@@ -53,6 +53,7 @@ func rid10Start(t *testing.T, x *rid10World, mode string) *rid02OwnedChild {
 	manifestDir := filepath.Join(configRoot, "delivery")
 	_, err := x.w.delivery.Manifests.Write(manifestDir, false)
 	require.NoError(t, err)
+	f.prepareMountedDelivery(t, manifestDir)
 	raw, err := installruntime.FullStartupConfig(map[string]any{"manifests": map[string]any{"dir": manifestDir, "required": true}, "moduleSeedInstaller": map[string]any{"credentialFile": f.creator.CredentialFile}}, x.w.delivery.RegistrationWriters)
 	require.NoError(t, err)
 	configPath := filepath.Join(configRoot, "config.yaml")

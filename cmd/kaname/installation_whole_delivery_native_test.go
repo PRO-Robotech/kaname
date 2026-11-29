@@ -99,6 +99,9 @@ func rid09Start(t *testing.T, f *installationNativeWorld, in rid09Input) *rid02O
 	dir := filepath.Join(root, "delivery")
 	_, err := in.Delivery.Write(dir, in.Reverse)
 	require.NoError(t, err)
+	if in.Twin {
+		f.prepareMountedDelivery(t, dir)
+	}
 	body, err := installruntime.FullStartupConfig(map[string]any{"manifests": map[string]any{"dir": dir, "required": true}, "moduleSeedInstaller": map[string]any{"credentialFile": f.creator.CredentialFile}}, f.writerPlan)
 	require.NoError(t, err)
 	config := filepath.Join(root, "config.yaml")

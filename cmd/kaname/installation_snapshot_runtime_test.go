@@ -52,6 +52,7 @@ func rid08Start(t *testing.T, f *installationNativeWorld, label string, pause, f
 	deliveryDir := filepath.Join(configRoot, "delivery")
 	_, err := installruntime.NewRIDDeliveryFixture().Write(deliveryDir, false)
 	require.NoError(t, err)
+	f.prepareMountedDelivery(t, deliveryDir)
 	raw, err := installruntime.FullStartupConfig(map[string]any{"manifests": map[string]any{"dir": deliveryDir, "required": true}, "moduleSeedInstaller": map[string]any{"credentialFile": f.creator.CredentialFile}}, f.writerPlan)
 	require.NoError(t, err)
 	configPath := filepath.Join(configRoot, "config.yaml")

@@ -30,6 +30,7 @@ type nativeRIDProtectedAuthority struct {
 	migrator, migratorSHA256 string
 	ownerDSN, executorDSN    string
 	ownerCommandSequence     int
+	moduleSeedExecutor       grantcoverage.Identity
 }
 
 func (a *nativeRIDProtectedAuthority) enrollBase(t *testing.T, f *installationNativeWorld) {
@@ -180,9 +181,7 @@ func requireRIDStockSystemAccountFacts(t *testing.T, f *installationNativeWorld)
 func (a *nativeRIDProtectedAuthority) startBase(t *testing.T, f *installationNativeWorld) (*installruntime.Process, error) {
 	t.Helper()
 	const appName = "rid-protected-base"
-	previous := f.session.Environment
-	f.session.Environment = a.gen1Environment(previous, appName)
-	defer func() { f.session.Environment = previous }()
+	f.session.Environment = a.gen1Environment(f.session.Environment, appName)
 	process, err := f.session.StartBase(f.given.ctx, f.writerPlan)
 	if err == nil {
 		a.requireProcessLogins(t, f, appName)

@@ -195,7 +195,7 @@ func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsu
 	watch := f.wire.StartReadinessWatch(f.given.ctx)
 	defer watch.Stop()
 	spawned := time.Now().UTC()
-	child := rid12Start(t, f, in.Input, "first")
+	child := rid12Start(t, f, in.Input, "first", !in.Invalid)
 	if in.Invalid {
 		rid06WaitExit(t, child, 1)
 		observations := watch.Stop()
@@ -269,7 +269,7 @@ func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsu
 			repeated.M2Digest = ridWholeDigest(t, string(repeated.Delivery.Second))
 			require.NotEqual(t, in.Input.M2Digest, repeated.M2Digest)
 			repeatOps := rid08GDOperations(t, f)
-			again := rid12Start(t, f, repeated, "reorder")
+			again := rid12Start(t, f, repeated, "reorder", true)
 			rid12Ready(t, f, again, false)
 			out.RepeatCensus = rid12PublicCensus(t, f, accounts, rid12Declarations(t, repeated), false)
 			out.PublicRepeated = rid09ReadPublic(t, f)

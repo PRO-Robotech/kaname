@@ -41,7 +41,12 @@ func nativeConcurrentEnvironment(t *testing.T, f *installationNativeWorld, ports
 	for k, v := range overrides {
 		values[k] = v
 	}
-	values["KANAME_REPOSITORY__POSTGRES__URL"] = fmt.Sprintf("postgres://kaname@127.0.0.1:%s/kaname?sslmode=require&application_name=%s", f.stand.PGPort, label)
+	login := "kaname"
+	if f.protectedAuthority != nil {
+		login = f.protectedAuthority.runtime.User
+	}
+	values["KANAME_REPOSITORY__POSTGRES__URL"] = fmt.Sprintf("postgres://%s@127.0.0.1:%s/kaname?sslmode=require&application_name=%s", login, f.stand.PGPort, label)
+	values["PGAPPNAME"] = label
 	values["KANAME_REPOSITORY__POSTGRES__REPLICA_BUDGET"] = "2"
 	names := make([]string, 0, len(values))
 	for k := range values {
@@ -138,6 +143,7 @@ func runNativeConcurrentAbsentPair(t *testing.T, mode string) []nativeInstallati
 	stop, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	require.NoError(t, f.session.Stop(stop))
 	cancel()
+	manifestDir := f.prepareDeliveryMount(t, full, false)
 	barrier, err := holdNativeAbsentPair(f.given.ctx, f.given.pool, accounts[0], delegate)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = barrier.Release(context.Background()) })
@@ -155,9 +161,6 @@ func runNativeConcurrentAbsentPair(t *testing.T, mode string) []nativeInstallati
 		t.Cleanup(p.wire.Close)
 		root := filepath.Join(f.session.Root, p.label+"-config")
 		require.NoError(t, os.Mkdir(root, 0700))
-		manifestDir := filepath.Join(root, "delivery")
-		_, err := full.Write(manifestDir, false)
-		require.NoError(t, err)
 		installer := map[string]any{"credentialFile": f.creator.CredentialFile}
 		if mode == "S1" {
 			installer["tenantAccountId"] = f.tenantID

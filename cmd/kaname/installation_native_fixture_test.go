@@ -439,6 +439,13 @@ func (f *installationNativeWorld) apply(t *testing.T, input installruntime.Deliv
 	defer cancel()
 	require.NoError(t, process.AwaitReady(ready, f.wire.ProductionReady))
 	require.NoError(t, process.OwnsListeners(9090, 9091, 9095, 9096, 9097, 9098, 9099, 9100))
+	if f.protectedAuthority != nil {
+		appName := "rid-protected-base"
+		if f.consumerAdmission != nil {
+			appName = rid11AdmissionServeApplication
+		}
+		f.protectedAuthority.requireProcessLogins(t, f, appName)
+	}
 	require.NoError(t, process.CheckSecretAbsence(append(f.creator.SecretMaterial(), f.operator.Bearer())...))
 	f.writerPlan = installruntime.CloneRegistrationWriterPlan(input.RegistrationWriters)
 	f.requireRegistrationWriterPlan(t, input.RegistrationWriters)

@@ -551,7 +551,7 @@ func rid01RestorePublicListeners(t *testing.T, f *installationNativeWorld, in in
 	require.NoError(t, err)
 	in.Manifests.First = raw
 	rid01SealRestoreProfile(t, f, in, public)
-	process, err := f.session.StartDelivery(f.given.ctx, in)
+	process, err := f.startInitialDelivery(t, in)
 	require.NoError(t, err)
 	public.RestoreConfigSHA256 = process.ConfigSHA256
 	require.NotEmpty(t, public.RestoreConfigSHA256)
