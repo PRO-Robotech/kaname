@@ -130,6 +130,12 @@ BOOTSTRAP_CALLER_SAN="${KANAME_STAND_BOOTSTRAP_SAN:-spiffe://kaname.local/ns/kan
 EDGE_SA="kacho-api-gateway"
 REGISTRY_WORLD="${KANAME_STAND_REGISTRY_WORLD:-0}"
 case "$REGISTRY_WORLD" in 0|1) ;; *) printf 'KANAME_STAND_REGISTRY_WORLD: expected 0 or 1\n' >&2; exit 64 ;; esac
+# Отдельная проба FULL на каноне образа. Доставка registry сама заводит
+# служебную учётку на старте, а подписанный Create требует закрытую команду.
+SIGNED_AUTHORITY="${KANAME_STAND_SIGNED_AUTHORITY:-0}"
+case "$SIGNED_AUTHORITY" in 0|1) ;; *) printf 'KANAME_STAND_SIGNED_AUTHORITY: expected 0 or 1\n' >&2; exit 64 ;; esac
+AUTHORITY_RUNTIME=kaname_stand_runtime
+AUTHORITY_EXECUTOR=kaname_stand_executor
 
 # Личность владельца ресурса, отдельно от края и бутстрапа (kaname#1033).
 registry_world_prepare() {
@@ -564,6 +570,64 @@ migrate() {
   fail "накатчик отказал (код $rc):"
   printf '%s\n' "$out" | tail -1 >&2
   exit 1
+}
+
+stand_authority_psql() {
+  docker exec -i "$PG_NAME" sh -c '
+    PGPASSWORD=$POSTGRES_PASSWORD PGSSLMODE=require exec psql -X --no-password \
+      -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"
+  ' sh -v runtime_role="$AUTHORITY_RUNTIME" -v executor_role="$AUTHORITY_EXECUTOR" "$@"
+}
+
+# Владелец готовит точную модель до старта службы. Посев пользуется обычным
+# Binding.Create без меток доступа, для которого нужен FULL writer.
+stand_authority_prepare() (
+  local runtime_password executor_password pin identity executor_dsn action credentials
+  runtime_password="$(openssl rand -hex 32)" && executor_password="$(openssl rand -hex 32)" &&
+    pin="$(openssl pkey -in "$BOOTSTRAP_KEY_FILE" -pubout | sha256sum | cut -d' ' -f1)" &&
+    identity="$(registration_generation_identity)" || return "$RC_UNMET"
+  unset KANAME_BOOTSTRAP_SA_PRIVATE_KEY_PEM KANAME_JWKS_ENC_KEY KANAME_SECOND_FACTOR_ENC_KEY
+
+  # Пароли передаются через stdin. Запросы установки паролей исключены из
+  # журнала выделенной owner-сессии в stand-own-authority-logins.sql.
+  {
+    printf '\\set runtime_password %s\n\\set executor_password %s\n' "$runtime_password" "$executor_password"
+    cat "$ROOT/tests/fixtures/stand-own-authority-logins.sql"
+  } | stand_authority_psql >/dev/null 2>&1 || { fail "не удалось создать LOGIN стенда"; return 1; }
+  stand_authority_psql -v migration_role=kaname < "$ROOT/deploy/sql/authority-runtime-role.sql" >/dev/null || return 1
+
+  "$BIN/kaname-migrator" authority-bundle bootstrap --image-only --runtime-role "$AUTHORITY_RUNTIME" || return $?
+  for action in stage-full activate-full verify-full; do
+    "$BIN/kaname-migrator" authority-bundle "$action" --image-only || return $?
+  done
+  executor_dsn="postgresql://$AUTHORITY_EXECUTOR:$executor_password@127.0.0.1:$PG_PORT/kaname?sslmode=require"
+  KANAME_STAND_EXECUTOR_DSN="$executor_dsn" "$BIN/kaname-migrator" authority-bundle enroll-credential-writers \
+    --full --image-only --runtime-role "$AUTHORITY_RUNTIME" --executor-role "$AUTHORITY_EXECUTOR" \
+    --executor-dsn-from-env KANAME_STAND_EXECUTOR_DSN || return $?
+  stand_authority_psql -v bootstrap_pin="$pin" < "$ROOT/tests/fixtures/stand-own-authority-writers.sql" >/dev/null || return 1
+
+  credentials="$(mktemp "$RUNDIR/authority-logins.XXXXXXXX")" || return "$RC_UNMET"
+  trap 'rm -f -- "$credentials"' EXIT
+  printf '%s\n' "$identity" "$runtime_password" "$executor_password" > "$credentials" &&
+    mv -T "$credentials" "$RUNDIR/authority-logins" || return "$RC_UNMET"
+  say "подписанные писатели FULL подготовлены раздельными LOGIN"
+)
+
+stand_authority_service_env() {
+  local identity file="$RUNDIR/authority-logins" values=()
+  identity="$(registration_generation_identity)" || return $?
+  if [ ! -f "$file" ] || [ -L "$file" ] || [ ! -O "$file" ] || [ "$(stat -c '%a' "$file")" != 600 ] ||
+    ! mapfile -t values < "$file" || [ "${#values[@]}" -ne 3 ] || [ "${values[0]}" != "$identity" ] ||
+    [[ ! "${values[1]}" =~ ^[0-9a-f]{64}$ || ! "${values[2]}" =~ ^[0-9a-f]{64}$ ]]; then
+    fail "LOGIN подписанного стенда не соответствуют текущему экземпляру базы"
+    return 1
+  fi
+  export KANAME_DB_USER="$AUTHORITY_RUNTIME" KANAME_DB_PASSWORD="${values[1]}"
+  export KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=participant KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=true
+  export KANAME_REPOSITORY__POSTGRES__MAX_CONNS=8 KANAME_REPOSITORY__POSTGRES__REPLICA_BUDGET=2
+  export KANAME_REPOSITORY__POSTGRES__ROLE_WRITER__USER="$AUTHORITY_EXECUTOR"
+  export KANAME_REPOSITORY__POSTGRES__ROLE_WRITER__PASSWORD_FROM_ENV=KANAME_OWN_STAND_EXECUTOR_PASSWORD
+  export KANAME_REPOSITORY__POSTGRES__ROLE_WRITER__MAX_CONNS=4 KANAME_OWN_STAND_EXECUTOR_PASSWORD="${values[2]}"
 }
 
 # СЛУЖБА ИСПОЛНЯЕТСЯ В КОНТЕЙНЕРЕ, И ПРИЧИНА ОДНА — ПРЕДЕЛ ПАМЯТИ.
@@ -1703,7 +1767,11 @@ up_local() {
   make_pki; registry_world_prepare || return $?
   start_pg
   registration_generation --begin-generation || return $?
-  start_mailbox; stand_env; build_binaries; migrate; start_service
+  start_mailbox; stand_env; build_binaries; migrate
+  if [ "$SIGNED_AUTHORITY" = 1 ]; then
+    stand_authority_prepare && stand_authority_service_env || return $?
+  fi
+  start_service
   say "===== стенд поднят: своя база + свой УЦ, без платформы и без поставщика ====="
   listeners_report
 }
@@ -1722,6 +1790,10 @@ stand_up() {
   need_tool openssl
   route_decide || rc=$?
   [ "$rc" -eq 0 ] || return "$rc"
+  if [ "$SIGNED_AUTHORITY" = 1 ] && { [ "$ROUTE" != local ] || [ "$REGISTRY_WORLD" = 1 ]; }; then
+    refuse "подписанная проба стенда требует локальный Docker и канон образа"
+    return 64
+  fi
   if [ "$ROUTE" = external ]; then
     ext_name_ns || return $?
   fi
