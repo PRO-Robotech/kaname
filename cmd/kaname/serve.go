@@ -211,6 +211,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if rolePool != nil {
 		defer rolePool.Close()
 	}
+	if cfg.AuthorityProtocol.Participant() && rolePool == nil {
+		return startupFailureAt(fmt.Errorf("signed module seed requires the configured separate role-writer LOGIN"))
+	}
 
 	if err := projectOwnCeilings(ctx, logger, kanamepg.NewOwnCeilingRepo(pool), cfg.OwnCeilings); err != nil {
 		return startupFailureAt(err)
@@ -345,11 +348,13 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// расхождение каталога и пойдёт чинить не то.
 	// Full mode использует те же immutable входы раннего read-only preflight.
 	var deliveredManifests []*manifest.Manifest
+	var deliveredDocuments []manifest.DeliveredDocument
 	if fullStartup != nil {
 		deliveredManifests = fullStartup.manifests
+		deliveredDocuments = fullStartup.documents
 	} else {
 		var mErr error
-		deliveredManifests, _, mErr = loadDeliveredManifests(logger, cfg.Manifests)
+		deliveredManifests, deliveredDocuments, mErr = loadDeliveredManifests(logger, cfg.Manifests)
 		if mErr != nil {
 			return startupFailureAt(mErr)
 		}
@@ -368,18 +373,19 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// доставка ПЕРЕОПРЕДЕЛЯЕТ форму строки, которую образ уже объявил. Мягкий
 	// проход здесь отдал бы данным оператора власть переписывать имя типа, по
 	// которому выдаются права.
-	catalogAnchor, anErr := modulecatalog.AnchorOfDelivery(deliveredManifests)
-	if anErr != nil {
-		return startupFailureAt(anErr)
-	}
-	// Расширение опоры называется ПОИМЁННО, а не одним счётчиком: оно законно,
-	// но молчаливым быть не вправе — по той же причине, по какой поимённо
-	// называется снятое. Строка, которой образ не несёт, есть решение оператора,
-	// и оператор обязан видеть его в журнале старта.
-	if added := catalogAnchor.AddedRows(); len(added) > 0 {
-		logger.Info("доставка расширила опору паритета сверх образа",
-			slog.Int("added", len(added)),
-			slog.Any("rows", added))
+	var catalogAnchor seed.Anchor
+	if publication == nil {
+		var anErr error
+		catalogAnchor, anErr = modulecatalog.AnchorOfDelivery(deliveredManifests)
+		if anErr != nil {
+			return startupFailureAt(anErr)
+		}
+		// Расширение опоры называется поимённо в журнале старта.
+		if added := catalogAnchor.AddedRows(); len(added) > 0 {
+			logger.Info("доставка расширила опору паритета сверх образа",
+				slog.Int("added", len(added)),
+				slog.Any("rows", added))
+		}
 	}
 
 	// МОДЕЛЬ ПРАВ — сразу за чтением доставки и ДО всего, что её читает
@@ -409,24 +415,27 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		}
 	}
 
-	var ownManifest *manifest.Manifest
-	if publication == nil {
-		var omErr error
-		// Предварительная проверка всей поставки идёт до установки модели и всех записей поставки.
-		ownManifest, omErr = loadOwnManifest(logger)
-		if omErr != nil {
-			return startupFailureAt(omErr)
+	// Предварительная проверка поставки предшествует всем её записям.
+	ownManifest, err := loadOwnManifest(logger)
+	if err != nil {
+		return startupFailureAt(err)
+	}
+	if err := moduleseed.Preflight(ownManifest, deliveredManifests); err != nil {
+		return startupFailureAt(err)
+	}
+	if hasInstallationDelegations(deliveredManifests) {
+		if err := validateInstallationInput(cfg.ModuleSeedInstaller); err != nil {
+			return startupFailureAt(failInstallation(logger, "input", "tenantAccountId", "", "", 0, err))
 		}
-		if err := moduleseed.Preflight(ownManifest, deliveredManifests); err != nil {
+		if _, _, err := loadInstallationCredential(cfg.ModuleSeedInstaller.CredentialFile); err != nil {
+			return startupFailureAt(failInstallation(logger, "input", "credentialFile", "", "", 0, err))
+		}
+	}
+	installationCtx := ctx
+	if publication != nil {
+		installationCtx, err = authzsnapshot.WithContext(ctx, publication.snapshot)
+		if err != nil {
 			return startupFailureAt(err)
-		}
-		if hasInstallationDelegations(deliveredManifests) {
-			if err := validateInstallationInput(cfg.ModuleSeedInstaller); err != nil {
-				return startupFailureAt(failInstallation(logger, "input", "tenantAccountId", "", "", 0, err))
-			}
-			if _, _, err := loadInstallationCredential(cfg.ModuleSeedInstaller.CredentialFile); err != nil {
-				return startupFailureAt(failInstallation(logger, "input", "credentialFile", "", "", 0, err))
-			}
 		}
 	}
 	signingKeystore, tokenSigner, err := buildTokenSigning(ctx, pool, cfg, logger)
@@ -460,7 +469,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		// субъекта, издателя, проверяющего или любое решение о полномочиях.
 		installationAuthn.observeCredential = installationDependencies.observeCredential
 		installationAuthn.observeMaterial("")
-		verified, err := installationAuthn.Authenticate(ctx)
+		verified, err := installationAuthn.Authenticate(installationCtx)
 		if err != nil {
 			return startupFailureAt(failInstallation(logger, "authentication", "", "", "", 0, err))
 		}
@@ -468,8 +477,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return startupFailureAt(failInstallation(logger, "preflight-authority", "moduleSeedInstaller.credentialFile", "", "", 0, err))
 		}
 		if installationTarget(cfg.ModuleSeedInstaller) != "" {
-			if _, _, err := installationReader.InstallationAccounts(ctx, installationTarget(cfg.ModuleSeedInstaller), installationPageSize); err != nil {
-				return startupFailureAt(failInstallation(logger, "input", "tenantAccountId", "", "", 0, shared.MapRepoErrAt(ctx, err)))
+			if _, _, err := installationReader.InstallationAccounts(installationCtx, installationTarget(cfg.ModuleSeedInstaller), installationPageSize); err != nil {
+				return startupFailureAt(failInstallation(logger, "input", "tenantAccountId", "", "", 0, shared.MapRepoErrAt(installationCtx, err)))
 			}
 		}
 	}
@@ -556,6 +565,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return startupFailureAt(fmt.Errorf("каталог модуля: %w", catErr))
 		}
 	} else {
+		// Published startup has already selected the configured payload against
+		// this active catalog. Delegated installation receives the same manifests.
+		appliedManifests = fullStartup.manifests
 		catalogCensus.Live = publication.halves.Live
 		catalogCensus.Retired = publication.halves.Retired
 		catalogInput = publication.rows
@@ -621,35 +633,30 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return startupFailureAt(riErr)
 		}
 
-		// ПРИМЕНЕНИЕ ПОСЕВА — ПОСЛЕ применения ролей (задачи kacho#2452, kaname#106).
-		//
-		// Сначала СВОЙ манифест службы, встроенный в образ: группу пишущих кортежи
-		// `module-relation-writers` и её выдачу заводит сама служба, на любой
-		// установке. Затем ДОСТАВЛЕННЫЕ манифесты: служебные учётки модулей
-		// платформы, их членства и выдачи заводит этот путь, а не миграция службы —
-		// миграция применяется везде, включая установку без платформы, и заводила
-		// там пять личностей чужого продукта. Условием доставленных служит ДОСТАВКА
-		// — её кладёт зонтичный чарт платформы и не кладёт чарт самостоятельной
-		// службы; своё доставкой не связано.
-		//
-		// Свой манифест читается ЗДЕСЬ и подаётся применителю посева ОТДЕЛЬНЫМ
-		// доводом — в перечень доставки он не подмешивается: доставку читают
-		// несколько потребителей старта, а получатель у своего манифеста ровно один
-		// (Р3 приёмки MRW-1). Довод о месте, порядке и о том, почему отказ фатален,
-		// — шапка `module_seed_apply.go`; порядок и раздельность доводов держит гейт
-		// `module_seed_apply_wiring_test.go`, а не этот комментарий.
-		//
-		// Доставленные едут сюда ПРИМЕНЁННЫМИ (kaname#865, Д3): модуль доставки,
-		// пропущенный как младшая редакция либо отвергнутый конфликтом, посева не
-		// получает. Свой манифест службы этим отбором НЕ сужается и подаётся всегда:
-		// он встроен в образ, доставкой не связан, и порядок редакций доставки о нём
-		// не говорит ничего — модуль `iam` доставки и встроенный документ суть два
-		// разных входа.
+	}
+
+	// После применения ролей посев получает свой документ и только выбранную
+	// часть доставки. Зарегистрированный участник использует подписанный вход.
+	var stagedCredentialBundle *granteffect.Bundle
+	if cfg.AuthorityProtocol.Participant() {
+		if fullStartup == nil {
+			stagedCredentialBundle, err = loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, kanameRepo, preparedModel)
+			if err != nil {
+				return startupFailureAt(err)
+			}
+		}
+		seedExecutor, err := prepareSignedModuleSeedExecutor(installationCtx, kanameRepo, rolePool, fullStartup, stagedCredentialBundle)
+		if err != nil {
+			return startupFailureAt(err)
+		}
+		if seErr := applySignedModuleSeed(installationCtx, logger, seedExecutor, ownManifest, appliedManifests, deliveredDocuments); seErr != nil {
+			return startupFailureAt(seErr)
+		}
+	} else {
 		seedApplier := moduleseed.NewApplier(kanamepg.NewModuleSeedWriteRepo(pool))
 		if seErr := applyModuleSeed(ctx, logger, seedApplier, ownManifest, appliedManifests); seErr != nil {
 			return startupFailureAt(seErr)
 		}
-
 	}
 
 	enrolledBindingMetadata, err := prepareEnrolledBindingMetadata(ctx, kanameRepo, rolePool, fullStartup, preparedModel)
@@ -681,7 +688,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if installationDependencies.decorateInstallationRepository != nil {
 		installationRepo = installationDependencies.decorateInstallationRepository(installationRepo)
 	}
-	if err := applyInstallationDelegations(ctx, logger, installationAuthn, installationRepo, installationReader, opsRepo, catalogSnapshot, installationRelations, preparedModel.plans, installationTarget(cfg.ModuleSeedInstaller), installationPageSize, appliedManifests, installationDependencies.afterCompletedInstallationPair); err != nil {
+	if err := applyInstallationDelegations(installationCtx, logger, installationAuthn, installationRepo, installationReader, opsRepo, catalogSnapshot, installationRelations, preparedModel.plans, installationTarget(cfg.ModuleSeedInstaller), installationPageSize, appliedManifests, installationDependencies.afterCompletedInstallationPair); err != nil {
 		return startupFailureAt(err)
 	}
 
@@ -706,14 +713,10 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	var stagedGroupCreation kanamerepo.GroupCreationWriter
 	var stagedAccountCreation kanamerepo.AccountCreationCommand
 	var stagedServiceAccountCreation serviceaccountapp.ServiceAccountCreateCommand
-	var stagedCredentialBundle *granteffect.Bundle
 	var gen1ServiceAccountState kanamerepo.ServiceAccountStateWriterFactory
 	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
-		bundle, loadErr := loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, kanameRepo, preparedModel)
-		if loadErr != nil {
-			return startupFailureAt(loadErr)
-		}
-		stagedCredentialBundle = bundle
+		bundle := stagedCredentialBundle
+		var loadErr error
 		stagedGroupCreation, loadErr = kanamepg.NewStagedGroupCreation(ctx, kanameRepo, kanamepg.New(rolePool, nil), bundle)
 		if loadErr != nil {
 			return startupFailureAt(fmt.Errorf("group creation authority participant: %w", loadErr))

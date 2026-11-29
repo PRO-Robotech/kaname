@@ -51,12 +51,12 @@ func prepareFullStartup(ctx context.Context, cfg config.Config, pool *pgxpool.Po
 	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM kaname.publication_model_revision)`).Scan(&published); err != nil {
 		return ctx, nil, fmt.Errorf("проверить наличие опубликованной редакции: %w", err)
 	}
-	if published {
-		return preparePublishedFullStartup(ctx, pool, repository)
-	}
 	manifests, documents, err := loadDeliveredManifests(logger, cfg.Manifests)
 	if err != nil {
 		return ctx, nil, err
+	}
+	if published {
+		return preparePublishedFullStartup(ctx, pool, repository, logger, manifests, documents)
 	}
 	model, err := prepareComposedModel(logger, manifests)
 	if err != nil {
