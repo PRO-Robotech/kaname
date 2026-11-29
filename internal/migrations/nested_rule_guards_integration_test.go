@@ -76,7 +76,7 @@ func TestIntegration_ND04_RulesGuardJudgesTheNesting(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	ndSeedTenant(t, db)
 	require.NoError(t, ndInsertRole(db, "rol-ndok", ndWholeRule), "близнец: годная вложенность")
 	bad := 0
@@ -113,7 +113,7 @@ func TestIntegration_ND05_ClassReadsOnlyGuardReadsNestedRules(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	ndSeedTenant(t, db)
 	require.NoError(t, ndInsertRole(db, "rol-ndrd", ndWholeRule))
 	require.NoError(t, ndInsertRole(db, "rol-ndwr", `[{"module":"registry","resources":["registries"],"verbs":["get","list"],
@@ -140,7 +140,7 @@ func TestIntegration_ND02_SelectorContainerIsGuarded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	ndSeedTenant(t, db)
 	require.NoError(t, ndInsertRole(db, "rol-ndsel", ndWholeRule))
 	ins := func(fp, ctype, carm, cnames, clabels string) error {

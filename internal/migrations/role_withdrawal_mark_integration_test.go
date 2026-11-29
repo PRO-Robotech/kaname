@@ -57,7 +57,7 @@ func TestIntegration_RoleWithdrawalMarkHasItsForm(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	// ── колонки ──────────────────────────────────────────────────────────────
 	wantCols := map[string]string{
@@ -147,7 +147,7 @@ func TestIntegration_RoleWithdrawalOrderIsHeldByTheKey(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	seedWithdrawalFixture(t, db)
 
 	// ── отрицание: пометка при ЖИВОЙ проекции отвергается ────────────────────
@@ -304,7 +304,7 @@ func TestIntegration_NewGrantOnARetiredRoleIsRefused(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	seedWithdrawalFixture(t, db)
 
 	// Роль снимается: сперва проекции, потом пометка — порядок держит ключ.

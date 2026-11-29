@@ -43,7 +43,7 @@ func TestIntegration_SubjectChangeJournalCarriesNoUnreadScopeHint(t *testing.T) 
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	columns := columnsOf(t, db, "kaname", "subject_change_outbox")
 

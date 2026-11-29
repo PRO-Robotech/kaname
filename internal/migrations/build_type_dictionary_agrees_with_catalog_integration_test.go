@@ -59,7 +59,7 @@ func TestIntegration_BuildTypeDictionaryAgreesWithTheSeededCatalog(t *testing.T)
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	rows, err := db.Query(`
 		SELECT dotted, object_type, live
@@ -161,7 +161,7 @@ func TestIntegration_UnknownDottedTypeIsRefusedByTheSchemaNotMeasuredQuietly(t *
 	}
 
 	t.Run("тип С ТОЧКОЙ отвергается ограничением по имени", func(t *testing.T) {
-		db := freshIamSchema(t)
+		db := openMigratedIAM(t)
 
 		err := insertEdge(t, db, runtimeDotted)
 		require.Error(t, err,
@@ -176,7 +176,7 @@ func TestIntegration_UnknownDottedTypeIsRefusedByTheSchemaNotMeasuredQuietly(t *
 	})
 
 	t.Run("ЗАКОННЫЙ БЛИЗНЕЦ: то же ребро без точки — проходит", func(t *testing.T) {
-		db := freshIamSchema(t)
+		db := openMigratedIAM(t)
 
 		require.NoError(t, insertEdge(t, db, "probe1995_thing"),
 			"имя словаря модели обязано проходить: без этой половины отрицание выше "+

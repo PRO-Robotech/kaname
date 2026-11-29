@@ -44,7 +44,7 @@ func TestIntegration_IntentJournalChannelHasNoProducerLeft(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	channels := notifyChannelsProducedBy(t, db)
 

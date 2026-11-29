@@ -47,7 +47,7 @@ func TestIntegration_RoleVerbTypeFormAgreesWithItsKey(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	// ── половина 1: КЛЮЧ. Он и есть тот, кто решает. ─────────────────────────
 	var conname, condef string
