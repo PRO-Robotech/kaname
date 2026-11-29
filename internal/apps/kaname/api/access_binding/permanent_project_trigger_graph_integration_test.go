@@ -29,6 +29,11 @@ const ppNamedGuardSignature = "kaname._authority_binding_named_target_changed_v1
 const ppNamedCoordinatesSignature = "kaname._authority_binding_target_coordinates_v1(p_target jsonb)"
 
 const (
+	ppRoleProjectionRowsSignature = "kaname._authority_role_gen1_projection_rows_v1(p_role_id text, p_invoker oid, p_rows integer)"
+	ppRoleProjectionRowsDigest    = "b9dfda84d4f350f6bd33468746985a5add82b9e4411119fb1407e1cc882048c6"
+)
+
+const (
 	ppWithdrawalStorageSignature = "kaname._authority_unregister_role_storage_v1(p_create boolean)"
 	ppWithdrawalStorageDigest    = "420f3654b721e2054abb50523b7b281790b2bc5e89f42a07627d662fe90905a1"
 	ppWithdrawalOrderSignature   = "kaname._authority_unregister_role_order_storage_v1(p_create boolean)"
@@ -62,6 +67,7 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		// Общий триггер свежести из 20261128004000 и триггер неизменяемости из 20261130085000.
 		{"kaname._authority_metadata_access_label_freshness_v1()", "63c255a81eb0a63397307671b06f1279a493899018ce54bc924fc19bbf35c5c6", "plpgsql", "v", false, false},
 		{"kaname.access_labels_immutable_v1()", "59ed716e9e2130b0494b5712978833c5696101b832e33b0d7ab5e020ac93cea4", "plpgsql", "v", false, false},
+		{ppRoleProjectionRowsSignature, ppRoleProjectionRowsDigest, "plpgsql", "v", false, true},
 		{ppWithdrawalStorageSignature, ppWithdrawalStorageDigest, "plpgsql", "v", false, true},
 		{ppWithdrawalOrderSignature, ppWithdrawalOrderDigest, "plpgsql", "v", false, true},
 		{"kaname._authority_unregister_role_observe_v1()", "27d1fb212715101794fd379fed494c6148b9d3a88bcdf264ec9ad82b4d3f1a93", "plpgsql", "v", true, true},
@@ -110,6 +116,15 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
         ('kaname.resource_mirror'::regclass,'kaname.resource_parent_edge'::regclass,'kaname.resource_registration_command'::regclass,'kaname.catalog_resource'::regclass,'kaname.registration_catalog_fence'::regclass)
         AND (relrowsecurity OR relforcerowsecurity)`).Scan(&bad))
 	require.Zero(t, bad, "RLS callbacks require a new graph proof")
+	// The dynamic SELECT in the pinned role projection census reads exactly
+	// these physical tables. Rules, inheritance or RLS would add another path.
+	var projectionTables int
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM pg_class c WHERE c.oid IN (
+        'kaname.role_rule_selectors'::regclass,'kaname.role_verb'::regclass,'kaname.role_rule_ref'::regclass,
+        'kaname.role_create_binding_rule'::regclass,'kaname.role_bind_role_rule'::regclass,'kaname.role_selector_verbs_pending'::regclass)
+        AND c.relkind='r' AND NOT (c.relispartition OR c.relhassubclass OR c.relrowsecurity OR c.relforcerowsecurity)
+        AND NOT EXISTS (SELECT FROM pg_rewrite r WHERE r.ev_class=c.oid)`).Scan(&projectionTables))
+	require.Equal(t, 6, projectionTables)
 	// Остаток графа включает 16 AFTER STATEMENT epoch, два metadata и два withdrawal callback.
 	// Закреплены функция, событие, режим и transition tables; новое имя,
 	// BEFORE/ROW, условие, аргументы или иной transition alias не допускаются.
@@ -280,6 +295,8 @@ func ppTriggerGraphCensus(funcs map[uint32]ppTriggerFunction, roots []ppTriggerR
 				// The query contains this static schema-qualified call inside its SQL string.
 				const callee = "_authority_binding_target_coordinates_v1"
 				calls = append(calls, ppTriggerCall{name: callee, offset: strings.Index(f.body[at:], callee) + at})
+			case f.signature == ppRoleProjectionRowsSignature && at == 921 && digest == ppRoleProjectionRowsDigest:
+				// One bounded SELECT FOR UPDATE reads a fixed table from the body's six literals.
 			case f.signature == ppWithdrawalStorageSignature && at == 984 && digest == ppWithdrawalStorageDigest,
 				f.signature == ppWithdrawalOrderSignature && at == 847 && digest == ppWithdrawalOrderDigest:
 				// Each operator revokes privileges on one fixed pg_temp receipt table.
