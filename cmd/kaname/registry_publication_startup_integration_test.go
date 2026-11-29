@@ -71,7 +71,7 @@ func testRegistryPublicationHeldGrant(t *testing.T, mode string) {
 	document, err := os.ReadFile(filepath.Join("..", "..", "tests", "authz-fixtures", "registry-own-stand-fixture.yaml"))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(cfg.Manifests.Dir, "registry.manifest.yaml"), document, 0600))
-	manifests, err := loadDeliveredManifests(logger, cfg.Manifests)
+	manifests, _, err := loadDeliveredManifests(logger, cfg.Manifests)
 	require.NoError(t, err)
 	require.Len(t, manifests, 1)
 	require.Equal(t, "registry", manifests[0].Module)

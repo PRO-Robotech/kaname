@@ -79,7 +79,7 @@ func TestRID02OwnedInstallationChild(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 	logger := quietLogger()
-	manifests, err := loadDeliveredManifests(logger, cfg.Manifests)
+	manifests, _, err := loadDeliveredManifests(logger, cfg.Manifests)
 	require.NoError(t, err)
 	model, err := prepareComposedModel(logger, manifests)
 	require.NoError(t, err)

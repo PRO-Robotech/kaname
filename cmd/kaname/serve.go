@@ -349,7 +349,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		deliveredManifests = fullStartup.manifests
 	} else {
 		var mErr error
-		deliveredManifests, mErr = loadDeliveredManifests(logger, cfg.Manifests)
+		deliveredManifests, _, mErr = loadDeliveredManifests(logger, cfg.Manifests)
 		if mErr != nil {
 			return startupFailureAt(mErr)
 		}

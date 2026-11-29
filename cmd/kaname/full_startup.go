@@ -30,6 +30,7 @@ type fullStartupProfile struct {
 	primary     *kanamepg.Repository
 	bundle      *granteffect.Bundle
 	manifests   []*manifest.Manifest
+	documents   []manifest.DeliveredDocument
 	model       preparedModel
 	publication *publishedStartupProfile
 }
@@ -53,7 +54,7 @@ func prepareFullStartup(ctx context.Context, cfg config.Config, pool *pgxpool.Po
 	if published {
 		return preparePublishedFullStartup(ctx, pool, repository)
 	}
-	manifests, err := loadDeliveredManifests(logger, cfg.Manifests)
+	manifests, documents, err := loadDeliveredManifests(logger, cfg.Manifests)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -88,7 +89,10 @@ func prepareFullStartup(ctx context.Context, cfg config.Config, pool *pgxpool.Po
 	if err != nil {
 		return ctx, nil, err
 	}
-	return contract.Context(ctx), &fullStartupProfile{contract: contract, primary: tagged, bundle: expected, manifests: manifests, model: model}, nil
+	return contract.Context(ctx), &fullStartupProfile{
+		contract: contract, primary: tagged, bundle: expected,
+		manifests: manifests, documents: documents, model: model,
+	}, nil
 }
 
 // Эти ЖЕ handle возвращаются serve для login lane и фонового reconciler.

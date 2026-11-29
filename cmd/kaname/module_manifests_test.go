@@ -55,7 +55,7 @@ func TestBootRefusesWhenDeclaredDeliveryIsEmpty(t *testing.T) {
 	// заголовок этой пробы.
 	root := writeDelivery(t, nil)
 
-	got, err := loadDeliveredManifests(logger, config.ManifestsConfig{Dir: root, Required: true})
+	got, documents, err := loadDeliveredManifests(logger, config.ManifestsConfig{Dir: root, Required: true})
 	if err == nil {
 		t.Fatal("объявленная и пустая доставка пущена в старт — сорванное монтирование " +
 			"стало бы неотличимо от «модулей нет»")
@@ -67,7 +67,7 @@ func TestBootRefusesWhenDeclaredDeliveryIsEmpty(t *testing.T) {
 	// Сорванная доставка обязана доехать до вызывающего ОШИБКОЙ, а не пустым
 	// перечнем: пустой перечень означает «доставка не объявлена», и применитель
 	// каталога (kacho#1034) отличить эти два состояния сам не может ничем.
-	if len(got) != 0 {
+	if len(got) != 0 || len(documents) != 0 {
 		t.Errorf("сорванная доставка вернула %d манифестов — применитель принял бы их "+
 			"за полное объявление платформы", len(got))
 	}
@@ -77,11 +77,10 @@ func TestBootPassesOnADeliveredManifestAndSaysWhatArrived(t *testing.T) {
 	// ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ к отрицанию выше: без него отказ неотличим от
 	// читателя, отвергающего всякий вход.
 	logger, buf := captureBoot()
-	root := writeDelivery(t, map[string]string{
-		"vpc/manifest.yaml": "apiVersion: iam/v1\nmodule: vpc\n",
-	})
+	const raw = "# исходная поставка\r\napiVersion: iam/v1\r\nmodule: vpc\r\n"
+	root := writeDelivery(t, map[string]string{"vpc/manifest.yaml": raw})
 
-	got, err := loadDeliveredManifests(logger, config.ManifestsConfig{Dir: root, Required: true})
+	got, documents, err := loadDeliveredManifests(logger, config.ManifestsConfig{Dir: root, Required: true})
 	if err != nil {
 		t.Fatalf("годная доставка отвергнута: %v", err)
 	}
@@ -91,6 +90,9 @@ func TestBootPassesOnADeliveredManifestAndSaysWhatArrived(t *testing.T) {
 	if len(got) != 1 || got[0].Module != "vpc" {
 		t.Fatalf("читатель не отдал разобранного: %+v — применителю пришлось бы читать "+
 			"каталог доставки заново", got)
+	}
+	if len(documents) != 1 || documents[0].Manifest != got[0] || string(documents[0].Bytes) != raw {
+		t.Fatal("расчёт посева должен получить те же объявление и исходные байты")
 	}
 	out := buf.String()
 	if !strings.Contains(out, "manifests_read=1") {
@@ -106,7 +108,7 @@ func TestBootSaysAloudThatDeliveryIsNotDeclared(t *testing.T) {
 	// Незаявленная доставка — законное состояние, но МОЛЧАТЬ о ней нельзя: она
 	// снаружи неотличима от доставки объявленной и сорванной.
 	logger, buf := captureBoot()
-	got, err := loadDeliveredManifests(logger, config.ManifestsConfig{})
+	got, _, err := loadDeliveredManifests(logger, config.ManifestsConfig{})
 	if err != nil {
 		t.Fatalf("незаявленная доставка отвергнута — стенд, её не объявивший, перестал бы подниматься: %v", err)
 	}
