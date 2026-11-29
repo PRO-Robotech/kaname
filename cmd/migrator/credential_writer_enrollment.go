@@ -112,6 +112,15 @@ func newEnrollServiceAccountWritersCmd(opts *rootOptions) *cobra.Command {
 	return cmd
 }
 
+func newEnrollModuleSeedCmd(opts *rootOptions) *cobra.Command {
+	return newWriterEnrollmentCmd(opts, writerEnrollmentCommand{
+		action:  "enroll-module-seed",
+		short:   "Установить подписанный посев для действующей редакции полномочий",
+		long:    "Владелец миграций устанавливает исполнитель посева для зарегистрированной пары LOGIN и подтверждает допуск через отдельное подключение executor.",
+		install: (*kanamepg.Repository).EnrollModuleSeedExecutor,
+	})
+}
+
 type writerEnrollmentCommand struct {
 	action, short, long string
 	gen1Only            bool
