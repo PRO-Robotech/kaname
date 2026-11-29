@@ -116,6 +116,59 @@ func TestRID11Restore_AnchorRuleRefUsesNull(t *testing.T) {
 	require.Equal(t, "test", rid03S(p.Raw["role_rule_ref"][0], "module"))
 	require.Equal(t, "objects", rid03S(p.Raw["role_rule_ref"][0], "resource"))
 }
+func TestRID11Restore_ProtectedSelectorMapsAreExact(t *testing.T) {
+	a, b, _ := rid11RestoreFixture(t)
+	facts, err := catalog.NewFacts(catalog.Halves{Live: catalog.Rows{
+		Modules: []string{"test"},
+		Resources: []catalog.ResourceRow{
+			{Module: "test", Resource: "objects", ObjectType: "test_object"},
+			{Module: "test", Resource: "children", ObjectType: "test_child", ParentTypes: []string{"test_object"}},
+		},
+		Verbs: []catalog.VerbRow{
+			{Module: "test", Resource: "objects", Verb: "get", PerObject: true},
+			{Module: "test", Resource: "children", Verb: "get", PerObject: true},
+		},
+	}})
+	require.NoError(t, err)
+	a.Raw["roles"][0]["rules"] = []byte(`[
+		{"module":"test","resources":["objects"],"verbs":["get"],"match_access_labels":{"team":"parent"},
+		"children":[{"resources":["children"],"verbs":["get"],"match_access_labels":{"team":"child"}}]}
+	]`)
+	a.Raw["role_rule_selectors"] = []rid09PrimaryRow{}
+	p, err := rid11BuildRestorePlan(a.Raw, facts)
+	require.NoError(t, err)
+	require.Len(t, p.Selectors, 2)
+	stamp, err := json.Marshal(a.Whole.PrimaryFinishedAt.Add(time.Second))
+	require.NoError(t, err)
+	actual := []rid09PrimaryRow{}
+	var child rid09PrimaryRow
+	for _, expected := range p.Selectors {
+		row := rid11RestoreClone(expected)
+		row["created_at"], row["updated_at"] = stamp, stamp
+		require.Equal(t, "access_labels", rid03S(row, "arm"))
+		require.JSONEq(t, `{}`, string(row["match_labels"]))
+		require.JSONEq(t, `{}`, string(row["container_match_labels"]))
+		if rid03S(row, "container_type") == "test.objects" {
+			child = row
+			require.Equal(t, "access_labels", rid03S(row, "container_arm"))
+			require.JSONEq(t, `{"team":"child"}`, string(row["match_access_labels"]))
+			require.JSONEq(t, `{"team":"parent"}`, string(row["container_match_access_labels"]))
+		} else {
+			require.JSONEq(t, `{"team":"parent"}`, string(row["match_access_labels"]))
+			require.JSONEq(t, `{}`, string(row["container_match_access_labels"]))
+		}
+		actual = append(actual, row)
+	}
+	require.NotNil(t, child)
+	require.True(t, rid11RestoreSelectorsValid(p, actual, a.Whole.PrimaryFinishedAt, b.Whole.PrimaryStartedAt))
+	for _, field := range []string{"match_access_labels", "container_match_access_labels"} {
+		original := child[field]
+		child[field] = json.RawMessage(`{}`)
+		require.False(t, rid11RestoreSelectorsValid(p, actual, a.Whole.PrimaryFinishedAt, b.Whole.PrimaryStartedAt))
+		child[field] = original
+	}
+}
+
 func rid11RestoreReject(t *testing.T, mutate func(*rid03NewmanSnapshot, *rid03NewmanSnapshot, *rid11RestorePlan)) {
 	t.Helper()
 	a, b, p := rid11RestoreFixture(t)

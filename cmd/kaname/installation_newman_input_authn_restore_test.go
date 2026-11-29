@@ -150,7 +150,7 @@ var rid11RestoreSchemas = map[string][]string{
 	"role_verb":                   {"role_id", "object_type", "verb", "live"},
 	"role_rule_ref":               {"role_id", "module", "resource", "verb", "live"},
 	"role_selector_verbs_pending": {"role_id", "enqueued_at"},
-	"role_rule_selectors":         {"role_id", "rule_fp", "object_types", "match_labels", "created_at", "updated_at", "arm", "resource_names", "live", "container_type", "container_object_type", "container_arm", "container_resource_names", "container_match_labels", "verbs_by_type", "created_by_subject"},
+	"role_rule_selectors":         {"role_id", "rule_fp", "object_types", "match_labels", "created_at", "updated_at", "arm", "resource_names", "live", "container_type", "container_object_type", "container_arm", "container_resource_names", "container_match_labels", "verbs_by_type", "created_by_subject", "match_access_labels", "container_match_access_labels"},
 }
 
 func rid11RestoreError() error {
@@ -215,6 +215,8 @@ func rid11RestoreArm(a domain.Arm) string {
 		return "names"
 	case domain.ArmLabels:
 		return "labels"
+	case domain.ArmAccessLabels:
+		return "access_labels"
 	default:
 		return "anchor"
 	}
@@ -345,19 +347,19 @@ func rid11BuildRestorePlan(raw map[string][]rid09PrimaryRow, facts *catalog.Fact
 			if _, ok := p.Selectors[key]; ok {
 				return p, rid11RestoreError()
 			}
-			var ct, co, ca any
-			cn := []string{}
-			cl := map[string]string{}
+			var containerType, containerObjectType, containerArm any
+			containerNames := []string{}
+			var containerLabels, containerAccessLabels map[string]string
 			if c := sel.Container; c != nil {
-				ct = c.Type
+				containerType = c.Type
 				model, ok := facts.FGAObjectType(c.Type)
 				if !ok {
 					return p, rid11RestoreError()
 				}
-				co = model
-				ca = rid11RestoreArm(c.Arm)
-				cn = rid11RestoreStrings(c.ResourceNames)
-				cl = rid11RestoreLabels(c.MatchLabels)
+				containerObjectType = model
+				containerArm = rid11RestoreArm(c.Arm)
+				containerNames = rid11RestoreStrings(c.ResourceNames)
+				containerLabels, containerAccessLabels = c.MatchLabels, c.MatchAccessLabels
 			}
 			// Только object_types, действительно сохранённые синхронизацией, могут перегруппировываться;
 			// привилегия или посторонний ключ каталога не импортируются из другого правила.
@@ -367,7 +369,24 @@ func rid11BuildRestorePlan(raw map[string][]rid09PrimaryRow, facts *catalog.Fact
 					grants[typ] = v
 				}
 			}
-			p.Selectors[key] = rid11RestoreRow(map[string]any{"role_id": id, "rule_fp": sel.RuleFP, "object_types": sel.ObjectTypes, "match_labels": rid11RestoreLabels(sel.MatchLabels), "arm": rid11RestoreArm(sel.Arm), "resource_names": rid11RestoreStrings(sel.ResourceNames), "live": true, "container_type": ct, "container_object_type": co, "container_arm": ca, "container_resource_names": cn, "container_match_labels": cl, "verbs_by_type": grants, "created_by_subject": sel.CreatedBySubject})
+			p.Selectors[key] = rid11RestoreRow(map[string]any{
+				"role_id":                       id,
+				"rule_fp":                       sel.RuleFP,
+				"object_types":                  sel.ObjectTypes,
+				"match_labels":                  rid11RestoreLabels(sel.MatchLabels),
+				"match_access_labels":           rid11RestoreLabels(sel.MatchAccessLabels),
+				"arm":                           rid11RestoreArm(sel.Arm),
+				"resource_names":                rid11RestoreStrings(sel.ResourceNames),
+				"live":                          true,
+				"container_type":                containerType,
+				"container_object_type":         containerObjectType,
+				"container_arm":                 containerArm,
+				"container_resource_names":      containerNames,
+				"container_match_labels":        rid11RestoreLabels(containerLabels),
+				"container_match_access_labels": rid11RestoreLabels(containerAccessLabels),
+				"verbs_by_type":                 grants,
+				"created_by_subject":            sel.CreatedBySubject,
+			})
 		}
 	}
 	// Заменяем допустимые проекции, не объединяем. Полные посторонние строки сохраняем.
