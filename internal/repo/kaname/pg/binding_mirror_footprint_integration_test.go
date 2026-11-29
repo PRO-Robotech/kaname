@@ -150,7 +150,9 @@ func TestBindingMirrorLocalityRetainedWritesCheckAdmissionAndInvalidateRoot(t *t
 						_, err = pool.Exec(ctx, `UPDATE kaname.resource_registration_scope SET account_id=$2 WHERE object_type='vpc_network' AND object_id=$1`, id, r.a)
 					}
 				case "truncate":
-					_, err = pool.Exec(ctx, `TRUNCATE kaname.resource_registration_scope`)
+					// Truncate both sides of the custody FK so PostgreSQL can reach
+					// the authorization and retained-scope epoch checks.
+					_, err = pool.Exec(ctx, `TRUNCATE kaname.resource_registration_scope, kaname.authority_resource_withdrawal_custody`)
 				}
 				return err
 			}
