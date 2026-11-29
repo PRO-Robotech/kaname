@@ -916,7 +916,7 @@ WHERE (object_type,object_id,parent_account_id,parent_project_id)=($1,$2,$3,$4))
 // Общего SQL parser, regex/function allowlist или разрешения по имени CTE нет.
 func fullMeasurementReadonly(sql string) (bool, string) {
 	switch fmt.Sprintf("%x", sha256.Sum256([]byte(sql))) {
-	case "1a24b8cfceb824c559f63e79ffcc715410288d46dde8d36fa2c0e29187395fdb":
+	case "9377ccf26958b737011170e70a73ea485e7fa8cc5ec5928c82d26f01ce3b8b8b":
 		return true, "role projection checkpoint: readonly CTE aggregates"
 	case "119e3ced2574c25f01ae859f8091de69ca09b977e643d41905fe12bff48b77ae":
 		return true, "personmarks: bound user verification marks"
@@ -926,17 +926,17 @@ func fullMeasurementReadonly(sql string) (bool, string) {
 		return true, "native binding subjects page"
 	case "358002ea0acc2694daff4084685a08f59b4ee67b11c5738dccc10f9b329ce0a9":
 		return true, "producer subject existence: closed subject kinds"
-	case "4554cc7fe5a8d3a70a8511afb5dd56df45d4672602840b6f0cc18017b4835429":
+	case "29008f7505746b7219412819a19e012a0ed89cbac143ca139f2ad3a97addbcaf":
 		return true, "native current role row"
-	case "5e83010cd6d2dfb64c9c38a9a5b44cf844a503be615d846d09e01d7e8d6735a5":
+	case "8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0":
 		return true, "iam_group administrative verdict: fixed readonly arms and scope view"
 	case "752feef666740ee449d70d58011ce86650e13f2f68908e612ba1ef396e6b34d8":
 		return true, "role projection preliminary authored policy"
-	case "7b82e64ea9d9babe75d060a453f5c8dfb1daa7005c15f7da4829a20a163d7e52":
+	case "ea81c05019b330729945262033be69dfbe20f249a8e1762b0c3b8462bd3da327":
 		return true, "native current access binding row"
 	case "85d03afb155ad226937641aea7a740cfbe195fcc7c22e2c57e6360ffb55c195b":
 		return true, "native ledger holder keyset page"
-	case "8ab7a98b51f8e04ca35a625ae79b6bbfa94119931a56d41e6033d9983824eb12":
+	case "30ba37f3757bb017644cc8d06bbacedba1587f7ce4298f26022345ca4b946d5a":
 		return true, "iam_group current object projection"
 	case "f35649f3138e302afdace76ace9e192087a953374f6e25ea929e3a759111ff89":
 		return true, "actor existence: users/service_accounts"
@@ -947,8 +947,8 @@ func fullMeasurementReadonly(sql string) (bool, string) {
 
 func fullMeasurementApprovedBuiltinSQL(sql string) bool {
 	switch fmt.Sprintf("%x", sha256.Sum256([]byte(sql))) {
-	case "5e83010cd6d2dfb64c9c38a9a5b44cf844a503be615d846d09e01d7e8d6735a5",
-		"8ab7a98b51f8e04ca35a625ae79b6bbfa94119931a56d41e6033d9983824eb12":
+	case "8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0",
+		"30ba37f3757bb017644cc8d06bbacedba1587f7ce4298f26022345ca4b946d5a":
 		return true
 	default:
 		return false
@@ -1000,13 +1000,37 @@ func fullMeasurementProjectionBuiltinResolution(ctx context.Context, conn *pgx.C
 	return safe, err
 }
 
+// The approved verdict also calls this one schema-qualified definer. Verify
+// its live identity and reviewed implementation on the backend used for EXPLAIN.
+func fullMeasurementFreshnessFunctionResolution(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	var source string
+	err := conn.QueryRow(ctx, `SELECT p.prosrc
+	  FROM pg_catalog.pg_proc p
+	  JOIN pg_catalog.pg_language l ON l.oid=p.prolang AND l.lanname='plpgsql'
+	  JOIN pg_catalog.pg_class owner ON owner.oid='kaname.authority_writer_protocol'::pg_catalog.regclass
+	 WHERE p.oid=pg_catalog.to_regprocedure('kaname.authority_access_label_fact_fresh_v1(pg_catalog.text,pg_catalog.text,pg_catalog.text,pg_catalog.text)')
+	   AND p.proowner=owner.relowner AND p.prosecdef AND p.provolatile='s'
+	   AND p.prokind='f' AND p.prorettype='pg_catalog.bool'::pg_catalog.regtype
+	   AND NOT (p.proretset OR p.proisstrict OR p.proleakproof)
+	   AND p.proparallel='u' AND p.pronargdefaults=0 AND p.provariadic=0
+	   AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']::pg_catalog.text[]`).Scan(&source)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	const approvedBody = "e4c33360da2487a704be03f777a47346cca2cf1b8f10ba067da7da71109d1ea1"
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(source))) == approvedBody, nil
+}
+
 func TestFullMeasurementReadonlyBoundary(t *testing.T) {
-	ownerSQL := "SELECT o.id, ARRAY_REMOVE(ARRAY[COALESCE(o.account_id, '')], ''), '', '', o.labels FROM kaname.groups o WHERE o.id = $1"
+	ownerSQL := "SELECT o.id, ARRAY_REMOVE(ARRAY[COALESCE(o.account_id, '')], ''), '', '', o.labels, o.access_labels FROM kaname.groups o WHERE o.id = $1"
 	require.True(t, fullMeasurementApprovedBuiltinSQL(ownerSQL))
 	// Фиксированные bytes всех двенадцати actual templates; ожидаемый hash
 	// независим от вычисления в gate. Никакого чтения evidence с runtime-диска.
 	positives := []struct{ hash, sql string }{
-		{"1a24b8cfceb824c559f63e79ffcc715410288d46dde8d36fa2c0e29187395fdb", `
+		{"9377ccf26958b737011170e70a73ea485e7fa8cc5ec5928c82d26f01ce3b8b8b", `
 WITH module_rows AS (SELECT module,live FROM kaname.catalog_module WHERE module=ANY($2::text[]) LIMIT $3),
  resource_rows AS (SELECT * FROM kaname.catalog_resource WHERE module=ANY($2::text[]) LIMIT $3),
  verb_rows AS (SELECT * FROM kaname.catalog_verb WHERE module=ANY($2::text[]) LIMIT $3),
@@ -1031,8 +1055,8 @@ jsonb_build_object(
  'Retired',jsonb_build_object('Modules',coalesce((SELECT jsonb_agg(module) FROM module_rows WHERE NOT live),'[]'),
  'Resources',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'ObjectType',object_type,'SupersededBy',coalesce(superseded_by,''),'ChildRegistration',child_registration)) FROM resource_rows WHERE NOT live),'[]'),
  'Verbs',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'Verb',verb,'PerObject',per_object,'ContainerParent',coalesce(container_parent,''),'ContainerRelation',coalesce(container_relation,''))) FROM verb_rows WHERE NOT live),'[]'))),
-coalesce((SELECT jsonb_agg(jsonb_build_object('RuleFP',rule_fp,'Arm',CASE arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 ELSE 0 END,'ObjectTypes',object_types,'ResourceNames',resource_names,'MatchLabels',match_labels,'Grants',verbs_by_type,'CreatedBySubject',created_by_subject,
- 'Container',CASE WHEN container_type IS NULL THEN NULL ELSE jsonb_build_object('Type',container_type,'Arm',CASE container_arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 ELSE 0 END,'ResourceNames',container_resource_names,'MatchLabels',container_match_labels) END)) FROM selector_rows),'[]'),
+coalesce((SELECT jsonb_agg(jsonb_build_object('RuleFP',rule_fp,'Arm',CASE arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 WHEN 'access_labels' THEN 3 WHEN 'anchor' THEN 0 ELSE -1 END,'ObjectTypes',object_types,'ResourceNames',resource_names,'MatchLabels',match_labels,'MatchAccessLabels',match_access_labels,'Grants',verbs_by_type,'CreatedBySubject',created_by_subject,
+ 'Container',CASE WHEN container_type IS NULL THEN NULL ELSE jsonb_build_object('Type',container_type,'Arm',CASE container_arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 WHEN 'access_labels' THEN 3 WHEN 'anchor' THEN 0 ELSE -1 END,'ResourceNames',container_resource_names,'MatchLabels',container_match_labels,'MatchAccessLabels',container_match_access_labels) END)) FROM selector_rows),'[]'),
 coalesce((SELECT jsonb_agg(jsonb_build_object('ObjectType',object_type,'Verb',verb)) FROM role_verbs),'[]'),
 coalesce((SELECT jsonb_agg(c) FROM (
  SELECT jsonb_build_object('RuleFP',rule_fp,'Kind','create_binding','BoundRoleID','') AS c FROM create_rows
@@ -1061,8 +1085,8 @@ FROM kaname.roles r WHERE r.id=$1 AND r.live`},
 		  LIMIT 1`},
 		{"33f5c09ef262763d9dcfe33dfca620bb7e2adf2b1bc8236eaa84bae13df2d3ec", `SELECT subject_type,subject_id FROM kaname.access_binding_subjects WHERE binding_id=$1 ORDER BY subject_type,subject_id LIMIT 33`},
 		{"358002ea0acc2694daff4084685a08f59b4ee67b11c5738dccc10f9b329ce0a9", `SELECT CASE $1 WHEN 'user' THEN EXISTS(SELECT 1 FROM kaname.users WHERE id=$2) WHEN 'service_account' THEN EXISTS(SELECT 1 FROM kaname.service_accounts WHERE id=$2) WHEN 'group' THEN EXISTS(SELECT 1 FROM kaname.groups WHERE id=$2) WHEN 'system_class' THEN $2 IN ('anonymous','authenticated') ELSE false END`},
-		{"4554cc7fe5a8d3a70a8511afb5dd56df45d4672602840b6f0cc18017b4835429", `SELECT id, cluster_id, account_id, project_id, name, description, permissions, rules, is_system, owner_module, created_at, updated_at, labels,live FROM kaname.roles WHERE id=$1`},
-		{"5e83010cd6d2dfb64c9c38a9a5b44cf844a503be615d846d09e01d7e8d6735a5", `
+		{"29008f7505746b7219412819a19e012a0ed89cbac143ca139f2ad3a97addbcaf", `SELECT id, cluster_id, account_id, project_id, name, description, permissions, rules, is_system, owner_module, created_at, updated_at, labels, access_labels,live FROM kaname.roles WHERE id=$1`},
+		{"8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0", `
 WITH RECURSIVE
 -- scope — ОБЛАСТИ, на которые может быть сделана действующая выдача: сам объект
 -- и вся его цепь предков.
@@ -1349,6 +1373,10 @@ SELECT src.cond_name, src.cond_params, src.arm, src.object_type, src.object_id, 
           OR (rs.arm = 'names'  AND $3::text = ANY (rs.resource_names))
           OR (rs.arm = 'labels' AND m.labels IS NOT NULL
                                 AND m.labels @> rs.match_labels)
+          OR (rs.arm = 'access_labels' AND m.access_labels IS NOT NULL
+                                AND jsonb_typeof(rs.match_access_labels) = 'object'
+                                AND rs.match_access_labels <> '{}'::jsonb
+                                AND m.access_labels @> rs.match_access_labels)
          )
      AND NULLIF(NOT rs.created_by_subject OR (bs.subject_type = 'service_account' AND EXISTS (
              SELECT 1
@@ -1379,7 +1407,7 @@ SELECT src.cond_name, src.cond_params, src.arm, src.object_type, src.object_id, 
     -- выдач, у которой дублирования нет — все её строки безусловны и
     -- неразличимы, поэтому читателю довольно первой.
     SELECT DISTINCT f.condition_name AS cond_name, f.condition_params AS cond_params,
-           ''::text AS arm, f.object_type, f.object_id, f.relation, f.subject
+           CASE WHEN kaname.authority_access_label_fact_fresh_v1(f.object_type,f.object_id,f.relation,f.subject) IS TRUE THEN ''::text ELSE '__access_label_pending_v1'::text END AS arm, f.object_type, f.object_id, f.relation, f.subject
       FROM kaname.relation_fact f
       JOIN speaker sp ON sp.subject = f.subject
       JOIN scope_distinct sc ON sc.s_type = f.object_type AND sc.s_id = f.object_id
@@ -1396,9 +1424,9 @@ WHERE (src.object_type COLLATE "C",src.object_id COLLATE "C",src.relation COLLAT
 ORDER BY src.object_type COLLATE "C",src.object_id COLLATE "C",src.relation COLLATE "C",src.subject COLLATE "C",src.cond_name COLLATE "C",src.cond_params::text COLLATE "C"
 LIMIT $8::int`},
 		{"752feef666740ee449d70d58011ce86650e13f2f68908e612ba1ef396e6b34d8", `SELECT permissions,rules,is_system,coalesce(owner_module,'') FROM kaname.roles WHERE id=$1 AND live`},
-		{"7b82e64ea9d9babe75d060a453f5c8dfb1daa7005c15f7da4829a20a163d7e52", `SELECT id, subject_type, subject_id, COALESCE(role_id, '') AS role_id, resource_type, resource_id, status, expires_at, granted_by_user_id, revoked_at, revoked_by_user_id, created_at, scope, deletion_protection, labels, target, granted_relation, is_system, COALESCE(revocation_reason, '') AS revocation_reason, COALESCE(delegation_id, '') AS delegation_id FROM kaname.access_bindings WHERE id=$1`},
+		{"ea81c05019b330729945262033be69dfbe20f249a8e1762b0c3b8462bd3da327", `SELECT id, subject_type, subject_id, COALESCE(role_id, '') AS role_id, resource_type, resource_id, status, expires_at, granted_by_user_id, revoked_at, revoked_by_user_id, created_at, scope, deletion_protection, labels, target, granted_relation, is_system, COALESCE(revocation_reason, '') AS revocation_reason, COALESCE(delegation_id, '') AS delegation_id, access_labels FROM kaname.access_bindings WHERE id=$1`},
 		{"85d03afb155ad226937641aea7a740cfbe195fcc7c22e2c57e6360ffb55c195b", `SELECT binding_id,member_object_type,member_object_id FROM kaname.access_binding_emitted_tuples WHERE fga_user=$1 AND relation=$2 AND object=$3 AND (binding_id COLLATE "C",member_object_type COLLATE "C",member_object_id COLLATE "C")>($4::text COLLATE "C",$5::text COLLATE "C",$6::text COLLATE "C") ORDER BY binding_id COLLATE "C",member_object_type COLLATE "C",member_object_id COLLATE "C" LIMIT 256`},
-		{"8ab7a98b51f8e04ca35a625ae79b6bbfa94119931a56d41e6033d9983824eb12", `SELECT o.id, ARRAY_REMOVE(ARRAY[COALESCE(o.account_id, '')], ''), '', '', o.labels FROM kaname.groups o WHERE o.id = $1`},
+		{"30ba37f3757bb017644cc8d06bbacedba1587f7ce4298f26022345ca4b946d5a", `SELECT o.id, ARRAY_REMOVE(ARRAY[COALESCE(o.account_id, '')], ''), '', '', o.labels, o.access_labels FROM kaname.groups o WHERE o.id = $1`},
 		{"f35649f3138e302afdace76ace9e192087a953374f6e25ea929e3a759111ff89", `SELECT CASE $1 WHEN 'user' THEN EXISTS(SELECT 1 FROM kaname.users WHERE id=$2) WHEN 'service_account' THEN EXISTS(SELECT 1 FROM kaname.service_accounts WHERE id=$2) ELSE false END`},
 	}
 	require.Len(t, positives, 12)
@@ -1487,7 +1515,8 @@ func fullMeasurementCheck(t *testing.T, r protocolRig, trace *fullMeasurementTra
 	var explained, gaps int
 	for index, q := range captured {
 		require.Equal(t, conn.PgConn().PID(), q.PID)
-		fullMeasurementLog(t, "checker_actual_sql", map[string]any{"label": label, "index": index, "sql_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(q.SQL))), "query": q})
+		queryHash := fmt.Sprintf("%x", sha256.Sum256([]byte(q.SQL)))
+		fullMeasurementLog(t, "checker_actual_sql", map[string]any{"label": label, "index": index, "sql_sha256": queryHash, "query": q})
 		ok, reason := fullMeasurementReadonly(q.SQL)
 		if ok {
 			resolutionCtx := context.WithValue(ctx, fullMeasurementLabel{}, label+"_builtin_resolution")
@@ -1498,13 +1527,22 @@ func fullMeasurementCheck(t *testing.T, r protocolRig, trace *fullMeasurementTra
 				reason = "unproven pg_catalog resolution or visible user overload"
 			}
 		}
-		if ok && fmt.Sprintf("%x", sha256.Sum256([]byte(q.SQL))) == "1a24b8cfceb824c559f63e79ffcc715410288d46dde8d36fa2c0e29187395fdb" {
+		if ok && queryHash == "9377ccf26958b737011170e70a73ea485e7fa8cc5ec5928c82d26f01ce3b8b8b" {
 			resolutionCtx := context.WithValue(ctx, fullMeasurementLabel{}, label+"_builtin_resolution")
 			var resolutionErr error
 			ok, resolutionErr = fullMeasurementProjectionBuiltinResolution(resolutionCtx, conn)
 			require.NoError(t, resolutionErr)
 			if !ok {
 				reason = "unproven pg_catalog aggregate identity or visible user overload"
+			}
+		}
+		if ok && queryHash == "8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0" {
+			resolutionCtx := context.WithValue(ctx, fullMeasurementLabel{}, label+"_freshness_resolution")
+			var resolutionErr error
+			ok, resolutionErr = fullMeasurementFreshnessFunctionResolution(resolutionCtx, conn)
+			require.NoError(t, resolutionErr)
+			if !ok {
+				reason = "unproven access label freshness function"
 			}
 		}
 		if !ok {
