@@ -646,3 +646,26 @@ func TestRID11NativeInstallerAudit(t *testing.T) {
 		})
 	}
 }
+
+func TestRID11MountedApprovalIsOnlyForFreshWriteCases(t *testing.T) {
+	for _, twin := range []bool{false, true} {
+		var fresh, active int
+		for _, c := range rid11Cases(twin) {
+			if !c.needsMountedApproval() {
+				continue
+			}
+			if c.Active {
+				active++
+			} else {
+				fresh++
+			}
+		}
+		require.Zero(t, active)
+		if twin {
+			require.Equal(t, 16, fresh, "all fresh positive cases reach signed seed")
+		} else {
+			require.Equal(t, 1, fresh, "only a fresh census fault reaches signed seed")
+			require.True(t, (rid11Case{Variant: "census", Mode: "S2"}).needsMountedApproval())
+		}
+	}
+}

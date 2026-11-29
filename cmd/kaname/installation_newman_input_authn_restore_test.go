@@ -599,7 +599,6 @@ func rid11RequireCensusRestoration(t *testing.T, w *ridLifecycleWorld, a, b rid0
 	for table := range rid11BindingSchemas {
 		bindingChanged = bindingChanged || !rid11RestoreRowsEqual(a.Raw[table], b.Raw[table])
 	}
-	require.True(t, rid11LegacyRestorationEnvironment(w.f.session.Environment), "FIXTURE_NOT_ACCEPTED: restoration epoch contract requires legacy startup")
 	bp := rid11BindingRestorePlan{}
 	bindingProof := rid11BindingRestoreProof{}
 	expected := a.Projection

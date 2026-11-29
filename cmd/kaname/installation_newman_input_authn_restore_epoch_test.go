@@ -9,9 +9,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/ids"
-	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/domain"
-	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,46 +20,35 @@ var rid11RestoreEpochSchemas = map[string][]string{
 
 type rid11RestoreEpochPlan struct{ Policy, Binding map[string]bool }
 
-// StartBase задаёт только manifests и registration writers. Проверяем действующие
-// умолчания и отвергаем окружение, выбравшее иной протокол производителя.
-func rid11LegacyRestorationEnvironment(environment []string) bool {
-	v := viper.New()
-	config.RegisterDefaults(v)
-	if v.GetString("authority-protocol.participation") != "legacy" || v.GetBool("authority-protocol.full-semantics") {
-		return false
+// Base restoration is owned by the enrolled Gen1 participant. StartBase
+// supplies no authority overrides, so both settings must be explicit in its
+// captured environment. FULL and ambiguous settings use a different oracle.
+func rid11ProtectedRestorationEnvironment(environment []string) bool {
+	want := map[string]string{
+		"KANAME_AUTHORITY_PROTOCOL__PARTICIPATION":  "participant",
+		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "false",
 	}
-	seen := map[string]bool{}
 	for _, entry := range environment {
-		name, value, _ := strings.Cut(entry, "=")
-		if !strings.HasPrefix(name, "KANAME_AUTHORITY_PROTOCOL") {
+		name, value, assigned := strings.Cut(entry, "=")
+		if !strings.HasPrefix(strings.ToUpper(name), "KANAME_AUTHORITY_PROTOCOL") {
 			continue
 		}
-		if seen[name] {
+		expected, found := want[name]
+		if !assigned || !found || value != expected {
 			return false
 		}
-		seen[name] = true
-		switch name {
-		case "KANAME_AUTHORITY_PROTOCOL__PARTICIPATION":
-			if value != "legacy" {
-				return false
-			}
-		case "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS":
-			if value != "false" {
-				return false
-			}
-		default:
-			return false
-		}
+		delete(want, name)
 	}
-	return true
+	return len(want) == 0
 }
 
-// Координаты берутся из BEFORE и независимо выведенного плана производителей.
-// ReplaceRoleVerbs/ReplaceRuleRefs удаляют и вставляют даже одинаковые строки;
-// syncAllSystemRoleSelectorsTx безусловно обновляет часы сохранённых селекторов.
-// Legacy-триггеры используют authority_policy_keys и authority_binding_epoch_scope
-// (20261113220000, 20261114000000). Последний policy-триггер 20261115150000
-// без resource manifest не меняет epochs для members/ledger/outbox.
+// Backfill and role reseeds enter the Gen1 installation participant for their
+// respective Cluster and Role transactions. The Gen1 binding stage and object
+// participants also use signed writer entry without the FULL resource manifest.
+// The epoch triggers therefore derive coordinates from the transition rows via
+// authority_policy_keys and authority_binding_epoch_scope. Member/ledger/outbox
+// rows cause no policy bump in this branch, while direct relation facts do.
+// Take the entire footprint from BEFORE and the independent producer plan.
 func rid11BuildRestoreEpochPlan(raw map[string][]rid09PrimaryRow, restore rid11RestorePlan, bindings rid11BindingRestorePlan) (rid11RestoreEpochPlan, bool) {
 	p := rid11RestoreEpochPlan{Policy: map[string]bool{}, Binding: map[string]bool{}}
 	roles, ok := rid11BindingIndex(raw, "roles")
@@ -284,10 +271,23 @@ func TestRID11RestorationEpochTransitionIsClosed(t *testing.T) {
 	bad.Whole.Delivery["authority_policy_epoch"] = whole
 	require.False(t, rid11RestoreEpochsValid(p, a, bad))
 	require.False(t, rid11RestoreEpochsValid(p, bad, b))
-	require.True(t, rid11LegacyRestorationEnvironment(nil))
-	require.True(t, rid11LegacyRestorationEnvironment([]string{"KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=legacy", "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=false"}))
-	require.False(t, rid11LegacyRestorationEnvironment([]string{"KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=participant"}))
-	require.False(t, rid11LegacyRestorationEnvironment([]string{"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=true"}))
+}
+
+func TestRID11RestorationRequiresExplicitGen1Participant(t *testing.T) {
+	const participant = "KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=participant"
+	const gen1 = "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=false"
+	require.True(t, rid11ProtectedRestorationEnvironment([]string{participant, gen1, "PGAPPNAME=rid11-restoration"}))
+	for name, env := range map[string][]string{
+		"defaults":   nil,
+		"legacy":     {"KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=legacy", gen1},
+		"implicit":   {participant},
+		"full":       {participant, "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=true"},
+		"duplicate":  {participant, gen1, participant},
+		"mixed case": {participant, gen1, "kaname_authority_protocol__participation=legacy"},
+		"unknown":    {participant, gen1, "KANAME_AUTHORITY_PROTOCOL__OTHER=true"},
+	} {
+		t.Run(name, func(t *testing.T) { require.False(t, rid11ProtectedRestorationEnvironment(env)) })
+	}
 }
 
 func TestRID11RestorationEpochFootprintComesFromBeforeProducers(t *testing.T) {

@@ -272,13 +272,31 @@ func rid11MutateObserved(t *testing.T, w *ridLifecycleWorld, c rid11Case, p *rid
 	return credential
 }
 
-func rid11Start(t *testing.T, w *ridLifecycleWorld, c rid11Case, credential string) *rid02OwnedChild {
+// Only a fresh world whose child reaches seed execution needs owner approval.
+// ACTIVE worlds already installed the same manifest. Early refusals reach their
+// boundary before any delivered writes and must keep the untouched base.
+func (c rid11Case) needsMountedApproval() bool {
+	return !c.Active && (c.Twin || c.Variant == "census")
+}
+
+func rid11PrepareMount(t *testing.T, w *ridLifecycleWorld, c rid11Case) string {
+	t.Helper()
 	f := w.f
 	root := filepath.Join(f.session.Root, "rid11-config")
 	require.NoError(t, os.Mkdir(root, 0700))
 	dir := filepath.Join(root, "delivery")
-	_, err := w.delivery.Manifests.Write(dir, false)
+	_, err := w.delivery.Manifests.Write(dir, w.delivery.Reverse)
 	require.NoError(t, err)
+	if c.needsMountedApproval() {
+		f.prepareMountedDelivery(t, dir)
+	}
+	return dir
+}
+
+func rid11Start(t *testing.T, w *ridLifecycleWorld, c rid11Case, credential, dir string) *rid02OwnedChild {
+	t.Helper()
+	f := w.f
+	root := filepath.Dir(dir)
 	installer := map[string]any{"credentialFile": credential}
 	if w.delivery.TenantAccountID != nil {
 		installer["tenantAccountId"] = *w.delivery.TenantAccountID
@@ -586,6 +604,7 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 		rid03StableNewmanSnapshot(t, w)
 	}
 	rid09StopBase(t, f)
+	mount := rid11PrepareMount(t, w, c)
 	p.Before = ridReadWholeDelivery(t, f)
 	p.PairRowsBefore = rid08PrimaryGD(t, f)
 	ops := rid08GDOperations(t, f)
@@ -594,7 +613,7 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	watch := f.wire.StartReadinessWatch(f.given.ctx)
 	defer watch.Stop()
 	spawned := time.Now().UTC()
-	child := rid11Start(t, w, c, credential)
+	child := rid11Start(t, w, c, credential, mount)
 	if c.Twin {
 		rid11Ready(t, f, child)
 		p.Ready = true
@@ -682,9 +701,7 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 		// Публичные последствия наблюдаются только чтением после первичного доказательства остановленного процесса.
 		// Штатный запуск без поставки не может починить удалённый C или восстановить полномочия.
 		public.beforeRestore(t, w, p.Returned)
-		base, err := f.session.StartBase(f.given.ctx, f.writerPlan)
-		require.NoError(t, err)
-		require.NoError(t, base.OwnsListeners(installruntime.DefaultNativePorts().All()...))
+		base := rid11StartProtectedRestoration(t, f)
 		if public != nil {
 			ridAwaitRoleProjectionsAt(t, f.given.ctx, base, "restored-base")
 		}
@@ -738,6 +755,22 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	rid08Write(t, f.session.Root, "rid11-proof", p)
 	return p
 }
+
+func rid11StartProtectedRestoration(t *testing.T, f *installationNativeWorld) *installruntime.Process {
+	t.Helper()
+	require.NotNil(t, f.protectedAuthority, "RID11 restore requires enrolled runtime and executor LOGINs")
+	require.True(t, rid11ProtectedRestorationEnvironment(f.session.Environment), "RID11 restore requires explicit Gen1 participant configuration")
+	const application = "rid11-restoration"
+	environment := f.session.Environment
+	f.session.Environment = publicationNativeEnvironment(environment, map[string]string{"PGAPPNAME": application})
+	defer func() { f.session.Environment = environment }()
+	base, err := f.session.StartBase(f.given.ctx, f.writerPlan)
+	require.NoError(t, err, "protected RID11 base restoration must become ready")
+	require.NoError(t, base.OwnsListeners(installruntime.DefaultNativePorts().All()...))
+	f.protectedAuthority.requireProcessLogins(t, f, application)
+	return base
+}
+
 func rid11Matrix(t *testing.T, twin bool, consumer rid11LivePublicConsumer) []rid11Proof {
 	return rid11MatrixCases(t, rid11Cases(twin), consumer)
 }
