@@ -579,10 +579,12 @@ stand_authority_psql() {
   ' sh -v runtime_role="$AUTHORITY_RUNTIME" -v executor_role="$AUTHORITY_EXECUTOR" "$@"
 }
 
-# Владелец готовит точную модель до старта службы. Посев пользуется обычным
-# Binding.Create без меток доступа, для которого нужен FULL writer.
+# Владелец закрепляет модель, назначает закрытые писатели и подтверждает
+# встроенный посев до старта службы.
 stand_authority_prepare() (
-  local runtime_password executor_password pin identity executor_dsn action credentials
+  local runtime_password executor_password pin identity executor_dsn owner_dsn action credentials
+  local enrollment=(--full --image-only --runtime-role "$AUTHORITY_RUNTIME" --executor-role "$AUTHORITY_EXECUTOR"
+    --executor-dsn-from-env KANAME_STAND_EXECUTOR_DSN)
   runtime_password="$(openssl rand -hex 32)" && executor_password="$(openssl rand -hex 32)" &&
     pin="$(openssl pkey -in "$BOOTSTRAP_KEY_FILE" -pubout | sha256sum | cut -d' ' -f1)" &&
     identity="$(registration_generation_identity)" || return "$RC_UNMET"
@@ -602,9 +604,14 @@ stand_authority_prepare() (
   done
   executor_dsn="postgresql://$AUTHORITY_EXECUTOR:$executor_password@127.0.0.1:$PG_PORT/kaname?sslmode=require"
   KANAME_STAND_EXECUTOR_DSN="$executor_dsn" "$BIN/kaname-migrator" authority-bundle enroll-credential-writers \
-    --full --image-only --runtime-role "$AUTHORITY_RUNTIME" --executor-role "$AUTHORITY_EXECUTOR" \
-    --executor-dsn-from-env KANAME_STAND_EXECUTOR_DSN || return $?
-  stand_authority_psql -v bootstrap_pin="$pin" < "$ROOT/tests/fixtures/stand-own-authority-writers.sql" >/dev/null || return 1
+    "${enrollment[@]}" || return $?
+  stand_authority_psql < "$ROOT/tests/fixtures/stand-own-authority-writers.sql" >/dev/null || return 1
+  KANAME_STAND_EXECUTOR_DSN="$executor_dsn" "$BIN/kaname-migrator" authority-bundle enroll-service-account-writers \
+    "${enrollment[@]}" --bootstrap-pem-sha256 "$pin" || return $?
+  KANAME_STAND_EXECUTOR_DSN="$executor_dsn" "$BIN/kaname-migrator" authority-bundle enroll-module-seed \
+    "${enrollment[@]}" || return $?
+  owner_dsn="postgresql://$KANAME_DB_USER:$KANAME_DB_PASSWORD@127.0.0.1:$PG_PORT/$KANAME_DB_NAME?sslmode=require"
+  MIGRATOR_DSN="$owner_dsn" "$BIN/kaname-migrator" authority-bundle stage-module-seed --full --image-only || return $?
 
   credentials="$(mktemp "$RUNDIR/authority-logins.XXXXXXXX")" || return "$RC_UNMET"
   trap 'rm -f -- "$credentials"' EXIT
