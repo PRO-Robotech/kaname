@@ -293,21 +293,38 @@ func TestCapturedProducerActualNonemptyPublicationD1AndRestage(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, setup.Commit(r.ctx))
 	require.NoError(t, seed.ApplyRegistrationAccountWriters(r.ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), roster, seed.RegistrationWriterPlan{Assignments: []domain.RegistrationAccountWriter{{AssignmentID: "captured-registry", AccountID: scene.Account, Module: "registry"}}}))
-	participant, err := kanamepg.NewResourceObjectParticipant(r.ctx, r.repo, r.bundle)
+	var halves catalog.Halves
+	require.NoError(t, json.Unmarshal(r.bundle.CanonicalCatalog(), &halves))
+	facts, err := catalog.NewFacts(halves)
 	require.NoError(t, err)
-	beginner, err := participant.RegistrationTxBeginner(r.runtime)
-	require.NoError(t, err)
+	// Grant для подписанной публикации получает только сервисный аккаунт Registry.
+	seedResourceParticipantGrant(t, r, scene, catalog.Fixed{F: facts}, "registry", domain.ScopeProject)
 	gate := authzguard.NewRelationWriteGate(delegationNativeDoor{r}).WithModuleRoster(roster)
 	ctx := grpcsrv.WithCertIdentityIn(r.ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/kacho-registry", true)
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	require.NoError(t, gate.AuthorizeAccount(ctx, scene.Account))
-	uc := newRegisterUCWired(r.runtime).WithRegistrationAuthority(gate).WithResourceTxBeginner(beginner)
 	base := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
-	const registry = "captured-registry"
+	const registry = "registry_registry:captured-registry"
 	const object = "captured-registry/team/receipt"
-	require.NoError(t, uc.Register(ctx, &iamv1.RegisterResourceRequest{SubjectId: "project:" + scene.Project, Relation: "project", Object: "registry_registry:" + registry, ParentProjectId: scene.Project, ParentAccountId: scene.Account, ParentChain: scene.ProjectChain()}))
-	require.NoError(t, uc.Register(ctx, &iamv1.RegisterResourceRequest{SubjectId: "registry_registry:" + registry, Relation: "parent", Object: publicReadObject(object)}))
+	// Владелец схемы до захвата регистрирует реестр и дочерний репозиторий.
+	ownerRegistrar := newRegisterUCWired(r.admin).WithRegistrationAuthority(gate)
+	registrationVersion := timestamppb.New(base.Add(-time.Microsecond))
+	require.NoError(t, ownerRegistrar.Register(ctx, &iamv1.RegisterResourceRequest{
+		SubjectId: "project:" + scene.Project, Relation: "project", Object: registry,
+		ParentProjectId: scene.Project, ParentAccountId: scene.Account, ParentChain: scene.ProjectChain(), SourceVersion: registrationVersion,
+	}))
+	require.NoError(t, ownerRegistrar.Register(ctx, &iamv1.RegisterResourceRequest{
+		SubjectId: registry, Relation: "parent", Object: publicReadObject(object),
+		ParentProjectId: scene.Project, ParentAccountId: scene.Account, ParentChain: []string{registry}, SourceVersion: registrationVersion,
+	}))
+	executor, _, _ := roleActorFiniteLogin(t, r)
+	runner, err := kanamepg.NewResourceDecisionRunner(ctx, r.repo, r.bundle, gate)
+	require.NoError(t, err)
+	runner, err = runner.WithGen1PublicationExecutor(ctx, kanamepg.New(executor, nil))
+	require.NoError(t, err)
+	uc := newRegisterUCWired(r.runtime).WithRegistrationAuthority(gate).RequireSignedResourceDecisions()
+	require.NoError(t, uc.WithResourceDecisionRunner(runner))
 	publish := func(version time.Time) {
 		t.Helper()
 		require.NoError(t, uc.Register(ctx, &iamv1.RegisterResourceRequest{SubjectId: publicReadSubject, Relation: publicReadRelation, Object: publicReadObject(object), SourceVersion: timestamppb.New(version)}))
