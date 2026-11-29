@@ -138,14 +138,17 @@ func checkAccessKeyRegistrationPairLifecycle(t *testing.T) {
 	const configure = `SELECT kaname.authority_role_actor_login_configure_v1($1::regrole,$2::regrole)`
 	_, err = r.admin.Exec(r.ctx, configure, r.role, originalName)
 	require.NoError(t, err)
-	// Refresh of the same finite ACL keeps the LOGIN but removes the separate
-	// route enrollment. The physical guards remain active.
+	// Refreshing the same finite LOGIN pair preserves its enrolled writer.
+	// The physical guards still require a per-transaction receipt.
 	active, err := r.repo.AccessKeyRegistrationAdmissionActive(r.ctx)
 	require.NoError(t, err)
 	require.True(t, active)
 	writer, err := kanamepg.NewStagedAccessKeyRegistrationWriter(r.ctx, r.repo, originalRepo, r.bundle)
-	require.Nil(t, writer)
-	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+	require.NoError(t, err)
+	require.NotNil(t, writer)
+	const finish = `SELECT FROM kaname.authority_access_key_registration_execute_v1(clock_timestamp())`
+	_, err = original.Exec(r.ctx, finish)
+	requireAccessDefinitionSQLState(t, err, "42501")
 	install(originalName)
 	_, err = kanamepg.NewStagedAccessKeyRegistrationWriter(r.ctx, r.repo, originalRepo, r.bundle)
 	require.NoError(t, err)
