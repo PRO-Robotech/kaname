@@ -118,7 +118,7 @@ func ridNativeConcurrentAbsentPair(t *testing.T) []nativeInstallationOperationOb
 
 func runNativeConcurrentAbsentPair(t *testing.T, mode string) []nativeInstallationOperationObservation {
 	var observed []nativeInstallationOperationObservation
-	f := newInstallationNativeWorld(t)
+	f := newRID02NativeWorld(t)
 	accounts := []string{f.tenantID}
 	if mode == "S2" {
 		accounts = f.createRID02Accounts(t)

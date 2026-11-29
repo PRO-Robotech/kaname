@@ -104,6 +104,13 @@ CASES = {
         'single-field_legal_twin_writes_both_full_manifests_and_every_N_pair',
     }), 32),
 }
+RID02_NESTED = frozenset(
+    name + "/" + mode for name in (
+        "axis_reorder_sequential_repeat_preserves_IDs_and_createdAt",
+        "two_real_absent-pair_arrivals_->_one_GD_and_two_successful_Operations",
+        "raw_Any_metadata_index_and_response_identities_agree_on_both_Operations",
+    ) for mode in ("S1", "S2")
+)
 # Все шесть вложенных узлов обязательны в полном RID10.
 RID10_NESTED = frozenset({
     "first_pair_committed_observed;_unknown_Writer_BeginTx_only_after_normal_second_Operation_Create/fault",
@@ -535,6 +542,12 @@ ASSERTION_FILES = (
     "cmd/kaname/installation_newman_delegated_observation_test.go",
     "cmd/kaname/installation_native_fixture_test.go",
     "cmd/kaname/installation_native_concurrency_test.go",
+    "cmd/kaname/installation_repeat_draft_test.go",
+    "cmd/kaname/installation_newman_repeat_test.go",
+    "cmd/kaname/installation_crash_recovery_test.go",
+    "cmd/kaname/installation_cancel_reconcile_test.go",
+    "cmd/kaname/installation_recovery_public_test.go",
+    "cmd/kaname/installation_pair_barrier_test.go",
     "cmd/kaname/installation_operation_observation_test.go",
     "cmd/kaname/installation_creator_deletion_native_test.go",
     "cmd/kaname/installation_newman_deletion_test.go",
@@ -720,6 +733,7 @@ def bounded_rid_marker(output, marker, bounds):
     # Только полная строка из точного исходника; никаких значений из журнала в ключах.
     sources = {
         "RID02_OPERATION_CENSUS": "cmd/kaname/installation_native_concurrency_test.go",
+        "RID02_STANDING_CREATOR": "cmd/kaname/installation_native_fixture_test.go",
         "RID10_SNAPSHOT": "cmd/kaname/installation_newman_midrun_test.go",
         "RID_PROJECTION": "cmd/kaname/installation_newman_whole_projection_test.go",
         "RID_ROLE_DELTA": "cmd/kaname/installation_newman_whole_projection_test.go",
@@ -748,6 +762,15 @@ def bounded_rid_marker(output, marker, bounds):
             return {"status": "unavailable", "matched": int(unavailable[1])}
         value = re.fullmatch("status=complete " + " ".join(field + "=" + number for field in fields), match[2])
         return {"status": "complete", **dict(zip(fields, map(int, value.groups())))} if value else None
+    if marker == "RID02_STANDING_CREATOR":
+        value = re.fullmatch(r"stage=(service-account-create|grant-admin|sa-key-issue|other) "
+                             r"key_guard=(active|inactive|unavailable) http_status=(0|[1-5][0-9]{2})", match[2])
+        if value is None or (value[1] == "other" and value[3] != "0"):
+            return None
+        result = {"stage": value[1], "keyGuard": value[2]}
+        if value[3] != "0":
+            result["httpStatus"] = int(value[3])
+        return result
     fields = (("pull_role", "public_operations", "raw_delegations", "raw_bindings", "raw_operations")
               if marker == "RID10_SNAPSHOT" else
               ("accounts", "service_accounts", "groups", "members", "roles", "bindings",
@@ -812,10 +835,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         names.update(root_test + "/" + name + "/" + mode
                      for name in predicates for mode in ("S1", "S2"))
     if root_test == CASES["registry-installation-rid02"][0]:
-        names.update(root_test + "/" + name + "/" + mode for name in (
-            "two_real_absent-pair_arrivals_->_one_GD_and_two_successful_Operations",
-            "raw_Any_metadata_index_and_response_identities_agree_on_both_Operations",
-        ) for mode in ("S1", "S2"))
+        names.update(root_test + "/" + name for name in RID02_NESTED)
     if root_test == CASES["registry-installation-rid10"][0]:
         names.update(root_test + "/" + name for name in RID10_NESTED)
     names.update(root_test + "/" + name for name in RID_MATRIX_NESTED.get(root_test, frozenset()))
@@ -829,9 +849,17 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     watch_role_readiness = markers is not None or root_test == CASES["registry-installation-rid07"][0]
     seen, fragmented, sites = set(), set(), {}
     bounds = {}
+    rid02_creator_site = None
     for relative in ASSERTION_FILES:
         try:
-            bounds[relative] = len((ROOT / relative).read_text(encoding="utf-8").splitlines())
+            lines = (ROOT / relative).read_text(encoding="utf-8").splitlines()
+            bounds[relative] = len(lines)
+            if (root_test == CASES["registry-installation-rid02"][0]
+                    and relative == "cmd/kaname/installation_native_fixture_test.go"):
+                matches = [i for i, line in enumerate(lines, 1)
+                           if line.strip() == 'require.FailNow(t, "RID02 standing creator provisioning failed")']
+                if len(matches) == 1:
+                    rid02_creator_site = matches[0]
         except (OSError, UnicodeError):
             continue
     rid03_names = set()
@@ -850,8 +878,13 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         safe_diff_kind = ("RID03_READ_ONLY_DIFF" if rid03_names else "RID05_OLD_OPERATION_DIFF")
     bounded_leaves, bounded_kinds = set(), ()
     if root_test == CASES["registry-installation-rid02"][0]:
-        bounded_leaves = {name for name in names if name.endswith(("/S1", "/S2"))}
-        bounded_kinds = ("RID02_OPERATION_CENSUS",)
+        bounded_leaves = {
+            root_test + "/" + name for name in RID02_NESTED | {
+                "stop_before_writer_before_commit_after_commit_before_terminal;_primary_recovery",
+                "cancellation_and_reconciler_overlap_preserve_terminal_refusal",
+            }
+        }
+        bounded_kinds = ("RID02_OPERATION_CENSUS", "RID02_STANDING_CREATOR")
     elif root_test == CASES["registry-installation-rid06"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
         bounded_kinds = ("RID_ROLE_DELTA",)
@@ -1041,9 +1074,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 and not any((first, end) in seen for end in ("pass", "skip"))):
             for kind, source, field in (
                     ("RID02_OPERATION_CENSUS", "cmd/kaname/installation_native_concurrency_test.go", "operationCensus"),
+                    ("RID02_STANDING_CREATOR", "cmd/kaname/installation_native_fixture_test.go", "standingCreator"),
                     ("RID10_SNAPSHOT", "cmd/kaname/installation_newman_midrun_test.go", "snapshotChanges"),
                     ("RID_PROJECTION", "cmd/kaname/installation_newman_midrun_test.go", "changedProjectionFields")):
                 key = (first, kind)
+                if kind == "RID02_STANDING_CREATOR" and site.get("line") != rid02_creator_site:
+                    continue
                 if site.get("file") == source and key in bounded_markers and key not in invalid_bounded_markers:
                     value = bounded_markers[key]
                     result[field] = ([name for name, changed in value.items() if changed]
@@ -1105,6 +1141,8 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
         names.add(root_test)
     if root_test == CASES["registry-installation-rid04"][0]:
         names = {name + "/" + mode for name in names for mode in ("S1", "S2")}
+    if root_test == CASES["registry-installation-rid02"][0]:
+        names.update(root_test + "/" + name for name in RID02_NESTED)
     if site.get("file") != fixture_source or site.get("test") not in names:
         return {"status": "not-first-startbase-failure"}
     try:
@@ -1112,9 +1150,13 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
     except (OSError, UnicodeError):
         return {"status": "unavailable-fixture-source"}
     location = site.get("line")
-    if (type(location) is not int or not 2 <= location <= len(source_lines)
-            or source_lines[location - 2].strip() != "base, err := session.StartBase(ctx, f.writerPlan)"
-            or source_lines[location - 1].strip() != "require.NoError(t, err)"):
+    if type(location) is not int or not 2 <= location <= len(source_lines):
+        return {"status": "not-first-startbase-failure"}
+    tail = [line.strip() for line in source_lines[max(0, location - 5):location]]
+    stock_base = ["base, err := session.StartBase(ctx, f.writerPlan)", "require.NoError(t, err)"]
+    selectable_base = ["base, err = options.accessLabelGiven.authority.startBase(t, f)", "} else {",
+                       "base, err = session.StartBase(ctx, f.writerPlan)", "}", "require.NoError(t, err)"]
+    if tail[-2:] != stock_base and tail != selectable_base:
         return {"status": "not-first-startbase-failure"}
     name = site["test"]
     events = diagnostics.get("events", [])

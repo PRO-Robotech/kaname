@@ -56,6 +56,11 @@ func newInstallationNativeWorld(t *testing.T) *installationNativeWorld {
 	return newInstallationNativeWorldLifetimes(t, 7200, "")
 }
 
+func newRID02NativeWorld(t *testing.T) *installationNativeWorld {
+	t.Helper()
+	return newInstallationNativeWorldConfigured(t, 7200, "", false, false, nativeWorldOptions{rid02Diagnostics: true})
+}
+
 // Различаются только штатные заявленные сроки удостоверяющего материала; все политики допуска и полномочий
 // сохраняются. Пустой accessTTL сохраняет профиль стенда.
 func newInstallationNativeWorldLifetimes(t *testing.T, keyTTL int64, accessTTL string) *installationNativeWorld {
@@ -93,6 +98,7 @@ type nativeWorldOptions struct {
 	operatorOnly        bool
 	watchRID11Admission bool
 	accessLabelGiven    *nativeAccessLabelGiven
+	rid02Diagnostics    bool
 }
 
 func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL string, moduleWriter, earlyLifecycle bool, options nativeWorldOptions) *installationNativeWorld {
@@ -280,6 +286,10 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	} else {
 		f.creator, err = wire.ProvisionStandingCreatorWithKeyTTL(ctx, f.operator, string(system), filepath.Join(evidence, "standing-creator.json"), keyTTL)
 	}
+	if options.rid02Diagnostics && err != nil {
+		reportRID02StandingCreatorFailure(t, f, err)
+		require.FailNow(t, "RID02 standing creator provisioning failed")
+	}
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT expires_at FROM kaname.service_account_oauth_clients WHERE id=$1 AND sva_id=$2`, f.creator.KeyID, f.creator.ID).Scan(&f.creator.ExpiresAt))
 	f.secrets = append(f.secrets, f.creator.SecretMaterial()...)
@@ -313,6 +323,39 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 		f.requireRIDBasePremise(t, "base-after-C", 1, givenWriters)
 	}
 	return f
+}
+
+// The collector uses the source of the log record. Keep this function visible
+// to testing.T so the marker carries this fixture's filename.
+func reportRID02StandingCreatorFailure(t *testing.T, f *installationNativeWorld, provisioningErr error) {
+	ctx, cancel := context.WithTimeout(f.given.ctx, 2*time.Second)
+	defer cancel()
+	guard := "unavailable"
+	if active, err := kanamepg.New(f.given.pool, nil).SAKeyIssueAdmissionActive(ctx); err == nil {
+		guard = "inactive"
+		if active {
+			guard = "active"
+		}
+	}
+	stage, httpStatus := "other", 0
+	for _, known := range []struct{ prefix, stage string }{
+		{"standing creator ServiceAccount.Create: ", "service-account-create"},
+		{"standing creator Cluster.GrantAdmin: ", "grant-admin"},
+		{"standing creator SAKey.Issue: ", "sa-key-issue"},
+	} {
+		cause, matches := strings.CutPrefix(provisioningErr.Error(), known.prefix)
+		if !matches {
+			continue
+		}
+		stage = known.stage
+		if code, ok := strings.CutPrefix(cause, "ordinary creation API returned HTTP "); ok {
+			if number, err := strconv.Atoi(code); err == nil && number >= 100 && number <= 599 && strconv.Itoa(number) == code {
+				httpStatus = number
+			}
+		}
+		break
+	}
+	t.Logf("RID02_STANDING_CREATOR stage=%s key_guard=%s http_status=%d", stage, guard, httpStatus)
 }
 
 // nativeSessionEnvironment отделяет профиль подготовленного стенда от typed config Session.
