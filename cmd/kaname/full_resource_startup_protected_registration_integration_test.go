@@ -160,12 +160,58 @@ FROM kaname.resource_mirror m WHERE m.object_type='vpc.network' AND m.object_id=
 		require.True(t, exact)
 	}
 	assertCommitted()
-	req.SourceVersion = timestamppb.New(version.Add(time.Second))
-	req.Labels["team"] = "replacement"
-	response, err = client.RegisterResource(ctx, req)
+	rejected := proto.CloneOf(req)
+	updatedVersion := version.Add(time.Second)
+	rejected.SourceVersion = timestamppb.New(updatedVersion)
+	rejected.Labels["team"] = "replacement"
+	response, err = client.RegisterResource(ctx, rejected)
 	require.Error(t, err)
 	require.Nil(t, response)
 	assertCommitted()
+
+	if !existingApply {
+		return
+	}
+	t.Run("ordinary_update_and_replay", func(t *testing.T) {
+		update := proto.CloneOf(req)
+		update.SourceVersion = timestamppb.New(updatedVersion)
+		update.Labels["team"] = "updated"
+		update.AccessLabels = nil
+		reply, err := client.RegisterResource(ctx, update)
+		require.NoError(t, err)
+		require.NotNil(t, reply)
+
+		var labels, accessLabels map[string]string
+		var storedVersion time.Time
+		require.NoError(t, owner.QueryRow(ctx, `SELECT labels, access_labels, source_version
+FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`,
+			id).Scan(&labels, &accessLabels, &storedVersion))
+		require.Equal(t, map[string]string{"team": "updated"}, labels)
+		require.Equal(t, map[string]string{"team": "protected"}, accessLabels)
+		require.True(t, storedVersion.Equal(updatedVersion), "stored source version: %s", storedVersion)
+		committed := ordinaryRegistrationSnapshot(t, ctx, owner, id)
+
+		// Protobuf map fields omit both empty and nil maps on the wire.
+		for _, tc := range []struct {
+			name         string
+			accessLabels map[string]string
+		}{
+			{name: "omitted_access_labels"},
+			{name: "empty_access_labels", accessLabels: map[string]string{}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, previous := range []*iamv1.RegisterResourceRequest{update, req} {
+					replay := proto.CloneOf(previous)
+					replay.AccessLabels = tc.accessLabels
+					reply, err := client.RegisterResource(ctx, replay)
+					require.NoError(t, err, "source version %s", replay.SourceVersion.AsTime())
+					require.NotNil(t, reply)
+					require.JSONEq(t, committed, ordinaryRegistrationSnapshot(t, ctx, owner, id),
+						"replay at source version %s", replay.SourceVersion.AsTime())
+				}
+			})
+		}
+	})
 }
 
 func wireStartupRegistration(t *testing.T, ctx context.Context, cfg config.Config, owner *pgxpool.Pool, logger *slog.Logger) (

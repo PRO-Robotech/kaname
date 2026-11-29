@@ -25,9 +25,14 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/operations"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
+	repogd "github.com/PRO-Robotech/kaname/internal/repo/kaname/grant_delegation"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // IAM-1-28 sync-gate: malformed AB id → INVALID_ARGUMENT first statement (before repo).
@@ -107,6 +112,176 @@ func TestAccessBinding_Revoke_Unprotected_SoftRevoke_OpDone(t *testing.T) {
 	assert.Equal(t, domain.AccessBindingStatusRevoked, repo.ab.Status)
 	require.NotNil(t, repo.ab.RevokedAt, "revoked_at stamped")
 	require.NotNil(t, repo.ab.RevokedByUserID, "revoked_by retained (audit)")
+}
+
+func TestAccessBinding_PureWithdrawalRequiresCurrentAuthority(t *testing.T) {
+	world := newConnWorld()
+	const author = "usr00000000000000011"
+	authorCtx := operations.WithPrincipal(context.Background(), operations.Principal{Type: "user", ID: author})
+	delegateCtx := asDelegate(world)
+
+	methods := []struct {
+		name        string
+		call        func(*Handler, context.Context, string) (*operationpb.Operation, error)
+		finalStatus domain.AccessBindingStatus
+	}{
+		{name: "Revoke", finalStatus: domain.AccessBindingStatusRevoked, call: func(h *Handler, ctx context.Context, id string) (*operationpb.Operation, error) {
+			return h.Revoke(ctx, &iamv1.RevokeAccessBindingRequest{AccessBindingId: id})
+		}},
+		{name: "Delete", call: func(h *Handler, ctx context.Context, id string) (*operationpb.Operation, error) {
+			return h.Delete(ctx, &iamv1.DeleteAccessBindingRequest{AccessBindingId: id})
+		}},
+	}
+	cases := []struct {
+		name             string
+		caller           context.Context
+		delegationStatus domain.GrantDelegationStatus
+		nativeRights     bool
+		wantAllowed      bool
+	}{
+		{name: "delegate with active delegation", caller: delegateCtx, delegationStatus: domain.GrantDelegationActive, wantAllowed: true},
+		{name: "delegate with revoked delegation", caller: delegateCtx, delegationStatus: domain.GrantDelegationRevoked},
+		{name: "author without current authority", caller: authorCtx},
+		{name: "author with current authority", caller: authorCtx, nativeRights: true, wantAllowed: true},
+	}
+
+	for _, method := range methods {
+		for _, tc := range cases {
+			t.Run(method.name+"/"+tc.name, func(t *testing.T) {
+				backing := newABFakeRepo(string(world.owner), string(world.acc), "", string(world.role), "registry.puller", nil)
+				id := seedAccountBinding(backing, string(world.acc), string(world.role), false)
+				backing.ab.SubjectType = domain.SubjectTypeServiceAccount
+				backing.ab.SubjectID = domain.SubjectID(world.subjectSA)
+				backing.ab.Target = domain.AccessTarget{Resources: []domain.ResourceRef{{Type: "registry.registries", ID: "reg-withdrawal"}}}
+				repo := &withdrawalTestRepo{abFakeRepo: backing}
+				if tc.delegationStatus != "" {
+					backing.ab.DelegationID = world.d.ID
+					repo.delegation = world.d
+					// The binding read can precede the cascade commit while the
+					// separate lookup of its delegation already sees REVOKED.
+					repo.delegation.Status = tc.delegationStatus
+				} else {
+					backing.ab.GrantedByUserID = author
+				}
+
+				relations := &scopedFGA{}
+				if tc.nativeRights {
+					relations.allow = map[string]bool{
+						RemovalRelation + "|" + RemovalObjectType + ":" + string(id): true,
+						"admin|account:" + string(world.acc):                         true,
+					}
+				}
+				ops := newFakeOpsRepo()
+				delegated := NewDelegatedGrantPath(repo, relations)
+				del := NewDeleteAccessBindingUseCase(repo, ops).WithRelationStore(relations, nil).WithDelegatedGrantPath(delegated)
+				rev := NewRevokeAccessBindingUseCase(repo, ops).WithRelationStore(relations, nil).WithDelegatedGrantPath(delegated)
+				handler := NewHandler(nil, del, nil, nil, nil, nil, nil).WithRevoke(rev)
+				op, err := method.call(handler, tc.caller, string(id))
+				if !tc.wantAllowed {
+					require.Error(t, err)
+					require.Equal(t, codes.PermissionDenied, status.Code(err))
+					require.Equal(t, "permission denied", status.Convert(err).Message())
+					require.Nil(t, op)
+					ops.mu.Lock()
+					defer ops.mu.Unlock()
+					require.Empty(t, ops.ops, "denied request must not persist an operation")
+					require.Empty(t, backing.txOpTrace(), "denied request must not begin a withdrawal")
+					return
+				}
+
+				require.NoError(t, err)
+				require.NotEmpty(t, op.GetId())
+				waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				require.NoError(t, operations.Wait(waitCtx))
+				storedOp, err := ops.Get(tc.caller, op.GetId())
+				require.NoError(t, err)
+				require.True(t, storedOp.Done)
+				require.Nil(t, storedOp.Error)
+				storedBinding, err := (&fakeABRdr{repo: backing}).Get(tc.caller, id)
+				if method.finalStatus == "" {
+					require.ErrorIs(t, err, iamerr.ErrNotFound)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, method.finalStatus, storedBinding.Status)
+			})
+		}
+	}
+}
+
+type withdrawalTestRepo struct {
+	*abFakeRepo
+	delegation domain.GrantDelegation
+}
+
+func (r *withdrawalTestRepo) Reader(context.Context) (Reader, error) {
+	return &withdrawalTestReader{abFakeReader: &abFakeReader{repo: r.abFakeRepo}, bindings: r.bindings()}, nil
+}
+
+func (r *withdrawalTestRepo) Writer(context.Context) (Writer, error) {
+	return &withdrawalTestWriter{
+		abFakeWriter: &abFakeWriter{abFakeReader: abFakeReader{repo: r.abFakeRepo}},
+		bindings:     r.bindings(),
+	}, nil
+}
+
+func (r *withdrawalTestRepo) bindings() *withdrawalTestBindings {
+	return &withdrawalTestBindings{
+		fakeABRdr:  &fakeABRdr{repo: r.abFakeRepo},
+		fakeABWtr:  &fakeABWtr{repo: r.abFakeRepo},
+		delegation: withdrawalTestDelegation{row: r.delegation},
+	}
+}
+
+type withdrawalTestReader struct {
+	*abFakeReader
+	bindings *withdrawalTestBindings
+}
+
+func (r *withdrawalTestReader) AccessBindings() repoab.ReaderIface {
+	return r.bindings
+}
+
+type withdrawalTestWriter struct {
+	*abFakeWriter
+	bindings *withdrawalTestBindings
+}
+
+func (w *withdrawalTestWriter) AccessBindingsW() repoab.WriterIface {
+	return w.bindings
+}
+
+type withdrawalTestBindings struct {
+	*fakeABRdr
+	*fakeABWtr
+	delegation withdrawalTestDelegation
+}
+
+func (r *withdrawalTestBindings) GrantDelegations() repogd.ReaderIface {
+	return r.delegation
+}
+
+func (w *withdrawalTestBindings) GrantDelegationsW() repogd.WriterIface {
+	return w.delegation
+}
+
+type withdrawalTestDelegation struct {
+	repogd.ReaderIface
+	repogd.WriterIface
+	row domain.GrantDelegation
+}
+
+func (d withdrawalTestDelegation) Get(_ context.Context, id domain.GrantDelegationID) (domain.GrantDelegation, error) {
+	if id == "" || id != d.row.ID {
+		return domain.GrantDelegation{}, iamerr.ErrNotFound
+	}
+	return d.row, nil
+}
+
+func (d withdrawalTestDelegation) AccountOf(ctx context.Context, id domain.GrantDelegationID) (domain.AccountID, error) {
+	row, err := d.Get(ctx, id)
+	return row.AccountID, err
 }
 
 // IAM-1-28 critical-section (ban #10 — DB-level serialization, not a software
