@@ -36,15 +36,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	accessbindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -142,10 +150,12 @@ func (w *urxWorld) heldRec() (*mirrorReadHold, *reconcile.Reconciler) {
 	return hold, reconcile.New(hold, nil, catalog.Fixed{F: w.facts})
 }
 
-// passAroundUnregister — проход `run` стоит после чтения зеркала; если `key`
-// непуст, в эту паузу снимается регистрация `key`, затем проход отпускается.
+// passAroundUnregister — проход run стоит после чтения зеркала. В эту паузу
+// вызывается unregister, если он задан, затем проход отпускается.
 // Возвращает, ждало ли снятие прохода на замке.
-func (w *urxWorld) passAroundUnregister(run func() error, reached, finished <-chan struct{}, release func(), key, why string) bool {
+func (w *urxWorld) passAroundUnregister(
+	run func() error, reached, finished <-chan struct{}, release func(), unregister func() error, why string,
+) bool {
 	w.t.Helper()
 	pass := make(chan error, 1)
 	go func() { pass <- run() }()
@@ -157,9 +167,9 @@ func (w *urxWorld) passAroundUnregister(run func() error, reached, finished <-ch
 	blocked := false
 	var unregErr error
 	var done chan error
-	if key != "" {
+	if unregister != nil {
 		done = make(chan error, 1)
-		go func() { done <- w.withdrawErr(w.ctx, key) }()
+		go func() { done <- unregister() }()
 		blocked, unregErr = awaitStalledOrDone(w.t, w.ctx, w.pool, done)
 	}
 	release()
@@ -192,7 +202,7 @@ func TestUnregisterVsMirrorRead_ScopeHeldPassLeavesNoMember(t *testing.T) {
 	hold, rec := w.heldRec()
 	reached, finished, release := hold.arm(branchScope, key)
 	w.passAroundUnregister(func() error { return rec.ReconcileBindingForward(w.ctx, domain.AccessBindingID(id)) },
-		reached, finished, release, key, "975 область")
+		reached, finished, release, func() error { return w.withdrawErr(w.ctx, key) }, "975 область")
 
 	assert.NotZero(t, w.membersOn(id, pcrX), "975 область контроль: проход записал члены соседних объектов области")
 	assert.Zero(t, w.membersOn(id, key), "975 область: член по снятому ключу записан")
@@ -207,7 +217,7 @@ func TestUnregisterVsMirrorRead_ScopeTwinWritesMember(t *testing.T) {
 	hold, rec := w.heldRec()
 	reached, finished, release := hold.arm(branchScope, key)
 	w.passAroundUnregister(func() error { return rec.ReconcileBindingForward(w.ctx, domain.AccessBindingID(id)) },
-		reached, finished, release, "", "975 область близнец")
+		reached, finished, release, nil, "975 область близнец")
 
 	assert.NotZero(t, w.membersOn(id, key), "975 область близнец: член по ключу не записан")
 	assert.True(t, w.ask(w.usr(w.usrD), "v_get", pcrRegType, key), "975 область близнец: usr-D не читает ключ")
@@ -273,7 +283,7 @@ func TestUnregisterVsMirrorRead_LabelsHeldPassLeavesNoMember(t *testing.T) {
 	hold, rec := w.heldRec()
 	reached, finished, release := hold.arm(branchLabels, key)
 	w.passAroundUnregister(func() error { return rec.ReconcileBindingForward(w.ctx, domain.AccessBindingID(id)) },
-		reached, finished, release, key, "975 метки")
+		reached, finished, release, func() error { return w.withdrawErr(w.ctx, key) }, "975 метки")
 
 	assert.Zero(t, w.membersOn(id, key), "975 метки: член по снятому ключу записан")
 	assert.Zero(t, w.factsOf(w.usr(w.usrD), pcrRegType, key), "975 метки: прямой факт usr-D на снятом ключе")
@@ -287,7 +297,7 @@ func TestUnregisterVsMirrorRead_LabelsTwinWritesMember(t *testing.T) {
 	hold, rec := w.heldRec()
 	reached, finished, release := hold.arm(branchLabels, key)
 	w.passAroundUnregister(func() error { return rec.ReconcileBindingForward(w.ctx, domain.AccessBindingID(id)) },
-		reached, finished, release, "", "975 метки близнец")
+		reached, finished, release, nil, "975 метки близнец")
 
 	assert.NotZero(t, w.membersOn(id, key), "975 метки близнец: член по ключу не записан")
 	assert.True(t, w.ask(w.usr(w.usrD), "v_get", pcrRegType, key), "975 метки близнец: usr-D не читает ключ")
@@ -295,19 +305,19 @@ func TestUnregisterVsMirrorRead_LabelsTwinWritesMember(t *testing.T) {
 
 // ── предки вложенного правила ────────────────────────────────────────────────
 
-// bareRegister — регистрация без прохода по объекту: строка зеркала есть,
-// материализации нет (её проба запускает сама, с удержанием).
-func (w *urxWorld) bareRegister() *internaliam.RegisterResourceUseCase {
+// bareRegister — регистратор без синхронного прохода по объекту. Проба запускает
+// проход сама, с удержанием.
+func (w *urxWorld) bareRegister(beginner service.TxBeginner) *internaliam.RegisterResourceUseCase {
 	return internaliam.NewRegisterResourceUseCase(
 		kanamepg.NewFGAOutboxEmitter(),
 		kanamepg.NewResourceMirrorEmitter(),
-		kanamepg.NewPoolTxBeginner(w.pool),
+		beginner,
 		kanamepg.NewCatalogTypeReader(),
 		kanamepg.NewPublicReadPublisher(),
 		accessbindingapp.NewUnregisteredKeyWithdrawal(kanamepg.NewUnregisteredKeyStore(), pcrFacts{w.pcrWorld}),
 		kanamepg.NewRegistrationAudit(),
 		kanamepg.NewRegistrationScopeReader(),
-	).WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "registry"})
+	)
 }
 
 // nestedFixture — реестр-контейнер K, выдача роли с вложенным правилом над
@@ -322,7 +332,8 @@ func (w *urxWorld) nestedFixture(base int) (container, repo, binding string) {
 	w.pollAsk(w.usr(w.usrD), "v_get", pcrRegType, container, true, "975 предки контроль: выдача материализована на контейнере")
 	repo = container + "/late"
 	obj := pcrRepoType + ":" + repo
-	bare := w.bareRegister()
+	bare := w.bareRegister(kanamepg.NewPoolTxBeginner(w.pool)).
+		WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "registry"})
 	for _, r := range []*iamv1.RegisterResourceRequest{
 		{SubjectId: pcrRegType + ":" + container, Relation: "parent", Object: obj},
 		{SubjectId: "user:" + string(w.usrA), Relation: "owner", Object: obj},
@@ -335,17 +346,75 @@ func (w *urxWorld) nestedFixture(base int) (container, repo, binding string) {
 	return container, repo, binding
 }
 
+func (w *urxWorld) signedAncestorWithdrawal(container string) func() error {
+	t := w.t
+	t.Helper()
+	roster, err := moduleidentity.Parse([]string{
+		"modules/kacho-registry=module-writer",
+		"modules/kacho-vpc=module-writer",
+	})
+	require.NoError(t, err)
+	writer, err := w.repo.Writer(w.ctx)
+	require.NoError(t, err)
+	defer writer.Rollback(w.ctx)
+	_, err = writer.ServiceAccountsW().Insert(w.ctx, domain.ServiceAccount{
+		ID: domain.ServiceAccountID(authzguard.ServiceAccountIDForService("registry")), AccountID: w.accB,
+		Name: "kacho-registry", Description: "ancestor withdrawal fixture producer",
+	})
+	require.NoError(t, err)
+	require.NoError(t, writer.Commit(w.ctx))
+	plan := seed.RegistrationWriterPlan{
+		Assignments: []domain.RegistrationAccountWriter{{
+			AssignmentID: "ancestor-withdrawal-registry", AccountID: string(w.accA), Module: "registry",
+		}},
+		Disabled: []domain.DisabledRegistrationModule{{
+			AccountID: string(w.accA), Module: "vpc",
+			Reason: "existing newSCWorld vpc.network mirrors are outside the Registry withdrawal scenario",
+		}},
+	}
+	store := kanamepg.NewRegistrationAccountWriterStore(w.pool)
+	require.NoError(t, seed.ApplyRegistrationAccountWriters(w.ctx, store, roster, plan))
+
+	runtime, handoff := w.prepareGen1ResourceRouter()
+	door := authzcascade.WrapAdmitted(relverdict.NewAsker(runtime), personmarks.New(runtime))
+	gate := authzguard.NewRelationWriteGate(door).WithModuleRoster(roster)
+	ctx := grpcsrv.WithCertIdentityIn(w.ctx, grpcsrv.NewTrustDomain("kaname.test"),
+		"spiffe://kaname.test/ns/modules/sa/kacho-registry", true)
+	require.NoError(t, gate.AuthorizeAccount(ctx, string(w.accA)))
+	runner, err := kanamepg.NewResourceDecisionRunner(ctx, kanamepg.New(runtime, nil), handoff, gate)
+	require.NoError(t, err)
+	uc := w.bareRegister(kanamepg.NewRegistrationTxBeginner(runtime)).
+		WithRegistrationAuthority(gate).RequireSignedResourceDecisions()
+	require.NoError(t, uc.WithResourceWithdrawalDecisionRunner(runner))
+	request := &iamv1.UnregisterResourceRequest{
+		SubjectId: "project:" + string(w.prjA), Relation: "project", Object: pcrRegType + ":" + container,
+		SourceVersion: w.nextVersion(),
+	}
+	return func() error { return uc.Unregister(ctx, request) }
+}
+
 // Ветвь предков вложенного правила: проход по новому репозиторию прочитал его
 // предков (контейнер K), в паузу снята регистрация контейнера — члена по
 // репозиторию, чей охват давал снятый контейнер, нет.
 func TestUnregisterVsMirrorRead_AncestorsHeldPassLeavesNoMember(t *testing.T) {
+	const repositoryType = "registry.repositories"
 	w := newP3UWorld(t)
 	container, repo, id := w.nestedFixture(9550)
+	unregister := w.signedAncestorWithdrawal(container)
 	hold, rec := w.heldRec()
 	reached, finished, release := hold.arm(branchAncestors, container)
-	w.passAroundUnregister(func() error { return rec.ReconcileObjectForward(w.ctx, "registry.repositories", repo) },
-		reached, finished, release, container, "975 предки")
+	w.passAroundUnregister(func() error { return rec.ReconcileObjectForward(w.ctx, repositoryType, repo) },
+		reached, finished, release, unregister, "975 предки")
 
+	// Оба зеркала сняты до обработки ещё ожидающих событий.
+	var mirrors, pending int
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT
+ (SELECT count(*) FROM kaname.resource_mirror WHERE (object_type,object_id) IN (($1,$2),($3,$4))),
+ (SELECT count(DISTINCT (object_type,object_id)) FROM kaname.resource_reconcile_outbox
+  WHERE event_type='mirror.delete' AND sent_at IS NULL AND (object_type,object_id) IN (($1,$2),($3,$4)))`,
+		pcrRegTgt, container, repositoryType, repo).Scan(&mirrors, &pending))
+	require.Zero(t, mirrors)
+	require.Equal(t, 2, pending)
 	assert.Zero(t, w.membersOn(id, repo), "975 предки: член по репозиторию снятого контейнера записан")
 	assert.Zero(t, w.factsOf(w.usr(w.usrD), pcrRepoType, repo), "975 предки: прямой факт usr-D на репозитории снятого контейнера")
 	// Ответ решения здесь не утверждается: ветвь выдач решения судит вложенное
@@ -361,7 +430,7 @@ func TestUnregisterVsMirrorRead_AncestorsTwinWritesMember(t *testing.T) {
 	hold, rec := w.heldRec()
 	reached, finished, release := hold.arm(branchAncestors, container)
 	w.passAroundUnregister(func() error { return rec.ReconcileObjectForward(w.ctx, "registry.repositories", repo) },
-		reached, finished, release, "", "975 предки близнец")
+		reached, finished, release, nil, "975 предки близнец")
 
 	assert.NotZero(t, w.membersOn(id, repo), "975 предки близнец: член по репозиторию не записан")
 	assert.True(t, w.ask(w.usr(w.usrD), "v_get", pcrRepoType, repo), "975 предки близнец: usr-D не читает репозиторий")

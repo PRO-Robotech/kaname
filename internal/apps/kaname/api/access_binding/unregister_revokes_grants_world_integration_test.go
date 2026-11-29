@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -90,6 +91,18 @@ func newURXWorld(t *testing.T) *urxWorld {
 func newURXRegistryRemovalWorld(t *testing.T) *urxWorld {
 	t.Helper()
 	w := newURXWorld(t)
+	runtime, handoff := w.prepareGen1ResourceRouter()
+	participant, err := kanamepg.NewResourceObjectParticipant(w.ctx, kanamepg.New(runtime, nil), handoff)
+	require.NoError(t, err)
+	removal, err := participant.NewObjectReconciler(nil)
+	require.NoError(t, err)
+	w.reg.WithObjectReconciler(&urxRegistryRemovalReconciler{Reconciler: w.rec, removal: removal, t: t}, nil)
+	return w
+}
+
+func (w *urxWorld) prepareGen1ResourceRouter() (*pgxpool.Pool, *granteffect.Bundle) {
+	t := w.t
+	t.Helper()
 	// Use the process model installed by TestMain and the catalog after delivery.
 	doc, err := atcProbemodDoc()
 	require.NoError(t, err)
@@ -108,12 +121,7 @@ func newURXRegistryRemovalWorld(t *testing.T) *urxWorld {
 	handoff, err := repo.LoadAuthorityBundle(w.ctx, model, report.KeyTerms...)
 	require.NoError(t, err)
 	require.Equal(t, bundle.Identity(), handoff.Identity())
-	participant, err := kanamepg.NewResourceObjectParticipant(w.ctx, repo, handoff)
-	require.NoError(t, err)
-	removal, err := participant.NewObjectReconciler(nil)
-	require.NoError(t, err)
-	w.reg.WithObjectReconciler(&urxRegistryRemovalReconciler{Reconciler: w.rec, removal: removal, t: t}, nil)
-	return w
+	return runtime, handoff
 }
 
 // The forward passes still use the fixture's existing reconciler and barriers.
