@@ -18,8 +18,7 @@ import (
 func TestPreparedRoleAccessLabelSourceSnapshotsUseSignedWriter(t *testing.T) {
 	r, owner := writerProtocolRigBeforePreparation(t)
 	definition := seedAccessDefinition(t, r, "account", r.a, "source_snapshot")
-	var uid string
-	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT owner_user_id FROM kaname.accounts WHERE id=$1`, r.a).Scan(&uid))
+	uid := groupCreationOwner(t, r, owner)
 	_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, uid)
 	require.NoError(t, err)
 	second := seedMemberUser(t, r.ctx, r.admin, r.a, "source-snapshot-second")
