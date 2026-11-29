@@ -104,7 +104,7 @@ func registryDeliveryModuleSeedRuntime(src string, toks []sqlTok) []int {
     p_effect_digest text,p_action_wire bytea,p_writer_contract integer,p_model text,p_catalog text,p_projector text,
     p_publication_revision bigint,p_publication_digest text
 ) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS `,
-		"8fa103a976f44e6bfa93c14e6f1bab2be176e1b1a21502b091483867b256fb1b")
+		"69d64b79fb5417ea02f90a8a582cd3e5116892001221c9e714a523da3b25356e")
 	if !ok || hasUnprovenModuleSeedCall(toks, 0, execute.at) {
 		return nil
 	}

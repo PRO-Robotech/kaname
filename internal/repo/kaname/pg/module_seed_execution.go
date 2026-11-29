@@ -112,7 +112,7 @@ WITH expected(signature,digest,volatility,result,argument_names) AS (VALUES
   '470859abddb1c9dccbec4a4aac2ac8382b1453414fe4764326a1781a3d6a8027','s','boolean',
   ARRAY['p_runtime','p_runtime_name','p_writer_contract','p_model','p_catalog','p_projector','p_publication_revision','p_publication_digest']),
  ('kaname.authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)',
-  '8fa103a976f44e6bfa93c14e6f1bab2be176e1b1a21502b091483867b256fb1b','v','jsonb',
+  '69d64b79fb5417ea02f90a8a582cd3e5116892001221c9e714a523da3b25356e','v','jsonb',
   ARRAY['p_module','p_selection','p_document_revision','p_document_digest','p_raw_digest','p_effect_digest','p_action_wire',
         'p_writer_contract','p_model','p_catalog','p_projector','p_publication_revision','p_publication_digest'])
 )

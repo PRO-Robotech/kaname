@@ -76718,6 +76718,80 @@ CREATE FUNCTION kaname._authority_module_seed_role_witness_v1(
 $live$;
 -- +goose StatementEnd
 
+-- The owner has already compared the mounted manifest with the live catalog
+-- in its drained staging transaction. Verify the same module projection
+-- against the authority handoff, and retain the catalog edition separately
+-- from the exact mounted document's two digests.
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_publication_catalog_v1(
+    p_module text,p_document_revision bigint,p_catalog text
+) RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $publication_catalog$
+DECLARE
+    applied_digest text;
+    signed_live jsonb;
+    live_resources jsonb;
+    live_verbs jsonb;
+    signed_resources jsonb;
+    signed_verbs jsonb;
+BEGIN
+    PERFORM kaname.authority_protocol_require_owner();
+    LOCK TABLE ONLY kaname.catalog_module, ONLY kaname.catalog_resource, ONLY kaname.catalog_verb IN SHARE MODE NOWAIT;
+    SELECT m.applied_digest INTO applied_digest FROM ONLY kaname.catalog_module m
+    WHERE m.module=p_module AND m.live AND m.applied_revision IS NOT DISTINCT FROM p_document_revision
+    FOR SHARE OF m NOWAIT;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'published module seed catalog edition is unavailable' USING ERRCODE='P1036';
+    END IF;
+
+    SELECT convert_from(b.catalog_json,'UTF8')::jsonb->'Live' INTO signed_live
+    FROM ONLY kaname.authority_bundle_handoff b
+    WHERE b.singleton AND b.catalog_id=p_catalog AND octet_length(b.catalog_json) BETWEEN 1 AND 8388608
+        AND encode(sha256(b.catalog_json),'hex')=p_catalog FOR SHARE OF b NOWAIT;
+    IF NOT FOUND OR NOT (signed_live ?& ARRAY['Modules','Resources','Verbs'])
+        OR jsonb_typeof(signed_live->'Modules') IS DISTINCT FROM 'array'
+        OR NOT (signed_live->'Modules' ? p_module)
+        OR jsonb_typeof(signed_live->'Resources') NOT IN ('array','null')
+        OR jsonb_typeof(signed_live->'Verbs') NOT IN ('array','null') THEN
+        RAISE EXCEPTION 'published module seed authority catalog is unavailable' USING ERRCODE='P1036';
+    END IF;
+
+    -- Mirror catalog.CanonicalJSON for the live module only. Arrays inside
+    -- resource rows retain declaration order, and empty inputs become null.
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'Module',r.module,'Resource',r.resource,'ObjectType',r.object_type,'SupersededBy','',
+        'ParentTypes',CASE WHEN cardinality(r.parent_types)>0 THEN r.parent_types END,
+        'ParentNames',CASE WHEN cardinality(r.parent_names)>0 THEN r.parent_names END,
+        'Writes',CASE WHEN cardinality(r.writes)>0 THEN r.writes END,
+        'PublicReadToChildren',r.public_read_to_children,'PermanentProject',r.permanent_project)
+        || CASE WHEN r.child_registration IS NULL THEN '{}'::jsonb
+            ELSE jsonb_build_object('ChildRegistration',r.child_registration) END
+        ORDER BY r.resource COLLATE "C"),'[]'::jsonb) INTO live_resources
+    FROM ONLY kaname.catalog_resource r WHERE r.module=p_module AND r.live;
+
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'Module',v.module,'Resource',v.resource,'Verb',v.verb,'PerObject',v.per_object,
+        'ContainerParent',coalesce(v.container_parent,''),'ContainerRelation',coalesce(v.container_relation,''))
+        ORDER BY v.resource COLLATE "C",v.verb COLLATE "C"),'[]'::jsonb) INTO live_verbs
+    FROM ONLY kaname.catalog_verb v WHERE v.module=p_module AND v.live;
+
+    SELECT coalesce(jsonb_agg(r.value ORDER BY (r.value->>'Resource') COLLATE "C"),'[]'::jsonb) INTO signed_resources
+    FROM jsonb_array_elements(coalesce(nullif(signed_live->'Resources','null'::jsonb),'[]'::jsonb)) r
+    WHERE r.value->>'Module'=p_module;
+
+    SELECT coalesce(jsonb_agg(v.value ORDER BY (v.value->>'Resource') COLLATE "C",(v.value->>'Verb') COLLATE "C"),'[]'::jsonb)
+        INTO signed_verbs
+    FROM jsonb_array_elements(coalesce(nullif(signed_live->'Verbs','null'::jsonb),'[]'::jsonb)) v
+    WHERE v.value->>'Module'=p_module;
+
+    IF (live_resources,live_verbs) IS DISTINCT FROM (signed_resources,signed_verbs) THEN
+        RAISE EXCEPTION 'published module seed live projection differs from the authority catalog' USING ERRCODE='P1036';
+    END IF;
+    RETURN jsonb_build_object('applied_digest',applied_digest,'projection_digest',
+        'sha256:'||encode(sha256(convert_to(jsonb_build_array(p_module,live_resources,live_verbs)::text,'UTF8')),'hex'));
+END;
+$publication_catalog$;
+-- +goose StatementEnd
+
 CREATE TABLE kaname.authority_module_seed_approval (
     approval_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     module text COLLATE "C" NOT NULL CHECK (module ~ '^[a-z][a-z0-9-]*$'),
@@ -76737,6 +76811,10 @@ CREATE TABLE kaname.authority_module_seed_approval (
     projector_version text COLLATE "C" NOT NULL CHECK (projector_version<>''),
     publication_revision bigint,
     publication_digest text COLLATE "C",
+    publication_catalog_witness jsonb,
+    CONSTRAINT authority_module_seed_approval_catalog_witness CHECK (
+        (publication_catalog_witness IS NOT NULL)=(selection='delivered' AND publication_revision IS NOT NULL)
+        AND (publication_catalog_witness IS NULL OR jsonb_typeof(publication_catalog_witness)='object')),
     CONSTRAINT authority_module_seed_approval_publication CHECK (
         (publication_revision IS NULL AND publication_digest IS NULL)
         OR (writer_contract=2 AND publication_revision IS NOT NULL AND publication_revision>0
@@ -76751,6 +76829,7 @@ ALTER TABLE kaname.authority_module_seed_approval
     ALTER COLUMN raw_digest SET STATISTICS 0,
     ALTER COLUMN effect_digest SET STATISTICS 0,
     ALTER COLUMN publication_digest SET STATISTICS 0,
+    ALTER COLUMN publication_catalog_witness SET STATISTICS 0,
     ALTER COLUMN actions SET STATISTICS 0,
     ALTER COLUMN role_witness SET STATISTICS 0,
     ALTER COLUMN declared_role_sources SET STATISTICS 0,
@@ -76784,12 +76863,17 @@ BEGIN
         coalesce(NEW.publication_revision,0),coalesce(NEW.publication_digest,'')) IS DISTINCT FROM true THEN
         RAISE EXCEPTION 'module seed approval authority identity unavailable' USING ERRCODE='P1036';
     END IF;
-    IF NOT EXISTS (
+    IF NEW.publication_catalog_witness IS NOT NULL THEN
+        RAISE EXCEPTION 'module seed approval catalog witness is owner-derived' USING ERRCODE='22023';
+    END IF;
+    IF NEW.selection='delivered' AND NEW.publication_revision IS NOT NULL THEN
+        NEW.publication_catalog_witness:=kaname._authority_module_seed_publication_catalog_v1(
+            NEW.module,NEW.document_revision,NEW.catalog_id);
+    ELSIF NOT EXISTS (
         SELECT FROM ONLY kaname.catalog_module m WHERE m.module=NEW.module AND m.live
         AND (NEW.selection='image-own' OR (
             m.applied_revision IS NOT DISTINCT FROM NEW.document_revision
-            AND (NEW.document_revision IS NULL OR NEW.publication_revision IS NOT NULL
-                OR m.applied_digest=NEW.document_digest)))
+            AND (NEW.document_revision IS NULL OR m.applied_digest=NEW.document_digest)))
     ) THEN
         RAISE EXCEPTION 'module seed approval document edition is unavailable' USING ERRCODE='P1036';
     END IF;
@@ -76818,6 +76902,10 @@ BEGIN
         AND a.publication_digest IS NOT DISTINCT FROM NEW.publication_digest;
     IF FOUND AND (existing_approval.effect_digest,existing_approval.actions) IS DISTINCT FROM (NEW.effect_digest,NEW.actions) THEN
         RAISE EXCEPTION 'module seed approval conflicts with its immutable plan' USING ERRCODE='P1043';
+    END IF;
+    IF existing_approval.approval_id IS NOT NULL
+        AND existing_approval.publication_catalog_witness IS DISTINCT FROM NEW.publication_catalog_witness THEN
+        RAISE EXCEPTION 'module seed approval conflicts with its immutable publication catalog' USING ERRCODE='P1036';
     END IF;
     NEW.role_witness:=kaname._authority_module_seed_role_snapshot_v1(
         NEW.module,NEW.actions,NEW.model_id,NEW.catalog_id,NEW.projector_version,
@@ -76888,6 +76976,7 @@ REVOKE ALL ON FUNCTION kaname._authority_module_seed_role_axes_v1(jsonb) FROM PU
 REVOKE ALL ON FUNCTION kaname._authority_module_seed_role_witness_v1(text,jsonb,text,text,text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION kaname._authority_module_seed_role_snapshot_v1(text,jsonb,text,text,text,text,jsonb) FROM PUBLIC;
 REVOKE ALL ON FUNCTION kaname._authority_module_seed_approval_guard_v1() FROM PUBLIC;
+REVOKE ALL ON FUNCTION kaname._authority_module_seed_publication_catalog_v1(text,bigint,text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text,jsonb) FROM PUBLIC;
 
 -- +goose StatementBegin
@@ -76909,6 +76998,7 @@ BEGIN
                         'kaname._authority_module_seed_role_witness_v1(text,jsonb,text,text,text)'::regprocedure,
                         'kaname._authority_module_seed_role_snapshot_v1(text,jsonb,text,text,text,text,jsonb)'::regprocedure,
                         'kaname._authority_module_seed_approval_guard_v1()'::regprocedure,
+                        'kaname._authority_module_seed_publication_catalog_v1(text,bigint,text)'::regprocedure,
                         'kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text,jsonb)'::regprocedure)
             AND a.grantee<>p.proowner
     LOOP
@@ -77793,7 +77883,8 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,
                     AND t.tgfoid='kaname._authority_module_seed_approval_guard_v1()'::regprocedure)
     ) AND NOT EXISTS (
         SELECT FROM (VALUES
-            ('_authority_module_seed_approval_guard_v1()',false,false,'v',NULL),
+            ('_authority_module_seed_approval_guard_v1()',false,false,'v','0f6c099dabbf8164a4aefa35722b566c83512f41c9de66896c0ea8bd039dee28'),
+            ('_authority_module_seed_publication_catalog_v1(text,bigint,text)',false,false,'v','63a16b0d9052f345041dc504076b5df475fa91215a209e5574a9c85208f2382d'),
             ('_authority_module_seed_spellings_v1(text,text)',false,false,'i','3ba9166c0f31d3c80d99890a6158a395dd3a3888d155c3b1d8c1707a95b58bd4'),
             ('_authority_module_seed_account_v1(text)',false,false,'v','82a6a39a6f27e8c42b692555724d36f9de06ec49e733ed6901751f0a44836bac'),
             ('_authority_module_seed_subject_v1(text,text,text,jsonb)',false,false,'v','f51eed78bdfbee6e68f0062c386365b88e0139f6c6ca7e38c6f7aa6c42c09a5a'),
@@ -77807,7 +77898,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,
             ('_authority_module_seed_materialize_v1()',false,false,'v','f43b6855619576049fcc4e1cbd008ad6be4c9f916e46b345628c3c1ea16ed4ed'),
             ('_authority_module_seed_execute_profile_v1(integer,text,text,text,bigint,text)',false,false,'s','695f9e5005179652e52ec6f0f73cf99f9f894ea75b9e8aedc313026168a65bb8'),
             ('authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)',true,true,'s','470859abddb1c9dccbec4a4aac2ac8382b1453414fe4764326a1781a3d6a8027'),
-            ('authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)',true,true,'v','8fa103a976f44e6bfa93c14e6f1bab2be176e1b1a21502b091483867b256fb1b')
+            ('authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)',true,true,'v','69d64b79fb5417ea02f90a8a582cd3e5116892001221c9e714a523da3b25356e')
         ) e(signature,definer,exported,volatility,digest)
         WHERE NOT EXISTS (
             SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('kaname.'||e.signature)
@@ -77917,20 +78008,20 @@ BEGIN
         RAISE EXCEPTION 'no owner approval for this exact module seed document and effect plan' USING ERRCODE='P1036';
     END IF;
 
-    PERFORM FROM ONLY kaname.catalog_module m WHERE m.module=approval.module AND m.live
-        AND (approval.selection='image-own' OR (
-            m.applied_revision IS NOT DISTINCT FROM approval.document_revision
-            AND (approval.document_revision IS NULL OR m.applied_digest=approval.document_digest)))
-    FOR SHARE OF m NOWAIT;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'module seed approval does not match the applied module edition' USING ERRCODE='P1036';
-    END IF;
     IF approval.selection='delivered' AND approval.publication_revision IS NOT NULL THEN
-        PERFORM FROM ONLY kaname.module_part_revision r
-        WHERE (r.module,r.revision,r.digest)=(approval.module,approval.document_revision,approval.document_digest)
-            AND 'sha256:'||encode(sha256(r.document),'hex')=approval.raw_digest FOR SHARE OF r NOWAIT;
+        IF kaname._authority_module_seed_publication_catalog_v1(
+            approval.module,approval.document_revision,approval.catalog_id)
+            IS DISTINCT FROM approval.publication_catalog_witness THEN
+            RAISE EXCEPTION 'module seed approval does not match the held publication catalog' USING ERRCODE='P1036';
+        END IF;
+    ELSE
+        PERFORM FROM ONLY kaname.catalog_module m WHERE m.module=approval.module AND m.live
+            AND (approval.selection='image-own' OR (
+                m.applied_revision IS NOT DISTINCT FROM approval.document_revision
+                AND (approval.document_revision IS NULL OR m.applied_digest=approval.document_digest)))
+        FOR SHARE OF m NOWAIT;
         IF NOT FOUND THEN
-            RAISE EXCEPTION 'module seed approval does not match the committed publication document' USING ERRCODE='P1036';
+            RAISE EXCEPTION 'module seed approval does not match the applied module edition' USING ERRCODE='P1036';
         END IF;
     END IF;
 
@@ -78289,6 +78380,7 @@ SELECT pg_temp.kaname_registry_delivery_require_drain();
 DROP FUNCTION kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text,jsonb);
 DROP TABLE kaname.authority_module_seed_approval;
 DROP FUNCTION kaname._authority_module_seed_approval_guard_v1();
+DROP FUNCTION kaname._authority_module_seed_publication_catalog_v1(text,bigint,text);
 DROP FUNCTION kaname._authority_module_seed_role_witness_v1(text,jsonb,text,text,text);
 DROP FUNCTION kaname._authority_module_seed_role_snapshot_v1(text,jsonb,text,text,text,text,jsonb);
 DROP FUNCTION kaname._authority_module_seed_role_axes_v1(jsonb);
