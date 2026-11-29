@@ -333,14 +333,16 @@ func takeWDCensus(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 
 // wdResult — строка отчёта.
 type wdResult struct {
-	band    string
-	point   wdPoint
-	outcome passOutcome
-	detail  string
-	elapsed time.Duration
-	stmts   int64
-	topStmt string
-	census  wdCensus
+	band               string
+	point              wdPoint
+	outcome            passOutcome
+	detail             string
+	elapsed            time.Duration
+	stmts              int64
+	topStmt            string
+	census             wdCensus
+	expiryOutboxBefore int64
+	expiryOutboxPairs  int64
 	// seedIn — время посева; печатается отдельно и НИКОГДА не складывается со
 	// временем прохода: посев — не предмет замера.
 	seedIn time.Duration
@@ -513,6 +515,8 @@ func runBandPoint(t *testing.T, ctx context.Context, band string, p wdPoint, kin
 	seedFor := time.Since(t0)
 
 	var r wdResult
+	var expiryOutboxBefore int64
+	verifyExpiryOutbox := kind == bandExpire && ctx.Value(expiryActivityKey{}) == true
 	switch kind {
 	case bandAdditive:
 		r = runWDPass(t, counter, shared.PostCommitTimeout, func(c context.Context) error {
@@ -523,6 +527,9 @@ func runBandPoint(t *testing.T, ctx context.Context, band string, p wdPoint, kin
 			return rec.ReconcileBinding(c, bid)
 		})
 	case bandExpire:
+		if verifyExpiryOutbox {
+			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM kaname.fga_outbox`).Scan(&expiryOutboxBefore))
+		}
 		// Истечение срока меряется на УЖЕ материализованном состоянии: его
 		// предмет — снятие членов, а не их создание. Материализация идёт
 		// отдельным проходом и в замер НЕ входит.
@@ -547,6 +554,22 @@ func runBandPoint(t *testing.T, ctx context.Context, band string, p wdPoint, kin
 	}
 	r.band, r.point, r.seedIn = band, p, seedFor
 	r.census = takeWDCensus(t, ctx, pool, bid)
+	if verifyExpiryOutbox {
+		r.expiryOutboxBefore = expiryOutboxBefore
+		require.NoError(t, pool.QueryRow(ctx, `
+			SELECT count(*)
+			FROM kaname.resource_mirror m
+			JOIN (
+				SELECT payload->>'object' AS object_ref
+				FROM kaname.fga_outbox
+				WHERE payload->>'user'=$1 AND payload->>'object' LIKE 'compute_instance:wdi-%'
+				GROUP BY payload->>'object'
+				HAVING count(*) FILTER (WHERE event_type='fga.tuple.write')=1
+				   AND count(*) FILTER (WHERE event_type='fga.tuple.delete')=1
+				   AND count(*)=2
+			) events ON events.object_ref='compute_instance:'||m.object_id
+			WHERE m.object_type='compute.instance'`, "user:"+string(fx.member)).Scan(&r.expiryOutboxPairs))
+	}
 	// Корзины штатного прибора кончаются на 5000: всё, что выше, попадает в
 	// верхнюю и там неразличимо.
 	r.saturated = int64(p.Members()) > 5000
