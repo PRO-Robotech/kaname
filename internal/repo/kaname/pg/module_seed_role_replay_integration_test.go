@@ -120,20 +120,25 @@ seed:
 	require.NoError(t, owner.ActivateAuthorityBundle(ctx, r.bundle, edition))
 	// The protected participant writes the target member and its per-object claims.
 	require.NoError(t, bindingStageEngine(t, r, nil).ReconcileBinding(ctx, binding))
-	var lineage, member, memberTuple bool
+	var lineage, member bool
+	var memberClaims, foldedFacts []string
 	require.NoError(t, r.admin.QueryRow(ctx, `SELECT
  EXISTS(SELECT FROM ONLY kaname.access_binding_emitted_tuples WHERE binding_id=$1 AND source='binding'
   AND (member_object_type,member_object_id,fga_user,relation,object)=('','','cluster:cluster_root','cluster','iam_access_binding:'||$1)),
  EXISTS(SELECT FROM ONLY kaname.access_binding_target_members WHERE binding_id=$1 AND role_id=$2
   AND object_type='ridreplay.objects' AND object_id=$3 AND verification_status='ACTIVE'),
- EXISTS(SELECT FROM ONLY kaname.access_binding_emitted_tuples t JOIN ONLY kaname.relation_fact f
-  ON (f.object_type,f.object_id,f.relation,f.subject)=($4,$3,t.relation,t.fga_user)
+ ARRAY(SELECT t.relation FROM ONLY kaname.access_binding_emitted_tuples t
   WHERE t.binding_id=$1 AND t.source='member' AND t.member_object_type='ridreplay.objects' AND t.member_object_id=$3
-  AND t.fga_user=$5 AND t.relation='v_get' AND t.object=$4||':'||$3 AND f.condition_name='' AND f.condition_params='{}'::jsonb)`,
-		binding, role.ID, objectID, modelType, "group:"+groupID+"#member").Scan(&lineage, &member, &memberTuple))
+  AND t.fga_user=$5 AND t.object=$4||':'||$3 ORDER BY t.relation COLLATE "C"),
+ ARRAY(SELECT f.relation FROM ONLY kaname.relation_fact f WHERE (f.object_type,f.object_id,f.subject)=($4,$3,$5)
+  AND f.condition_name='' AND f.condition_params='{}'::jsonb ORDER BY f.relation COLLATE "C")`,
+		binding, role.ID, objectID, modelType, domain.FGASubjectRef(string(domain.SubjectTypeGroup), groupID)).
+		Scan(&lineage, &member, &memberClaims, &foldedFacts))
 	require.True(t, lineage, "binding-level lineage belongs to the existing protected binding")
 	require.True(t, member, "ordinary reconciliation materialized the matching object")
-	require.True(t, memberTuple, "the per-object tuple is recorded and folded")
+	require.Equal(t, []string{"v_get", "v_list", "viewer"}, memberClaims, "per-object claims belong to the same binding and group")
+	// The journal fold stores the viewer tier. The per-verb claims come from the binding's role projection.
+	require.Equal(t, []string{"viewer"}, foldedFacts, "the member's viewer claim folds to a direct fact")
 
 	counts := signedSeedEffectCounts(t, r)
 	before := moduleSeedRoleReplayRows(t, r, binding, modelType, objectID)
