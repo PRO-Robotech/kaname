@@ -17,6 +17,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -128,44 +129,49 @@ func TestBindingMirrorLocalityFullCurrentRetainedAndDeleted(t *testing.T) {
 	}
 }
 
-func TestBindingMirrorLocalityUnsignedPhantomInvalidatesRoot(t *testing.T) {
+func TestBindingMirrorLocalityRetainedWritesCheckAdmissionAndInvalidateRoot(t *testing.T) {
 	for _, change := range []string{"insert_foreign", "delete_last", "move", "aba", "truncate"} {
 		t.Run(change, func(t *testing.T) {
 			r, binding, id, _ := mirrorLocalityFixture(t)
 			ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 			defer cancel()
-			kanamepg.BindingMirrorStageForTest(t, ctx, r.repo, r.bundle, binding, false, []string{r.a}, func() {
+			mutate := func(pool *pgxpool.Pool) error {
 				var err error
 				switch change {
 				case "insert_foreign":
-					_, err = r.runtime.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.b)
+					_, err = pool.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.b)
 				case "delete_last":
-					_, err = r.runtime.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
+					_, err = pool.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
 				case "move", "aba":
-					_, err = r.runtime.Exec(ctx, `UPDATE kaname.resource_registration_scope SET account_id=$2 WHERE object_type='vpc_network' AND object_id=$1`, id, r.b)
-					if change == "aba" {
-						require.NoError(t, err)
-						_, err = r.runtime.Exec(ctx, `UPDATE kaname.resource_registration_scope SET account_id=$2 WHERE object_type='vpc_network' AND object_id=$1`, id, r.a)
+					_, err = pool.Exec(ctx, `UPDATE kaname.resource_registration_scope SET account_id=$2 WHERE object_type='vpc_network' AND object_id=$1`, id, r.b)
+					if change == "aba" && err == nil {
+						_, err = pool.Exec(ctx, `UPDATE kaname.resource_registration_scope SET account_id=$2 WHERE object_type='vpc_network' AND object_id=$1`, id, r.a)
 					}
 				case "truncate":
-					_, err = r.admin.Exec(ctx, `TRUNCATE kaname.resource_registration_scope`)
+					_, err = pool.Exec(ctx, `TRUNCATE kaname.resource_registration_scope`)
 				}
-				require.NoError(t, err)
+				return err
+			}
+			kanamepg.BindingMirrorStageForTest(t, ctx, r.repo, r.bundle, binding, false, []string{r.a}, func() {
+				mirrorLocalityError(t, mutate(r.runtime), "42501")
+			}, false)
+			kanamepg.BindingMirrorStageForTest(t, ctx, r.repo, r.bundle, binding, false, []string{r.a}, func() {
+				require.NoError(t, mutate(r.admin))
 			}, true)
 		})
 	}
 }
 
-func TestBindingMirrorLocalityUnsignedRRBeforeCompatibilityBarrier(t *testing.T) {
+func TestBindingMirrorLocalityUnsignedRRRemainsDeniedAfterBarrier(t *testing.T) {
 	r, binding, id, _ := mirrorLocalityFixture(t)
 	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 	defer cancel()
 	setup := r
 	setup.ctx = ctx
 	require.NoError(t, bindingStageEngine(t, setup, nil).ReconcileBinding(ctx, binding))
-	_, err := r.runtime.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
+	_, err := r.admin.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
 	require.NoError(t, err)
-	_, err = r.runtime.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
+	_, err = r.admin.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
 	require.NoError(t, err)
 	old, err := r.runtime.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	require.NoError(t, err)
@@ -173,9 +179,14 @@ func TestBindingMirrorLocalityUnsignedRRBeforeCompatibilityBarrier(t *testing.T)
 	var count int
 	require.NoError(t, old.QueryRow(ctx, `SELECT count(*) FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id).Scan(&count))
 	require.Zero(t, count, "RR установлен до нового owner и compatibility barrier")
-	writer, err := r.runtime.Begin(ctx)
+	writer, err := r.admin.Begin(ctx)
 	require.NoError(t, err)
 	defer mirrorLocalityRollback(t, writer)
+	// Owner provisions the newer image under the actual admission barrier.
+	const stampSQL = `SELECT kaname.authority_binding_insert_stamp_v3($1)`
+	var ownerStamp *time.Time
+	require.NoError(t, writer.QueryRow(ctx, stampSQL, ids.NewID("acb")).Scan(&ownerStamp))
+	require.Nil(t, ownerStamp)
 	_, err = writer.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.a)
 	require.NoError(t, err)
 	// Только existing public NULL stamp получает настоящий unsigned barrier.
@@ -190,7 +201,7 @@ func TestBindingMirrorLocalityUnsignedRRBeforeCompatibilityBarrier(t *testing.T)
 	go func() {
 		defer close(joined)
 		var result stampResult
-		result.err = old.QueryRow(ctx, `SELECT kaname.authority_binding_insert_stamp_v3($1)`, ids.NewID("acb")).Scan(&result.stamp)
+		result.err = old.QueryRow(ctx, stampSQL, ids.NewID("acb")).Scan(&result.stamp)
 		done <- result
 	}()
 	defer func() {
@@ -223,11 +234,11 @@ func TestBindingMirrorLocalityUnsignedRRBeforeCompatibilityBarrier(t *testing.T)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	// Stage наблюдает нового retained A, пока старый RR уже получил barrier,
-	// но ещё не выполнил INSERT B. Root UPDATE обязан сериализовать stale RR.
+	// После barrier старый RR не получает права писать неподписанный образ.
+	// Отказ не меняет поколение, захваченное новым stage.
 	kanamepg.BindingMirrorStageForTest(t, ctx, r.repo, r.bundle, binding, false, []string{r.a}, func() {
 		_, err := old.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.b)
-		mirrorLocalityError(t, err, "40001")
+		mirrorLocalityError(t, err, "42501")
 		mirrorLocalityRollback(t, old)
 	}, false)
 	var foreign int
