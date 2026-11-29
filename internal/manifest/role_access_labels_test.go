@@ -72,14 +72,55 @@ func TestManifestAccessLabelsRefusesMalformedSelectors(t *testing.T) {
 	}
 }
 
-func TestManifestAccessLabelsOnRegistryParentKeepsRepositoryFeedGate(t *testing.T) {
-	doc := ndMutateReader(t, "        children:", "        matchAccessLabels: {team: parent}\n        children:")
+func TestManifestRegistryNestedAccessLabels(t *testing.T) {
+	const original = `        children:
+          - resources: [repositories]
+            classes: [get, list]
+`
+	const protected = `        matchAccessLabels: {team: parent}
+        children:
+          - resources: [repositories]
+            classes: [get, list]
+            matchAccessLabels: {team: child, track: stable}
+`
+	doc := ndMutateReader(t, original, protected)
 	m, err := manifest.Load(doc)
 	require.NoError(t, err)
-	rule := m.Roles[1].Rules[0].DomainRule()
-	require.Equal(t, domain.ArmAccessLabels, rule.Arm())
-	require.Equal(t, domain.ArmAnchor, rule.Children[0].Arm())
+	exported, faults, _ := roleexport.ExportRoleRules(nil, m, nil)
+	require.Empty(t, faults)
+	rules := domain.Rules(exported["registry.reader"])
+	require.Len(t, rules, 1)
+	compiled, err := domain.CompileRules(rules)
+	require.NoError(t, err)
+	require.Empty(t, compiled)
 
-	doc = ndMutateReader(t, "            classes: [get, list]", "            classes: [get, list]\n            matchAccessLabels: {team: child}")
+	selectors := rules.MaterializingSelectors()
+	require.Len(t, selectors, 2)
+	parent, child := selectors[0], selectors[1]
+	require.Equal(t, []string{"registry.registries"}, parent.ObjectTypes)
+	require.Equal(t, []string{"registry.repositories"}, child.ObjectTypes)
+	require.Equal(t, domain.ArmAccessLabels, parent.Arm)
+	require.Equal(t, domain.ArmAccessLabels, child.Arm)
+	require.NotNil(t, child.Container)
+	require.Equal(t, "registry.registries", child.Container.Type)
+	require.Equal(t, domain.ArmAccessLabels, child.Container.Arm)
+	require.Equal(t, map[string]string{"team": "parent"}, child.Container.MatchAccessLabels)
+	require.Equal(t, map[string]string{"team": "child", "track": "stable"}, child.MatchAccessLabels)
+
+	registry := domain.MirrorObject{ObjectType: "registry.registries", Labels: map[string]string{"team": "parent"}}
+	repository := domain.MirrorObject{ObjectType: "registry.repositories", Labels: map[string]string{"team": "child", "track": "stable"}}
+	require.False(t, parent.MatchesObject(registry))
+	require.False(t, child.MatchesObject(repository))
+	registry.AccessLabels = map[string]string{"team": "parent"}
+	repository.AccessLabels = map[string]string{"team": "child", "track": "stable", "extra": "kept"}
+	require.True(t, parent.MatchesObject(registry))
+	require.True(t, child.MatchesObject(repository))
+	repository.AccessLabels["track"] = "other"
+	require.False(t, child.MatchesObject(repository))
+	delete(repository.AccessLabels, "track")
+	require.False(t, child.MatchesObject(repository))
+
+	ordinary := strings.Replace(protected, "            matchAccessLabels:", "            matchLabels:", 1)
+	doc = ndMutateReader(t, original, ordinary)
 	ndRequireFinding(t, doc, "type registry.repositories is not selectable")
 }

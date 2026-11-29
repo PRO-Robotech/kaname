@@ -213,7 +213,7 @@ func (r Rule) Validate(policy RulePolicy, modules ModuleSet) error {
 	// retired_types.go for the measurement).
 	errs = multierr.Append(errs, r.validateRetirementGate())
 
-	// feed-availability gate: match_labels only on fed types.
+	// Each label selector requires a feed for its own map.
 	if len(r.MatchLabels) > 0 || r.MatchAccessLabels != nil {
 		errs = multierr.Append(errs, r.validateFeedGate())
 	}
@@ -388,10 +388,12 @@ func validateVerbs(verbs []string) error {
 	return errs
 }
 
-// validateFeedGate: a match_labels rule is allowed ONLY on a
-// (module,resource) pair in the closed feed-registry (mirror-fed + iam-direct
-// project/account). A non-fed type → INVALID_ARGUMENT with the stable text.
+// validateFeedGate checks the closed feed registry for the rule's label selector.
 func (r Rule) validateFeedGate() error {
+	selectable := IsLabelSelectableType
+	if r.MatchAccessLabels != nil && r.MatchLabels == nil {
+		selectable = isAccessLabelSelectableType
+	}
 	var errs error
 	for _, res := range r.Resources {
 		if r.Module == wildcard || res == wildcard {
@@ -399,7 +401,7 @@ func (r Rule) validateFeedGate() error {
 			continue
 		}
 		typ := r.Module + "." + res
-		if !IsLabelSelectableType(typ) {
+		if !selectable(typ) {
 			errs = multierr.Append(errs, fmt.Errorf(
 				"type %s is not selectable (no resource feed)", typ))
 		}
