@@ -16,7 +16,9 @@ import (
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
@@ -376,7 +378,7 @@ func roleFinalForeignAccount(t *testing.T, w delegationUCWorld, suffix string) d
 func TestRoleMutationForeignRecipientAccountBoundary(t *testing.T) {
 	for _, accounts := range []int{255, 256, 257} {
 		t.Run(fmt.Sprint(accounts), func(t *testing.T) {
-			w := delegationUCFixture(t)
+			w := delegationUCFixture(t, true)
 			r := roleFinalCreate(t, w, nil, "wide_recipient_role")
 			carriers := make([]domain.AccessBindingID, 0, accounts-1)
 			for i := 0; i < accounts-1; i++ {
@@ -402,7 +404,10 @@ func TestRoleMutationForeignRecipientAccountBoundary(t *testing.T) {
 			require.NoError(t, rd.Rollback(w.r.ctx))
 			proposed := current
 			proposed.Rules = domain.Rules{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"list", "update"}}}
-			prepared, err := writers.RoleMutationWriter(w.r.ctx, kaname.RoleMutationRequest{Role: proposed, Update: true, UpdateMask: []string{"rules"}, ExpectedVersion: version, Rules: true, Tuples: bindingapp.NewRoleTupleReconciler()}, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.owner)})
+			actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.owner)}
+			rulesMask := []string{"rules"}
+			actorCtx := declarerCtx(w.r.ctx, w.owner)
+			prepared, err := writers.RoleMutationWriter(actorCtx, kaname.RoleMutationRequest{Role: proposed, Update: true, UpdateMask: rulesMask, ExpectedVersion: version, Rules: true, Tuples: bindingapp.NewRoleTupleReconciler()}, actor)
 			if prepared != nil {
 				roleFinalCleanup(t, prepared)
 			}
@@ -415,11 +420,28 @@ func TestRoleMutationForeignRecipientAccountBoundary(t *testing.T) {
 				require.Equal(t, kaname.AuthorityFenceGlobal, fence.Mode())
 				require.Empty(t, fence.Accounts())
 			}
+			// The Operation masks backend errors. Check the same held content and
+			// role-row write on this already-prepared transaction before rollback.
+			require.NoError(t, grantpolicy.RequireRole(actorCtx, prepared, actor, proposed, false), "held role content")
+			approval, ok := prepared.(interface{ RecordRoleContentApproval(context.Context) error })
+			require.True(t, ok)
+			require.NoError(t, approval.RecordRoleContentApproval(actorCtx), "held content approval")
+			projector, ok := prepared.(interface {
+				ProjectRoleMutationRules(context.Context, domain.Role) (catalog.GrantProjection, error)
+			})
+			require.True(t, ok)
+			projection, err := projector.ProjectRoleMutationRules(actorCtx, proposed)
+			require.NoError(t, err, "held role projection")
+			proposed.Permissions = projection.Permissions
+			require.NoError(t, prepared.RolesW().GuardSystemClassReads(actorCtx, r.ID, proposed.GrantsReadsOnly()), "held system-class guard")
+			_, err = prepared.RolesW().UpdateCAS(actorCtx, proposed, rulesMask, version)
+			require.NoError(t, err, "held role row update")
 			require.NoError(t, prepared.Rollback(w.r.ctx))
-			update := roleapp.NewUpdateRoleUseCase(w.r.repo, w.ops, w.source).WithRoleAuthorityWriter(writers).WithTupleReconciler(bindingapp.NewRoleTupleReconciler())
-			op, err := update.Execute(declarerCtx(w.r.ctx, w.owner), roleapp.UpdateRoleInput{ID: r.ID, Rules: proposed.Rules, UpdateMask: []string{"rules"}})
+			observed, diagnostic := newRoleMutationDiagnosticFactory(t, w)
+			update := roleapp.NewUpdateRoleUseCase(w.r.repo, w.ops, w.source).WithRoleAuthorityWriter(observed).WithTupleReconciler(bindingapp.NewRoleTupleReconciler())
+			op, err := update.Execute(actorCtx, roleapp.UpdateRoleInput{ID: r.ID, Rules: proposed.Rules, UpdateMask: rulesMask})
 			require.NoError(t, err)
-			require.Nil(t, roleFinalAwaitOperation(t, w, op.ID).Error)
+			require.Nil(t, roleFinalAwaitOperation(t, w, op.ID).Error, "role writer SQL diagnostics: %s", diagnostic.snapshot())
 			require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.access_bindings WHERE role_id=$1 AND grant_capability_version=1`, r.ID).Scan(&count))
 			require.Equal(t, len(carriers), count, "полный stage, включая последнюю страницу, не усечён")
 			var tail int
