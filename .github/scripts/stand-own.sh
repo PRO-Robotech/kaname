@@ -130,8 +130,8 @@ BOOTSTRAP_CALLER_SAN="${KANAME_STAND_BOOTSTRAP_SAN:-spiffe://kaname.local/ns/kan
 EDGE_SA="kacho-api-gateway"
 REGISTRY_WORLD="${KANAME_STAND_REGISTRY_WORLD:-0}"
 case "$REGISTRY_WORLD" in 0|1) ;; *) printf 'KANAME_STAND_REGISTRY_WORLD: expected 0 or 1\n' >&2; exit 64 ;; esac
-# Отдельная проба FULL на каноне образа. Доставка registry сама заводит
-# служебную учётку на старте, а подписанный Create требует закрытую команду.
+# Локальный профиль FULL. Мигратор и служба используют один источник модели,
+# а подписанные команды исполняются через отдельный LOGIN.
 SIGNED_AUTHORITY="${KANAME_STAND_SIGNED_AUTHORITY:-0}"
 case "$SIGNED_AUTHORITY" in 0|1) ;; *) printf 'KANAME_STAND_SIGNED_AUTHORITY: expected 0 or 1\n' >&2; exit 64 ;; esac
 AUTHORITY_RUNTIME=kaname_stand_runtime
@@ -580,10 +580,14 @@ stand_authority_psql() {
 }
 
 # Владелец закрепляет модель, назначает закрытые писатели и подтверждает
-# встроенный посев до старта службы.
+# посев образа и выбранной доставки до старта службы.
 stand_authority_prepare() (
   local runtime_password executor_password pin identity executor_dsn owner_dsn action credentials
-  local enrollment=(--full --image-only --runtime-role "$AUTHORITY_RUNTIME" --executor-role "$AUTHORITY_EXECUTOR"
+  local source=(--image-only)
+  if [ -n "${KANAME_MANIFESTS__DIR:-}" ]; then
+    source=(--manifest-dir "$KANAME_MANIFESTS__DIR")
+  fi
+  local enrollment=(--full "${source[@]}" --runtime-role "$AUTHORITY_RUNTIME" --executor-role "$AUTHORITY_EXECUTOR"
     --executor-dsn-from-env KANAME_STAND_EXECUTOR_DSN)
   runtime_password="$(openssl rand -hex 32)" && executor_password="$(openssl rand -hex 32)" &&
     pin="$(openssl pkey -in "$BOOTSTRAP_KEY_FILE" -pubout | sha256sum | cut -d' ' -f1)" &&
@@ -598,20 +602,22 @@ stand_authority_prepare() (
   } | stand_authority_psql >/dev/null 2>&1 || { fail "не удалось создать LOGIN стенда"; return 1; }
   stand_authority_psql -v migration_role=kaname < "$ROOT/deploy/sql/authority-runtime-role.sql" >/dev/null || return 1
 
-  "$BIN/kaname-migrator" authority-bundle bootstrap --image-only --runtime-role "$AUTHORITY_RUNTIME" || return $?
+  "$BIN/kaname-migrator" authority-bundle bootstrap "${source[@]}" --runtime-role "$AUTHORITY_RUNTIME" || return $?
   for action in stage-full activate-full verify-full; do
-    "$BIN/kaname-migrator" authority-bundle "$action" --image-only || return $?
+    "$BIN/kaname-migrator" authority-bundle "$action" "${source[@]}" || return $?
   done
   executor_dsn="postgresql://$AUTHORITY_EXECUTOR:$executor_password@127.0.0.1:$PG_PORT/kaname?sslmode=require"
-  KANAME_STAND_EXECUTOR_DSN="$executor_dsn" "$BIN/kaname-migrator" authority-bundle enroll-credential-writers \
-    "${enrollment[@]}" || return $?
+  for action in enroll-credential-writers enroll-user-unblock; do
+    KANAME_STAND_EXECUTOR_DSN="$executor_dsn" "$BIN/kaname-migrator" authority-bundle "$action" \
+      "${enrollment[@]}" || return $?
+  done
   stand_authority_psql < "$ROOT/tests/fixtures/stand-own-authority-writers.sql" >/dev/null || return 1
   KANAME_STAND_EXECUTOR_DSN="$executor_dsn" "$BIN/kaname-migrator" authority-bundle enroll-service-account-writers \
     "${enrollment[@]}" --bootstrap-pem-sha256 "$pin" || return $?
   KANAME_STAND_EXECUTOR_DSN="$executor_dsn" "$BIN/kaname-migrator" authority-bundle enroll-module-seed \
     "${enrollment[@]}" || return $?
   owner_dsn="postgresql://$KANAME_DB_USER:$KANAME_DB_PASSWORD@127.0.0.1:$PG_PORT/$KANAME_DB_NAME?sslmode=require"
-  MIGRATOR_DSN="$owner_dsn" "$BIN/kaname-migrator" authority-bundle stage-module-seed --full --image-only || return $?
+  MIGRATOR_DSN="$owner_dsn" "$BIN/kaname-migrator" authority-bundle stage-module-seed --full "${source[@]}" || return $?
 
   credentials="$(mktemp "$RUNDIR/authority-logins.XXXXXXXX")" || return "$RC_UNMET"
   trap 'rm -f -- "$credentials"' EXIT
@@ -1797,8 +1803,8 @@ stand_up() {
   need_tool openssl
   route_decide || rc=$?
   [ "$rc" -eq 0 ] || return "$rc"
-  if [ "$SIGNED_AUTHORITY" = 1 ] && { [ "$ROUTE" != local ] || [ "$REGISTRY_WORLD" = 1 ]; }; then
-    refuse "подписанная проба стенда требует локальный Docker и канон образа"
+  if [ "$SIGNED_AUTHORITY" = 1 ] && [ "$ROUTE" != local ]; then
+    refuse "подписанная посадка стенда требует локальный Docker"
     return 64
   fi
   if [ "$ROUTE" = external ]; then
@@ -1822,12 +1828,13 @@ stand_down() {
 # Единственный переход fixture accountAId → настоящий startup-план registry.
 # Docker принимает immutable ID созданного нами контейнера; чужим PID не сигналим.
 registration_writer_plan() {
-  local environment="$1" cid snapshot waiter rc stopped
+  local environment="$1" cid snapshot full waiter rc stopped
   [ "$REGISTRY_WORLD" = 1 ] || { fail "план registry допустим только в registry-world"; return 1; }
   registration_generation --verify-generation || return $?
   ( umask 077; set -C; : > "$RUNDIR/registration-plan.attempt" ) || {
     fail "фаза регистрации уже начиналась; повтор не разрешён"; return 1; }
   if route_load; then
+    [ "$SIGNED_AUTHORITY" = 0 ] || { fail "подписанная посадка стенда требует локальный Docker"; return 1; }
     # Только существующий svc: helper держит pidfd, private instance и generation1.
     # Аккаунтный план проверен и загружен атомарно ДО сигнала старому child.
     python3 "$ROOT/tests/authz-fixtures/registration_writer_plan.py" --env-file "$environment" \
@@ -1850,8 +1857,19 @@ registration_writer_plan() {
   [[ "$cid" =~ ^[0-9a-f]{64}$ ]] || { fail "нет точного owned container ID"; return 1; }
   snapshot="$(docker inspect "$cid")" || return 75
   jq -e --arg id "$cid" --arg binary "$BIN/kaname" --arg bin "$BIN" \
-    'length == 1 and .[0].Id == $id and .[0].State.Running == true and .[0].Path == $binary and any(.[0].Mounts[]; .Source == $bin and .Destination == $bin)' \
+    'length == 1 and .[0].Id == $id and .[0].State.Running == true and .[0].Path == $binary and
+     (.[0].Config.Env | type == "array") and any(.[0].Mounts[]; .Source == $bin and .Destination == $bin)' \
     <<< "$snapshot" >/dev/null || { fail "контейнер не принадлежит точному исполняемому стенду"; return 1; }
+  full="$(jq -r '.[0].Config.Env | index("KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=true") != null' <<< "$snapshot")" || return 75
+  stand_env
+  if [ "$full" = true ]; then
+    # Проверяем LOGIN этой базы до остановки текущей службы. Режим определяет
+    # запущенный контейнер, поэтому забытая переменная шага не меняет профиль.
+    stand_authority_service_env || return $?
+  elif [ "$SIGNED_AUTHORITY" = 1 ]; then
+    fail "текущая служба не запущена в подписанном профиле FULL"
+    return 1
+  fi
   [ ! -e "$RUNDIR/registration-stop.rc" ] && [ ! -L "$RUNDIR/registration-stop.rc" ] &&
     [ ! -e "$RUNDIR/registration-stop.stderr" ] && [ ! -L "$RUNDIR/registration-stop.stderr" ] &&
     [ ! -e "$BIN/registration-writers.next.json" ] && [ ! -L "$BIN/registration-writers.next.json" ] || {
@@ -1868,12 +1886,12 @@ registration_writer_plan() {
   wait "$waiter"; rc=$?
   [ "$stopped" -eq 0 ] && [ "$rc" -eq 0 ] && [ "$(cat "$RUNDIR/registration-stop.rc")" = 0 ] || {
     fail "служба не завершилась штатно для применения конечного плана"; return 1; }
+  registration_generation --verify-generation || return $?
   [ -f "$RUNDIR/kaname.cid" ] && [ ! -L "$RUNDIR/kaname.cid" ] &&
     [ "$(cat "$RUNDIR/kaname.cid")" = "$cid" ] &&
     [ ! -e "$RUNDIR/kaname.bootstrap.cid" ] && [ ! -L "$RUNDIR/kaname.bootstrap.cid" ] || return 1
   mv "$RUNDIR/kaname.cid" "$RUNDIR/kaname.bootstrap.cid" || return 75
   mv "$BIN/registration-writers.next.json" "$BIN/registration-writers.json" || return 75
-  stand_env
   start_service replacement
 }
 
