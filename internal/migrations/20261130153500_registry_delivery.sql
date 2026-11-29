@@ -76918,6 +76918,285 @@ END;
 $acl$;
 -- +goose StatementEnd
 
+-- #1043 module seed subject and membership effects
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+-- Match the account and ServiceAccount spelling windows in SeedIdentitySpellings.
+-- Group names have no spelling window.
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_spellings_v1(p_kind text,p_name text) RETURNS text[]
+LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $spellings$
+    SELECT CASE
+        WHEN p_kind='account' AND p_name IN ('system','kacho-system')
+            THEN ARRAY['system','kacho-system']
+        WHEN p_kind='service_account' AND p_name IN ('bootstrap-admin','kacho-bootstrap-admin')
+            THEN ARRAY['bootstrap-admin','kacho-bootstrap-admin']
+        ELSE ARRAY[p_name]
+    END
+$spellings$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_account_v1(p_name text) RETURNS text
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $account$
+DECLARE account_id text;
+BEGIN
+    SELECT a.id INTO STRICT account_id
+    FROM ONLY kaname.accounts a
+    WHERE a.name=ANY(kaname._authority_module_seed_spellings_v1('account',p_name))
+    FOR SHARE OF a NOWAIT;
+    RETURN account_id;
+EXCEPTION
+    WHEN no_data_found OR too_many_rows THEN
+        RAISE EXCEPTION 'module seed account % must resolve to exactly one row',p_name USING ERRCODE='P1036';
+END;
+$account$;
+-- +goose StatementEnd
+
+-- A new or updated subject in the plan shadows the same physical row.
+-- Check both coordinates so an ambiguous alias or a different holder fails.
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_subject_v1(p_kind text,p_account text,p_name text,p_overlay jsonb)
+RETURNS jsonb LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $subject$
+DECLARE
+    names text[]:=kaname._authority_module_seed_spellings_v1(p_kind,p_name);
+    matches integer;
+    planned jsonb;
+    stored jsonb;
+BEGIN
+    SELECT count(j.value),min(j.value::text)::jsonb INTO matches,planned
+    FROM unnest(names) n(name)
+    CROSS JOIN LATERAL (SELECT p_overlay->(jsonb_build_array(p_kind,p_account,n.name)::text) value) j
+    WHERE j.value IS NOT NULL;
+    IF matches>1 THEN
+        RAISE EXCEPTION 'module seed planned subject %/% is ambiguous',p_account,p_name USING ERRCODE='P1036';
+    END IF;
+
+    IF p_kind='service_account' THEN
+        SELECT count(*),min(hit.image::text)::jsonb INTO matches,stored
+        FROM (
+            SELECT to_jsonb(s) image FROM ONLY kaname.service_accounts s
+            WHERE s.account_id=p_account AND s.name=ANY(names)
+            LIMIT 2 FOR UPDATE OF s NOWAIT
+        ) hit;
+        IF matches>1 THEN
+            RAISE EXCEPTION 'module seed ServiceAccount %/% is ambiguous',p_account,p_name USING ERRCODE='P1036';
+        END IF;
+    ELSIF p_kind='group' THEN
+        SELECT to_jsonb(g) INTO stored FROM ONLY kaname.groups g
+        WHERE g.account_id=p_account AND g.name=p_name
+        FOR UPDATE OF g NOWAIT;
+    ELSE
+        RAISE EXCEPTION 'invalid module seed subject kind' USING ERRCODE='42501';
+    END IF;
+
+    IF planned IS NOT NULL AND stored IS NOT NULL AND planned->>'id' IS DISTINCT FROM stored->>'id' THEN
+        RAISE EXCEPTION 'module seed planned and stored subject identities differ' USING ERRCODE='P1036';
+    END IF;
+    RETURN coalesce(planned,stored);
+END;
+$subject$;
+-- +goose StatementEnd
+
+-- Match the product's grp<17 lowercase Crockford base32> ID format. A random
+-- UUID provides enough independent bits for the 17 five-bit symbols.
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_group_id_v1() RETURNS text
+LANGUAGE sql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $group_id$
+    WITH entropy AS MATERIALIZED (
+        SELECT uuid_send(gen_random_uuid()) AS raw
+    )
+    SELECT 'grp'||string_agg(substr('0123456789abcdefghjkmnpqrstvwxyz',(
+        get_bit(bytes,n*5)*16+get_bit(bytes,n*5+1)*8+get_bit(bytes,n*5+2)*4+
+        get_bit(bytes,n*5+3)*2+get_bit(bytes,n*5+4))+1,1),'' ORDER BY n)
+    FROM entropy CROSS JOIN LATERAL (
+        SELECT substr(raw,1,6)||substr(raw,8,1)||substr(raw,10) bytes
+    ) random_bytes CROSS JOIN generate_series(0,16) n
+$group_id$;
+-- +goose StatementEnd
+
+-- This compiler reads the immutable approval while the global authority
+-- barrier is held. Its output supplies exact OLD/NEW images and the two
+-- tuple coordinates of each membership to the ordered effect program.
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_subject_plan_v1(p_approval_id uuid) RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $plan$
+DECLARE
+    approval kaname.authority_module_seed_approval%ROWTYPE;
+    action jsonb;
+    action_ordinal bigint;
+    kind text;
+    account_id text;
+    group_account_id text;
+    actor_name text;
+    actor_kind text;
+    group_name text;
+    description text;
+    row_id text;
+    resolved_group_id text;
+    subject_key text;
+    membership_key text;
+    old_image jsonb;
+    new_image jsonb;
+    group_image jsonb;
+    existing_member boolean;
+    fact_condition text;
+    fact_params jsonb;
+    subject_ids jsonb:='{}';
+    subject_rows jsonb:='{}';
+    membership_rows jsonb:='{}';
+    effects jsonb:='[]';
+    action_phase integer:=1;
+BEGIN
+    PERFORM kaname.authority_protocol_require_owner();
+    IF current_setting('transaction_isolation')<>'read committed'
+       OR NOT EXISTS (SELECT FROM pg_catalog.pg_locks l
+           WHERE l.pid=pg_backend_pid() AND l.locktype='advisory' AND l.granted
+             AND l.database=(SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname=current_database())
+             AND l.classid=1262569283::oid AND l.objid=0::oid AND l.objsubid=2 AND l.mode='ExclusiveLock') THEN
+        RAISE EXCEPTION 'module seed compilation requires the global authority barrier' USING ERRCODE='42501';
+    END IF;
+
+    SELECT a.* INTO STRICT approval FROM ONLY kaname.authority_module_seed_approval a
+    WHERE a.approval_id=p_approval_id FOR SHARE OF a NOWAIT;
+    IF jsonb_array_length(approval.actions)>1024 OR octet_length(approval.actions::text)>1048576 THEN
+        RAISE EXCEPTION 'module seed plan exceeds the executor bounds' USING ERRCODE='54000';
+    END IF;
+
+    FOR action,action_ordinal IN
+        SELECT value,ordinality FROM jsonb_array_elements(approval.actions) WITH ORDINALITY
+    LOOP
+        kind:=action->>'kind';
+        CASE kind
+        WHEN 'upsert_service_account','upsert_group' THEN
+            IF action_phase>1 THEN
+                RAISE EXCEPTION 'module seed subject appears after memberships or grants' USING ERRCODE='42501';
+            END IF;
+            actor_kind:=CASE kind WHEN 'upsert_service_account' THEN 'service_account' ELSE 'group' END;
+            actor_name:=action->>'name';
+            description:=action->>'description';
+            account_id:=kaname._authority_module_seed_account_v1(action->>'account');
+            old_image:=kaname._authority_module_seed_subject_v1(actor_kind,account_id,actor_name,subject_rows);
+            IF actor_kind='service_account' THEN
+                row_id:='sva'||substr(md5(actor_name),1,17);
+                IF old_image IS NULL THEN
+                    PERFORM FROM ONLY kaname.service_accounts s WHERE s.id=row_id FOR UPDATE OF s NOWAIT;
+                    IF FOUND THEN
+                        RAISE EXCEPTION 'module seed ServiceAccount ID belongs to a different subject' USING ERRCODE='P1036';
+                    END IF;
+                ELSIF NOT EXISTS (
+                    SELECT FROM unnest(kaname._authority_module_seed_spellings_v1(actor_kind,actor_name)) n(name)
+                    WHERE 'sva'||substr(md5(n.name),1,17)=old_image->>'id'
+                ) THEN
+                    RAISE EXCEPTION 'module seed ServiceAccount name belongs to a different ID' USING ERRCODE='P1036';
+                END IF;
+            ELSIF old_image IS NULL THEN
+                row_id:=kaname._authority_module_seed_group_id_v1();
+            END IF;
+
+            IF old_image IS NULL THEN
+                new_image:=jsonb_build_object('id',row_id,'account_id',account_id,'name',actor_name,
+                    'description',description,'created_at',transaction_timestamp(),'labels','{}'::jsonb,
+                    'access_labels','{}'::jsonb);
+                IF actor_kind='service_account' THEN
+                    new_image:=new_image||jsonb_build_object('enabled',true,'created_by_type',NULL,'created_by_id',NULL);
+                END IF;
+            ELSE
+                new_image:=old_image||jsonb_build_object('description',description);
+            END IF;
+            subject_key:=jsonb_build_array(actor_kind,account_id,new_image->>'name')::text;
+            IF subject_ids ? (new_image->>'id') AND subject_ids->>(new_image->>'id') IS DISTINCT FROM subject_key THEN
+                RAISE EXCEPTION 'module seed ID identifies two planned subjects' USING ERRCODE='P1036';
+            END IF;
+            subject_ids:=jsonb_set(subject_ids,ARRAY[new_image->>'id'],to_jsonb(subject_key),true);
+            subject_rows:=jsonb_set(subject_rows,ARRAY[subject_key],new_image,true);
+            IF old_image IS DISTINCT FROM new_image THEN
+                effects:=effects||jsonb_build_array(jsonb_build_object('action',action_ordinal,'kind',kind,
+                    'old',old_image,'new',new_image));
+            END IF;
+        WHEN 'join_group' THEN
+            IF action_phase>2 THEN
+                RAISE EXCEPTION 'module seed membership appears after grants' USING ERRCODE='42501';
+            END IF;
+            action_phase:=2;
+            actor_name:=action->>'sa_name';
+            group_name:=action->>'group_name';
+            account_id:=kaname._authority_module_seed_account_v1(action->>'sa_account');
+            group_account_id:=kaname._authority_module_seed_account_v1(action->>'group_account');
+            IF NOT EXISTS (
+                SELECT FROM unnest(kaname._authority_module_seed_spellings_v1('service_account',actor_name)) n(name)
+                WHERE subject_rows ? (jsonb_build_array('service_account',account_id,n.name)::text)
+            ) THEN
+                RAISE EXCEPTION 'module seed membership requires a ServiceAccount declared in this approval' USING ERRCODE='42501';
+            END IF;
+            new_image:=kaname._authority_module_seed_subject_v1('service_account',account_id,actor_name,subject_rows);
+            group_image:=kaname._authority_module_seed_subject_v1('group',group_account_id,group_name,subject_rows);
+            IF new_image IS NULL OR group_image IS NULL THEN
+                RAISE EXCEPTION 'module seed membership subjects must resolve to existing or planned rows' USING ERRCODE='P1036';
+            END IF;
+            row_id:=new_image->>'id';
+            resolved_group_id:=group_image->>'id';
+            membership_key:=jsonb_build_array(resolved_group_id,row_id)::text;
+            IF membership_rows ? membership_key THEN
+                CONTINUE;
+            END IF;
+
+            PERFORM FROM ONLY kaname.group_members m
+            WHERE m.group_id=resolved_group_id AND m.member_type='service_account' AND m.member_id=row_id
+            FOR SHARE OF m NOWAIT;
+            existing_member:=FOUND;
+            SELECT f.condition_name,f.condition_params INTO fact_condition,fact_params
+            FROM ONLY kaname.relation_fact f
+            WHERE (f.object_type,f.object_id,f.relation,f.subject)=('group',resolved_group_id,'member','service_account:'||row_id)
+            FOR SHARE OF f NOWAIT;
+            IF existing_member IS DISTINCT FROM FOUND OR
+               (existing_member AND (fact_condition,fact_params) IS DISTINCT FROM (''::text,'{}'::jsonb)) THEN
+                RAISE EXCEPTION 'module seed membership and its direct fact differ' USING ERRCODE='P1036';
+            END IF;
+            membership_rows:=jsonb_set(membership_rows,ARRAY[membership_key],'true'::jsonb,true);
+            IF NOT existing_member THEN
+                effects:=effects||jsonb_build_array(jsonb_build_object('action',action_ordinal,'kind',kind,
+                    'old',NULL,'new',jsonb_build_object('group_id',resolved_group_id,'member_type','service_account',
+                        'member_id',row_id,'added_at',transaction_timestamp()),
+                    'group',group_image,'tuple',jsonb_build_object('user','service_account:'||row_id,
+                        'object','group:'||resolved_group_id,'relation','member')));
+            END IF;
+        WHEN 'grant_role','grant_relation' THEN
+            action_phase:=3;
+        ELSE
+            RAISE EXCEPTION 'unknown module seed action' USING ERRCODE='42501';
+        END CASE;
+    END LOOP;
+    RETURN jsonb_build_object('subjects',subject_rows,'effects',effects,'has_grants',action_phase=3);
+END;
+$plan$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $acl$
+DECLARE entry record;
+BEGIN
+    FOR entry IN
+        SELECT p.oid::regprocedure AS fn,a.grantee,r.rolname
+        FROM pg_catalog.pg_proc p
+        CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+        LEFT JOIN pg_catalog.pg_roles r ON r.oid=a.grantee
+        WHERE p.oid IN (
+            'kaname._authority_module_seed_spellings_v1(text,text)'::regprocedure,
+            'kaname._authority_module_seed_account_v1(text)'::regprocedure,
+            'kaname._authority_module_seed_subject_v1(text,text,text,jsonb)'::regprocedure,
+            'kaname._authority_module_seed_group_id_v1()'::regprocedure,
+            'kaname._authority_module_seed_subject_plan_v1(uuid)'::regprocedure)
+          AND a.grantee<>p.proowner
+    LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s',entry.fn,
+            CASE WHEN entry.grantee=0 THEN 'PUBLIC' ELSE quote_ident(entry.rolname) END);
+    END LOOP;
+END;
+$acl$;
+-- +goose StatementEnd
+
 -- #1043 restore migration settings
 SELECT pg_catalog.set_config('check_function_bodies',
     pg_catalog.current_setting('kaname.registry_delivery_original_check_function_bodies'), true);
@@ -76966,6 +77245,16 @@ REVOKE ALL ON FUNCTION pg_temp.kaname_registry_delivery_require_drain() FROM PUB
 
 SELECT pg_catalog.set_config('lock_timeout',
     pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);
+
+-- #1043 module seed subject and membership effects
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+DROP FUNCTION kaname._authority_module_seed_subject_plan_v1(uuid);
+DROP FUNCTION kaname._authority_module_seed_group_id_v1();
+DROP FUNCTION kaname._authority_module_seed_subject_v1(text,text,text,jsonb);
+DROP FUNCTION kaname._authority_module_seed_account_v1(text);
+DROP FUNCTION kaname._authority_module_seed_spellings_v1(text,text);
 
 -- #1043 owner module seed approvals
 SELECT kaname.authority_protocol_require_owner();
