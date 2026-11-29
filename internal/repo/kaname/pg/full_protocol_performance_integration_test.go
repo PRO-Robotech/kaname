@@ -674,7 +674,7 @@ func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace, m
 		}
 		require.NoError(t, e)
 		require.NotNil(t, w)
-		_, e = w.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{ID: domain.ServiceAccountID(authzguard.ServiceAccountIDForService(module)), AccountID: domain.AccountID(r.a), Name: serviceName, Description: "FULL registration module identity"})
+		_, e = w.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{ID: domain.ServiceAccountID(authzguard.ServiceAccountIDForService(module)), AccountID: domain.AccountID(r.a), Name: domain.SvcAccountName(serviceName), Description: "FULL registration module identity"})
 		require.NoError(t, e)
 		require.NoError(t, w.Commit(ctx))
 	}()
