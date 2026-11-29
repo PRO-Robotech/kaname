@@ -77468,14 +77468,29 @@ BEGIN
             IF held_count<>1 OR actual IS DISTINCT FROM child_image THEN
                 RAISE EXCEPTION 'module seed existing grant has a different subject set' USING ERRCODE='P1036';
             END IF;
-            SELECT count(*),min(hit.image::text)::jsonb INTO held_count,actual
-            FROM (
-                SELECT to_jsonb(t) image FROM ONLY kaname.access_binding_emitted_tuples t WHERE t.binding_id=grant_plan.binding_id
-                LIMIT 2 FOR SHARE OF t NOWAIT
-            ) hit;
-            IF held_count>1 OR actual IS DISTINCT FROM tuple_image
-                OR EXISTS(SELECT FROM ONLY kaname.access_binding_target_members t WHERE t.binding_id=grant_plan.binding_id) THEN
-                RAISE EXCEPTION 'module seed existing grant has a different emitted tuple or target set' USING ERRCODE='P1036';
+            IF kind='grant_relation' THEN
+                -- The seed owns exactly one binding-level direct tuple.
+                -- A role member or its ledger cannot satisfy this replay.
+                SELECT count(*),min(hit.image::text)::jsonb INTO held_count,actual
+                FROM (
+                    SELECT to_jsonb(t) image FROM ONLY kaname.access_binding_emitted_tuples t
+                    WHERE t.binding_id=grant_plan.binding_id LIMIT 2 FOR SHARE OF t NOWAIT
+                ) hit;
+                IF held_count<>1 OR actual IS DISTINCT FROM tuple_image OR EXISTS (
+                    SELECT FROM ONLY kaname.access_binding_target_members t WHERE t.binding_id=grant_plan.binding_id
+                ) THEN
+                    RAISE EXCEPTION 'module seed direct relation has a different emitted tuple or target set' USING ERRCODE='P1036';
+                END IF;
+            -- Role projection owns binding-level tuples and reconciled member
+            -- tuples. Its target rows must belong to this same role carrier.
+            ELSIF EXISTS (
+                SELECT FROM ONLY kaname.access_binding_emitted_tuples t
+                WHERE t.binding_id=grant_plan.binding_id AND t.source NOT IN ('binding','member')
+            ) OR EXISTS (
+                SELECT FROM ONLY kaname.access_binding_target_members t
+                WHERE t.binding_id=grant_plan.binding_id AND t.role_id IS DISTINCT FROM role_row_id
+            ) THEN
+                RAISE EXCEPTION 'module seed role grant has a foreign projection origin' USING ERRCODE='P1036';
             END IF;
             CONTINUE;
         END IF;
@@ -77891,7 +77906,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,
             ('_authority_module_seed_group_id_v1()',false,false,'v','01e2137f6db268cd5fa0a835dda4b6ef59ce28585ab304000c853c35e66198a7'),
             ('_authority_module_seed_role_witness_v1(text,jsonb,text,text,text)',false,false,'v',NULL),
             ('_authority_module_seed_subject_plan_v1(uuid)',false,false,'v','fb8d6588e42902b2b02065b2c0f65b09dabfc9664e4754c684ea398c6c3ddbeb'),
-            ('_authority_module_seed_grant_plan_v1(uuid,jsonb)',false,false,'v','f40999345ead9a1c2555e902176c52dab14d4e80c6a6004f671a38176f91fe6b'),
+            ('_authority_module_seed_grant_plan_v1(uuid,jsonb)',false,false,'v','3ecdaf5026f0535c76d5313a035f885ebf4fb1defd884b4e826ec01dcc5b0324'),
             ('_authority_module_seed_sequence_plan_v1(jsonb)',false,false,'s','beee2431008030da4b2274ba8a0ed1ca8341ac28f050072a01a58837ac733c00'),
             ('_authority_module_seed_creation_v1(oid,jsonb)',false,false,'v','bdf271c7d728f38f258abdf50d28691138c57f66063fb21614b8658af786cddb'),
             ('_authority_module_seed_statement_v1(oid,text,jsonb,jsonb)',false,false,'v','32b09974ff0356366fc82ab8408b5446cf6fee8792e5d33538c45e22b52b0442'),
