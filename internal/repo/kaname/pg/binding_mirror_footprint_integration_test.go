@@ -176,8 +176,9 @@ func TestBindingMirrorLocalityUnsignedRRRemainsDeniedAfterBarrier(t *testing.T) 
 	old, err := r.runtime.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	require.NoError(t, err)
 	defer mirrorLocalityRollback(t, old)
+	const countRetained = `SELECT count(*) FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`
 	var count int
-	require.NoError(t, old.QueryRow(ctx, `SELECT count(*) FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id).Scan(&count))
+	require.NoError(t, old.QueryRow(ctx, countRetained, id).Scan(&count))
 	require.Zero(t, count, "RR установлен до нового owner и compatibility barrier")
 	writer, err := r.admin.Begin(ctx)
 	require.NoError(t, err)
@@ -234,6 +235,9 @@ func TestBindingMirrorLocalityUnsignedRRRemainsDeniedAfterBarrier(t *testing.T) 
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	require.NoError(t, old.QueryRow(ctx, countRetained, id).Scan(&count))
+	require.Zero(t, count, "старый RR сохраняет исходный снимок после коммита владельца")
+
 	// После barrier старый RR не получает права писать неподписанный образ.
 	// Отказ не меняет поколение, захваченное новым stage.
 	kanamepg.BindingMirrorStageForTest(t, ctx, r.repo, r.bundle, binding, false, []string{r.a}, func() {
