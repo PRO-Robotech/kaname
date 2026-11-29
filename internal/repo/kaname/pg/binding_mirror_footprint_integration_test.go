@@ -6,7 +6,6 @@ package pg_test
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
