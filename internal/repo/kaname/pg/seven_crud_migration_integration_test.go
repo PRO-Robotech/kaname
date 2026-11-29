@@ -25,7 +25,7 @@ func sevenCRUDMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
 	t.Helper()
 	entries, err := fs.ReadDir(migrations.FS, ".")
 	require.NoError(t, err)
-	var own, previous, latest int64
+	var own, previous int64
 	var versions []int64
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".sql") {
@@ -36,16 +36,12 @@ func sevenCRUDMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
 		version, err := strconv.ParseInt(head, 10, 64)
 		require.NoError(t, err)
 		versions = append(versions, version)
-		if version > latest {
-			latest = version
-		}
 		if strings.HasSuffix(entry.Name(), "_full_crud_commands_compile_before_clock.sql") {
 			require.Zero(t, own, "должен быть ровно один файл предмета")
 			own = version
 		}
 	}
 	require.NotZero(t, own)
-	require.GreaterOrEqual(t, latest, own)
 	for _, version := range versions {
 		if version < own && version > previous {
 			previous = version
@@ -56,10 +52,9 @@ func sevenCRUDMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	goose.SetBaseFS(migrations.FS)
 	require.NoError(t, goose.SetDialect("postgres"))
-	// Новые append-миграции снимаются настоящим Goose только в nonfull GIVEN.
-	// Сам предмет и прежние exact body/ACL assertions остаются без изменений.
+	// Сцена использует отдельную БД. Возвращаемся к проверяемой версии
+	// настоящим Goose, а после проверки БД удаляет её фикстура.
 	require.NoError(t, goose.DownTo(db, ".", own))
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", latest)) })
 	version, err := goose.GetDBVersion(db)
 	require.NoError(t, err)
 	require.Equal(t, own, version)
@@ -101,7 +96,7 @@ func TestSevenCRUDMigrationGooseRoundTripRestoresExactPreviousContract(t *testin
 	require.NoError(t, r.admin.QueryRow(r.ctx, mirrorStateSQL).Scan(&mirrorBefore, &mirrorBody))
 	require.Equal(t, "d763127654c0d5852aee7f86d8c5f5ea4fa89464c7f1e3c7df9efbace4e6c405", mirrorBody)
 	sevenCRUDMigrationPrivateACL(t, r)
-	// Даже при раннем Fatal база возвращается к текущей цепи до cleanup фикстуры.
+	// На случай раннего выхода восстанавливаем проверяемую версию.
 	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", own)) })
 	require.NoError(t, goose.Down(db, "."), "настоящий Goose Down, не ручное исполнение его SQL")
 	version, err := goose.GetDBVersion(db)
@@ -144,6 +139,7 @@ func TestSevenCRUDMigrationGooseRoundTripRestoresExactPreviousContract(t *testin
 	var ordinaryReady bool
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT kaname.authority_crud_storage_v3()`).Scan(&ordinaryReady))
 	require.True(t, ordinaryReady)
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
@@ -155,6 +151,7 @@ func TestSevenCRUDMigrationGooseRoundTripRestoresExactPreviousContract(t *testin
 func TestSevenCRUDMigrationGooseDownRefusesActiveFullWithoutChanges(t *testing.T) {
 	r := writerProtocolRig(t)
 	db, own, _ := sevenCRUDMigrationDB(t, r)
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))

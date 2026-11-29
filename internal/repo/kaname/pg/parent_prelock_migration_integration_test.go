@@ -23,7 +23,7 @@ func parentPrelockMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int6
 	t.Helper()
 	entries, err := fs.ReadDir(migrations.FS, ".")
 	require.NoError(t, err)
-	var own, previous, latest int64
+	var own, previous int64
 	var versions []int64
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".sql") {
@@ -34,16 +34,12 @@ func parentPrelockMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int6
 		version, err := strconv.ParseInt(head, 10, 64)
 		require.NoError(t, err)
 		versions = append(versions, version)
-		if version > latest {
-			latest = version
-		}
 		if strings.HasSuffix(entry.Name(), "_parent_prelock_admission_before_row_locks.sql") {
 			require.Zero(t, own, "должен быть ровно один файл предмета")
 			own = version
 		}
 	}
 	require.NotZero(t, own)
-	require.GreaterOrEqual(t, latest, own)
 	for _, version := range versions {
 		if version < own && version > previous {
 			previous = version
@@ -54,10 +50,9 @@ func parentPrelockMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int6
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	goose.SetBaseFS(migrations.FS)
 	require.NoError(t, goose.SetDialect("postgres"))
-	// Новые append-миграции снимаются настоящим Goose только в nonfull GIVEN.
-	// Сам предмет и прежние exact body/ACL assertions остаются без изменений.
+	// Сцена использует отдельную БД. Возвращаемся к проверяемой версии
+	// настоящим Goose, а после проверки БД удаляет её фикстура.
 	require.NoError(t, goose.DownTo(db, ".", own))
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", latest)) })
 	version, err := goose.GetDBVersion(db)
 	require.NoError(t, err)
 	require.Equal(t, own, version)
@@ -88,7 +83,7 @@ func TestParentPrelockMigrationGooseRoundTripRestoresExactPreviousContract(t *te
 	db, own, previous := parentPrelockMigrationDB(t, r)
 	before := parentPrelockFunctionState(t, r)
 	parentPrelockMigrationPrivateACL(t, r)
-	// Даже при раннем Fatal база возвращается к текущей цепи до cleanup фикстуры.
+	// На случай раннего выхода восстанавливаем проверяемую версию.
 	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", own)) })
 	require.NoError(t, goose.Down(db, "."), "настоящий Goose Down, не ручное исполнение его SQL")
 	version, err := goose.GetDBVersion(db)
@@ -123,6 +118,7 @@ func TestParentPrelockMigrationGooseRoundTripRestoresExactPreviousContract(t *te
 		require.NoError(t, parentPrelockCall(r.ctx, w, method, r, owner), "реальный LOGIN port после Goose Up: %s", method)
 		require.NoError(t, w.Rollback(r.ctx))
 	}
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
@@ -131,6 +127,7 @@ func TestParentPrelockMigrationGooseRoundTripRestoresExactPreviousContract(t *te
 func TestParentPrelockMigrationGooseDownRefusesActiveFullWithoutChanges(t *testing.T) {
 	r, _ := parentPrelockRig(t)
 	db, own, _ := parentPrelockMigrationDB(t, r)
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
