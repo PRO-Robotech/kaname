@@ -35,7 +35,7 @@ package pg
 //   - УНИКАЛЬНЫЙ индекс без ограничения (`CREATE UNIQUE INDEX`): на 23505 сервер
 //     кладёт в `ConstraintName` имя индекса. Неуникальный индекс отказа не
 //     производит никогда — его имя живым не считается, хотя объект есть;
-//   - имя, которое триггерная функция поднимает `RAISE … USING CONSTRAINT = '…'`.
+//   - имя, которое триггерная функция поднимает `RAISE … USING CONSTRAINT = …`.
 //     Оно живо, только пока функцию исполняет ЖИВОЙ (не выключенный) триггер:
 //     `DROP COLUMN … CASCADE` сносит триггер, а функция остаётся — и её имя
 //     становится ровно тем неявно снятым, которого текст не видит.
@@ -51,7 +51,6 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,7 +87,7 @@ type liveIndex struct {
 	unique      bool
 }
 
-// liveRaise — имя, поднимаемое функцией `RAISE … USING CONSTRAINT = '…'`.
+// liveRaise — имя, поднимаемое функцией `RAISE … USING CONSTRAINT = …`.
 type liveRaise struct {
 	name     string
 	function string // схема.имя
@@ -108,9 +107,8 @@ type liveSchema struct {
 	// functionsRead — функций plpgsql прочитано; нужно переписи, чтобы «имён,
 	// поднимаемых функциями, 0» отличалось от «функций не прочитано».
 	functionsRead int
-	// unrecognizedRaise — функции, где слот `CONSTRAINT =` есть, а литерала
-	// распознаватель не нашёл (переменная, выражение): форма, которой он не
-	// знает. Не пусто — предпосылка гейта нарушена.
+	// unrecognizedRaise — функции с выражением CONSTRAINT, происхождение имени
+	// в котором распознаватель не смог определить.
 	unrecognizedRaise []string
 
 	// Заполняются только у схемы ЦЕПОЧКИ (liveSchemaOfTheChain).
@@ -156,13 +154,6 @@ FROM pg_catalog.pg_proc p
 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
 JOIN pg_catalog.pg_language l ON l.oid = p.prolang
 WHERE l.lanname = 'plpgsql' AND ` + userSchemaFilter
-
-var (
-	// reRaiseSlot — всякий слот `CONSTRAINT =` (или `:=`) в теле функции.
-	reRaiseSlot = regexp.MustCompile(`(?i)\bCONSTRAINT\s*:?=`)
-	// reRaiseName — слот, чьё значение — строковый литерал имени.
-	reRaiseName = regexp.MustCompile(`(?i)\bCONSTRAINT\s*:?=\s*'([A-Za-z0-9_]+)'`)
-)
 
 // readLiveSchema читает действующую схему из каталога.
 func readLiveSchema(ctx context.Context, conn *pgx.Conn) (liveSchema, error) {
@@ -215,13 +206,12 @@ func readLiveSchema(ctx context.Context, conn *pgx.Conn) (liveSchema, error) {
 			return s, fmt.Errorf("pg_proc: %w", err)
 		}
 		s.functionsRead++
-		body := stripPLpgSQLComments(src)
-		names := reRaiseName.FindAllStringSubmatch(body, -1)
-		if len(reRaiseSlot.FindAllStringIndex(body, -1)) != len(names) {
+		names, unrecognized := raisedConstraintNames(src)
+		if unrecognized {
 			s.unrecognizedRaise = append(s.unrecognizedRaise, fn)
 		}
-		for _, m := range names {
-			s.raises = append(s.raises, liveRaise{name: m[1], function: fn, triggerFunction: isTrigger, executed: executed})
+		for _, name := range names {
+			s.raises = append(s.raises, liveRaise{name: name, function: fn, triggerFunction: isTrigger, executed: executed})
 		}
 	}
 	rows.Close()
@@ -230,58 +220,6 @@ func readLiveSchema(ctx context.Context, conn *pgx.Conn) (liveSchema, error) {
 	}
 	sort.Strings(s.unrecognizedRaise)
 	return s, nil
-}
-
-// stripPLpgSQLComments снимает комментарии тела функции, НЕ трогая строковых
-// литералов: имя, упомянутое в объяснении, не поднимается никем, а `--` внутри
-// текста сообщения комментарием не является.
-func stripPLpgSQLComments(src string) string {
-	var b strings.Builder
-	for i := 0; i < len(src); {
-		switch {
-		case src[i] == '\'':
-			j := i + 1
-			for j < len(src) {
-				if src[j] == '\'' {
-					if j+1 < len(src) && src[j+1] == '\'' {
-						j += 2
-						continue
-					}
-					j++
-					break
-				}
-				j++
-			}
-			b.WriteString(src[i:j])
-			i = j
-		case strings.HasPrefix(src[i:], "--"):
-			if nl := strings.IndexByte(src[i:], '\n'); nl >= 0 {
-				i += nl
-			} else {
-				i = len(src)
-			}
-		case strings.HasPrefix(src[i:], "/*"):
-			depth, j := 1, i+2
-			for j < len(src) && depth > 0 {
-				switch {
-				case strings.HasPrefix(src[j:], "/*"):
-					depth++
-					j += 2
-				case strings.HasPrefix(src[j:], "*/"):
-					depth--
-					j += 2
-				default:
-					j++
-				}
-			}
-			b.WriteByte(' ')
-			i = j
-		default:
-			b.WriteByte(src[i])
-			i++
-		}
-	}
-	return b.String()
 }
 
 // constraintsNamed — все ограничения с этим именем (имя ограничения уникально
