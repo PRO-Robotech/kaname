@@ -187,6 +187,10 @@ func (w *escWorld) buildEscHandlers() {
 		Relations:           w.door,
 		ClusterAdminChecker: w.door,
 		Catalog:             src,
+		ListSubjectsAliases: map[string]service.ListSubjectsActionTarget{
+			"iam.accounts.delete": {CatalogKey: "iam.account", ObjectType: "account"},
+			"iam.projects.delete": {CatalogKey: "iam.project", ObjectType: "project"},
+		},
 	})
 	w.authzH = authorizeapp.NewHandler(svc, authorizeapp.NewWhoAmIUseCase(nil, nil)).
 		WithModuleRoster(moduleroster.Roster(w.t)).

@@ -19,6 +19,8 @@ func TestListSubjectsAliasesFollowPermissionDeclarations(t *testing.T) {
 	for action, want := range map[string]service.ListSubjectsActionTarget{
 		"compute.instanceses.list": {CatalogKey: "compute.instance", ObjectType: "compute_instance"},
 		"compute.instances.get":    {CatalogKey: "compute.instance", ObjectType: "compute_instance"},
+		"iam.accounts.delete":      {CatalogKey: "iam.account", ObjectType: "account"},
+		"iam.projects.delete":      {CatalogKey: "iam.project", ObjectType: "project"},
 		"iam.service_accounts.get": {CatalogKey: "iam.serviceAccount", ObjectType: "iam_service_account"},
 		"vpc.address_pools.get":    {CatalogKey: "vpc.addressPool", ObjectType: "vpc_address_pool"},
 		"vpc.networks.get":         {CatalogKey: "vpc.network", ObjectType: "vpc_network"},
