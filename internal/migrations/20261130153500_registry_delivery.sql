@@ -77526,8 +77526,8 @@ BEGIN
     SELECT s.frozen->'current_effect' INTO STRICT current_effect FROM ONLY pg_temp.kaname_authority_sequence_program s
     WHERE s.singleton AND s.nonce=(proof->>'nonce')::uuid;
     IF current_effect->'new' IS DISTINCT FROM p_new OR current_effect->'old' IS DISTINCT FROM 'null'::jsonb
-        OR current_effect->>'kind' IS DISTINCT FROM CASE p_rel WHEN 'kaname.service_accounts'::regclass::oid
-            THEN 'upsert_service_account' ELSE 'upsert_group' END THEN
+        OR current_effect->>'kind' IS DISTINCT FROM (CASE p_rel WHEN 'kaname.service_accounts'::regclass::oid
+            THEN 'upsert_service_account' ELSE 'upsert_group' END) THEN
         RETURN false;
     END IF;
     relation_name:=CASE p_rel WHEN 'kaname.service_accounts'::regclass::oid THEN 'service_accounts' ELSE 'groups' END;
@@ -77802,7 +77802,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,
             ('_authority_module_seed_subject_plan_v1(uuid)',false,false,'v','fb8d6588e42902b2b02065b2c0f65b09dabfc9664e4754c684ea398c6c3ddbeb'),
             ('_authority_module_seed_grant_plan_v1(uuid,jsonb)',false,false,'v','f40999345ead9a1c2555e902176c52dab14d4e80c6a6004f671a38176f91fe6b'),
             ('_authority_module_seed_sequence_plan_v1(jsonb)',false,false,'s','beee2431008030da4b2274ba8a0ed1ca8341ac28f050072a01a58837ac733c00'),
-            ('_authority_module_seed_creation_v1(oid,jsonb)',false,false,'v','e8490eef8f0906704eb21657acb990df637ca2728376232cb77251c21a8de90f'),
+            ('_authority_module_seed_creation_v1(oid,jsonb)',false,false,'v','bdf271c7d728f38f258abdf50d28691138c57f66063fb21614b8658af786cddb'),
             ('_authority_module_seed_statement_v1(oid,text,jsonb,jsonb)',false,false,'v','32b09974ff0356366fc82ab8408b5446cf6fee8792e5d33538c45e22b52b0442'),
             ('_authority_module_seed_materialize_v1()',false,false,'v','f43b6855619576049fcc4e1cbd008ad6be4c9f916e46b345628c3c1ea16ed4ed'),
             ('_authority_module_seed_execute_profile_v1(integer,text,text,text,bigint,text)',false,false,'s','695f9e5005179652e52ec6f0f73cf99f9f894ea75b9e8aedc313026168a65bb8'),
