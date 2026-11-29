@@ -21,7 +21,7 @@ func rid11RestoreFixture(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSnapshot
 	require.True(t, err == nil)
 	rules, err := domain.EncodeRules(domain.Rules{{Module: "test", Resources: []string{"objects"}, Verbs: []string{"get"}}})
 	require.True(t, err == nil)
-	role := rid11RestoreRow(map[string]any{"id": "role-one", "cluster_id": "cluster", "account_id": "", "project_id": "", "name": "reader", "description": "", "is_system": true, "owner_module": "test", "created_at": at.Add(-time.Hour), "updated_at": at.Add(-time.Hour), "labels": map[string]string{}, "live": true, "retired_at": nil, "retired_reason": "", "retired_by": ""})
+	role := rid11RestoreRow(map[string]any{"id": "role-one", "cluster_id": "cluster", "account_id": "", "project_id": "", "name": "reader", "description": "", "is_system": true, "owner_module": "test", "created_at": at.Add(-time.Hour), "updated_at": at.Add(-time.Hour), "labels": map[string]string{}, "access_labels": map[string]string{"team": "protected"}, "live": true, "retired_at": nil, "retired_reason": "", "retired_by": ""})
 	role["rules"] = rules
 	a := rid03NewmanSnapshot{Raw: map[string][]rid09PrimaryRow{}, Whole: ridWholeDeliverySnapshot{PrimaryStartedAt: at, PrimaryFinishedAt: at.Add(time.Second), Delivery: map[string]ridWholeTable{}, Bookkeeping: map[string]ridWholeTable{}, Separation: map[string]string{}}, BusinessAudit: []rid09PrimaryRow{}, Facts: facts}
 	for k := range rid11RestoreSchemas {
@@ -71,8 +71,8 @@ func rid11RestoreFixture(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSnapshot
 			a.Whole.Delivery[k] = ridWholeTable{Columns: cols, Rows: []string{}}
 		}
 	}
-	a.Projection.Roles = rid11RestoreRoles(t, a.Raw, facts)
-	b.Projection.Roles = rid11RestoreRoles(t, p.Raw, facts)
+	a.Projection.Roles = rid11RestoreRoles(t, a.Raw, facts, []map[string]any{{"id": "role-one", "resourceVersion": "123"}})
+	b.Projection.Roles = rid11RestoreRoles(t, p.Raw, facts, a.Projection.Roles)
 	b.Whole.Delivery = map[string]ridWholeTable{}
 	for k, v := range a.Whole.Delivery {
 		b.Whole.Delivery[k] = v
@@ -82,13 +82,15 @@ func rid11RestoreFixture(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSnapshot
 func rid11RestoreUnitAccepted(t *testing.T, a, b rid03NewmanSnapshot, p rid11RestorePlan) bool {
 	t.Helper()
 	e := a.Projection
-	e.Roles = rid11RestoreRoles(t, p.Raw, p.Facts)
+	e.Roles = rid11RestoreRoles(t, p.Raw, p.Facts, a.Projection.Roles)
 	return rid11RestoreRawValid(p, a, b) && reflect.DeepEqual(e, b.Projection)
 }
 func TestRID11Restore_EmptyToHealthyExactTwin(t *testing.T) {
 	a, b, p := rid11RestoreFixture(t)
 	require.Equal(t, iamv1.RoleHealth_ROLE_HEALTH_EMPTY.String(), a.Projection.Roles[0]["health"])
 	require.Equal(t, iamv1.RoleHealth_ROLE_HEALTH_HEALTHY.String(), b.Projection.Roles[0]["health"])
+	require.Equal(t, "123", b.Projection.Roles[0]["resourceVersion"])
+	require.Equal(t, map[string]any{"team": "protected"}, b.Projection.Roles[0]["accessLabels"])
 	require.True(t, rid11RestoreUnitAccepted(t, a, b, p))
 }
 func TestRID11Restore_ResolvedPublicIdentity(t *testing.T) {
@@ -291,6 +293,12 @@ func TestRID11Restore_RejectPublicUnresolved(t *testing.T) {
 
 func TestRID11Restore_RejectPublicRuleStates(t *testing.T) {
 	rid11RestoreReject(t, func(a, b *rid03NewmanSnapshot, p *rid11RestorePlan) { b.Projection.Roles[0]["ruleStates"] = []any{} })
+}
+
+func TestRID11Restore_RejectChangedPublicRoleVersion(t *testing.T) {
+	rid11RestoreReject(t, func(a, b *rid03NewmanSnapshot, p *rid11RestorePlan) {
+		b.Projection.Roles[0]["resourceVersion"] = "124"
+	})
 }
 
 func TestRID11Restore_RejectOtherPublicField(t *testing.T) {

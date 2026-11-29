@@ -105,17 +105,20 @@ func rid02ReadNewmanPrimary(t *testing.T, f *installationNativeWorld, mode, phas
 		require.NotEmpty(t, e.TenantNamedSystem)
 		require.Contains(t, e.Delegated, e.TenantNamedSystem)
 	}
-	sas, err := tx.Query(ctx, "SELECT id,name,description,labels,created_at,enabled FROM kaname.service_accounts WHERE account_id=$1 ORDER BY id", e.System)
+	sas, err := tx.Query(ctx, "SELECT id,name,description,labels,access_labels,created_at,enabled FROM kaname.service_accounts WHERE account_id=$1 ORDER BY id", e.System)
 	require.NoError(t, err)
 	saIDs := map[string]bool{}
 	for sas.Next() {
 		var id, name, description string
-		var labels map[string]string
+		var labels, accessLabels map[string]string
 		var created time.Time
 		var enabled bool
-		require.NoError(t, sas.Scan(&id, &name, &description, &labels, &created, &enabled))
+		require.NoError(t, sas.Scan(&id, &name, &description, &labels, &accessLabels, &created, &enabled))
 		if labels == nil {
 			labels = map[string]string{}
+		}
+		if accessLabels == nil {
+			accessLabels = map[string]string{}
 		}
 		saIDs[id] = true
 		if name == "svc-ridbounds" {
@@ -123,7 +126,7 @@ func rid02ReadNewmanPrimary(t *testing.T, f *installationNativeWorld, mode, phas
 			e.Issuer = id
 			require.True(t, enabled)
 		}
-		e.ServiceAccounts = append(e.ServiceAccounts, map[string]any{"id": id, "accountId": e.System, "name": name, "description": description, "labels": labels, "enabled": enabled, "createdAt": created.UTC().Truncate(time.Second).Format(time.RFC3339)})
+		e.ServiceAccounts = append(e.ServiceAccounts, map[string]any{"id": id, "accountId": e.System, "name": name, "description": description, "labels": labels, "accessLabels": accessLabels, "enabled": enabled, "createdAt": created.UTC().Truncate(time.Second).Format(time.RFC3339)})
 	}
 	require.NoError(t, sas.Err())
 	sas.Close()

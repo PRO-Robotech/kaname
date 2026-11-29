@@ -105,9 +105,10 @@ function checkSA(x, expected) {
   ['id', 'accountId', 'name', 'createdAt'].forEach(k => pm.expect(x[k]).to.eql(expected[k]));
   pm.expect(x.description || '').to.eql(expected.description);
   pm.expect(x.labels || {}).to.eql(expected.labels);
+  pm.expect(x.accessLabels).to.be.an('object').and.eql(expected.accessLabels);
   pm.expect(x.enabled || false).to.eql(expected.enabled);
   pm.expect(Object.keys(x).sort()).to.satisfy(keys => keys.every(k =>
-    ['id', 'accountId', 'name', 'description', 'labels', 'enabled', 'createdAt'].includes(k)));
+    ['id', 'accountId', 'name', 'description', 'labels', 'accessLabels', 'enabled', 'createdAt'].includes(k)));
 }
 """.strip().splitlines()
 _SA = """

@@ -16,6 +16,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/dto"
 	_ "github.com/PRO-Robotech/kaname/internal/dto/toproto"
+	"github.com/PRO-Robotech/kaname/internal/grantcapability"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
@@ -88,6 +89,10 @@ func ridLogRoleDelta(t *testing.T, previous, current []map[string]any) {
 			switch key {
 			case "updatedAt":
 				changed["updated_at"] = true
+			case "resourceVersion":
+				changed["resource_version"] = true
+			case "accessLabels":
+				changed["access_labels"] = true
 			case "rules":
 				changed["rules"] = true
 			case "health", "declaredSegments", "unresolvedSegments":
@@ -120,7 +125,12 @@ func rid09PrimaryValue[T any](t *testing.T, r rid09PrimaryRow, key string) T {
 }
 func rid09PrimaryRows(t *testing.T, ctx context.Context, tx pgx.Tx, table string) []rid09PrimaryRow {
 	t.Helper()
-	rows, err := tx.Query(ctx, "SELECT to_jsonb(r) FROM "+pgx.Identifier{"kaname", table}.Sanitize()+" r ORDER BY to_jsonb(r)::text")
+	return rid09PrimaryJSONRows(t, ctx, tx, "SELECT to_jsonb(r) FROM "+pgx.Identifier{"kaname", table}.Sanitize()+" r ORDER BY to_jsonb(r)::text")
+}
+
+func rid09PrimaryJSONRows(t *testing.T, ctx context.Context, tx pgx.Tx, query string) []rid09PrimaryRow {
+	t.Helper()
+	rows, err := tx.Query(ctx, query)
 	require.NoError(t, err)
 	defer rows.Close()
 	out := []rid09PrimaryRow{}
@@ -170,18 +180,21 @@ func rid09ReadNewmanProjectionContext(t *testing.T, ctx context.Context, f *inst
 	e := rid09NewmanProjection{Accounts: []map[string]any{}, ServiceAccounts: []map[string]any{}, Groups: []map[string]any{}, Members: map[string][]map[string]any{}, Roles: []map[string]any{}, Bindings: []map[string]any{}, Delegations: []map[string]any{}}
 	for _, r := range rid09PrimaryRows(t, ctx, tx, "accounts") {
 		d := domain.Account{ID: rid09PrimaryValue[domain.AccountID](t, r, "id"), Name: rid09PrimaryValue[domain.AccountName](t, r, "name"), Description: rid09PrimaryValue[domain.Description](t, r, "description"), Labels: rid09PrimaryValue[domain.Labels](t, r, "labels"), OwnerUserID: rid09PrimaryValue[domain.UserID](t, r, "owner_user_id"), CreatedAt: rid09PrimaryValue[time.Time](t, r, "created_at")}
+		d.AccessLabels = rid09PrimaryValue[domain.Labels](t, r, "access_labels")
 		var pb *iamv1.Account
 		require.NoError(t, dto.Transfer(dto.FromTo(d, &pb)))
 		e.Accounts = append(e.Accounts, rid09PrimaryJSON(t, pb))
 	}
 	for _, r := range rid09PrimaryRows(t, ctx, tx, "service_accounts") {
 		d := domain.ServiceAccount{ID: rid09PrimaryValue[domain.ServiceAccountID](t, r, "id"), AccountID: rid09PrimaryValue[domain.AccountID](t, r, "account_id"), Name: rid09PrimaryValue[domain.SvcAccountName](t, r, "name"), Description: rid09PrimaryValue[domain.Description](t, r, "description"), Labels: rid09PrimaryValue[domain.Labels](t, r, "labels"), CreatedAt: rid09PrimaryValue[time.Time](t, r, "created_at"), Enabled: rid09PrimaryValue[bool](t, r, "enabled")}
+		d.AccessLabels = rid09PrimaryValue[domain.Labels](t, r, "access_labels")
 		var pb *iamv1.ServiceAccount
 		require.NoError(t, dto.Transfer(dto.FromTo(d, &pb)))
 		e.ServiceAccounts = append(e.ServiceAccounts, rid09PrimaryJSON(t, pb))
 	}
 	for _, r := range rid09PrimaryRows(t, ctx, tx, "groups") {
 		d := domain.Group{ID: rid09PrimaryValue[domain.GroupID](t, r, "id"), AccountID: rid09PrimaryValue[domain.AccountID](t, r, "account_id"), Name: rid09PrimaryValue[domain.GroupName](t, r, "name"), Description: rid09PrimaryValue[domain.Description](t, r, "description"), Labels: rid09PrimaryValue[domain.Labels](t, r, "labels"), CreatedAt: rid09PrimaryValue[time.Time](t, r, "created_at")}
+		d.AccessLabels = rid09PrimaryValue[domain.Labels](t, r, "access_labels")
 		var pb *iamv1.Group
 		require.NoError(t, dto.Transfer(dto.FromTo(d, &pb)))
 		e.Groups = append(e.Groups, rid09PrimaryJSON(t, pb))
@@ -251,6 +264,10 @@ func rid09PrimaryCatalog(t *testing.T, ctx context.Context, tx pgx.Tx, e *rid09N
 	require.NoError(t, err)
 	pb := &iamv1.ListPermissionCatalogResponse{Modules: []*iamv1.CatalogModule{}, RetiredResources: []*iamv1.RetiredResource{}, ClosedVerbs: domain.OrderVerbsForDisplay(facts.CommonVerbVocabulary()), WildcardPolicy: &iamv1.WildcardPolicy{VerbWildcardAllowedCustom: true, ModuleResourceWildcardSystemOnly: true}}
 	for _, r := range facts.Resources() {
+		// iam.accessLabel describes the apply grant on an exact label definition.
+		if r.ObjectType == grantcapability.AccessLabelObjectType {
+			continue
+		}
 		if len(pb.Modules) == 0 || pb.Modules[len(pb.Modules)-1].Module != r.Module {
 			pb.Modules = append(pb.Modules, &iamv1.CatalogModule{Module: r.Module})
 		}
@@ -294,6 +311,7 @@ func rid09PrimaryBindings(t *testing.T, ctx context.Context, tx pgx.Tx) []map[st
 	rows.Close()
 	for _, r := range rid09PrimaryRows(t, ctx, tx, "access_bindings") {
 		d := domain.AccessBinding{ID: rid09PrimaryValue[domain.AccessBindingID](t, r, "id"), SubjectType: rid09PrimaryValue[domain.SubjectType](t, r, "subject_type"), SubjectID: rid09PrimaryValue[domain.SubjectID](t, r, "subject_id"), RoleID: rid09PrimaryValue[domain.RoleID](t, r, "role_id"), ResourceType: rid09PrimaryValue[domain.ResourceType](t, r, "resource_type"), ResourceID: rid09PrimaryValue[string](t, r, "resource_id"), Scope: rid09PrimaryValue[domain.Scope](t, r, "scope"), Status: rid09PrimaryValue[domain.AccessBindingStatus](t, r, "status"), ExpiresAt: rid09PrimaryValue[*time.Time](t, r, "expires_at"), GrantedByUserID: rid09PrimaryValue[domain.UserID](t, r, "granted_by_user_id"), RevokedAt: rid09PrimaryValue[*time.Time](t, r, "revoked_at"), RevokedByUserID: rid09PrimaryValue[*domain.UserID](t, r, "revoked_by_user_id"), CreatedAt: rid09PrimaryValue[time.Time](t, r, "created_at"), DeletionProtection: rid09PrimaryValue[bool](t, r, "deletion_protection"), Labels: rid09PrimaryValue[domain.Labels](t, r, "labels"), GrantedRelation: rid09PrimaryValue[string](t, r, "granted_relation"), System: rid09PrimaryValue[bool](t, r, "is_system"), RevocationReason: rid09PrimaryValue[domain.RevocationReason](t, r, "revocation_reason"), DelegationID: rid09PrimaryValue[domain.GrantDelegationID](t, r, "delegation_id")}
+		d.AccessLabels = rid09PrimaryValue[domain.Labels](t, r, "access_labels")
 		d.Target, err = relverdict.DecodeTarget(r["target"])
 		require.NoError(t, err)
 		require.NotEmpty(t, subjects[string(d.ID)], "persisted complete subject set mandatory")

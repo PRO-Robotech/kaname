@@ -17,8 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func rid11RestoreRoles(t *testing.T, raw map[string][]rid09PrimaryRow, facts *catalog.Facts) []map[string]any {
+func rid11RestoreRoles(t *testing.T, raw map[string][]rid09PrimaryRow, facts *catalog.Facts, before []map[string]any) []map[string]any {
 	t.Helper()
+	beforeByID := rid03ProjectionRows(t, before)
 	out := []map[string]any{}
 	withdrawn := map[domain.RoleID][]domain.WithdrawnGrant{}
 	orphanRows := raw["role_grant_orphan"]
@@ -85,11 +86,13 @@ func rid11RestoreRoles(t *testing.T, raw map[string][]rid09PrimaryRow, facts *ca
 		}
 		pruned[domain.RoleID(id)] = append(pruned[domain.RoleID(id)], p)
 	}
-	var err error
 	for _, r := range raw["roles"] {
-		d := domain.Role{ID: rid09PrimaryValue[domain.RoleID](t, r, "id"), ClusterID: rid09PrimaryValue[domain.ClusterID](t, r, "cluster_id"), AccountID: rid09PrimaryValue[domain.AccountID](t, r, "account_id"), ProjectID: rid09PrimaryValue[domain.ProjectID](t, r, "project_id"), Name: rid09PrimaryValue[domain.RoleName](t, r, "name"), Description: rid09PrimaryValue[domain.Description](t, r, "description"), IsSystem: rid09PrimaryValue[bool](t, r, "is_system"), OwnerModule: rid09PrimaryValue[string](t, r, "owner_module"), CreatedAt: rid09PrimaryValue[time.Time](t, r, "created_at"), UpdatedAt: rid09PrimaryValue[time.Time](t, r, "updated_at"), Labels: rid09PrimaryValue[domain.Labels](t, r, "labels")}
-		d.Rules, err = domain.DecodeRules(r["rules"])
-		require.NoError(t, err)
+		d := rid09PrimaryRole(t, r)
+		// The restoration rewrites dependent projections. The role tuple and its
+		// concurrency token remain the ones retained in the BEFORE snapshot.
+		var ok bool
+		d.ResourceVersion, ok = beforeByID[string(d.ID)]["resourceVersion"].(string)
+		require.True(t, ok && d.ResourceVersion != "", "missing primary BEFORE role version")
 		// CreatedByUserID намеренно не является столбцом roles, читаемым roleCols. Его
 		// нулевое значение соответствует настоящему чтению из хранилища в домен, а не выдуманному участнику.
 		declared := domain.SegmentsOf(d.ID, d.Rules)
@@ -600,7 +603,7 @@ func rid11RequireCensusRestoration(t *testing.T, w *ridLifecycleWorld, a, b rid0
 	require.True(t, valid, "FIXTURE_NOT_ACCEPTED: closed BEFORE restoration epoch footprint")
 	p.Epochs = &epochs
 	require.True(t, rid11RestoreRawValid(p, a, b, bindingProof), "exact source-derived restoration raw delta; safe all-column diagnostics retained")
-	expected.Roles = rid11RestoreRoles(t, p.Raw, facts)
+	expected.Roles = rid11RestoreRoles(t, p.Raw, facts, a.Projection.Roles)
 	require.True(t, reflect.DeepEqual(expected, b.Projection), "complete independently derived restoration projection")
 	if !bindingChanged {
 		rid04RequireGDGUnchanged(t, a, b)
