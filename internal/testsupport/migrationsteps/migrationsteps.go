@@ -65,7 +65,7 @@ func FS(t testing.TB) fs.FS {
 		version, err := goose.NumericComponent(section.Name)
 		require.NoError(t, err)
 		require.Less(t, version, next, "Down source %s", section.Name)
-		down[section.Name] = originalBody(section.Body)
+		down[section.Name] = originalBody(section)
 		next = version
 	}
 
@@ -79,7 +79,7 @@ func FS(t testing.TB) fs.FS {
 		require.NoError(t, err)
 		require.Greater(t, version, previous, "Up source %s", name)
 		require.NotContains(t, result, name, "shipped migration conflicts with a reconstructed source")
-		upBody := originalBody(section.Body)
+		upBody := originalBody(section)
 		downBody, ok := down[name]
 		require.True(t, ok, "Down source %s", name)
 		delete(down, name)
@@ -87,20 +87,20 @@ func FS(t testing.TB) fs.FS {
 		var file bytes.Buffer
 		switch name {
 		case authoringCatalog:
-			upBody = originalCatalogBody(t, upBody)
-			downBody = originalCatalogBody(t, downBody)
+			upBody = originalCatalogBody(t, section, upBody)
+			downBody = originalCatalogBody(t, section, downBody)
 		case receiptIndex:
 			// This source used a concurrent index before the atomic delivery.
-			file.WriteString("-- +goose NO TRANSACTION\n")
+			file.WriteString(migrations.SectionMarkerStem + "NO TRANSACTION\n")
 			upBody = bytes.Replace(upBody,
 				[]byte("-- Индекс создаётся в общей транзакции. Предыдущий прерванный\n"),
 				[]byte("-- Goose фиксирует версию только после последней инструкции. Прерванный\n"), 1)
 			upBody = bytes.Replace(upBody, []byte("\nCREATE INDEX IF NOT EXISTS "), []byte("\nCREATE INDEX CONCURRENTLY IF NOT EXISTS "), 1)
 			downBody = bytes.Replace(downBody, []byte("DROP INDEX IF EXISTS "), []byte("DROP INDEX CONCURRENTLY IF EXISTS "), 1)
 		}
-		file.WriteString("-- +goose Up\n")
+		file.WriteString(migrations.SectionUpMarker + "\n")
 		file.Write(upBody)
-		file.WriteString("\n-- +goose Down\n")
+		file.WriteString("\n" + migrations.SectionDownMarker + "\n")
 		file.Write(downBody)
 		file.WriteByte('\n')
 		result[name] = &fstest.MapFile{Data: file.Bytes()}
@@ -111,22 +111,22 @@ func FS(t testing.TB) fs.FS {
 	return result
 }
 
-func originalBody(body []byte) []byte {
-	body, _, _ = bytes.Cut(body, []byte("\n-- #1043 restore migration settings\n"))
+func originalBody(section migrations.RegistryDeliverySection) []byte {
+	body, _, _ := section.CutAtAnnotation(section.Body, "restore migration settings")
 	return bytes.ReplaceAll(body,
 		[]byte("pg_temp.kaname_registry_delivery_require_drain()"),
 		[]byte("kaname.authority_protocol_drain()"))
 }
 
-func originalCatalogBody(t testing.TB, body []byte) []byte {
+func originalCatalogBody(t testing.TB, section migrations.RegistryDeliverySection, body []byte) []byte {
 	t.Helper()
 	// The fixture runs this section in its own fresh transaction, so it
 	// uses the regular catalog admission and deferred commit trigger.
-	before, setup, ok := bytes.Cut(body, []byte("\n-- #1043 catalog admission setup\n"))
+	before, setup, ok := section.CutAtAnnotation(body, "catalog admission setup")
 	require.True(t, ok, "catalog admission setup")
-	_, rest, ok := bytes.Cut(setup, []byte("\n-- #1043 end catalog admission setup\n"))
+	_, rest, ok := section.CutAtAnnotation(setup, "end catalog admission setup")
 	require.True(t, ok, "end of catalog admission setup")
-	original, _, ok := bytes.Cut(rest, []byte("\n-- #1043 catalog admission cleanup\n"))
+	original, _, ok := section.CutAtAnnotation(rest, "catalog admission cleanup")
 	require.True(t, ok, "catalog admission cleanup")
 	for _, call := range [][2]string{
 		{"pg_temp._kaname_1043_catalog_installation_enter('catalog')", "kaname.authority_installation_enter_v2('catalog')"},

@@ -143,13 +143,13 @@ func walkSeededServiceAccountWrites(src string, toks []sqlTok, offset, depth, ru
 			}
 			continue
 		}
-		if !(isWordAt(toks, i, "insert") || isWordAt(toks, i, "update") || isWordAt(toks, i, "delete")) {
+		if !isWordAt(toks, i, "insert") && !isWordAt(toks, i, "update") && !isWordAt(toks, i, "delete") {
 			continue
 		}
 		if i > 0 && !isOp(toks[i-1], ';') && !isWordAt(toks, i-1, "begin") &&
 			!isWordAt(toks, i-1, "then") && !isWordAt(toks, i-1, "else") && !isWordAt(toks, i-1, "loop") &&
-			!(isWordAt(toks, i, "insert") && isWordAt(toks, i+1, "into")) &&
-			!(isWordAt(toks, i, "delete") && isWordAt(toks, i+1, "from")) {
+			(!isWordAt(toks, i, "insert") || !isWordAt(toks, i+1, "into")) &&
+			(!isWordAt(toks, i, "delete") || !isWordAt(toks, i+1, "from")) {
 			continue
 		}
 		end := len(src)
@@ -160,7 +160,7 @@ func walkSeededServiceAccountWrites(src string, toks []sqlTok, offset, depth, ru
 			}
 		}
 		stmt := src[tok.at:end]
-		if !(offset >= 0 && offset+tok.at == runtime) && seededServiceAccountWrite(stmt) {
+		if (offset < 0 || offset+tok.at != runtime) && seededServiceAccountWrite(stmt) {
 			visit(stmt, executable)
 		}
 	}

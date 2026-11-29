@@ -3,67 +3,81 @@
 
 package migrations
 
-import "bytes"
+import (
+	"bytes"
+	"regexp"
+)
 
 const RegistryDeliveryFile = "20261130153500_registry_delivery.sql"
 
-const registryDeliverySourceMarker = "\n-- #1043 source: "
-const registryDeliveryEndMarker = "\n-- #1043 end source sections\n"
+const registryDeliverySourceLabel = "source: "
+
+var registryDeliveryTitle = regexp.MustCompile(`(?m)^-- (#[0-9]+): Registry delivery\.$`)
 
 type RegistryDeliverySection struct {
 	Name string
 	Body []byte
+
+	annotationPrefix string
+}
+
+// CutAtAnnotation splits body at a complete annotation from this delivery.
+func (section RegistryDeliverySection) CutAtAnnotation(body []byte, label string) (before, after []byte, found bool) {
+	return bytes.Cut(body, []byte(section.annotationPrefix+label+"\n"))
 }
 
 // RegistryDeliverySections lists the original source sections for one direction.
 // The unnamed first and last sections hold the shared migration SQL.
 func RegistryDeliverySections(source []byte, up bool) []RegistryDeliverySection {
-	body := registryDeliveryDirection(source, up)
-	body, footer, ok := bytes.Cut(body, []byte(registryDeliveryEndMarker))
+	prefix, body, footer, ok := registryDeliverySourceSections(source, up)
 	if !ok {
 		return nil
 	}
-	parts := bytes.Split(body, []byte(registryDeliverySourceMarker))
-	sections := []RegistryDeliverySection{{Body: parts[0]}}
+	parts := bytes.Split(body, []byte(prefix+registryDeliverySourceLabel))
+	sections := []RegistryDeliverySection{{Body: parts[0], annotationPrefix: prefix}}
 	for _, part := range parts[1:] {
 		name, body, ok := bytes.Cut(part, []byte("\n"))
 		if !ok || len(name) == 0 {
 			return nil
 		}
-		sections = append(sections, RegistryDeliverySection{Name: string(name), Body: body})
+		sections = append(sections, RegistryDeliverySection{Name: string(name), Body: body, annotationPrefix: prefix})
 	}
-	sections = append(sections, RegistryDeliverySection{Body: footer})
+	sections = append(sections, RegistryDeliverySection{Body: footer, annotationPrefix: prefix})
 	return sections
 }
 
 // RegistryDeliveryUpSection returns the Up source under a unique section marker.
 // The original filename is a source label inside the combined migration.
 func RegistryDeliveryUpSection(source []byte, name string) []byte {
-	up := registryDeliveryDirection(source, true)
-	up, _, ok := bytes.Cut(up, []byte(registryDeliveryEndMarker))
+	prefix, up, _, ok := registryDeliverySourceSections(source, true)
 	if !ok {
 		return nil
 	}
-	label := []byte(registryDeliverySourceMarker + name + "\n")
+	marker := prefix + registryDeliverySourceLabel
+	label := []byte(marker + name + "\n")
 	_, section, ok := bytes.Cut(up, label)
 	if !ok || bytes.Contains(section, label) {
 		return nil
 	}
-	section, _, _ = bytes.Cut(section, []byte(registryDeliverySourceMarker))
+	section, _, _ = bytes.Cut(section, []byte(marker))
 	return section
 }
 
-func registryDeliveryDirection(source []byte, up bool) []byte {
-	_, body, ok := bytes.Cut(source, []byte("\n-- +goose Up\n"))
+func registryDeliverySourceSections(source []byte, up bool) (prefix string, sections, footer []byte, found bool) {
+	header, upBody, downBody, ok := migrationSectionBodies(source)
 	if !ok {
-		return nil
+		return "", nil, nil, false
 	}
-	upBody, downBody, ok := bytes.Cut(body, []byte("\n-- +goose Down\n"))
-	if !ok {
-		return nil
+	// The header declares the issue tag that prefixes each delivery annotation.
+	title := registryDeliveryTitle.FindSubmatch(header)
+	if title == nil {
+		return "", nil, nil, false
 	}
+	prefix = "\n-- " + string(title[1]) + " "
+	body := downBody
 	if up {
-		return upBody
+		body = upBody
 	}
-	return downBody
+	sections, footer, found = bytes.Cut(body, []byte(prefix+"end source sections\n"))
+	return prefix, sections, footer, found
 }

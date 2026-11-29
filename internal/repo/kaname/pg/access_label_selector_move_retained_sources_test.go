@@ -27,6 +27,7 @@ func TestAccessLabelMoveRetainedSourcesCaptureExactOutputsAndUntouchedCarrier(t 
 	}
 	const id = "acb-untouched-------"
 	const role = "rol-untouched"
+	const recipient = "u"
 	key := func(kind resourceSourceKind, typ, id string) resourceSourceKey {
 		return resourceSourceKey{kind: kind, typ: typ, id: id}
 	}
@@ -36,10 +37,13 @@ func TestAccessLabelMoveRetainedSourcesCaptureExactOutputsAndUntouchedCarrier(t 
 		"parent_type": model, "parent_id": "ancestor", "depth": 1,
 	})
 	parentCaptureRows(t, p, key(resourceSourceFactLedgerHolders, model, "gone"), map[string]string{
-		"binding_id": id, "member_object_type": dotted, "member_object_id": "different", "object": model + ":gone", "fga_user": "user:u", "relation": "viewer",
+		"binding_id": id, "member_object_type": dotted, "member_object_id": "different", "object": model + ":gone", "fga_user": "user:" + recipient, "relation": "viewer",
 	})
 	parentCaptureRows(t, p, key(resourceSourceBinding, "binding", id), map[string]any{
-		"id": id, "role_id": role, "subject_type": "user", "subject_id": "u", "labels": map[string]string{}, "target": map[string]bool{"allInScope": true},
+		"id": id, "role_id": role, "subject_type": "user", "subject_id": recipient, "labels": map[string]string{}, "target": map[string]bool{"allInScope": true},
+	})
+	parentCaptureRows(t, p, key(resourceSourceBindingSubjects, "binding", id), map[string]any{
+		"binding_id": id, "subject_type": "user", "subject_id": recipient, "ordinal": 0,
 	})
 	parentCaptureRows(t, p, key(resourceSourceRole, "role", role), map[string]any{
 		"id": role, "live": true, "permissions": []string{}, "rules": []any{}, "labels": map[string]string{},
@@ -68,6 +72,7 @@ func TestAccessLabelMoveRetainedSourcesCaptureExactOutputsAndUntouchedCarrier(t 
 	require.False(t, physical.graph.Present)
 	require.Equal(t, dotted, physical.output.object.Type)
 	require.Contains(t, physical.output.bindings, id)
+	require.Equal(t, []domain.Subject{{Type: domain.SubjectTypeUser, ID: recipient}}, physical.output.bindings[id].Subjects)
 	require.Contains(t, physical.output.roles, role)
 	member := physical.memberGraphs[domain.ResourceRef{Type: dotted, ID: "different"}]
 	require.True(t, member.Present)

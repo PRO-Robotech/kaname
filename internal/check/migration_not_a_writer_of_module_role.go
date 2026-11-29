@@ -199,7 +199,7 @@ func walkMigrationRoleInserts(src string, toks []sqlTok, offset, depth int, proo
 				}
 			}
 			visit(src[tok.at:end], offset >= 0 && proof.tenant[offset+tok.at])
-		case tok.kind == sqlTokString && !(offset >= 0 && proof.rewriteEdits[offset+tok.at]):
+		case tok.kind == sqlTokString && (offset < 0 || !proof.rewriteEdits[offset+tok.at]):
 			for ri, text := range tok.readings {
 				innerOffset := -1
 				if ri == 0 && offset >= 0 && tok.verbatim {

@@ -298,7 +298,8 @@ func (p *censusSetupParser) createTable() bool {
 }
 
 func (p *censusSetupParser) column() bool {
-	if !p.name() || !(p.words("text") || p.words("jsonb") || p.words("boolean") || p.words("integer")) {
+	if !p.name() ||
+		(!p.words("text") && !p.words("jsonb") && !p.words("boolean") && !p.words("integer")) {
 		return false
 	}
 	switch {
