@@ -78223,6 +78223,55 @@ SELECT pg_catalog.set_config('lock_timeout',
     pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);
 
 -- #1043 end source sections
+-- The rename still counts every inspected location. An empty candidate set
+-- needs no UPDATE. A nonempty candidate set retains every installed guard.
+-- +goose StatementBegin
+DO $cluster_anchor$
+DECLARE
+    signature constant regprocedure := 'kaname.rename_cluster_anchor(text,text)'::regprocedure;
+    probe constant text := $probe$        -- Statement triggers run even for an UPDATE with no matching rows.
+        IF r.data_type = 'jsonb' THEN
+            EXECUTE format('SELECT EXISTS (SELECT FROM kaname.%I WHERE %I::text LIKE $1)', r.t, r.col)
+               INTO v_match USING '%' || p_old || '%';
+        ELSE
+            EXECUTE format('SELECT EXISTS (SELECT FROM kaname.%I WHERE %I IN ($1, $2))', r.t, r.col)
+               INTO v_match USING p_old, 'cluster:' || p_old;
+        END IF;
+        IF NOT v_match THEN CONTINUE; END IF;
+$probe$;
+    original text;
+    replacement text;
+    definition text;
+    marker text;
+BEGIN
+    SELECT p.prosrc, pg_get_functiondef(p.oid) INTO STRICT original, definition
+    FROM pg_proc p WHERE p.oid=signature AND p.proowner=current_user::regrole AND NOT p.prosecdef;
+    IF encode(sha256(convert_to(original,'UTF8')),'hex') IS DISTINCT FROM
+        '500a40796682d44588d87b57f64bba50ecf6cdbb0baaff24c6bc3edd77585ce5' THEN
+        RAISE EXCEPTION 'cluster anchor rename predecessor differs' USING ERRCODE='55000';
+    END IF;
+    replacement := replace(original, $old$    v_cnt    bigint;
+$old$, $new$    v_cnt    bigint;
+    v_match  boolean;
+$new$);
+    replacement := replace(replacement, $old$SELECT c.table_name AS t, c.column_name AS col
+$old$, $new$SELECT c.table_name AS t, c.column_name AS col, c.data_type
+$new$);
+    replacement := replace(replacement, $old$        v_looked := v_looked + 1;
+        EXECUTE format($old$,
+        $new$        v_looked := v_looked + 1;
+$new$ || probe || '        EXECUTE format(');
+    marker := substring(left(definition,strpos(definition,original)-1) FROM '([$][[:alnum:]_]*[$])$');
+    IF marker IS NULL OR strpos(definition,marker||original||marker)=0 OR
+        encode(sha256(convert_to(replacement,'UTF8')),'hex') IS DISTINCT FROM
+        'cbc68f7300118a299983495bb772f93f0477e4fd9e1fd93422754aa3fc7abee9' THEN
+        RAISE EXCEPTION 'cluster anchor rename replacement differs' USING ERRCODE='55000';
+    END IF;
+    EXECUTE replace(definition,marker||original||marker,quote_literal(replacement));
+END;
+$cluster_anchor$;
+-- +goose StatementEnd
+
 DROP FUNCTION pg_temp.kaname_registry_delivery_require_drain();
 -- +goose Down
 
@@ -107075,4 +107124,46 @@ SELECT pg_catalog.set_config('lock_timeout',
     pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);
 
 -- #1043 end source sections
+-- +goose StatementBegin
+DO $cluster_anchor$
+DECLARE
+    signature constant regprocedure := 'kaname.rename_cluster_anchor(text,text)'::regprocedure;
+    probe constant text := $probe$        -- Statement triggers run even for an UPDATE with no matching rows.
+        IF r.data_type = 'jsonb' THEN
+            EXECUTE format('SELECT EXISTS (SELECT FROM kaname.%I WHERE %I::text LIKE $1)', r.t, r.col)
+               INTO v_match USING '%' || p_old || '%';
+        ELSE
+            EXECUTE format('SELECT EXISTS (SELECT FROM kaname.%I WHERE %I IN ($1, $2))', r.t, r.col)
+               INTO v_match USING p_old, 'cluster:' || p_old;
+        END IF;
+        IF NOT v_match THEN CONTINUE; END IF;
+$probe$;
+    original text;
+    replacement text;
+    definition text;
+    marker text;
+BEGIN
+    SELECT p.prosrc, pg_get_functiondef(p.oid) INTO STRICT original, definition
+    FROM pg_proc p WHERE p.oid=signature AND p.proowner=current_user::regrole AND NOT p.prosecdef;
+    IF encode(sha256(convert_to(original,'UTF8')),'hex') IS DISTINCT FROM
+        'cbc68f7300118a299983495bb772f93f0477e4fd9e1fd93422754aa3fc7abee9' THEN
+        RAISE EXCEPTION 'cluster anchor rename predecessor differs' USING ERRCODE='55000';
+    END IF;
+    replacement := replace(original, $old$    v_match  boolean;
+$old$, '');
+    replacement := replace(replacement, $old$SELECT c.table_name AS t, c.column_name AS col, c.data_type
+$old$, $new$SELECT c.table_name AS t, c.column_name AS col
+$new$);
+    replacement := replace(replacement, probe, '');
+    marker := substring(left(definition,strpos(definition,original)-1) FROM '([$][[:alnum:]_]*[$])$');
+    IF marker IS NULL OR strpos(definition,marker||original||marker)=0 OR
+        encode(sha256(convert_to(replacement,'UTF8')),'hex') IS DISTINCT FROM
+        '500a40796682d44588d87b57f64bba50ecf6cdbb0baaff24c6bc3edd77585ce5' THEN
+        RAISE EXCEPTION 'cluster anchor rename replacement differs' USING ERRCODE='55000';
+    END IF;
+    EXECUTE replace(definition,marker||original||marker,quote_literal(replacement));
+END;
+$cluster_anchor$;
+-- +goose StatementEnd
+
 DROP FUNCTION pg_temp.kaname_registry_delivery_require_drain();
