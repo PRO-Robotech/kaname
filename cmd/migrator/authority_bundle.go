@@ -33,7 +33,7 @@ func newAuthorityBundleCmd(opts *rootOptions) *cobra.Command {
 		RunE: func(*cobra.Command, []string) error { return migratorcli.ErrNoCommand }}
 	root.AddCommand(newAddAccessLabelCmd(opts), newIssueInitialAccessLabelApplyCmd(opts))
 	root.AddCommand(newEnrollCredentialWritersCmd(opts), newEnrollUserUnblockCmd(opts),
-		newEnrollRoleGen1Cmd(opts), newEnrollProjectCreateGen1Cmd(opts))
+		newEnrollRoleGen1Cmd(opts), newEnrollProjectCreateGen1Cmd(opts), newEnrollServiceAccountWritersCmd(opts))
 	for _, action := range []string{"bootstrap", "stage", "activate", "verify", "stage-full", "activate-full", "verify-full", "close"} {
 		var dir string
 		var imageOnly bool

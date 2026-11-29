@@ -20,6 +20,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -63,14 +64,26 @@ func TestServiceAccountCreationEnrolledPublicOperation(t *testing.T) {
 		_, err := pool.Exec(r.ctx, install, r.role, seatName)
 		requireAccessDefinitionSQLState(t, err, "42501")
 	}
-	tx, err := r.admin.Begin(r.ctx)
-	require.NoError(t, err)
-	lifecycleRollback(t, tx)
-	_, err = tx.Exec(r.ctx, `SELECT kaname.authority_protocol_drain()`)
-	require.NoError(t, err)
-	_, err = tx.Exec(r.ctx, install, r.role, seatName)
-	require.NoError(t, err)
-	require.NoError(t, tx.Commit(r.ctx))
+	target := kanamepg.WriterEnrollment{Bundle: r.bundle, RuntimeRole: r.role, ExecutorRole: seatName}
+	t.Run("second installer failure rolls back SAKey", func(t *testing.T) {
+		quoted := pgx.Identifier{seatName}.Sanitize()
+		_, err := r.admin.Exec(r.ctx, "GRANT INSERT ON kaname.service_accounts TO "+quoted)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := r.admin.Exec(r.ctx, "REVOKE INSERT ON kaname.service_accounts FROM "+quoted)
+			require.NoError(t, err)
+		})
+		err = owner.EnrollServiceAccountWriters(r.ctx, seat, target, "")
+		require.ErrorContains(t, err, "install ServiceAccount.Create")
+		requireAccessDefinitionSQLState(t, err, "42501")
+		active, err := r.repo.SAKeyIssueAdmissionActive(r.ctx)
+		require.NoError(t, err)
+		require.False(t, active)
+		var pinInstalled bool
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.authority_sa_key_bootstrap_pin)`).Scan(&pinInstalled))
+		require.False(t, pinInstalled)
+	})
+	require.NoError(t, owner.EnrollServiceAccountWriters(r.ctx, seat, target, ""))
 	active, err := r.repo.ServiceAccountCreationActive(r.ctx)
 	require.NoError(t, err)
 	require.True(t, active)

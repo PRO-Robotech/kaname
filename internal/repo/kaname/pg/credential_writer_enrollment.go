@@ -47,6 +47,39 @@ func (r *Repository) EnrollCredentialWriters(ctx context.Context, executor *Repo
 func (r *Repository) withWriterEnrollment(ctx context.Context, executor *Repository, target WriterEnrollment,
 	install func(owner, seat *pgxpool.Conn, pair credentialWriterPair) error,
 ) error {
+	return r.withWriterEnrollmentConnections(ctx, executor, target, func(owner, seat *pgxpool.Conn) error {
+		var pair credentialWriterPair
+		if err := pgx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			if err := lockMetadataAuthority(ctx, tx); err != nil {
+				return err
+			}
+			var err error
+			pair, err = target.readPair(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if err := verifyCredentialEnrollmentEndpoint(ctx, tx, seat, pair.executor, target.ExecutorRole); err != nil {
+				return err
+			}
+			return target.verifyOwnerProfile(ctx, tx)
+		}); err != nil {
+			return fmt.Errorf("credential enrollment preflight: %w", err)
+		}
+		if !pair.bound {
+			if err := target.bootstrapPair(ctx, owner, pair); err != nil {
+				return fmt.Errorf("configure credential writer pair: %w", err)
+			}
+		}
+		if err := target.verifyExecutorPair(ctx, seat, pair); err != nil {
+			return fmt.Errorf("confirm credential writer pair after pair configuration: %w", err)
+		}
+		return install(owner, seat, pair)
+	})
+}
+
+func (r *Repository) withWriterEnrollmentConnections(ctx context.Context, executor *Repository, target WriterEnrollment,
+	enroll func(owner, seat *pgxpool.Conn) error,
+) error {
 	if r == nil || r.master == nil || executor == nil || executor.master == nil || r.master == executor.master ||
 		executor.slave != nil || !sameAuthorityEndpoint(r, executor) || target.Bundle.Validate() != nil ||
 		target.RuntimeRole == "" || target.ExecutorRole == "" || target.RuntimeRole == target.ExecutorRole ||
@@ -74,33 +107,7 @@ func (r *Repository) withWriterEnrollment(ctx context.Context, executor *Reposit
 		return errors.New("open credential executor connection")
 	}
 	defer seat.Release()
-
-	var pair credentialWriterPair
-	if err := pgx.BeginTxFunc(ctx, owner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := lockMetadataAuthority(ctx, tx); err != nil {
-			return err
-		}
-		var err error
-		pair, err = target.readPair(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := verifyCredentialEnrollmentEndpoint(ctx, tx, seat, pair.executor, target.ExecutorRole); err != nil {
-			return err
-		}
-		return target.verifyOwnerProfile(ctx, tx)
-	}); err != nil {
-		return fmt.Errorf("credential enrollment preflight: %w", err)
-	}
-	if !pair.bound {
-		if err := target.bootstrapPair(ctx, owner, pair); err != nil {
-			return fmt.Errorf("configure credential writer pair: %w", err)
-		}
-	}
-	if err := target.verifyExecutorPair(ctx, seat, pair); err != nil {
-		return fmt.Errorf("confirm credential writer pair after pair configuration: %w", err)
-	}
-	return install(owner, seat, pair)
+	return enroll(owner, seat)
 }
 
 func (target WriterEnrollment) installCredentialWriters(ctx context.Context, owner, seat *pgxpool.Conn, pair credentialWriterPair) error {

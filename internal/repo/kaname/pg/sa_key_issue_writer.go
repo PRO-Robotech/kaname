@@ -98,27 +98,25 @@ func verifySAKeyIssueWriter(ctx context.Context, role *RolePolicyWriters, revisi
 		if err := lockMetadataAuthority(ctx, tx); err != nil {
 			return err
 		}
-		var trusted bool
-		if err := tx.QueryRow(ctx, saKeyIssueReadinessSQL).Scan(&trusted); err != nil {
-			return err
-		}
-		if !trusted {
-			return fmt.Errorf("SA key readiness command is not confirmed: %w", kaname.ErrSemanticIdentityUnavailable)
-		}
-		id := role.policy.bundle.Identity()
-		if err := tx.QueryRow(ctx, `SELECT kaname.authority_sa_key_issue_ready_v1($1::oid,$2,$3,$4,$5,$6,$7)`,
-			role.runtimeOID, role.runtimeName, id.ModelID, id.CatalogID, id.ProjectorVersion, revision, digest).Scan(&trusted); err != nil {
-			return err
-		}
-		if !trusted {
-			return fmt.Errorf("SA key enrollment or physical guards are not confirmed: %w", kaname.ErrSemanticIdentityUnavailable)
-		}
-		return nil
+		return verifySAKeyIssueAdmission(ctx, tx, role.runtimeOID, role.runtimeName, role.policy.bundle, revision, digest)
 	})
 	if err != nil {
 		return nil, errors.Join(kaname.ErrSemanticIdentityUnavailable, err)
 	}
 	return &SAKeyIssueWriter{login: role, revision: revision, digest: digest}, nil
+}
+
+func verifySAKeyIssueAdmission(ctx context.Context, tx pgx.Tx, runtimeOID uint32, runtimeName string, bundle *granteffect.Bundle, revision int64, digest string) error {
+	if err := requireCredentialWriterProof(ctx, tx, saKeyIssueReadinessSQL); err != nil {
+		return fmt.Errorf("SA key readiness command is not confirmed: %w", err)
+	}
+	id := bundle.Identity()
+	const query = `SELECT kaname.authority_sa_key_issue_ready_v1($1::oid,$2,$3,$4,$5,$6,$7)`
+	if err := requireCredentialWriterProof(ctx, tx, query, runtimeOID, runtimeName,
+		id.ModelID, id.CatalogID, id.ProjectorVersion, revision, digest); err != nil {
+		return fmt.Errorf("SA key enrollment or physical guards are not confirmed: %w", err)
+	}
+	return nil
 }
 
 type saKeyIssueTrust struct {

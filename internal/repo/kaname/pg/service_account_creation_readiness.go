@@ -85,26 +85,19 @@ func (p *RolePolicyWriters) verifyServiceAccountCreation(ctx context.Context) (*
 		if err := lockMetadataAuthority(ctx, tx); err != nil {
 			return err
 		}
-		var trusted bool
-		if err := tx.QueryRow(ctx, serviceAccountCreationReadinessSQL).Scan(&trusted); err != nil {
-			return err
-		}
-		if !trusted {
-			return kaname.ErrSemanticIdentityUnavailable
-		}
-		var ready bool
-		if err := tx.QueryRow(ctx, `SELECT kaname.authority_sa_create_ready_v1($1::oid,$2::text)`, p.runtimeOID, p.runtimeName).Scan(&ready); err != nil {
-			return err
-		}
-		if !ready {
-			return kaname.ErrSemanticIdentityUnavailable
-		}
-		return nil
+		return verifyServiceAccountCreationAdmission(ctx, tx, p.runtimeOID, p.runtimeName)
 	})
 	if err != nil {
 		return nil, errors.Join(kaname.ErrSemanticIdentityUnavailable, err)
 	}
 	return &enrolledServiceAccountCreation{login: p}, nil
+}
+
+func verifyServiceAccountCreationAdmission(ctx context.Context, tx pgx.Tx, runtimeOID uint32, runtimeName string) error {
+	if err := requireCredentialWriterProof(ctx, tx, serviceAccountCreationReadinessSQL); err != nil {
+		return err
+	}
+	return requireCredentialWriterProof(ctx, tx, `SELECT kaname.authority_sa_create_ready_v1($1::oid,$2::text)`, runtimeOID, runtimeName)
 }
 
 // Pin the SQL verifier before calling it. It in turn validates the enrolled

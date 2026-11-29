@@ -45,6 +45,7 @@ func TestAuthorityBundleCommandRequiresExplicitActionAndDelivery(t *testing.T) {
 		{[]string{"authority-bundle", "enroll-credential-writers", "--full", "--image-only", "--expected-revision", "2"}, "--expected-revision"},
 		{[]string{"authority-bundle", "enroll-credential-writers", "--full", "--image-only", "--runtime-role", "runtime", "--executor-role", "runtime"}, "разные существующие LOGIN"},
 		{[]string{"authority-bundle", "enroll-credential-writers", "--gen1", "--image-only", "--runtime-role", "runtime", "--executor-role", "executor", "--executor-dsn-from-env", "EXECUTOR_DSN"}, "bogus"},
+		{[]string{"authority-bundle", serviceAccountWriterEnrollmentAction, "--full", "--publication", "--runtime-role", "runtime", "--executor-role", "executor", "--executor-dsn-from-env", "EXECUTOR_DSN", "--bootstrap-pem-sha256=invalid"}, "--bootstrap-pem-sha256 принимает"},
 		{[]string{"authority-bundle", "enroll-project-create-gen1"}, "укажите профиль --gen1"},
 		{[]string{"authority-bundle", "enroll-project-create-gen1", "--full", "--image-only"}, "unknown flag: --full"},
 		{[]string{"authority-bundle", "enroll-project-create-gen1", "--gen1", "--publication"}, "unknown flag: --publication"},

@@ -29,10 +29,11 @@ const credentialWriterEnrollmentAction = "enroll-credential-writers" // #nosec G
 const userUnblockEnrollmentAction = "enroll-user-unblock"
 const roleGen1EnrollmentAction = "enroll-role-gen1"
 const projectCreateGen1EnrollmentAction = "enroll-project-create-gen1"
+const serviceAccountWriterEnrollmentAction = "enroll-service-account-writers"
 
 var (
 	credentialExecutorDSNEnvName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z_0-9]*$`)
-	credentialCatalogID          = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	enrollmentSHA256             = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	credentialPublicationDigest  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 
@@ -89,9 +90,32 @@ func newEnrollProjectCreateGen1Cmd(opts *rootOptions) *cobra.Command {
 	})
 }
 
+func newEnrollServiceAccountWritersCmd(opts *rootOptions) *cobra.Command {
+	var bootstrapPEMSHA256 string
+	cmd := newWriterEnrollmentCmd(opts, writerEnrollmentCommand{
+		action: serviceAccountWriterEnrollmentAction,
+		short:  "Установить подписанные ServiceAccount.Create и SAKey.Issue для действующего bundle",
+		long: "Владелец миграций устанавливает обе команды за одну транзакцию для уже назначенной пары LOGIN. " +
+			"Доступность проверяется через отдельное подключение executor. " +
+			"Без нового SHA-256 сохраняется уже настроенный verifier bootstrap.",
+		validate: func(cmd *cobra.Command) error {
+			if cmd.Flags().Changed("bootstrap-pem-sha256") && !enrollmentSHA256.MatchString(bootstrapPEMSHA256) {
+				return errors.New("--bootstrap-pem-sha256 принимает 64 строчных шестнадцатеричных символа SHA-256 публичного PEM")
+			}
+			return nil
+		},
+		install: func(owner *kanamepg.Repository, ctx context.Context, executor *kanamepg.Repository, target kanamepg.WriterEnrollment) error {
+			return owner.EnrollServiceAccountWriters(ctx, executor, target, bootstrapPEMSHA256)
+		},
+	})
+	cmd.Flags().StringVar(&bootstrapPEMSHA256, "bootstrap-pem-sha256", "", "SHA-256 от точных байтов публичного PEM bootstrap verifier")
+	return cmd
+}
+
 type writerEnrollmentCommand struct {
 	action, short, long string
 	gen1Only            bool
+	validate            func(*cobra.Command) error
 	install             func(*kanamepg.Repository, context.Context, *kanamepg.Repository, kanamepg.WriterEnrollment) error
 }
 
@@ -108,6 +132,11 @@ func newWriterEnrollmentCmd(opts *rootOptions, spec writerEnrollmentCommand) *co
 			}
 			if err := selected.validate(); err != nil {
 				return err
+			}
+			if spec.validate != nil {
+				if err := spec.validate(cmd); err != nil {
+					return err
+				}
 			}
 			ownerDSN, err := validatedMigrationDSN(opts)
 			if err != nil {
@@ -189,7 +218,7 @@ func (selected writerEnrollmentOptions) validate() error {
 		(selected.expectedDigest != "" && !credentialPublicationDigest.MatchString(selected.expectedDigest)) {
 		return errors.New("--expected-revision и --expected-digest принимают номер и SHA-256 digest редакции --publication")
 	}
-	if selected.expectedCatalog != "" && !credentialCatalogID.MatchString(selected.expectedCatalog) {
+	if selected.expectedCatalog != "" && !enrollmentSHA256.MatchString(selected.expectedCatalog) {
 		return errors.New("--expected-catalog принимает SHA-256 идентификатор каталога")
 	}
 	if strings.TrimSpace(selected.runtimeRole) == "" || strings.TrimSpace(selected.executorRole) == "" || selected.runtimeRole == selected.executorRole {
