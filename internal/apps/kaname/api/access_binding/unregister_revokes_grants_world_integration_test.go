@@ -932,18 +932,11 @@ func TestUnregistrationLookupUsesIndexes(t *testing.T) {
 	// Набор субъектов каждой выдачи — копия набора шаблона в ТОЙ ЖЕ инструкции:
 	// выдача без строки набора к фиксации не допускается (миграция 20261018214804),
 	// пара выдачи обязана быть в её наборе (миграция 20261019194800).
-	// Посев не является замером bulk-записи: каждая инструкция сохраняет прежний
-	// statement_timeout, а все 5000 выдач и их субъекты фиксируются одной TX.
-	seedTx, err := w.pool.Begin(w.ctx)
-	require.NoError(t, err)
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), 5*time.Second)
-		defer cancel()
-		_ = seedTx.Rollback(cleanup)
-	}()
+	// Каждая порция фиксирует выдачи вместе с субъектами и освобождает
+	// транзакционные блокировки именованных целей до следующей порции.
 	for lo := 1; lo <= 5000; lo += 250 {
 		hi := lo + 249
-		_, err = seedTx.Exec(w.ctx,
+		_, err := w.pool.Exec(w.ctx,
 			`WITH vol AS (
 			   INSERT INTO kaname.access_bindings
 			   SELECT (jsonb_populate_record(NULL::kaname.access_bindings, to_jsonb(b) || jsonb_build_object(
@@ -961,7 +954,6 @@ func TestUnregistrationLookupUsesIndexes(t *testing.T) {
 			pcrRegTgt, tmpl, lo, hi)
 		require.NoError(t, err, "п.10: объём выдач, порция %d–%d", lo, hi)
 	}
-	require.NoError(t, seedTx.Commit(w.ctx), "п.10: единая фиксация 5000 выдач с субъектами")
 
 	// До статистики доказываем точный объём, полный payload исходной JSONB-копии
 	// и равенство наборов субъектов каждой копии шаблону, включая ordinal.
@@ -996,7 +988,7 @@ func TestUnregistrationLookupUsesIndexes(t *testing.T) {
 	require.Positive(t, templateSubjects, "п.10: непустой набор субъектов шаблона")
 	require.Equal(t, 5000*templateSubjects, volumeSubjects, "п.10: набор субъектов каждой из 5000 выдач")
 	require.Zero(t, subjectDifferences, "п.10: нет потерь, замен и лишних строк набора")
-	_, err = w.pool.Exec(w.ctx, `ANALYZE kaname.access_bindings`)
+	_, err := w.pool.Exec(w.ctx, `ANALYZE kaname.access_bindings`)
 	require.NoError(t, err, "п.10: статистика выдач")
 	explain("выдачи по ключу", "access_bindings_target_resources_live_idx", kanamepg.BindingsNamingKeySQL, pcrRegTgt, pcrX)
 	explain("правила по ключу", "role_rule_selectors_resource_names_idx", kanamepg.RolesNamingKeySQL, pcrRegTgt, pcrX)
