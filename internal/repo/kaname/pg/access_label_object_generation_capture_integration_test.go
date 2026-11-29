@@ -109,10 +109,16 @@ JOIN kaname.authority_access_label_dirty_root r USING(root_type,root_id)`, r.a)
 	require.Empty(t, missing.Roots)
 	require.Equal(t, 2, missing.Reads)
 	require.JSONEq(t, `{"root_type":"iam.project","root_id":"capture-missing","state":null}`, string(missing.DirectRoot))
-	ordinary, _ := capture("iam_user", "capture-missing", 0, 1)
+	ordinary, _ := capture("cluster", "capture-missing", 0, 1)
 	require.Empty(t, ordinary.Roots)
 	require.Equal(t, 1, ordinary.Reads)
 	require.Equal(t, "null", string(ordinary.DirectRoot))
+
+	user, _ := capture("iam_user", "capture-missing", 0, 2)
+	require.Empty(t, user.Roots)
+	require.Empty(t, user.OutputStates)
+	require.Equal(t, 2, user.Reads)
+	require.JSONEq(t, `{"root_type":"iam.user","root_id":"capture-missing","state":null}`, string(user.DirectRoot))
 
 	// Смена физической версии при прежнем логическом значении видна в снимке.
 	_, err = tx.Exec(r.ctx, `UPDATE kaname.authority_access_label_dirty_fact SET subject=subject
@@ -137,6 +143,7 @@ JOIN kaname.authority_access_label_dirty_root r USING(root_type,root_id)`, r.a)
 		{"fact-sentinel", "project", "capture-output", 6, 7, "54000"},
 		{"root-sentinel", "project", "capture-output", 9, 7, "54000"},
 		{"read-limit", "project", "capture-output", 10, 6, "54000"},
+		{"user-direct-root-read-limit", "iam_user", "capture-missing", 0, 1, "54000"},
 		{"invalid-budget", "project", "capture-output", -1, 7, "54000"},
 		{"dotted-type", "iam.project", "capture-output", 10, 7, "42501"},
 		{"unknown-model", "capture_unknown_model", "capture-missing", 0, 2, "42501"},
