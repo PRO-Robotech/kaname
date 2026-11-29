@@ -26,6 +26,7 @@ import (
 // grouped coordinate query. Its only custom callee is inside a string.
 const ppNamedGuardDigest = "8931f3650f4fd5acb34b92b587362348bd6a3f2e97671468f875d87ba1560ab9"
 const ppNamedGuardSignature = "kaname._authority_binding_named_target_changed_v1()"
+const ppNamedCoordinatesSignature = "kaname._authority_binding_target_coordinates_v1(p_target jsonb)"
 
 const (
 	ppWithdrawalStorageSignature = "kaname._authority_unregister_role_storage_v1(p_create boolean)"
@@ -57,7 +58,7 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		definer, ownerOnly                      bool
 	}{
 		{ppNamedGuardSignature, ppNamedGuardDigest, "plpgsql", "v", true, false},
-		{"kaname._authority_binding_target_coordinates_v1(jsonb)", "f1811fdaf40a990231f3ada3ab41e1088b1dd9b500413685b0b2f24d3e15754e", "sql", "i", false, false},
+		{ppNamedCoordinatesSignature, "f1811fdaf40a990231f3ada3ab41e1088b1dd9b500413685b0b2f24d3e15754e", "sql", "i", false, false},
 		// Общий триггер свежести из 20261128004000 и триггер неизменяемости из 20261130085000.
 		{"kaname._authority_metadata_access_label_freshness_v1()", "63c255a81eb0a63397307671b06f1279a493899018ce54bc924fc19bbf35c5c6", "plpgsql", "v", false, false},
 		{"kaname.access_labels_immutable_v1()", "59ed716e9e2130b0494b5712978833c5696101b832e33b0d7ab5e020ac93cea4", "plpgsql", "v", false, false},
@@ -566,7 +567,7 @@ func TestPermanentProjectCommand_TriggerCallGraphLexicalCensus(t *testing.T) {
 		body, _, ok := strings.Cut(definition, "$changed$;")
 		require.True(t, ok)
 		guard := ppTriggerFunction{name: "_authority_binding_named_target_changed_v1", body: body, language: "plpgsql", signature: ppNamedGuardSignature}
-		callee := ppTriggerFunction{name: "_authority_binding_target_coordinates_v1", body: "SELECT 1", language: "sql", signature: "kaname._authority_binding_target_coordinates_v1(p_target jsonb)"}
+		callee := ppTriggerFunction{name: "_authority_binding_target_coordinates_v1", body: "SELECT 1", language: "sql", signature: ppNamedCoordinatesSignature}
 		verify := func(g, c ppTriggerFunction) []string {
 			return ppTriggerGraphCensus(map[uint32]ppTriggerFunction{1: g, 2: c}, []ppTriggerRoot{{oid: 1, label: "named_trigger"}})
 		}

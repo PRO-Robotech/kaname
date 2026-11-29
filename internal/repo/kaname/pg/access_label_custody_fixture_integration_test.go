@@ -207,18 +207,84 @@ func TestResourceCustodyMigrationKeepsFunctionsPrivate(t *testing.T) {
 		"kaname._authority_metadata_access_label_origin_v1(text,text)",
 		"kaname._authority_metadata_access_label_carry_v1(text,text,jsonb,integer,integer)",
 		"kaname._authority_metadata_access_label_freshness_v1()",
-		"kaname.authority_metadata_access_label_write_v1(text,text)",
 	} {
-		var ownerCanExecute, runtimeCanExecute bool
-		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT has_function_privilege($1::regprocedure, 'EXECUTE')`, signature).Scan(&ownerCanExecute))
+		var ownerMatches, ownerCanExecute, ownerOnly, runtimeCanExecute bool
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+ p.proowner=(SELECT relowner FROM pg_catalog.pg_class WHERE oid='kaname.authority_writer_protocol'::regclass),
+ pg_catalog.has_function_privilege(p.proowner,p.oid,'EXECUTE'),
+ NOT EXISTS(SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+  WHERE a.grantee<>p.proowner)
+ FROM pg_catalog.pg_proc p WHERE p.oid=$1::regprocedure`, signature).
+			Scan(&ownerMatches, &ownerCanExecute, &ownerOnly))
+		require.True(t, ownerMatches, signature)
 		require.True(t, ownerCanExecute, signature)
+		require.True(t, ownerOnly, signature)
 		require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT has_function_privilege($1::regprocedure, 'EXECUTE')`, signature).Scan(&runtimeCanExecute))
 		require.False(t, runtimeCanExecute, signature)
 	}
-	var guardActive, writeTriggerInstalled bool
-	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname.authority_access_label_storage_valid_v1(),
- EXISTS(SELECT 1 FROM pg_catalog.pg_trigger t
- WHERE t.tgfoid='kaname._authority_metadata_access_label_freshness_v1()'::regprocedure)`).Scan(&guardActive, &writeTriggerInstalled))
+
+	t.Run("signed_write_export", func(t *testing.T) {
+		const signature = "kaname.authority_metadata_access_label_write_v1(text,text)"
+		reader := metadataActualReadbackLogin(t, r)
+		var ownerMatches, modeMatches, pathMatches bool
+		var runtimeGrants, exactRuntimeGrants, publicGrants int
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+ p.proowner=(SELECT relowner FROM pg_catalog.pg_class WHERE oid='kaname.authority_writer_protocol'::regclass),
+ p.prosecdef AND p.provolatile='v' AND l.lanname='plpgsql',
+ p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']::text[],
+ acl.runtime_grants,acl.exact_runtime_grants,acl.public_grants
+ FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+ CROSS JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE a.grantee=$2::regrole) AS runtime_grants,
+   count(*) FILTER (WHERE a.grantee=$2::regrole AND a.grantor=p.proowner
+    AND a.privilege_type='EXECUTE' AND NOT a.is_grantable) AS exact_runtime_grants,
+   count(*) FILTER (WHERE a.grantee=0) AS public_grants
+  FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+ ) acl WHERE p.oid=$1::regprocedure`, signature, r.role).
+			Scan(&ownerMatches, &modeMatches, &pathMatches, &runtimeGrants, &exactRuntimeGrants, &publicGrants))
+		require.True(t, ownerMatches, signature)
+		require.True(t, modeMatches, signature)
+		require.True(t, pathMatches, signature)
+		require.Equal(t, 1, runtimeGrants, signature)
+		require.Equal(t, 1, exactRuntimeGrants, signature)
+		require.Zero(t, publicGrants, signature)
+
+		const executePrivilege = `SELECT pg_catalog.has_function_privilege($1::regprocedure,'EXECUTE')`
+		var runtimeCanExecute, readerCanExecute bool
+		require.NoError(t, r.runtime.QueryRow(r.ctx, executePrivilege, signature).Scan(&runtimeCanExecute))
+		require.True(t, runtimeCanExecute, signature)
+		require.NoError(t, reader.QueryRow(r.ctx, executePrivilege, signature).Scan(&readerCanExecute))
+		require.False(t, readerCanExecute, signature)
+
+		before := metadataActualDurableSnapshot(t, r)
+		_, err := r.runtime.Exec(r.ctx, `SELECT kaname.authority_metadata_access_label_write_v1('account',$1)`, r.a)
+		var dbErr *pgconn.PgError
+		require.ErrorAs(t, err, &dbErr)
+		require.Equal(t, "42501", dbErr.Code, "direct invocation without a signed program")
+		require.JSONEq(t, before, metadataActualDurableSnapshot(t, r))
+	})
+
+	var guardActive bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname.authority_access_label_storage_valid_v1()`).Scan(&guardActive))
 	require.True(t, guardActive)
-	require.False(t, writeTriggerInstalled, "Пока переход не подключён к подтверждённой записи")
+	var sharedTargets, userTargets []string
+	var triggerShapeMatches bool
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+ array_agg(n.nspname||'.'||c.relname ORDER BY n.nspname COLLATE "C",c.relname COLLATE "C")
+  FILTER (WHERE t.tgfoid='kaname._authority_metadata_access_label_freshness_v1()'::regprocedure),
+ array_agg(n.nspname||'.'||c.relname ORDER BY n.nspname COLLATE "C",c.relname COLLATE "C")
+  FILTER (WHERE t.tgfoid='kaname._authority_metadata_user_access_label_freshness_v1()'::regprocedure),
+ coalesce(bool_and(t.tgname='access_labels_000_commit_freshness'
+  AND t.tgtype=17 AND t.tgenabled='O' AND NOT t.tgisinternal AND t.tgnargs=0 AND t.tgattr=''::int2vector
+  AND t.tgconstraint=0 AND NOT t.tgdeferrable AND NOT t.tginitdeferred AND t.tgoldtable IS NULL AND t.tgnewtable IS NULL
+  AND pg_catalog.pg_get_triggerdef(t.oid) LIKE '% WHEN ((old.access_labels IS DISTINCT FROM new.access_labels)) EXECUTE FUNCTION %'),false)
+ FROM pg_catalog.pg_trigger t
+ JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+ JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+ WHERE t.tgfoid IN ('kaname._authority_metadata_access_label_freshness_v1()'::regprocedure,
+  'kaname._authority_metadata_user_access_label_freshness_v1()'::regprocedure)`).
+		Scan(&sharedTargets, &userTargets, &triggerShapeMatches))
+	require.Equal(t, []string{"kaname.accounts", "kaname.groups", "kaname.projects", "kaname.resource_mirror", "kaname.service_accounts"}, sharedTargets)
+	require.Equal(t, []string{"kaname.users"}, userTargets)
+	require.True(t, triggerShapeMatches, "freshness callbacks run after each row's access labels change")
 }
