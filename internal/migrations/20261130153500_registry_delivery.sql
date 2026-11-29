@@ -76472,6 +76472,220 @@ $repin$;
 -- +goose StatementEnd
 
 
+-- #1043 owner module seed approvals
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_actions_valid_v1(p_actions jsonb) RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $actions$
+DECLARE
+    action jsonb;
+    fields text[];
+    expected text[];
+    field text;
+BEGIN
+    IF jsonb_typeof(p_actions) IS DISTINCT FROM 'array' THEN
+        RETURN false;
+    END IF;
+    FOR action IN SELECT value FROM jsonb_array_elements(p_actions) LOOP
+        IF jsonb_typeof(action) IS DISTINCT FROM 'object' THEN
+            RETURN false;
+        END IF;
+        expected:=CASE action->>'kind'
+            WHEN 'upsert_service_account' THEN ARRAY['account','description','kind','name']
+            WHEN 'upsert_group' THEN ARRAY['account','description','kind','name']
+            WHEN 'join_group' THEN ARRAY['group_account','group_name','kind','sa_account','sa_name']
+            WHEN 'grant_role' THEN ARRAY['kind','role_id','scope_id','scope_kind','subject_account','subject_kind','subject_name']
+            WHEN 'grant_relation' THEN ARRAY['granted_relation','kind','scope_id','scope_kind','subject_account','subject_kind','subject_name']
+        END;
+        SELECT array_agg(key ORDER BY key COLLATE "C") INTO fields FROM jsonb_object_keys(action) a(key);
+        IF expected IS NULL OR fields IS DISTINCT FROM expected THEN
+            RETURN false;
+        END IF;
+        FOREACH field IN ARRAY expected LOOP
+            IF jsonb_typeof(action->field) IS DISTINCT FROM 'string'
+                OR action->>field !~ '[^[:space:]]' THEN
+                RETURN false;
+            END IF;
+        END LOOP;
+        IF action->>'kind' IN ('grant_role','grant_relation')
+            AND (action->>'scope_kind' NOT IN ('cluster','account','project')
+                OR action->>'subject_kind' NOT IN ('group','serviceAccount')) THEN
+            RETURN false;
+        END IF;
+    END LOOP;
+    RETURN true;
+END;
+$actions$;
+-- +goose StatementEnd
+
+CREATE TABLE kaname.authority_module_seed_approval (
+    approval_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    module text COLLATE "C" NOT NULL CHECK (module ~ '^[a-z][a-z0-9-]*$'),
+    selection text COLLATE "C" NOT NULL CHECK (selection='delivered' OR (selection='image-own' AND module='iam')),
+    document_revision bigint CHECK (document_revision>0),
+    document_digest text COLLATE "C" NOT NULL CHECK (document_digest ~ '^sha256:[0-9a-f]{64}$'),
+    raw_digest text COLLATE "C" NOT NULL CHECK (raw_digest ~ '^sha256:[0-9a-f]{64}$'),
+    effect_digest text COLLATE "C" NOT NULL CHECK (effect_digest ~ '^sha256:[0-9a-f]{64}$'),
+    actions jsonb NOT NULL CHECK (kaname._authority_module_seed_actions_valid_v1(actions)),
+    -- The insert guard consumes the exact compiler wire. Only JSONB is stored.
+    action_wire bytea CHECK (action_wire IS NULL),
+    writer_contract integer NOT NULL CHECK (writer_contract IN (1,2)),
+    model_id text COLLATE "C" NOT NULL CHECK (model_id ~ '^[0-9a-f]{64}$'),
+    catalog_id text COLLATE "C" NOT NULL CHECK (catalog_id ~ '^[0-9a-f]{64}$'),
+    projector_version text COLLATE "C" NOT NULL CHECK (projector_version<>''),
+    publication_revision bigint,
+    publication_digest text COLLATE "C",
+    CONSTRAINT authority_module_seed_approval_publication CHECK (
+        (publication_revision IS NULL AND publication_digest IS NULL)
+        OR (writer_contract=2 AND publication_revision IS NOT NULL AND publication_revision>0
+            AND publication_digest IS NOT NULL AND publication_digest='sha256:'||model_id)),
+    CONSTRAINT authority_module_seed_approval_document UNIQUE NULLS NOT DISTINCT
+        (module,selection,document_digest,raw_digest,writer_contract,model_id,catalog_id,projector_version,
+         document_revision,publication_revision,publication_digest)
+);
+
+ALTER TABLE kaname.authority_module_seed_approval
+    ALTER COLUMN document_digest SET STATISTICS 0,
+    ALTER COLUMN raw_digest SET STATISTICS 0,
+    ALTER COLUMN effect_digest SET STATISTICS 0,
+    ALTER COLUMN publication_digest SET STATISTICS 0,
+    ALTER COLUMN actions SET STATISTICS 0,
+    ALTER COLUMN action_wire SET STATISTICS 0;
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_module_seed_approval_guard_v1() RETURNS trigger
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $guard$
+DECLARE
+    action_text text;
+BEGIN
+    IF TG_OP<>'INSERT' THEN
+        RAISE EXCEPTION 'module seed approvals are immutable' USING ERRCODE='23001';
+    END IF;
+    IF current_user IS DISTINCT FROM session_user OR current_setting('role')<>'none'
+        OR current_setting('session_replication_role')<>'origin' OR pg_trigger_depth()<>1
+        OR NOT EXISTS (SELECT FROM pg_catalog.pg_roles r WHERE r.rolname=session_user AND r.rolcanlogin) THEN
+        RAISE EXCEPTION 'module seed approval requires the migration owner LOGIN' USING ERRCODE='42501';
+    END IF;
+    PERFORM kaname.authority_protocol_require_drain();
+    -- Use the publication locks and order of the bound authority lifecycle.
+    LOCK TABLE ONLY kaname.publication_model_revision, ONLY kaname.authority_publication_activation IN SHARE MODE;
+    -- This existing profile verifies lifecycle state and publication identity only.
+    IF NOT EXISTS (
+        SELECT FROM ONLY kaname.authority_writer_contract c
+        WHERE c.singleton AND (c.required_contract,c.staged_contract)=(NEW.writer_contract,NEW.writer_contract)
+    ) OR kaname._authority_full_contract_storage_v3() IS DISTINCT FROM true
+      OR kaname._authority_user_unblock_enrollment_profile_v1(
+        NEW.model_id,NEW.catalog_id,NEW.projector_version,
+        coalesce(NEW.publication_revision,0),coalesce(NEW.publication_digest,'')) IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'module seed approval authority identity unavailable' USING ERRCODE='P1036';
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM ONLY kaname.catalog_module m WHERE m.module=NEW.module AND m.live
+        AND (NEW.selection='image-own' OR (
+            m.applied_revision IS NOT DISTINCT FROM NEW.document_revision
+            AND (NEW.document_revision IS NULL OR NEW.publication_revision IS NOT NULL
+                OR m.applied_digest=NEW.document_digest)))
+    ) THEN
+        RAISE EXCEPTION 'module seed approval document edition is unavailable' USING ERRCODE='P1036';
+    END IF;
+    IF NEW.action_wire IS NULL OR NEW.actions IS NOT NULL OR NEW.effect_digest IS DISTINCT FROM
+        'sha256:'||encode(sha256(convert_to('kaname/module-seed/effect/v1','UTF8')||decode('00','hex')||
+            convert_to(NEW.module,'UTF8')||decode('00','hex')||NEW.action_wire),'hex') THEN
+        RAISE EXCEPTION 'module seed approval effect fingerprint differs' USING ERRCODE='22023';
+    END IF;
+    action_text:=convert_from(NEW.action_wire,'UTF8');
+    IF NOT (action_text IS JSON ARRAY WITH UNIQUE KEYS) THEN
+        RAISE EXCEPTION 'module seed approval actions must be a JSON array with unique object keys' USING ERRCODE='22023';
+    END IF;
+    NEW.actions:=action_text::jsonb;
+    NEW.action_wire:=NULL;
+    RETURN NEW;
+END;
+$guard$;
+-- +goose StatementEnd
+
+CREATE TRIGGER authority_module_seed_approval_insert BEFORE INSERT ON kaname.authority_module_seed_approval
+FOR EACH ROW EXECUTE FUNCTION kaname._authority_module_seed_approval_guard_v1();
+CREATE TRIGGER authority_module_seed_approval_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON kaname.authority_module_seed_approval
+FOR EACH STATEMENT EXECUTE FUNCTION kaname._authority_module_seed_approval_guard_v1();
+ALTER TABLE kaname.authority_module_seed_approval ENABLE ALWAYS TRIGGER authority_module_seed_approval_insert;
+ALTER TABLE kaname.authority_module_seed_approval ENABLE ALWAYS TRIGGER authority_module_seed_approval_immutable;
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname.authority_module_seed_approval_stage_v1(
+    p_module text,p_selection text,p_document_revision bigint,p_document_digest text,p_raw_digest text,
+    p_effect_digest text,p_action_wire bytea,p_writer_contract integer,p_model text,p_catalog text,p_projector text,
+    p_publication_revision bigint,p_publication_digest text
+) RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $stage$
+DECLARE
+    approved kaname.authority_module_seed_approval%ROWTYPE;
+    wanted_publication_revision bigint:=nullif(p_publication_revision,0);
+    wanted_publication_digest text:=nullif(p_publication_digest,'');
+BEGIN
+    PERFORM kaname.authority_protocol_require_drain();
+    IF p_publication_revision IS NULL OR p_publication_digest IS NULL THEN
+        RAISE EXCEPTION 'module seed approval publication coordinate is incomplete' USING ERRCODE='22023';
+    END IF;
+    -- BEFORE INSERT rechecks the true LOGIN and generation even on conflict.
+    INSERT INTO kaname.authority_module_seed_approval
+        (module,selection,document_revision,document_digest,raw_digest,effect_digest,action_wire,
+         writer_contract,model_id,catalog_id,projector_version,publication_revision,publication_digest)
+    VALUES (p_module,p_selection,p_document_revision,p_document_digest,p_raw_digest,p_effect_digest,p_action_wire,
+            p_writer_contract,p_model,p_catalog,p_projector,wanted_publication_revision,wanted_publication_digest)
+    ON CONFLICT ON CONSTRAINT authority_module_seed_approval_document DO NOTHING
+    RETURNING * INTO approved;
+    IF FOUND THEN
+        RETURN approved.approval_id;
+    END IF;
+
+    SELECT a.* INTO STRICT approved FROM ONLY kaname.authority_module_seed_approval a
+    WHERE a.module=p_module AND a.selection=p_selection
+        AND a.document_digest=p_document_digest AND a.raw_digest=p_raw_digest
+        AND a.writer_contract=p_writer_contract AND a.model_id=p_model AND a.catalog_id=p_catalog
+        AND a.projector_version=p_projector AND a.document_revision IS NOT DISTINCT FROM p_document_revision
+        AND a.publication_revision IS NOT DISTINCT FROM wanted_publication_revision
+        AND a.publication_digest IS NOT DISTINCT FROM wanted_publication_digest;
+    IF approved.effect_digest IS DISTINCT FROM p_effect_digest
+        OR approved.actions IS DISTINCT FROM convert_from(p_action_wire,'UTF8')::jsonb THEN
+        RAISE EXCEPTION 'module seed approval conflicts with its immutable plan' USING ERRCODE='P1043';
+    END IF;
+    RETURN approved.approval_id;
+END;
+$stage$;
+-- +goose StatementEnd
+
+REVOKE ALL ON TABLE kaname.authority_module_seed_approval FROM PUBLIC;
+REVOKE ALL ON FUNCTION kaname._authority_module_seed_actions_valid_v1(jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kaname._authority_module_seed_approval_guard_v1() FROM PUBLIC;
+REVOKE ALL ON FUNCTION kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text) FROM PUBLIC;
+
+-- +goose StatementBegin
+DO $acl$
+DECLARE
+    entry record;
+BEGIN
+    FOR entry IN
+        SELECT 'TABLE' object_type,c.oid::regclass::text object_name,r.rolname
+        FROM pg_catalog.pg_class c CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a
+        JOIN pg_catalog.pg_roles r ON r.oid=a.grantee
+        WHERE c.oid='kaname.authority_module_seed_approval'::regclass AND a.grantee<>c.relowner
+        UNION
+        SELECT 'FUNCTION',p.oid::regprocedure::text,r.rolname
+        FROM pg_catalog.pg_proc p CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a
+        JOIN pg_catalog.pg_roles r ON r.oid=a.grantee
+        WHERE p.oid IN ('kaname._authority_module_seed_actions_valid_v1(jsonb)'::regprocedure,
+                        'kaname._authority_module_seed_approval_guard_v1()'::regprocedure,
+                        'kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)'::regprocedure)
+            AND a.grantee<>p.proowner
+    LOOP
+        EXECUTE format('REVOKE ALL ON %s %s FROM %I',entry.object_type,entry.object_name,entry.rolname);
+    END LOOP;
+END;
+$acl$;
+-- +goose StatementEnd
+
 -- #1043 restore migration settings
 SELECT pg_catalog.set_config('check_function_bodies',
     pg_catalog.current_setting('kaname.registry_delivery_original_check_function_bodies'), true);
@@ -76520,6 +76734,15 @@ REVOKE ALL ON FUNCTION pg_temp.kaname_registry_delivery_require_drain() FROM PUB
 
 SELECT pg_catalog.set_config('lock_timeout',
     pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);
+
+-- #1043 owner module seed approvals
+SELECT kaname.authority_protocol_require_owner();
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+
+DROP FUNCTION kaname.authority_module_seed_approval_stage_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text);
+DROP TABLE kaname.authority_module_seed_approval;
+DROP FUNCTION kaname._authority_module_seed_approval_guard_v1();
+DROP FUNCTION kaname._authority_module_seed_actions_valid_v1(jsonb);
 
 -- #1043 source: 20261130153500_resource_withdrawal_producer_projections.sql
 SELECT kaname.authority_protocol_require_owner();
