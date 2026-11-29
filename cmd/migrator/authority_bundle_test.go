@@ -66,6 +66,18 @@ func TestAuthorityBundleCommandRequiresExplicitActionAndDelivery(t *testing.T) {
 		{[]string{"authority-bundle", "enroll-user-unblock", "--gen1", "--image-only", "--runtime-role", "runtime", "--executor-role", "executor", "--executor-dsn-from-env", "EXECUTOR_DSN"}, "bogus"},
 		{[]string{"authority-bundle", "enroll-user-unblock", "--full", "--image-only", "--runtime-role", "runtime", "--executor-role", "executor", "--executor-dsn-from-env", "EXECUTOR_DSN"}, "bogus"},
 		{[]string{"authority-bundle", "enroll-user-unblock", "--full", "--publication", "--runtime-role", "runtime", "--executor-role", "executor", "--executor-dsn-from-env", "EXECUTOR_DSN"}, "bogus"},
+		{[]string{"authority-bundle", "stage-module-seed"}, "ровно один профиль"},
+		{[]string{"authority-bundle", "stage-module-seed", "--gen1", "--full", "--image-only"}, "ровно один профиль"},
+		{[]string{"authority-bundle", "stage-module-seed", "--full", "--publication"}, "ровно один источник"},
+		{[]string{"authority-bundle", "stage-module-seed", "--gen1", "--image-only", "--manifest-dir", "somewhere"}, "ровно один источник"},
+		{[]string{"authority-bundle", "stage-module-seed", "--gen1", "--image-only", "--publication"}, "--publication требует --full"},
+		{[]string{"authority-bundle", "stage-module-seed", "--full", "--image-only", "--expected-revision", "2"}, "--expected-revision"},
+		{[]string{"authority-bundle", "stage-module-seed", "--full", "--image-only", "--publication", "--expected-digest", "wrong"}, "--expected-digest"},
+		{[]string{"authority-bundle", "stage-module-seed", "--gen1", "--image-only", "--executor-dsn-from-env", "EXECUTOR_DSN"}, "executor-dsn-from-env"},
+		{[]string{"authority-bundle", "stage-module-seed", "--gen1", "--image-only", "--runtime-role", "runtime"}, "runtime-role"},
+		{[]string{"authority-bundle", "stage-module-seed", "--gen1", "--image-only", "extra"}, "extra"},
+		{[]string{"authority-bundle", "stage-module-seed", "--gen1", "--image-only"}, "bogus"},
+		{[]string{"authority-bundle", "stage-module-seed", "--full", "--manifest-dir", "somewhere", "--publication"}, "bogus"},
 		{[]string{"authority-bundle", "bootstrap-publication"}, "ровно один источник"},
 		{[]string{"authority-bundle", "bootstrap-publication", "--image-only", "--manifest-dir", "somewhere"}, "ровно один источник"},
 		{[]string{"authority-bundle", "follow-publications", "--interval", "0s"}, "должен быть положительным"},
@@ -110,6 +122,19 @@ func TestAuthorityBundleCommandRequiresExplicitActionAndDelivery(t *testing.T) {
 		})
 	}
 }
+func TestStageModuleSeedRequiresExplicitOwnerDSN(t *testing.T) {
+	t.Setenv(migratorcli.EnvDSN, "")
+	t.Setenv(migratorcli.LegacyEnvDSN, "")
+	t.Setenv("KANAME_CONFIG_PATH", t.TempDir())
+	t.Setenv("KANAME_REPOSITORY__POSTGRES__URL", "postgres://runtime@example.invalid/kaname")
+
+	command := newRootCmd(fstest.MapFS{})
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+	command.SetArgs([]string{"authority-bundle", "stage-module-seed", "--gen1", "--image-only"})
+	require.ErrorContains(t, command.Execute(), "dsn unset")
+}
+
 func testNameArgs(args []string) string {
 	out := ""
 	for _, arg := range args {
