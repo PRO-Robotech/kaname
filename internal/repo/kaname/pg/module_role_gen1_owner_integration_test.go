@@ -86,9 +86,11 @@ VALUES($1,'cluster_root',$2,$3,'raw','[]',
  '[{"module":"ridfirst","resources":["objects"],"verbs":["get","list"]}]',now(),now())`, roleID, module, roleName)
 	requireGuard(err)
 	require.NoError(t, raw.Rollback(ctx))
-	_, err = r.repo.ApplyModuleRolesGen1(ctx, bundle, m, kanamepg.ModuleSeedDelivered, rights)
+	err = r.repo.ValidateModuleRolesGen1Owner(ctx)
 	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
 	require.ErrorContains(t, err, "LOGIN владельца миграций")
+	_, err = r.repo.ApplyModuleRolesGen1(ctx, bundle, m, kanamepg.ModuleSeedDelivered, rights)
+	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
 	require.Zero(t, countRoleRows(t, ctx, r.admin, roleID))
 
 	first, err := owner.ApplyModuleRolesGen1(ctx, bundle, m, kanamepg.ModuleSeedDelivered, rights)
