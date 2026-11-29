@@ -139,7 +139,11 @@ func runCensus(t *testing.T, dsn string, env ...string) censusRun {
 				"создано» на стороне пробы.\n%s", err, errb.String())
 		}
 	}
-	return censusRun{code: code, stdout: out.String(), stderr: errb.String()}
+	result := censusRun{code: code, stdout: out.String(), stderr: errb.String()}
+	if dsn != "" && strings.Contains(result.all(), dsn) {
+		t.Fatal("прибор напечатал строку подключения к базе")
+	}
+	return result
 }
 
 func asExitError(err error, target **exec.ExitError) bool {
