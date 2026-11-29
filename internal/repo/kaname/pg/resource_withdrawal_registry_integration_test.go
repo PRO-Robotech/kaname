@@ -51,16 +51,21 @@ func testResourceUnregisterSubtractsRegistrySurvivorClaims(t *testing.T, flavor 
 	r := f.r
 	pool := r.admin
 	const removed, kept, parent = "maxrules_removed", "maxrules_kept", "maxrules_other_parent"
+	const held = "concurrent_object_write"
 	const registry, typ = "registry.registries", "registry.repositories"
 	const registryModel, repoModel = "registry_registry", "registry_repository"
 
 	setup := publicReadFixtureOver(pool)
 	version := time.Now().UTC().Truncate(time.Microsecond)
-	for _, id := range []string{removed, kept, parent} {
+	registerRegistry := func(id string) {
+		t.Helper()
 		require.NoError(t, setup.Register(r.ctx, &iamv1.RegisterResourceRequest{
 			SubjectId: "project:" + f.scene.Project, Relation: "project", Object: registryModel + ":" + id,
 			ParentProjectId: f.scene.Project, ParentAccountId: f.scene.Account, ParentChain: f.scene.ProjectChain(), SourceVersion: timestamppb.New(version),
 		}))
+	}
+	for _, id := range []string{removed, kept, parent} {
+		registerRegistry(id)
 	}
 	// The same-ID repositories belong to a different registry in the same project.
 	// Project-scoped reconciliation uses the project stored in each mirror row.
@@ -134,26 +139,19 @@ SELECT
 	roleIDSuffix := domain.DerivedIDSuffix("registry-withdrawal-survivor/" + flavor)
 	roleIDPrefix := domain.PrefixRole + roleIDSuffix[:len(roleIDSuffix)-1]
 	rec, _ := newReconciler(pool)
-	var checks []materializedCase
-	for i, c := range cases {
-		subject := seedMemberUser(t, r.ctx, pool, f.scene.Account, fmt.Sprintf("registry-role-withdrawal-%d", i))
+	seedBinding := func(roleID domain.RoleID, name string, rules domain.Rules) (domain.AccessBindingID, string) {
+		t.Helper()
+		subject := seedMemberUser(t, r.ctx, pool, f.scene.Account, name)
 		_, err := pool.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, subject)
 		require.NoError(t, err)
-		rules := domain.Rules{{Module: "registry", Resources: []string{"registries", "repositories"}, Verbs: []string{"get"}, ResourceNames: []string{removed, kept}}}
-		if c.alternate {
-			rules = append(rules, domain.Rule{Module: "registry", Resources: []string{"repositories"}, Verbs: []string{"get"}, ResourceNames: []string{removed}})
-		}
-		for len(rules) < c.count {
-			rules = append(rules, domain.Rule{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}})
-		}
 		projection, err := facts.ProjectGrantRules(rules, domain.TenantPolicy())
 		require.NoError(t, err)
 		w, err := owner.Writer(r.ctx)
 		require.NoError(t, err)
 		t.Cleanup(func() { policyFixtureRollback(w) })
 		role, err := w.RolesW().Insert(r.ctx, domain.Role{
-			ID: domain.RoleID(fmt.Sprintf("%s%d", roleIDPrefix, i)), ProjectID: domain.ProjectID(f.scene.Project),
-			Name: domain.RoleName(c.name), Rules: rules, Permissions: projection.Permissions,
+			ID: roleID, ProjectID: domain.ProjectID(f.scene.Project),
+			Name: domain.RoleName(name), Rules: rules, Permissions: projection.Permissions,
 		})
 		require.NoError(t, err)
 		require.NoError(t, w.RolesW().ReplaceRuleSelectors(r.ctx, role.ID, projection.Selectors))
@@ -167,6 +165,19 @@ SELECT
 		})
 		require.NoError(t, err)
 		require.NoError(t, w.Commit(r.ctx))
+		return binding, "user:" + subject
+	}
+	var checks []materializedCase
+	for i, c := range cases {
+		rules := domain.Rules{{Module: "registry", Resources: []string{"registries", "repositories"}, Verbs: []string{"get"}, ResourceNames: []string{removed, kept}}}
+		if c.alternate {
+			rules = append(rules, domain.Rule{Module: "registry", Resources: []string{"repositories"}, Verbs: []string{"get"}, ResourceNames: []string{removed}})
+		}
+		for len(rules) < c.count {
+			rules = append(rules, domain.Rule{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}})
+		}
+		roleID := domain.RoleID(fmt.Sprintf("%s%d", roleIDPrefix, i))
+		binding, subject := seedBinding(roleID, c.name, rules)
 		require.NoError(t, rec.ReconcileBinding(r.ctx, binding))
 		removedRegistry, keptRegistry := read(t, r.ctx, binding, registry, removed), read(t, r.ctx, binding, registry, kept)
 		removedRepository, keptRepository := read(t, r.ctx, binding, typ, removed), read(t, r.ctx, binding, typ, kept)
@@ -174,34 +185,23 @@ SELECT
 			require.Positive(t, before.rows, c.name)
 			require.Contains(t, before.claims, "v_get", c.name)
 		}
-		checks = append(checks, materializedCase{c, binding, role.ID, "user:" + subject, keptRegistry, removedRepository, keptRepository})
+		checks = append(checks, materializedCase{c, binding, roleID, subject, keptRegistry, removedRepository, keptRepository})
 	}
 
-	// Add a second recipient of the named role on the held-pass flavor. This
-	// binding starts with no materialized claims, so the pass must write one.
+	// The held pass uses its own registry and a one-rule role. Its binding
+	// starts with no materialized claims, so the pass must write one.
 	var heldBinding domain.AccessBindingID
 	var heldSubject string
 	var trace *registryObjectWriteHold
 	if flavor == "static" {
-		member := seedMemberUser(t, r.ctx, pool, f.scene.Account, "registry-held-object-reader")
-		_, err := pool.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, member)
-		require.NoError(t, err)
-		w, err := owner.Writer(r.ctx)
-		require.NoError(t, err)
-		t.Cleanup(func() { policyFixtureRollback(w) })
-		heldBinding = domain.AccessBindingID(ids.NewID("acb"))
-		_, err = bindingset.Insert(r.ctx, w.AccessBindingsW(), domain.AccessBinding{
-			ID: heldBinding, RoleID: checks[0].role, SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(member),
-			ResourceType: "project", ResourceID: f.scene.Project, Scope: domain.ScopeProject,
-			Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true},
-		})
-		require.NoError(t, err)
-		require.NoError(t, w.Commit(r.ctx))
-		heldSubject = "user:" + member
-		before := read(t, r.ctx, heldBinding, registry, removed)
+		registerRegistry(held)
+		heldBinding, heldSubject = seedBinding(domain.RoleID(ids.NewID("rol")), "registry_held_object_reader", domain.Rules{{
+			Module: "registry", Resources: []string{"registries"}, Verbs: []string{"get"}, ResourceNames: []string{held, kept},
+		}})
+		before := read(t, r.ctx, heldBinding, registry, held)
 		require.Zero(t, before.rows)
 		require.Empty(t, before.claims)
-		require.Zero(t, factsOn(t, r.ctx, pool, heldSubject, registryModel, removed))
+		require.Zero(t, factsOn(t, r.ctx, pool, heldSubject, registryModel, held))
 
 		trace = &registryObjectWriteHold{reached: make(chan uint32, 1), release: make(chan struct{})}
 		config := r.runtime.Config()
@@ -253,8 +253,8 @@ SELECT
 		list(t, ctx, c.subject, repoModel, removed, kept)
 	}
 	if trace != nil {
-		native(t, ctx, heldSubject, registryModel, removed, true)
-		list(t, ctx, heldSubject, registryModel, removed, kept)
+		native(t, ctx, heldSubject, registryModel, held, true)
+		list(t, ctx, heldSubject, registryModel, held, kept)
 	}
 	mirrorExists := func(ctx context.Context, typ, id string) bool {
 		t.Helper()
@@ -277,17 +277,14 @@ SELECT
 	callCtx, cancelCall := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancelCall()
 	callStarted := time.Now()
-	intent := kaname.ResourceDecisionIntent{
-		Action: kaname.ResourceDecisionUnregister,
-		Tuple:  outboxtypes.RelationTuple{User: "project:" + f.scene.Project, Relation: "project", Object: registryModel + ":" + removed},
-		Mirror: outboxtypes.ResourceMirrorRow{ObjectType: registryModel, ObjectID: removed, SourceVersion: version.Add(time.Second)},
+	intent := func(id string) kaname.ResourceDecisionIntent {
+		return kaname.ResourceDecisionIntent{
+			Action: kaname.ResourceDecisionUnregister,
+			Tuple:  outboxtypes.RelationTuple{User: "project:" + f.scene.Project, Relation: "project", Object: registryModel + ":" + id},
+			Mirror: outboxtypes.ResourceMirrorRow{ObjectType: registryModel, ObjectID: id, SourceVersion: version.Add(time.Second)},
+		}
 	}
-	var result kaname.ResourceDecisionResult
-	if trace == nil {
-		result, err = runner.RunResourceDecision(callCtx, intent)
-	} else {
-		result, err = withdrawWhileRegistryObjectWrites(t, callCtx, r, runner, trace, registry, removed, intent)
-	}
+	result, err := runner.RunResourceDecision(callCtx, intent(removed))
 	callElapsed, callDeadline := time.Since(callStarted), callCtx.Err() == context.DeadlineExceeded
 	cancelCall()
 	t.Logf("REGISTRY_WITHDRAWAL_CALL elapsed=%s deadline_exceeded=%t", callElapsed, callDeadline)
@@ -301,27 +298,14 @@ SELECT
 	require.True(t, mirrorExists(checkCtx, registry, parent))
 	require.True(t, mirrorExists(checkCtx, typ, removed))
 	require.True(t, mirrorExists(checkCtx, typ, kept))
-	assertRetired := func(t *testing.T, binding domain.AccessBindingID, subject, objectType, model string) {
+	assertRetired := func(t *testing.T, ctx context.Context, binding domain.AccessBindingID, subject, objectType, model, id string) {
 		t.Helper()
-		after := read(t, checkCtx, binding, objectType, removed)
+		after := read(t, ctx, binding, objectType, id)
 		require.Zero(t, after.rows)
 		require.Empty(t, after.claims)
 		require.Nil(t, after.materialized)
-		require.Zero(t, factsOn(t, checkCtx, pool, subject, model, removed))
-		native(t, checkCtx, subject, model, removed, false)
-	}
-	if trace != nil {
-		assertRetired(t, heldBinding, heldSubject, registry, registryModel)
-		list(t, checkCtx, heldSubject, registryModel, kept)
-		var wroteClaim, deletedClaim int64
-		require.NoError(t, pool.QueryRow(checkCtx, `SELECT
-	coalesce(min(id) FILTER (WHERE event_type='fga.tuple.write'),0),
-	coalesce(min(id) FILTER (WHERE event_type='fga.tuple.delete'),0)
-FROM kaname.fga_outbox WHERE id>$1 AND payload->>'object'=$2 AND payload->>'user'=$3
-AND (payload->>'relation'='v_get' OR payload->'relations' ? 'v_get')`,
-			fgaBefore, registryModel+":"+removed, heldSubject).Scan(&wroteClaim, &deletedClaim))
-		require.Positive(t, wroteClaim, "the held object pass committed the second binding's claim")
-		require.Greater(t, deletedClaim, wroteClaim, "the signed withdrawal then retired the second binding's claim")
+		require.Zero(t, factsOn(t, ctx, pool, subject, model, id))
+		native(t, ctx, subject, model, id, false)
 	}
 
 	var deletedSubject string
@@ -330,7 +314,7 @@ AND (payload->>'relation'='v_get' OR payload->'relations' ? 'v_get')`,
 			deletedSubject = c.subject
 		}
 		t.Run(c.name, func(t *testing.T) {
-			assertRetired(t, c.binding, c.subject, registry, registryModel)
+			assertRetired(t, checkCtx, c.binding, c.subject, registry, registryModel, removed)
 			require.Equal(t, c.keptRegistry, read(t, checkCtx, c.binding, registry, kept))
 			native(t, checkCtx, c.subject, registryModel, kept, true)
 			list(t, checkCtx, c.subject, registryModel, kept)
@@ -354,7 +338,7 @@ WHERE resource_kind='iam_role' AND resource_id=$1 AND sequence_no>$3`,
 			require.Equal(t, 1, roleUpdates)
 			require.Equal(t, 1, exactRoleUpdates)
 			if c.losesGrant {
-				assertRetired(t, c.binding, c.subject, typ, repoModel)
+				assertRetired(t, checkCtx, c.binding, c.subject, typ, repoModel, removed)
 				list(t, checkCtx, c.subject, repoModel, kept)
 			} else {
 				require.Equal(t, c.removedRepository, read(t, checkCtx, c.binding, typ, removed))
@@ -372,6 +356,31 @@ FROM kaname.fga_outbox WHERE id>$1 AND payload->>'object' IN ($2,$3)`,
 		fgaBefore, publicReadObject(removed), publicReadObject(kept), deletedSubject).Scan(&repoEvents, &exactDeletes))
 	require.Equal(t, 1, repoEvents)
 	require.Equal(t, 1, exactDeletes)
+
+	if trace != nil {
+		t.Run("held_object_pass", func(t *testing.T) {
+			raceCtx, cancelRace := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancelRace()
+			result, err := withdrawWhileRegistryObjectWrites(t, raceCtx, r, runner, trace, registry, held, intent(held))
+			resourcePublicRequireNoError(t, err)
+			require.True(t, result.Changed)
+
+			readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancelRead()
+			require.False(t, mirrorExists(readCtx, registry, held))
+			assertRetired(t, readCtx, heldBinding, heldSubject, registry, registryModel, held)
+			list(t, readCtx, heldSubject, registryModel, kept)
+			var wroteClaim, deletedClaim int64
+			require.NoError(t, pool.QueryRow(readCtx, `SELECT
+ coalesce(min(id) FILTER (WHERE event_type='fga.tuple.write'),0),
+ coalesce(min(id) FILTER (WHERE event_type='fga.tuple.delete'),0)
+FROM kaname.fga_outbox WHERE id>$1 AND payload->>'object'=$2 AND payload->>'user'=$3
+AND (payload->>'relation'='v_get' OR payload->'relations' ? 'v_get')`,
+				fgaBefore, registryModel+":"+held, heldSubject).Scan(&wroteClaim, &deletedClaim))
+			require.Positive(t, wroteClaim, "the held object pass committed the binding's claim")
+			require.Greater(t, deletedClaim, wroteClaim, "the signed withdrawal then retired the binding's claim")
+		})
+	}
 }
 
 type registryObjectWriteContextKey struct{}
