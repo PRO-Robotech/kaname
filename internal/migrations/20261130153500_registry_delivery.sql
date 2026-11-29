@@ -76795,7 +76795,9 @@ $publication_catalog$;
 CREATE TABLE kaname.authority_module_seed_approval (
     approval_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     module text COLLATE "C" NOT NULL CHECK (module ~ '^[a-z][a-z0-9-]*$'),
-    selection text COLLATE "C" NOT NULL CHECK (selection='delivered' OR (selection='image-own' AND module='iam')),
+    selection text COLLATE "C" NOT NULL
+        CONSTRAINT authority_module_seed_approval_selection_check
+        CHECK (selection='delivered' OR (selection='image-own' AND module='iam')),
     document_revision bigint CHECK (document_revision>0),
     document_digest text COLLATE "C" NOT NULL CHECK (document_digest ~ '^sha256:[0-9a-f]{64}$'),
     raw_digest text COLLATE "C" NOT NULL CHECK (raw_digest ~ '^sha256:[0-9a-f]{64}$'),
