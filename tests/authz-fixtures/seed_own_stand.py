@@ -1159,6 +1159,33 @@ def remint_bootstrap(args: argparse.Namespace, mint=mint_bootstrap, accept=asser
 # ─────────────────────────── прогон посева ───────────────────────────────────
 
 
+def await_binding_convergence(path: pathlib.Path) -> None:
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        try:
+            with path.open(encoding="utf-8") as log:
+                for line in log:
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(record, dict) or record.get("component") != "p8_backfill":
+                        continue
+                    if record.get("msg") != "перепись сводящего прохода по выдачам":
+                        continue
+                    examined = record.get("bindings_examined")
+                    reconciled = record.get("bindings_reconciled")
+                    failed = record.get("bindings_failed")
+                    if (type(examined) is int and type(reconciled) is int and type(failed) is int
+                            and examined > 0 and reconciled == examined and failed == 0):
+                        step(f"стартовое сведение выдач завершено, проверено {examined}")
+                        return
+        except FileNotFoundError:
+            pass
+        time.sleep(0.25)
+    raise Finding("стартовое сведение выдач не завершилось за 90 секунд")
+
+
 def run(args: argparse.Namespace) -> int:
     pki = pathlib.Path(args.pki)
     host = args.host
@@ -2016,6 +2043,8 @@ def main() -> int:
                     help="адрес чтения приёмника писем стенда: из него берётся код "
                          "подтверждения адреса заведённых людей")
     ap.add_argument("--run-id", default="")
+    ap.add_argument("--binding-convergence-log", type=pathlib.Path,
+                    help="дождаться успешной переписи выдач запущенного стенда перед посевом")
     ap.add_argument("--env-file",
                     default=str(ROOT / "tests" / "newman" / "environments"
                                 / "local.postman_environment.json"))
@@ -2046,6 +2075,8 @@ def main() -> int:
     try:
         if args.remint_bootstrap:
             return remint_bootstrap(args)
+        if args.binding_convergence_log is not None:
+            await_binding_convergence(args.binding_convergence_log)
         return run(args)
     except Unmet as e:
         print(f"УСЛОВИЕ НЕ СОЗДАНО: {e}", file=sys.stderr)

@@ -724,7 +724,7 @@ jobs:
         timeout-minutes: 10
         run: |
           rc=0
-          python3 tests/authz-fixtures/seed_own_stand.py || rc=$?
+          python3 tests/authz-fixtures/seed_own_stand.py --binding-convergence-log .stand/run/kaname.log || rc=$?
           case "$rc" in
             0) echo "посеяно" ;;
             75)
@@ -1182,7 +1182,7 @@ jobs:
         timeout-minutes: 5
         run: |
           rc=0
-          python3 tests/authz-fixtures/seed_own_stand.py || rc=$?
+          python3 tests/authz-fixtures/seed_own_stand.py --binding-convergence-log .stand/run/kaname.log || rc=$?
           case "$rc" in
             0) echo "посеяно" ;;
             75)
