@@ -44,6 +44,11 @@ func TestResourcePublicEntryCutoverActualCases(t *testing.T) {
 	require.NoError(t, writer.Commit(r.ctx))
 	require.NoError(t, seed.ApplyRegistrationAccountWriters(r.ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), roster,
 		seed.RegistrationWriterPlan{Assignments: []domain.RegistrationAccountWriter{{AssignmentID: "private-register-A", AccountID: scenes[0].Account, Module: "vpc"}}}))
+	// Grant на новые эффекты и установка модуля проверяются независимо.
+	source := rolePolicyCatalog(t, r)
+	for _, scene := range scenes {
+		seedResourceParticipantGrant(t, r, scene, source, "vpc", domain.ScopeAccount)
+	}
 	require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
 	gate := authzguard.NewRelationWriteGate(delegationNativeDoor{r}).WithModuleRoster(roster)
 	ctx := grpcsrv.WithCertIdentityIn(r.ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/kacho-vpc", true)
@@ -58,6 +63,9 @@ func TestResourcePublicEntryCutoverActualCases(t *testing.T) {
 	require.Equal(t, r.role, effective)
 	require.Equal(t, r.role, session)
 	runner, err := kanamepg.NewResourceDecisionRunner(ctx, r.repo, r.bundle, gate)
+	require.NoError(t, err)
+	grantPool, _, _ := roleActorFiniteLogin(t, r)
+	runner, err = runner.WithGen1PublicationExecutor(ctx, kanamepg.New(grantPool, nil))
 	require.NoError(t, err)
 	makeIntent := func(scene int, id string) kaname.ResourceDecisionIntent {
 		s := scenes[scene]
@@ -152,14 +160,28 @@ func TestResourcePublicEntryCutoverActualCases(t *testing.T) {
 			{AssignmentID: "private-register-A", AccountID: scenes[0].Account, Module: "vpc"},
 			{AssignmentID: "private-register-B", AccountID: scenes[1].Account, Module: "vpc"},
 		}
-		require.NoError(t, seed.ApplyRegistrationAccountWriters(ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), roster,
+		store := kanamepg.NewRegistrationAccountWriterStore(r.admin)
+		revoke := func(callCtx context.Context) error {
+			return seed.ApplyRegistrationAccountWriters(callCtx, store, roster,
+				seed.RegistrationWriterPlan{Assignments: assignments[:1]})
+		}
+		revoked := false
+		t.Cleanup(func() {
+			if revoked {
+				return
+			}
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			require.NoError(t, revoke(cleanupCtx))
+		})
+		require.NoError(t, seed.ApplyRegistrationAccountWriters(ctx, store, roster,
 			seed.RegistrationWriterPlan{Assignments: assignments}))
 		input := makeIntent(1, "private-unregistration-denied")
 		_, callErr := runner.RunResourceDecision(ctx, input)
 		resourcePublicEntryCause(t, callErr)
 		require.NoError(t, callErr)
-		require.NoError(t, seed.ApplyRegistrationAccountWriters(ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), roster,
-			seed.RegistrationWriterPlan{Assignments: assignments[:1]}))
+		require.NoError(t, revoke(ctx))
+		revoked = true
 		require.Error(t, gate.AuthorizeAccount(ctx, scenes[1].Account))
 		before := snapshot(ctx, input.Mirror.ObjectID)
 		input.Action = kaname.ResourceDecisionUnregister
