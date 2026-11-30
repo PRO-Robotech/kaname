@@ -570,7 +570,9 @@ ASSERTION_FILES = (
     "cmd/kaname/installation_revoke_failed_startup_test.go",
     "cmd/kaname/installation_pair_conflict_native_test.go",
     "cmd/kaname/installation_newman_conflict_test.go",
+    "cmd/kaname/installation_snapshot_admission_test.go",
     "cmd/kaname/installation_snapshot_native_test.go",
+    "cmd/kaname/installation_newman_primary_test.go",
     "cmd/kaname/installation_snapshot_public_test.go",
     "cmd/kaname/installation_snapshot_runtime_test.go",
     "cmd/kaname/installation_whole_delivery_native_test.go",
@@ -849,6 +851,14 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
             and type(timeout_seconds) is int and timeout_seconds > 0):
         markers = NativeFailureMarkers(timeout_seconds)
     watch_role_readiness = markers is not None or root_test == CASES["registry-installation-rid07"][0]
+    watch_rid08 = root_test == CASES["registry-installation-rid08"][0]
+    rid08_phases = (
+        "initial-accounts", "window-elapsed", "snapshot-frozen", "future-account",
+        "delivery-released", "first-delivery", "repeated-delivery",
+    )
+    rid08_progress = {}
+    rid08_phase_marker = re.compile(
+        r"[ \t]*installation_snapshot_native_test\.go:([1-9][0-9]{0,5}): RID08_PHASE ([a-z-]+)\n")
     seen, fragmented, sites = set(), set(), {}
     bounds = {}
     rid02_creator_site = None
@@ -1031,6 +1041,15 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                         and (name, "run") in seen
                         and not any((name, end) in seen for end in ("pass", "fail", "skip"))):
                     output = event.get("Output")
+                    if watch_rid08 and isinstance(output, str) and "RID08_PHASE" in output:
+                        phase = rid08_phase_marker.fullmatch(output)
+                        count = rid08_progress.get(name, 0)
+                        if (phase is not None and count >= 0 and count < len(rid08_phases)
+                                and int(phase[1]) <= bounds.get("cmd/kaname/installation_snapshot_native_test.go", 0)
+                                and phase[2] == rid08_phases[count]):
+                            rid08_progress[name] = count + 1
+                        else:
+                            rid08_progress[name] = -1
                     # Никакой сборки фрагментов: потеря координаты безопаснее ложной склейки.
                     if not isinstance(output, str) or output.count("\n") != 1 or not output.endswith("\n"):
                         fragmented.add(name)
@@ -1071,6 +1090,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         else:
             site = sites.get(first, {"status": "not-observed"})
         result["firstFailureSite"] = {"test": first, **site}
+        if result["status"] == "complete" and rid08_progress.get(first, 0) > 0:
+            result["lastCompletedRID08Phase"] = rid08_phases[rid08_progress[first] - 1]
         if (result["status"] == "complete" and site.get("status") == "matched"
                 and first in bounded_leaves
                 and not any((first, end) in seen for end in ("pass", "skip"))):
