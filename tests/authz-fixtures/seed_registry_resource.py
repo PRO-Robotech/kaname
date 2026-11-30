@@ -51,32 +51,39 @@ def required(values, key):
     return value
 
 
-def await_full_stand_convergence(log):
-    # P8 starts after both role projections, including when a projection failed.
-    own.await_binding_convergence(log)
+def await_full_stand_role_projections(log):
     projections = {"перепись пересчёта проекции глаголов роли",
                    "перепись пересчёта проекции сегментов правила"}
-    with log.open(encoding="utf-8") as stream:
-        for line in stream:
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            message = record.get("msg") if isinstance(record, dict) else None
-            if not isinstance(message, str) or message not in projections:
-                continue
-            if (record.get("completed") is True and record.get("roles_failed") == 0
-                    and type(record.get("roles_examined")) is int
-                    and record["roles_examined"] == record.get("roles_reseeded")):
-                projections.remove(message)
-    if projections:
-        raise own.Finding("стартовая проекция ролей registry не подтверждена")
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        completed = set()
+        try:
+            with log.open(encoding="utf-8") as stream:
+                for line in stream:
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    message = record.get("msg") if isinstance(record, dict) else None
+                    if not isinstance(message, str) or message not in projections:
+                        continue
+                    if (record.get("completed") is True and record.get("roles_failed") == 0
+                            and type(record.get("roles_examined")) is int and record["roles_examined"] > 0
+                            and record["roles_examined"] == record.get("roles_reseeded")):
+                        completed.add(message)
+        except FileNotFoundError:
+            pass
+        if completed == projections:
+            return
+        time.sleep(0.25)
+    raise own.Finding("стартовые проекции ролей Registry не завершились за 90 секунд")
 
 
 def prepare_full_stand(args, http, public, pki, token, account):
     if not re.fullmatch(r"acc[0-9a-hjkmnp-tv-z]{17}", account):
         raise own.Finding("неверная форма идентификатора аккаунта Registry")
-    await_full_stand_convergence(args.prepare_full_stand)
+    # Точную выдачу и её материализацию проверяем через API этого аккаунта.
+    await_full_stand_role_projections(args.prepare_full_stand)
     try:
         boot = own.mint_bootstrap(pki, "localhost", 9091)
     except (own.Finding, OSError, subprocess.TimeoutExpired):
