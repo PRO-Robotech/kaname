@@ -4,14 +4,21 @@
 package pg_test
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"io/fs"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
@@ -23,7 +30,7 @@ func rolePrelockMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64)
 	t.Helper()
 	entries, err := fs.ReadDir(migrations.FS, ".")
 	require.NoError(t, err)
-	var own, previous, latest int64
+	var own, previous int64
 	var versions []int64
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".sql") {
@@ -34,16 +41,12 @@ func rolePrelockMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64)
 		version, err := strconv.ParseInt(head, 10, 64)
 		require.NoError(t, err)
 		versions = append(versions, version)
-		if version > latest {
-			latest = version
-		}
 		if strings.HasSuffix(entry.Name(), "_role_prelock_admission_before_catalog_locks.sql") {
 			require.Zero(t, own, "должен быть ровно один файл предмета")
 			own = version
 		}
 	}
 	require.NotZero(t, own)
-	require.GreaterOrEqual(t, latest, own)
 	for _, version := range versions {
 		if version < own && version > previous {
 			previous = version
@@ -54,10 +57,8 @@ func rolePrelockMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	goose.SetBaseFS(migrations.FS)
 	require.NoError(t, goose.SetDialect("postgres"))
-	// Новые append-миграции снимаются настоящим Goose только в nonfull GIVEN.
-	// Сам предмет и прежние exact body/ACL assertions остаются без изменений.
+	// Проверяемая версия остаётся в отдельной БД до её удаления фикстурой.
 	require.NoError(t, goose.DownTo(db, ".", own))
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", latest)) })
 	version, err := goose.GetDBVersion(db)
 	require.NoError(t, err)
 	require.Equal(t, own, version)
@@ -83,12 +84,131 @@ func rolePrelockMigrationPrivateACL(t *testing.T, r protocolRig) {
 	require.False(t, private, "Down/Up не выдаёт LOGIN private verifier")
 }
 
+func rolePrelockMigrationWrite(t *testing.T, r protocolRig, call func(kanamerepo.Writer) error) error {
+	t.Helper()
+	w, err := r.repo.Writer(r.ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Rollback(r.ctx) })
+	err = call(w)
+	require.NoError(t, w.Rollback(r.ctx))
+	return err
+}
+
+type rolePrelockMigrationStep struct {
+	name, sqlState string
+	rows           int64
+}
+
+type rolePrelockMigrationTrace struct {
+	steps []rolePrelockMigrationStep
+}
+
+type rolePrelockMigrationTraceKey struct{}
+
+func (*rolePrelockMigrationTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	sql := strings.Join(strings.Fields(data.SQL), " ")
+	var step string
+	switch {
+	case sql == "SELECT kaname.authority_role_prelock_admit_v3()":
+		step = "admit"
+	case sql == "SELECT 1 FROM kaname.catalog_resource WHERE dotted = ANY($1) AND live ORDER BY dotted FOR KEY SHARE":
+		step = "catalog_lock"
+	case sql == "DELETE FROM kaname.role_rule_selectors WHERE role_id = $1":
+		step = "delete_selectors"
+	case strings.HasPrefix(sql, "INSERT INTO kaname.role_rule_selectors ") && strings.Contains(sql, "match_access_labels"):
+		step = "insert_selectors"
+	case sql == "DELETE FROM kaname.role_selector_verbs_pending WHERE role_id = $1":
+		step = "dequeue"
+	default:
+		return ctx
+	}
+	return context.WithValue(ctx, rolePrelockMigrationTraceKey{}, step)
+}
+
+func (tr *rolePrelockMigrationTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	name, ok := ctx.Value(rolePrelockMigrationTraceKey{}).(string)
+	if !ok {
+		return
+	}
+	step := rolePrelockMigrationStep{name: name}
+	if data.Err != nil {
+		var pe *pgconn.PgError
+		if errors.As(data.Err, &pe) {
+			step.sqlState = pe.Code
+		} else {
+			step.sqlState = "other"
+		}
+	}
+	if name == "catalog_lock" || name == "delete_selectors" {
+		step.rows = data.CommandTag.RowsAffected()
+	}
+	tr.steps = append(tr.steps, step)
+}
+
+func rolePrelockMigrationSelectors(t *testing.T, r protocolRig, role domain.RoleID) {
+	t.Helper()
+	var futureColumns int
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*) FROM information_schema.columns
+ WHERE table_schema='kaname' AND table_name='role_rule_selectors'
+ AND column_name IN ('match_access_labels','container_match_access_labels')`).Scan(&futureColumns))
+	require.Zero(t, futureColumns)
+
+	snapshot := func() (string, int64) {
+		t.Helper()
+		var rows string
+		var count int64
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+ coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.rule_fp),'[]'::jsonb)::text,count(*)
+ FROM kaname.role_rule_selectors s WHERE s.role_id=$1`, string(role)).Scan(&rows, &count))
+		return rows, count
+	}
+	before, count := snapshot()
+	require.Positive(t, count, "историческую запись нужно проверять на существующих селекторах")
+
+	tr := &rolePrelockMigrationTrace{}
+	config := r.runtime.Config()
+	config.ConnConfig.Tracer = tr
+	pool, err := pgxpool.NewWithConfig(r.ctx, config)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	var effective, session string
+	require.NoError(t, pool.QueryRow(r.ctx, "SELECT current_user,session_user").Scan(&effective, &session))
+	require.Equal(t, r.role, effective)
+	require.Equal(t, r.role, session)
+	r.repo = kanamepg.New(pool, nil)
+
+	err = rolePrelockMigrationWrite(t, r, func(w kanamerepo.Writer) error {
+		return rolePrelockCall(r.ctx, w, "selectors", role)
+	})
+	require.ErrorContains(t, err, "sqlstate 42703")
+	require.Equal(t, []rolePrelockMigrationStep{
+		{name: "admit"}, {name: "catalog_lock", rows: 1}, {name: "delete_selectors", rows: count},
+		{name: "insert_selectors", sqlState: "42703"},
+	}, tr.steps, "допуск и замок каталога проходят до несовместимой вставки")
+	after, _ := snapshot()
+	require.Equal(t, before, after, "откат возвращает все исторические строки после отказа вставки")
+
+	// Удаление селекторов выполняется тем же настоящим писателем на старой схеме.
+	tr.steps = nil
+	require.NoError(t, rolePrelockMigrationWrite(t, r, func(w kanamerepo.Writer) error {
+		return w.RolesW().ReplaceRuleSelectors(r.ctx, role, nil)
+	}))
+	require.Equal(t, []rolePrelockMigrationStep{
+		{name: "admit"}, {name: "delete_selectors", rows: count}, {name: "dequeue"},
+	}, tr.steps)
+	after, _ = snapshot()
+	require.Equal(t, before, after, "откат успешной записи возвращает исходные строки")
+}
+
 func TestRolePrelockMigrationGooseRoundTripRestoresExactPreviousContract(t *testing.T) {
 	r, role := rolePrelockRig(t)
+	require.NoError(t, rolePrelockMigrationWrite(t, r, func(w kanamerepo.Writer) error {
+		return rolePrelockCall(r.ctx, w, "selectors", role)
+	}), "непустая запись селектора через реальный LOGIN на текущей схеме")
 	db, own, previous := rolePrelockMigrationDB(t, r)
 	before := rolePrelockFunctionState(t, r)
 	rolePrelockMigrationPrivateACL(t, r)
-	// Даже при раннем Fatal база возвращается к текущей цепи до cleanup фикстуры.
+	// На случай раннего выхода восстанавливаем проверяемую версию.
 	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", own)) })
 	require.NoError(t, goose.Down(db, "."), "настоящий Goose Down, не ручное исполнение его SQL")
 	version, err := goose.GetDBVersion(db)
@@ -116,13 +236,15 @@ func TestRolePrelockMigrationGooseRoundTripRestoresExactPreviousContract(t *test
 	rolePrelockMigrationPrivateACL(t, r)
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_full_contract_storage_v3()`).Scan(&ready))
 	require.True(t, ready, "текущая цепь 24 pins восстановлена")
-	for _, method := range []string{"module", "selectors", "regrain"} {
-		w, err := r.repo.Writer(r.ctx)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = w.Rollback(r.ctx) })
-		require.NoError(t, rolePrelockCall(r.ctx, w, method, role), "реальный LOGIN port после Goose Up: %s", method)
-		require.NoError(t, w.Rollback(r.ctx))
+	rolePrelockMigrationSelectors(t, r, role)
+	for _, method := range []string{"module", "regrain"} {
+		require.NoError(t, rolePrelockMigrationWrite(t, r, func(w kanamerepo.Writer) error {
+			return rolePrelockCall(r.ctx, w, method, role)
+		}), "реальный LOGIN port после Goose Up: %s", method)
 	}
+	currentCatalogID := r.bundle.Identity().CatalogID
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
+	require.NotEqual(t, currentCatalogID, r.bundle.Identity().CatalogID)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
@@ -151,6 +273,9 @@ func rolePrelockMigrationSnapshot(t *testing.T, r protocolRig) string {
 func TestRolePrelockMigrationGooseDownRefusesActiveFullWithoutChanges(t *testing.T) {
 	r, _ := rolePrelockRig(t)
 	db, own, _ := rolePrelockMigrationDB(t, r)
+	currentCatalogID := r.bundle.Identity().CatalogID
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
+	require.NotEqual(t, currentCatalogID, r.bundle.Identity().CatalogID)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
