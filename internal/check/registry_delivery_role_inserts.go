@@ -5,6 +5,7 @@ package check
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -39,14 +40,17 @@ var roleGen1Rewrites = [...]struct {
 }
 
 var roleRewriteRow = regexp.MustCompile(`\('` + regexp.QuoteMeta(roleGen1Apply) +
-	`\(jsonb,jsonb,oid,text,timestamptz\)','([0-9a-f]{64})','([0-9a-f]{64})',\$edits\$([\s\S]*?)\$edits\$::jsonb\)`)
+	`\(jsonb,jsonb,oid,text,timestamptz\)','([0-9a-f]{64})','([0-9a-f]{64})',` +
+	`(?:\$edits\$([\s\S]*?)\$edits\$::jsonb|jsonb_build_array\(\s*` +
+	`jsonb_build_array\(\$previous\$([\s\S]*?)\$previous\$,\$changed\$([\s\S]*?)\$changed\$\)\s*\))\)`)
 
 type roleMigrationProof struct {
 	tenant, rewriteEdits map[int]bool
+	rewritesVerified     bool
 }
 
 func (p roleMigrationProof) complete() bool {
-	return len(p.tenant) == 2 && len(p.rewriteEdits) == 2*len(roleGen1Rewrites)
+	return len(p.tenant) == 2 && p.rewritesVerified
 }
 
 func migrationBodySHA256(body string) string {
@@ -133,25 +137,37 @@ SET search_path=pg_catalog,pg_temp AS `, roleFullBody)
 	body := gen.readings[0]
 	previousAt := gen.at
 	for i, step := range roleGen1Rewrites {
-		at, rewritten, ok := roleGen1Patch(toks, upEnd, true, body, versions[i], step.installed, step.upBody)
-		if !ok || at <= previousAt {
+		patch, ok := roleGen1Patch(toks, upEnd, true, body, versions[i], step.installed, step.upBody)
+		if !ok || patch.at <= previousAt {
 			return p
 		}
 		versions[i+1] = step.installed
-		edits[at], body, previousAt = true, rewritten, at
+		if patch.editsAt >= 0 {
+			edits[patch.editsAt] = true
+		}
+		body, previousAt = patch.body, patch.at
 	}
 	previousAt = upEnd
 	for i := len(roleGen1Rewrites) - 1; i >= 0; i-- {
-		at, restored, ok := roleGen1Patch(toks, upEnd, false, body, versions[i+1], versions[i], roleGen1Rewrites[i].downBody)
-		if !ok || at <= previousAt {
+		patch, ok := roleGen1Patch(toks, upEnd, false, body, versions[i+1], versions[i], roleGen1Rewrites[i].downBody)
+		if !ok || patch.at <= previousAt {
 			return p
 		}
-		edits[at], body, previousAt = true, restored, at
+		if patch.editsAt >= 0 {
+			edits[patch.editsAt] = true
+		}
+		body, previousAt = patch.body, patch.at
 	}
 	if body == gen.readings[0] {
 		p.rewriteEdits = edits
+		p.rewritesVerified = true
 	}
 	return p
+}
+
+type roleGen1Rewrite struct {
+	at, editsAt int
+	body        string
 }
 
 // Each exact DO body resolves an owner-bound function definition, checks the
@@ -159,9 +175,8 @@ SET search_path=pg_catalog,pg_temp AS `, roleFullBody)
 // hash around execution of CREATE OR REPLACE. Replaying the named row proves
 // that its string constants are edits to the same tenant writer in both
 // directions. A changed or additional DO continues through the ordinary census.
-func roleGen1Patch(toks []sqlTok, upEnd int, up bool, previous, prior, installed, patchDigest string) (int, string, bool) {
-	at := -1
-	var output string
+func roleGen1Patch(toks []sqlTok, upEnd int, up bool, previous, prior, installed, patchDigest string) (roleGen1Rewrite, bool) {
+	var found roleGen1Rewrite
 	for i, tok := range toks {
 		if (tok.at < upEnd) != up || i+2 >= len(toks) || (i > 0 && !isOp(toks[i-1], ';')) ||
 			!isWordAt(toks, i, "do") || !isOp(toks[i+2], ';') {
@@ -172,22 +187,30 @@ func roleGen1Patch(toks []sqlTok, upEnd int, up bool, previous, prior, installed
 			migrationBodySHA256(body.readings[0]) != patchDigest {
 			continue
 		}
-		rows := roleRewriteRow.FindAllStringSubmatch(body.readings[0], 2)
-		if at >= 0 || len(rows) != 1 || rows[0][1] != prior || rows[0][2] != installed {
-			return 0, "", false
+		source := body.readings[0]
+		rows := roleRewriteRow.FindAllStringSubmatchIndex(source, 2)
+		if found.body != "" || len(rows) != 1 {
+			return roleGen1Rewrite{}, false
 		}
-		output = replayPeopleFreshness(previous, prior, rows[0][3], installed)
-		if _, ok := tenantRoleInsert(output, installed != roleGen1Prior); !ok {
-			return 0, "", false
+		row := rows[0]
+		if source[row[2]:row[3]] != prior || source[row[4]:row[5]] != installed {
+			return roleGen1Rewrite{}, false
 		}
-		for _, edit := range sqlTokens(body.readings[0]) {
-			if edit.kind == sqlTokString && edit.verbatim && edit.readings[0] == rows[0][3] {
-				if at >= 0 {
-					return 0, "", false
-				}
-				at = body.at + body.bodyOff + edit.at
-			}
+		found.at, found.editsAt = tok.at, -1
+		var edits string
+		if row[6] >= 0 {
+			edits = source[row[6]:row[7]]
+			found.editsAt = body.at + body.bodyOff + row[6] - len("$edits$")
+		} else {
+			// These two SQL literals stay visible to the normal role census.
+			pair := [2]string{source[row[8]:row[9]], source[row[10]:row[11]]}
+			encoded, _ := json.Marshal([1][2]string{pair})
+			edits = string(encoded)
+		}
+		found.body = replayPeopleFreshness(previous, prior, edits, installed)
+		if _, ok := tenantRoleInsert(found.body, installed != roleGen1Prior); !ok {
+			return roleGen1Rewrite{}, false
 		}
 	}
-	return at, output, at >= 0
+	return found, found.body != ""
 }
