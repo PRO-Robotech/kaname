@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"reflect"
 	"strings"
@@ -328,6 +329,32 @@ func (p *rid04PublicContext) expectation(t *testing.T, w *ridLifecycleWorld, id 
 	f := w.f
 	return rid04NewmanExpectation{rid03NewmanExpectation: rid03NewmanExpectation{CaseID: id, Mode: rid03Mode(t, w), Phase: rid04NewmanPhases[id], Actor: w.issuer.ID, Operator: f.operator.UserID(), Issuer: w.issuer.ID, Creator: f.creator.ID, System: f.baseline.SystemID, Tenant: f.tenantID, InstallationGD: w.gd.Id, Path: "/iam/v1/accessBindings", Request: p.body, Snapshot: s}, CreatorAuthority: authority, OldGrantID: p.oldGrant}
 }
+
+// Маркер привязан к этому файлу и содержит только имена фазы и категорий.
+func rid04LogReadOnlyDiff(t *testing.T, phase string, before, after rid03NewmanSnapshot) {
+	switch phase {
+	case "BEFORE-RETIREMENT", "REFUSED-APPLY-SNAPSHOT", "RETIRED-DENIED-ACT", "RETIRED-DENIED-VERIFY", "RESTORED-GRANT-VERIFY", "RESTORED-REAPPLY":
+	default:
+		return
+	}
+	marker, err := json.Marshal(struct {
+		Phase  string   `json:"phase"`
+		Fields []string `json:"fields"`
+	}{phase, rid03SnapshotChangedFields(before, after)})
+	if err == nil {
+		t.Logf("RID04_READ_ONLY_DIFF %s", marker)
+	}
+}
+
+func rid04RequireReadOnly(t *testing.T, phase string, before, after rid03NewmanSnapshot) {
+	t.Helper()
+	if rid03SnapshotEqual(before, after) {
+		return
+	}
+	rid04LogReadOnlyDiff(t, phase, before, after)
+	rid03RequireReadOnly(t, before, after)
+}
+
 func (p *rid04PublicContext) read(t *testing.T, w *ridLifecycleWorld, suffix string, authority bool, s rid03NewmanSnapshot) {
 	id := "registry-installation-rid04-" + rid03Mode(t, w) + "-" + suffix
 	e := p.expectation(t, w, id, authority, s)
@@ -337,7 +364,7 @@ func (p *rid04PublicContext) read(t *testing.T, w *ridLifecycleWorld, suffix str
 	func() {
 		defer func() {
 			after := rid03PhaseSnapshot(t, w)
-			rid03RequireReadOnly(t, s, after)
+			rid04RequireReadOnly(t, suffix, s, after)
 			proof, ok := rid04BuildTechnicalReceipt(&e.rid03NewmanExpectation, s, after, nil)
 			require.True(t, ok)
 			require.True(t, receipt.OK)
@@ -368,6 +395,9 @@ func (p *rid04PublicContext) actionPair(t *testing.T, w *ridLifecycleWorld, scen
 	func() {
 		defer func() {
 			after = rid03StableNewmanSnapshot(t, w)
+			if denied && !rid03SnapshotEqual(before, after) {
+				rid04LogReadOnlyDiff(t, scenario+"-ACT", before, after)
+			}
 			rid03RequireActionDeltaWithReceipt(t, w, &e.rid03NewmanExpectation, before, after, rid04BuildTechnicalReceipt)
 			rid04RequireOldActive(t, w, after, p.oldGrant)
 			rid04RequireAuthority(t, w, after, authority)
@@ -386,7 +416,7 @@ func (p *rid04PublicContext) actionPair(t *testing.T, w *ridLifecycleWorld, scen
 	func() {
 		defer func() {
 			end := rid03PhaseSnapshot(t, w)
-			rid03RequireReadOnly(t, after, end)
+			rid04RequireReadOnly(t, scenario+"-VERIFY", after, end)
 			proof, ok := rid04BuildTechnicalReceipt(&e.rid03NewmanExpectation, after, end, nil)
 			require.True(t, ok)
 			require.True(t, verify.OK)

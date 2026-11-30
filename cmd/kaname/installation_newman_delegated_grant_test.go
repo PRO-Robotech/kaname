@@ -156,11 +156,7 @@ func rid03RequireReadOnly(t *testing.T, a, b rid03NewmanSnapshot) {
 	require.True(t, rid03SnapshotEqual(a, b), "full public/raw/history/Operation/own-ceilings ledger changed during read-only phase")
 }
 
-func rid03RequirePublicPhaseReadOnly(t *testing.T, f *installationNativeWorld, caseID string, a, b rid03NewmanSnapshot) {
-	t.Helper()
-	if rid03SnapshotEqual(a, b) {
-		return
-	}
+func rid03SnapshotChangedFields(a, b rid03NewmanSnapshot) []string {
 	changed := []string{}
 	for _, field := range []struct {
 		name string
@@ -177,12 +173,20 @@ func rid03RequirePublicPhaseReadOnly(t *testing.T, f *installationNativeWorld, c
 			changed = append(changed, field.name)
 		}
 	}
+	return changed
+}
+
+func rid03RequirePublicPhaseReadOnly(t *testing.T, f *installationNativeWorld, caseID string, a, b rid03NewmanSnapshot) {
+	t.Helper()
+	if rid03SnapshotEqual(a, b) {
+		return
+	}
 	// В публичную сводку уходят только имя штатной фазы и признаки изменений.
 	// В закрытом каталоге сохраняется подробная перепись без значений полей.
 	note, err := json.Marshal(struct {
 		CaseID string   `json:"caseId"`
 		Fields []string `json:"fields"`
-	}{caseID, changed})
+	}{caseID, rid03SnapshotChangedFields(a, b)})
 	require.NoError(t, err)
 	t.Logf("RID03_READ_ONLY_DIFF %s", note)
 	if strings.HasSuffix(caseID, "-VERIFY") {

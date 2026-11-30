@@ -23,6 +23,14 @@ PACKAGE = "github.com/PRO-Robotech/kaname/cmd/kaname"
 # Имена прямых подтестов после замены пробелов на подчёркивания в testing.T.Run.
 CATALOG_PUBLICATION_SUITE = "catalog-publication-two-replicas"
 CATALOG_PUBLICATION_TEST = "TestCatalogPublicationTwoNativeReplicas"
+RID04_READ_ONLY_PHASES = {
+    "independent_verified_O_gateway_RevokeAdmin_materialized_before_I_grant_and_apply": (
+        "BEFORE-RETIREMENT",),
+    "new_grant_and_apply_denied;_old_G_and_GD_ACTIVE_and_no_self-restoration": (
+        "REFUSED-APPLY-SNAPSHOT",),
+    "O_explicit_GrantAdmin_only_->_same_request_succeeds_with_same_delegationId": (
+        "RETIRED-DENIED-ACT", "RETIRED-DENIED-VERIFY", "RESTORED-GRANT-VERIFY", "RESTORED-REAPPLY"),
+}
 CASES = {
     CATALOG_PUBLICATION_SUITE: (CATALOG_PUBLICATION_TEST, frozenset({
         "anonymous", "non-operator", "invalid-document", "revision-collision", "type-ownership-collision",
@@ -74,11 +82,7 @@ CASES = {
         "stop_before_writer_before_commit_after_commit_before_terminal;_primary_recovery",
         "cancellation_and_reconciler_overlap_preserve_terminal_refusal",
     }), 4),
-    "registry-installation-rid04": ("TestRID_04_CreatorRetirement", frozenset({
-        "independent_verified_O_gateway_RevokeAdmin_materialized_before_I_grant_and_apply",
-        "new_grant_and_apply_denied;_old_G_and_GD_ACTIVE_and_no_self-restoration",
-        "O_explicit_GrantAdmin_only_->_same_request_succeeds_with_same_delegationId",
-    }), 14),
+    "registry-installation-rid04": ("TestRID_04_CreatorRetirement", frozenset(RID04_READ_ONLY_PHASES), 14),
     "registry-installation-rid08": ("TestRID_08_SnapshotPagesAndFutureAccount", frozenset({
         "same_verified_O_initial_A_plus_normal_B_T;_actual_admission1+2_of3/hour",
         "actual_window_expiry_then_same_O_creates_D_only_after_frozen_N3_pageSize2_snapshot",
@@ -672,6 +676,7 @@ RID03_CASE_IDS = frozenset(
 )
 DIFF_MARKER_SOURCES = {
     "RID03_READ_ONLY_DIFF": "cmd/kaname/installation_newman_delegated_grant_test.go",
+    "RID04_READ_ONLY_DIFF": "cmd/kaname/installation_newman_retirement_test.go",
     "RID05_OLD_OPERATION_DIFF": "cmd/kaname/installation_newman_deletion_delta_test.go",
 }
 
@@ -702,11 +707,10 @@ def native_diff_json(output, line_limit, marker, source):
     return value
 
 
-def rid03_read_only_diff(output, line_limit):
-    value = native_diff_json(output, line_limit, "RID03_READ_ONLY_DIFF",
-                             DIFF_MARKER_SOURCES["RID03_READ_ONLY_DIFF"])
-    if (type(value) is not dict or set(value) != {"caseId", "fields"}
-            or type(value["caseId"]) is not str or value["caseId"] not in RID03_CASE_IDS
+def read_only_diff(output, line_limit, marker, label, allowed):
+    value = native_diff_json(output, line_limit, marker, DIFF_MARKER_SOURCES[marker])
+    if (type(value) is not dict or set(value) != {label, "fields"}
+            or type(value[label]) is not str or value[label] not in allowed
             or type(value["fields"]) is not list or not value["fields"]
             or len(value["fields"]) > len(RID03_READ_ONLY_FIELDS)
             or any(type(field) is not str or field not in RID03_READ_ONLY_FIELDS
@@ -714,6 +718,10 @@ def rid03_read_only_diff(output, line_limit):
             or value["fields"] != sorted(set(value["fields"]))):
         return None
     return value
+
+
+def rid03_read_only_diff(output, line_limit):
+    return read_only_diff(output, line_limit, "RID03_READ_ONLY_DIFF", "caseId", RID03_CASE_IDS)
 
 
 def rid03_old_operation_diff(output, line_limit, *, marker="RID03_OLD_OPERATION_DIFF"):
@@ -891,7 +899,18 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     bounded_markers, invalid_bounded_markers = {}, set()
     safe_diffs = {}
     safe_diff_leaves, safe_diff_kind = set(), None
-    if root_test in (CASES["registry-installation-rid03"][0], CASES["registry-installation-rid05"][0]):
+    safe_diff_limit = RID03_OPERATION_MARKER_LIMIT
+    rid04_phases_by_leaf = {}
+    if root_test == CASES["registry-installation-rid04"][0]:
+        rid04_phases_by_leaf = {
+            root_test + "/" + name + "/" + mode: phases
+            for name, phases in RID04_READ_ONLY_PHASES.items() if name in predicates
+            for mode in ("S1", "S2")
+        }
+        safe_diff_leaves = rid04_phases_by_leaf.keys()
+        safe_diff_kind = "RID04_READ_ONLY_DIFF"
+        safe_diff_limit = 1
+    elif root_test in (CASES["registry-installation-rid03"][0], CASES["registry-installation-rid05"][0]):
         safe_diff_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
         safe_diff_kind = ("RID03_READ_ONLY_DIFF" if rid03_names else "RID05_OLD_OPERATION_DIFF")
     bounded_leaves, bounded_kinds = set(), ()
@@ -966,12 +985,15 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                         limit = bounds.get(DIFF_MARKER_SOURCES[safe_diff_kind], 0)
                         value = None
                         if active:
-                            value = (rid03_read_only_diff(output, limit)
-                                     if safe_diff_kind == "RID03_READ_ONLY_DIFF" else
-                                     rid03_old_operation_diff(output, limit, marker=safe_diff_kind))
+                            if safe_diff_kind == "RID04_READ_ONLY_DIFF":
+                                value = read_only_diff(output, limit, safe_diff_kind, "phase",
+                                                       rid04_phases_by_leaf[name])
+                            elif safe_diff_kind == "RID03_READ_ONLY_DIFF":
+                                value = rid03_read_only_diff(output, limit)
+                            else:
+                                value = rid03_old_operation_diff(output, limit, marker=safe_diff_kind)
                         prior = safe_diffs.get(key, [])
-                        if (value is None or value in prior
-                                or len(prior) >= RID03_OPERATION_MARKER_LIMIT):
+                        if value is None or value in prior or len(prior) >= safe_diff_limit:
                             invalid_bounded_markers.add(key)
                         elif key not in invalid_bounded_markers:
                             safe_diffs.setdefault(key, []).append(value)
@@ -1142,14 +1164,16 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         read_only_failures = []
         for (name, kind), diffs in sorted(safe_diffs.items()):
             site = sites.get(name, {})
+            # RID04 сохраняет исходную проверку полного снимка из RID03.
+            assertion_kind = "RID03_READ_ONLY_DIFF" if kind == "RID04_READ_ONLY_DIFF" else kind
             if ((name, kind) in invalid_bounded_markers or name in fragmented
                     or (name, "fail") not in seen
                     or any((name, end) in seen for end in ("pass", "skip"))
                     or site.get("status") != "matched"
-                    or site.get("file") != DIFF_MARKER_SOURCES[kind]):
+                    or site.get("file") != DIFF_MARKER_SOURCES[assertion_kind]):
                 continue
             record = {"test": name, "diffs": diffs}
-            (read_only_failures if kind == "RID03_READ_ONLY_DIFF" else failures).append(record)
+            (read_only_failures if kind in ("RID03_READ_ONLY_DIFF", "RID04_READ_ONLY_DIFF") else failures).append(record)
         if failures:
             result["oldOperationDiffs"] = failures
         if read_only_failures:
