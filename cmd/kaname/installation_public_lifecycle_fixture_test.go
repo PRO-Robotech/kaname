@@ -251,6 +251,15 @@ func newRIDLifecycleWorldAccounts(t *testing.T, mode string, systemClass bool, s
 	return newRIDLifecycleWorldConfigured(t, mode, systemClass, setup, nativeWorldOptions{})
 }
 
+func (f *installationNativeWorld) useFullLifecycleDelivery(t *testing.T) {
+	t.Helper()
+	require.NotNil(t, f.protectedAuthority)
+	f.protectedAuthority.fullDelivery = true
+	f.session.Environment = nativeAccessLabelEnvironment(f.session.Environment, map[string]string{
+		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "true",
+	})
+}
+
 func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool, setup func(*testing.T, *installationNativeWorld) []string, options nativeWorldOptions) *ridLifecycleWorld {
 	t.Helper()
 	// Registration can expand the effects of a cluster-wide reader binding.
@@ -276,11 +285,7 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	}
 	// The initial installation still authenticates C and installs its delegation.
 	// The later ordinary and delegated Binding.Create calls use the FULL writer.
-	require.NotNil(t, f.protectedAuthority)
-	f.protectedAuthority.fullDelivery = true
-	f.session.Environment = nativeAccessLabelEnvironment(f.session.Environment, map[string]string{
-		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "true",
-	})
+	f.useFullLifecycleDelivery(t)
 	deliveryProcess := f.apply(t, in)
 	requireNativeOK(t, deliveryProcess, len(accounts))
 	convergenceCtx, cancelConvergence := context.WithTimeout(f.given.ctx, 30*time.Second)
