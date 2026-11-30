@@ -308,24 +308,37 @@ func resourcePublicDelta(after, before []int64) []int64 {
 }
 
 func TestResourcePublicRunSameSAAccountIsolation(t *testing.T) {
-	f := setupResourcePublicFixture(t, 2, [2][]string{{"public-isolation-A"}, {"public-isolation-B"}}, true)
-	// Одновременно удержаны A и домашний аккаунт module SA. У B нет зависимости
-	// ни от одного из них; общий actor/type не превращает footprint в GLOBAL.
+	const idA, idB = "public-isolation-A", "public-isolation-B"
+	f := setupResourcePublicFixture(t, 2, [2][]string{{idA}, {idB}}, true)
+	versionB := time.Now().UTC().Truncate(time.Microsecond)
+	resourcePublicRequireNoError(t, f.uc.Register(f.ctx, f.request(1, idB, versionB)))
+
+	// Первая регистрация B проходит через GLOBAL Grant. Пока A и домашний
+	// аккаунт module SA удержаны, B продвигает версию с прежней проекцией.
 	held := resourcePublicHold(t, f.r, `SELECT pg_advisory_xact_lock(1262569281,hashtext($1)),pg_advisory_xact_lock(1262569281,hashtext($2))`, f.scenes[0].Account, f.r.a)
 	a := resourcePublicStart(t, f.ctx, func(ctx context.Context) error {
-		return f.uc.Register(ctx, f.request(0, "public-isolation-A", time.Now().UTC()))
+		return f.uc.Register(ctx, f.request(0, idA, time.Now().UTC()))
 	})
 	pid := resourcePublicWaitBlocked(t, f.r, held.Conn().PgConn().PID(), f.r.role, "authority_resource_enter_v2")
 	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
 	defer cancel()
-	require.NoError(t, f.uc.Register(ctx, f.request(1, "public-isolation-B", time.Now().UTC())))
+	refreshedVersionB := versionB.Add(time.Second)
+	resourcePublicRequireNoError(t, f.uc.Register(ctx, f.request(1, idB, refreshedVersionB)))
+	var storedVersionB time.Time
+	require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT source_version FROM kaname.resource_mirror
+		WHERE object_type='vpc.network' AND object_id=$1 AND parent_project_id=$2 AND parent_account_id=$3`,
+		idB, f.scenes[1].Project, f.scenes[1].Account).Scan(&storedVersionB))
+	require.True(t, refreshedVersionB.Equal(storedVersionB), "B committed the new version while A was waiting")
 	resourcePublicBlockedBy(t, f.r, pid, held.Conn().PgConn().PID())
-	f.native(t, 1, "public-isolation-B", true)
-	f.native(t, 0, "public-isolation-A", false)
+	f.native(t, 1, idB, true)
+	f.native(t, 0, idB, false)
+	f.native(t, 0, idA, false)
 	require.NoError(t, held.Rollback(f.r.ctx))
-	require.NoError(t, resourcePublicAwait(t, a))
-	f.native(t, 0, "public-isolation-A", true)
-	f.native(t, 1, "public-isolation-A", false)
+	resourcePublicRequireNoError(t, resourcePublicAwait(t, a))
+	f.native(t, 0, idA, true)
+	f.native(t, 0, idB, false)
+	f.native(t, 1, idA, false)
+	f.native(t, 1, idB, true)
 	authorityWaitReleased(t, f.r.runtime)
 }
 
