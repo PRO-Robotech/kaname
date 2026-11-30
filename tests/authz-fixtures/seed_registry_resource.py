@@ -79,6 +79,15 @@ def await_full_stand_role_projections(log):
     raise own.Finding("стартовые проекции ролей Registry не завершились за 90 секунд")
 
 
+def read_preparation_json(http, url, token, timeout=5):
+    try:
+        return http.json_ask(url, token=token, timeout=timeout)
+    except own.Unmet:
+        raise own.Unmet("API подготовки Registry недоступен") from None
+    except (own.Finding, ValueError):
+        raise own.Finding("Для подготовки Registry требуется JSON-ответ API") from None
+
+
 def prepare_full_stand(args, http, public, pki, token, account):
     if not re.fullmatch(r"acc[0-9a-hjkmnp-tv-z]{17}", account):
         raise own.Finding("неверная форма идентификатора аккаунта Registry")
@@ -86,17 +95,14 @@ def prepare_full_stand(args, http, public, pki, token, account):
     await_full_stand_role_projections(args.prepare_full_stand)
     try:
         boot = own.mint_bootstrap(pki, "localhost", 9091)
-    except (own.Finding, OSError, subprocess.TimeoutExpired):
+    except (own.Unmet, own.Finding, OSError, ValueError, subprocess.TimeoutExpired):
         raise own.Unmet("стенд не выпустил удостоверение для подготовки Registry") from None
 
     def read(path, access_token, **query):
         url = public + "/iam/v1/" + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
-        try:
-            code, body = http.json_ask(url, token=access_token, timeout=5)
-        except own.Finding:
-            raise own.Finding("подготовка Registry: ответ API не JSON") from None
+        code, body = read_preparation_json(http, url, access_token)
         if code != 200 or not isinstance(body, dict) or body.get("nextPageToken"):
             raise own.Finding(f"подготовка Registry: ответ API неполон, HTTP={code}")
         return body
@@ -116,7 +122,9 @@ def prepare_full_stand(args, http, public, pki, token, account):
     actor = actors[0]["id"]
     try:
         role = own.builtin_role_id(http, public, token, "iam.account.admin")
-    except own.Finding:
+    except own.Unmet:
+        raise own.Unmet("каталог встроенных ролей Registry недоступен") from None
+    except (own.Finding, ValueError):
         raise own.Finding("встроенная роль для Registry не подтверждена") from None
     expected = {"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": actor}],
                 "roleId": role, "scopeType": "iam.account", "scopeId": account,
@@ -133,7 +141,9 @@ def prepare_full_stand(args, http, public, pki, token, account):
     else:
         try:
             binding_id = own.grant_role(http, public, token, actor, role, "iam.account", account)
-        except own.Finding:
+        except own.Unmet:
+            raise own.Unmet("API выдачи Registry на аккаунт фикстуры недоступен") from None
+        except (own.Finding, ValueError):
             raise own.Finding("штатный API отклонил выдачу Registry на аккаунт фикстуры") from None
 
     deadline = time.monotonic() + 30
@@ -157,11 +167,11 @@ def prepare_ceremony_stand(args, http, public, pki, values):
     if (ceremony_account == account
             or not re.fullmatch(r"acc[0-9a-hjkmnp-tv-z]{17}", ceremony_account)):
         raise own.Finding("подготовка Registry: требуется отдельный аккаунт церемонии")
-    code, person = http.json_ask(public + "/iam/v1/me", token=ceremony_token, timeout=5)
+    code, person = read_preparation_json(http, public + "/iam/v1/me", ceremony_token)
     if (code != 200 or not isinstance(person, dict) or person.get("subject") != "user:" + ceremony_owner
             or person.get("systemAdmin", False) is not False):
         raise own.Finding("подготовка Registry: обычный человек церемонии не подтверждён")
-    code, row = http.json_ask(public + "/iam/v1/accounts/" + ceremony_account, token=ceremony_token, timeout=5)
+    code, row = read_preparation_json(http, public + "/iam/v1/accounts/" + ceremony_account, ceremony_token)
     if (code != 200 or not isinstance(row, dict) or row.get("id") != ceremony_account
             or row.get("ownerUserId") != ceremony_owner):
         raise own.Finding("подготовка Registry: личный аккаунт церемонии не подтверждён")
@@ -377,8 +387,12 @@ def run(args):
                                                 or args.grpc_addr != "localhost:9091"):
         raise own.Unmet("подготовка Registry требует локальных слушателей стенда CI")
     http = own.Http(pki)
-    code, body = http.json_ask(public + "/iam/v1/projects/" + project, token=token)
-    if code != 200 or body.get("accountId") != account:
+    project_url = public + "/iam/v1/projects/" + project
+    if args.prepare_full_stand is not None:
+        code, body = read_preparation_json(http, project_url, token, timeout=30)
+    else:
+        code, body = http.json_ask(project_url, token=token)
+    if code != 200 or not isinstance(body, dict) or body.get("accountId") != account:
         raise own.Finding("проект не подтвердил свой аккаунт")
     if args.prepare_full_stand is not None:
         return prepare_ceremony_stand(args, http, public, pki, values)
@@ -472,6 +486,23 @@ def self_test():
                     call(args, http, public, pki, "machine", values["accountAId"]),
                     call(args, http, public, pki, "human", ceremony_account)]
         count += 1
+
+    for error_type, outcome_type, message in (
+            (own.Unmet, own.Unmet, "API подготовки Registry недоступен"),
+            (own.Finding, own.Finding, "Для подготовки Registry требуется JSON-ответ API"),
+            (ValueError, own.Finding, "Для подготовки Registry требуется JSON-ответ API")):
+        for completed_reads in ([], [(200, person)]):
+            http = SimpleNamespace(json_ask=Mock(side_effect=[
+                *completed_reads, error_type("untrusted response detail")]))
+            with patch(__name__ + ".prepare_full_stand") as grant:
+                try:
+                    prepare_ceremony_stand(SimpleNamespace(), http, public, pki, ceremony)
+                except outcome_type as error:
+                    assert str(error) == message and error.__suppress_context__
+                else:
+                    raise AssertionError("identity read unexpectedly reached grant preparation")
+                grant.assert_not_called()
+            count += 1
 
     for key in ("relation", "parentChain", "parentProjectId", "parentAccountId", "object", "sourceVersion"):
         bad = dict(row)
