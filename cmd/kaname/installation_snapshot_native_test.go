@@ -178,6 +178,9 @@ func rid08EmptyWorld(t *testing.T) *rid08EmptyProof {
 	before := rid08PrimaryAccounts(t, f)
 	require.Equal(t, []string{f.tenantID}, rid08NonSystemIDs(t, before, f.baseline.SystemID))
 	requireNativeNoDelivery(t, f.given)
+	require.NotNil(t, f.protectedAuthority)
+	f.protectedAuthority.promoteStockFull(t, f)
+	require.Equal(t, before, rid08PrimaryAccounts(t, f), "stock FULL handoff preserves the initial account census")
 	// Account.Delete — штатная операция владельца. Она не удаляет человека и должна
 	// оставить независимого O живым, без домашней записи и всё ещё текущим кластерным администратором.
 	var projects, sas, groups, roles int

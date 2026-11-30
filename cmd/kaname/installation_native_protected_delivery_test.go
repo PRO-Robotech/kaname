@@ -82,7 +82,9 @@ func (a *nativeRIDProtectedAuthority) prepareDelivery(t *testing.T, f *installat
 	require.Contains(t, []int{1, target.WriterContract}, activeContract)
 	catalogWriter := kanamepg.NewCatalogWriteRepo(pool)
 	if activeContract == 2 {
-		installed, loadErr := repo.LoadAuthorityBundle(ctx, prepared.text, prepared.report.KeyTerms...)
+		current := a.activeFullModel
+		require.NotNil(t, current, "the active FULL model must be known before applying a delivery")
+		installed, loadErr := repo.LoadAuthorityBundle(ctx, current.text, current.report.KeyTerms...)
 		require.NoError(t, loadErr)
 		contract, contractErr := kanamepg.NewFullWriterContract(ctx, repo, installed)
 		require.NoError(t, contractErr)
@@ -120,6 +122,9 @@ func (a *nativeRIDProtectedAuthority) prepareDelivery(t *testing.T, f *installat
 		a.runOwner(t, f, "activate"+actionSuffix, source...)
 	}
 	a.runOwner(t, f, "verify"+actionSuffix, source...)
+	if a.fullDelivery {
+		a.activeFullModel = &prepared
+	}
 	args := append([]string{seedProfile}, source...)
 	if a.moduleSeedExecutor != target {
 		a.runOwner(t, f, "enroll-module-seed", a.enrollmentArgs(args...)...)

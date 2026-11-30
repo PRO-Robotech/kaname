@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -12,9 +13,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/grantcoverage"
+	"github.com/PRO-Robotech/kaname/internal/manifest"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/servicemanifest"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
@@ -32,6 +35,7 @@ type nativeRIDProtectedAuthority struct {
 	ownerCommandSequence     int
 	moduleSeedExecutor       kanamepg.ModuleSeedApprovalTarget
 	fullDelivery             bool
+	activeFullModel          *preparedModel
 }
 
 func (a *nativeRIDProtectedAuthority) enrollBase(t *testing.T, f *installationNativeWorld) {
@@ -119,12 +123,24 @@ func (a *nativeRIDProtectedAuthority) runOwner(t *testing.T, f *installationNati
 	return raw
 }
 
-func requireRIDStockSeedApproval(t *testing.T, enrollment, approval []byte) {
+func requireRIDSeedEnrollment(t *testing.T, raw []byte, profile string) grantcoverage.Identity {
 	t.Helper()
 	var enrolled struct {
 		Action, Profile string
 		Identity        grantcoverage.Identity
 	}
+	require.NoError(t, json.Unmarshal(raw, &enrolled))
+	require.Equal(t, "enroll-module-seed", enrolled.Action)
+	require.Equal(t, profile, enrolled.Profile)
+	require.NotEmpty(t, enrolled.Identity.ModelID)
+	require.NotEmpty(t, enrolled.Identity.CatalogID)
+	require.NotEmpty(t, enrolled.Identity.ProjectorVersion)
+	return enrolled.Identity
+}
+
+func requireRIDStockSeedApproval(t *testing.T, enrollment, approval []byte) {
+	t.Helper()
+	identity := requireRIDSeedEnrollment(t, enrollment, "gen1")
 	var staged struct {
 		Action, Status, Module, Selection string
 		Identity                          grantcoverage.Identity
@@ -132,20 +148,14 @@ func requireRIDStockSeedApproval(t *testing.T, enrollment, approval []byte) {
 		RawDigest                         string `json:"raw_digest"`
 		WriterContract                    int    `json:"writer_contract"`
 	}
-	require.NoError(t, json.Unmarshal(enrollment, &enrolled))
 	require.NoError(t, json.Unmarshal(approval, &staged))
-	require.Equal(t, "enroll-module-seed", enrolled.Action)
-	require.Equal(t, "gen1", enrolled.Profile)
-	require.NotEmpty(t, enrolled.Identity.ModelID)
-	require.NotEmpty(t, enrolled.Identity.CatalogID)
-	require.NotEmpty(t, enrolled.Identity.ProjectorVersion)
 	require.Equal(t, "stage-module-seed", staged.Action)
 	require.Equal(t, "staged", staged.Status)
 	require.Equal(t, "iam", staged.Module)
 	require.Equal(t, string(kanamepg.ModuleSeedImageOwn), staged.Selection)
 	require.NotEmpty(t, staged.ApprovalID)
 	require.Equal(t, 1, staged.WriterContract)
-	require.Equal(t, enrolled.Identity, staged.Identity)
+	require.Equal(t, identity, staged.Identity)
 	require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256(servicemanifest.Raw())), staged.RawDigest)
 }
 
@@ -189,6 +199,51 @@ func (a *nativeRIDProtectedAuthority) startBase(t *testing.T, f *installationNat
 		a.requireProcessLogins(t, f, appName)
 	}
 	return process, err
+}
+
+// promoteStockFull keeps the image-only catalog and the enrolled LOGINs.
+// The ordinary Account.Delete writer requires this profile.
+func (a *nativeRIDProtectedAuthority) promoteStockFull(t *testing.T, f *installationNativeWorld) {
+	t.Helper()
+	stop, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	err := f.session.Stop(stop)
+	cancel()
+	require.NoError(t, err)
+
+	stock, err := prepareComposedModel(quietLogger(), nil)
+	require.NoError(t, err)
+	own, err := servicemanifest.Load()
+	require.NoError(t, err)
+	a.runOwner(t, f, "close")
+	for _, action := range []string{"stage-full", "activate-full", "verify-full"} {
+		a.runOwner(t, f, action, "--image-only")
+	}
+	args := []string{"--full", "--image-only"}
+	enrollment := a.runOwner(t, f, "enroll-module-seed", a.enrollmentArgs(args...)...)
+	target := kanamepg.ModuleSeedApprovalTarget{
+		WriterContract: 2,
+		Identity:       requireRIDSeedEnrollment(t, enrollment, "full"),
+	}
+	approval := a.runOwner(t, f, "stage-module-seed", args...)
+	requireRIDDeliveredSeedApprovals(t, target, approval, []manifest.DeliveredDocument{{Manifest: own, Bytes: servicemanifest.Raw()}})
+	a.moduleSeedExecutor = target
+	a.activeFullModel = &stock
+	a.fullDelivery = true
+
+	f.session.Environment = nativeAccessLabelEnvironment(f.session.Environment, map[string]string{
+		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "true",
+	})
+	process, err := f.session.StartBase(f.given.ctx, f.writerPlan)
+	require.NoError(t, err)
+	require.NoError(t, process.OwnsListeners(installruntime.DefaultNativePorts().All()...))
+	a.requireProcessLogins(t, f, "rid-protected-base")
+	f.base = process
+	f.requireRIDBasePremise(t, "stock-full-before-delete", 1, 0)
+	f.requireSameCredential(t)
+	f.renewOperator(t, f.given.ctx)
+	require.Equal(t, string(f.given.user), f.operator.UserID())
+	requireNativeAuthority(t, f.given, "user", string(f.given.user), 1)
+	requireNativeAuthority(t, f.given, "service_account", f.creator.ID, 1)
 }
 
 func requireRIDProtectedStandingCredential(t *testing.T, f *installationNativeWorld, credential []byte) {
