@@ -24,6 +24,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationscene"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,6 +33,7 @@ type protectedRunnerFixture struct {
 	scene    registrationscene.Scene
 	ctx      context.Context
 	runner   *kanamepg.ResourceDecisionRunner
+	seatPool *pgxpool.Pool
 	input    kaname.ResourceDecisionIntent
 	actorRef string
 }
@@ -177,7 +179,7 @@ func newProtectedRunnerFixture(t *testing.T, clusterAdmin bool) protectedRunnerF
 		},
 		InitialAccessLabels: domain.Labels{"team": "protected"},
 	}
-	return protectedRunnerFixture{r: r, scene: scene, ctx: ctx, runner: runner, input: input, actorRef: actorRef}
+	return protectedRunnerFixture{r: r, scene: scene, ctx: ctx, runner: runner, seatPool: pool, input: input, actorRef: actorRef}
 }
 
 func TestResourceFirstRegistrationProtectedRunner(t *testing.T) {
@@ -239,7 +241,7 @@ func TestResourceFirstRegistrationProtectedRunnerRequiresGrant(t *testing.T) {
 	causes := attempt.Unwrap()
 	require.Len(t, causes, 1, "successful rollback adds no cleanup error")
 	require.ErrorContains(t, causes[0], "Grant authority denied")
-	authorityWaitReleased(t, f.r.runtime)
+	authorityWaitReleased(t, f.seatPool)
 	require.Zero(t, result)
 	require.Equal(t, before, resourcePublicSnapshot(t, f.r))
 	var bindings int
