@@ -72,21 +72,28 @@ func (p rid03DeltaPolicy) epochKeys() (policy, binding map[string]bool, newPolic
 // поэтому число приращений не фиксировано. Смена generation, добавление
 // или исчезновение ключа, дубликат и любой побочный ключ дают отказ.
 func rid03EpochTransitionValid(before, after []rid09PrimaryRow, keyName string, expected map[string]bool) bool {
-	return rid03EpochTransitionWithNewKeyValid(before, after, keyName, expected, "")
+	return rid03EpochTransitionWithNewKeysValid(before, after, keyName, expected)
 }
 
-// The object output may initialize the single epoch identified before looking
-// at the changed rows. Each existing row keeps the original checks.
 func rid03EpochTransitionWithNewKeyValid(before, after []rid09PrimaryRow, keyName string, expected map[string]bool, newPolicyKey string) bool {
-	wantCount := len(before)
-	if newPolicyKey != "" {
-		if keyName != "key" || !expected[newPolicyKey] {
+	if newPolicyKey == "" {
+		return rid03EpochTransitionWithNewKeysValid(before, after, keyName, expected)
+	}
+	return rid03EpochTransitionWithNewKeysValid(before, after, keyName, expected, newPolicyKey)
+}
+
+// One signed output may initialize the epochs derived from its BEFORE
+// coordinates. They are created in the same transaction.
+func rid03EpochTransitionWithNewKeysValid(before, after []rid09PrimaryRow, keyName string, expected map[string]bool, newPolicyKeys ...string) bool {
+	if len(after) != len(before)+len(newPolicyKeys) {
+		return false
+	}
+	newKeys := make(map[string]bool, len(newPolicyKeys))
+	for _, key := range newPolicyKeys {
+		if keyName != "key" || key == "" || !expected[key] || newKeys[key] {
 			return false
 		}
-		wantCount++
-	}
-	if len(after) != wantCount {
-		return false
+		newKeys[key] = true
 	}
 	oldByKey := make(map[string]rid09PrimaryRow, len(before))
 	for _, row := range before {
@@ -94,12 +101,13 @@ func rid03EpochTransitionWithNewKeyValid(before, after []rid09PrimaryRow, keyNam
 		if !ok || !rid03SameCell(row, keyName, key) || oldByKey[key] != nil || !rid03Columns(row, keyName+" generation revision") {
 			return false
 		}
-		if newPolicyKey != "" && key == newPolicyKey {
+		if newKeys[key] {
 			return false
 		}
 		oldByKey[key] = row
 	}
 	changes := 0
+	newGeneration := ""
 	for _, row := range after {
 		key, ok := rid03Cell[string](row, keyName)
 		old, exists := oldByKey[key]
@@ -107,7 +115,7 @@ func rid03EpochTransitionWithNewKeyValid(before, after []rid09PrimaryRow, keyNam
 			return false
 		}
 		if !exists {
-			if newPolicyKey == "" || key != newPolicyKey {
+			if !newKeys[key] {
 				return false
 			}
 			revision, revisionOK := rid03Cell[int64](row, "revision")
@@ -116,7 +124,11 @@ func rid03EpochTransitionWithNewKeyValid(before, after []rid09PrimaryRow, keyNam
 			if !revisionOK || revision <= 0 || !generationOK || err != nil || xid == 0 || generation != strconv.FormatUint(xid, 10) {
 				return false
 			}
-			newPolicyKey = ""
+			if newGeneration != "" && generation != newGeneration {
+				return false
+			}
+			newGeneration = generation
+			delete(newKeys, key)
 			changes++
 			continue
 		}
@@ -135,7 +147,7 @@ func rid03EpochTransitionWithNewKeyValid(before, after []rid09PrimaryRow, keyNam
 		}
 		changes++
 	}
-	return changes == len(expected) && newPolicyKey == ""
+	return changes == len(expected) && len(newKeys) == 0
 }
 
 func TestRID03EpochTransitionIsClosed(t *testing.T) {

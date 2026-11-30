@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -99,9 +100,9 @@ func rid05DeleteAuditDelta(before, after []rid09PrimaryRow, creator, account, ac
 	return rid03S(row, "id"), ok && !at.Before(start) && !at.After(end) && rid03Columns(row, "id event_type tenant_account_id event_payload created_at") && rid03AuditIDPattern.MatchString(rid03S(row, "id")) && rid03S(row, "event_type") == "iam.service_account.deleted" && rid03S(row, "tenant_account_id") == account && rid03SameCell(row, "event_payload", map[string]any{"actor": actor, "resource_type": "service_account", "resource_id": creator, "account_id": account})
 }
 
-// Нативный стенд работает в legacy-профиле: после commit удаления владелец
-// факта уже отсутствует, а scope строки членства определяется её привязкой.
-func rid05DeleteEpochKeys(before rid03NewmanSnapshot, creator, account string, tuples map[rid03Tuple]bool) (policy, scopes map[string]bool, valid bool) {
+// The signed row deletion updates C and its recorded creator. The subsequent
+// object reconciliation uses the BEFORE object and holder scopes for cleanup.
+func rid05DeleteEpochKeys(before rid03NewmanSnapshot, creator, account string) (policy, scopes, output map[string]bool, valid bool) {
 	policy = map[string]bool{"service_account:" + creator: true}
 	scopes = map[string]bool{account: true}
 	creatorFound := false
@@ -110,41 +111,19 @@ func rid05DeleteEpochKeys(before rid03NewmanSnapshot, creator, account string, t
 			continue
 		}
 		if creatorFound || rid03S(row, "account_id") != account {
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
 		creatorFound = true
 		if actor := rid03S(row, "created_by_id"); actor != "" {
 			kind := rid03S(row, "created_by_type")
 			if kind != "user" && kind != "service_account" {
-				return nil, nil, false
+				return nil, nil, nil, false
 			}
 			policy[kind+":"+actor] = true
 		}
 	}
 	if !creatorFound || creator == "" || account == "" {
-		return nil, nil, false
-	}
-
-	for _, row := range before.Raw["relation_fact"] {
-		subject := rid03S(row, "subject")
-		if !tuples[rid03Tuple{subject, rid03S(row, "relation"), rid03S(row, "object_type"), rid03S(row, "object_id")}] {
-			continue
-		}
-		// Объекта больше нет, поэтому legacy-триггер меняет и корневую ревизию.
-		policy["*"] = true
-		kind, id, ok := strings.Cut(subject, ":")
-		if !ok {
-			continue
-		}
-		switch {
-		case (kind == "user" || kind == "service_account") && id != "" && !strings.ContainsAny(id, "#*"):
-			policy[subject] = true
-		case kind == "group" || kind == "iam_group":
-			group, member := strings.CutSuffix(id, "#member")
-			if member && group != "" && !strings.ContainsAny(group, "#*") {
-				policy["group:"+group] = true
-			}
-		}
+		return nil, nil, nil, false
 	}
 
 	holders := map[string]bool{}
@@ -159,25 +138,23 @@ func rid05DeleteEpochKeys(before rid03NewmanSnapshot, creator, account string, t
 		}
 	}
 	if holders[""] {
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	if len(holders) == 0 {
-		return policy, scopes, true
+		return policy, scopes, nil, true
 	}
 
+	output = map[string]bool{
+		fmt.Sprintf(`object:["iam.serviceAccount", %q]`, creator): true,
+		"scope:account:" + account:                                true,
+	}
 	projects := map[string]string{}
 	for _, row := range before.Raw["projects"] {
 		id, owner := rid03S(row, "id"), rid03S(row, "account_id")
 		if id == "" || owner == "" || projects[id] != "" {
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
 		projects[id] = owner
-	}
-	broadRoles := map[string]bool{}
-	for _, row := range before.Raw["role_rule_selectors"] {
-		if rid03S(row, "arm") != "anchor" || !rid03SameCell(row, "container_type", nil) {
-			broadRoles[rid03S(row, "role_id")] = true
-		}
 	}
 	seen := map[string]bool{}
 	for _, row := range before.Raw["access_bindings"] {
@@ -188,7 +165,7 @@ func rid05DeleteEpochKeys(before rid03NewmanSnapshot, creator, account string, t
 		resource, role := rid03S(row, "resource_id"), rid03S(row, "role_id")
 		scope, ok := rid03Cell[int](row, "scope")
 		if seen[id] || resource == "" || role == "" || !ok {
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
 		seen[id] = true
 		owner := ""
@@ -198,18 +175,22 @@ func rid05DeleteEpochKeys(before rid03NewmanSnapshot, creator, account string, t
 			owner = resource
 		case scope == int(domain.ScopeProject) && rid03S(row, "resource_type") == "project" && projects[resource] != "":
 			owner = projects[resource]
+			output["scope:project:"+resource] = true
 		default:
-			return nil, nil, false
+			return nil, nil, nil, false
 		}
-		if broadRoles[role] {
-			owner = ""
+		if owner != "" {
+			scopes[owner] = true
+			output["scope:account:"+owner] = true
 		}
-		scopes[owner] = true
 	}
-	return policy, scopes, len(holders) == len(seen)
+	for key := range output {
+		policy[key] = true
+	}
+	return policy, scopes, output, len(holders) == len(seen)
 }
 
-func rid05DeleteEpochsValid(a, b rid03NewmanSnapshot, creator, account string, failed bool, tuples map[rid03Tuple]bool) bool {
+func rid05DeleteEpochsValid(a, b rid03NewmanSnapshot, creator, account string, failed bool) bool {
 	policyBefore, hasPolicy := a.Raw["authority_policy_epoch"]
 	bindingBefore, hasBinding := a.Raw["authority_binding_epoch"]
 	policyAfter, policyAfterOK := b.Raw["authority_policy_epoch"]
@@ -220,8 +201,18 @@ func rid05DeleteEpochsValid(a, b rid03NewmanSnapshot, creator, account string, f
 	if failed {
 		return reflect.DeepEqual(policyBefore, policyAfter) && reflect.DeepEqual(bindingBefore, bindingAfter)
 	}
-	policy, scopes, ok := rid05DeleteEpochKeys(a, creator, account, tuples)
-	return ok && rid03EpochTransitionValid(policyBefore, policyAfter, "key", policy) &&
+	policy, scopes, output, ok := rid05DeleteEpochKeys(a, creator, account)
+	if !ok {
+		return false
+	}
+	for _, row := range policyBefore {
+		delete(output, rid03S(row, "key"))
+	}
+	var newKeys []string
+	for key := range output {
+		newKeys = append(newKeys, key)
+	}
+	return rid03EpochTransitionWithNewKeysValid(policyBefore, policyAfter, "key", policy, newKeys...) &&
 		rid03EpochTransitionValid(bindingBefore, bindingAfter, "scope", scopes)
 }
 
@@ -265,7 +256,7 @@ func rid05DeleteRawDelta(a, b rid03NewmanSnapshot, creator, account string, fail
 	}
 	actualUnion := map[rid03Tuple]bool{}
 	deletedFacts := []rid09PrimaryRow{}
-	if len(a.Raw) != len(b.Raw) || !rid05DeleteEpochsValid(a, b, creator, account, failed, expected) {
+	if len(a.Raw) != len(b.Raw) || !rid05DeleteEpochsValid(a, b, creator, account, failed) {
 		return proof, false
 	}
 	for table, old := range a.Raw {
