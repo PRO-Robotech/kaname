@@ -214,7 +214,12 @@ func TestGrantProjection_MigrationRoundTripKeepsLegacyCarrierInactive(t *testing
 	pgtest.ClosePoolAtEnd(t, pool)
 	repo := kanamepg.New(pool, nil)
 	user := mustSeedUser(t, ctx, pool, "grant-projection")
-	account := seedAccount(t, ctx, repo, "acc-grant-projection", user)
+	// Историческая схема аккаунтов предшествует появлению защищённых меток.
+	account := newAccount("acc-grant-projection", user)
+	_, err = pool.Exec(ctx, `INSERT INTO kaname.accounts (id, name, description, labels, owner_user_id)
+		VALUES ($1, $2, $3, '{}'::jsonb, $4)`,
+		string(account.ID), string(account.Name), string(account.Description), string(account.OwnerUserID))
+	require.NoError(t, err, "seed historical account")
 	role := seedAccountRole(t, ctx, pool, account.ID, "grant_owner")
 	require.NoError(t, insertBinding(ctx, pool, role, user, "account", string(account.ID)))
 	require.NoError(t, writeGrantProjection(t, ctx, repo, role, []domain.GrantCapabilityRule{grantCreate("a")}))
