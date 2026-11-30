@@ -136,6 +136,7 @@ func rid07NewmanBaseline(t *testing.T, w *ridLifecycleWorld, in rid07NewmanInput
 }
 func rid07RequireNewmanPhaseStable(t *testing.T, a, b rid07NewmanSnapshot) {
 	t.Helper()
+	rid09LogProjectionDelta(t, a.Projection, b.Projection)
 	require.Equal(t, a.Projection, b.Projection, "complete projection and materializedAt preserved during one public phase")
 	require.Equal(t, a.Whole.Delivery, b.Whole.Delivery, "all physical delivery/history rows unchanged during read-only phase")
 	require.Equal(t, a.Whole.OwnCeilings, b.Whole.OwnCeilings)
