@@ -194,6 +194,7 @@ SCRIPT_DIR="$SCRIPT_DIR_EARLY"
 ROOT="$ROOT_EARLY"
 WORK="${KANAME_STAND_WORKDIR:-$DEFAULT_WORK}"
 PKI="$WORK/pki"
+PASSWORDLESS_PLAN="$WORK/passwordless-fixtures.json"
 
 # Кластер, который поднял ЭТОТ стенд, помечается файлом в рабочем каталоге, и
 # `down` сносит кластер только с этой меткой. Чужой кластер (стенд подселён в
@@ -681,6 +682,8 @@ print(f"postgresql://{user}:{password}@{host}:5432/kaname?sslmode=require", end=
 prepare_authority() (
 	local runtime_password executor_password pin job="$RELEASE-authority-prepare" job_uid=""
 	local sql_created=0
+	python3 "$ROOT/tests/authz-fixtures/passwordless_stand.py" --output "$PASSWORDLESS_PLAN" \
+		--f13-runs "${KANAME_STAND_ACCESS_KEYS_RUNS:-2}"
 	runtime_password="$(openssl rand -hex 32)"
 	executor_password="$(openssl rand -hex 32)"
 	pin="$(openssl pkey -in "$PKI/bootstrap-sa.key" -pubout | sha256sum | cut -d' ' -f1)"
@@ -700,6 +703,8 @@ prepare_authority() (
 	"${KCTL[@]}" -n "$NS" create configmap "$job" \
 		--from-file=logins.sql="$ROOT/tests/fixtures/stand-own-authority-logins.sql" \
 		--from-file=runtime-grants.sql="$ROOT/deploy/sql/authority-runtime-role.sql" \
+		--from-file=passwordless.sql="$ROOT/tests/fixtures/stand-chart-passwordless.sql" \
+		--from-file=passwordless.json="$PASSWORDLESS_PLAN" \
 		--from-file=gen1.sql="$ROOT/tests/fixtures/stand-chart-authority-gen1.sql" >/dev/null
 	sql_created=1
 	job_uid="$("${KCTL[@]}" -n "$NS" create -f - -o 'jsonpath={.metadata.uid}' <<EOF
@@ -753,6 +758,8 @@ spec:
                 cat /fixtures/logins.sql
               } | psql -Xw -v ON_ERROR_STOP=1 -v runtime_role="\$RUNTIME_ROLE" -v executor_role="\$EXECUTOR_ROLE" >/dev/null 2>&1
               unset RUNTIME_PASSWORD EXECUTOR_PASSWORD
+              echo "STAND_PREPARE initial passwordless fixtures"
+              psql -Xw -v ON_ERROR_STOP=1 -v fixture="\$(cat /fixtures/passwordless.json)" -f /fixtures/passwordless.sql >/dev/null
               echo "STAND_PREPARE runtime ACL"
               exec psql -Xw -v ON_ERROR_STOP=1 -v migration_role=iam -v runtime_role="\$RUNTIME_ROLE" -f /fixtures/runtime-grants.sql
           volumeMounts: &sqlMounts
@@ -1705,46 +1712,41 @@ seed_stored_value() {
 # восстановлением, вход ключом двигает счётчик подписи. Второй прогон на прежней
 # строке получал единый отказ входа ключом (48 упавших в Ф13-19…25). Прогонщик
 # набора (tests/newman/scripts/run.sh) зовёт эту подкоманду перед набором: личность
-# `f13Person` заводится заново, прочие строки окружения не трогаются.
+# `f13Person` получает следующую личность из плана init Job. План содержит
+# одну личность общего посева и по одной на прогон (KANAME_STAND_ACCESS_KEYS_RUNS,
+# по умолчанию два прогона). Когда план израсходован, нужен новый стенд.
 seed_key_person_once() {
 	need_tool python3
 	lane_and_store
-	seed_key_person_with "$STORE_EXEC" --prefix f13Person
+	seed_key_person_with --prefix f13Person
 }
 
-# seed_key_person_with STORE_EXEC [--prefix P…] — посев личностей с ключом; место
-# вызова одно на оба пути (соседи посева хранимых значений и перепосев).
+# seed_key_person_with [--prefix P…] — общий вызов для первого посева и перепосева.
 seed_key_person_with() {
-	local store_exec="$1" mailbox issuance own
-	shift
+	local mailbox issuance own
 	ensure_forward mailbox "$MAIL_SVC" http; mailbox="http://127.0.0.1:$FORWARD_PORT"
 	ensure_forward registry-token "$RELEASE" registry-token; issuance="https://127.0.0.1:$FORWARD_PORT"
 	ensure_forward http-rest "$RELEASE" http-rest; own="https://127.0.0.1:$FORWARD_PORT"
 	python3 "$ROOT/tests/authz-fixtures/seed_key_person.py" "$@" \
 		--base-url "$LANE_URL" --pki "$EDGE_DIR" --mailbox-url "$mailbox" \
-		--issuance-url "$issuance" --own-url "$own" --store-exec "$store_exec"
+		--issuance-url "$issuance" --own-url "$own" --fixture-plan "$PASSWORDLESS_PLAN"
 }
 
-# ─── СОСЕДИ ПОСЕВА ХРАНИЛИЩЕМ: ТЕ ЖЕ ДВЕРИ, ТОТ ЖЕ ИСПОЛНИТЕЛЬ ЗАПИСИ ───────────
+# ─── СОСЕДИ ПОСЕВА ХРАНИМЫХ ЗНАЧЕНИЙ ──────────────────────────────────────────
 #
-# Ещё два «Дано», у которых часть строится ЗАПИСЬЮ, — и потому они стоят в той же
-# подкоманде, что посев хранимых значений: условие у них то же (полоса, лист края,
-# под базы стенда), и исходы те же три.
+# У посевов общие двери стенда и окружение Newman.
 #
 #   · `seed_mail_pace.py` — Ф5-26, Ф5-27, Ф5-14 набора восстановления: адрес
 #     слушателя метрик (порт выката, Service его не объявляет), величины окон из
 #     КАРТЫ НАСТРОЕК, которую читает процесс (`<релиз>-config`, `config.yaml`), и
 #     адресат с окном писем приглашения, заполненным до величины;
 #   · `seed_key_person.py` — FP-12 набора полосы входа: личность с ключом доступа
-#     и без строки пароля. Ключ заводится глаголом собственного фронта под токеном
-#     уровня «2» нашей церемонии (клиента завёл посев церемонии — он идёт раньше):
-#     сессию до «2» поднимает второй фактор, снимаемый после заведения ключа
-#     глаголом полосы (kaname#747, Р1, Р3); строка пароля снимается записью.
+#     и без строки пароля. Начальный ключ из плана даёт свежий вход. Собственный
+#     фронт регистрирует ключ набора и отзывает начальный.
 #   · `seed_wayless_person.py` — Ф5-29, Ф5-30, Ф5-34 и AWI-12 набора
 #     восстановления (kaname#468): действующие личности без единого способа входа
 #     в форме «после переноса», с подтверждённым и с неподтверждённым адресом.
-#     Заводятся регистрацией полосы, строка пароля снимается той же записью, что
-#     у личности с ключом.
+#     Посев проверяет состояние подготовленных init Job личностей чтением.
 seed_store_companions() {
 	local store_exec="$1" rc=0 mailbox metrics cfg="$WORK/process-config.yaml"
 	ensure_forward mailbox "$MAIL_SVC" http; mailbox="http://127.0.0.1:$FORWARD_PORT"
@@ -1755,10 +1757,11 @@ seed_store_companions() {
 		--base-url "$LANE_URL" --pki "$EDGE_DIR" --mailbox-url "$mailbox" --metrics-url "$metrics" \
 		--config-file "$cfg" --store-exec "$store_exec" || rc=$?
 	[ "$rc" -eq 0 ] || return "$rc"
-	seed_key_person_with "$store_exec" || rc=$?
+	seed_key_person_with || rc=$?
 	[ "$rc" -eq 0 ] || return "$rc"
 	python3 "$ROOT/tests/authz-fixtures/seed_wayless_person.py" \
-		--base-url "$LANE_URL" --pki "$EDGE_DIR" --mailbox-url "$mailbox" --store-exec "$store_exec" || rc=$?
+		--base-url "$LANE_URL" --pki "$EDGE_DIR" --store-exec "$store_exec" \
+		--fixture-plan "$PASSWORDLESS_PLAN" || rc=$?
 	return "$rc"
 }
 
