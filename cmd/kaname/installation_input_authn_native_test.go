@@ -662,7 +662,7 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 		if c.usesStockFull() {
 			rid11CompleteStockHandoff(t, w, child, mount, ownerBefore)
 		}
-		rid11Ready(t, f, child, c.usesStockFull())
+		rid11Ready(t, f, child, c.Active || c.usesStockFull())
 		p.Ready = true
 		watch.Stop()
 		rid06ReadResult(t, child, p.Expected)
