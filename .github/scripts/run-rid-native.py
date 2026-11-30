@@ -141,6 +141,8 @@ RID10_NESTED = frozenset({
     "remove_only_fault_or_restore_only_admin;_retry_N_stable_first_ID;_no-fault_twins/retirement-independent-twin",
     "remove_only_fault_or_restore_only_admin;_retry_N_stable_first_ID;_no-fault_twins/retirement-independent-twin/retirement-lawful-twin",
 })
+RID07_NEWMAN_SOURCE = "cmd/kaname/installation_newman_conflict_test.go"
+RID07_NEWMAN_PHASE_MARKER = "RID07_NEWMAN_PHASE"
 RID10_SNAPSHOT_SOURCE = "cmd/kaname/installation_newman_midrun_test.go"
 RID10_PHASE_MARKER = "RID10_PHASE"
 
@@ -812,6 +814,7 @@ def bounded_rid_marker(output, marker, bounds):
         "RID02_OPERATION_CENSUS": "cmd/kaname/installation_native_concurrency_test.go",
         "RID02_STANDING_CREATOR": "cmd/kaname/installation_native_fixture_test.go",
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
+        RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
         "RID10_SNAPSHOT": RID10_SNAPSHOT_SOURCE,
         RID10_PHASE_MARKER: RID10_SNAPSHOT_SOURCE,
         "RID_PROJECTION": "cmd/kaname/installation_newman_whole_projection_test.go",
@@ -828,6 +831,9 @@ def bounded_rid_marker(output, marker, bounds):
         r"([^\r\n]{1,350})\n", output)
     if match is None or int(match[1]) > bounds.get(source, 0):
         return None
+    if marker == RID07_NEWMAN_PHASE_MARKER:
+        phase = re.fullmatch(r"phase=(before|after)", match[2])
+        return (int(match[1]), phase[1]) if phase else None
     if marker == RID10_PHASE_MARKER:
         phase = re.fullmatch(r"phase=(partial|recovered|twin)", match[2])
         return (int(match[1]), phase[1]) if phase else None
@@ -961,6 +967,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     rid02_creator_site = None
     rid04_boundary_sites = None
     rid06_failed_startup_sites = None
+    rid07_newman_phase_sites = None
     rid10_snapshot_sites = None
     for relative in ASSERTION_FILES:
         try:
@@ -993,6 +1000,14 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
                 if len(producer_sites) == len(assertion_sites) == 1:
                     rid06_failed_startup_sites = (producer_sites[0], assertion_sites[0])
+            if root_test == CASES["registry-installation-rid07"][0] and relative == RID07_NEWMAN_SOURCE:
+                producer = f't.Logf("{RID07_NEWMAN_PHASE_MARKER} phase=%s", phase)'
+                assertion = ('require.Equal(t, a.Projection, b.Projection, '
+                             '"complete projection and materializedAt preserved during one public phase")')
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid07_newman_phase_sites = (producer_sites[0], assertion_sites[0])
             if root_test == CASES["registry-installation-rid10"][0] and relative == RID10_SNAPSHOT_SOURCE:
                 producer = f't.Logf("{RID10_PHASE_MARKER} phase=%s", phase)'
                 producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
@@ -1053,6 +1068,9 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
             root_test + "/overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero/" + mode
             for mode in ("S1", "S2")
         }
+    elif root_test == CASES["registry-installation-rid07"][0]:
+        bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
+        bounded_kinds = (RID07_NEWMAN_PHASE_MARKER,)
     elif root_test == CASES["registry-installation-rid10"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID10_NESTED
                           if not name.endswith("-independent-twin")}
@@ -1298,6 +1316,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 producer_line, reason = bounded_markers[key]
                 if rid06_failed_startup_sites == (producer_line, site.get("line")):
                     result["failedStartupRejection"] = reason
+            key = (first, RID07_NEWMAN_PHASE_MARKER)
+            if (site.get("file") == RID07_NEWMAN_SOURCE and key in bounded_markers
+                    and key not in invalid_bounded_markers):
+                producer_line, phase = bounded_markers[key]
+                if rid07_newman_phase_sites == (producer_line, site.get("line")):
+                    result["newmanPhase"] = phase
             key = (first, RID10_PHASE_MARKER)
             if (site.get("file") == RID10_SNAPSHOT_SOURCE and key in bounded_markers
                     and key not in invalid_bounded_markers):

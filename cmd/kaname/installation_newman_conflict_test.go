@@ -82,6 +82,11 @@ func rid07ReadNewmanSnapshot(t *testing.T, f *installationNativeWorld) rid07Newm
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 	defer cancel()
+	return rid07ReadNewmanSnapshotContext(t, ctx, f)
+}
+
+func rid07ReadNewmanSnapshotContext(t *testing.T, ctx context.Context, f *installationNativeWorld) rid07NewmanSnapshot {
+	t.Helper()
 	snapshot, stable := rid07CaptureNewmanSnapshotContext(t, ctx, f)
 	require.True(t, stable, "fixture NOT_ACCEPTED: primary moved while composing full raw history; no phase retry")
 	require.NoError(t, ctx.Err(), "aggregate RID07 phase snapshot budget expired before success return")
@@ -92,10 +97,8 @@ func rid07ReadNewmanSnapshot(t *testing.T, f *installationNativeWorld) rid07Newm
 // без повтора настоящей фазы Newman. w.grant может возвращать стабильный nil
 // materializedAt, поэтому требуем настоящего обогащения активного G и стабильности полного
 // журнала проекций/необработанной истории/Operation между двумя полными чтениями.
-func rid07NewmanBaseline(t *testing.T, w *ridLifecycleWorld, in rid07NewmanInput) rid07NewmanSnapshot {
+func rid07NewmanBaseline(t *testing.T, ctx context.Context, w *ridLifecycleWorld, in rid07NewmanInput) rid07NewmanSnapshot {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
-	defer cancel()
 	var previous *rid07NewmanSnapshot
 	for {
 		require.NoError(t, ctx.Err(), "fixture NOT_ACCEPTED: aggregate RID07 baseline budget expired")
@@ -134,6 +137,34 @@ func rid07NewmanBaseline(t *testing.T, w *ridLifecycleWorld, in rid07NewmanInput
 		}
 	}
 }
+
+func rid07NewmanPhaseBaseline(t *testing.T, w *ridLifecycleWorld, in rid07NewmanInput, phase string) rid07NewmanSnapshot {
+	t.Helper()
+	f := w.f
+	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
+	defer cancel()
+	if phase == "after" {
+		// Оба пути перезапуска завершают пересчёт ролей до снимка. Сведение выдач
+		// текущего процесса должно завершиться в том же бюджете, что и чтение базы.
+		history := f.session.History
+		require.NotEmpty(t, history, "RID07 after baseline requires an owned serve")
+		process := history[len(history)-1]
+		require.NotNil(t, process)
+		require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
+			return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
+		}), "fixture NOT_ACCEPTED: RID07 after baseline requires current serve binding convergence")
+	}
+	if phase == "before" || in.Exact {
+		return rid07NewmanBaseline(t, ctx, w, in)
+	}
+	return rid07ReadNewmanSnapshotContext(t, ctx, f)
+}
+
+// Без t.Helper, чтобы сборщик проверил строку источника метки.
+func rid07LogNewmanPhase(t *testing.T, phase string) {
+	t.Logf("RID07_NEWMAN_PHASE phase=%s", phase)
+}
+
 func rid07RequireNewmanPhaseStable(t *testing.T, a, b rid07NewmanSnapshot) {
 	t.Helper()
 	rid09LogProjectionDelta(t, a.Projection, b.Projection)
@@ -163,13 +194,7 @@ func rid07DefaultNewmanConsumer(t *testing.T, w *ridLifecycleWorld, in rid07Newm
 		require.Equal(t, calls == 0, phase == "before")
 		calls++
 		id := rid07NewmanCaseID(t, in, phase)
-		var snapshot rid07NewmanSnapshot
-		// После успешной повторной установки принимаем новую устойчивую базу до Newman.
-		if phase == "before" || in.Exact {
-			snapshot = rid07NewmanBaseline(t, w, in)
-		} else {
-			snapshot = rid07ReadNewmanSnapshot(t, f)
-		}
+		snapshot := rid07NewmanPhaseBaseline(t, w, in, phase)
 		e := rid07NewmanExpectation{CaseID: id, Axis: rid07NewmanAxis(t, in.Axis), Mode: in.Mode, Twin: in.Exact, Phase: phase, Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, Tenant: f.tenantID, OldPair: in.OldPair, ActivePair: in.ActivePair, OldGrant: in.OldGrant, ActiveGrant: in.ActiveGrant, Snapshot: snapshot}
 		rid07RequireNewmanPremise(t, w, in, &e)
 		if phase == "after" {
@@ -206,6 +231,9 @@ func rid07DefaultNewmanConsumer(t *testing.T, w *ridLifecycleWorld, in rid07Newm
 			defer func() {
 				after := rid07ReadNewmanSnapshot(t, f)
 				stable := reflect.DeepEqual(e.Snapshot.Projection, after.Projection) && reflect.DeepEqual(e.Snapshot.Whole.Delivery, after.Whole.Delivery) && reflect.DeepEqual(e.Snapshot.Whole.OwnCeilings, after.Whole.OwnCeilings) && reflect.DeepEqual(e.Snapshot.Whole.Bookkeeping["operations"], after.Whole.Bookkeeping["operations"])
+				if !stable {
+					rid07LogNewmanPhase(t, phase)
+				}
 				rid08Write(t, f.session.Root, "newman-"+strings.ToLower(id)+"-primary-bracket", map[string]any{"caseId": id, "fullPrimarySnapshotUnchangedDuringPhase": stable, "wholeDoDAccepted": false})
 				rid07RequireNewmanPhaseStable(t, e.Snapshot, after)
 			}()
