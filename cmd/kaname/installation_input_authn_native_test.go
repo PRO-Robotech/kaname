@@ -268,6 +268,9 @@ func rid11MutateObserved(t *testing.T, w *ridLifecycleWorld, c rid11Case, p *rid
 		p.KeysAfterRevoke = rid11RequireKeysAbsent(t, f, true)
 		if c.Variant == "deleted-creator" {
 			public.liveAfterRevoke(t, w)
+			if c.Active {
+				t.Log("RID11_PHASE identity-key-revocation-checked")
+			}
 			op = f.ridOperation(t, "DELETE", "/iam/v1/serviceAccounts/"+f.creator.ID, f.operator.Bearer(), nil, 0)
 			p.MutationOperations = append(p.MutationOperations, op.ID)
 			p.DeletedAfterMutation = rid11RequireCreatorAbsent(t, f)
@@ -604,7 +607,14 @@ func rid11CheckPairs(t *testing.T, w *ridLifecycleWorld) rid11Identity {
 	return issuer
 }
 func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid11Proof {
+	observeCreatorDeletion := c.Active && !c.Twin && c.Variant == "deleted-creator"
+	if observeCreatorDeletion {
+		t.Log("RID11_PHASE identity-fixture-entered")
+	}
 	w, named := rid11Prepare(t, c)
+	if observeCreatorDeletion {
+		t.Log("RID11_PHASE identity-world-prepared")
+	}
 	f := w.f
 	ownerBefore := 0
 	if c.usesStockFull() {
@@ -628,15 +638,27 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	if c.Active {
 		p.HistoryBeforeMutation = w.snapshot(t)
 	}
+	if observeCreatorDeletion {
+		t.Log("RID11_PHASE identity-before-mutation-checked")
+	}
 	credential := rid11MutateObserved(t, w, c, &p, public)
 	if c.Active {
 		require.Equal(t, p.HistoryBeforeMutation, w.snapshot(t), "the single changed authentication/input fact must preserve prior GD/G history")
+	}
+	if observeCreatorDeletion {
+		t.Log("RID11_PHASE identity-delete-confirmed")
 	}
 	if public != nil && !c.Twin && c.Variant == "deleted-creator" {
 		// Дожидаемся записи отложенных изменений удаления до остановки обработчика.
 		rid03StableNewmanSnapshot(t, w)
 	}
+	if observeCreatorDeletion {
+		t.Log("RID11_PHASE identity-pre-stop-checked")
+	}
 	rid09StopBase(t, f)
+	if observeCreatorDeletion {
+		t.Log("RID11_PHASE identity-base-stopped")
+	}
 	mount := rid11PrepareMount(t, w, c)
 	p.Before = ridReadWholeDelivery(t, f)
 	p.PairRowsBefore = rid08PrimaryGD(t, f)

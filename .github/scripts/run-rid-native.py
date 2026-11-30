@@ -38,6 +38,16 @@ RID04_NATIVE_BOUNDARY_PHASES = {
     RID04_REFUSAL_CASE: ("POST-REFUSAL-RESTORE",),
     RID04_RECOVERY_CASE: ("POST-REFUSAL-RESTORE", "RESTORED-REAPPLY"),
 }
+RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
+RID11_CREATOR_DELETION_LEAVES = frozenset(
+    "every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair"
+    f"/deleted-creator/{mode}/ACTIVE/negative" for mode in ("S1", "S2")
+)
+RID11_CREATOR_PREPARATION_PHASES = (
+    "identity-fixture-entered", "identity-world-prepared", "identity-before-mutation-checked",
+    "identity-key-revocation-checked", "identity-delete-confirmed", "identity-pre-stop-checked",
+    "identity-base-stopped",
+)
 CASES = {
     CATALOG_PUBLICATION_SUITE: (CATALOG_PUBLICATION_TEST, frozenset({
         "anonymous", "non-operator", "invalid-document", "revision-collision", "type-ownership-collision",
@@ -940,6 +950,9 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     watch_rid11 = root_test == CASES["registry-installation-rid11"][0]
     rid11_phases = ("fixture-prepared", "before-public-completed", "process-started",
                     "process-result-confirmed", "final-checks-completed")
+    rid11_creator_sequences = {f"{root_test}/{leaf}": RID11_CREATOR_PREPARATION_PHASES + rid11_phases
+                               for leaf in RID11_CREATOR_DELETION_LEAVES if watch_rid11}
+    rid11_creator_sites = {}
     rid11_progress = {}
     rid11_phase_marker = re.compile(
         r"[ \t]*installation_input_authn_native_test\.go:([1-9][0-9]{0,5}): RID11_PHASE ([a-z-]+)\n")
@@ -953,6 +966,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         try:
             lines = (ROOT / relative).read_text(encoding="utf-8").splitlines()
             bounds[relative] = len(lines)
+            if watch_rid11 and relative == RID11_PHASE_SOURCE:
+                for phase in RID11_CREATOR_PREPARATION_PHASES:
+                    producer = f't.Log("RID11_PHASE {phase}")'
+                    matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                    if len(matches) == 1:
+                        rid11_creator_sites[phase] = matches[0]
             if (root_test == CASES["registry-installation-rid02"][0]
                     and relative == "cmd/kaname/installation_native_fixture_test.go"):
                 matches = [i for i, line in enumerate(lines, 1)
@@ -1190,9 +1209,11 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     if watch_rid11 and isinstance(output, str) and "RID11_PHASE" in output:
                         phase = rid11_phase_marker.fullmatch(output)
                         count = rid11_progress.get(name, 0)
-                        if (phase is not None and 0 <= count < len(rid11_phases)
-                                and int(phase[1]) <= bounds.get("cmd/kaname/installation_input_authn_native_test.go", 0)
-                                and phase[2] == rid11_phases[count]):
+                        phases = rid11_creator_sequences.get(name, rid11_phases)
+                        if (phase is not None and 0 <= count < len(phases) and phase[2] == phases[count]
+                                and int(phase[1]) <= bounds.get(RID11_PHASE_SOURCE, 0)
+                                and (phase[2] not in RID11_CREATOR_PREPARATION_PHASES
+                                     or rid11_creator_sites.get(phase[2]) == int(phase[1]))):
                             rid11_progress[name] = count + 1
                         else:
                             rid11_progress[name] = -1
@@ -1238,8 +1259,9 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         result["firstFailureSite"] = {"test": first, **site}
         if result["status"] == "complete" and rid08_progress.get(first, 0) > 0:
             result["lastCompletedRID08Phase"] = rid08_phases[rid08_progress[first] - 1]
-        if result["status"] == "complete" and rid11_progress.get(first, 0) > 0:
-            result["lastCompletedRID11Phase"] = rid11_phases[rid11_progress[first] - 1]
+        if (result["status"] == "complete" and rid11_progress.get(first, 0) > 0
+                and not any((first, end) in seen for end in ("pass", "skip"))):
+            result["lastCompletedRID11Phase"] = rid11_creator_sequences.get(first, rid11_phases)[rid11_progress[first] - 1]
         if (result["status"] == "complete" and site.get("status") == "matched"
                 and first in bounded_leaves
                 and not any((first, end) in seen for end in ("pass", "skip"))):

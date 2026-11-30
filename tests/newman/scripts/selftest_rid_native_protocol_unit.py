@@ -247,8 +247,9 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
         if active:
             rows.append({"Action": "run", "Test": leaf})
         rows += [{"Action": "output", "Test": leaf, "Output": value} for value in outputs]
-        rows += [{"Action": "output", "Test": leaf, "Output": f"    Error Trace: {h.ROOT / trace}:{trace_line}\n"},
-                 {"Action": end, "Test": leaf}, {"Action": end, "Test": root}]
+        if trace is not None:
+            rows.append({"Action": "output", "Test": leaf, "Output": f"    Error Trace: {h.ROOT / trace}:{trace_line}\n"})
+        rows += [{"Action": end, "Test": leaf}, {"Action": end, "Test": root}]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "events.jsonl"
             path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows) + suffix)
@@ -527,6 +528,52 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             with self.subTest(outputs=outputs, options=options):
                 result = diagnose(outputs, **options)
                 self.assertNotIn("snapshotPhase", result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
+    def test_rid11_creator_deletion_reports_only_ordered_bound_preparation(self):
+        h = self.hosted
+        suite = "registry-installation-rid11"
+        source, phases = h.RID11_PHASE_SOURCE, h.RID11_CREATOR_PREPARATION_PHASES
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+
+        def marker(phase):
+            producer = next(i for i, line in enumerate(lines, 1) if line.strip() == f't.Log("RID11_PHASE {phase}")')
+            return f"    {Path(source).name}:{producer}: RID11_PHASE {phase}\n"
+
+        leaves = sorted(h.RID11_CREATOR_DELETION_LEAVES)
+        self.assertEqual(len(leaves), 2)
+        previous = [marker(phase) for phase in phases]
+
+        def diagnose(outputs, *, case=leaves[0], **options):
+            return self.diagnose_role_markers(suite, outputs, case=case, trace=None, **options)
+
+        for leaf in leaves:
+            for i, phase in enumerate(phases, 1):
+                with self.subTest(leaf=leaf, phase=phase):
+                    result = diagnose(previous[:i], case=leaf)
+                    self.assertEqual(result["firstFailureSite"]["status"], "not-observed")
+                    self.assertEqual(result["lastCompletedRID11Phase"], phase)
+            result = diagnose(previous + [marker("fixture-prepared")], case=leaf)
+            self.assertEqual(result["lastCompletedRID11Phase"], "fixture-prepared")
+
+        absent = leaves[0].replace("/ACTIVE/", "/absent/")
+        self.assertEqual(diagnose([marker("fixture-prepared")], case=absent)["lastCompletedRID11Phase"],
+                         "fixture-prepared")
+        variants = (
+            (previous[1:], {}),
+            (previous[:1] * 2, {}),
+            ([previous[0].replace(phases[0], "unit-secret")], {}),
+            ([previous[0].replace(Path(source).name, "untrusted.go")], {}),
+            ([re.sub(r":\d+:", ":1:", previous[0], count=1)], {}),
+            (previous, {"case": absent}),
+            (previous, {"end": "pass"}),
+            (previous, {"active": False}),
+            (previous, {"suffix": "invalid-json"}),
+        )
+        for output, options in variants:
+            with self.subTest(options=options):
+                result = diagnose(output, **options)
+                self.assertNotIn("lastCompletedRID11Phase", result)
                 self.assertNotIn("unit-secret", json.dumps(result))
 
     def test_role_readiness_keeps_only_closed_active_first_failure_marker(self):
