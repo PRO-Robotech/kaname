@@ -27,20 +27,26 @@ func registrationRRDBAt(t *testing.T, target string) (context.Context, *pgx.Conn
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
-	dsn := pgtest.NewEmptyDB(t)
-	runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
-	require.NoError(t, err)
-	require.NoError(t, runner.Up(ctx, target))
+	var dsn string
+	if target == "" {
+		dsn = pgtest.NewDB(t)
+	} else {
+		// Историческая схема требует отдельного наката до точной версии.
+		dsn = pgtest.NewEmptyDB(t)
+		runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
+		require.NoError(t, err)
+		require.NoError(t, runner.Up(ctx, target))
+	}
 	conns := make([]*pgx.Conn, 3)
 	for i := range conns {
-		conns[i], err = pgx.Connect(ctx, dsn)
+		c, err := pgx.Connect(ctx, dsn)
 		require.NoError(t, err)
-		c := conns[i]
+		conns[i] = c
 		t.Cleanup(func() { c.Close(context.Background()) })
 		_, err = c.Exec(ctx, "SET deadlock_timeout='200ms'")
 		require.NoError(t, err)
 	}
-	_, err = conns[0].Exec(ctx, `UPDATE kaname.catalog_resource SET permanent_project=true WHERE dotted='registry.registries' AND live`)
+	_, err := conns[0].Exec(ctx, `UPDATE kaname.catalog_resource SET permanent_project=true WHERE dotted='registry.registries' AND live`)
 	require.NoError(t, err)
 	return ctx, conns[0], conns[1], conns[2]
 }
