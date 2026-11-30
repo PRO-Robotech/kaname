@@ -27,7 +27,7 @@ import (
 // ребёнка. Отказ человеку проверяется на настоящем handler/gate, без заявления
 // о сетевом listener: пользовательского RPC снятия регистрации у API нет.
 func TestUserChildRuntimeModuleReplacementRejectsHumanAndStaleUnregister(t *testing.T) {
-	r, runner, moduleCtx, scene, principal := childRuntimeModuleFixture(t)
+	r, runner, moduleCtx, scene, principal := childRuntimeModuleFixtureWithGrant(t, true)
 	userCtx := operations.WithPrincipal(r.ctx, principal)
 	child := kaname.UserChildRegistrationInput{ResourceType: "childstage.child", ResourceID: "container-one/replacement-child"}
 	firstVersion, err := runner.RunUserChildRegistration(userCtx, child, principal)

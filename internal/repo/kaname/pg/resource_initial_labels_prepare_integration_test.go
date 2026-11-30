@@ -859,21 +859,47 @@ SET created_at=$2::timestamptz-interval '1 hour',expires_at=$2 WHERE id=$1 AND s
 		})
 	}
 
-	// Обычная первая регистрация той же координаты по-прежнему коммитится.
+	// Обычная первая регистрация требует установленного пути Grant.
 	ordinary := intent.Snapshot()
 	ordinary.InitialAccessLabels = nil
 	result, trace, err = kanamepg.ProbePrivateRegistration(ctx, repo, r.bundle, gate, ordinary)
-	resourcePublicRequireNoError(t, err)
-	require.True(t, trace.Finalized && trace.Authorized && trace.BodyExecuted && trace.Committed && result.Changed)
-
-	afterOrdinary := resourcePublicSnapshot(t, r)
-	result, trace, err = kanamepg.ProbePrivateRegistration(ctx, repo, r.bundle, gate, intent)
 	require.ErrorAs(t, err, &sqlErr)
 	require.Equal(t, "42501", sqlErr.Code)
-	require.Equal(t, "resource_registration_initial_labels_shape", sqlErr.ConstraintName)
+	require.Equal(t, "ordinary registration requires the enrolled Grant writer", sqlErr.Message)
+	require.Equal(t, "private direct prepare", trace.Stage)
 	require.False(t, trace.Finalized || trace.BodyExecuted || trace.Committed)
 	require.Zero(t, result)
-	require.Equal(t, afterOrdinary, resourcePublicSnapshot(t, r))
+	require.Equal(t, before, resourcePublicSnapshot(t, r))
+
+	t.Run("ordinary signed registration precludes initial labels on the same coordinate", func(t *testing.T) {
+		f := newResourceParticipantFixtureWithGrant(t, true, true)
+		uc, _ := f.signedUC(t, nil)
+		version := time.Now().UTC().Truncate(time.Microsecond)
+		req := f.request(id, version, true)
+		resourcePublicRequireNoError(t, uc.Register(f.ctx, req))
+		var stored time.Time
+		require.NoError(t, f.r.admin.QueryRow(f.ctx, `SELECT source_version FROM kaname.resource_mirror
+ WHERE object_type='vpc.network' AND object_id=$1 AND parent_project_id=$2 AND parent_account_id=$3
+   AND access_labels='{}'::jsonb`, id, f.scene.Project, f.scene.Account).Scan(&stored))
+		require.True(t, version.Equal(stored))
+
+		protected := intent.Snapshot()
+		protected.Tuple.User = req.SubjectId
+		protected.Mirror.ParentProjectID = req.ParentProjectId
+		protected.Mirror.ParentAccountID = req.ParentAccountId
+		protected.Mirror.ParentChain = req.ParentChain
+		protected.Mirror.Labels = req.Labels
+		protected.Mirror.SourceVersion = version.Add(time.Second)
+		afterOrdinary := resourcePublicSnapshot(t, f.r)
+		result, trace, err := kanamepg.ProbePrivateRegistration(f.ctx, kanamepg.New(f.r.admin, nil), f.r.bundle, f.gate, protected)
+		var sqlErr *pgconn.PgError
+		require.ErrorAs(t, err, &sqlErr)
+		require.Equal(t, "42501", sqlErr.Code)
+		require.Equal(t, "resource_registration_initial_labels_shape", sqlErr.ConstraintName)
+		require.False(t, trace.Finalized || trace.BodyExecuted || trace.Committed)
+		require.Zero(t, result)
+		require.Equal(t, afterOrdinary, resourcePublicSnapshot(t, f.r))
+	})
 
 	t.Run("enrolled resource holds sources and cannot commit without Grant", func(t *testing.T) {
 		// The ordinary tests above deliberately activated the v2 profile.
