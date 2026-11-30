@@ -306,7 +306,7 @@ NATIVE_EXTRA_SECONDS = {
     # В прогоне 46394664175 RID-12 успел открыть 24 из 32 миров к старому дедлайну.
     "registry-installation-rid12": 900,
 }
-TIMED_NATIVE_DIAGNOSTICS = ("registry-installation-rid11", "registry-installation-rid12")
+TIMED_NATIVE_DIAGNOSTICS = ("registry-installation-rid05", "registry-installation-rid11", "registry-installation-rid12")
 
 
 class Rejected(Exception):

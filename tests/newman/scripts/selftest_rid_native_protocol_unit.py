@@ -497,6 +497,37 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
         self.assertIsNone(h.rid03_old_operation_diff(
             prefix + duplicate + "\n", 1, marker="RID05_OLD_OPERATION_DIFF"))
 
+    def test_rid05_recovery_reports_only_closed_timeout_markers(self):
+        h = self.hosted
+        suite = "registry-installation-rid05"
+        root, predicates, _ = h.CASES[suite]
+        leaf = root + "/O_explicitly_grants_C2;_old_GD_revoked;_explicit_new_Create_restores_issuance/S2"
+        extra = h.NATIVE_EXTRA_SECONDS.get(suite, 0)
+        timeout_seconds = h.TEST_SECONDS + extra
+        self.assertEqual((timeout_seconds, h.OUTER_SECONDS + extra), (1200, 1320))
+        header = "panic: test timed out after 20m0s\n"
+        alarm = "testing.(*M).startAlarm.func1()\n"
+        variants = (
+            (leaf, header, alarm, "go-timeout", "configured-deadline-and-alarm"),
+            (leaf, header, "synthetic-private-frame\n", "unknown", "timeout-without-alarm"),
+            (leaf, "panic: test timed out after 19m59s\n", alarm, "unknown", "ambiguous-output"),
+            (leaf + "/synthetic-private-leaf", header, alarm, "unknown", "no-recognized-marker"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            for name, timeout_header, alarm_frame, kind, reason in variants:
+                with self.subTest(kind=kind, reason=reason):
+                    rows = [{"Action": "run", "Test": root}, {"Action": "run", "Test": name}]
+                    rows += [{"Action": "output", "Test": name, "Output": line}
+                             for line in (timeout_header, alarm_frame)]
+                    rows.append({"Action": "fail", "Test": name})
+                    path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows))
+                    result = h.test_diagnostics(path, root, predicates, timeout_seconds=timeout_seconds)
+                    self.assertEqual(result["failureMarker"], {"kind": kind, "reason": reason})
+                    if name == leaf:
+                        self.assertEqual(result["firstFailureSite"], {"test": leaf, "status": "not-observed"})
+                    self.assertNotIn("synthetic-private", json.dumps(result))
+
     def test_original_rid03_old_operation_parser_is_preserved(self):
         h = self.hosted
         value = self.payload("05")
