@@ -14,8 +14,8 @@ import (
 
 func TestRoleOwnAccessLabelRequirementsUseHeldProjectParent(t *testing.T) {
 	r, _ := writerProtocolRigBeforePreparation(t)
-	project := kac127SeedProject(t, r.ctx, r.admin, r.a, "role-label-exact")
-	sibling := kac127SeedProject(t, r.ctx, r.admin, r.a, "role-label-sibling")
+	project := kac127SeedProject(t, r.ctx, r.admin, r.a, "exact-role-label")
+	sibling := kac127SeedProject(t, r.ctx, r.admin, r.a, "sibling-role-label")
 	actor := bindingPublicOwner(t, r)
 	_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, actor)
 	require.NoError(t, err)

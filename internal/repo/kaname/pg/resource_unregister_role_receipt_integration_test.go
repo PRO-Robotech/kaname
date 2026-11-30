@@ -234,7 +234,7 @@ GRANT EXECUTE ON FUNCTION unregister_role_probe.candidate(text,text,text) TO `+l
 		var otherRole string
 		require.NoError(t, r.admin.QueryRow(ctx, `SELECT
  (to_jsonb(r)-ARRAY['rules','permissions','updated_at'])=($5::jsonb-ARRAY['rules','permissions','updated_at']),
- ARRAY(SELECT p FROM unnest(r.permissions) p ORDER BY p),
+ ARRAY(SELECT permission FROM jsonb_array_elements_text(r.permissions) AS entries(permission) ORDER BY permission),
  (SELECT jsonb_object_agg(s.object_types[1],to_jsonb(s.resource_names))=
       jsonb_build_object($2::text,jsonb_build_array($4::text),'vpc.address',jsonb_build_array($3::text,$4::text))
  FROM kaname.role_rule_selectors s WHERE s.role_id=r.id AND s.live),
