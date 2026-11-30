@@ -522,12 +522,8 @@ func rid06RequireRevokeDelta(t *testing.T, w *ridLifecycleWorld, e rid06PublicEx
 	}
 	require.NotEmpty(t, id)
 	row := now[id]
-	require.True(t, rid03Columns(row, "id description created_at created_by principal_type principal_id principal_display_name modified_at done metadata_type metadata_data resource_id error_code error_message error_details response_type response_data account_id "+
-		"user_access_labels signed_second_factor_reset second_factor_reset_audit_id second_factor_reset_full_pin"), "closed full Operation schema required")
-	require.True(t, rid03SameCell(row, "user_access_labels", false) &&
-		rid03SameCell(row, "signed_second_factor_reset", false) &&
-		rid03SameCell(row, "second_factor_reset_audit_id", nil) &&
-		rid03SameCell(row, "second_factor_reset_full_pin", nil), "ordinary Revoke keeps the exact Operation defaults")
+	require.True(t, rid03Columns(row, rid06OperationColumns), "closed full Operation schema required")
+	require.True(t, rid06OrdinaryOperationFields(row), "ordinary Revoke keeps the exact Operation defaults")
 	ctx, cancel := context.WithTimeout(w.f.given.ctx, 15*time.Second)
 	defer cancel()
 	op, err := operations.NewRepo(w.f.given.pool, "kaname").Get(ctx, id)

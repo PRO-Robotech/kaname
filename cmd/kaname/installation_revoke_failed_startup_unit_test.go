@@ -91,17 +91,20 @@ func rid06FailedUnitFixtureAt(mode string, tenantIndex int) (rid06FailedStartupE
 	newReplay := rid09PrimaryRow{"client_id": rid06FailedUnitCell("private-unit-client"), "assertion_id": rid06FailedUnitCell("private-unit-assertion"), "expires_at": rid06FailedUnitCell(at.Add(time.Minute)), "redeemed_at": rid06FailedUnitCell(at.Add(time.Second))}
 	rid06FailedUnitBind(&a, "client_assertion_replay", []rid09PrimaryRow{oldReplay})
 	rid06FailedUnitBind(&b, "client_assertion_replay", []rid09PrimaryRow{oldReplay, newReplay})
-	oldOp := rid09PrimaryRow{}
-	for _, key := range strings.Fields(rid06OperationColumns) {
-		oldOp[key] = rid06FailedUnitCell(nil)
-	}
-	oldOp["id"] = rid06FailedUnitCell("old-operation")
-	ops := []rid09PrimaryRow{oldOp}
-	for _, account := range e.Accounts {
+	operation := func() rid09PrimaryRow {
 		row := rid09PrimaryRow{}
 		for _, key := range strings.Fields(rid06OperationColumns) {
 			row[key] = rid06FailedUnitCell(nil)
 		}
+		row["user_access_labels"] = rid06FailedUnitCell(false)
+		row["signed_second_factor_reset"] = rid06FailedUnitCell(false)
+		return row
+	}
+	oldOp := operation()
+	oldOp["id"] = rid06FailedUnitCell("old-operation")
+	ops := []rid09PrimaryRow{oldOp}
+	for _, account := range e.Accounts {
+		row := operation()
 		resource := "new-gd-" + account
 		meta, _ := anypb.New(&iamv1.CreateGrantDelegationMetadata{AccountId: account, GrantDelegationId: resource})
 		for key, value := range map[string]any{"id": "operation-" + account, "description": "installation", "created_at": at, "modified_at": at.Add(time.Second), "created_by": e.CreatorID, "principal_type": "service_account", "principal_id": e.CreatorID, "principal_display_name": e.CreatorID, "done": true, "metadata_type": meta.TypeUrl, "metadata_data": "\\x" + hex.EncodeToString(meta.Value), "resource_id": resource, "account_id": account} {
@@ -323,6 +326,42 @@ func TestRID06FailedStartupProof(t *testing.T) {
 			require.Len(t, proof.Operations, expectedOperations)
 		})
 	}
+
+	t.Run("exact-operation-evidence", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			column  string
+			value   json.RawMessage
+			inWhole bool
+			reason  string
+		}{
+			{"whole-missing-column", "second_factor_reset_full_pin", nil, true, "RID06_AFTER_OPERATIONS_BOUND"},
+			{"whole-extra-column", "unexpected", rid06FailedUnitCell(nil), true, "RID06_AFTER_OPERATIONS_BOUND"},
+			{"independent-missing-column", "second_factor_reset_full_pin", nil, false, "RID06_RAW_OPERATION_COHERENCE"},
+			{"independent-extra-column", "unexpected", rid06FailedUnitCell(nil), false, "RID06_RAW_OPERATION_COHERENCE"},
+			{"user-access-labels", "user_access_labels", rid06FailedUnitCell(true), true, "RID06_NEW_OPERATION_IDENTITY"},
+			{"signed-reset", "signed_second_factor_reset", rid06FailedUnitCell(true), true, "RID06_NEW_OPERATION_IDENTITY"},
+			{"reset-audit", "second_factor_reset_audit_id", rid06FailedUnitCell("foreign-audit"), true, "RID06_NEW_OPERATION_IDENTITY"},
+			{"reset-generation", "second_factor_reset_full_pin", rid06FailedUnitCell([]string{"foreign-generation"}), true, "RID06_NEW_OPERATION_IDENTITY"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e, logs, before, after := rid06FailedUnitFixture("S1")
+				rows := after.Raw["operations"]
+				if tc.value == nil {
+					delete(rows[1], tc.column)
+				} else {
+					rows[1][tc.column] = tc.value
+				}
+				if tc.inWhole {
+					rid06FailedUnitBind(&after, "operations", rows)
+				}
+				proof, ok, reason := rid06BuildFailedStartupWithReason(e.CaseID, e.RunID, e.TestExecutableSHA256, e, logs, before, after)
+				require.False(t, ok)
+				require.Equal(t, tc.reason, reason)
+				require.Empty(t, proof)
+			})
+		}
+	})
 
 	// Положение tenant меняет только законный префикс, а не полный снимок из трёх аккаунтов.
 	t.Run("tenant-prefix", func(t *testing.T) {
