@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
@@ -19,6 +20,7 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 )
 
@@ -90,6 +92,23 @@ func TestFullBindingProtectedCreateUsesExactNativeScope(t *testing.T) {
 				Scope: domain.DeriveFromResourceType(scope.Type), Target: domain.AccessTarget{AllInScope: true},
 				Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(recipient)}},
 				Labels:   domain.Labels{"local": "display"}, AccessLabels: domain.Labels{"wrong": "yes"}}
+			if kind == "project" {
+				t.Run("missing_project_source", func(t *testing.T) {
+					check := bindingFunctionalRequestRig(t, r, base)
+					missing := input
+					missing.ResourceID = ids.NewID(domain.PrefixProject)
+					missing.AccessLabels = nil
+
+					var before, after int
+					require.NoError(t, check.admin.QueryRow(check.ctx, "SELECT count(*) FROM kaname.operations").Scan(&before))
+					op, err := create.Execute(declarerCtx(check.ctx, actor), missing)
+					require.Nil(t, op)
+					require.Equal(t, codes.PermissionDenied, status.Code(err))
+					require.Equal(t, "permission denied", status.Convert(err).Message())
+					require.NoError(t, check.admin.QueryRow(check.ctx, "SELECT count(*) FROM kaname.operations").Scan(&after))
+					require.Equal(t, before, after)
+				})
+			}
 			op, err := create.Execute(declarerCtx(r.ctx, actor), input)
 			require.NoError(t, err)
 			failed := awaitOperation(t, r.ctx, ops, op.ID)

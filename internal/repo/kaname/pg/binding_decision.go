@@ -295,6 +295,12 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	}
 	plan, err := p.discoverPolicyPlanWithRows(ctx, snapshot, request, recipientRows, budgets...)
 	if err != nil {
+		// Приёмка скрывает отсутствующий источник так же, как отсутствующий
+		// объект. Этот признак также исключает переход к делегированной проверке.
+		var pe *pgconn.PgError
+		if create && checkOnly && errors.As(err, &pe) && pe.Code == "P1035" {
+			return iamerr.ErrNotFound
+		}
 		return err
 	}
 	if err = snapshot.Commit(ctx); err != nil {
