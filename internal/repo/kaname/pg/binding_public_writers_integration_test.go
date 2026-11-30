@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,7 +23,9 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -136,6 +139,125 @@ func TestBindingPublicActualCreateMetadataUpdateRevokeDelete(t *testing.T) {
 	var exists bool
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT EXISTS(SELECT 1 FROM kaname.access_bindings WHERE id=$1)`, id).Scan(&exists))
 	require.False(t, exists)
+	authorityWaitReleased(t, r.runtime)
+}
+
+// Retain the Gen1 semantic source ports and shared read budget.
+type bindingCreateRetrySource interface {
+	kaname.SemanticSourceReader
+	kaname.CapturedProducerPopulationReader
+	ChargeSourceRead(kaname.SourceReadCost) error
+}
+
+type bindingCreateRetryWriter struct {
+	bindingCreateRetrySource
+	port ab.WriterIface
+}
+
+func (w *bindingCreateRetryWriter) AccessBindingsW() ab.WriterIface { return w.port }
+
+func (w *bindingCreateRetryWriter) CapturedProducerPopulation(ctx context.Context, actor domain.Subject) (kaname.CapturedProducerPopulation, error) {
+	population, err := w.bindingCreateRetrySource.CapturedProducerPopulation(ctx, actor)
+	if err == nil && population != nil {
+		return nil, errors.New("binding retry fixture requires the ordinary complete producer census")
+	}
+	return population, err
+}
+
+type bindingCreateRetryPort struct {
+	kaname.BindingCapabilityWriter
+	observeInsert func(domain.AccessBindingID) bool
+}
+
+func (w *bindingCreateRetryPort) Insert(ctx context.Context, input domain.AccessBinding) (domain.AccessBinding, error) {
+	created, err := w.BindingCapabilityWriter.Insert(ctx, input)
+	if err == nil && w.observeInsert(created.ID) {
+		// Inject after the real insert and capability stamp, before any commit.
+		return domain.AccessBinding{}, &pgconn.PgError{Code: "40001", Message: "synthetic first-write conflict"}
+	}
+	return created, err
+}
+
+type bindingCreateRetryRunner struct {
+	*kanamepg.GrantPolicyWriters
+	mu       sync.Mutex
+	inserted []domain.AccessBindingID
+}
+
+func (r *bindingCreateRetryRunner) RunBindingDecision(ctx context.Context, actor domain.Subject, proposal domain.AccessBinding, create bool,
+	tuples func(domain.AccessBinding, domain.Role) []ab.RelationTuple,
+	apply func(context.Context, kaname.SemanticAuthorityWriter, domain.AccessBinding, domain.Role) error) error {
+	return r.GrantPolicyWriters.RunBindingDecision(ctx, actor, proposal, create, tuples,
+		func(ctx context.Context, w kaname.SemanticAuthorityWriter, held domain.AccessBinding, role domain.Role) error {
+			source, sourceOK := w.(bindingCreateRetrySource)
+			port, portOK := w.AccessBindingsW().(kaname.BindingCapabilityWriter)
+			if !sourceOK || !portOK {
+				return errors.New("ordinary binding retry fixture requires the full semantic source and capability ports")
+			}
+			observed := &bindingCreateRetryPort{BindingCapabilityWriter: port, observeInsert: func(id domain.AccessBindingID) bool {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				r.inserted = append(r.inserted, id)
+				return len(r.inserted) == 1
+			}}
+			return apply(ctx, &bindingCreateRetryWriter{bindingCreateRetrySource: source, port: observed}, held, role)
+		})
+}
+
+func TestBindingPublicOrdinaryCreateRetriesWholeWrite(t *testing.T) {
+	r := writerProtocolRig(t)
+	owner := bindingPublicOwner(t, r)
+	recipient := seedMemberUser(t, r.ctx, r.admin, r.a, "binding-public-retry-"+ids.NewID("usr"))
+	allowBindingCreateTestActors(t, r, recipient)
+	template := bindingRow(t, r, stageBinding(t, r, r.a, false))
+	writers, err := kanamepg.NewGrantPolicyWriters(r.ctx, r.repo, r.bundle)
+	require.NoError(t, err)
+	runner := &bindingCreateRetryRunner{GrantPolicyWriters: writers}
+	ops := operations.NewRepo(r.runtime, "kaname")
+	create := bindingapp.NewCreateAccessBindingUseCase(r.repo, ops, rolePolicyCatalog(t, r)).WithBindingDecisions(runner)
+	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+	input := domain.AccessBinding{
+		RoleID: template.RoleID, ResourceType: "account", ResourceID: r.a, Scope: domain.ScopeAccount,
+		Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(recipient)}},
+		Target:   domain.AccessTarget{AllInScope: true},
+	}
+	op, err := create.Execute(declarerCtx(r.ctx, owner), input)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	done := awaitOperation(t, r.ctx, ops, op.ID)
+	require.Nil(t, done.Error)
+	require.NotNil(t, done.Response)
+	var response iamv1.AccessBinding
+	require.NoError(t, done.Response.UnmarshalTo(&response))
+
+	runner.mu.Lock()
+	inserted := append([]domain.AccessBindingID(nil), runner.inserted...)
+	runner.mu.Unlock()
+	require.Len(t, inserted, 2, "both transactions reached a successful real insert")
+	require.NotEmpty(t, response.GetId())
+	id := domain.AccessBindingID(response.GetId())
+	require.Equal(t, []domain.AccessBindingID{id, id}, inserted, "the same server-minted ID survived rollback and retry")
+
+	stored := bindingRow(t, r, id)
+	require.Equal(t, input.Subjects, stored.Subjects)
+	require.Equal(t, domain.UserID(owner), stored.GrantedByUserID)
+	require.Equal(t, domain.AccessBindingStatusActive, stored.Status)
+	require.Equal(t, 1, countAuditRows(r.ctx, t, r.admin, string(id)))
+	var bindings, version, facts, relationWrites, grantAudits int
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+		(SELECT count(*) FROM ONLY kaname.access_bindings
+		 WHERE resource_type='account' AND resource_id=$2 AND role_id=$3 AND subject_type='user' AND subject_id=$4),
+		(SELECT grant_capability_version FROM ONLY kaname.access_bindings WHERE id=$1),
+		(SELECT count(*) FROM ONLY kaname.relation_fact
+		 WHERE object_type='iam_access_binding' AND object_id=$1 AND relation='account' AND subject='account:'||$2),
+		(SELECT count(*) FROM ONLY kaname.fga_outbox
+		 WHERE event_type='fga.tuple.write' AND payload->>'object'='iam_access_binding:'||$1
+		   AND payload->>'relation'='account' AND payload->>'user'='account:'||$2),
+		(SELECT count(*) FROM ONLY kaname.audit_outbox
+		 WHERE event_type=$5 AND event_payload->>'binding_id'=$1 AND event_payload->>'actor'=$6)`,
+		string(id), r.a, string(input.RoleID), recipient, ab.AuditEventTypeGranted, owner).
+		Scan(&bindings, &version, &facts, &relationWrites, &grantAudits))
+	require.Equal(t, []int{1, 1, 1, 1, 1}, []int{bindings, version, facts, relationWrites, grantAudits})
 	authorityWaitReleased(t, r.runtime)
 }
 
