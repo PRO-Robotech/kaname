@@ -67,7 +67,7 @@ func TestEnrollCredentialWritersThroughMigrator(t *testing.T) {
 	}
 	run := func(dsn, login, seat string, flags ...string) (string, error) {
 		t.Helper()
-		return runEnrollment(credentialWriterEnrollmentAction, dsn, login, seat, flags...)
+		return runEnrollment(enrollAuthenticationWritersAction, dsn, login, seat, flags...)
 	}
 	lifecycle := func(action string) {
 		t.Helper()
@@ -118,7 +118,7 @@ func TestEnrollCredentialWritersThroughMigrator(t *testing.T) {
 	}
 	receipt := func(flags ...string) enrollmentReceipt {
 		t.Helper()
-		return readReceipt(credentialWriterEnrollmentAction, flags...)
+		return readReceipt(enrollAuthenticationWritersAction, flags...)
 	}
 
 	_, _, err = runCommandFS(t, migrations.FS, []string{"authority-bundle", "bootstrap", "--dsn", ownerDSN,

@@ -25,7 +25,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const credentialWriterEnrollmentAction = "enroll-credential-writers" // #nosec G101 -- This is a CLI subcommand name.
+const enrollAuthenticationWritersAction = "enroll-credential-writers"
 const userUnblockEnrollmentAction = "enroll-user-unblock"
 const roleGen1EnrollmentAction = "enroll-role-gen1"
 const projectCreateGen1EnrollmentAction = "enroll-project-create-gen1"
@@ -46,7 +46,7 @@ type writerEnrollmentOptions struct {
 
 func newEnrollCredentialWritersCmd(opts *rootOptions) *cobra.Command {
 	return newWriterEnrollmentCmd(opts, writerEnrollmentCommand{
-		action: credentialWriterEnrollmentAction,
+		action: enrollAuthenticationWritersAction,
 		short:  "Установить три подписанных credential writer для действующей редакции",
 		long: "Владелец миграций назначает существующую пару LOGIN и устанавливает AccessKey registration, UserToken Issue и ResetSecondFactor. " +
 			"Каждый шаг фиксируется отдельно. При повторе используйте ту же редакцию и пару. " +

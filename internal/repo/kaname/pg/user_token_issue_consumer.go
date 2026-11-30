@@ -22,7 +22,7 @@ type userTokenIssueConsumer struct {
 }
 
 const userTokenIssuePrewaitSQL = `SELECT kaname.authority_user_token_issue_prewait_v1(` +
-	userTokenIssueImageParameters + `,$17,$18,$19,$20,$21)`
+	issueOAuthClientImageParameters + `,$17,$18,$19,$20,$21)`
 
 func (s *userTokenIssueStorage) bindConsumer(ctx context.Context, issuer *UserTokenIssueWriter, w *authorityWriteTx, a *userTokenIssueAuthority,
 	row domain.UserOAuthClient) (*userTokenIssueConsumer, error) {
@@ -83,7 +83,7 @@ func (c *userTokenIssueConsumer) apply(ctx context.Context) error {
 	if err := c.authority.evaluate(ctx, c.writer); err != nil {
 		return err
 	}
-	const apply = `SELECT kaname.authority_user_token_issue_execute_v1(` + userTokenIssueImageParameters +
+	const apply = `SELECT kaname.authority_user_token_issue_execute_v1(` + issueOAuthClientImageParameters +
 		`,$17,$18,$19,$20,$21,$22,$23)`
 	remaining := c.storage.budget.RemainingRows()
 	if remaining < 64 {

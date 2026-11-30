@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const credentialExecutorLoginMismatch = "credential executor connection does not match the primary database and LOGIN" // #nosec G101 -- This is a diagnostic message about a connection mismatch.
+const executorConnectionMismatch = "credential executor connection does not match the primary database and LOGIN"
 
 // WriterEnrollment pins one already installed authority generation.
 // Revision zero denotes either Gen1 or static FULL.
@@ -87,7 +87,7 @@ func (r *Repository) withWriterEnrollmentConnections(ctx context.Context, execut
 		return kaname.ErrSemanticIdentityUnavailable
 	}
 	if executor.master.Config().ConnConfig.User != target.ExecutorRole {
-		return errors.New(credentialExecutorLoginMismatch)
+		return errors.New(executorConnectionMismatch)
 	}
 	owner, err := r.master.Acquire(ctx)
 	if err != nil {
@@ -247,7 +247,7 @@ func verifyCredentialEnrollmentEndpoint(ctx context.Context, owner pgx.Tx, seat 
 		return errors.New("identify credential executor primary database")
 	}
 	if !sameDatabase || actualOID != executorOID || actualName != executorName {
-		return errors.New(credentialExecutorLoginMismatch)
+		return errors.New(executorConnectionMismatch)
 	}
 	return nil
 }

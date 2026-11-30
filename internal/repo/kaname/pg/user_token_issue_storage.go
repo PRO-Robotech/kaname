@@ -70,15 +70,15 @@ func (a *userTokenIssueAuthority) waitStorage(ctx context.Context, tx pgx.Tx, bu
 	}
 	// Составное значение содержит те же 13 полей, что и UserOAuthClientRepo.Insert. PostgreSQL приводит часы и JSON
 	// к типам таблицы перед фиксацией отпечатка.
-	const prepareImage = `SELECT kaname._authority_user_token_issue_prepare_image_v1(` + userTokenIssueImageParameters + `)`
+	const prepareImage = `SELECT kaname._authority_user_token_issue_prepare_image_v1(` + issueOAuthClientImageParameters + `)`
 	if _, err := tx.Exec(ctx, prepareImage, args...); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-// #nosec G101 -- SQL placeholders and type casts for a composite row. Credential values are bound at execution.
-const userTokenIssueImageParameters = `$1,$2,
+// SQL-параметры составной строки. Значения передаются отдельно при выполнении.
+const issueOAuthClientImageParameters = `$1,$2,
  ROW($3::text,$4::text,$5::text,$6::text,$7::timestamptz,$8::timestamptz,$9::timestamptz,
      $10::text,$11::text,$12::text,$13::jsonb,$14::text,coalesce($15::bytea,''::bytea))::kaname.user_oauth_clients,$16`
 

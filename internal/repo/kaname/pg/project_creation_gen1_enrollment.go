@@ -22,7 +22,7 @@ func (r *Repository) EnrollProjectCreateGen1(ctx context.Context, executor *Repo
 		return kaname.ErrSemanticIdentityUnavailable
 	}
 	if executor.master.Config().ConnConfig.User != target.ExecutorRole {
-		return errors.New(credentialExecutorLoginMismatch)
+		return errors.New(executorConnectionMismatch)
 	}
 	owner, err := r.master.Acquire(ctx)
 	if err != nil {
