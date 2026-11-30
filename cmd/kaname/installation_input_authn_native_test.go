@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"gopkg.in/yaml.v3"
 )
 
 type rid11Case struct {
@@ -296,6 +297,10 @@ func rid11PrepareMount(t *testing.T, w *ridLifecycleWorld, c rid11Case) string {
 func rid11Start(t *testing.T, w *ridLifecycleWorld, c rid11Case, credential, dir string) *rid02OwnedChild {
 	t.Helper()
 	f := w.f
+	require.True(t, rid11ProtectedEnvironment(f.session.Environment, c.Active), "RID11 apply must use the enrolled fixture profile")
+	if c.Active || c.needsMountedApproval() {
+		rid11RequireInstalledHandoff(t, f, c.Active)
+	}
 	root := filepath.Dir(dir)
 	installer := map[string]any{"credentialFile": credential}
 	if w.delivery.TenantAccountID != nil {
@@ -654,6 +659,7 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	p.After = ridReadWholeDelivery(t, f)
 	p.PairRowsAfter = rid08PrimaryGD(t, f)
 	if c.Active {
+		rid11RequireInstalledHandoff(t, f, c.Active)
 		p.HistoryAfterRun = w.snapshot(t)
 		require.Equal(t, p.HistoryBeforeMutation, p.HistoryAfterRun, "all original GD/G rows, including history, preserved")
 	}
@@ -699,11 +705,19 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 			require.False(t, p.Returned.ForwardAllowed || p.Returned.Injected)
 		}
 		// Публичные последствия наблюдаются только чтением после первичного доказательства остановленного процесса.
-		// Штатный запуск без поставки не может починить удалённый C или восстановить полномочия.
+		// Восстановление слушателей начинается после доказанного отказа и не предъявляет C.
 		public.beforeRestore(t, w, p.Returned)
-		base := rid11StartProtectedRestoration(t, f)
-		if public != nil {
-			ridAwaitRoleProjectionsAt(t, f.given.ctx, base, "restored-base")
+		restored := rid11StartProtectedRestoration(t, w, c)
+		if c.Active || public != nil {
+			ridAwaitRoleProjectionsAt(t, f.given.ctx, restored, "restored-base")
+		}
+		if c.Active {
+			ready, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
+			err := restored.AwaitReady(ready, func(ctx context.Context) error {
+				return rid01BindingConvergenceReady(ctx, restored.StdoutPath)
+			})
+			cancel()
+			require.NoError(t, err, "ACTIVE restoration must settle existing bindings before observation")
 		}
 		f.renewOperator(t, f.given.ctx)
 		if c.Variant == "deleted-creator" {
@@ -756,19 +770,84 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	return p
 }
 
-func rid11StartProtectedRestoration(t *testing.T, f *installationNativeWorld) *installruntime.Process {
+func rid11StartProtectedRestoration(t *testing.T, w *ridLifecycleWorld, c rid11Case) *installruntime.Process {
 	t.Helper()
+	f := w.f
 	require.NotNil(t, f.protectedAuthority, "RID11 restore requires enrolled runtime and executor LOGINs")
-	require.True(t, rid11ProtectedRestorationEnvironment(f.session.Environment), "RID11 restore requires explicit Gen1 participant configuration")
+	require.False(t, c.Twin, "listener restoration follows only a failed startup")
+	require.True(t, rid11ProtectedEnvironment(f.session.Environment, c.Active), "RID11 restore must use the enrolled fixture profile")
 	const application = "rid11-restoration"
 	environment := f.session.Environment
 	f.session.Environment = publicationNativeEnvironment(environment, map[string]string{"PGAPPNAME": application})
 	defer func() { f.session.Environment = environment }()
-	base, err := f.session.StartBase(f.given.ctx, f.writerPlan)
-	require.NoError(t, err, "protected RID11 base restoration must become ready")
-	require.NoError(t, base.OwnsListeners(installruntime.DefaultNativePorts().All()...))
+	var restored *installruntime.Process
+	var err error
+	// Fresh census failures occur after the approved Gen1 catalog was installed.
+	catalogInstalled := c.Active || c.needsMountedApproval()
+	if catalogInstalled {
+		rid11RequireInstalledHandoff(t, f, c.Active)
+		input := rid11CatalogRestorationInput(t, w.delivery.Manifests)
+		restored, err = f.session.StartCatalogOnly(f.given.ctx, input, w.delivery.RegistrationWriters)
+	} else {
+		restored, err = f.session.StartBase(f.given.ctx, f.writerPlan)
+	}
+	require.NoError(t, err, "protected RID11 restoration must become ready")
+	require.NoError(t, restored.OwnsListeners(installruntime.DefaultNativePorts().All()...))
+	results, err := restored.Results()
+	require.NoError(t, err)
+	require.Empty(t, results, "listener restoration must not run the delegation installer")
 	f.protectedAuthority.requireProcessLogins(t, f, application)
-	return base
+	if catalogInstalled {
+		rid11RequireInstalledHandoff(t, f, c.Active)
+	}
+	return restored
+}
+
+// The restore must load the installed catalog and model. Keep every declaration
+// used by the handoff and omit the seed from the attempted installation.
+func rid11CatalogRestorationInput(t *testing.T, delivered installruntime.RIDDeliveryFixture) installruntime.RIDDeliveryFixture {
+	t.Helper()
+	withoutSeed := func(raw []byte) []byte {
+		if len(raw) == 0 {
+			return nil
+		}
+		var doc map[string]any
+		require.NoError(t, yaml.Unmarshal(raw, &doc))
+		delete(doc, "seed")
+		body, err := yaml.Marshal(doc)
+		require.NoError(t, err)
+		return body
+	}
+	return installruntime.RIDDeliveryFixture{First: withoutSeed(delivered.First), Second: withoutSeed(delivered.Second)}
+}
+
+func rid11RequireInstalledHandoff(t *testing.T, f *installationNativeWorld, full bool) {
+	t.Helper()
+	a := f.protectedAuthority
+	require.NotNil(t, a)
+	target := a.moduleSeedExecutor
+	contract := 1
+	if full {
+		contract = 2
+	}
+	require.Equal(t, contract, target.WriterContract, "initial delivery must attest the selected writer contract")
+	var current bool
+	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT EXISTS (
+		SELECT FROM kaname.authority_semantic_identity i
+		JOIN kaname.authority_writer_protocol p USING (singleton)
+		JOIN kaname.authority_writer_contract c USING (singleton)
+		JOIN kaname.authority_bundle_handoff h USING (singleton)
+		JOIN kaname.authority_role_actor_login a USING (singleton)
+		JOIN pg_catalog.pg_roles runtime ON runtime.oid=a.runtime_oid
+		JOIN pg_catalog.pg_roles executor ON executor.oid=a.role_oid
+		WHERE i.singleton AND i.phase='active' AND p.enforcement='strict'
+		  AND (c.required_contract,c.staged_contract)=($1,$1)
+		  AND (i.model_id,i.catalog_id,i.projector_version)=($2,$3,$4)
+		  AND (h.model_id,h.catalog_id,h.projector_version)=($2,$3,$4)
+		  AND (a.runtime_name::text,a.role_name::text)=($5,$6)
+		  AND (runtime.rolname::text,executor.rolname::text)=($5,$6)
+	)`, target.WriterContract, target.ModelID, target.CatalogID, target.ProjectorVersion, a.runtime.User, a.executor.User).Scan(&current))
+	require.True(t, current, "RID11 must retain the exact active handoff and its enrolled LOGIN pair")
 }
 
 func rid11Matrix(t *testing.T, twin bool, consumer rid11LivePublicConsumer) []rid11Proof {

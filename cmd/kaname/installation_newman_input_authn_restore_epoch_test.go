@@ -5,6 +5,7 @@ package main
 import (
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -20,13 +21,12 @@ var rid11RestoreEpochSchemas = map[string][]string{
 
 type rid11RestoreEpochPlan struct{ Policy, Binding map[string]bool }
 
-// Base restoration is owned by the enrolled Gen1 participant. StartBase
-// supplies no authority overrides, so both settings must be explicit in its
-// captured environment. FULL and ambiguous settings use a different oracle.
-func rid11ProtectedRestorationEnvironment(environment []string) bool {
+// The native startup helpers supply no authority overrides. The fresh Gen1
+// and ACTIVE FULL cases each require their explicit enrolled configuration.
+func rid11ProtectedEnvironment(environment []string, full bool) bool {
 	want := map[string]string{
 		"KANAME_AUTHORITY_PROTOCOL__PARTICIPATION":  "participant",
-		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "false",
+		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": strconv.FormatBool(full),
 	}
 	for _, entry := range environment {
 		name, value, assigned := strings.Cut(entry, "=")
@@ -273,20 +273,23 @@ func TestRID11RestorationEpochTransitionIsClosed(t *testing.T) {
 	require.False(t, rid11RestoreEpochsValid(p, bad, b))
 }
 
-func TestRID11RestorationRequiresExplicitGen1Participant(t *testing.T) {
+func TestRID11RestorationRequiresExplicitParticipantProfile(t *testing.T) {
 	const participant = "KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=participant"
 	const gen1 = "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=false"
-	require.True(t, rid11ProtectedRestorationEnvironment([]string{participant, gen1, "PGAPPNAME=rid11-restoration"}))
+	const full = "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=true"
+	require.True(t, rid11ProtectedEnvironment([]string{participant, gen1, "PGAPPNAME=rid11-restoration"}, false))
+	require.True(t, rid11ProtectedEnvironment([]string{participant, full, "PGAPPNAME=rid11-restoration"}, true))
+	require.False(t, rid11ProtectedEnvironment([]string{participant, gen1}, true))
 	for name, env := range map[string][]string{
 		"defaults":   nil,
 		"legacy":     {"KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=legacy", gen1},
 		"implicit":   {participant},
-		"full":       {participant, "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=true"},
+		"full":       {participant, full},
 		"duplicate":  {participant, gen1, participant},
 		"mixed case": {participant, gen1, "kaname_authority_protocol__participation=legacy"},
 		"unknown":    {participant, gen1, "KANAME_AUTHORITY_PROTOCOL__OTHER=true"},
 	} {
-		t.Run(name, func(t *testing.T) { require.False(t, rid11ProtectedRestorationEnvironment(env)) })
+		t.Run(name, func(t *testing.T) { require.False(t, rid11ProtectedEnvironment(env, false)) })
 	}
 }
 
