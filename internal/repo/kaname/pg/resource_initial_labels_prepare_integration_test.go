@@ -863,7 +863,7 @@ SET created_at=$2::timestamptz-interval '1 hour',expires_at=$2 WHERE id=$1 AND s
 	ordinary := intent.Snapshot()
 	ordinary.InitialAccessLabels = nil
 	result, trace, err = kanamepg.ProbePrivateRegistration(ctx, repo, r.bundle, gate, ordinary)
-	require.NoError(t, err)
+	resourcePublicRequireNoError(t, err)
 	require.True(t, trace.Finalized && trace.Authorized && trace.BodyExecuted && trace.Committed && result.Changed)
 
 	afterOrdinary := resourcePublicSnapshot(t, r)
