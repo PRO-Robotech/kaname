@@ -444,6 +444,9 @@ func TestRunIntegrationShardsMigrationsOtherTotalsKeepLPT(t *testing.T) {
 func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) {
 	const clock = "TestFullBind_FB31_SourceExpiryAfterHeldWriterClockDoesNotShortenGrant"
 	const plans = "TestRoleRights_S1P8_ActualGrantReadPlans"
+	const creator = "TestServiceAccountCreator_SAC35_RaceCreateAgainstNewGrant"
+	const futureCreator = "TestServiceAccountCreator_FutureAfterSplit"
+	const unregistrationIndex = "TestUnregistrationLookupUsesIndexes"
 	const migratorRoundTrip = "TestRegistrationMigrator_OriginalLineageDownUpRoundTrips"
 	seen := make(map[string]int)
 	var execution string
@@ -488,9 +491,15 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Equal(t, "skip", fields[2])
 				require.Regexp(t, fields[3], plans, "дополнение не повторяет перенесённый TOP")
 				require.Regexp(t, fields[3], clock, "дополнение не повторяет перенесённый TOP")
+				require.Regexp(t, fields[3], creator, "дополнение не повторяет перенесённую пробу создателя")
+				require.NotRegexp(t, fields[3], futureCreator, "новая проба создателя остаётся в дополнении")
+				require.NotRegexp(t, fields[3], unregistrationIndex, "индексная проба остаётся в дополнении")
 			}
 			if fields[0] == "13" {
-				require.Equal(t, []string{"13", shardAccessBinding, "run", "^(" + clock + "|" + plans + ")$"}, fields)
+				require.Equal(t, []string{"13", shardAccessBinding, "run"}, fields[:3])
+				require.Len(t, strings.Split(fields[3][2:len(fields[3])-2], "|"), 25)
+				require.Equal(t, "067085bac9331fd6625ce6295e6a670374ac00e40e39cc63b2918426740b955a",
+					fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный набор FB31, S1P8 и 23 проб создателя")
 			}
 			if fields[0] == "2" || fields[0] == "12" || fields[1] == shardMigrations {
 				require.Equal(t, shardMigrations, fields[1])
@@ -533,9 +542,10 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.NotContains(t, raw, plans)
 			}
 			if shard == 13 {
-				require.Len(t, o.calls, 1, "в отдельном шарде FB31 и S1P8 один вызов")
+				require.Len(t, o.calls, 1, "в отдельном шарде AccessBinding один вызов")
 				require.Contains(t, raw, clock)
 				require.Contains(t, raw, plans)
+				require.Contains(t, raw, creator)
 			}
 			if shard == 10 {
 				require.NotContains(t, raw, migratorRoundTrip)
@@ -565,7 +575,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	for _, pkg := range []string{shardAccessBinding, shardPG, shardMigrations, shardMigratorCLI} {
 		var selectors []*regexp.Regexp
 		var modes []string
-		candidates := []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", plans, plans + "Future", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"}
+		candidates := []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", plans, plans + "Future", futureCreator, unregistrationIndex, "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"}
 		for _, row := range strings.Split(strings.TrimSpace(execution), "\n") {
 			fields := strings.Split(row, "\t")
 			if fields[1] != pkg {

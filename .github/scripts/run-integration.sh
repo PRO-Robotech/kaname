@@ -255,9 +255,9 @@ migration = "github.com/PRO-Robotech/kaname/internal/migrations"
 migrator_cli = "github.com/PRO-Robotech/kaname/cmd/migrator"
 shards = range(15)
 migration_shards = (2, 12)
-ab_clock_and_plans_shard = 13
+ab_clock_plans_and_creator_shard = 13
 migrator_cli_tail_shard, migrator_cli_history_shard = 10, 14
-dedicated_shards = (*migration_shards, ab_clock_and_plans_shard, migrator_cli_history_shard)
+dedicated_shards = (*migration_shards, ab_clock_plans_and_creator_shard, migrator_cli_history_shard)
 if len(selected) != len(set(selected)) or not {ab, pg, migration, migrator_cli} <= set(selected):
     raise SystemExit("матрица требует неповторный отбор с AB, PG, migrations и cmd/migrator")
 weights = {}
@@ -470,9 +470,36 @@ ab_delegations = [
     "TestGrantDelegation_GDU17_ReplacementWithExplicitGap"
 ]
 fb21_and_rights = ["TestFullBind_FB21_GroupAdditionChecksTheLastBindingPage"] + ab_named_rights
-ab_clock_and_plans = [
+ab_clock_plans_and_creator = [
     "TestFullBind_FB31_SourceExpiryAfterHeldWriterClockDoesNotShortenGrant",
-    "TestRoleRights_S1P8_ActualGrantReadPlans"
+    "TestRoleRights_S1P8_ActualGrantReadPlans",
+    # Эти 23 TOP прошли за 399.72 с в шарде 5 CI 46394664118 (artifact 15367778650).
+    # Дополнение исчерпало 25m на TestUnregistrationLookupUsesIndexes.
+    # Шард 14 завершился за 640 с от отбора до выгрузки. Переносим эту группу
+    # целиком точными именами, чтобы дать индексной пробе запас в дополнении.
+    "TestServiceAccountCreator_DoD8_MaterializationAndTeardownGoByIndex",
+    "TestServiceAccountCreator_SAC01_OwnerGrantsTheCreatorRoleToAModuleAccount",
+    "TestServiceAccountCreator_SAC02_OnlyAServiceAccountOnlyAnAccountOnlyWhole",
+    "TestServiceAccountCreator_SAC03_NoGrantAuthorityNoGrant",
+    "TestServiceAccountCreator_SAC10_CreatorCreatesAnAccountWhereHeHoldsTheRole",
+    "TestServiceAccountCreator_SAC11_CreatesOnlyWhereHeHoldsTheRole",
+    "TestServiceAccountCreator_SAC12_CreatorManagesHisAccountTheWholeCycle",
+    "TestServiceAccountCreator_SAC13_ForeignAccountsAreOutOfReach",
+    "TestServiceAccountCreator_SAC14_TwoCreatorsDoNotManageEachOthersAccounts",
+    "TestServiceAccountCreator_SAC14d_OneGrantTwoSubjectsEachManagesOnlyHisOwn",
+    "TestServiceAccountCreator_SAC15_CreatorsListShowsOnlyHisAccounts",
+    "TestServiceAccountCreator_SAC16_AccountAdministratorDisposesOfCreatorsAccounts",
+    "TestServiceAccountCreator_SAC20_CreatorDoesNotTouchProjectsGroupsRoles",
+    "TestServiceAccountCreator_SAC21_CensusCreatorHoldsExactlyOneAccountRight",
+    "TestServiceAccountCreator_SAC22_CreationRightGivesNoGrantAuthority",
+    "TestServiceAccountCreator_SAC30_RevokeTakesCreationAndManagementKeepsAccountAndKey",
+    "TestServiceAccountCreator_SAC31_RegrantReturnsManagementOfEarlierAccounts",
+    "TestServiceAccountCreator_SAC32_SecondLiveGrantHoldsCreationAndManagement",
+    "TestServiceAccountCreator_SAC33_DeleteAndExpiryTakeCreationAndManagement",
+    "TestServiceAccountCreator_SAC34_RaceCreateAgainstRevoke",
+    "TestServiceAccountCreator_SAC35_RaceCreateAgainstNewGrant",
+    "TestServiceAccountCreator_SAC40_TenantRoleNamesNoCreateAndNoCreatorSelector",
+    "TestServiceAccountCreator_SAC41_CreatorRoleIsVisibleWhole",
 ]
 # kaname#1153, CI 45315596389, шард 3, artifact 14886752537, checkout 17f2f8f8:
 # 55 самых долгих завершившихся TOP заняли 809.36 с из 1500.09 с до таймаута.
@@ -553,12 +580,12 @@ def pattern(names):
     if not names or len(names) != len(set(names)) or any(re.fullmatch(r"Test[A-Za-z0-9_]+", n) is None for n in names):
         raise SystemExit("непустые точные имена TOP обязательны")
     return "^(" + "|".join(sorted(names)) + ")$"
-for groups in ((ab_core, fb21_and_rights, ab_delegations, ab_clock_and_plans), (pg_heavy, pg_expiry, pg_long_tail)):
+for groups in ((ab_core, fb21_and_rights, ab_delegations, ab_clock_plans_and_creator), (pg_heavy, pg_expiry, pg_long_tail)):
     union = [name for group in groups for name in group]
     if len(union) != len(set(union)):
         raise SystemExit("части пересекаются по TOP")
-ab_union = pattern(ab_core + fb21_and_rights + ab_delegations + ab_clock_and_plans)
-ab_clock_and_plans_filter = pattern(ab_clock_and_plans)
+ab_union = pattern(ab_core + fb21_and_rights + ab_delegations + ab_clock_plans_and_creator)
+ab_clock_plans_and_creator_filter = pattern(ab_clock_plans_and_creator)
 pg_union = pattern(pg_heavy + pg_expiry + pg_long_tail)
 migration_filter = pattern(migration_heavy)
 migrator_cli_history_filter = pattern(migrator_cli_history)
@@ -567,7 +594,7 @@ migrator_cli_history_filter = pattern(migrator_cli_history)
 # Переносимые20 TOP PASS =258.75 с,63 TOP PASS =622.72 с.
 # FB31 package325.426 с PASS; отдельный S1P8 =183.33 с.
 # kaname#1043, CI 46333586723: делегирование прошло за 845.27 с, FB31 за 365.10 с.
-# S1P8 оборван на посеве через 289.56 с. Выделяем два точных TOP в свой шард.
+# S1P8 оборван на посеве через 289.56 с. FB31 и S1P8 выделены в шард 14.
 # В том же CI целое задание 11 исчерпало 30 минут внутри cmd/migrator.
 # Его пробы истории прошли 661.76 с до прерывания, оставшиеся пробы прошли за
 # 281.01 с. Историю выносим отдельно, прежний вес оставляем для раскладки
@@ -589,7 +616,7 @@ parts = {
     migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, weights.get(migrator_cli, default_weight)),
     11: (pg, "run", pattern(pg_long_tail), 400),
     12: (migration, "skip", migration_filter, 900),
-    ab_clock_and_plans_shard: (ab, "run", ab_clock_and_plans_filter, 1300),
+    ab_clock_plans_and_creator_shard: (ab, "run", ab_clock_plans_and_creator_filter, 1300),
     migrator_cli_history_shard: (migrator_cli, "run", migrator_cli_history_filter, 1200),
 }
 loads = {index: 0 for index in shards}
@@ -633,10 +660,10 @@ if collections.Counter(migration_units) != collections.Counter([
     (12, migration, "skip", migration_filter),
 ]):
     raise SystemExit("migrations требует два отдельных шарда с точным выбором и его дополнением")
-if [row for row in rows if row[0] == ab_clock_and_plans_shard] != [
-    (ab_clock_and_plans_shard, ab, "run", ab_clock_and_plans_filter),
+if [row for row in rows if row[0] == ab_clock_plans_and_creator_shard] != [
+    (ab_clock_plans_and_creator_shard, ab, "run", ab_clock_plans_and_creator_filter),
 ]:
-    raise SystemExit("FB31 и S1P8 требуют отдельный шард с точным выбором")
+    raise SystemExit("FB31, S1P8 и пробы ServiceAccountCreator требуют отдельный шард с точным выбором")
 migrator_cli_units = [row for row in rows if row[0] == migrator_cli_history_shard or row[1] == migrator_cli]
 if collections.Counter(migrator_cli_units) != collections.Counter([
     (migrator_cli_tail_shard, migrator_cli, "skip", migrator_cli_history_filter),
