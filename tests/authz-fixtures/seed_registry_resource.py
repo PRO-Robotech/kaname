@@ -148,6 +148,30 @@ def prepare_full_stand(args, http, public, pki, token, account):
     raise own.Finding("выдача Registry не материализовалась за 30 секунд")
 
 
+def prepare_ceremony_stand(args, http, public, pki, values):
+    account = required(values, "accountAId")
+    token = required(values, "jwtAccountAdminA")
+    ceremony_account = required(values, "ceremonyAccountId")
+    ceremony_owner = required(values, "ceremonyUserId")
+    ceremony_token = required(values, "jwtHumanCeremonyStepUp")
+    if (ceremony_account == account
+            or not re.fullmatch(r"acc[0-9a-hjkmnp-tv-z]{17}", ceremony_account)):
+        raise own.Finding("подготовка Registry: требуется отдельный аккаунт церемонии")
+    code, person = http.json_ask(public + "/iam/v1/me", token=ceremony_token, timeout=5)
+    if (code != 200 or not isinstance(person, dict) or person.get("subject") != "user:" + ceremony_owner
+            or person.get("systemAdmin", False) is not False):
+        raise own.Finding("подготовка Registry: обычный человек церемонии не подтверждён")
+    code, row = http.json_ask(public + "/iam/v1/accounts/" + ceremony_account, token=ceremony_token, timeout=5)
+    if (code != 200 or not isinstance(row, dict) or row.get("id") != ceremony_account
+            or row.get("ownerUserId") != ceremony_owner):
+        raise own.Finding("подготовка Registry: личный аккаунт церемонии не подтверждён")
+
+    # План ставит модуль в оба аккаунта. Первый RegisterResource GDU отдельно
+    # требует обычную выдачу на том аккаунте, где владелец заведёт проект.
+    prepare_full_stand(args, http, public, pki, token, account)
+    return prepare_full_stand(args, http, public, pki, ceremony_token, ceremony_account)
+
+
 def intent(values):
     account, project = required(values, "accountAId"), required(values, "projectA1Id")
     for prefix, value in (("acc", account), ("prj", project)):
@@ -357,7 +381,7 @@ def run(args):
     if code != 200 or body.get("accountId") != account:
         raise own.Finding("проект не подтвердил свой аккаунт")
     if args.prepare_full_stand is not None:
-        return prepare_full_stand(args, http, public, pki, token, account)
+        return prepare_ceremony_stand(args, http, public, pki, values)
     registrar = Registrar(pki, args.grpc_addr)
     roles = {}
     for key, name in (("escRoleEdit", "iam.role.edit"), ("escGroupEdit", "iam.group.edit")):
@@ -400,6 +424,7 @@ def run(args):
 def self_test():
     import yaml
     from types import SimpleNamespace
+    from unittest.mock import Mock, call, patch
 
     fixture = yaml.safe_load((ROOT / "tests/authz-fixtures/registry-own-stand-fixture.yaml").read_text())
     assert fixture["module"] == "registry" and fixture["revision"] > 0
@@ -417,6 +442,37 @@ def self_test():
     assert row["relation"] == "project"
     assert "define " + row["relation"] + ": [project]" in registry_model
     count = 4
+
+    public, pki = "https://localhost:9098", pathlib.Path("fixture-pki")
+    ceremony = {**values, "jwtAccountAdminA": "machine", "ceremonyAccountId": "acc" + "3" * 17,
+                "ceremonyUserId": "usr" + "4" * 17, "jwtHumanCeremonyStepUp": "human"}
+    ceremony_account = ceremony["ceremonyAccountId"]
+    person = {"subject": "user:" + ceremony["ceremonyUserId"]}
+    account = {"id": ceremony_account, "ownerUserId": ceremony["ceremonyUserId"]}
+    for overrides, whoami, tenant, allowed in (
+            ({}, person, account, True),
+            ({"ceremonyAccountId": values["accountAId"]}, person, account, False),
+            ({}, {"subject": "user:" + "usr" + "5" * 17}, account, False),
+            ({}, {**person, "systemAdmin": True}, account, False),
+            ({}, person, {**account, "ownerUserId": "usr" + "5" * 17}, False)):
+        args = SimpleNamespace()
+        http = SimpleNamespace(json_ask=Mock(side_effect=[(200, whoami), (200, tenant)]))
+        with patch(__name__ + ".prepare_full_stand", return_value=0) as grant:
+            try:
+                result = prepare_ceremony_stand(args, http, public, pki, ceremony | overrides)
+            except own.Finding:
+                assert not allowed
+                grant.assert_not_called()
+            else:
+                assert allowed and result == 0
+                assert http.json_ask.call_args_list == [
+                    call(public + "/iam/v1/me", token="human", timeout=5),
+                    call(public + "/iam/v1/accounts/" + ceremony_account, token="human", timeout=5)]
+                assert grant.call_args_list == [
+                    call(args, http, public, pki, "machine", values["accountAId"]),
+                    call(args, http, public, pki, "human", ceremony_account)]
+        count += 1
+
     for key in ("relation", "parentChain", "parentProjectId", "parentAccountId", "object", "sourceVersion"):
         bad = dict(row)
         bad[key] = ""
@@ -503,7 +559,7 @@ def main():
     parser.add_argument("--env-file", default=str(ROOT / "tests/newman/environments/local.postman_environment.json"))
     parser.add_argument("--ledger", default=str(ROOT / ".stand/run/registry-intent.json"))
     parser.add_argument("--prepare-full-stand", type=pathlib.Path, metavar="LOG",
-                        help="подтвердить сходимость нового процесса и подготовить Grant Registry в CI")
+                        help="подготовить Grant Registry для машинного аккаунта и аккаунта церемонии в CI")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--minted-keys", action="store_true")
     parser.add_argument("--minted-surface", action="store_true")
