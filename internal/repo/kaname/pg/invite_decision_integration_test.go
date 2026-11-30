@@ -286,14 +286,16 @@ func TestInviteDecisionOptionalOldAuthorityAndCarrierVersion(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := newInviteDecisionFixture(t)
 			email := domain.Email("optional-" + ids.NewID("tst") + "@example.invalid")
-			seedPendingInviteMembership(t, f.r, email)
 			var capRole, projectAdminRole domain.RoleID
 			scope := domain.ScopeAnchor{Type: "project", ID: string(f.project)}
 			grantor := f
 			grantor.actor = bindingPublicOwner(t, f.r)
 			if mode == "strict_covered" {
+				seedInviteRenewalTarget(t, f.r, email, time.Now().Add(2*time.Hour), f.actor, f.r.a)
 				capRole = inviteCoverageHolder(t, f)
 				projectAdminRole = bindingRow(t, f.r, grantInviteScopeAdmin(t, grantor, scope)).RoleID
+			} else {
+				seedPendingInviteMembership(t, f.r, email)
 			}
 			if mode != "prepared_denied" {
 				require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))

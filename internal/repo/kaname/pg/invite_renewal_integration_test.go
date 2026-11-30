@@ -234,7 +234,10 @@ func TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts(t *testing.T) {
 			adminBinding := grantInviteAccountAdmin(t, f)
 			grantInviteScopeAdmin(t, f, domain.ScopeAnchor{Type: "project", ID: string(f.project)})
 			serviceActor := seedServiceInviteOriginActor(t, f.r, bindingRow(t, f.r, adminBinding).RoleID)
-			serviceSeat := enrollServiceInviteOriginSeat(t, f.r)
+			var serviceSeat *kanamepg.Repository
+			if profile != "prepared" {
+				serviceSeat = enrollServiceInviteOriginSeat(t, f.r)
+			}
 			var now time.Time
 			require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT clock_timestamp()`).Scan(&now))
 			type testCase struct {
@@ -335,10 +338,6 @@ func TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts(t *testing.T) {
 					WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil)
 			}
 			base := context.WithoutCancel(f.r.ctx)
-			t.Run("service-issued", func(t *testing.T) {
-				r := bindingFunctionalRequestRig(t, f.r, base)
-				exerciseServiceInviteRenewal(t, r, serviceSeat, serviceActor)
-			})
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					attempt := f
@@ -452,6 +451,14 @@ func TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts(t *testing.T) {
 					authorityWaitReleased(t, attempt.r.runtime)
 				})
 			}
+			if serviceSeat == nil {
+				// The ordinary completion above uses the prepared pre-enrollment writer.
+				serviceSeat = enrollServiceInviteOriginSeat(t, f.r)
+			}
+			t.Run("service-issued", func(t *testing.T) {
+				r := bindingFunctionalRequestRig(t, f.r, base)
+				exerciseServiceInviteRenewal(t, r, serviceSeat, serviceActor)
+			})
 		})
 	}
 }

@@ -225,6 +225,7 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 			for _, scenario := range []struct {
 				name                  string
 				serviceInvitation     bool
+				unmaterializedAdmin   bool
 				accountReader         bool
 				ownerBinding          bool
 				changedHolder         bool
@@ -232,6 +233,7 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 			}{
 				{name: "own-bootstrap"},
 				{name: "service-issued-invite", serviceInvitation: true},
+				{name: "service-issued-invite-unmaterialized-admin", serviceInvitation: true, unmaterializedAdmin: true},
 				{name: "third-party-account-reader", accountReader: true},
 				{name: "held-previous-account-owner-binding", ownerBinding: true},
 				{name: "materialized-previous-account-owner", ownerBinding: true, materializePriorOwner: true},
@@ -241,16 +243,32 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 					pending := make(map[string]domain.User)
 					origins := make(map[string]string)
 					var serviceActor domain.Subject
+					var adminBinding domain.AccessBindingID
+					var adminHolder, addedAdmin domain.Subject
 					var priorOwner, otherHolder string
 					var priorBinding domain.AccessBindingID
 					w, seat, _ := personalBootstrapTestRig(t, phase, scenario.accountReader, func(r protocolRig, repo *kanamepg.Repository) {
 						account, inviter := r.a, bindingPublicOwner(t, r)
 						if scenario.serviceInvitation {
 							fixture := inviteDecisionFixture{r: r, actor: inviter}
-							admin := grantInviteAccountAdmin(t, fixture)
-							serviceActor = seedServiceInviteOriginActor(t, r, bindingRow(t, r, admin).RoleID)
+							adminBinding = grantInviteAccountAdmin(t, fixture)
+							serviceActor = seedServiceInviteOriginActor(t, r, bindingRow(t, r, adminBinding).RoleID)
 							fixture.actor = string(serviceActor.ID)
 							seedInviteAccountHierarchy(t, fixture)
+							if scenario.unmaterializedAdmin {
+								adminHolder = domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(inviter)}
+								addedAdmin = domain.Subject{
+									Type: domain.SubjectTypeServiceAccount,
+									ID:   domain.SubjectID(seedSAID(t, r.ctx, r.admin, r.a, "pending-admin-recipient")),
+								}
+								// A second declared recipient awaits reconciliation. The issuer
+								// has its own already reconciled binding for the same role.
+								writer, err := repo.Writer(r.ctx)
+								require.NoError(t, err)
+								defer policyFixtureRollback(writer)
+								require.NoError(t, writer.AccessBindingsW().InsertSubjects(r.ctx, adminBinding, []domain.Subject{adminHolder, addedAdmin}))
+								require.NoError(t, writer.Commit(r.ctx))
+							}
 							return
 						}
 						if scenario.ownerBinding {
@@ -311,10 +329,28 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 					plans, err := authzmodel.New(r.bundle.ModelSource())
 					require.NoError(t, err)
 					door := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
-					deny := scenario.accountReader || scenario.changedHolder
+					deny := scenario.accountReader || scenario.changedHolder || scenario.unmaterializedAdmin
 					for _, lane := range []string{"verification", "recovery"} {
 						t.Run(lane, func(t *testing.T) {
 							user := pending[lane]
+							if scenario.unmaterializedAdmin {
+								oldAccount := "account:" + string(user.AccountID)
+								subject := domain.FGASubjectRef(string(addedAdmin.Type), string(addedAdmin.ID))
+								holder := domain.FGASubjectRef(string(adminHolder.Type), string(adminHolder.ID))
+								require.Contains(t, bindingRow(t, r, adminBinding).Subjects, addedAdmin)
+								sevenCRUDFact(t, w, oldAccount, "account", "iam_user:"+string(user.ID), true)
+								require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, adminBinding, holder, "admin", oldAccount))
+								require.True(t, factExists(t, r.ctx, r.runtime, "account", string(user.AccountID), "admin", holder))
+								requireNoAddedAdmin := func() {
+									require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, adminBinding, subject, "admin", oldAccount))
+									require.False(t, factExists(t, r.ctx, r.runtime, "account", string(user.AccountID), "admin", subject))
+									allowed, err := door.Check(r.ctx, subject, "v_get", "iam_user:"+string(user.ID))
+									require.NoError(t, err)
+									require.False(t, allowed, "the added recipient cannot read the pending invitee")
+								}
+								requireNoAddedAdmin()
+								defer requireNoAddedAdmin()
+							}
 							if scenario.ownerBinding {
 								previous := "account:" + string(user.AccountID)
 								object := "iam_user:" + string(user.ID)
@@ -365,6 +401,10 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 								if deny {
 									require.ErrorIs(t, err, humansession.ErrStoreUnavailable)
 									require.ErrorIs(t, verifyStore.err, iamerr.ErrPermissionDenied)
+									if scenario.unmaterializedAdmin {
+										require.ErrorContains(t, verifyStore.err, "confirm standing role binding effects")
+										require.Equal(t, origins[lane], serviceInviteOriginRow(t, r, user.ID, serviceActor))
+									}
 									require.Equal(t, before, personalBootstrapSnapshot(t, w))
 									return
 								}
@@ -397,6 +437,10 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 								if deny {
 									require.ErrorIs(t, err, humansession.ErrStoreUnavailable)
 									require.ErrorIs(t, recoveryStore.err, iamerr.ErrPermissionDenied)
+									if scenario.unmaterializedAdmin {
+										require.ErrorContains(t, recoveryStore.err, "confirm standing role binding effects")
+										require.Equal(t, origins[lane], serviceInviteOriginRow(t, r, user.ID, serviceActor))
+									}
 									require.Equal(t, before, personalBootstrapSnapshot(t, w))
 									return
 								}
