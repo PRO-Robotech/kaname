@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -89,18 +90,30 @@ var errRoleMutationCleanup = errors.New("role mutation cleanup failed")
 
 // Три полных попытки: фабрика, OLD-authority gate, тело и Commit. Ошибка
 // после возврата writer тоже откатывает audit/projection и начинает новый RR.
-func roleMutationRetryable(err error) bool {
+func roleMutationRetryClass(err error) string {
 	if errors.Is(err, errRoleMutationCleanup) {
-		return false
+		return ""
+	}
+	if errors.Is(err, kaname.ErrAuthorityClassificationChanged) {
+		return "authority_classification_changed"
+	}
+	if errors.Is(err, iamerr.ErrAborted) {
+		return "aborted"
 	}
 	var pe *pgconn.PgError
-	return errors.Is(err, kaname.ErrAuthorityClassificationChanged) || errors.Is(err, iamerr.ErrAborted) ||
-		(errors.As(err, &pe) && (pe.Code == "40001" || pe.Code == "40P01" || pe.Code == "P1034"))
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case "40001", "40P01", "P1034":
+			return pe.Code
+		}
+	}
+	return ""
 }
 
 func roleMutationAttempts(ctx context.Context, attempt func() (domain.Role, error)) (domain.Role, error) {
 	var err error
-	for n := 0; n < 3; n++ {
+	var retryClasses [3]string
+	for n := range retryClasses {
 		if err = ctx.Err(); err != nil {
 			return domain.Role{}, err
 		}
@@ -112,10 +125,12 @@ func roleMutationAttempts(ctx context.Context, attempt func() (domain.Role, erro
 		if ctx.Err() != nil {
 			return domain.Role{}, ctx.Err()
 		}
-		if !roleMutationRetryable(err) {
+		retryClasses[n] = roleMutationRetryClass(err)
+		if retryClasses[n] == "" {
 			return domain.Role{}, err
 		}
 	}
+	slog.WarnContext(ctx, "role mutation retry budget exhausted", "retry_classes", retryClasses)
 	return domain.Role{}, iamerr.Wrapf(iamerr.ErrAborted, "Authority changed, retry")
 }
 
