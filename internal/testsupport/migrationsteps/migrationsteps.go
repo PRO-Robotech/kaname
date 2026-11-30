@@ -22,6 +22,8 @@ const (
 
 	authoringCatalog = "20261124020000_access_label_authoring_catalog.sql"
 	receiptIndex     = "20261126055000_producer_receipt_catalog_coordinate.sql"
+	stockOwner       = "20261130150750_stock_system_account_owner_fact.sql"
+	stockParent      = "20261130151500_stock_system_account_cluster_fact.sql"
 )
 
 // FS replaces the single embedded Registry delivery migration with its original
@@ -70,6 +72,7 @@ func FS(t testing.TB) fs.FS {
 	}
 
 	previous := MainTip
+	var stockBodies map[string][]byte
 	for _, section := range migrations.RegistryDeliverySections(raw, true) {
 		if section.Name == "" {
 			continue
@@ -94,8 +97,19 @@ func FS(t testing.TB) fs.FS {
 		var file bytes.Buffer
 		switch name {
 		case authoringCatalog:
+			stockBodies = map[string][]byte{
+				stockOwner:  relocatedStockBody(t, section, upBody, "stock owner body"),
+				stockParent: relocatedStockBody(t, section, upBody, "stock parent body"),
+			}
 			upBody = originalCatalogBody(t, section, upBody)
 			downBody = originalCatalogBody(t, section, downBody)
+		case stockOwner, stockParent:
+			before, after, found := section.CutAtAnnotation(upBody, "relocated stock body")
+			require.True(t, found, "historical slot for %s", name)
+			body := stockBodies[name]
+			require.NotEmpty(t, body, "relocated source for %s", name)
+			upBody = bytes.Join([][]byte{before, body, after}, []byte("\n"))
+			delete(stockBodies, name)
 		case receiptIndex:
 			// This source used a concurrent index before the atomic delivery.
 			file.WriteString(migrations.SectionMarkerStem + "NO TRANSACTION\n")
@@ -114,6 +128,7 @@ func FS(t testing.TB) fs.FS {
 		previous = version
 	}
 	require.Empty(t, down, "Down source sections without Up counterparts")
+	require.Empty(t, stockBodies, "relocated stock bodies without historical source slots")
 	require.Equal(t, RegistryTip, previous, "last Registry delivery source version")
 	return result
 }
@@ -123,6 +138,15 @@ func originalBody(section migrations.RegistryDeliverySection) []byte {
 	return bytes.ReplaceAll(body,
 		[]byte("pg_temp.kaname_registry_delivery_require_drain()"),
 		[]byte("kaname.authority_protocol_drain()"))
+}
+
+func relocatedStockBody(t testing.TB, section migrations.RegistryDeliverySection, body []byte, label string) []byte {
+	t.Helper()
+	_, rest, found := section.CutAtAnnotation(body, label)
+	require.True(t, found, "begin %s", label)
+	relocated, _, found := section.CutAtAnnotation(rest, "end "+label)
+	require.True(t, found, "end %s", label)
+	return relocated
 }
 
 func originalCatalogBody(t testing.TB, section migrations.RegistryDeliverySection, body []byte) []byte {
