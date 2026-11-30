@@ -649,23 +649,23 @@ func TestRID11NativeInstallerAudit(t *testing.T) {
 
 func TestRID11MountedApprovalIsOnlyForFreshWriteCases(t *testing.T) {
 	for _, twin := range []bool{false, true} {
-		var fresh, active int
+		var approved, stockFull []string
 		for _, c := range rid11Cases(twin) {
-			if !c.needsMountedApproval() {
-				continue
+			stock := c.usesStockFull()
+			if stock {
+				stockFull = append(stockFull, c.key())
 			}
-			if c.Active {
-				active++
-			} else {
-				fresh++
+			if c.needsMountedApproval() {
+				require.False(t, c.Active, "%s already has an installed profile", c.key())
+				require.False(t, stock, "%s starts from stock FULL", c.key())
+				approved = append(approved, c.key())
 			}
 		}
-		require.Zero(t, active)
+		require.ElementsMatch(t, []string{"deleted-creator/S1/absent", "deleted-creator/S2/absent"}, stockFull)
 		if twin {
-			require.Equal(t, 16, fresh, "all fresh positive cases reach signed seed")
+			require.Len(t, approved, 14, "each other fresh lawful case requires mounted approval")
 		} else {
-			require.Equal(t, 1, fresh, "only a fresh census fault reaches signed seed")
-			require.True(t, (rid11Case{Variant: "census", Mode: "S2"}).needsMountedApproval())
+			require.Equal(t, []string{"census/S2/absent"}, approved, "only a fresh census fault requires mounted approval")
 		}
 	}
 }
