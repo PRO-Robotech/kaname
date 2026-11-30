@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -46,6 +48,15 @@ func rid09NewmanCaseID(t *testing.T, in rid09Input, phase string) string {
 	return "registry-installation-rid09-" + strings.ToUpper(in.Axis) + "-" + order + "-" + kind + "-" + suffix
 }
 
+func rid09ReadNewmanBaseline(t *testing.T, f *installationNativeWorld, phase string) rid09NewmanProjection {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
+	defer cancel()
+	// Подготовка аккаунтов и штатный запуск могут оставить очередь сведения выдач.
+	ridAwaitNewmanMaterialization(t, ctx, f, "RID09 "+phase)
+	return rid09ReadNewmanProjectionContext(t, ctx, f)
+}
+
 // Каждый вызов владеет ОДНИМ замыканием в ОДНОМ существующем нативном мире. Вызывающий сохраняет
 // явных потребителей. Выключенный режим не имеет вызываемого/принятого публичного доказательства.
 func rid09DefaultNewmanConsumer(t *testing.T, f *installationNativeWorld, in rid09Input) rid09LivePublicConsumer {
@@ -71,7 +82,7 @@ func rid09DefaultNewmanConsumer(t *testing.T, f *installationNativeWorld, in rid
 		require.Less(t, calls, 2, "one BEFORE and one AFTER only in each world")
 		require.Equal(t, calls == 0, phase == "before")
 		calls++
-		e := rid09NewmanExpectation{CaseID: caseID, Phase: phase, Axis: in.Axis, Reverse: in.Reverse, Twin: in.Twin, Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, N: 3, Projection: rid09ReadNewmanProjection(t, f), Previous: before}
+		e := rid09NewmanExpectation{CaseID: caseID, Phase: phase, Axis: in.Axis, Reverse: in.Reverse, Twin: in.Twin, Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, N: 3, Projection: rid09ReadNewmanBaseline(t, f, phase), Previous: before}
 		rid09RequirePrimaryPremise(t, f, &e)
 		if phase == "before" {
 			snapshot := e.Projection
