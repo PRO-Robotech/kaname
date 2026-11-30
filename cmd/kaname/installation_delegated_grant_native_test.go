@@ -94,12 +94,15 @@ func ridNativeIssuerCannotDelegate(t *testing.T) {
 }
 func ridNativeAnonymousClass(t *testing.T) {
 	ridBothModesWithSettledKeys(t, true, func(t *testing.T, w *ridLifecycleWorld) {
+		publicTargetReady := rid03PreparePublicAnonymousTarget(t, w)
 		// Та же допустимая ось SYSTEM_CLASS, цель, роль, область и вызывающий. Меняется только
 		// имя существующего класса. Издатель аутентифицирован в обоих запросах.
 		body := w.bindingInput("system_class", "authenticated", w.pull, "registry.registries", w.object)
 		w.denied(t, "/iam/v1/accessBindings", w.issuerToken, body)
 		body["subjectId"] = "anonymous"
 		w.grant(t, body)
-		rid03PublicAnonymousClass(t, w)
+		if publicTargetReady {
+			rid03PublicAnonymousClass(t, w)
+		}
 	})
 }

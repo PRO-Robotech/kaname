@@ -18,6 +18,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -275,29 +276,45 @@ func rid03PublicIssuerCannotDelegate(t *testing.T, w *ridLifecycleWorld, other s
 	rid03PublicActionPair(t, w, "ISSUER-GD-DENIED", body, true)
 	rid03PublicActionPair(t, w, "CREATOR-GD-TWIN", body, false)
 }
-func rid03PublicAnonymousClass(t *testing.T, w *ridLifecycleWorld) {
-	if !rid03PublicEnabled(t, w, "AUTHENTICATED-DENIED", "ANONYMOUS-TWIN") {
-		return
+
+const rid03NewmanAnonymousTarget = "rid03-newman-registry"
+
+// Регистрируем отдельную цель Newman до появления нативной анонимной выдачи.
+func rid03PreparePublicAnonymousTarget(t *testing.T, w *ridLifecycleWorld) bool {
+	if os.Getenv("KANAME_RID_NEWMAN") != "1" {
+		return true
 	}
-	// Штатная отдельная цель избегает столкновения с сохранённым нативным анонимным G.
-	// Оба публичных запроса используют ЭТИХ ЖЕ участника/цель/учётную запись/проект/роль/область.
-	target := "rid03-newman-registry"
 	conn, err := w.f.wire.ModuleWriter(filepath.Join(w.f.session.Root, "pki"))
-	require.NoError(t, err)
+	if !assert.NoError(t, err) {
+		return false
+	}
 	defer conn.Close()
 	module := iamv1.NewInternalIAMServiceClient(conn)
+	object := "registry_registry:" + rid03NewmanAnonymousTarget
 	for _, tuple := range []struct{ subject, relation string }{{"project:" + w.project, "project"}, {"user:" + w.f.operator.UserID(), "owner"}} {
-		_, err = module.RegisterResource(w.f.given.ctx, &iamv1.RegisterResourceRequest{SubjectId: tuple.subject, Relation: tuple.relation, Object: "registry_registry:" + target, ParentProjectId: w.project, ParentAccountId: w.f.tenantID, ParentChain: []string{"project:" + w.project, "account:" + w.f.tenantID}, SourceVersion: timestamppb.Now()})
+		_, err = module.RegisterResource(w.f.given.ctx, &iamv1.RegisterResourceRequest{SubjectId: tuple.subject, Relation: tuple.relation, Object: object, ParentProjectId: w.project, ParentAccountId: w.f.tenantID, ParentChain: []string{"project:" + w.project, "account:" + w.f.tenantID}, SourceVersion: timestamppb.Now()})
 		code := status.Code(err)
 		if code != codes.OK {
 			t.Logf("RID03_ANONYMOUS_REGISTRATION relation=%s code=%d", tuple.relation, code)
 		}
-		require.Equal(t, codes.OK, code, "ordinary anonymous fixture registration")
-		check, e := module.Check(w.f.given.ctx, &iamv1.CheckRequest{SubjectId: tuple.subject, Relation: tuple.relation, Object: "registry_registry:" + target, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY})
-		require.NoError(t, e)
-		require.True(t, check.Allowed)
+		if !assert.Equal(t, codes.OK, code, "ordinary anonymous fixture registration") {
+			return false
+		}
+		check, e := module.Check(w.f.given.ctx, &iamv1.CheckRequest{SubjectId: tuple.subject, Relation: tuple.relation, Object: object, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY})
+		if !assert.Equal(t, codes.OK, status.Code(e), "read the registered anonymous fixture tuple") ||
+			!assert.True(t, check.GetAllowed(), "registered anonymous fixture tuple must be visible") {
+			return false
+		}
 	}
-	body := w.bindingInput("system_class", "authenticated", w.pull, "registry.registries", target)
+	return true
+}
+
+func rid03PublicAnonymousClass(t *testing.T, w *ridLifecycleWorld) {
+	if !rid03PublicEnabled(t, w, "AUTHENTICATED-DENIED", "ANONYMOUS-TWIN") {
+		return
+	}
+	// Оба запроса используют одну цель и меняют только класс субъекта.
+	body := w.bindingInput("system_class", "authenticated", w.pull, "registry.registries", rid03NewmanAnonymousTarget)
 	rid03PublicActionPair(t, w, "AUTHENTICATED-DENIED", body, true)
 	body["subjectId"] = "anonymous"
 	rid03PublicActionPair(t, w, "ANONYMOUS-TWIN", body, false)

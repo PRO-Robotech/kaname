@@ -1011,7 +1011,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
             if watch_rid03 and relative == RID03_ANONYMOUS_SOURCE:
                 producer = (f't.Logf("{RID03_ANONYMOUS_REGISTRATION_MARKER} relation=%s code=%d", '
                             'tuple.relation, code)')
-                assertion = 'require.Equal(t, codes.OK, code, "ordinary anonymous fixture registration")'
+                assertion = 'if !assert.Equal(t, codes.OK, code, "ordinary anonymous fixture registration") {'
                 producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
                 assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
                 if len(producer_sites) == len(assertion_sites) == 1:
