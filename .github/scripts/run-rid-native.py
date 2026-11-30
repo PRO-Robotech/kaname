@@ -145,6 +145,8 @@ RID07_NEWMAN_SOURCE = "cmd/kaname/installation_newman_conflict_test.go"
 RID07_NEWMAN_PHASE_MARKER = "RID07_NEWMAN_PHASE"
 RID10_SNAPSHOT_SOURCE = "cmd/kaname/installation_newman_midrun_test.go"
 RID10_PHASE_MARKER = "RID10_PHASE"
+RID12_NEWMAN_SOURCE = "cmd/kaname/installation_newman_closed_shape_test.go"
+RID12_NEWMAN_PHASE_MARKER = "RID12_NEWMAN_PHASE"
 
 # Полные матрицы существующих фикстур: slash в t.Run не создаёт промежуточных узлов.
 RID_MATRIX_NESTED = {
@@ -815,6 +817,7 @@ def bounded_rid_marker(output, marker, bounds):
         "RID02_STANDING_CREATOR": "cmd/kaname/installation_native_fixture_test.go",
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
+        RID12_NEWMAN_PHASE_MARKER: RID12_NEWMAN_SOURCE,
         "RID10_SNAPSHOT": RID10_SNAPSHOT_SOURCE,
         RID10_PHASE_MARKER: RID10_SNAPSHOT_SOURCE,
         "RID_PROJECTION": "cmd/kaname/installation_newman_whole_projection_test.go",
@@ -833,6 +836,9 @@ def bounded_rid_marker(output, marker, bounds):
         return None
     if marker == RID07_NEWMAN_PHASE_MARKER:
         phase = re.fullmatch(r"phase=(before|after)", match[2])
+        return (int(match[1]), phase[1]) if phase else None
+    if marker == RID12_NEWMAN_PHASE_MARKER:
+        phase = re.fullmatch(r"phase=(before|after-negative|after-positive|after-reorder)", match[2])
         return (int(match[1]), phase[1]) if phase else None
     if marker == RID10_PHASE_MARKER:
         phase = re.fullmatch(r"phase=(partial|recovered|twin)", match[2])
@@ -954,6 +960,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     rid08_phase_marker = re.compile(
         r"[ \t]*installation_snapshot_native_test\.go:([1-9][0-9]{0,5}): RID08_PHASE ([a-z-]+)\n")
     watch_rid11 = root_test == CASES["registry-installation-rid11"][0]
+    watch_rid12 = root_test == CASES["registry-installation-rid12"][0]
     rid11_phases = ("fixture-prepared", "before-public-completed", "process-started",
                     "process-result-confirmed", "final-checks-completed")
     rid11_creator_sequences = {f"{root_test}/{leaf}": RID11_CREATOR_PREPARATION_PHASES + rid11_phases
@@ -969,6 +976,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     rid06_failed_startup_sites = None
     rid07_newman_phase_sites = None
     rid10_snapshot_sites = None
+    rid12_newman_phase_sites = None
+    rid12_projection_line = None
     for relative in ASSERTION_FILES:
         try:
             lines = (ROOT / relative).read_text(encoding="utf-8").splitlines()
@@ -1015,6 +1024,19 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                                    if line.strip().startswith("require.Equal(t, e.Snapshot, after, ")]
                 if len(producer_sites) == len(assertion_sites) == 1:
                     rid10_snapshot_sites = (producer_sites[0], assertion_sites[0])
+            if watch_rid12 and relative == RID12_NEWMAN_SOURCE:
+                producer = f't.Logf("{RID12_NEWMAN_PHASE_MARKER} phase=%s", phase)'
+                assertion = ('require.Equal(t, a.Projection, b.Projection, '
+                             '"complete public projection/materializedAt unchanged")')
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid12_newman_phase_sites = (producer_sites[0], assertion_sites[0])
+            if watch_rid12 and relative == "cmd/kaname/installation_newman_whole_projection_test.go":
+                matches = [i for i, line in enumerate(lines, 1)
+                           if line.strip().startswith('t.Logf("RID_PROJECTION accounts=')]
+                if len(matches) == 1:
+                    rid12_projection_line = matches[0]
         except (OSError, UnicodeError):
             continue
     rid03_names = set()
@@ -1075,6 +1097,9 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         bounded_leaves = {root_test + "/" + name for name in RID10_NESTED
                           if not name.endswith("-independent-twin")}
         bounded_kinds = ("RID10_SNAPSHOT", "RID_PROJECTION", RID10_PHASE_MARKER)
+    elif watch_rid12:
+        bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
+        bounded_kinds = (RID12_NEWMAN_PHASE_MARKER, "RID_PROJECTION")
     premise_reasons = {
         "budget-or-facts", "retired-history", "inventory", "role-index", "user-index", "subject-census",
         "member-census", "duplicate-member", "member-clock", "binding-status", "binding-lifecycle",
@@ -1116,6 +1141,9 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                         active = ((root_test, "run") in seen and (name, "run") in seen
                                   and not any((subject, end) in seen for subject in (root_test, name)
                                               for end in ("pass", "fail", "skip")))
+                        if active and watch_rid12 and kind == "RID_PROJECTION":
+                            active = (f"installation_newman_whole_projection_test.go:{rid12_projection_line}: "
+                                      "RID_PROJECTION ") in output
                         value = bounded_rid_marker(output, kind, bounds) if active else None
                         if value is None or key in bounded_markers:
                             invalid_bounded_markers.add(key)
@@ -1329,6 +1357,18 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 if (rid10_snapshot_sites == (producer_line, site.get("line"))
                         and (phase == "twin") == first.endswith("-lawful-twin")):
                     result["snapshotPhase"] = phase
+            phase_key = (first, RID12_NEWMAN_PHASE_MARKER)
+            if (site.get("file") == RID12_NEWMAN_SOURCE
+                    and all(key in bounded_markers and key not in invalid_bounded_markers
+                            for key in (phase_key, projection_key))):
+                producer_line, phase = bounded_markers[phase_key]
+                fields = [name for name, changed in bounded_markers[projection_key].items() if changed]
+                allowed_phases = {"before", "after-negative" if first.endswith("/negative") else "after-positive"}
+                if first.endswith("/roles17/lawful-twin"):
+                    allowed_phases.add("after-reorder")
+                if rid12_newman_phase_sites == (producer_line, site.get("line")) and phase in allowed_phases and fields:
+                    result["newmanPhase"] = phase
+                    result["changedProjectionFields"] = fields
         if (site.get("file") == "cmd/kaname/installation_newman_deletion_delta_test.go"
                 and first in rid05_cleanup and first not in ambiguous_cleanup):
             result["deleteCleanup"] = rid05_cleanup[first]

@@ -76,13 +76,32 @@ func rid12ReadNewmanBaseline(t *testing.T, f *installationNativeWorld, phase str
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 	defer cancel()
+	if phase == "before" || phase == "after-negative" {
+		// StartBase подтверждает готовность API раньше фонового сведения выдач.
+		history := f.session.History
+		require.NotEmpty(t, history, "RID12 baseline requires an owned serve")
+		process := history[len(history)-1]
+		require.NotNil(t, process)
+		require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
+			return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
+		}), "fixture NOT_ACCEPTED: RID12 baseline requires current serve binding convergence")
+	}
 	// Account setup and startup can queue work covered by the full projection.
 	ridAwaitNewmanMaterialization(t, ctx, f, "RID12 "+phase)
 	return rid12ReadNewmanSnapshotContext(t, ctx, f)
 }
 
-func rid12RequireNewmanStable(t *testing.T, a, b rid12NewmanSnapshot) {
+// Без t.Helper, чтобы сборщик мог проверить строку источника метки.
+func rid12LogNewmanPhase(t *testing.T, phase string) {
+	t.Logf("RID12_NEWMAN_PHASE phase=%s", phase)
+}
+
+func rid12RequireNewmanStable(t *testing.T, a, b rid12NewmanSnapshot, phase string) {
 	t.Helper()
+	if !reflect.DeepEqual(a.Projection, b.Projection) {
+		rid12LogNewmanPhase(t, phase)
+		rid09LogProjectionDelta(t, a.Projection, b.Projection)
+	}
 	require.Equal(t, a.Projection, b.Projection, "complete public projection/materializedAt unchanged")
 	require.Equal(t, a.Whole.Delivery, b.Whole.Delivery, "all raw delivery/history rows unchanged during one read-only phase")
 	require.Equal(t, a.Whole.OwnCeilings, b.Whole.OwnCeilings)
@@ -167,7 +186,7 @@ func rid12DefaultNewmanConsumer(t *testing.T, f *installationNativeWorld, in rid
 				after := rid12ReadNewmanSnapshot(t, f)
 				stable := reflect.DeepEqual(e.Snapshot.Projection, after.Projection) && reflect.DeepEqual(e.Snapshot.Whole.Delivery, after.Whole.Delivery) && reflect.DeepEqual(e.Snapshot.Whole.OwnCeilings, after.Whole.OwnCeilings) && reflect.DeepEqual(e.Snapshot.Whole.Bookkeeping["operations"], after.Whole.Bookkeeping["operations"])
 				rid08Write(t, f.session.Root, "newman-"+strings.ToLower(id)+"-primary-bracket", map[string]any{"caseId": id, "fullPrimarySnapshotUnchangedDuringPhase": stable, "wholeDoDAccepted": false})
-				rid12RequireNewmanStable(t, e.Snapshot, after)
+				rid12RequireNewmanStable(t, e.Snapshot, after, phase)
 			}()
 			receipt := ridRunNewmanPhase(t, f, "registry-installation-rid12", id, strings.ToLower(id), map[string]any{"rid12Expected": e})
 			require.True(t, receipt.OK)
