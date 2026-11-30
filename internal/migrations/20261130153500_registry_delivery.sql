@@ -77977,6 +77977,36 @@ END;
 $ready$;
 -- +goose StatementEnd
 
+-- First unpublished FULL startup can wait for the owner without executing
+-- any seed or exposing the approval ledger to either service LOGIN.
+-- +goose StatementBegin
+CREATE FUNCTION kaname.authority_module_seed_approval_ready_v1(
+    p_runtime oid,p_runtime_name text,p_model text,p_catalog text,p_projector text,
+    p_module text,p_selection text,p_document_revision bigint,p_document_digest text,p_raw_digest text,
+    p_effect_digest text,p_action_wire bytea
+) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $approved$
+BEGIN
+    IF current_setting('transaction_read_only')<>'on'
+        OR coalesce(octet_length(p_action_wire),0) NOT BETWEEN 2 AND 1048576
+        OR kaname.authority_module_seed_execute_ready_v1(
+            p_runtime,p_runtime_name,2,p_model,p_catalog,p_projector,0,'') IS DISTINCT FROM true THEN
+        RETURN false;
+    END IF;
+    RETURN EXISTS (
+        SELECT FROM ONLY kaname.authority_module_seed_approval a
+        JOIN ONLY kaname.catalog_module m ON m.module=a.module AND m.live
+        WHERE a.module=p_module AND a.selection=p_selection AND a.document_digest=p_document_digest
+            AND a.raw_digest=p_raw_digest AND a.effect_digest=p_effect_digest AND a.action_wire=p_action_wire
+            AND a.writer_contract=2 AND (a.model_id,a.catalog_id,a.projector_version)=(p_model,p_catalog,p_projector)
+            AND a.document_revision IS NOT DISTINCT FROM p_document_revision
+            AND a.publication_revision IS NULL AND a.publication_digest IS NULL
+            AND (a.selection='image-own' OR (m.applied_revision IS NOT DISTINCT FROM a.document_revision
+                AND (a.document_revision IS NULL OR m.applied_digest=a.document_digest)))
+    );
+END;
+$approved$;
+-- +goose StatementEnd
+
 -- The request only identifies the approval. Its wire is checked against the
 -- fingerprint and exact immutable list, then discarded before preparation.
 -- +goose StatementBegin
@@ -78101,6 +78131,7 @@ BEGIN
         AND has_function_privilege(e.role_oid,'kaname.authority_role_actor_pair_ready_v1(oid,text)','EXECUTE');
     FOREACH fn IN ARRAY ARRAY[
         'kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)'::regprocedure,
+        'kaname.authority_module_seed_approval_ready_v1(oid,text,text,text,text,text,text,bigint,text,text,text,bytea)'::regprocedure,
         'kaname.authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)'::regprocedure
     ] LOOP
         FOR item IN SELECT a.grantee,r.rolname FROM pg_proc p
@@ -78130,6 +78161,7 @@ BEGIN
             'kaname._authority_module_seed_execute_profile_v1(integer,text,text,text,bigint,text)'::regprocedure,
             'kaname._authority_module_seed_execute_storage_v1(oid,oid)'::regprocedure,
             'kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)'::regprocedure,
+            'kaname.authority_module_seed_approval_ready_v1(oid,text,text,text,text,text,text,bigint,text,text,text,bytea)'::regprocedure,
             'kaname.authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)'::regprocedure,
             'kaname.authority_module_seed_execute_enroll_v1(regrole,regrole,integer,text,text,text,bigint,text)'::regprocedure)
             AND a.grantee<>p.proowner
@@ -78421,6 +78453,7 @@ SELECT pg_temp.kaname_registry_delivery_require_drain();
 
 DROP FUNCTION kaname.authority_module_seed_execute_enroll_v1(regrole,regrole,integer,text,text,text,bigint,text);
 DROP FUNCTION kaname.authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text);
+DROP FUNCTION kaname.authority_module_seed_approval_ready_v1(oid,text,text,text,text,text,text,bigint,text,text,text,bytea);
 DROP FUNCTION kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text);
 DROP FUNCTION kaname._authority_module_seed_execute_storage_v1(oid,oid);
 DROP FUNCTION kaname._authority_module_seed_execute_profile_v1(integer,text,text,text,bigint,text);
