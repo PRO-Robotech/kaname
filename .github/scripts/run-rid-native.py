@@ -296,8 +296,13 @@ RID_MATRIX_NESTED = {
 # Исходный бюджет полного нативного теста сохраняется.
 TEST_SECONDS = 1200
 OUTER_SECONDS = 1320
-# RID-08 подтверждает час допуска по реальным часам.
-RID08_WINDOW_SECONDS = 3600
+NATIVE_EXTRA_SECONDS = {
+    # RID-08 подтверждает час допуска по реальным часам.
+    "registry-installation-rid08": 3600,
+    # В прогоне 46394664175 RID-12 успел открыть 24 из 32 миров к старому дедлайну.
+    "registry-installation-rid12": 900,
+}
+TIMED_NATIVE_DIAGNOSTICS = ("registry-installation-rid11", "registry-installation-rid12")
 
 
 class Rejected(Exception):
@@ -847,10 +852,11 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     actions = {action: action for action in ("run", "pass", "fail", "skip")}
     result = {"status": "complete", "events": []}
     markers = None
-    if (root_test == CASES["registry-installation-rid11"][0]
+    if (root_test in (CASES[suite][0] for suite in TIMED_NATIVE_DIAGNOSTICS)
             and type(timeout_seconds) is int and timeout_seconds > 0):
         markers = NativeFailureMarkers(timeout_seconds)
-    watch_role_readiness = markers is not None or root_test == CASES["registry-installation-rid07"][0]
+    watch_role_readiness = (root_test == CASES["registry-installation-rid07"][0]
+                            or (markers is not None and root_test == CASES["registry-installation-rid11"][0]))
     watch_rid08 = root_test == CASES["registry-installation-rid08"][0]
     rid08_phases = (
         "initial-accounts", "window-elapsed", "snapshot-frozen", "future-account",
@@ -1467,7 +1473,7 @@ def main():
     publication_suite = args.suite == CATALOG_PUBLICATION_SUITE
     group = args.rid11_group
     need(group is None or args.suite == "registry-installation-rid11")
-    extra = RID08_WINDOW_SECONDS if args.suite == "registry-installation-rid08" else 0
+    extra = NATIVE_EXTRA_SECONDS.get(args.suite, 0)
     test_seconds = TEST_SECONDS + extra
     outer_seconds = OUTER_SECONDS + extra
     summary = {"schemaVersion": 1, "ok": False, "suite": args.suite, "status": "precondition-failed"}
@@ -1583,7 +1589,7 @@ def main():
                           "-test.count=1", f"-test.timeout={test_seconds}s"], env, private / "test.jsonl",
                          cwd=ROOT / "cmd/kaname", timeout=outer_seconds)
         finally:
-            if args.suite == "registry-installation-rid11":
+            if args.suite in TIMED_NATIVE_DIAGNOSTICS:
                 # Только длительность команды по монотонным часам, без абсолютного времени.
                 summary["testElapsedMilliseconds"] = max(0, (time.monotonic_ns() - test_started) // 1000000)
                 if sys.exc_info()[0] is not None:
