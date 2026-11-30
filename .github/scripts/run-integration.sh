@@ -242,7 +242,7 @@ echo ""
 # Матрица CI использует только известные тяжёлые TOP и точные дополнения.
 # Неизвестные будущие Test/Example/Fuzz остаются в дополнениях; перечня всего дерева нет.
 partition_units_file=""
-if [ "$shard_total" = 13 ]; then
+if [ "$shard_total" = 14 ]; then
     printf '%s\n' "$pkgs" > "$work/selected-packages.txt" || exit 2
     python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" <<'PYMATRIX' || exit 2
 import collections, pathlib, re, sys
@@ -252,10 +252,12 @@ selected = selected_file.read_text().splitlines()
 ab = "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 pg = "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 migration = "github.com/PRO-Robotech/kaname/internal/migrations"
-shards = range(13)
+shards = range(14)
 migration_shards = (2, 12)
+ab_clock_and_plans_shard = 13
+dedicated_shards = (*migration_shards, ab_clock_and_plans_shard)
 if len(selected) != len(set(selected)) or not {ab, pg, migration} <= set(selected):
-    raise SystemExit("13 частей требуют неповторный отбор с AB, PG и migrations")
+    raise SystemExit("матрица требует неповторный отбор с AB, PG и migrations")
 weights = {}
 for line in weights_file.read_text().splitlines():
     if not line.strip() or line.lstrip().startswith("#"):
@@ -469,7 +471,7 @@ fb21_and_rights = ["TestFullBind_FB21_GroupAdditionChecksTheLastBindingPage"] + 
 ab_clock_and_plans = [
     "TestFullBind_FB31_SourceExpiryAfterHeldWriterClockDoesNotShortenGrant",
     "TestRoleRights_S1P8_ActualGrantReadPlans"
-] + ab_delegations
+]
 # kaname#1153, CI 45315596389, шард 3, artifact 14886752537, checkout 17f2f8f8:
 # 55 самых долгих завершившихся TOP заняли 809.36 с из 1500.09 с до таймаута.
 # На зелёном прогоне 45282288758, artifact 14872085787, те же TOP заняли
@@ -535,17 +537,20 @@ def pattern(names):
     if not names or len(names) != len(set(names)) or any(re.fullmatch(r"Test[A-Za-z0-9_]+", n) is None for n in names):
         raise SystemExit("непустые точные имена TOP обязательны")
     return "^(" + "|".join(sorted(names)) + ")$"
-for groups in ((ab_core, fb21_and_rights, ab_clock_and_plans), (pg_heavy, pg_expiry, pg_long_tail)):
+for groups in ((ab_core, fb21_and_rights, ab_delegations, ab_clock_and_plans), (pg_heavy, pg_expiry, pg_long_tail)):
     union = [name for group in groups for name in group]
     if len(union) != len(set(union)):
         raise SystemExit("части пересекаются по TOP")
-ab_union = pattern(ab_core + fb21_and_rights + ab_clock_and_plans)
+ab_union = pattern(ab_core + fb21_and_rights + ab_delegations + ab_clock_and_plans)
+ab_clock_and_plans_filter = pattern(ab_clock_and_plans)
 pg_union = pattern(pg_heavy + pg_expiry + pg_long_tail)
 migration_filter = pattern(migration_heavy)
 # Плановые резервы LPT ниже не являются временем успешного прогона частей.
 # c39: AB core1139.09 с завершился RED; FB21 package819.668 с PASS.
 # Переносимые20 TOP PASS =258.75 с,63 TOP PASS =622.72 с.
 # FB31 package325.426 с PASS; отдельный S1P8 =183.33 с.
+# kaname#1043, CI 46333586723: делегирование прошло за 845.27 с, FB31 за 365.10 с.
+# S1P8 оборван на посеве через 289.56 с. Выделяем два точных TOP в свой шард.
 # Дополнение: прежний PASS prefix472.71 + tail139 PASS509.75 =982.46 с.
 # Tail150 на R4 завершился139 PASS/11 FAIL: успешная цена11 пока неизвестна.
 # Резервы1200/1300 оставляют AB отдельно от обычных пакетов;25m не меняется.
@@ -555,13 +560,14 @@ parts = {
     0: (ab, "run", pattern(ab_core), 1200),
     1: (ab, "run", pattern(fb21_and_rights), 1200),
     2: (migration, "run", migration_filter, 850),
-    3: (ab, "run", pattern(ab_clock_and_plans), 1300),
+    3: (ab, "run", pattern(ab_delegations), 1300),
     4: (ab, "skip", ab_union, 1300),
     5: (pg, "run", pattern(pg_heavy), 660),
     6: (pg, "run", pattern(pg_expiry), 700),
     7: (pg, "skip", pg_union, 1200),
     11: (pg, "run", pattern(pg_long_tail), 400),
     12: (migration, "skip", migration_filter, 900),
+    ab_clock_and_plans_shard: (ab, "run", ab_clock_and_plans_filter, 1300),
 }
 loads = {index: 0 for index in shards}
 for index, (_, _, _, reserve) in parts.items():
@@ -577,7 +583,7 @@ partitioned = {ab, pg, migration}
 for package in sorted(set(selected) - partitioned, key=lambda p: (-weights.get(p, default_weight), p)):
     if package not in weights:
         print(f"вес не замерен, взят по умолчанию {default_weight} с: {package}", file=sys.stderr)
-    index = min((i for i in shards if i not in migration_shards), key=lambda i: (loads[i], i))
+    index = min((i for i in shards if i not in dedicated_shards), key=lambda i: (loads[i], i))
     weight = weights.get(package, default_weight)
     owners.append((index, weight, package))
     loads[index] += weight
@@ -593,7 +599,7 @@ if any(index not in shards for index, _, _ in owners):
     raise SystemExit("неизвестный шард владельца")
 expected = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 expected += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
-if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 7:
+if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 8:
     raise SystemExit("потеря, повтор или чужой фильтр единицы исполнения")
 migration_units = [row for row in rows if row[0] in migration_shards or row[1] == migration]
 if collections.Counter(migration_units) != collections.Counter([
@@ -601,6 +607,10 @@ if collections.Counter(migration_units) != collections.Counter([
     (12, migration, "skip", migration_filter),
 ]):
     raise SystemExit("migrations требует два отдельных шарда с точным выбором и его дополнением")
+if [row for row in rows if row[0] == ab_clock_and_plans_shard] != [
+    (ab_clock_and_plans_shard, ab, "run", ab_clock_and_plans_filter),
+]:
+    raise SystemExit("FB31 и S1P8 требуют отдельный шард с точным выбором")
 if any(not any(index == i for index, _, _, _ in rows) for i in shards):
     raise SystemExit("пустой шард исполнения")
 owner_file.write_text("".join(f"{i}\t{weight}\t{package}\n" for i, weight, package in owners))
