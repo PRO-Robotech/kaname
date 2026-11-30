@@ -237,9 +237,9 @@ func TestResourceFirstRegistrationProtectedRunnerRequiresGrant(t *testing.T) {
 	var attempt interface{ Unwrap() []error }
 	require.ErrorAs(t, err, &attempt)
 	causes := attempt.Unwrap()
-	require.Len(t, causes, 2)
+	require.Len(t, causes, 1, "successful rollback adds no cleanup error")
 	require.ErrorContains(t, causes[0], "Grant authority denied")
-	require.NoError(t, causes[1], "rollback")
+	authorityWaitReleased(t, f.r.runtime)
 	require.Zero(t, result)
 	require.Equal(t, before, resourcePublicSnapshot(t, f.r))
 	var bindings int
