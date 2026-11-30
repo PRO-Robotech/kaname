@@ -268,7 +268,7 @@ func checkHeldObjectAncestorFacts(ctx context.Context, c *initialRegistrationCap
 			return kaname.ErrSourceReadLimit
 		}
 		if h.member != (domain.ResourceRef{}) {
-			if err := members.confirm(ctx, h, g); err != nil {
+			if err := members.confirm(ctx, h, g, at); err != nil {
 				return err
 			}
 		} else {

@@ -69,7 +69,7 @@ func TestRegistrationModernMemberLedgerNeedsExactEmittingMember(t *testing.T) {
 			tc.alter(row, &h, g)
 			parentCaptureRows(t, parents, memberKey, row)
 			proof := registrationMemberProof{capture: &initialRegistrationCapture{initialRegistrationBindingCensus: &initialRegistrationBindingCensus{source: source}}, work: granteffect.NewProofBudget()}
-			err := proof.confirm(ctx, h, g)
+			err := proof.confirm(ctx, h, g, time.Now().UTC())
 			if tc.pass {
 				require.NoError(t, err)
 			} else {
@@ -126,7 +126,7 @@ func TestRegistrationOwnerScopeSelfNeedsNativeOwnerAndActiveMember(t *testing.T)
 				direct := granteffect.Direct{ObjectType: "account", ObjectID: account.ID, Relation: "owner", Recipient: owner}
 				proof.accountOwners[initialRelationTuple(direct)] = direct
 			}
-			require.ErrorIs(t, proof.confirm(t.Context(), h, g), tc.want)
+			require.ErrorIs(t, proof.confirm(t.Context(), h, g, time.Now().UTC()), tc.want)
 		})
 	}
 }
@@ -157,7 +157,7 @@ func TestRegistrationBuiltinAdminScopeSelfNeedsExactActiveMember(t *testing.T) {
 			binding := domain.AccessBinding{ID: "acb-admin-----------", RoleID: role.ID, SubjectType: recipient.Type, SubjectID: recipient.ID,
 				Subjects: []domain.Subject{recipient}, Scope: domain.ScopeAccount, ResourceType: "account", ResourceID: scope.ID,
 				Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true}, ExpiresAt: tc.expiresAt}
-			source := &resourceSourceCapture{lifetime: &resourceAttemptLifetime{bundle: bundle, at: decisionAt}, entries: map[resourceSourceKey][]resourceSourceRow{}}
+			source := &resourceSourceCapture{lifetime: &resourceAttemptLifetime{bundle: bundle}, entries: map[resourceSourceKey][]resourceSourceRow{}}
 			parents := &resourceParentCapture{source: source}
 			parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceIAMObject, typ: account.Type, id: account.ID},
 				map[string]any{"id": account.ID, "labels": map[string]string{}, "access_labels": map[string]string{}})
@@ -169,7 +169,7 @@ func TestRegistrationBuiltinAdminScopeSelfNeedsExactActiveMember(t *testing.T) {
 				Target: binding.Target, Recipient: recipient, Subjects: binding.Subjects, CapabilityVersion: 1}}
 			proof := registrationMemberProof{capture: &initialRegistrationCapture{initialRegistrationBindingCensus: &initialRegistrationBindingCensus{source: source}},
 				work: granteffect.NewProofBudget()}
-			require.ErrorIs(t, proof.confirm(t.Context(), h, g), tc.want)
+			require.ErrorIs(t, proof.confirm(t.Context(), h, g, decisionAt), tc.want)
 		})
 	}
 }

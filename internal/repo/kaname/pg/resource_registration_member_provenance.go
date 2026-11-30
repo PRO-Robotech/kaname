@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
@@ -26,11 +27,11 @@ type registrationMemberProof struct {
 	accountOwners map[domain.MembershipTuple]granteffect.Direct
 }
 
-func (p *registrationMemberProof) confirm(ctx context.Context, h initialRegistrationLedgerHolder, g *initialRegistrationBindingGrant) error {
+func (p *registrationMemberProof) confirm(ctx context.Context, h initialRegistrationLedgerHolder, g *initialRegistrationBindingGrant, at time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if g == nil || h.member.ID == "" || (h.member.Type != "iam.account" && h.member.Type != "iam.project") ||
+	if at.IsZero() || g == nil || h.member.ID == "" || (h.member.Type != "iam.account" && h.member.Type != "iam.project") ||
 		h.role.ID == "" || h.role.ID != h.binding.RoleID || h.role.ID != g.binding.Role.ID ||
 		h.role.Lifecycle.State != domain.RoleLifecycleDeclared || g.binding.Role.Lifecycle.State != domain.RoleLifecycleDeclared ||
 		len(h.role.Rules) == 0 || len(g.binding.Role.Rules) == 0 || h.recipient != g.binding.Recipient || !slices.Contains(h.binding.Subjects, h.recipient) ||
@@ -124,7 +125,7 @@ func (p *registrationMemberProof) confirm(ctx context.Context, h initialRegistra
 
 	// A matching physical projection is necessary but cannot justify a
 	// stronger grant than the authored role, including inherited effects.
-	if scopeSelf && h.binding.Scope == domain.ScopeAccount && registrationActiveBinding(h.binding, source.lifetime.at) &&
+	if scopeSelf && h.binding.Scope == domain.ScopeAccount && registrationActiveBinding(h.binding, at) &&
 		h.binding.Target.AllInScope && len(h.binding.Target.Resources) == 0 {
 		owner := p.accountOwners[domain.MembershipTuple{Object: h.tuple.Object, Relation: "owner", User: h.tuple.User}]
 		var proof grantcoverage.Result
