@@ -94,7 +94,7 @@ func TestUserUnblockRequiresMethodAndGrantForExactSources(t *testing.T) {
 		SourceID: string(source.Binding.ID), ObjectType: "account", ObjectID: b.Scope.ID, Relation: "viewer", Recipient: target,
 	}}
 	check := func(bindings []grantsource.BindingSource, direct []kaname.CanonicalDirectSource, folds []UserUnblockFoldedGrant) error {
-		return RequireUserUnblockGrant(t.Context(), w, actor, target, bindings, direct, nil, folds, nil, granteffect.NewProofBudget())
+		return RequireUserUnblockGrant(t.Context(), w, actor, target, bindings, nil, direct, nil, folds, nil, granteffect.NewProofBudget())
 	}
 
 	require.ErrorIs(t, check(nil, []kaname.CanonicalDirectSource{self}, nil), iamerr.ErrPermissionDenied)
@@ -111,10 +111,10 @@ func TestUserUnblockRequiresMethodAndGrantForExactSources(t *testing.T) {
 	require.ErrorIs(t, check([]grantsource.BindingSource{source}, []kaname.CanonicalDirectSource{self}, nil), iamerr.ErrPermissionDenied,
 		"the canonical row still needs the native live Grant check")
 	implicit := []domain.AccountID{"acc_held", "acc_foreign"}
-	require.ErrorIs(t, RequireUserUnblockGrant(t.Context(), w, actor, target, nil, []kaname.CanonicalDirectSource{self},
+	require.ErrorIs(t, RequireUserUnblockGrant(t.Context(), w, actor, target, nil, nil, []kaname.CanonicalDirectSource{self},
 		nil, nil, implicit, granteffect.NewProofBudget()), iamerr.ErrPermissionDenied)
 	w.allow[cluster] = true
-	require.NoError(t, RequireUserUnblockGrant(t.Context(), w, actor, target, nil, []kaname.CanonicalDirectSource{self},
+	require.NoError(t, RequireUserUnblockGrant(t.Context(), w, actor, target, nil, nil, []kaname.CanonicalDirectSource{self},
 		nil, nil, implicit, granteffect.NewProofBudget()))
 	require.NoError(t, check([]grantsource.BindingSource{source}, []kaname.CanonicalDirectSource{self}, []UserUnblockFoldedGrant{fact}))
 
@@ -124,6 +124,41 @@ func TestUserUnblockRequiresMethodAndGrantForExactSources(t *testing.T) {
 	open.Role, open.Binding.RoleID = &wildcard, wildcard.ID
 	open.Binding.ResourceType, open.Binding.ResourceID = "cluster", domain.ClusterSingletonID
 	require.ErrorIs(t, check([]grantsource.BindingSource{open}, []kaname.CanonicalDirectSource{self}, nil), kaname.ErrSourceUnconfirmed)
+}
+
+func TestUserUnblockStaticRoleNeedsExactBindingAuthority(t *testing.T) {
+	bundle := metadataPolicyBundle(t)
+	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor"}
+	target := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_target"}
+	scope := domain.ScopeAnchor{Type: "account", ID: "acc_held"}
+	role := domain.Role{ID: domain.OwnerRoleID, ClusterID: domain.ClusterSingletonID, IsSystem: true,
+		Rules: domain.Rules{{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}}}
+	binding := domain.AccessBinding{ID: "acb_owner", RoleID: role.ID, Status: domain.AccessBindingStatusActive,
+		ResourceType: "account", ResourceID: scope.ID, Target: domain.AccessTarget{AllInScope: true}}
+	sources := []grantsource.BindingSource{{Binding: binding, Recipient: target, Role: &role}}
+	direct := []kaname.CanonicalDirectSource{{
+		SourceKind: kaname.CanonicalUserSelf, Recipient: target, ObjectType: "iam_user",
+		ObjectID: string(target.ID), SourceID: string(target.ID), Relation: "subject",
+	}}
+	w := userUnblockGrantFixture{clusterAdmin: true, accessLabelPolicyWriter: &accessLabelPolicyWriter{
+		metadataPolicyWriter: metadataPolicyWriter{bundle: bundle, at: time.Now().UTC(),
+			allow: map[string]bool{"identity_suspender iam_user:usr_target": true}},
+	}}
+	check := func(held UserUnblockStaticBinding) error {
+		return RequireUserUnblockGrant(t.Context(), w, actor, target, sources,
+			map[domain.AccessBindingID]UserUnblockStaticBinding{binding.ID: held}, direct, nil, nil, nil, granteffect.NewProofBudget())
+	}
+	canonical := UserUnblockStaticBinding{Scope: scope, Role: role.ID}
+	require.ErrorIs(t, check(canonical), iamerr.ErrPermissionDenied)
+
+	w.allow["system_admin cluster:"+domain.ClusterSingletonID] = true
+	require.NoError(t, check(canonical))
+	otherScope := canonical
+	otherScope.Scope.ID = "acc_other"
+	require.ErrorIs(t, check(otherScope), kaname.ErrSourceUnconfirmed)
+	otherRole := canonical
+	otherRole.Role = domain.ClusterAdminRoleID
+	require.ErrorIs(t, check(otherRole), kaname.ErrSourceUnconfirmed)
 }
 
 func TestUserUnblockApplyRequiresExactNativeSources(t *testing.T) {
@@ -152,7 +187,7 @@ func TestUserUnblockApplyRequiresExactNativeSources(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, effect.Complete(), "%+v", effect.Obligations())
 	require.NotEmpty(t, effect.Effects())
-	err = RequireUserUnblockGrant(t.Context(), w, actor, target, []grantsource.BindingSource{source}, nil, nil, nil, nil, granteffect.NewProofBudget())
+	err = RequireUserUnblockGrant(t.Context(), w, actor, target, []grantsource.BindingSource{source}, nil, nil, nil, nil, nil, granteffect.NewProofBudget())
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 	require.Equal(t, []string{"identity_suspender iam_user:usr_target"}, w.questions, "cluster/admin shortcuts must not run first")
 }

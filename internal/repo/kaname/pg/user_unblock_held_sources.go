@@ -11,6 +11,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	"github.com/PRO-Robotech/kaname/internal/grantsource"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -70,6 +71,8 @@ type userUnblockHeldSources struct {
 	stableFacts   map[restoreStandingFact]bool
 	standing      []restoreStandingFact
 	materialized  serviceAccountRestoreMaterialized
+	ownerLedger   map[string]bool
+	staticRoles   map[domain.AccessBindingID]grantpolicy.UserUnblockStaticBinding
 	sharedClasses userUnblockClassSources
 
 	// WhoAmI's binding branches do not apply binding expiry.
@@ -157,7 +160,7 @@ func (s *userUnblockHeldSources) captureBlocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = s.materialized.validate(ctx, w, bundle, budget); err != nil {
+	if err = s.captureStaticRoles().validate(ctx, w, bundle, budget); err != nil {
 		return err
 	}
 	if err = s.captureStanding(ctx, budget); err != nil {
@@ -168,6 +171,69 @@ func (s *userUnblockHeldSources) captureBlocked(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// These two bootstrap roles have binding-level ledger evidence. Only the
+// account's structural owner fact has a separate canonical direct Grant proof.
+func (s *userUnblockHeldSources) captureStaticRoles() serviceAccountRestoreMaterialized {
+	s.ownerLedger = nil
+	s.staticRoles = nil
+	owned := make(map[domain.AccountID]bool, len(s.scope.Accounts))
+	for _, a := range s.scope.Accounts {
+		if a.Owns {
+			owned[a.ID] = true
+		}
+	}
+	if len(owned) == 0 {
+		return s.materialized
+	}
+	bindings := make(map[domain.AccessBindingID]grantpolicy.UserUnblockStaticBinding)
+	for _, source := range s.population.Bindings {
+		b := source.Binding
+		if source.Role == nil || source.Role.ID != b.RoleID || source.CapabilityVersion != 0 || b.System || b.GrantedRelation != "" ||
+			b.Status != domain.AccessBindingStatusActive || b.RevokedAt != nil || b.ExpiresAt != nil ||
+			b.DelegationID != "" || !b.Target.AllInScope || len(b.Target.Resources) != 0 ||
+			source.Recipient != s.target || b.SubjectType != s.target.Type || b.SubjectID != s.target.ID ||
+			len(b.Subjects) != 1 || b.Subjects[0] != s.target {
+			continue
+		}
+		rule, platform := granteffect.PlatformRoleWildcard(*source.Role)
+		if !platform || len(rule.Verbs) != 1 || rule.Verbs[0] != "*" {
+			continue
+		}
+		switch {
+		case b.RoleID == domain.OwnerRoleID && b.Scope == domain.ScopeAccount && b.ResourceType == "account" && b.DeletionProtection:
+		case b.RoleID == domain.ClusterAdminRoleID && b.Scope == domain.ScopeProject && b.ResourceType == "project" && !b.DeletionProtection:
+		default:
+			continue
+		}
+		bindings[b.ID] = grantpolicy.UserUnblockStaticBinding{
+			Scope: domain.ScopeAnchor{Type: string(b.ResourceType), ID: b.ResourceID}, Role: b.RoleID,
+		}
+	}
+	if len(bindings) == 0 {
+		return s.materialized
+	}
+	ordinary := serviceAccountRestoreMaterialized{carriers: s.materialized.carriers}
+	s.ownerLedger = make(map[string]bool)
+	s.staticRoles = make(map[domain.AccessBindingID]grantpolicy.UserUnblockStaticBinding)
+	speaker := domain.FGASubjectRef(string(s.target.Type), string(s.target.ID))
+	for _, row := range s.materialized.facts {
+		binding, ok := bindings[row.binding]
+		if ok && row.bindingLevel && row.factState != "" && !row.conditioned && row.subject == speaker &&
+			row.objectType == binding.Scope.Type && row.objectID == binding.Scope.ID && owned[row.account] {
+			switch {
+			case binding.Role == domain.OwnerRoleID && row.relation == "owner" && row.account == domain.AccountID(row.objectID):
+				s.staticRoles[row.binding] = binding
+				s.ownerLedger[row.ledgerState] = true
+				continue
+			case binding.Role == domain.ClusterAdminRoleID && row.relation == "admin":
+				s.staticRoles[row.binding] = binding
+			}
+		}
+		ordinary.facts = append(ordinary.facts, row)
+	}
+	return ordinary
 }
 
 func (s *userUnblockHeldSources) captureDisclosure(ctx context.Context) error {
@@ -284,7 +350,7 @@ func (s *userUnblockHeldSources) sourcesAt(at time.Time) (*userUnblockDecisionSo
 		covered[restoreStandingFact{"cluster", domain.ClusterSingletonID, "system_admin", target}] = true
 	}
 	for _, row := range s.materialized.facts {
-		if row.factState != "" && active[row.binding] {
+		if row.factState != "" && active[row.binding] && !s.ownerLedger[row.ledgerState] {
 			out.folded = append(out.folded, row)
 			covered[restoreStandingFact{row.objectType, row.objectID, row.relation, row.subject}] = true
 		}

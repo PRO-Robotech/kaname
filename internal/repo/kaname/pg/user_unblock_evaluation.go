@@ -78,7 +78,7 @@ func (s *userUnblockHeldSources) evaluate(ctx context.Context, w *plannedSemanti
 	if err != nil {
 		return err
 	}
-	return grantpolicy.RequireUserUnblockGrant(ctx, reader, actor, s.target, out.bindings, out.direct, out.owned, folded, implicit, work)
+	return grantpolicy.RequireUserUnblockGrant(ctx, reader, actor, s.target, out.bindings, s.staticRoles, out.direct, out.owned, folded, implicit, work)
 }
 
 // The native ancestry and user-selector paths use membership existence;

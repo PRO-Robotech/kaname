@@ -36,7 +36,7 @@ type serviceAccountMaterializedSource struct {
 	subject, objectType, objectID    string
 	relation, ledgerState, factState string
 	account                          domain.AccountID
-	conditioned                      bool
+	conditioned, bindingLevel        bool
 }
 
 // The ordinary fact arm has no binding status or expiry predicate. This
@@ -120,7 +120,7 @@ func captureNamedRestoreMaterialized(ctx context.Context, tx pgx.Tx, target doma
 			}
 			out.facts = append(out.facts, serviceAccountMaterializedSource{
 				binding: carrier.binding, subject: carrier.subject, objectType: typ, objectID: objectID, relation: row.Tuple.Relation,
-				ledgerState: ledger[i].state,
+				ledgerState: ledger[i].state, bindingLevel: row.Member == (reconcile.MemberCoord{}),
 			})
 		}
 	}

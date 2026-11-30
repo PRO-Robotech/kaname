@@ -20,11 +20,19 @@ type UserUnblockFoldedGrant struct {
 	Source granteffect.Direct
 }
 
+// UserUnblockStaticBinding identifies a canonical binding proved by the
+// signed writer's held account, recipient and binding ledger.
+type UserUnblockStaticBinding struct {
+	Scope domain.ScopeAnchor
+	Role  domain.RoleID
+}
+
 // RequireUserUnblockGrant checks the exact method and then the named effects
 // of resuming a blocked human. The caller holds the complete source set, has
 // closed membership and class effects, and binds w to the same final clock.
 func RequireUserUnblockGrant(ctx context.Context, w kaname.SemanticAuthorityWriter, actor, target domain.Subject,
-	bindings []grantsource.BindingSource, direct []kaname.CanonicalDirectSource, owned []kaname.ProducerSource,
+	bindings []grantsource.BindingSource, staticRoles map[domain.AccessBindingID]UserUnblockStaticBinding,
+	direct []kaname.CanonicalDirectSource, owned []kaname.ProducerSource,
 	folded []UserUnblockFoldedGrant, implicit []domain.AccountID, work *granteffect.ProofBudget,
 ) error {
 	if err := ctx.Err(); err != nil {
@@ -103,9 +111,36 @@ func RequireUserUnblockGrant(ctx context.Context, w kaname.SemanticAuthorityWrit
 		}
 		seen[b.ID] = true
 		scope := domain.ScopeAnchor{Type: string(b.ResourceType), ID: b.ResourceID}
-		effect, _, err := compileIdentityRestoreBinding(bundle, target, source, scope, work)
+		effect, proposed, err := compileIdentityRestoreBinding(bundle, target, source, scope, work)
 		if err != nil {
 			return err
+		}
+		if !effect.Complete() && staticRoles[b.ID] == (UserUnblockStaticBinding{Scope: scope, Role: b.RoleID}) {
+			obligations := effect.Obligations()
+			if !work.Charge(len(obligations)) {
+				return kaname.ErrSourceReadLimit
+			}
+			if effect.Identity() != bundle.Identity() || !serviceAccountRestoreWildcard(proposed, obligations) {
+				return kaname.ErrSourceUnconfirmed
+			}
+			if err = issuer(); err != nil {
+				return err
+			}
+			count, _, steps := effect.Cost()
+			issuerEffects, _, _ := proof.effects.Cost()
+			if !work.Charge(count + steps + 1 + 3*issuerEffects + len(proof.admin) + len(proof.census.Structural.Direct)) {
+				return kaname.ErrSourceReadLimit
+			}
+			// Require authority for this exact named role and scope, including
+			// the open-ended part of its wildcard.
+			explicit, err := bindingAuthority(ctx, w, proof.WitnessedLowerBound, *proposed)
+			if err != nil {
+				return err
+			}
+			if !explicit {
+				return proof.insufficient()
+			}
+			continue
 		}
 		if err = grant(scope, b.RoleID, effect); err != nil {
 			return err
