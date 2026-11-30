@@ -6,6 +6,7 @@ package pg_test
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -222,14 +223,16 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 	for _, phase := range []string{"prepared", "active"} {
 		t.Run(phase, func(t *testing.T) {
 			for _, scenario := range []struct {
-				name          string
-				accountReader bool
-				ownerBinding  bool
-				changedHolder bool
+				name                  string
+				accountReader         bool
+				ownerBinding          bool
+				changedHolder         bool
+				materializePriorOwner bool
 			}{
 				{name: "own-bootstrap"},
 				{name: "third-party-account-reader", accountReader: true},
 				{name: "held-previous-account-owner-binding", ownerBinding: true},
+				{name: "materialized-previous-account-owner", ownerBinding: true, materializePriorOwner: true},
 				{name: "changed-previous-account-owner-holder", ownerBinding: true, changedHolder: true},
 			} {
 				t.Run(scenario.name, func(t *testing.T) {
@@ -287,6 +290,19 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 								object := "iam_user:" + string(user.ID)
 								require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, priorBinding, "user:"+priorOwner, "owner", previous))
 								sevenCRUDFact(t, w, previous, "account", object, true)
+								if scenario.materializePriorOwner {
+									require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.memberships
+										WHERE user_id=$1 AND account_id=$2 AND state='PENDING'`, user.ID, user.AccountID))
+									require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, priorBinding, "user:"+priorOwner, "v_get", object))
+									resource, err := kanamepg.NewResourceObjectParticipant(r.ctx, r.repo, r.bundle)
+									require.NoError(t, err)
+									objects, err := resource.NewObjectReconciler(slog.Default())
+									require.NoError(t, err)
+									require.NoError(t, objects.ReconcileObjectForwardNoStale(r.ctx, "iam.user", string(user.ID)))
+									require.Positive(t, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.access_binding_target_members
+										WHERE binding_id=$1 AND object_type='iam.user' AND object_id=$2 AND status='ACTIVE'`, priorBinding, user.ID))
+									require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, priorBinding, "user:"+priorOwner, "v_get", object))
+								}
 								held, err := door.Check(r.ctx, "user:"+priorOwner, "v_get", object)
 								require.NoError(t, err)
 								require.True(t, held, "the previous account owner already reads this pending user")
@@ -365,6 +381,15 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 							require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM kaname.accounts WHERE owner_user_id=$1`, user.ID).Scan(&account))
 							require.NotEqual(t, string(user.AccountID), account)
 							requirePersonalBootstrapGraph(t, w, string(user.ID), account)
+							if scenario.materializePriorOwner {
+								require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.memberships
+									WHERE user_id=$1 AND account_id=$2 AND state='ACTIVE'`, user.ID, user.AccountID))
+								object := "iam_user:" + string(user.ID)
+								require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, priorBinding, "user:"+priorOwner, "v_get", object))
+								allowed, err := door.Check(r.ctx, "user:"+priorOwner, "v_get", object)
+								require.NoError(t, err)
+								require.True(t, allowed, "the previous account owner still reads its member")
+							}
 							if scenario.ownerBinding {
 								allowed, err := door.Check(r.ctx, "user:"+priorOwner, "v_get", "account:"+account)
 								require.NoError(t, err)

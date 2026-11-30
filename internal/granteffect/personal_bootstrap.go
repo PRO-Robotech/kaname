@@ -5,6 +5,7 @@ package granteffect
 
 import (
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -72,6 +73,27 @@ func (b *Bundle) PreparePersonalBootstrap(user domain.User, existing, groupMembe
 		}
 	}
 	return &PersonalBootstrapEffects{resources: resources, person: person, subject: subject, groupMembershipsAbsent: groupMembershipsAbsent}, nil
+}
+
+// PreservesInviteUserProjection compares the held native materializer input
+// with the root of every before and after effect path for the invitation.
+func (p *PersonalBootstrapEffects) PreservesInviteUserProjection(object domain.MirrorObject) bool {
+	if p == nil || p.person == nil || object.ObjectType != "iam.user" ||
+		len(p.person.before) == 0 || len(p.person.after) == 0 {
+		return false
+	}
+	for _, paths := range [][]map[string]domain.MirrorObject{p.person.before, p.person.after} {
+		for _, path := range paths {
+			root := path[""]
+			if root.ObjectType != object.ObjectType || root.ObjectID != object.ObjectID ||
+				root.ParentProjectID != object.ParentProjectID || root.CreatedBy != object.CreatedBy ||
+				!slices.Equal(root.ParentAccountIDs, object.ParentAccountIDs) ||
+				!maps.Equal(root.Labels, object.Labels) || !maps.Equal(root.AccessLabels, object.AccessLabels) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // mayAdmit includes both classes of an authenticated person. Without a held

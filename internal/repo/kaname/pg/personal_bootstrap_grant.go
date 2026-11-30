@@ -38,6 +38,7 @@ type personalBootstrapGrant struct {
 	work                *granteffect.ProofBudget
 	catalogViewer       bool
 	oldAccountPointer   bool
+	pendingOwner        registrationCarrierKey
 	rechecked, consumed bool
 }
 
@@ -129,16 +130,16 @@ func preparePersonalBootstrapGrant(ctx context.Context, tx pgx.Tx, bundle *grant
 			g.pointers[domain.MembershipTuple{Object: "account:" + scope.ID, Relation: "cluster", User: "cluster:" + cluster.ID}] = true
 		}
 	}
-	if !in.Fresh {
-		if err := g.checkPendingObject(ctx); err != nil {
-			return nil, fmt.Errorf("check pending user object sources: %w", err)
-		}
-	}
 	// The residue census proved this user has no group membership under
 	// the held group_members lock. Personal bootstrap does not insert one.
 	g.image, err = bundle.PreparePersonalBootstrap(user, !in.Fresh, groupMembershipsAbsent, previous, account, in.ProjectID, in.OwnerBindingID, in.ProjectBindingID)
 	if err != nil {
 		return nil, fmt.Errorf("prepare Personal object image: %w: %w", kaname.ErrSourceUnconfirmed, err)
+	}
+	if !in.Fresh {
+		if err := g.checkPendingObject(ctx); err != nil {
+			return nil, fmt.Errorf("check pending user object sources: %w", err)
+		}
 	}
 	axes := append(slices.Clone(g.scopes), domain.ScopeAnchor{Type: "account", ID: string(in.AccountID)}, domain.ScopeAnchor{Type: "project", ID: string(in.ProjectID)})
 	held.ledgerHolders, err = parents.captureInitialRegistrationLedgerHolders(ctx, held.ancestors)
@@ -213,48 +214,6 @@ func personalBootstrapPreviousAccount(ctx context.Context, p *resourceParentCapt
 	return a, &owner, err
 }
 
-func (g *personalBootstrapGrant) checkPendingObject(ctx context.Context) error {
-	id := string(g.in.UserID)
-	for _, spec := range []struct {
-		typ   string
-		kinds []resourceSourceKind
-	}{
-		{"iam.user", []resourceSourceKind{resourceSourceMirror, resourceSourceObjectMembers, resourceSourceObjectLedger}},
-		{"iam_user", []resourceSourceKind{resourceSourceFactLedgerHolders, resourceSourceDescendantEdges, resourceSourceRegistrationScopes, resourceSourceRegistrationPointers, resourceSourceProjectBinding, resourceSourceObjectPublication, resourceSourceObjectReceipts, resourceSourceObjectRetirement}},
-	} {
-		for _, kind := range spec.kinds {
-			rows, err := g.parents.source.read(ctx, g.tx, resourceSourceKey{kind: kind, typ: spec.typ, id: id})
-			if err != nil {
-				return err
-			}
-			if len(rows) > 0 {
-				return kaname.ErrSourceUnconfirmed
-			}
-		}
-	}
-	rows, err := g.parents.source.read(ctx, g.tx, resourceSourceKey{kind: resourceSourcePointerFacts, typ: "iam_user", id: id})
-	if err != nil {
-		return err
-	}
-	facts, err := resourceDecodeRows[initialRegistrationFact](rows)
-	if err != nil {
-		return err
-	}
-	for _, f := range facts {
-		if f.ObjectType != "iam_user" || f.ObjectID != id || f.Condition == nil || *f.Condition != "" || f.Params == nil || len(f.Params) > 0 {
-			return kaname.ErrSourceUnconfirmed
-		}
-		switch {
-		case f.Relation == "subject" && f.Subject == "user:"+id:
-		case f.Relation == "account" && f.Subject == "account:"+string(g.in.PreviousAccount):
-			g.oldAccountPointer = true
-		default:
-			return kaname.ErrSourceUnconfirmed
-		}
-	}
-	return nil
-}
-
 func (g *personalBootstrapGrant) direct(src granteffect.Direct) granteffect.MetadataDelta {
 	return g.image.Direct(src, g.work)
 }
@@ -274,6 +233,11 @@ func (g *personalBootstrapGrant) Recheck(ctx context.Context, tx pgx.Tx) error {
 		}
 		if !slices.EqualFunc(old, rows, func(a, b resourceSourceRow) bool { return a.state == b.state && bytes.Equal(a.value, b.value) }) {
 			return kaname.ErrAuthorityClassificationChanged
+		}
+	}
+	for _, capture := range g.parents.catalogs {
+		if err := capture.recheck(ctx, tx, source.budget); err != nil {
+			return err
 		}
 	}
 	if _, err := personalBootstrapResidue(ctx, tx, g.in, source.budget, g.catalogViewer); err != nil {
@@ -388,6 +352,10 @@ func (g *personalBootstrapGrant) Authorize(ctx context.Context, tx pgx.Tx, at ti
 	if err != nil {
 		return err
 	}
+	if g.pendingOwner.id != "" && !oldOwners[g.pendingOwner] {
+		return kaname.ErrSourceUnconfirmed
+	}
+	pendingOwnerConfirmed := g.pendingOwner.id == ""
 	for _, grant := range g.effects.bindings {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -396,6 +364,12 @@ func (g *personalBootstrapGrant) Authorize(ctx context.Context, tx pgx.Tx, at ti
 			continue
 		}
 		key := registrationCarrierKey{id: domain.AccessBindingID(grant.binding.SourceID), recipient: grant.binding.Recipient}
+		if key == g.pendingOwner {
+			if grant.pending || grant.projectionPending || grant.expiresAt != nil {
+				return kaname.ErrSourceUnconfirmed
+			}
+			pendingOwnerConfirmed = true
+		}
 		for _, delta := range []granteffect.MetadataDelta{
 			{Before: grant.authoredBefore, After: grant.authored},
 			{Before: grant.materializedBefore, After: grant.materialized},
@@ -414,6 +388,9 @@ func (g *personalBootstrapGrant) Authorize(ctx context.Context, tx pgx.Tx, at ti
 				return fmt.Errorf("compare previous account owner binding effects: %w", err)
 			}
 		}
+	}
+	if !pendingOwnerConfirmed {
+		return kaname.ErrSourceUnconfirmed
 	}
 	return ctx.Err()
 }
