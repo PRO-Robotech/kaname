@@ -94,6 +94,7 @@ func rid12Ready(t *testing.T, f *installationNativeWorld, c *rid02OwnedChild, no
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 45*time.Second)
 	defer cancel()
+	stdout := filepath.Join(c.dir, "stdout")
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -105,13 +106,14 @@ func rid12Ready(t *testing.T, f *installationNativeWorld, c *rid02OwnedChild, no
 		attempt, stop := context.WithTimeout(ctx, time.Second)
 		err := f.wire.ProductionReady(attempt)
 		stop()
-		if err == nil && ridCatalogRoleProjectionsReady(filepath.Join(c.dir, "stdout")) == nil {
+		if err == nil && ridCatalogRoleProjectionsReady(stdout) == nil &&
+			rid01BindingConvergenceReady(ctx, stdout) == nil {
 			require.NoError(t, ctx.Err())
 			break
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("RID12 full delivery readiness deadline")
+			t.Fatal("RID12 delivery, role projection or binding convergence deadline")
 		case <-ticker.C:
 		}
 	}

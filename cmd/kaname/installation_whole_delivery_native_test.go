@@ -172,6 +172,7 @@ func rid09Ready(t *testing.T, f *installationNativeWorld, c *rid02OwnedChild) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 45*time.Second)
 	defer cancel()
+	stdout := filepath.Join(c.dir, "stdout")
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -187,15 +188,16 @@ func rid09Ready(t *testing.T, f *installationNativeWorld, c *rid02OwnedChild) {
 			// Успешная аутентификация требует аудита реально выданного токена FD5.
 			c.seenEvent = err == nil
 		}
-		// Снимок после успешной поставки снимается по завершённым
-		// проекциям этого процесса.
-		if c.seenEvent && ridCatalogRoleProjectionsReady(filepath.Join(c.dir, "stdout")) == nil {
+		// Снимок снимается после пересчёта ролей и сведения выдач
+		// этого процесса, до чтения полного журнала материализации.
+		if c.seenEvent && ridCatalogRoleProjectionsReady(stdout) == nil &&
+			rid01BindingConvergenceReady(ctx, stdout) == nil {
 			require.NoError(t, ctx.Err())
 			break
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("полная поставка или пересчёт проекций ролей не завершились в срок")
+			t.Fatal("полная поставка, пересчёт ролей или сведение выдач не завершились в срок")
 		case <-ticker.C:
 		}
 	}
