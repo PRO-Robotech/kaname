@@ -46,7 +46,8 @@ type initialFullInstallation struct {
 func prepareInitialFullInstallation(ctx context.Context, pool *pgxpool.Pool, repo *kanamepg.Repository, logger *slog.Logger,
 	model preparedModel, anchor seed.Anchor, manifests []*manifest.Manifest, documents []manifest.DeliveredDocument,
 ) (context.Context, *fullStartupProfile, error) {
-	// This path only admits new catalog modules over the active image bundle.
+	// Built-in modules can be present before delivery. A retired or previously
+	// applied edition of a selected module cannot enter this first-delivery path.
 	modules := make([]string, 0, len(manifests))
 	for _, m := range manifests {
 		modules = append(modules, m.Module)
@@ -54,6 +55,7 @@ func prepareInitialFullInstallation(ctx context.Context, pool *pgxpool.Pool, rep
 	var alreadyDelivered bool
 	if err := pool.QueryRow(ctx, `SELECT EXISTS (
  SELECT FROM ONLY kaname.catalog_module WHERE module=ANY($1::text[])
+ AND (NOT live OR applied_revision IS NOT NULL OR applied_digest IS NOT NULL)
 )`, modules).Scan(&alreadyDelivered); err != nil {
 		return ctx, nil, err
 	}
@@ -126,8 +128,8 @@ func completeInitialFullInstallation(ctx context.Context, cfg config.Config, poo
 	}
 	if err := writer.RunInWriteTx(ctx, func(ctx context.Context, writer modulecatalog.CatalogWriter) error {
 		census, err := modulecatalog.NewApplier(initialFullCatalogTx{writer}).ApplyAll(ctx, initial.manifests)
-		if err == nil && (census.Applied != len(initial.manifests) || census.ChangedModules != len(initial.manifests)) {
-			return fmt.Errorf("initial FULL installation did not apply every new catalog module: %w", kaname.ErrSemanticIdentityUnavailable)
+		if err == nil && (census.Applied != len(initial.manifests) || !census.Changed()) {
+			return fmt.Errorf("initial FULL installation did not apply the complete changed catalog: %w", kaname.ErrSemanticIdentityUnavailable)
 		}
 		return err
 	}); err != nil {
