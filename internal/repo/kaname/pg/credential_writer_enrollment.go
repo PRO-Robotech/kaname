@@ -229,11 +229,10 @@ func (target WriterEnrollment) verifyOwnerProfile(ctx context.Context, tx pgx.Tx
 func verifyCredentialEnrollmentEndpoint(ctx context.Context, owner pgx.Tx, seat *pgxpool.Conn, executorOID uint32, executorName string) error {
 	// A transaction lock on a random key is visible only on the same database.
 	// It uses PostgreSQL's bigint key space, separate from the authority drain.
-	var nonce [8]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
+	var key int64
+	if err := binary.Read(rand.Reader, binary.BigEndian, &key); err != nil {
 		return err
 	}
-	key := int64(binary.BigEndian.Uint64(nonce[:]))
 	if _, err := owner.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock($1::bigint)`, key); err != nil {
 		return err
 	}

@@ -82,7 +82,9 @@ func checkInitialObjectAncestorFacts(ctx context.Context, c *initialRegistration
 func checkHeldObjectAncestorFacts(ctx context.Context, c *initialRegistrationCapture, effects *initialRegistrationGrantEffects, at time.Time, work *granteffect.ProofBudget, scopes []domain.ScopeAnchor, account domain.ScopeAnchor, pointers map[domain.MembershipTuple]bool, image any, direct func(granteffect.Direct) granteffect.MetadataDelta, existingOwners []granteffect.Direct) error {
 	bundle := c.source.lifetime.bundle
 	accountless := account == (domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID})
-	if len(c.ancestors) != len(scopes) || at.IsZero() {
+	if at.IsZero() || !slices.EqualFunc(c.ancestors, scopes, func(ancestor initialRegistrationAncestorSources, scope domain.ScopeAnchor) bool {
+		return ancestor.coordinate == scope
+	}) {
 		return kaname.ErrSourceUnconfirmed
 	}
 	if accountless {
@@ -94,10 +96,7 @@ func checkHeldObjectAncestorFacts(ctx context.Context, c *initialRegistrationCap
 	}
 	count := len(c.bindings) + len(c.ledgerHolders) + len(effects.scopeRelations) + len(effects.clusterAdmins) + len(effects.bindings)
 	inputBytes := 0
-	for i, ancestor := range c.ancestors {
-		if ancestor.coordinate != scopes[i] {
-			return kaname.ErrSourceUnconfirmed
-		}
+	for _, ancestor := range c.ancestors {
 		count += len(ancestor.facts)
 	}
 	if count > granteffect.MaxEffects || !work.Charge(1+count) {
