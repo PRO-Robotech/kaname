@@ -86,11 +86,23 @@ func bindingDecisionActor(ctx context.Context) (domain.Subject, error) {
 	}
 	return domain.Subject{Type: domain.SubjectType(typ), ID: domain.SubjectID(id)}, nil
 }
+
+// bindingCreateWriteConflict asks the worker to retry without carrying backend
+// text. The sanitized public status is retained in case the budget is exhausted.
+type bindingCreateWriteConflict struct{ public error }
+
+func (e bindingCreateWriteConflict) Error() string        { return "access binding write conflict" }
+func (e bindingCreateWriteConflict) Is(target error) bool { return target == iamerr.ErrAborted }
+
 func bindingDecisionError(err error) error {
 	// Отказ не раскрывает путь решения: публичный контракт одинаков для
 	// отсутствующего источника и недостаточной authority (приёмка kaname#1034).
 	if errors.Is(err, iamerr.ErrNotFound) || errors.Is(err, iamerr.ErrPermissionDenied) || isPermissionDenied(err) {
 		return authzguard.PermissionDenied()
+	}
+	var conflict bindingCreateWriteConflict
+	if errors.As(err, &conflict) {
+		return conflict.public
 	}
 	return shared.MapRepoErr(err)
 }

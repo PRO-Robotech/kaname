@@ -55,6 +55,8 @@ func (f *BindingCreateFailure) Record(stage string, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, ErrAuthorityClassificationChanged):
+		f.Class = "authority-classification-changed"
 	case errors.Is(err, ErrSourceUnconfirmed):
 		f.Class = "source-unconfirmed"
 	case errors.Is(err, ErrInvalidAuthorityFencePlan):
