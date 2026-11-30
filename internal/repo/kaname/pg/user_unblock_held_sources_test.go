@@ -64,3 +64,63 @@ func TestUserUnblockHeldSourcesUseOneFinalClock(t *testing.T) {
 	require.Len(t, after.direct, 1)
 	require.Equal(t, kaname.CanonicalUserSelf, after.direct[0].SourceKind)
 }
+
+func TestUserUnblockStaticProjectAdminRequiresOwnedParentAndBindingLedger(t *testing.T) {
+	const owned = domain.AccountID("acc-owned")
+	const foreign = domain.AccountID("acc-foreign")
+	target := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-held------------"}
+	speaker := domain.FGASubjectRef(string(target.Type), string(target.ID))
+	project := domain.ScopeAnchor{Type: "project", ID: "prj-held"}
+	role := domain.Role{ID: domain.ClusterAdminRoleID, ClusterID: domain.ClusterSingletonID, IsSystem: true,
+		Rules: domain.Rules{{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}}}
+	source := grantsource.BindingSource{Recipient: target, Role: &role, Binding: domain.AccessBinding{
+		ID: "acb-project-admin", RoleID: role.ID, Status: domain.AccessBindingStatusActive,
+		Scope: domain.ScopeProject, ResourceType: domain.ResourceType(project.Type), ResourceID: project.ID,
+		SubjectType: target.Type, SubjectID: target.ID, Subjects: []domain.Subject{target},
+		Target: domain.AccessTarget{AllInScope: true},
+	}}
+	scope := userUnblockPhysicalScope{Home: owned, Accounts: []struct {
+		userUnblockRowProof
+		ID   domain.AccountID
+		Owns bool
+	}{{ID: owned, Owns: true}, {ID: foreign}}}
+	cutoff := time.Unix(1700000000, 0).UTC()
+	for _, tc := range []struct {
+		name         string
+		parent       domain.AccountID
+		bindingLevel bool
+		wantStatic   bool
+	}{
+		{name: "owned parent and binding-level ledger", parent: owned, bindingLevel: true, wantStatic: true},
+		{name: "foreign parent", parent: foreign, bindingLevel: true},
+		{name: "member-level ledger", parent: owned},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := serviceAccountMaterializedSource{
+				binding: source.Binding.ID, subject: speaker, objectType: project.Type, objectID: project.ID, relation: "admin",
+				ledgerState: "held ledger", factState: "held fact", account: tc.parent, bindingLevel: tc.bindingLevel,
+			}
+			s := &userUnblockHeldSources{
+				target: target, cutoff: cutoff, scope: scope,
+				population:   grantsource.RestorePopulation{Bindings: []grantsource.BindingSource{source}},
+				projections:  map[domain.RoleID]restoreRoleProjection{role.ID: {checkpoint: granteffect.ProjectionCheckpoint{ModelID: "held"}}},
+				materialized: serviceAccountRestoreMaterialized{facts: []serviceAccountMaterializedSource{row}},
+				standing:     []restoreStandingFact{{objectType: project.Type, objectID: project.ID, relation: "admin", subject: speaker}},
+			}
+
+			ordinary := s.captureStaticRoles()
+			static, ok := s.staticRoles[source.Binding.ID]
+			require.Equal(t, tc.wantStatic, ok)
+			if ok {
+				require.Equal(t, project, static.Scope)
+				require.Equal(t, role.ID, static.Role)
+			}
+			require.Equal(t, s.materialized, ordinary, "project admin must still be validated as a physical fact")
+			require.Empty(t, s.ownerLedger, "only the structural account owner fact has separate direct coverage")
+
+			decision, err := s.sourcesAt(cutoff.Add(time.Second))
+			require.NoError(t, err)
+			require.Equal(t, []serviceAccountMaterializedSource{row}, decision.folded, "project admin still requires the folded Grant proof")
+		})
+	}
+}
