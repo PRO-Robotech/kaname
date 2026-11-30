@@ -782,7 +782,10 @@ func probePrivateRegistration(ctx context.Context, repo *Repository, bundle *gra
 		if scopeCheck == omitPrivateRegistrationNamedWitness {
 			bindingCensus.named = nil
 		}
-		proof, err := bindingCensus.recheck(ctx, proposal, writer, receipt, withNamed)
+		// Protected preparation requires the already captured named census.
+		// The project scope remains the only missing witness in this probe.
+		protectedProjectCheck := scopeCheck == omitPrivateRegistrationProjectWitness && len(in.InitialAccessLabels) != 0
+		proof, err := bindingCensus.recheck(ctx, proposal, writer, receipt, withNamed || protectedProjectCheck)
 		if err != nil {
 			return result, trace, err
 		}
