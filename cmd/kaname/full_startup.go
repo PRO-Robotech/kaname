@@ -71,19 +71,18 @@ func prepareFullStartupMode(ctx context.Context, cfg config.Config, pool *pgxpoo
 	if err != nil {
 		return ctx, nil, err
 	}
+	if allowInitialDelivery && hasInstallationDelegations(manifests) {
+		stockCtx, stock, err := prepareInitialFullInstallation(ctx, pool, repository, logger, model, anchor, manifests, documents)
+		if err != nil || stock != nil {
+			return stockCtx, stock, err
+		}
+	}
 	next, profile, err := loadStaticFullStartup(ctx, pool, repository, model, anchor)
-	if err == nil {
-		profile.manifests, profile.documents = manifests, documents
-		return next, profile, nil
-	}
-	if !allowInitialDelivery || !hasInstallationDelegations(manifests) {
+	if err != nil {
 		return ctx, nil, err
 	}
-	stockCtx, stock, stockErr := prepareInitialFullInstallation(ctx, pool, repository, logger, model, anchor, manifests, documents)
-	if stockErr != nil {
-		return ctx, nil, err
-	}
-	return stockCtx, stock, nil
+	profile.manifests, profile.documents = manifests, documents
+	return next, profile, nil
 }
 
 func loadStaticFullStartup(ctx context.Context, pool *pgxpool.Pool, repository *kanamepg.Repository,

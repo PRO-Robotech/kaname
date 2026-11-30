@@ -129,6 +129,11 @@ func NewCatalogState(live, retired catalog.Rows) CatalogState {
 	return CatalogState{live: live, retired: retired}
 }
 
+// CanonicalJSON encodes both halves for an exact catalog comparison.
+func (s CatalogState) CanonicalJSON() ([]byte, error) {
+	return catalog.CanonicalJSON(catalog.Halves{Live: s.live, Retired: s.retired})
+}
+
 // AfterApplying — состояние каталога ПОСЛЕ применения объявленных строк.
 //
 // Обе половины двигаются, и это предмет:

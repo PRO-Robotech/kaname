@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -33,19 +34,56 @@ import (
 const fullInstallationOwnerWait = 2 * time.Minute
 
 type initialFullInstallation struct {
-	model     preparedModel
-	anchor    seed.Anchor
-	manifests []*manifest.Manifest
-	documents []manifest.DeliveredDocument
-	creator   string
-	clientID  string
-	keyID     string
-	deadline  time.Time
+	model          preparedModel
+	anchor         seed.Anchor
+	manifests      []*manifest.Manifest
+	documents      []manifest.DeliveredDocument
+	catalog        []byte
+	editionChanges bool
+	creator        string
+	clientID       string
+	keyID          string
+	deadline       time.Time
 }
 
 func prepareInitialFullInstallation(ctx context.Context, pool *pgxpool.Pool, repo *kanamepg.Repository, logger *slog.Logger,
 	model preparedModel, anchor seed.Anchor, manifests []*manifest.Manifest, documents []manifest.DeliveredDocument,
 ) (context.Context, *fullStartupProfile, error) {
+	// A matching model and parity anchor can still conceal changes to row
+	// forms. Project the real applier's live and retired catalog before choosing
+	// between ordinary startup and the first-delivery handoff.
+	reader := kanamepg.NewCatalogRepo(pool)
+	halves, err := reader.ReadCatalogHalves(ctx)
+	if err != nil {
+		return ctx, nil, err
+	}
+	projected := modulecatalog.NewCatalogState(halves.Live, halves.Retired)
+	current, err := projected.CanonicalJSON()
+	if err != nil {
+		return ctx, nil, err
+	}
+	var editionChanges bool
+	for _, m := range manifests {
+		declared, err := modulecatalog.RowsOf(m)
+		if err != nil {
+			return ctx, nil, err
+		}
+		projected = projected.AfterApplying(declared)
+		if edition := modulecatalog.DeclaredEdition(m); edition != nil {
+			installed, err := reader.ReadAppliedEdition(ctx, m.Module)
+			if err != nil {
+				return ctx, nil, err
+			}
+			editionChanges = editionChanges || modulecatalog.JudgeRevision(installed, edition).Writes()
+		}
+	}
+	target, err := projected.CanonicalJSON()
+	if err != nil {
+		return ctx, nil, err
+	}
+	if !editionChanges && bytes.Equal(current, target) {
+		return ctx, nil, nil
+	}
 	// Built-in modules can be present before delivery. A retired or previously
 	// applied edition of a selected module cannot enter this first-delivery path.
 	modules := make([]string, 0, len(manifests))
@@ -70,7 +108,12 @@ func prepareInitialFullInstallation(ctx context.Context, pool *pgxpool.Pool, rep
 	if err != nil {
 		return ctx, nil, err
 	}
-	stock.initialDelivery = &initialFullInstallation{model: model, anchor: anchor, manifests: manifests, documents: documents}
+	if !bytes.Equal(stock.bundle.CanonicalCatalog(), current) {
+		return ctx, nil, kaname.ErrSemanticIdentityUnavailable
+	}
+	stock.initialDelivery = &initialFullInstallation{
+		model: model, anchor: anchor, manifests: manifests, documents: documents, catalog: target, editionChanges: editionChanges,
+	}
 	return stockCtx, stock, nil
 }
 
@@ -128,10 +171,24 @@ func completeInitialFullInstallation(ctx context.Context, cfg config.Config, poo
 	}
 	if err := writer.RunInWriteTx(ctx, func(ctx context.Context, writer modulecatalog.CatalogWriter) error {
 		census, err := modulecatalog.NewApplier(initialFullCatalogTx{writer}).ApplyAll(ctx, initial.manifests)
-		if err == nil && (census.Applied != len(initial.manifests) || !census.Changed()) {
+		if err != nil {
+			return err
+		}
+		if census.Applied != len(initial.manifests) || (!initial.editionChanges && !census.Changed()) {
 			return fmt.Errorf("initial FULL installation did not apply the complete changed catalog: %w", kaname.ErrSemanticIdentityUnavailable)
 		}
-		return err
+		actual, err := writer.ReadCatalog(ctx)
+		if err != nil {
+			return err
+		}
+		canonical, err := actual.CanonicalJSON()
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(canonical, initial.catalog) {
+			return kaname.ErrSemanticIdentityUnavailable
+		}
+		return nil
 	}); err != nil {
 		return ctx, nil, fmt.Errorf("apply initial FULL installation catalog: %w", err)
 	}
@@ -142,6 +199,9 @@ func completeInitialFullInstallation(ctx context.Context, cfg config.Config, poo
 	target, err := granteffect.NewBundle(ctx, initial.model.text, census.Halves(), granteffect.ProjectorVersion, initial.model.report.KeyTerms...)
 	if err != nil {
 		return ctx, nil, err
+	}
+	if !bytes.Equal(target.CanonicalCatalog(), initial.catalog) {
+		return ctx, nil, kaname.ErrSemanticIdentityUnavailable
 	}
 	prior, next := stock.bundle.Identity(), target.Identity()
 	initial.deadline = time.Now().Add(fullInstallationOwnerWait)
