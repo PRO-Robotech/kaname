@@ -109,8 +109,9 @@ func (a *nativeRIDProtectedAuthority) prepareDelivery(t *testing.T, f *installat
 		require.NoError(t, loadErr)
 		contract, contractErr := kanamepg.NewFullWriterContract(ctx, repo, installed)
 		require.NoError(t, contractErr)
-		catalogWriter, err = catalogWriter.WithFullWriterContract(contract)
+		fullCatalogWriter, err := catalogWriter.WithFullWriterContract(contract)
 		require.NoError(t, err)
+		catalogWriter = fullCatalogWriter
 	}
 	var census modulecatalog.Census
 	require.NoError(t, catalogWriter.RunInWriteTx(ctx, func(ctx context.Context, writer modulecatalog.CatalogWriter) error {
