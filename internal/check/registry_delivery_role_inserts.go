@@ -13,14 +13,30 @@ import (
 )
 
 const (
-	roleGen1Apply         = "_authority_role_gen1_apply_v1"
-	roleGen1Prior         = "0a80b178e1cf7684d1f05aa641a2bfaef82720f0a3565d7d528c842be594b156"
-	roleGen1WithLabels    = "c02eea92d884eddefdcc36cb24e5d8ee75ab9593faa8860f1b83fe5d372b7221"
-	roleFullInsert        = "_authority_role_own_label_full_insert_v1"
-	roleFullBody          = "bbb788d1dec1fd305e037b8708ac315f655e2836002bd5222b2485c7d9a8820e"
-	roleGen1UpPatchBody   = "7ad43f2a5c489ee93751f94079f12d245f12fdfdc3a22cb8831200eb7f823880"
-	roleGen1DownPatchBody = "33c5a92ac8a328b240153178901beca603f9a227b25ef1bf86ff95e1164cb573"
+	roleGen1Apply  = "_authority_role_gen1_apply_v1"
+	roleGen1Prior  = "0a80b178e1cf7684d1f05aa641a2bfaef82720f0a3565d7d528c842be594b156"
+	roleFullInsert = "_authority_role_own_label_full_insert_v1"
+	roleFullBody   = "bbb788d1dec1fd305e037b8708ac315f655e2836002bd5222b2485c7d9a8820e"
 )
+
+// The consolidated migration rewrites the same tenant writer in four
+// ordered steps and reverses them in Down. Pin each complete DO body.
+var roleGen1Rewrites = [...]struct {
+	installed, upBody, downBody string
+}{
+	{"c02eea92d884eddefdcc36cb24e5d8ee75ab9593faa8860f1b83fe5d372b7221",
+		"fd66827c8f8962b4e5827706f59cbd32a0d345eebc8d7be9a9da6244bf71fd12",
+		"e49ebcd652f4739ceb65fb696df63b7e75db70718165453cd649a5f36046193f"},
+	{"556df7fb5a0051830ec9bb04d1f4f43d72b654c0caeb0121a39c2126e25d9fe0",
+		"36434fb1ed12e57b76a18c8dd12380472ee230e93e5316ac99642a83a26247ac",
+		"d0260920e6d019725dbc75a5dc16c7140a41db357aacd0c7d2b4e948802769dc"},
+	{"0bc9ef3ec93076437aef60fb74ca94884cb13ceaf89a2e57f4c9f22e612e17de",
+		"4bff910d54bd6860b4da9bfe6c1a6f6a782e8ce447e3a693b15f0f258791bff9",
+		"2ff00b1e8b0c0b906f3e4e859d69ec8bb90c4b757de91eeb34f2b0d49dcd9454"},
+	{"19e98419896032e7945df5e78380a3c8a0898d1112c5e956345b11626d65dd74",
+		"8c1fa66b4d118b5b84b6281298314ce3c620ad27ad8ba2686bedb5f7b5b8e84e",
+		"0cd2b7796ef708f5c6992f4b76d8122bad11ae3d2c47c879a246feba61fa1733"},
+}
 
 var roleRewriteRow = regexp.MustCompile(`\('` + regexp.QuoteMeta(roleGen1Apply) +
 	`\(jsonb,jsonb,oid,text,timestamptz\)','([0-9a-f]{64})','([0-9a-f]{64})',\$edits\$([\s\S]*?)\$edits\$::jsonb\)`)
@@ -30,7 +46,7 @@ type roleMigrationProof struct {
 }
 
 func (p roleMigrationProof) complete() bool {
-	return len(p.tenant) == 2 && len(p.rewriteEdits) == 2
+	return len(p.tenant) == 2 && len(p.rewriteEdits) == 2*len(roleGen1Rewrites)
 }
 
 func migrationBodySHA256(body string) string {
@@ -111,14 +127,29 @@ SET search_path=pg_catalog,pg_temp AS `, roleFullBody)
 		return p
 	}
 
-	up := len(migrations.MigrationUpText(src))
-	upAt, modified, ok := roleGen1Patch(toks, up, true, gen.readings[0], roleGen1Prior, roleGen1WithLabels, roleGen1UpPatchBody)
-	if !ok {
-		return p
+	upEnd := len(migrations.MigrationUpText(src))
+	edits := make(map[int]bool, 2*len(roleGen1Rewrites))
+	versions := [len(roleGen1Rewrites) + 1]string{roleGen1Prior}
+	body := gen.readings[0]
+	previousAt := gen.at
+	for i, step := range roleGen1Rewrites {
+		at, rewritten, ok := roleGen1Patch(toks, upEnd, true, body, versions[i], step.installed, step.upBody)
+		if !ok || at <= previousAt {
+			return p
+		}
+		versions[i+1] = step.installed
+		edits[at], body, previousAt = true, rewritten, at
 	}
-	downAt, restored, ok := roleGen1Patch(toks, up, false, modified, roleGen1WithLabels, roleGen1Prior, roleGen1DownPatchBody)
-	if ok && restored == gen.readings[0] {
-		p.rewriteEdits[upAt], p.rewriteEdits[downAt] = true, true
+	previousAt = upEnd
+	for i := len(roleGen1Rewrites) - 1; i >= 0; i-- {
+		at, restored, ok := roleGen1Patch(toks, upEnd, false, body, versions[i+1], versions[i], roleGen1Rewrites[i].downBody)
+		if !ok || at <= previousAt {
+			return p
+		}
+		edits[at], body, previousAt = true, restored, at
+	}
+	if body == gen.readings[0] {
+		p.rewriteEdits = edits
 	}
 	return p
 }
@@ -146,7 +177,7 @@ func roleGen1Patch(toks []sqlTok, upEnd int, up bool, previous, prior, installed
 			return 0, "", false
 		}
 		output = replayPeopleFreshness(previous, prior, rows[0][3], installed)
-		if _, ok := tenantRoleInsert(output, up); !ok {
+		if _, ok := tenantRoleInsert(output, installed != roleGen1Prior); !ok {
 			return 0, "", false
 		}
 		for _, edit := range sqlTokens(body.readings[0]) {
