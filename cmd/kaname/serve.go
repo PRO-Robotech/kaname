@@ -554,6 +554,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		var notAppliedManifests []modulecatalog.RevisionSkip
 		var aErr error
 		if fullStartup != nil && fullStartup.initialDelivery != nil {
+			if err := confirmInitialFullInstallationEditions(ctx, catalogRepo, deliveredManifests); err != nil {
+				return startupFailureAt(fmt.Errorf("confirm initial FULL installation editions: %w", err))
+			}
 			appliedManifests = deliveredManifests
 		} else {
 			appliedManifests, notAppliedManifests, aErr = applyDeliveredManifests(ctx, logger, catalogApplier, deliveredManifests)

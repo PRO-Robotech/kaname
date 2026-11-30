@@ -64,18 +64,22 @@ func prepareInitialFullInstallation(ctx context.Context, pool *pgxpool.Pool, rep
 	}
 	var editionChanges bool
 	for _, m := range manifests {
+		installed, err := reader.ReadAppliedEdition(ctx, m.Module)
+		if err != nil {
+			return ctx, nil, err
+		}
+		outcome := modulecatalog.JudgeRevision(installed, modulecatalog.DeclaredEdition(m))
+		if outcome.Refused() {
+			// The signed applier leaves these rows intact and records the
+			// refusal in its ordinary startup census.
+			continue
+		}
 		declared, err := modulecatalog.RowsOf(m)
 		if err != nil {
 			return ctx, nil, err
 		}
 		projected = projected.AfterApplying(declared)
-		if edition := modulecatalog.DeclaredEdition(m); edition != nil {
-			installed, err := reader.ReadAppliedEdition(ctx, m.Module)
-			if err != nil {
-				return ctx, nil, err
-			}
-			editionChanges = editionChanges || modulecatalog.JudgeRevision(installed, edition).Writes()
-		}
+		editionChanges = editionChanges || outcome.Writes()
 	}
 	target, err := projected.CanonicalJSON()
 	if err != nil {
@@ -115,6 +119,20 @@ func prepareInitialFullInstallation(ctx context.Context, pool *pgxpool.Pool, rep
 		model: model, anchor: anchor, manifests: manifests, documents: documents, catalog: target, editionChanges: editionChanges,
 	}
 	return stockCtx, stock, nil
+}
+
+func confirmInitialFullInstallationEditions(ctx context.Context, reader *kanamepg.CatalogRepo, manifests []*manifest.Manifest) error {
+	for _, m := range manifests {
+		installed, err := reader.ReadAppliedEdition(ctx, m.Module)
+		if err != nil {
+			return err
+		}
+		outcome := modulecatalog.JudgeRevision(installed, modulecatalog.DeclaredEdition(m))
+		if outcome != modulecatalog.RevisionRepeat && outcome != modulecatalog.RevisionUndeclaredOverUnapplied {
+			return kaname.ErrSemanticIdentityUnavailable
+		}
+	}
+	return nil
 }
 
 func completeInitialFullInstallation(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger,
