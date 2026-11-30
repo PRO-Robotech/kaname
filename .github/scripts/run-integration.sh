@@ -324,7 +324,11 @@ pg_heavy = [
     "TestBindingWithdrawalRestagesActualLastPageAndCancellationIsAtomic",
     "TestGrantDelegationStagedRevokeLastPageAtomicRollback",
     "TestFullProtocolPublicThroughputMeasurements",
-    "TestGrantDelegationNativeUpdateLateExpiryAfterRowWait"
+    "TestGrantDelegationNativeUpdateLateExpiryAfterRowWait",
+    # CI 46433342976: шард 6 PASS 695,9 с, три пробы на шарде 8 PASS 178,21 с.
+    "TestSignedExternalMirrorWithdrawalIsAtomicAndSubtractive",
+    "TestFullResourceUnregisterSubtractsRegistrySurvivorClaims",
+    "TestNamedBindingCoordinateGuardMigrationRoundTrip",
 ]
 pg_expiry = [
     "TestBindingMetadataMutationPreflightWait",
