@@ -38,10 +38,12 @@ func TestReconcileRegistryRemovalGen1UsesExactActiveClaims(t *testing.T) {
 	const model = "registry_repository"
 	const registryID = "reg53eeeg3578y4ah0q9"
 	const id = registryID + "/team/app"
+	const absentID = registryID + "/team/absent"
 	const ledgerOnlyID = registryID + "/team/ledger-only"
 	const raceID = registryID + "/team/re-registration"
 	const parent = "registry_registry:" + registryID
-	const object, ledgerOnlyObject, raceObject = model + ":" + id, model + ":" + ledgerOnlyID, model + ":" + raceID
+	const object, absentObject = model + ":" + id, model + ":" + absentID
+	const ledgerOnlyObject, raceObject = model + ":" + ledgerOnlyID, model + ":" + raceID
 	subject := "user:" + f.member
 	revoked := domain.AccessBindingID(ids.NewID("acb"))
 	version := time.Now().UTC().Truncate(time.Microsecond)
@@ -76,6 +78,9 @@ func TestReconcileRegistryRemovalGen1UsesExactActiveClaims(t *testing.T) {
 		}}))
 	seedResourceParticipantGrant(t, f.r, f.scene, f.source, "registry", domain.ScopeAccount)
 
+	// The absent repository starts with the same claims and no mirror. Its
+	// removal delivery independently exercises the consumer's subtraction.
+	claimIDs := []string{id, absentID}
 	tx, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { policyFixtureRollback(tx) })
@@ -87,28 +92,38 @@ func TestReconcileRegistryRemovalGen1UsesExactActiveClaims(t *testing.T) {
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO kaname.access_binding_target_members (binding_id, role_id, rule_fp, object_type, object_id, verification_status)
-		SELECT b.id, b.role_id, x.rule_fp, x.typ, $4, x.status
+		SELECT b.id, b.role_id, x.rule_fp, x.typ, coord.id, x.status
 		FROM (VALUES ($1::text,'first',$3::text,'ACTIVE'), ($1,'second',$3,'ACTIVE'),
 			($1,'pending',$3,'PENDING_VERIFICATION'), ($1,'other-type','registry.registries','ACTIVE'),
 			($2::text,'history',$3,'ACTIVE')) AS x(binding_id, rule_fp, typ, status)
-		JOIN kaname.access_bindings b ON b.id=x.binding_id`, f.binding, revoked, typ, id)
+		JOIN kaname.access_bindings b ON b.id=x.binding_id
+		CROSS JOIN unnest($4::text[]) AS coord(id)`, f.binding, revoked, typ, claimIDs)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO kaname.access_binding_emitted_tuples
 			(binding_id, source, member_object_type, member_object_id, fga_user, relation, object)
-		VALUES ($1,'member',$3,$4,$5,'viewer',$6), ($1,'member',$3,$4,$5,'editor',$6),
-			($1,'member',$3,$4,$5,'admin',$6), ($1,'member','registry.registries',$4,$5,'viewer',$6),
-			($1,'binding','','',$5,'editor',$6), ($2,'member',$3,$4,$5,'admin',$6),
-			($1,'member',$3,$7,$5,'viewer',$8)`, f.binding, revoked, typ, id, subject, object, ledgerOnlyID, ledgerOnlyObject)
+		SELECT x.binding_id, x.source, x.typ, CASE WHEN x.source='member' THEN coord.id ELSE '' END,
+			$5::text, x.relation, $6::text || coord.id
+		FROM (VALUES ($1::text,'member',$3::text,'viewer'), ($1,'member',$3,'editor'),
+			($1,'member',$3,'admin'), ($1,'member','registry.registries','viewer'),
+			($1,'binding','','editor'), ($2::text,'member',$3,'admin')) AS x(binding_id, source, typ, relation)
+		CROSS JOIN unnest($4::text[]) AS coord(id)
+		UNION ALL SELECT $1,'member',$3,$7::text,$5,'viewer',$8::text`,
+		f.binding, revoked, typ, claimIDs, subject, model+":", ledgerOnlyID, ledgerOnlyObject)
 	require.NoError(t, err)
-	require.NoError(t, fga_outbox.EmitWriteTx(ctx, tx, []clients.RelationTuple{
-		{User: subject, Relation: "viewer", Object: object},
-		{User: subject, Relation: "editor", Object: object},
-		{User: subject, Relation: "admin", Object: object},
-		{User: subject, Relation: "viewer", Object: ledgerOnlyObject},
-	}))
+	facts := []clients.RelationTuple{{User: subject, Relation: "viewer", Object: ledgerOnlyObject}}
+	for _, claimObject := range []string{object, absentObject} {
+		facts = append(facts,
+			clients.RelationTuple{User: subject, Relation: "viewer", Object: claimObject},
+			clients.RelationTuple{User: subject, Relation: "editor", Object: claimObject},
+			clients.RelationTuple{User: subject, Relation: "admin", Object: claimObject},
+		)
+	}
+	require.NoError(t, fga_outbox.EmitWriteTx(ctx, tx, facts))
 	require.NoError(t, tx.Commit(ctx))
-	seedMirrorRow(t, ctx, pool, "registry.registries", id, f.scene.Project, f.scene.Account, nil, time.Now())
+	for _, claimID := range claimIDs {
+		seedMirrorRow(t, ctx, pool, "registry.registries", claimID, f.scene.Project, f.scene.Account, nil, time.Now())
+	}
 	require.NoError(t, owner.ActivateAuthorityBundle(ctx, f.r.bundle))
 
 	engine := reconcile.New(kanamepg.NewReconcileAdapter(f.r.runtime, f.source), nil, f.source)
@@ -137,17 +152,43 @@ func TestReconcileRegistryRemovalGen1UsesExactActiveClaims(t *testing.T) {
 		require.NoError(t, pool.QueryRow(ctx, query, args...).Scan(&n))
 		return n
 	}
-	removedMemberCount := func() int {
+	removedMemberCount := func(id string) int {
 		return count(`SELECT count(*) FROM kaname.access_binding_target_members
 			WHERE binding_id=$1 AND object_type=$2 AND object_id=$3 AND verification_status='ACTIVE'`, f.binding, typ, id)
 	}
-	removedClaimCount := func() int {
+	removedClaimCount := func(id string) int {
 		return count(`SELECT count(*) FROM kaname.access_binding_emitted_tuples
 			WHERE binding_id=$1 AND member_object_type=$2 AND member_object_id=$3`, f.binding, typ, id)
 	}
-	journalCount := func(eventType string) int {
+	writeCount := func() int {
 		return count(`SELECT count(*) FROM kaname.fga_outbox
-			WHERE event_type=$1 AND payload->>'object'=ANY($2)`, eventType, []string{object, ledgerOnlyObject})
+			WHERE event_type=$1 AND payload->>'object'=ANY($2)`,
+			fga_outbox.EventTypeWrite, []string{object, absentObject, ledgerOnlyObject})
+	}
+	type deletionBatch struct {
+		object    string
+		subject   string
+		relations []string
+		versioned bool
+	}
+	deleteBatches := func() []deletionBatch {
+		t.Helper()
+		rows, err := pool.Query(ctx, `
+			SELECT payload->>'object', payload->>'user',
+				ARRAY(SELECT jsonb_array_elements_text(COALESCE(payload->'relations', jsonb_build_array(payload->>'relation'))) ORDER BY 1),
+				payload ? 'source_version'
+			FROM kaname.fga_outbox WHERE event_type=$1 AND payload->>'object'=ANY($2)
+			ORDER BY id`, fga_outbox.EventTypeDelete, []string{object, absentObject, ledgerOnlyObject, raceObject})
+		require.NoError(t, err)
+		defer rows.Close()
+		var batches []deletionBatch
+		for rows.Next() {
+			var batch deletionBatch
+			require.NoError(t, rows.Scan(&batch.object, &batch.subject, &batch.relations, &batch.versioned))
+			batches = append(batches, batch)
+		}
+		require.NoError(t, rows.Err())
+		return batches
 	}
 	parentJournalCount := func(eventType, object string) int {
 		return count(`SELECT count(*) FROM kaname.fga_outbox
@@ -157,19 +198,46 @@ func TestReconcileRegistryRemovalGen1UsesExactActiveClaims(t *testing.T) {
 	mirrorCount := func(id string) int {
 		return count(`SELECT count(*) FROM kaname.resource_mirror WHERE object_type=$1 AND object_id=$2`, typ, id)
 	}
-	assertClaimsHeld := func() {
+	assertClaimsHeld := func(id string) {
 		t.Helper()
-		require.Equal(t, 2, removedMemberCount())
-		require.Equal(t, 3, removedClaimCount())
+		require.Equal(t, 2, removedMemberCount(id))
+		require.Equal(t, 3, removedClaimCount(id))
 		require.Equal(t, 3, factsOn(t, ctx, pool, subject, model, id))
 	}
-	assertClaimsHeld()
-	writes, deletes := journalCount(fga_outbox.EventTypeWrite), journalCount(fga_outbox.EventTypeDelete)
+	assertClaimsRetired := func(id string) {
+		t.Helper()
+		require.Zero(t, removedMemberCount(id))
+		require.Zero(t, removedClaimCount(id))
+		var survivingFacts []string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT ARRAY(SELECT relation::text FROM kaname.relation_fact
+			WHERE object_type=$1 AND object_id=$2 AND subject=$3 ORDER BY relation)`, model, id, subject).Scan(&survivingFacts))
+		require.Equal(t, []string{"editor", "viewer"}, survivingFacts, "the sibling and structural claim still hold their facts")
+		require.Equal(t, 2, ledgerRowsOn(t, ctx, pool, f.binding, model+":"+id))
+		require.Equal(t, 2, count(`SELECT count(*) FROM kaname.access_binding_emitted_tuples
+			WHERE binding_id=$1 AND object=$2 AND fga_user=$3 AND (
+				(source='binding' AND member_object_type='' AND member_object_id='' AND relation='editor') OR
+				(source='member' AND member_object_type='registry.registries' AND member_object_id=$4 AND relation='viewer')
+			)`, f.binding, model+":"+id, subject, id), "the same two ledger claims hold those facts")
+		require.Equal(t, 2, count(`SELECT count(*) FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_id=$2`, f.binding, id))
+		require.Equal(t, 1, count(`SELECT count(*) FROM kaname.access_binding_target_members
+			WHERE binding_id=$1 AND object_id=$2 AND object_type=$3 AND rule_fp='pending' AND verification_status='PENDING_VERIFICATION'`, f.binding, id, typ))
+		require.Equal(t, 1, count(`SELECT count(*) FROM kaname.access_binding_target_members
+			WHERE binding_id=$1 AND object_id=$2 AND object_type='registry.registries' AND rule_fp='other-type' AND verification_status='ACTIVE'`, f.binding, id))
+		require.Equal(t, 1, count(`SELECT count(*) FROM kaname.access_binding_target_members
+			WHERE binding_id=$1 AND object_type=$2 AND object_id=$3 AND rule_fp='history' AND verification_status='ACTIVE'`, revoked, typ, id))
+		require.Equal(t, 1, ledgerRowsOn(t, ctx, pool, revoked, model+":"+id), "historical claims remain")
+	}
+	assertClaimsHeld(id)
+	assertClaimsHeld(absentID)
+	writes := writeCount()
+	require.Empty(t, deleteBatches())
 	require.Equal(t, 1, mirrorCount(id))
+	require.Zero(t, mirrorCount(absentID))
+	require.Zero(t, mirrorCount(ledgerOnlyID))
 	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
-	assertClaimsHeld()
-	require.Equal(t, writes, journalCount(fga_outbox.EventTypeWrite))
-	require.Equal(t, deletes, journalCount(fga_outbox.EventTypeDelete))
+	assertClaimsHeld(id)
+	require.Equal(t, writes, writeCount())
+	require.Empty(t, deleteBatches())
 
 	// Exercise the absent-to-live race on a repository with a canonical
 	// registration proof. The compatibility claims above predate activation.
@@ -241,44 +309,57 @@ func TestReconcileRegistryRemovalGen1UsesExactActiveClaims(t *testing.T) {
 	}
 	require.Equal(t, 1, mirrorCount(raceID))
 	require.Equal(t, 1, parentJournalCount(fga_outbox.EventTypeWrite, raceObject))
-	require.Zero(t, count(`SELECT count(*) FROM kaname.fga_outbox WHERE event_type=$1 AND payload->>'object'=$2`,
-		fga_outbox.EventTypeDelete, raceObject))
-	assertClaimsHeld()
-	require.Equal(t, writes, journalCount(fga_outbox.EventTypeWrite))
-	require.Equal(t, deletes, journalCount(fga_outbox.EventTypeDelete))
+	assertClaimsHeld(id)
+	require.Equal(t, writes, writeCount())
+	require.Empty(t, deleteBatches())
 
+	withdrawalVersion := version.Add(time.Second)
 	withdrawal, err := runner.RunResourceDecision(registryCtx, kaname.ResourceDecisionIntent{
 		Action: kaname.ResourceDecisionUnregister,
 		Tuple:  outboxtypes.RelationTuple{User: parent, Relation: "parent", Object: object},
-		Mirror: outboxtypes.ResourceMirrorRow{ObjectType: model, ObjectID: id, SourceVersion: version.Add(time.Second)},
+		Mirror: outboxtypes.ResourceMirrorRow{ObjectType: model, ObjectID: id, SourceVersion: withdrawalVersion},
 	})
 	resourcePublicRequireNoError(t, err)
 	require.True(t, withdrawal.Changed)
 	require.Zero(t, mirrorCount(id))
-	require.Equal(t, 1, parentJournalCount(fga_outbox.EventTypeDelete, object))
-	deletesAfterWithdrawal := journalCount(fga_outbox.EventTypeDelete)
-	require.Equal(t, deletes+1, deletesAfterWithdrawal)
-	assertClaimsHeld()
+	assertClaimsRetired(id)
+	require.Equal(t, 1, count(`SELECT count(*) FROM kaname.public_read_publication
+		WHERE object_type=$1 AND object_id=$2 AND NOT published AND source_version=$3`, model, id, withdrawalVersion))
+	require.Equal(t, 1, count(`SELECT count(*) FROM kaname.resource_reconcile_outbox
+		WHERE event_type='mirror.delete' AND object_type=$1 AND object_id=$2 AND sent_at IS NULL`, typ, id))
 
+	writerDeletes := []deletionBatch{
+		{object: object, subject: parent, relations: []string{"parent"}, versioned: true},
+		{object: object, subject: subject, relations: []string{"admin"}},
+		{object: object, subject: domain.PublicationSubject, relations: []string{domain.PublicationRelation}, versioned: true},
+	}
+	require.ElementsMatch(t, writerDeletes, deleteBatches())
+	// The durable mirror.delete delivery sees an already retired coordinate.
 	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
-	require.Zero(t, removedMemberCount())
-	require.Zero(t, removedClaimCount())
-	require.Equal(t, 2, factsOn(t, ctx, pool, subject, model, id), "the sibling and structural claim still hold their facts")
-	require.Zero(t, count(`SELECT count(*) FROM kaname.relation_fact
-		WHERE object_type='registry_repository' AND object_id=$1 AND subject=$2 AND relation='admin'`, id, subject))
-	require.Equal(t, 2, count(`SELECT count(*) FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_id=$2`, f.binding, id), "pending and sibling members remain")
-	require.Equal(t, 1, count(`SELECT count(*) FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_id=$2`, revoked, id))
-	require.Equal(t, 1, ledgerRowsOn(t, ctx, pool, revoked, object), "historical claims remain")
+	assertClaimsRetired(id)
+	require.ElementsMatch(t, writerDeletes, deleteBatches())
 
+	require.Zero(t, mirrorCount(absentID))
+	assertClaimsHeld(absentID)
+	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, absentID))
+	assertClaimsRetired(absentID)
+
+	require.Equal(t, 1, ledgerRowsOn(t, ctx, pool, f.binding, ledgerOnlyObject))
+	require.Equal(t, 1, factsOn(t, ctx, pool, subject, model, ledgerOnlyID))
 	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, ledgerOnlyID))
 	require.Zero(t, ledgerRowsOn(t, ctx, pool, f.binding, ledgerOnlyObject))
 	require.Zero(t, factsOn(t, ctx, pool, subject, model, ledgerOnlyID))
-	require.Equal(t, writes, journalCount(fga_outbox.EventTypeWrite))
-	require.Equal(t, deletesAfterWithdrawal+2, journalCount(fga_outbox.EventTypeDelete))
+	require.Equal(t, writes, writeCount())
+	require.ElementsMatch(t, append(writerDeletes,
+		deletionBatch{object: absentObject, subject: subject, relations: []string{"admin", "editor", "viewer"}},
+		deletionBatch{object: ledgerOnlyObject, subject: subject, relations: []string{"viewer"}},
+	), deleteBatches())
 
-	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
-	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, ledgerOnlyID))
-	require.Equal(t, deletesAfterWithdrawal+2, journalCount(fga_outbox.EventTypeDelete), "duplicate delivery has no effects")
+	beforeReplay := resourcePublicSnapshot(t, f.r)
+	for _, id := range []string{id, absentID, ledgerOnlyID} {
+		resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
+	}
+	require.Equal(t, beforeReplay, resourcePublicSnapshot(t, f.r), "duplicate deliveries have no durable effects")
 }
 
 type registryRemovalRegistrationCommitKey struct{}
