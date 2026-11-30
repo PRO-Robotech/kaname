@@ -193,8 +193,8 @@ func (s *userUnblockHeldSources) captureStaticRoles() serviceAccountRestoreMater
 		if source.Role == nil || source.Role.ID != b.RoleID || source.CapabilityVersion != 0 || b.System || b.GrantedRelation != "" ||
 			b.Status != domain.AccessBindingStatusActive || b.RevokedAt != nil || b.ExpiresAt != nil ||
 			b.DelegationID != "" || !b.Target.AllInScope || len(b.Target.Resources) != 0 ||
-			source.Recipient != s.target || b.SubjectType != s.target.Type || b.SubjectID != s.target.ID ||
-			len(b.Subjects) != 1 || b.Subjects[0] != s.target {
+			source.Recipient != s.target || len(b.Subjects) != 1 || b.Subjects[0] != s.target ||
+			!bindingProjectionInSubjects(b) {
 			continue
 		}
 		rule, platform := granteffect.PlatformRoleWildcard(*source.Role)

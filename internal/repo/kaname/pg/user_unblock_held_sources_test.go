@@ -66,15 +66,15 @@ func TestUserUnblockHeldSourcesUseOneFinalClock(t *testing.T) {
 }
 
 func TestUserUnblockStaticProjectAdminRequiresOwnedParentAndBindingLedger(t *testing.T) {
-	const owned = domain.AccountID("acc-owned")
-	const foreign = domain.AccountID("acc-foreign")
-	target := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-held------------"}
+	const owned = domain.AccountID("acc00000000000000001")
+	const foreign = domain.AccountID("acc00000000000000002")
+	target := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr00000000000000001"}
 	speaker := domain.FGASubjectRef(string(target.Type), string(target.ID))
-	project := domain.ScopeAnchor{Type: "project", ID: "prj-held"}
+	project := domain.ScopeAnchor{Type: "project", ID: "prj00000000000000001"}
 	role := domain.Role{ID: domain.ClusterAdminRoleID, ClusterID: domain.ClusterSingletonID, IsSystem: true,
 		Rules: domain.Rules{{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}}}
 	source := grantsource.BindingSource{Recipient: target, Role: &role, Binding: domain.AccessBinding{
-		ID: "acb-project-admin", RoleID: role.ID, Status: domain.AccessBindingStatusActive,
+		ID: "acb00000000000000001", RoleID: role.ID, Status: domain.AccessBindingStatusActive,
 		Scope: domain.ScopeProject, ResourceType: domain.ResourceType(project.Type), ResourceID: project.ID,
 		SubjectType: target.Type, SubjectID: target.ID, Subjects: []domain.Subject{target},
 		Target: domain.AccessTarget{AllInScope: true},
