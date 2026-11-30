@@ -5,6 +5,7 @@ package pg_test
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -25,6 +26,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestResourceFirstRegistrationProtectedPrepareOnly(t *testing.T) {
@@ -553,9 +556,11 @@ SET created_at=$2::timestamptz-interval '1 hour',expires_at=$2 WHERE id=$1 AND s
 			}
 			result, trace, err := kanamepg.ProbeRuntimeFirstRegistrationCombinedHolds(ctx, r.repo, r.bundle, gate, in, false)
 			var sqlErr *pgconn.PgError
-			require.ErrorAs(t, err, &sqlErr, "этап подготовки регистрации: %q", trace.Stage)
-			require.Equal(t, "42501", sqlErr.Code)
-			require.Equal(t, "resource_registration_initial_labels_apply_denied", sqlErr.ConstraintName)
+			require.Error(t, err, "этап подготовки регистрации: %q", trace.Stage)
+			require.Equal(t, codes.PermissionDenied, status.Code(err))
+			require.False(t, errors.As(err, &sqlErr), "публичный отказ не раскрывает SQL")
+			require.Equal(t, "42501", trace.FinalSQLState)
+			require.Equal(t, "resource_registration_initial_labels_apply_denied", trace.FinalConstraint)
 			require.Equal(t, "actual finalize", trace.Stage)
 			require.True(t, trace.RRClosed && trace.TypedRCEntered)
 			require.False(t, trace.Finalized || trace.Authorized || trace.BodyExecuted || trace.Committed)

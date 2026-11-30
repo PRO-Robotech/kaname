@@ -6,6 +6,7 @@ package pg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -17,10 +18,13 @@ import (
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type PrivateRegistrationProbeTrace struct {
 	Stage                            string
+	FinalSQLState                    string
+	FinalConstraint                  string
 	BackendPID                       uint32
 	RRClosed                         bool
 	TypedRCEntered                   bool
@@ -674,6 +678,11 @@ func probePrivateRegistration(ctx context.Context, repo *Repository, bundle *gra
 		if runtimeLogin {
 			trace.Stage = "actual finalize"
 			if err = proposal.finalize(ctx, writer, lifetime, budget); err != nil {
+				var sqlErr *pgconn.PgError
+				if errors.As(err, &sqlErr) {
+					trace.FinalSQLState = sqlErr.Code
+					trace.FinalConstraint = sqlErr.ConstraintName
+				}
 				return result, trace, registration.finalAuthorityError(err)
 			}
 			trace.Finalized = true
