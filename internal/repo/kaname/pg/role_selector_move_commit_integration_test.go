@@ -11,6 +11,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
@@ -358,6 +359,42 @@ func testRoleSelectorMoveUpdateNoCopy(t *testing.T, status domain.AccessBindingS
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT event_payload->>'actor'=$2 AND event_payload->'changed_fields'='["rules"]'::jsonb
 		FROM kaname.audit_outbox WHERE event_type='iam.role.updated' AND event_payload->>'resource_id'=$1`, role.ID, actor).Scan(&audited))
 		require.True(t, audited)
+		if active && unrelatedLabel && !nested {
+			t.Run("ordinary labels update preserves migrated access", func(t *testing.T) {
+				factory, err := kanamepg.NewMetadataMutationWriters(r.ctx, shared, r.bundle)
+				require.NoError(t, err)
+				ports, err := factory.WithInstalledAccessLabels(r.ctx)
+				require.NoError(t, err)
+				update := projectapp.NewUpdateProjectUseCase(shared, ops).
+					WithRelationStore(door, nil).WithProjectMetadataWriter(ports)
+				projectHandler := projectapp.NewHandler(nil, update, nil, nil, nil)
+
+				ctx := contract.Context(declarerCtx(r.ctx, actor))
+				op, err := projectHandler.Update(ctx, &iamv1.UpdateProjectRequest{
+					ProjectId:  string(project.ID),
+					Labels:     map[string]string{"team": "green", "description": projectLabels["description"]},
+					UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"labels"}},
+				})
+				require.NoError(t, err)
+				require.Nil(t, awaitOperation(t, ctx, ops, op.GetId()).Error)
+
+				var labels, accessLabels []byte
+				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT labels,access_labels
+					FROM ONLY kaname.projects WHERE id=$1`, project.ID).Scan(&labels, &accessLabels))
+				require.JSONEq(t, `{"team":"green","description":"legacy-only"}`, string(labels))
+				require.JSONEq(t, `{"team":"blue"}`, string(accessLabels))
+				check(t, recipient, "v_get", "project:"+string(project.ID), true)
+				check(t, outsider, "v_get", "project:"+string(project.ID), false)
+
+				rig := r
+				rig.ctx, rig.repo = contract.Context(r.ctx), shared
+				engine := bindingStageEngine(t, rig, nil)
+				require.NoError(t, engine.ReconcileBinding(rig.ctx, binding.ID))
+				assertActiveRows(t, newFP)
+				check(t, recipient, "v_get", "project:"+string(project.ID), true)
+				check(t, outsider, "v_get", "project:"+string(project.ID), false)
+			})
+		}
 		if nested {
 			ctx := contract.Context(r.ctx)
 			membership, err := kanamepg.NewGroupMembershipParticipant(ctx, shared, r.bundle)

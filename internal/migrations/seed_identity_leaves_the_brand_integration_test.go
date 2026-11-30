@@ -84,8 +84,7 @@ func TestSeedIdentity_PinnedIDsStillAddressTheirRows(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	id := bootstraptoken.DeriveIdentity()
 
