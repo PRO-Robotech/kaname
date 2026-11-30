@@ -242,7 +242,7 @@ echo ""
 # Матрица CI использует только известные тяжёлые TOP и точные дополнения.
 # Неизвестные будущие Test/Example/Fuzz остаются в дополнениях; перечня всего дерева нет.
 partition_units_file=""
-if [ "$shard_total" = 15 ]; then
+if [ "$shard_total" = 17 ]; then
     printf '%s\n' "$pkgs" > "$work/selected-packages.txt" || exit 2
     python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" <<'PYMATRIX' || exit 2
 import collections, pathlib, re, sys
@@ -253,11 +253,12 @@ ab = "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 pg = "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 migration = "github.com/PRO-Robotech/kaname/internal/migrations"
 migrator_cli = "github.com/PRO-Robotech/kaname/cmd/migrator"
-shards = range(15)
-migration_shards = (2, 12)
+shards = range(17)
+migration_shards = (2, 12, 16)
 ab_clock_plans_and_creator_shard = 13
 migrator_cli_tail_shard, migrator_cli_history_shard = 10, 14
-dedicated_shards = (*migration_shards, ab_clock_plans_and_creator_shard, migrator_cli_history_shard)
+pg_additional_shard = 15
+dedicated_shards = (*migration_shards, ab_clock_plans_and_creator_shard, migrator_cli_history_shard, pg_additional_shard)
 if len(selected) != len(set(selected)) or not {ab, pg, migration, migrator_cli} <= set(selected):
     raise SystemExit("матрица требует неповторный отбор с AB, PG, migrations и cmd/migrator")
 weights = {}
@@ -307,9 +308,6 @@ ab_core = [
     "TestFullBind_FB34_AllDirectSARecipientsAreAtomicAndCreatorSpecific",
     "TestFullBind_GroupAdditionPreparedCommandPreservesRepeatedEffects",
     "TestFullBind_GroupAdditionPreparedCommandRefusesForeignBeforeRowLockRelease",
-    "TestGrantDelegation_GDU03_NarrowingRejected",
-    "TestGrantDelegation_GDU04_EmptySelectedAxisRejected",
-    "TestGrantDelegation_GDU06_WholeFinalComposition",
     "TestGrantDelegation_GDU07_MaskIdentityAndAliases",
     "TestGrantDelegation_GDU08_ActorAuthorityFirst"
 ]
@@ -362,7 +360,103 @@ pg_expiry = [
     "TestFullSevenCRUDAccountDeletePublic",
     "TestFullSevenCRUDAccountDeletePreservesForeignPending",
     "TestGroup_RequireMemberOfGroupAccount_HoldsTheRowUntilCommit",
-    "TestProjectCreatePublicEditorGrantExpiresAfterActualPreclockWait"
+    "TestProjectCreatePublicEditorGrantExpiresAfterActualPreclockWait",
+    # CI 46407945865, шард 8: следующие 95 TOP прошли за 196.74 с.
+    "TestABSubjectExists_ConcurrentDeleteVsCreate_NoDangling",
+    "TestAccessLabelBindingPrepareRequiresPrepaidBudgetAndPrivateSQL",
+    "TestAccessLabelGenerationPrepareSignedOwnerCensus",
+    "TestAccountListLabelFilterBeforePagination",
+    "TestAuditOrdinaryFastPathRejectsMissingOrForgedAuthorityWitness",
+    "TestAuditOrdinaryWriterNeverAcquiresLateAuthorityFence",
+    "TestAuditReconcileEntryCannotReplaceLostSignedWitness",
+    "TestBasicLane_CutoffThatCannotBeReadIsNotAGrant",
+    "TestBasicLane_RevokeAllCutoffRefusesASecretIssuedNoLaterThanIt",
+    "TestBindingCapturedGroupActualReadLimitFailsClosed",
+    "TestBindingCreatePreflightPreservesSubjectOrder",
+    "TestBindingGen1MetadataEnrolledReadOnlyPreparation",
+    "TestBindingGen1ProtectedUpdateKeepsReconcileAckAvailableDuringSequenceWait",
+    "TestBindingMirrorCrossAccountPolicyBeforeBindingEpoch",
+    "TestBindingMirrorLocalityAbsentOwnerFailsBeforeEntry",
+    "TestBindingMirrorLocalityClosureRejectsTriggerAndPrivateHelperTamper",
+    "TestBindingMirrorLocalityPreparedApplyRejectsForgedImages",
+    "TestBindingMirrorLocalityUnsignedRRRemainsDeniedAfterBarrier",
+    "TestBindingPublicActualCreateMetadataUpdateRevokeDelete",
+    "TestBindingPublicRevokeRechecksOwnerBeforeCAS",
+    "TestBindingStageCancellationRollsBackAlreadyAppliedBatch",
+    "TestBindingStageEpochFirstBlocksLegacyMutationUntilAtomicCommit",
+    "TestBindingStageExpiredCarrierIsNotRematerialized",
+    "TestBindingStageForeignSelectorAppendInvalidatesLocalScope",
+    "TestBindingStageIndependentAccountsDoNotUpgradeGlobalEpoch",
+    "TestBindingStageLegacyRowEpochInversionRetriesWholeTransaction",
+    "TestBindingStageSnapshotHasNoBusinessLocksBeforeCoordinator",
+    "TestBindingWithdrawalIndependentAccountsWhileFoldLocked",
+    "TestCatalogActivePublicationRequiresActiveHeadEvenWhenModelIsUnchanged",
+    "TestCatalogApplierAndModuleRolesApplierMeetOnTheModuleRowWhenRolesAreUpdated",
+    "TestCatalogCommitClosesBeforeQueuedOrdinaryWriterAndRollbackPreservesProfile",
+    "TestCatalogFullContractSurvivesIndependentRPCContext",
+    "TestCatalogPublicationBootstrapArchivesInstalledPartWithoutChangingItsEdition",
+    "TestCatalogPublicationBootstrapOwnsFirstJournalAndCommitsActiveBaseline",
+    "TestCeremonyWriterTransactionsOpenOnTheNamedLevel",
+    "TestClusterAdminFinalDecisionMachineActorFreshness",
+    "TestClusterAdminFinalDecisionOutboxCoordinateAfterNewerProducer",
+    "TestClusterAdminFinalDecisionWholeBodyRetryAndExhaustion",
+    "TestClusterAdminGrantRequiresExactHeldSource",
+    "TestClusterAdminParticipantActualUCPreparedAndStrict",
+    "TestClusterAdminParticipantActualUCRollbackAndCancel",
+    "TestClusterAdminParticipantWaitsBeforeMutationAndCancels",
+    "TestConstraintLivenessGateInjection",
+    "TestDelegationPolicyGroupSourcePhantomRestagesBeforeMutation",
+    "TestEnrolledGen1BindingProtectedCreateAllocatesAfterSubjectQueueLock",
+    "TestEnrolledGen1BindingProtectedCreateAllowsReconcileACKDuringApplyHold",
+    "TestForwardAllocationReceiptReadinessAndPrivateACL",
+    "TestFullBackgroundGroupEventRetiresOnlyExistingGroup",
+    "TestFullBindingCreateObjectLabelsRequireFinalScopedApply",
+    "TestFullSevenCRUDProjectDeleteNonemptyPublic",
+    "TestFullSevenCRUDProjectDeletePublic",
+    "TestFullSevenCRUDRoleDeleteSystemPublic",
+    "TestFullSevenCRUDServiceAccountCreatePublic",
+    "TestFullSevenCRUDServiceAccountDeleteOAuthRestrictPublic",
+    "TestFullSevenCRUDServiceAccountDeletePublic",
+    "TestFullWriterContractReadinessRequiresActualStatementAndRowGuards",
+    "TestGrantAuthoringActualCreateUpdateProjectionAndRollback",
+    "TestGrantDelegationOwnershipReclassificationBeforeMutation",
+    "TestGrantDelegationParticipantCreateUpdateAndRollback",
+    "TestGrantDelegationStagedRevokeNativeBackendError",
+    "TestGroupAdditionPreparedCommandNonceCustody",
+    "TestGroupAdditionPreparedCommandReadinessABIAndACL",
+    "TestGroupAdditionPreparedCommandWaitsBeforeFinalClock",
+    "TestGroupCreationGrantFullDecisionUsesTypedIssuer",
+    "TestGroupCreationPrivateCommandKeepsGrantAndEffectsAtomic",
+    "TestGroupGen1MetadataScopedCarrierAndPhysicalParents",
+    "TestGroupMembershipPhysicalBudgetAndAccountIndependence",
+    "TestGroupNativeBoundaryActualAdditionAndTypedRecipient",
+    "TestGroupNativeBoundaryPendingAdditionalCarrierAfterPage",
+    "TestGroupObjectParticipantExpiryAfterFenceWait",
+    "TestGroupObjectParticipantRecipientScopesAndBudgetBoundary",
+    "TestHarnessComposesTheModelTheCompositionRootWouldInstall",
+    "TestHumanAdmissionRegistrationLateFailureRollsBackWholeOutcome",
+    "TestHumanSessionWriter_LoginMethodReadsOnTheTransactionsOwnConnection",
+    "TestIdentityLifecycleActualWorkersPreparedAndStrict",
+    "TestIdentityRemoveFromAccountActualWorkersPreparedAndStrict",
+    "TestInitialAccessLabelApplyRequiresActivePublication",
+    "TestInitialClusterAccessLabelApplyGen1ExactAndRevocable",
+    "TestInstallationEntryPreservesInvokerIdentityReadACL",
+    "TestInstallationOrphanSweepPreparedStrict",
+    "TestInviteDecisionProspectiveIdentityAndOrdinaryMissingSubject",
+    "TestInviteFiniteDeadlineRenewalRejectsStandingSources",
+    "TestLINE_A_1_21_FamilyRevocationReachesEveryPresentationSurface",
+    "TestMetadataAccessLabelFrontierUsesSignedPhysicalSources",
+    "TestPublicationActivationWatermarkSerializesOwnersAndPreservesManualClose",
+    "TestPublicationCatalogBindingRefusesPostJournalDrift",
+    "TestResourceObjectCommitsGenerationOnlyOutput",
+    "TestResourceObjectWorkerRetiresExistingGroupGeneration",
+    "TestRevisionStepHoldsTheModuleRowCompatiblyWhileTheApplierWaitsOnTheModuleRow",
+    "TestRoleAccessLabelNativeSourceUsesExactSignedReceiptAndSourceGeneration",
+    "TestRoleAccessLabelOwnerCensusIgnoresDeclaredOmissions",
+    "TestRoleProjectionCheckpointPlannedCompareRestagesBeforeGlobal",
+    "TestRoleProjectionCheckpointSQLComponentConcurrentAuthoredMismatchChargesSnapshot",
+    "TestUserDelete_ConcurrentAddSubjectN_NoDangling",
+    "TestWithoutRevisionTheModuleRowStaysFreeWhileTheApplierWaitsOnTheModuleRow",
 ]
 # CI 44529872540, шард 8: дополнение PG прервано общим пределом 25m.
 # Шесть завершённых проб ниже заняли 302.31 с вместе; прерванная проба
@@ -376,6 +470,130 @@ pg_long_tail = [
     "TestReconcileForward_10_FanOutLatencyProfileAtTreeSizes",
     "TestRoleActualUpdateFinalDecisionAfterLegacyWait",
     "TestRoleMutationForeignRecipientAccountBoundary",
+    # Ранее достигнутый хвост шарда 8: 20 TOP PASS за 270.11 с в CI 46333586723.
+    "TestClusterFullPreparedSequenceWaitPrecedesFinalClockForLiveAndExpiredActor",
+    "TestEnrolledPersonalBootstrapGrantThroughInviteActivation",
+    "TestEnrolledPersonalBootstrapGrantThroughRegistration",
+    "TestExternalMetadataRuntimeExecuteBackfillAndRollback",
+    "TestFullMetadataLabelChangeRequiresGrantForNewHolders",
+    "TestFullProjectCreatePublicInitialAccessLabels",
+    "TestGroupMetadataReadinessRejectsChangedRoutinesAndPartialFacades",
+    "TestLoginVerifierInvitePreflightApprovalInjection",
+    "TestMembershipCreateRequiresGrantForNewHolder",
+    "TestMetadataAccessLabelsActualServiceAccountUpdate",
+    "TestNativeDeleteSecurityOriginalPrivilegesBeforeReservation",
+    "TestParentPrelockMigrationGooseDownRefusesActiveFullWithoutChanges",
+    "TestParentPrelockMigrationGooseRoundTripRestoresExactPreviousContract",
+    "TestPreparedMetadataSequenceRejectsMissingReplayedForeignAndCrossFamilyEffects",
+    "TestPreparedSequenceIndexedEffectsRejectCorruptionWithoutHashAuthority",
+    "TestProjectCreateGen1SignedPublicInitialAccessLabels",
+    "TestReconcileForward_02_ConcurrentThroughput_NoSerializationDeadlock",
+    "TestReconcileForward_AllocationPreservesPublicEffects",
+    "TestResourceCaptureIndexMaterializationMatchesFrozenReference",
+    "TestStagedMetadataLabelChangeRequiresGrantForNewHolders",
+]
+# CI 46407945865, шард 8: 100 TOP PASS за 1017.97 с из 1500.15 с до таймаута.
+pg_additional = [
+    "TestAccessKeyRegistrationSignedEnrollmentProfiles",
+    "TestAccessLabelAuthoringCatalogUpgradeClosesOldIdentity",
+    "TestAccessLabelCreateImagesMigrationRestoresSignedClosure",
+    "TestAccessLabelGenerationFinishRemainsOwnerOnly",
+    "TestAccessLabelGenerationPreparePrivateACLAndUnsignedDenial",
+    "TestAccessLabelObjectGenerationCaptureRemainsOwnerOnly",
+    "TestAccessLabelRolePreparationMigrationKeepsPrivateClosure",
+    "TestAccessLabelRoleProjectionDownPreservesRowsAndEmptyRoundTrip",
+    "TestAccessLabelRoleProjectionPrivateAfterRuntimeRegrant",
+    "TestAccessLabelRoleSequenceMigrationRestoresSignedClosure",
+    "TestAccessLabelRoleSequencePreservesOrdinaryCreateAndMetadataCommit",
+    "TestAccessLabelSelectorCanonicalMigrationRoundTrip",
+    "TestAccessLabelStorageMigrationRoundTripKeepsAuthorityClosure",
+    "TestAccessLabelStorageRejectsRawChangesInEveryProfile",
+    "TestAccountCreationEnrolledPublicOperation",
+    "TestAuditBootstrapLocksDoNotProveInstallationAdmission",
+    "TestBindingCommandBatchActualParityAndRefusal",
+    "TestBindingCreateMissingTypedRecipientDenied",
+    "TestBindingGen1MetadataEnrolledGrantDecision",
+    "TestBindingGen1MetadataGuardMigrationRoundTripACL",
+    "TestBindingMetadataRequiresHeldTargetUpdateMethod",
+    "TestBindingMirrorLocalityFullRegistrationInvalidatesPreparedFootprint",
+    "TestBindingMirrorLocalityRetainedWritesCheckAdmissionAndInvalidateRoot",
+    "TestBindingMirrorPolicyEpochWaitPrecedesFinalClock",
+    "TestBindingMirrorPreparedProgramRequiresCompleteOrderedConsumption",
+    "TestBindingProtectedUpdateIndependentOldHolderAtFinalClock",
+    "TestBindingProtectedUpdateRejectsIncompleteOldBeforeReservation",
+    "TestBindingStageOneSlotAndSaturatedPoolCompleteOrCancelWithoutLeaks",
+    "TestCapturedProducerActualNonemptyPublicationD1AndRestage",
+    "TestCatalogPublicationExtendsActiveCatalogAndRejectsStalePlan",
+    "TestCatalogPublicationRechecksExpiryAfterCatalogWait",
+    "TestCatalogPublicationRechecksOperatorAfterAuthorityWait",
+    "TestClientTokenOwnLane_RevokeAllCutoffRefusesAKeyIssuedNoLaterThanIt",
+    "TestClusterAdminFinalDecisionSeesCompatSourceChangeAfterWait",
+    "TestDelegatedBindingDecisionActualCreateAxesAndTypedAdmission",
+    "TestDelegatedBindingDecisionCapturedIDCannotFollowReplacement",
+    "TestDelegatedBindingDecisionPublicCreatePhantomRestagesRevoke",
+    "TestDelegationPolicyActualCreateProtectsNativeReadThroughCommit",
+    "TestEnrolledGen1BindingProtectedCreateAuthorizationDoesNotAllocate",
+    "TestEnrolledGen1BindingProtectedCreateRechecksAfterWait",
+    "TestEnrolledGen1BindingProtectedCreateSeparatesApplyAndTransfer",
+    "TestEnrolledGen1BindingProtectedCreateUsesExactNativeScope",
+    "TestEnrolledGen1BindingProtectedUpdateNativeScopeRetainsThenRevokesOnCommit",
+    "TestEnrolledGen1BindingUpdateDeleteDrainsPendingGeneration",
+    "TestEveryNameCheckConstraintHasADecidedLane",
+    "TestForwardAllocationReceiptCannotCommitUnappliedOrReplay",
+    "TestForwardAllocationReceiptGooseRoundTrip",
+    "TestForwardAllocationReceiptOriginalPrivilegesAndSignedBoundary",
+    "TestFreshInviteGrantThroughBothDoors",
+    "TestFullAccountCreateProtectedApplyAndGrant",
+    "TestFullAccountCreateRequiresGrantForNewHolders",
+    "TestFullBindingMetadataLabelGrant",
+    "TestFullBindingProtectedCreateUsesExactNativeScope",
+    "TestFullBindingProtectedUpdateNativeScopeRetainsThenRevokesOnCommit",
+    "TestFullBindingProtectedUpdateRetainsThenRevokesOnCommit",
+    "TestFullScopeDeleteWitnessesPendingBindingGeneration",
+    "TestFullSevenCRUDAccountCreatePublic",
+    "TestFullSevenCRUDProjectCreatePublic",
+    "TestFullSevenCRUDRoleDeletePublic",
+    "TestGrantDelegationExecuteInstallationParticipantHistory",
+    "TestGrantDelegationParticipantRejectsMalformedStaleAndClosedBundle",
+    "TestGrantDelegationStagedRevokeDoesNotRequireCreatorAuthority",
+    "TestGrantDelegationStagedRevokeMembershipPhantomRestages",
+    "TestGrantDelegationStagedRevokeNativeExpiryAfterFoldWait",
+    "TestGrantDelegationStagedRevokeNativeExpiryAfterLegacyWait",
+    "TestGrantDelegationStagedRevokeOneSlotCompleteOrCancel",
+    "TestGroupAdditionPreparedCommandDatabaseNegatives",
+    "TestGroupAdditionPreparedCommandGooseRoundTrip",
+    "TestGroupCreationDowngradeRequiresExplicitOwnerDeactivation",
+    "TestGroupCreationEnrolledPublicOperation",
+    "TestGroupCreationGen1SignedGrantAndEffects",
+    "TestGroupGen1MetadataDowngradeKeepsRawGuard",
+    "TestGroupGen1MetadataGuardAndEnrolledHandler",
+    "TestGroupGen1ProtectedMetadataApplyGrantAndImmediateRevoke",
+    "TestGroupLifecycleParticipantActualCRUDAndObjectEndpoints",
+    "TestHumanAdmissionActualRegistrationVerificationEmailAndRecovery",
+    "TestHumanAdmissionCeremonyChainRejectsBypasses",
+    "TestHumanAdmissionWholeAttemptCommitRetry",
+    "TestInitialAccessLabelApplyIssuesExactAndRevocableOwnerGrant",
+    "TestInitialClusterAccessLabelApplyFULLExactAndRevocable",
+    "TestInstallationCatalogModuleSeedRolePreparedStrict",
+    "TestInviteDecisionAdditionalBindingRequiresGrantForItsOwnObject",
+    "TestInviteDecisionGroupAndServiceAccountEditorSources",
+    "TestInviteDecisionOptionalOldAuthorityAndCarrierVersion",
+    "TestInviteDecisionPostWaitSourceWithdrawal",
+    "TestInviteDecisionPublicDoorsPreparedAndStrict",
+    "TestInviteDecisionSelfAndNewMembershipDoNotSupplyOldAuthority",
+    "TestInviteDecisionTrustedPhaseMismatchStaleClosedAndForeignRepo",
+    "TestInviteDecisionTrustedPhaseRestagesAfterActivation",
+    "TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts",
+    "TestKN664_20_AccountRemovalRacesProjectCreation",
+    "TestKN664_36_46_47_RevokedBindingDoesNotHoldThePerson",
+    "TestKN664_40_PersonRemovalRacesAccountCreation",
+    "TestKN664_41_PersonRemovalRacesAnInvitation",
+    "TestLoginMethodRepo_CostClassPrefixRoundTripsThroughTheParser",
+    "TestModuleCatalogApplyCostAgainstTenantRoles",
+    "TestPreparedRoleAccessLabelSourceSnapshotsUseSignedWriter",
+    "TestResourceObjectAbsentExternalGeneration",
+    "TestSelectorMoveRulesSQLPreservesUnselectedPaths",
+    "TestStagedAccountCreateProtectedApplyAndGrant",
 ]
 # Переносим только завершённые TOP из c39 part5 / artifact14396800440.
 # Первичный go-test-partition-4.json SHA256:
@@ -467,7 +685,11 @@ ab_delegations = [
     "TestGrantDelegation_GDU14_ConcurrentDisjointAndIdentical",
     "TestGrantDelegation_GDU15_GrantAndRevokeOrdering",
     "TestGrantDelegation_GDU16_AuditExactlyOnceOnExpansion",
-    "TestGrantDelegation_GDU17_ReplacementWithExplicitGap"
+    "TestGrantDelegation_GDU17_ReplacementWithExplicitGap",
+    # CI 46407945865, шард 1: три TOP заняли 358.50 с до таймаута.
+    "TestGrantDelegation_GDU03_NarrowingRejected",
+    "TestGrantDelegation_GDU04_EmptySelectedAxisRejected",
+    "TestGrantDelegation_GDU06_WholeFinalComposition",
 ]
 fb21_and_rights = ["TestFullBind_FB21_GroupAdditionChecksTheLastBindingPage"] + ab_named_rights
 ab_clock_plans_and_creator = [
@@ -506,6 +728,19 @@ ab_clock_plans_and_creator = [
 # На зелёном прогоне 45282288758, artifact 14872085787, те же TOP заняли
 # 605.22 с, остальные — 624.05 с. Резервы 850/900 с — плановые.
 migration_heavy = [
+    # CI 46407945865, шард 13: 12 TOP PASS за 307.13 с переносятся в шард 3.
+    "TestBAT1_19_LawfulSecretRowInsertsAndUnlawfulOnesAreRefusedByTheDatabase",
+    "TestBAT1_24_DuplicateSecretHashIsRefusedAsABackstop",
+    "TestHumanSessionSchema_KN_SER_06_TheBaseAcceptsTheForcedExitAndStillRefusesForeignWords",
+    "TestIntegration_AWI06_UnblockWithoutAWayInIsNotCommitted",
+    "TestIntegration_AWI07_RemovingThePersonIsCommitted",
+    "TestIntegration_AddressVerificationIsBoundToTheValue",
+    "TestIntegration_ClientAuthMethodVocabularyIsClosed",
+    "TestIntegration_ClientSecretVerifierLeavesPlannerStatistics",
+    "TestIntegration_KeyHandleCommentNamesBothGenerations",
+    "TestIntegration_LoginMethodBelongsToAPersonAndLeavesWithHim",
+    "TestIntegration_SecondMembershipOfAPersonWhoNeverLoggedInStaysPending",
+    "TestIntegration_ThePendingMembershipPredicateCanSeeAViolation",
     "TestA197_06_ExistingWindowsAreCarriedOverWithoutReset",
     "TestAccessBindingPairInSet_ConcurrentPairMoveAndRowRemovalKeepThePairInTheSet",
     "TestAccessBindingPairInSet_InsertWithAForeignPairIsRefusedAtCommit",
@@ -562,6 +797,47 @@ migration_heavy = [
     "TestRegistrationRepeatableRead_MovedRawEdgeUpdate",
     "TestReview983_RawEdgeVersusFirstBinding",
 ]
+migration_additional = [
+    # CI 46407945865, шард 13: 38 TOP PASS за 1078.70 с до таймаута.
+    "TestAccessBindingPairInSet_MigrationJudgesLyingRows",
+    "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
+    "TestBAT1_19_ServiceAccountKindsHoldTheirShape",
+    "TestBAT1_20_UpdatesThatBreakTheSecretShapeAreRefused",
+    "TestBindingGenerationDeletionDownPreservesOutstandingWitness",
+    "TestCredRcl29_CeilingDefaultsInTheTreeAreTheRevisedOnes",
+    "TestCredRcl29_TheRevisedCeilingIsTheOneThatChargingUses",
+    "TestCredentialCeilingSeed_APrincipalWithoutCredentialsStartsAtZero",
+    "TestHumanSessionSchema_KN_SER_07_DomainListAndTheBaseAgreeBothWays",
+    "TestIntegration_AWI01_ActiveWithoutAWayInIsNotCommitted",
+    "TestIntegration_AWI04_LastPasswordOfActiveCannotBeRemoved",
+    "TestIntegration_AWI05_OpenPathCannotBeClosedWithoutAFirstPassword",
+    "TestIntegration_AccessTokenFormsAreClosed",
+    "TestIntegration_AccessTokenOutlivesItsRemovedFamily",
+    "TestIntegration_AuthorizationCodeContextCannotDivergeFromItsFamily",
+    "TestIntegration_AuthorizationCodeRedemptionIsOneStatement",
+    "TestIntegration_AuthorizationCodeVocabulariesAreClosed",
+    "TestIntegration_ChildOfARevokedFamilyIsRefusedByItsLiveKey",
+    "TestIntegration_ClientSecretVerifierTakesThePasswordProducersValue",
+    "TestIntegration_ClientWithoutSecretIsLegalAndItsStampAgrees",
+    "TestIntegration_CodeIsNeverIssuedToAClientWithoutAMethod",
+    "TestIntegration_ConsentTableLeavesTheSchema",
+    "TestIntegration_ConsentWithdrawnLeavesTheRevocationVocabulary",
+    "TestIntegration_EveryClientDeclaresHowItAuthenticates",
+    "TestIntegration_GlobalUniquenessHoldsAfterMigration",
+    "TestIntegration_IssuedContextSurvivesAnUpdateOfItsFamily",
+    "TestIntegration_LINE_A_1_28_AccessTokenIsIssuedIntoALiveFamilyOnly",
+    "TestIntegration_LoginMethodIsARowNotAColumn",
+    "TestIntegration_LoginMethodIsKeyedByPersonID",
+    "TestIntegration_LoginMethodIsUniquePerPersonAndKind",
+    "TestIntegration_LoginMethodRefusesAnEmptyMaterial",
+    "TestIntegration_MirrorKeepsMembershipsItDidNotCreate",
+    "TestIntegration_RevocationVocabularyAgreesWithTheDomain",
+    "TestIntegration_SecondMembershipOfAPersonWhoLoggedInIsNotLeftPending",
+    "TestIntegration_SecretVerifierLivesOnlyOnASecretClient",
+    "TestIntegration_TheIdentityScopeChainNamesExactlyTheAccountsOfItsMemberships",
+    "TestRoleRightsStayNamed_ESC32_ForeignAccountGroupMemberSurvivesTheRollForward",
+    "TestTokenFamilySchema_KN_FRV_07_TheBaseAcceptsTheVocabularyAndRefusesTheRest",
+]
 migrator_cli_history = [
     "TestRegistrationMigrator_AccountWriterHistoryIsIrreversible",
     "TestRegistrationMigrator_ChangedValidatorStillRefusesReconciliation",
@@ -580,14 +856,21 @@ def pattern(names):
     if not names or len(names) != len(set(names)) or any(re.fullmatch(r"Test[A-Za-z0-9_]+", n) is None for n in names):
         raise SystemExit("непустые точные имена TOP обязательны")
     return "^(" + "|".join(sorted(names)) + ")$"
-for groups in ((ab_core, fb21_and_rights, ab_delegations, ab_clock_plans_and_creator), (pg_heavy, pg_expiry, pg_long_tail)):
+for groups in (
+    (ab_core, fb21_and_rights, ab_delegations, ab_clock_plans_and_creator),
+    (pg_heavy, pg_expiry, pg_long_tail, pg_additional),
+    (migration_heavy, migration_additional),
+):
     union = [name for group in groups for name in group]
     if len(union) != len(set(union)):
         raise SystemExit("части пересекаются по TOP")
 ab_union = pattern(ab_core + fb21_and_rights + ab_delegations + ab_clock_plans_and_creator)
 ab_clock_plans_and_creator_filter = pattern(ab_clock_plans_and_creator)
-pg_union = pattern(pg_heavy + pg_expiry + pg_long_tail)
+pg_additional_filter = pattern(pg_additional)
+pg_union = pattern(pg_heavy + pg_expiry + pg_long_tail + pg_additional)
 migration_filter = pattern(migration_heavy)
+migration_additional_filter = pattern(migration_additional)
+migration_union = pattern(migration_heavy + migration_additional)
 migrator_cli_history_filter = pattern(migrator_cli_history)
 # Плановые резервы LPT ниже не являются временем успешного прогона частей.
 # c39: AB core1139.09 с завершился RED; FB21 package819.668 с PASS.
@@ -601,23 +884,26 @@ migrator_cli_history_filter = pattern(migrator_cli_history)
 # остальных пакетов в дополнении. 1200 с для истории — плановый резерв.
 # Дополнение: прежний PASS prefix472.71 + tail139 PASS509.75 =982.46 с.
 # Tail150 на R4 завершился139 PASS/11 FAIL: успешная цена11 пока неизвестна.
-# Резервы1200/1300 оставляют AB отдельно от обычных пакетов;25m не меняется.
-# PG heavy659.82 с — прежние PASS TOP; expiry700, complement1200 и
-# long_tail400 — резервы планировщика, включая ещё не принятый TOP.
+# Предел 25m общий для частей, резервы оставляют запас для обычных пакетов.
+# CI 46407945865: PG heavy PASS 1128.91 с, expiry PASS 861.66 с,
+# long_tail PASS 402.74 с до переноса. Резервы учитывают новый состав
+# и оставляют запас для задания с обычными пакетами.
 parts = {
     0: (ab, "run", pattern(ab_core), 1200),
-    1: (ab, "run", pattern(fb21_and_rights), 1200),
-    2: (migration, "run", migration_filter, 850),
+    1: (ab, "run", pattern(fb21_and_rights), 950),
+    2: (migration, "run", migration_filter, 1220),
     3: (ab, "run", pattern(ab_delegations), 1300),
-    4: (ab, "skip", ab_union, 1300),
-    5: (pg, "run", pattern(pg_heavy), 660),
-    6: (pg, "run", pattern(pg_expiry), 700),
+    4: (ab, "skip", ab_union, 1150),
+    5: (pg, "run", pattern(pg_heavy), 1300),
+    6: (pg, "run", pattern(pg_expiry), 1250),
     7: (pg, "skip", pg_union, 1200),
-    migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, weights.get(migrator_cli, default_weight)),
-    11: (pg, "run", pattern(pg_long_tail), 400),
-    12: (migration, "skip", migration_filter, 900),
+    migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, 300),
+    11: (pg, "run", pattern(pg_long_tail), 950),
+    12: (migration, "skip", migration_union, 900),
     ab_clock_plans_and_creator_shard: (ab, "run", ab_clock_plans_and_creator_filter, 1300),
     migrator_cli_history_shard: (migrator_cli, "run", migrator_cli_history_filter, 1200),
+    pg_additional_shard: (pg, "run", pg_additional_filter, 1020),
+    16: (migration, "run", migration_additional_filter, 1080),
 }
 loads = {index: 0 for index in shards}
 for index, (_, _, _, reserve) in parts.items():
@@ -652,14 +938,19 @@ if any(index not in shards for index, _, _ in owners):
     raise SystemExit("неизвестный шард владельца")
 expected = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 expected += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
-if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 9:
+if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 11:
     raise SystemExit("потеря, повтор или чужой фильтр единицы исполнения")
 migration_units = [row for row in rows if row[0] in migration_shards or row[1] == migration]
 if collections.Counter(migration_units) != collections.Counter([
     (2, migration, "run", migration_filter),
-    (12, migration, "skip", migration_filter),
+    (12, migration, "skip", migration_union),
+    (16, migration, "run", migration_additional_filter),
 ]):
-    raise SystemExit("migrations требует два отдельных шарда с точным выбором и его дополнением")
+    raise SystemExit("migrations требует три отдельных шарда с точными частями и их дополнением")
+if [row for row in rows if row[0] == pg_additional_shard] != [
+    (pg_additional_shard, pg, "run", pg_additional_filter),
+]:
+    raise SystemExit("дополнительная часть PG требует отдельный шард с точным выбором")
 if [row for row in rows if row[0] == ab_clock_plans_and_creator_shard] != [
     (ab_clock_plans_and_creator_shard, ab, "run", ab_clock_plans_and_creator_filter),
 ]:
