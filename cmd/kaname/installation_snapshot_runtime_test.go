@@ -18,7 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 )
 
-func rid08Stage(t *testing.T, f *installationNativeWorld) {
+func rid08Stage(t *testing.T, f *installationNativeWorld) *installruntime.Process {
 	t.Helper()
 	before := rid08PrimaryAccounts(t, f)
 	gd := rid08PrimaryGD(t, f)
@@ -44,7 +44,22 @@ func rid08Stage(t *testing.T, f *installationNativeWorld) {
 	requireNativeAuthority(t, f.given, "service_account", f.creator.ID, 1)
 	f.baseline.requirePreserved(t, f.given, 3, 2)
 	rid08Write(t, f.session.Root, "ordinary-no-GD-staging", map[string]any{"setupOnly": true, "accountsBeforeAndAfter": before, "GDHistory": gd, "installationOperations": ops, "creator": f.creator.ID, "operator": f.operator.UserID()})
+	return p
 }
+
+func rid08AwaitStagingConvergence(t *testing.T, ctx context.Context, p *installruntime.Process) {
+	t.Helper()
+	// The public listener can be ready while the same serve still writes role
+	// projections and reconciles bindings. Finish that setup before taking the
+	// child snapshot and starting the single public Account.Create.
+	ridAwaitRoleProjectionsAt(t, ctx, p, "rid08-staging")
+	wait, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	require.NoError(t, p.AwaitReady(wait, func(probeCtx context.Context) error {
+		return rid01BindingConvergenceReady(probeCtx, p.StdoutPath)
+	}), "RID08 staging serve must finish binding convergence before the paused snapshot")
+}
+
 func rid08Start(t *testing.T, f *installationNativeWorld, label string, pause, fault bool) *rid02OwnedChild {
 	t.Helper()
 	configRoot := filepath.Join(f.session.Root, label+"-config")

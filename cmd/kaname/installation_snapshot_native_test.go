@@ -106,7 +106,8 @@ func rid08FutureWorld(t *testing.T) *rid08FutureProof {
 	// Во время этого ожидания по штатным часам нет потомка, транзакции переписи или записи.
 	proof.Expired = rid08WaitRealWindow(t, f, full)
 	t.Log("RID08_PHASE window-elapsed")
-	rid08Stage(t, f)
+	staged := rid08Stage(t, f)
+	rid08AwaitStagingConvergence(t, f.given.ctx, staged)
 	require.Equal(t, ids, rid08NonSystemIDs(t, rid08PrimaryAccounts(t, f), f.baseline.SystemID))
 	before := rid08GDOperations(t, f)
 	require.Empty(t, before)
