@@ -19,6 +19,8 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -286,7 +288,11 @@ func rid03PublicAnonymousClass(t *testing.T, w *ridLifecycleWorld) {
 	module := iamv1.NewInternalIAMServiceClient(conn)
 	for _, tuple := range []struct{ subject, relation string }{{"project:" + w.project, "project"}, {"user:" + w.f.operator.UserID(), "owner"}} {
 		_, err = module.RegisterResource(w.f.given.ctx, &iamv1.RegisterResourceRequest{SubjectId: tuple.subject, Relation: tuple.relation, Object: "registry_registry:" + target, ParentProjectId: w.project, ParentAccountId: w.f.tenantID, ParentChain: []string{"project:" + w.project, "account:" + w.f.tenantID}, SourceVersion: timestamppb.Now()})
-		require.NoError(t, err)
+		code := status.Code(err)
+		if code != codes.OK {
+			t.Logf("RID03_ANONYMOUS_REGISTRATION relation=%s code=%d", tuple.relation, code)
+		}
+		require.Equal(t, codes.OK, code, "ordinary anonymous fixture registration")
 		check, e := module.Check(w.f.given.ctx, &iamv1.CheckRequest{SubjectId: tuple.subject, Relation: tuple.relation, Object: "registry_registry:" + target, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY})
 		require.NoError(t, e)
 		require.True(t, check.Allowed)

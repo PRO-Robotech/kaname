@@ -38,6 +38,9 @@ RID04_NATIVE_BOUNDARY_PHASES = {
     RID04_REFUSAL_CASE: ("POST-REFUSAL-RESTORE",),
     RID04_RECOVERY_CASE: ("POST-REFUSAL-RESTORE", "RESTORED-REAPPLY"),
 }
+RID03_ANONYMOUS_CASE = "allowed_anonymous_system-class_succeeds;_authenticated_refused"
+RID03_ANONYMOUS_SOURCE = "cmd/kaname/installation_newman_delegated_grant_test.go"
+RID03_ANONYMOUS_REGISTRATION_MARKER = "RID03_ANONYMOUS_REGISTRATION"
 RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
 RID11_CREATOR_DELETION_LEAVES = frozenset(
     "every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair"
@@ -71,7 +74,7 @@ CASES = {
         'real_production_listener_grant_Operation_Get_ACTIVE_with_installation_delegationId',
         'out-of-axis_role_denial_and_same-subject_legal_role_twin',
         'I_Create_denied_without_Operation;_caller-only_C_twin_succeeds',
-        'allowed_anonymous_system-class_succeeds;_authenticated_refused',
+        RID03_ANONYMOUS_CASE,
     }), 44),
     'registry-installation-rid05': ('TestRID_05_CreatorDeletionAndNewID', frozenset({
         'normal_full_key_revoke_and_reference_census;_Delete_and_Get_NOT_FOUND',
@@ -255,8 +258,8 @@ RID_MATRIX_NESTED = {
         'out-of-axis_role_denial_and_same-subject_legal_role_twin/S2',
         'I_Create_denied_without_Operation;_caller-only_C_twin_succeeds/S1',
         'I_Create_denied_without_Operation;_caller-only_C_twin_succeeds/S2',
-        'allowed_anonymous_system-class_succeeds;_authenticated_refused/S1',
-        'allowed_anonymous_system-class_succeeds;_authenticated_refused/S2',
+        f'{RID03_ANONYMOUS_CASE}/S1',
+        f'{RID03_ANONYMOUS_CASE}/S2',
     }),
     'TestRID_05_CreatorDeletionAndNewID': frozenset({
         'normal_full_key_revoke_and_reference_census;_Delete_and_Get_NOT_FOUND/S1',
@@ -568,7 +571,8 @@ def cleanup(evidence, env, before, root_test):
 ASSERTION_FILES = (
     "cmd/kaname/catalog_publication_native_integration_test.go",
     "cmd/kaname/installation_delegated_grant_native_test.go",
-    "cmd/kaname/installation_newman_delegated_grant_test.go",
+    "cmd/kaname/installation_registration_writer_fixture_test.go",
+    RID03_ANONYMOUS_SOURCE,
     "cmd/kaname/installation_newman_delegated_delta_test.go",
     "cmd/kaname/installation_newman_delegated_evidence_test.go",
     "cmd/kaname/installation_newman_delegated_observation_test.go",
@@ -815,6 +819,7 @@ def bounded_rid_marker(output, marker, bounds):
     sources = {
         "RID02_OPERATION_CENSUS": "cmd/kaname/installation_native_concurrency_test.go",
         "RID02_STANDING_CREATOR": "cmd/kaname/installation_native_fixture_test.go",
+        RID03_ANONYMOUS_REGISTRATION_MARKER: RID03_ANONYMOUS_SOURCE,
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
         RID12_NEWMAN_PHASE_MARKER: RID12_NEWMAN_SOURCE,
@@ -834,6 +839,11 @@ def bounded_rid_marker(output, marker, bounds):
         r"([^\r\n]{1,350})\n", output)
     if match is None or int(match[1]) > bounds.get(source, 0):
         return None
+    if marker == RID03_ANONYMOUS_REGISTRATION_MARKER:
+        registration = re.fullmatch(r"relation=(project|owner) code=([1-9]|1[0-6])", match[2])
+        if registration is None:
+            return None
+        return int(match[1]), {"relation": registration[1], "grpcCode": int(registration[2])}
     if marker == RID07_NEWMAN_PHASE_MARKER:
         phase = re.fullmatch(r"phase=(before|after)", match[2])
         return (int(match[1]), phase[1]) if phase else None
@@ -951,6 +961,9 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         markers = NativeFailureMarkers(timeout_seconds)
     watch_role_readiness = (root_test == CASES["registry-installation-rid07"][0]
                             or (markers is not None and root_test == CASES["registry-installation-rid11"][0]))
+    watch_rid03 = root_test == CASES["registry-installation-rid03"][0]
+    rid03_anonymous_leaves = tuple(f"{root_test}/{RID03_ANONYMOUS_CASE}/{mode}"
+                                  for mode in ("S1", "S2") if watch_rid03)
     watch_rid08 = root_test == CASES["registry-installation-rid08"][0]
     rid08_phases = (
         "initial-accounts", "window-elapsed", "snapshot-frozen", "future-account",
@@ -972,6 +985,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     seen, fragmented, sites = set(), set(), {}
     bounds = {}
     rid02_creator_site = None
+    rid03_anonymous_registration_sites = None
     rid04_boundary_sites = None
     rid06_failed_startup_sites = None
     rid07_newman_phase_sites = None
@@ -994,6 +1008,14 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                            if line.strip() == 'require.FailNow(t, "RID02 standing creator provisioning failed")']
                 if len(matches) == 1:
                     rid02_creator_site = matches[0]
+            if watch_rid03 and relative == RID03_ANONYMOUS_SOURCE:
+                producer = (f't.Logf("{RID03_ANONYMOUS_REGISTRATION_MARKER} relation=%s code=%d", '
+                            'tuple.relation, code)')
+                assertion = 'require.Equal(t, codes.OK, code, "ordinary anonymous fixture registration")'
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid03_anonymous_registration_sites = (producer_sites[0], assertion_sites[0])
             if root_test == CASES["registry-installation-rid04"][0] and relative == RID04_NATIVE_BOUNDARY_SOURCE:
                 producer = f't.Logf("{RID04_NATIVE_BOUNDARY_MARKER} phase=%s", phase)'
                 assertion = 'require.Equal(t, a.Projection, b.Projection)'
@@ -1075,6 +1097,9 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
             }
         }
         bounded_kinds = ("RID02_OPERATION_CENSUS", "RID02_STANDING_CREATOR")
+    elif watch_rid03:
+        bounded_leaves = set(rid03_anonymous_leaves)
+        bounded_kinds = (RID03_ANONYMOUS_REGISTRATION_MARKER,)
     elif root_test == CASES["registry-installation-rid04"][0]:
         rid04_boundary_phases_by_leaf = {
             root_test + "/" + name + "/" + mode: phases
@@ -1391,14 +1416,20 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 and first not in ambiguous_premise and first in binding_premise):
             result["bindingRestorationPremise"] = binding_premise[first]
     if result["status"] == "complete":
-        if root_test == CASES["registry-installation-rid03"][0] and (root_test, "run") in seen:
+        if watch_rid03 and (root_test, "run") in seen:
             anonymous_sites = []
-            for mode in ("S1", "S2"):
-                name = f"{root_test}/allowed_anonymous_system-class_succeeds;_authenticated_refused/{mode}"
+            for name in rid03_anonymous_leaves:
                 site = sites.get(name, {})
                 if ((name, "fail") in seen and not any((name, end) in seen for end in ("pass", "skip"))
                         and name not in fragmented and site.get("status") == "matched"):
-                    anonymous_sites.append({"test": name, "file": site["file"], "line": site["line"]})
+                    entry = {"test": name, "file": site["file"], "line": site["line"]}
+                    key = (name, RID03_ANONYMOUS_REGISTRATION_MARKER)
+                    if (site["file"] == RID03_ANONYMOUS_SOURCE and key in bounded_markers
+                            and key not in invalid_bounded_markers):
+                        producer, registration = bounded_markers[key]
+                        if rid03_anonymous_registration_sites == (producer, site["line"]):
+                            entry["registration"] = registration
+                    anonymous_sites.append(entry)
             if anonymous_sites:
                 result["anonymousFailureSites"] = anonymous_sites
         failures = [{"test": name, "diffs": old_operation_diffs[name]}
