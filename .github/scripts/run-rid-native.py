@@ -570,6 +570,8 @@ ASSERTION_FILES = (
     "cmd/kaname/installation_revoke_failed_startup_test.go",
     "cmd/kaname/installation_pair_conflict_native_test.go",
     "cmd/kaname/installation_newman_conflict_test.go",
+    "cmd/kaname/installation_snapshot_native_test.go",
+    "cmd/kaname/installation_snapshot_public_test.go",
     "cmd/kaname/installation_snapshot_runtime_test.go",
     "cmd/kaname/installation_whole_delivery_native_test.go",
     "cmd/kaname/installation_newman_whole_projection_test.go",
