@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
@@ -151,6 +152,7 @@ func pendingOwnerMaterializationMatches(input reconcile.CapturedObjectDiff, owne
 	}
 	members := make(map[domain.TargetMember]bool, len(input.Desired))
 	tuples := make(map[domain.MembershipTuple]bool)
+	expectedFolded := make(map[domain.MembershipTuple]bool)
 	subject := domain.FGASubjectRef(string(owner.Type), string(owner.ID))
 	for _, desired := range input.Desired {
 		if desired.Status != domain.VerificationActive || len(desired.Tuples) == 0 {
@@ -167,6 +169,10 @@ func pendingOwnerMaterializationMatches(input reconcile.CapturedObjectDiff, owne
 				return false
 			}
 			tuples[tuple] = true
+			// Неупорядоченные выдачи хранят глаголы v_* только в ведомости.
+			if !strings.HasPrefix(tuple.Relation, "v_") {
+				expectedFolded[tuple] = true
+			}
 		}
 	}
 	for _, member := range input.Current {
@@ -175,7 +181,7 @@ func pendingOwnerMaterializationMatches(input reconcile.CapturedObjectDiff, owne
 		}
 		delete(members, member)
 	}
-	if len(tuples) != len(input.Ledger) || !maps.Equal(tuples, folded) {
+	if len(tuples) != len(input.Ledger) || !maps.Equal(expectedFolded, folded) {
 		return false
 	}
 	for _, row := range input.Ledger {
