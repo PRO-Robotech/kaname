@@ -1239,6 +1239,16 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 and first not in ambiguous_premise and first in binding_premise):
             result["bindingRestorationPremise"] = binding_premise[first]
     if result["status"] == "complete":
+        if root_test == CASES["registry-installation-rid03"][0] and (root_test, "run") in seen:
+            anonymous_sites = []
+            for mode in ("S1", "S2"):
+                name = f"{root_test}/allowed_anonymous_system-class_succeeds;_authenticated_refused/{mode}"
+                site = sites.get(name, {})
+                if ((name, "fail") in seen and not any((name, end) in seen for end in ("pass", "skip"))
+                        and name not in fragmented and site.get("status") == "matched"):
+                    anonymous_sites.append({"test": name, "file": site["file"], "line": site["line"]})
+            if anonymous_sites:
+                result["anonymousFailureSites"] = anonymous_sites
         failures = [{"test": name, "diffs": old_operation_diffs[name]}
                     for name in sorted(old_operation_diffs)
                     if (name, "fail") in seen and not any(

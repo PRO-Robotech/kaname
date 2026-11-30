@@ -443,6 +443,48 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                 result, leaf = self.diagnostics(rid)
                 self.assertEqual(result[field], [{"test": leaf, "diffs": [self.payload(rid)]}])
 
+    def test_rid03_anonymous_failure_sites_exclude_raw_and_unaccepted_locations(self):
+        h = self.hosted
+        root, predicates, _ = h.CASES["registry-installation-rid03"]
+        first = root + "/out-of-axis_role_denial_and_same-subject_legal_role_twin/S1"
+        anonymous = root + "/allowed_anonymous_system-class_succeeds;_authenticated_refused"
+        s1, s2 = f"{anonymous}/S1", f"{anonymous}/S2"
+        source = "cmd/kaname/installation_newman_delegated_grant_test.go"
+        trace = f"    Error Trace: {h.ROOT / source}:150\n"
+
+        def leaf_events(name, output, end="fail"):
+            return [
+                {"Action": "run", "Test": name},
+                {"Action": "output", "Test": name, "Output": "    Error: fixture-secret\n"},
+                {"Action": "output", "Test": name, "Output": output},
+                {"Action": end, "Test": name},
+            ]
+
+        variants = (
+            (trace, "fail", [s1, s2]),
+            ("    Error Trace: /private/fixture-secret.go:150\n", "fail", [s1]),
+            (f"    Error Trace: {h.ROOT / source}:9999999\n", "fail", [s1]),
+            (trace + "fixture-secret\n", "fail", [s1]),
+            (trace, "pass", [s1]),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            for s2_trace, s2_end, expected in variants:
+                rows = [{"Action": "run", "Test": root}]
+                rows += leaf_events(first, trace)
+                rows += leaf_events(s2, s2_trace, s2_end)
+                rows += leaf_events(s1 + "/fixture-secret", trace)
+                rows += leaf_events(s1, trace)
+                rows.append({"Action": "fail", "Test": root})
+                path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows))
+                result = h.test_diagnostics(path, root, predicates)
+                with self.subTest(s2_trace=s2_trace, s2_end=s2_end):
+                    self.assertEqual(result["firstFailureSite"],
+                                     {"test": first, "status": "matched", "file": source, "line": 150})
+                    self.assertEqual(result["anonymousFailureSites"],
+                                     [{"test": name, "file": source, "line": 150} for name in expected])
+                    self.assertNotIn("fixture-secret", json.dumps(result))
+
     def test_non_red_or_inactive_or_unrecognized_markers_are_omitted(self):
         variants = ({"end": "pass"}, {"end": "skip"}, {"before_run": True},
                     {"after_end": True}, {"root_run": False}, {"assertion": False},
