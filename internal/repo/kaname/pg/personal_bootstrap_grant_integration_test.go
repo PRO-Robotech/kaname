@@ -300,7 +300,7 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 									require.NoError(t, err)
 									require.NoError(t, objects.ReconcileObjectForwardNoStale(r.ctx, "iam.user", string(user.ID)))
 									require.Positive(t, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.access_binding_target_members
-										WHERE binding_id=$1 AND object_type='iam.user' AND object_id=$2 AND status='ACTIVE'`, priorBinding, user.ID))
+									WHERE binding_id=$1 AND object_type='iam.user' AND object_id=$2 AND verification_status=$3`, priorBinding, user.ID, domain.VerificationActive))
 									require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, priorBinding, "user:"+priorOwner, "v_get", object))
 								}
 								held, err := door.Check(r.ctx, "user:"+priorOwner, "v_get", object)
