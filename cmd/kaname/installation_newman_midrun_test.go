@@ -222,7 +222,7 @@ func rid10NewmanBaseline(t *testing.T, x *rid10World, p *rid10Proof) *rid10Newma
 	}
 }
 
-func rid10AwaitNewmanMaterialization(t *testing.T, ctx context.Context, f *installationNativeWorld) {
+func ridAwaitNewmanMaterialization(t *testing.T, ctx context.Context, f *installationNativeWorld, phase string) {
 	t.Helper()
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
@@ -236,7 +236,7 @@ func rid10AwaitNewmanMaterialization(t *testing.T, ctx context.Context, f *insta
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("fixture NOT_ACCEPTED: RID10 materialization did not converge before the Newman phase")
+			t.Fatalf("fixture NOT_ACCEPTED: %s materialization did not converge before the Newman phase", phase)
 		case <-poll.C:
 		}
 	}
@@ -272,7 +272,7 @@ func rid10NewmanPhase(t *testing.T, x *rid10World, p *rid10Proof, history *rid10
 		snapshotCtx, snapshotCancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 		defer snapshotCancel()
 		// The whole projection includes materialization of every fixture binding.
-		rid10AwaitNewmanMaterialization(t, snapshotCtx, f)
+		ridAwaitNewmanMaterialization(t, snapshotCtx, f, "RID10")
 		return rid10ReadNewmanSnapshot(t, snapshotCtx, f)
 	}()
 	e := rid10NewmanExpectation{CaseID: caseID, Mode: p.Mode, Phase: phase, Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, FirstGD: history.FirstGD, OldG: history.OldG, Snapshot: snapshot, Previous: history.Partial}

@@ -56,6 +56,11 @@ func rid12ReadNewmanSnapshot(t *testing.T, f *installationNativeWorld) rid12Newm
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 	defer cancel()
+	return rid12ReadNewmanSnapshotContext(t, ctx, f)
+}
+
+func rid12ReadNewmanSnapshotContext(t *testing.T, ctx context.Context, f *installationNativeWorld) rid12NewmanSnapshot {
+	t.Helper()
 	require.NoError(t, ctx.Err(), "aggregate RID12 snapshot deadline before read")
 	p := rid09ReadNewmanProjectionContext(t, ctx, f)
 	readWorld, readGiven := *f, *f.given
@@ -66,6 +71,16 @@ func rid12ReadNewmanSnapshot(t *testing.T, f *installationNativeWorld) rid12Newm
 	require.NoError(t, ctx.Err(), "aggregate RID12 snapshot deadline before success return")
 	return rid12NewmanSnapshot{Projection: p, Whole: whole}
 }
+
+func rid12ReadNewmanBaseline(t *testing.T, f *installationNativeWorld, phase string) rid12NewmanSnapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
+	defer cancel()
+	// Account setup and startup can queue work covered by the full projection.
+	ridAwaitNewmanMaterialization(t, ctx, f, "RID12 "+phase)
+	return rid12ReadNewmanSnapshotContext(t, ctx, f)
+}
+
 func rid12RequireNewmanStable(t *testing.T, a, b rid12NewmanSnapshot) {
 	t.Helper()
 	require.Equal(t, a.Projection, b.Projection, "complete public projection/materializedAt unchanged")
@@ -121,7 +136,7 @@ func rid12DefaultNewmanConsumer(t *testing.T, f *installationNativeWorld, in rid
 		require.Equal(t, phases[calls], phase)
 		calls++
 		id := rid12NewmanCaseID(t, in, phase)
-		e := rid12NewmanExpectation{CaseID: id, Phase: phase, Name: in.Name, Kind: rid12NewmanKind(in), Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, Snapshot: rid12ReadNewmanSnapshot(t, f)}
+		e := rid12NewmanExpectation{CaseID: id, Phase: phase, Name: in.Name, Kind: rid12NewmanKind(in), Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, Snapshot: rid12ReadNewmanBaseline(t, f, phase)}
 		rid12RequireNewmanPremise(t, f, in, &e)
 		if phase != "before" {
 			require.NotNil(t, before)
