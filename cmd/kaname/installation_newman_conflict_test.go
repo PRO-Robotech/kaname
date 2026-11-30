@@ -108,7 +108,14 @@ func rid07NewmanBaseline(t *testing.T, w *ridLifecycleWorld, in rid07NewmanInput
 				materialized = binding["materializedAt"] != nil
 			}
 		}
-		if materialized && composed && previous != nil &&
+		ready := false
+		if materialized && composed {
+			// Не принимаем базу посреди фонового сведения после подготовки стенда.
+			require.NoError(t, w.f.given.pool.QueryRow(ctx, `SELECT
+				NOT EXISTS (SELECT FROM kaname.resource_reconcile_outbox WHERE sent_at IS NULL)
+				AND NOT EXISTS (SELECT FROM kaname.access_binding_target_members WHERE verification_status = 'PENDING_VERIFICATION')`).Scan(&ready))
+		}
+		if ready && previous != nil &&
 			reflect.DeepEqual(previous.Projection, snapshot.Projection) &&
 			reflect.DeepEqual(previous.Whole.Delivery, snapshot.Whole.Delivery) &&
 			reflect.DeepEqual(previous.Whole.OwnCeilings, snapshot.Whole.OwnCeilings) &&
@@ -117,12 +124,12 @@ func rid07NewmanBaseline(t *testing.T, w *ridLifecycleWorld, in rid07NewmanInput
 			return snapshot
 		}
 		previous = nil
-		if materialized && composed {
+		if ready {
 			previous = &snapshot
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("fixture NOT_ACCEPTED: aggregate30s RID07 baseline expired before materialized active G and stable full primary history")
+			t.Fatal("fixture NOT_ACCEPTED: aggregate30s RID07 baseline expired before materialized active G, reconcile convergence and stable full primary history")
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
