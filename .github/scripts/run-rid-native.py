@@ -873,6 +873,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     rid08_progress = {}
     rid08_phase_marker = re.compile(
         r"[ \t]*installation_snapshot_native_test\.go:([1-9][0-9]{0,5}): RID08_PHASE ([a-z-]+)\n")
+    watch_rid11 = root_test == CASES["registry-installation-rid11"][0]
+    rid11_phases = ("fixture-prepared", "before-public-completed", "process-started",
+                    "process-result-confirmed", "final-checks-completed")
+    rid11_progress = {}
+    rid11_phase_marker = re.compile(
+        r"[ \t]*installation_input_authn_native_test\.go:([1-9][0-9]{0,5}): RID11_PHASE ([a-z-]+)\n")
     seen, fragmented, sites = set(), set(), {}
     bounds = {}
     rid02_creator_site = None
@@ -1078,6 +1084,15 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                             rid08_progress[name] = count + 1
                         else:
                             rid08_progress[name] = -1
+                    if watch_rid11 and isinstance(output, str) and "RID11_PHASE" in output:
+                        phase = rid11_phase_marker.fullmatch(output)
+                        count = rid11_progress.get(name, 0)
+                        if (phase is not None and 0 <= count < len(rid11_phases)
+                                and int(phase[1]) <= bounds.get("cmd/kaname/installation_input_authn_native_test.go", 0)
+                                and phase[2] == rid11_phases[count]):
+                            rid11_progress[name] = count + 1
+                        else:
+                            rid11_progress[name] = -1
                     # Никакой сборки фрагментов: потеря координаты безопаснее ложной склейки.
                     if not isinstance(output, str) or output.count("\n") != 1 or not output.endswith("\n"):
                         fragmented.add(name)
@@ -1120,6 +1135,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         result["firstFailureSite"] = {"test": first, **site}
         if result["status"] == "complete" and rid08_progress.get(first, 0) > 0:
             result["lastCompletedRID08Phase"] = rid08_phases[rid08_progress[first] - 1]
+        if result["status"] == "complete" and rid11_progress.get(first, 0) > 0:
+            result["lastCompletedRID11Phase"] = rid11_phases[rid11_progress[first] - 1]
         if (result["status"] == "complete" and site.get("status") == "matched"
                 and first in bounded_leaves
                 and not any((first, end) in seen for end in ("pass", "skip"))):

@@ -652,12 +652,15 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 		requireRIDNoDeliveredIdentities(t, premise, creators)
 		require.JSONEq(t, string(f.stockCatalog), string(premise.Catalog), "F6 starts from the original image-only catalog")
 	}
+	t.Log("RID11_PHASE fixture-prepared")
 	public.beforeStartup(t, w, credential)
+	t.Log("RID11_PHASE before-public-completed")
 	rid08Write(t, f.session.Root, "rid11-before", p.Before)
 	watch := f.wire.StartReadinessWatch(f.given.ctx)
 	defer watch.Stop()
 	spawned := time.Now().UTC()
 	child := rid11Start(t, w, c, credential, mount)
+	t.Log("RID11_PHASE process-started")
 	if c.Twin {
 		if c.usesStockFull() {
 			rid11CompleteStockHandoff(t, w, child, mount, ownerBefore)
@@ -697,6 +700,7 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	require.Equal(t, int32(c.returnCode()), p.Returned.Code)
 	require.Equal(t, !c.Twin, p.Returned.ErrorPresent)
 	require.True(t, p.Returned.CaptureOK && p.Returned.MessageMatches)
+	t.Log("RID11_PHASE process-result-confirmed")
 	if c.usesStockFull() {
 		if c.Twin {
 			require.GreaterOrEqual(t, p.Returned.ProofObservations, 2, "stock authentication and target authentication use fresh proofs")
@@ -817,6 +821,7 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	if public != nil {
 		p.NewmanExecuted = public.complete(t)
 	}
+	t.Log("RID11_PHASE final-checks-completed")
 	rid08Write(t, f.session.Root, "rid11-proof", p)
 	return p
 }
