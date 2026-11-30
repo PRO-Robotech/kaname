@@ -15,8 +15,10 @@ import (
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
@@ -39,8 +41,15 @@ func TestUserUnblockGen1StartupPublicGRPC(t *testing.T) {
 		t.Skip("requires PostgreSQL")
 	}
 	for _, phase := range []string{"prepared", "active"} {
-		t.Run(phase, func(t *testing.T) { testSignedUserUnblockStartup(t, phase) })
+		t.Run(phase, func(t *testing.T) { testSignedUserUnblockStartup(t, phase, false) })
 	}
+}
+
+func TestUserUnblockGen1StartupOwnedHomePublicGRPC(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	testSignedUserUnblockStartup(t, "active", true)
 }
 
 func TestUserUnblockFullStartupPublicGRPC(t *testing.T) {
@@ -48,17 +57,32 @@ func TestUserUnblockFullStartupPublicGRPC(t *testing.T) {
 		t.Skip("requires PostgreSQL")
 	}
 	for _, phase := range []string{"static-full", "published-full"} {
-		t.Run(phase, func(t *testing.T) { testSignedUserUnblockStartup(t, phase) })
+		t.Run(phase, func(t *testing.T) { testSignedUserUnblockStartup(t, phase, false) })
 	}
 }
 
-func testSignedUserUnblockStartup(t *testing.T, phase string) {
+func testSignedUserUnblockStartup(t *testing.T, phase string, ownedHome bool) {
 	t.Helper()
 	ctx, owner, _, logger := bootRolesOnLiveBase(t)
 	actor, account := fullStartupSeedPerson(t, ctx, owner, "unblock actor")
 	target, invited := seedGen1UnblockUsers(t, ctx, owner, actor, account)
 	model, bundle := fullStartupTestBundle(t, ctx, owner)
 	privileged := kanamepg.New(owner, nil)
+	var home userapp.BootstrapResult
+	if ownedHome {
+		home = seedGen1UnblockOwnedHome(t, ctx, owner)
+		halves, err := kanamepg.NewCatalogRepo(owner).ReadCatalogHalves(ctx)
+		require.NoError(t, err)
+		facts, err := catalog.NewFacts(halves)
+		require.NoError(t, err)
+		require.NoError(t, seed.SyncAllSystemRoleSelectorsWithFacts(ctx, owner, facts))
+		census, err := seed.ReseedSystemRoleVerbs(ctx, privileged, owner, facts, nil)
+		require.NoError(t, err)
+		require.True(t, census.Completed)
+		trace := &fullStartupDiagnostic{started: time.Now()}
+		ctx = context.WithValue(ctx, fullStartupDiagnosticScope{}, trace)
+		t.Cleanup(func() { trace.report(t) })
+	}
 	full := phase == "static-full" || phase == "published-full"
 	var revision int64
 	var digest string
@@ -108,7 +132,13 @@ func testSignedUserUnblockStartup(t *testing.T, phase string) {
 	repo := shared.NewTerminalRefusalRepo(operations.NewRepo(runtime, "kaname"))
 	ops := &resetStartupOperationRepo{Repo: repo,
 		claims: make(chan string, 1), resume: make(chan struct{}, 1)}
-	svcs := &services{userHandler: userapp.NewHandler(userapp.NewGetUserUseCase(primary), nil, nil, nil, nil, nil,
+	var block *userapp.BlockUserUseCase
+	if ownedHome {
+		admission, err := kanamepg.NewHumanAdmissionParticipant(startup, primary, bundle)
+		require.NoError(t, err)
+		block = userapp.NewBlockUserUseCase(primary, repo).WithIdentityLifecycleWriter(admission)
+	}
+	svcs := &services{userHandler: userapp.NewHandler(userapp.NewGetUserUseCase(primary), nil, nil, nil, nil, block,
 		userapp.NewUnblockUserUseCase(primary, ops), nil)}
 	var publicationPin grpc.UnaryServerInterceptor
 	if full {
@@ -156,6 +186,10 @@ func testSignedUserUnblockStartup(t *testing.T, phase string) {
 			runtimeName, seatName, identity.ModelID, identity.CatalogID, identity.ProjectorVersion)
 	}
 	require.NoError(t, err)
+	if ownedHome {
+		checkGen1UnblockOwnedHome(t, caller, owner, client, operationClient, ops, home)
+		return
+	}
 	if publicationPin != nil {
 		withoutPin := metadata.AppendToOutgoingContext(caller, "test-unblock-without-publication-pin", "1")
 		refused, err := client.Unblock(withoutPin, request)
@@ -242,6 +276,81 @@ func testSignedUserUnblockStartup(t *testing.T, phase string) {
 	finished, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	require.NoError(t, operations.Wait(finished))
+	require.Zero(t, ops.genericSuccess.Load())
+}
+
+func seedGen1UnblockOwnedHome(t *testing.T, ctx context.Context, owner *pgxpool.Pool) userapp.BootstrapResult {
+	t.Helper()
+	w, err := kanamepg.NewRegistrationStore(owner).Writer(ctx)
+	require.NoError(t, err)
+	defer func() { _ = w.Rollback(ctx) }()
+	user := ids.NewID(domain.PrefixUser)
+	email := domain.Email(user + "@example.test")
+	home, err := userapp.BootstrapPersonalResourcesTx(ctx, w.MirrorWriter(), userapp.BootstrapInput{
+		CandidateUserID: user, Email: email, ExternalID: domain.NewOwnLaneSubject(), Actor: "system", NewIdentity: true,
+	})
+	require.NoError(t, err)
+	verifier, err := domain.NewLoginVerifier("unblock-owned-home-fixture-without-a-known-password")
+	require.NoError(t, err)
+	require.NoError(t, w.InsertLoginMethod(ctx, domain.LoginMethod{
+		UserID: home.User.ID, Kind: domain.LoginMethodPassword, Verifier: verifier, State: domain.LoginMethodStateActive,
+	}))
+	verified, err := w.MarkEmailVerified(ctx, home.User.ID, email, time.Now().UTC())
+	require.NoError(t, err)
+	require.True(t, verified)
+	require.NoError(t, w.Commit(ctx))
+	return home
+}
+
+func checkGen1UnblockOwnedHome(t *testing.T, caller context.Context, owner *pgxpool.Pool,
+	client iamv1.UserServiceClient, operationClient operationpb.OperationServiceClient, ops *resetStartupOperationRepo, home userapp.BootstrapResult,
+) {
+	t.Helper()
+	target := string(home.User.ID)
+	checkState := func(state domain.InviteStatus) time.Time {
+		t.Helper()
+		var cutoff time.Time
+		require.NoError(t, owner.QueryRow(caller, `SELECT c.revoke_before
+ FROM ONLY kaname.users u JOIN ONLY kaname.accounts a ON a.id=u.account_id AND a.owner_user_id=u.id
+ JOIN ONLY kaname.memberships m ON m.user_id=u.id AND m.account_id=a.id AND m.state='ACTIVE'
+ JOIN ONLY kaname.access_bindings b ON b.resource_id=a.id AND b.role_id=$4 AND b.resource_type='account'
+   AND b.status='ACTIVE' AND b.subject_type='user' AND b.subject_id=u.id AND b.deletion_protection
+ JOIN ONLY kaname.user_token_revocations c ON c.user_id=u.id AND c.reason=$6
+ WHERE u.id=$1 AND a.id=$2 AND u.invite_status=$3 AND b.id=$5`,
+			target, home.AccountID, state, domain.OwnerRoleID, home.OwnerBindingID, domain.RevokeReasonIdentityBlocked).Scan(&cutoff))
+		require.False(t, cutoff.IsZero())
+		return cutoff
+	}
+	blocked, err := client.Block(caller, &iamv1.BlockUserRequest{UserId: target})
+	require.NoError(t, err)
+	fullStartupAwait(t, caller, ops.Repo, blocked.GetId())
+	cutoff := checkState(domain.InviteStatusBlocked)
+
+	accepted, err := client.Unblock(caller, &iamv1.UnblockUserRequest{UserId: target})
+	require.NoError(t, err)
+	var metadata iamv1.UnblockUserMetadata
+	require.NoError(t, accepted.GetMetadata().UnmarshalTo(&metadata))
+	require.Equal(t, target, metadata.GetUserId())
+	require.Equal(t, string(home.AccountID), metadata.GetAccountId())
+	ops.releaseClaim(t, accepted.GetId())
+	fullStartupAwait(t, caller, ops, accepted.GetId())
+	finished, err := operationClient.Get(caller, &operationpb.GetOperationRequest{OperationId: accepted.GetId()})
+	require.NoError(t, err)
+	require.True(t, finished.GetDone())
+	require.Nil(t, finished.GetError())
+	var result iamv1.User
+	require.NoError(t, finished.GetResponse().UnmarshalTo(&result))
+	require.Equal(t, target, result.GetId())
+	require.Equal(t, iamv1.User_ACTIVE, result.GetInviteStatus())
+	require.Equal(t, cutoff, checkState(domain.InviteStatusActive))
+	var committed bool
+	require.NoError(t, owner.QueryRow(caller, `SELECT EXISTS(
+ SELECT FROM ONLY kaname.operations o JOIN ONLY kaname.users u ON u.id=o.resource_id AND u.xmin=o.xmin
+ JOIN ONLY kaname.audit_outbox a ON a.xmin=o.xmin AND a.event_type='iam.user.unblocked'
+   AND a.event_payload->>'resource_id'=u.id AND a.tenant_account_id=u.account_id
+ JOIN ONLY kaname.resource_journal j ON j.xmin=o.xmin AND j.resource_kind='iam_user' AND j.resource_id=u.id
+ WHERE o.id=$1 AND u.id=$2 AND o.done)`, finished.GetId(), target).Scan(&committed))
+	require.True(t, committed)
 	require.Zero(t, ops.genericSuccess.Load())
 }
 
