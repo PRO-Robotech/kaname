@@ -25,7 +25,7 @@ WITH root AS (
          'pg_catalog.bool', NULL::text[], true, 's'),
         ('kaname._authority_metadata_user_exports_v1(oid,boolean)',
          CASE (` + inviteServiceOriginSchemaSQL + `)
-           WHEN true THEN '93f411b3aa7651e4d4f33b80b1a2bba88fd83c2b482e869b63c4a66725566e2d'
+           WHEN true THEN '81d48cff30ff4843f6865d12bf9335794b7d75fa3357328245aec803f5751baa'
            WHEN false THEN CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
                THEN '2b35d95648cba83180ca794303de9709df1854062cdcc8941862dfab6a0896b6'
                ELSE '19089fced93b000a8278d495781781b94b9e6acb247a7ae1a99c19bd9323abf2' END
@@ -33,7 +33,7 @@ WITH root AS (
          'pg_catalog.regprocedure[]', ARRAY['p_executor','p_installed'], false, 's'),
         ('kaname.authority_metadata_user_install_v1(regrole,regrole,boolean)',
          CASE (` + inviteServiceOriginSchemaSQL + `)
-           WHEN true THEN '904370160132bf5dbca6784b106904082fd2d36b3bb5e707472939fde86fe607'
+           WHEN true THEN '8a0e4e691063501602a69338a7081777ab551cbd1155e1eefc5a5a89223ea017'
            WHEN false THEN CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
                THEN 'ebcc0a59e5c89a8981d14c63f13b4d99c024c123b2272025a3c1a9de920887d8'
                ELSE '504cb6824586153178d995b7b362c52ee3097e59c47db37f92547d76351740aa' END
