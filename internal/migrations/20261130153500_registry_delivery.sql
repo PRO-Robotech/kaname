@@ -77926,6 +77926,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,
             ('_authority_module_seed_materialize_v1()',false,false,'v','f43b6855619576049fcc4e1cbd008ad6be4c9f916e46b345628c3c1ea16ed4ed'),
             ('_authority_module_seed_execute_profile_v1(integer,text,text,text,bigint,text)',false,false,'s','695f9e5005179652e52ec6f0f73cf99f9f894ea75b9e8aedc313026168a65bb8'),
             ('authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)',true,true,'s','470859abddb1c9dccbec4a4aac2ac8382b1453414fe4764326a1781a3d6a8027'),
+            ('authority_module_seed_approval_ready_v1(oid,text,text,text,text,text,text,bigint,text,text,text,bytea)',true,true,'s','33f3d1f305fe182255948e9bd54f6269071c3e2e0b1e4af2e3f902ea97db5326'),
             ('authority_module_seed_execute_v1(text,text,bigint,text,text,text,bytea,integer,text,text,text,bigint,text)',true,true,'v','69d64b79fb5417ea02f90a8a582cd3e5116892001221c9e714a523da3b25356e')
         ) e(signature,definer,exported,volatility,digest)
         WHERE NOT EXISTS (
@@ -77985,18 +77986,28 @@ CREATE FUNCTION kaname.authority_module_seed_approval_ready_v1(
     p_module text,p_selection text,p_document_revision bigint,p_document_digest text,p_raw_digest text,
     p_effect_digest text,p_action_wire bytea
 ) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $approved$
+DECLARE action_text text;
 BEGIN
     IF current_setting('transaction_read_only')<>'on'
+        OR p_module IS NULL OR p_module COLLATE "C" !~ '^[a-z][a-z0-9-]*$'
+        OR p_selection IS NULL OR NOT (p_selection='delivered' OR (p_selection,p_module)=('image-own','iam'))
+        OR p_document_revision<=0
         OR coalesce(octet_length(p_action_wire),0) NOT BETWEEN 2 AND 1048576
+        OR p_effect_digest IS DISTINCT FROM 'sha256:'||encode(sha256(convert_to('kaname/module-seed/effect/v1','UTF8')||
+            decode('00','hex')||convert_to(p_module,'UTF8')||decode('00','hex')||p_action_wire),'hex')
         OR kaname.authority_module_seed_execute_ready_v1(
             p_runtime,p_runtime_name,2,p_model,p_catalog,p_projector,0,'') IS DISTINCT FROM true THEN
+        RETURN false;
+    END IF;
+    action_text:=convert_from(p_action_wire,'UTF8');
+    IF NOT (action_text IS JSON ARRAY WITH UNIQUE KEYS) THEN
         RETURN false;
     END IF;
     RETURN EXISTS (
         SELECT FROM ONLY kaname.authority_module_seed_approval a
         JOIN ONLY kaname.catalog_module m ON m.module=a.module AND m.live
         WHERE a.module=p_module AND a.selection=p_selection AND a.document_digest=p_document_digest
-            AND a.raw_digest=p_raw_digest AND a.effect_digest=p_effect_digest AND a.action_wire=p_action_wire
+            AND a.raw_digest=p_raw_digest AND a.effect_digest=p_effect_digest AND a.actions=action_text::jsonb
             AND a.writer_contract=2 AND (a.model_id,a.catalog_id,a.projector_version)=(p_model,p_catalog,p_projector)
             AND a.document_revision IS NOT DISTINCT FROM p_document_revision
             AND a.publication_revision IS NULL AND a.publication_digest IS NULL
