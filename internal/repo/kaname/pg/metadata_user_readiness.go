@@ -24,14 +24,20 @@ WITH root AS (
          '9886259fc2bb278e7bae5123f5df0ae56ddf4f1bb8220ad8e2edb03e71a98ddd',
          'pg_catalog.bool', NULL::text[], true, 's'),
         ('kaname._authority_metadata_user_exports_v1(oid,boolean)',
-         CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
-           THEN '2b35d95648cba83180ca794303de9709df1854062cdcc8941862dfab6a0896b6'
-           ELSE '19089fced93b000a8278d495781781b94b9e6acb247a7ae1a99c19bd9323abf2' END,
+         CASE (` + inviteServiceOriginSchemaSQL + `)
+           WHEN true THEN '93f411b3aa7651e4d4f33b80b1a2bba88fd83c2b482e869b63c4a66725566e2d'
+           WHEN false THEN CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
+               THEN '2b35d95648cba83180ca794303de9709df1854062cdcc8941862dfab6a0896b6'
+               ELSE '19089fced93b000a8278d495781781b94b9e6acb247a7ae1a99c19bd9323abf2' END
+         END,
          'pg_catalog.regprocedure[]', ARRAY['p_executor','p_installed'], false, 's'),
         ('kaname.authority_metadata_user_install_v1(regrole,regrole,boolean)',
-         CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
-           THEN 'ebcc0a59e5c89a8981d14c63f13b4d99c024c123b2272025a3c1a9de920887d8'
-           ELSE '504cb6824586153178d995b7b362c52ee3097e59c47db37f92547d76351740aa' END,
+         CASE (` + inviteServiceOriginSchemaSQL + `)
+           WHEN true THEN '904370160132bf5dbca6784b106904082fd2d36b3bb5e707472939fde86fe607'
+           WHEN false THEN CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
+               THEN 'ebcc0a59e5c89a8981d14c63f13b4d99c024c123b2272025a3c1a9de920887d8'
+               ELSE '504cb6824586153178d995b7b362c52ee3097e59c47db37f92547d76351740aa' END
+         END,
          'pg_catalog.void', ARRAY['p_runtime','p_executor','p_enable'], false, 'v')
 ), verified AS (
     SELECT p.oid

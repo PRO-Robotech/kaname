@@ -78337,6 +78337,489 @@ SELECT pg_catalog.set_config('check_function_bodies',
 SELECT pg_catalog.set_config('lock_timeout',
     pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);
 
+-- #1043 service invitation origin
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+SELECT kaname.authority_protocol_require_owner();
+
+-- The original account and service issuer are historical identifiers.
+-- Deleting the person is the only lifecycle operation on the stored fact.
+CREATE TABLE kaname.authority_invite_service_origin (
+    recipient text PRIMARY KEY,
+    original_account text NOT NULL CHECK(original_account COLLATE "C" ~ '^acc[a-zA-Z0-9_-]{1,61}$'),
+    service_actor text NOT NULL CHECK(service_actor COLLATE "C" ~ '^sva[a-zA-Z0-9_-]{1,61}$'),
+    CONSTRAINT authority_invite_service_origin_recipient_fk FOREIGN KEY (recipient)
+        REFERENCES kaname.users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE kaname.authority_invite_service_origin_ticket (
+    id uuid PRIMARY KEY,
+    secret_bytes bytea NOT NULL CHECK(octet_length(secret_bytes)=32),
+    runtime_oid oid NOT NULL,
+    runtime_name name NOT NULL,
+    executor_oid oid NOT NULL,
+    executor_name name NOT NULL,
+    recipient text NOT NULL CHECK(recipient COLLATE "C" ~ '^usr[a-zA-Z0-9_-]{1,61}$'),
+    original_account text NOT NULL CHECK(original_account COLLATE "C" ~ '^acc[a-zA-Z0-9_-]{1,61}$'),
+    service_actor text NOT NULL CHECK(service_actor COLLATE "C" ~ '^sva[a-zA-Z0-9_-]{1,61}$'),
+    expires_at timestamptz NOT NULL,
+    held_backend integer,
+    held_transaction xid8,
+    held_proof jsonb,
+    digest bytea CHECK(octet_length(digest)=32),
+    inserted_image jsonb,
+    CHECK(runtime_oid<>executor_oid),
+    CHECK(num_nonnulls(held_backend,held_transaction,held_proof,digest) IN (0,4)),
+    CHECK(inserted_image IS NULL OR held_transaction IS NOT NULL)
+);
+ALTER TABLE ONLY kaname.authority_invite_service_origin_ticket ALTER COLUMN secret_bytes SET STATISTICS 0;
+CREATE INDEX authority_invite_service_origin_ticket_expiry
+    ON kaname.authority_invite_service_origin_ticket(expires_at,id);
+CREATE UNIQUE INDEX authority_invite_service_origin_ticket_attempt
+    ON kaname.authority_invite_service_origin_ticket(held_backend,held_transaction);
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_invite_service_origin_proof_v1() RETURNS jsonb
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $proof$
+DECLARE proof jsonb:=kaname.authority_protocol_attestation();
+BEGIN
+    PERFORM * FROM kaname.authority_invite_phase_held();
+    IF current_setting('role')<>'none'
+       OR proof->>'consumer_abi' IS DISTINCT FROM '2'
+       OR proof->>'consumer_profile' IS DISTINCT FROM 'full'
+       OR proof->>'consumer_finalized' IS DISTINCT FROM 'true'
+       OR proof->>'backend' IS DISTINCT FROM pg_backend_pid()::text
+       OR proof->>'transaction_id' IS DISTINCT FROM pg_current_xact_id_if_assigned()::text
+       OR proof->>'invoker_oid' IS DISTINCT FROM session_user::regrole::oid::text
+       OR NOT coalesce(isfinite((proof->>'decision_at')::timestamptz),false)
+       OR EXISTS(SELECT FROM unnest(ARRAY['accounts','users','issued_user_ids','memberships','service_accounts']) sources(name)
+         WHERE NOT EXISTS(SELECT FROM pg_catalog.pg_locks l WHERE l.pid=pg_backend_pid()
+            AND l.locktype='relation' AND l.relation=to_regclass('kaname.'||sources.name)
+            AND l.granted AND l.mode='ExclusiveLock')) THEN
+        RAISE EXCEPTION 'service invitation requires the held decision' USING ERRCODE='42501';
+    END IF;
+    RETURN proof;
+END;
+$proof$;
+
+CREATE FUNCTION kaname.authority_invite_service_origin_issue_v1(p_recipient text,p_original_account text,p_service_actor text)
+RETURNS TABLE(ticket_id uuid,secret bytea)
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $issue$
+DECLARE
+    enrolled kaname.authority_account_create_executor%ROWTYPE;
+    issued_at timestamptz;
+BEGIN
+    SELECT e.* INTO enrolled FROM ONLY kaname.authority_account_create_executor e
+    WHERE e.singleton AND (e.executor_oid,e.executor_name)=(session_user::regrole::oid,session_user);
+    IF NOT FOUND OR current_setting('role')<>'none' OR pg_trigger_depth()<>0
+       OR pg_current_xact_id_if_assigned() IS NOT NULL
+       OR kaname._authority_invite_service_origin_ready_v1(enrolled) IS DISTINCT FROM true
+       OR coalesce(p_recipient,'') COLLATE "C" !~ '^usr[a-zA-Z0-9_-]{1,61}$'
+       OR coalesce(p_original_account,'') COLLATE "C" !~ '^acc[a-zA-Z0-9_-]{1,61}$'
+       OR coalesce(p_service_actor,'') COLLATE "C" !~ '^sva[a-zA-Z0-9_-]{1,61}$' THEN
+        RAISE EXCEPTION 'service invitation ticket is unavailable' USING ERRCODE='42501';
+    END IF;
+
+    issued_at:=clock_timestamp();
+    WITH candidates AS MATERIALIZED (
+        SELECT t.id FROM ONLY kaname.authority_invite_service_origin_ticket t
+        WHERE t.expires_at<=issued_at ORDER BY t.expires_at,t.id LIMIT 32
+    ), locked AS MATERIALIZED (
+        SELECT t.id FROM candidates c JOIN ONLY kaname.authority_invite_service_origin_ticket t ON t.id=c.id
+        WHERE t.expires_at<=issued_at FOR UPDATE OF t SKIP LOCKED
+    )
+    DELETE FROM ONLY kaname.authority_invite_service_origin_ticket t
+    USING locked WHERE t.id=locked.id AND t.expires_at<=issued_at;
+
+    ticket_id:=gen_random_uuid();
+    secret:=uuid_send(gen_random_uuid())||uuid_send(gen_random_uuid());
+    INSERT INTO kaname.authority_invite_service_origin_ticket
+        (id,secret_bytes,runtime_oid,runtime_name,executor_oid,executor_name,recipient,original_account,service_actor,expires_at)
+    VALUES(ticket_id,secret,enrolled.runtime_oid,enrolled.runtime_name,enrolled.executor_oid,enrolled.executor_name,
+        p_recipient,p_original_account,p_service_actor,issued_at+interval '5 minutes');
+    RETURN NEXT;
+END;
+$issue$;
+
+CREATE FUNCTION kaname.authority_invite_service_origin_challenge_v1(p_ticket uuid) RETURNS bytea
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $challenge$
+DECLARE
+    enrolled kaname.authority_account_create_executor%ROWTYPE;
+    ticket kaname.authority_invite_service_origin_ticket%ROWTYPE;
+    proof jsonb;
+    challenge bytea;
+BEGIN
+    SELECT e.* INTO enrolled FROM ONLY kaname.authority_account_create_executor e
+    WHERE e.singleton AND (e.runtime_oid,e.runtime_name)=(session_user::regrole::oid,session_user);
+    IF NOT FOUND OR current_setting('role')<>'none' OR pg_trigger_depth()<>0
+       OR kaname._authority_invite_service_origin_ready_v1(enrolled) IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'service invitation ticket is unavailable' USING ERRCODE='42501';
+    END IF;
+    proof:=kaname._authority_invite_service_origin_proof_v1();
+
+    SELECT t.* INTO ticket FROM ONLY kaname.authority_invite_service_origin_ticket t
+    WHERE t.id=p_ticket AND t.expires_at>clock_timestamp() AND t.held_transaction IS NULL
+      AND (t.runtime_oid,t.runtime_name,t.executor_oid,t.executor_name)
+           =(enrolled.runtime_oid,enrolled.runtime_name,enrolled.executor_oid,enrolled.executor_name)
+    FOR UPDATE OF t NOWAIT;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'service invitation ticket is unavailable' USING ERRCODE='42501';
+    END IF;
+
+    IF EXISTS(SELECT FROM ONLY kaname.users u WHERE u.id=ticket.recipient)
+       OR EXISTS(SELECT FROM ONLY kaname.issued_user_ids u WHERE u.id=ticket.recipient)
+       OR EXISTS(SELECT FROM ONLY kaname.memberships m WHERE m.user_id=ticket.recipient)
+       OR NOT EXISTS(SELECT FROM ONLY kaname.accounts a WHERE a.id=ticket.original_account)
+       OR NOT EXISTS(SELECT FROM ONLY kaname.service_accounts a WHERE a.id=ticket.service_actor AND a.enabled) THEN
+        RAISE EXCEPTION 'service invitation preimage changed' USING ERRCODE='P1034';
+    END IF;
+
+    challenge:=sha256(convert_to(jsonb_build_array('service-invitation-origin-v1',ticket.id,
+        ticket.recipient,ticket.original_account,ticket.service_actor,
+        ticket.runtime_oid,ticket.runtime_name,ticket.executor_oid,ticket.executor_name,
+        ticket.expires_at,proof)::text,'UTF8'));
+    UPDATE ONLY kaname.authority_invite_service_origin_ticket t
+    SET held_backend=pg_backend_pid(),held_transaction=pg_current_xact_id(),
+        held_proof=proof,digest=challenge WHERE t.id=ticket.id;
+    RETURN challenge;
+END;
+$challenge$;
+
+-- An upsert UPDATE never fires this witness. The caller cannot supply the
+-- observed row or modify the owner-managed ticket table.
+CREATE FUNCTION kaname._authority_invite_service_origin_insert_v1() RETURNS trigger
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $witness$
+BEGIN
+    IF TG_RELID<>'kaname.users'::regclass OR TG_OP<>'INSERT' OR TG_LEVEL<>'ROW'
+       OR TG_WHEN<>'AFTER' OR TG_NAME<>'zz_authority_invite_service_origin_insert' THEN
+        RAISE EXCEPTION 'service invitation insert trigger differs' USING ERRCODE='42501';
+    END IF;
+    IF NEW.invite_status='PENDING' AND NEW.invited_by IS NULL THEN
+        UPDATE ONLY kaname.authority_invite_service_origin_ticket t SET inserted_image=to_jsonb(NEW)
+        WHERE t.held_backend=pg_backend_pid() AND t.held_transaction=pg_current_xact_id_if_assigned()
+          AND (t.runtime_oid,t.runtime_name)=(session_user::regrole::oid,session_user)
+          AND (t.recipient,t.original_account)=(NEW.id,NEW.account_id)
+          AND t.inserted_image IS NULL;
+    END IF;
+    RETURN NULL;
+END;
+$witness$;
+
+CREATE FUNCTION kaname.authority_invite_service_origin_record_v1(p_ticket uuid,p_mac bytea) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $record$
+DECLARE
+    enrolled kaname.authority_account_create_executor%ROWTYPE;
+    ticket kaname.authority_invite_service_origin_ticket%ROWTYPE;
+    actual jsonb;
+    expected bytea;
+    attempt_xid xid;
+    difference integer:=0;
+    byte_index integer;
+BEGIN
+    SELECT e.* INTO enrolled FROM ONLY kaname.authority_account_create_executor e
+    WHERE e.singleton AND (e.runtime_oid,e.runtime_name)=(session_user::regrole::oid,session_user);
+    IF NOT FOUND OR current_setting('role')<>'none' OR pg_trigger_depth()<>0
+       OR octet_length(p_mac) IS DISTINCT FROM 32
+       OR kaname._authority_invite_service_origin_ready_v1(enrolled) IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'service invitation ticket is unavailable' USING ERRCODE='42501';
+    END IF;
+
+    SELECT t.* INTO ticket FROM ONLY kaname.authority_invite_service_origin_ticket t
+    WHERE t.id=p_ticket AND t.expires_at>clock_timestamp() AND t.inserted_image IS NOT NULL
+      AND t.held_backend=pg_backend_pid() AND t.held_transaction=pg_current_xact_id_if_assigned()
+      AND (t.runtime_oid,t.runtime_name,t.executor_oid,t.executor_name)
+           =(enrolled.runtime_oid,enrolled.runtime_name,enrolled.executor_oid,enrolled.executor_name);
+    IF NOT FOUND OR ticket.held_proof IS DISTINCT FROM kaname._authority_invite_service_origin_proof_v1() THEN
+        RAISE EXCEPTION 'service invitation ticket is unavailable' USING ERRCODE='42501';
+    END IF;
+
+    expected:=kaname._authority_personal_bootstrap_ticket_hmac_v1(ticket.secret_bytes,ticket.digest);
+    FOR byte_index IN 0..31 LOOP
+        difference:=difference | (get_byte(expected,byte_index) # get_byte(p_mac,byte_index));
+    END LOOP;
+    IF difference<>0 THEN
+        RAISE EXCEPTION 'service invitation ticket is unavailable' USING ERRCODE='42501';
+    END IF;
+
+    attempt_xid:=mod(ticket.held_transaction::text::numeric,4294967296)::text::xid;
+    SELECT to_jsonb(u) INTO actual FROM ONLY kaname.users u
+    WHERE u.id=ticket.recipient AND u.xmin=attempt_xid AND u.account_id=ticket.original_account
+      AND u.invite_status='PENDING' AND u.external_id='' AND u.invited_by IS NULL AND u.email_verified_at IS NULL;
+    IF actual IS DISTINCT FROM ticket.inserted_image
+       OR NOT EXISTS(SELECT FROM ONLY kaname.issued_user_ids u WHERE u.id=ticket.recipient AND u.xmin=attempt_xid)
+       OR NOT EXISTS(SELECT FROM ONLY kaname.memberships m WHERE m.user_id=ticket.recipient
+           AND m.account_id=ticket.original_account AND m.state='PENDING' AND m.invited_by IS NULL AND m.xmin=attempt_xid)
+       OR EXISTS(SELECT FROM ONLY kaname.memberships m WHERE m.user_id=ticket.recipient AND m.account_id<>ticket.original_account) THEN
+        RAISE EXCEPTION 'service invitation inserted image differs' USING ERRCODE='42501';
+    END IF;
+
+    INSERT INTO kaname.authority_invite_service_origin(recipient,original_account,service_actor)
+    VALUES(ticket.recipient,ticket.original_account,ticket.service_actor);
+    DELETE FROM ONLY kaname.authority_invite_service_origin_ticket t WHERE t.id=ticket.id;
+END;
+$record$;
+
+-- Verify custody before consuming a stored origin, including a negative result.
+-- Both catalog and row reads use the calling statement's snapshot.
+CREATE FUNCTION kaname._authority_invite_service_origin_read_v1(p_recipient text) RETURNS jsonb
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $read_origin$
+DECLARE origin jsonb;
+BEGIN
+    IF NOT EXISTS(SELECT FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE c.oid=to_regclass('kaname.authority_invite_service_origin')
+          AND n.nspname='kaname' AND n.nspowner=current_user::regrole AND c.relowner=current_user::regrole
+          AND c.relkind='r' AND c.relpersistence='p'
+          AND NOT (c.relrowsecurity OR c.relforcerowsecurity OR c.relhasrules OR c.relispartition)
+          AND NOT EXISTS(SELECT FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a
+              WHERE a.grantee<>c.relowner)
+          AND NOT EXISTS(SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attacl IS NOT NULL)) THEN
+        RAISE EXCEPTION 'service invitation origin storage differs' USING ERRCODE='42501';
+    END IF;
+    SELECT to_jsonb(o) INTO origin FROM ONLY kaname.authority_invite_service_origin o
+    WHERE o.recipient=p_recipient;
+    RETURN origin;
+END;
+$read_origin$;
+
+CREATE FUNCTION kaname.authority_invite_service_origin_matches_v1(p_recipient text,p_original_account text) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $matches$
+    SELECT CASE WHEN current_setting('role')='none'
+       AND EXISTS(SELECT FROM ONLY kaname.authority_account_create_executor e
+           JOIN ONLY kaname.authority_role_actor_login l ON l.singleton
+             AND (l.runtime_oid,l.runtime_name,l.role_oid,l.role_name)
+                =(e.runtime_oid,e.runtime_name,e.executor_oid,e.executor_name)
+           WHERE e.singleton AND (e.runtime_oid,e.runtime_name)=(session_user::regrole::oid,session_user))
+       THEN coalesce((kaname._authority_invite_service_origin_read_v1(p_recipient)->>'original_account')=p_original_account,false)
+       ELSE false END
+$matches$;
+-- +goose StatementEnd
+
+CREATE TRIGGER zz_authority_invite_service_origin_insert AFTER INSERT ON kaname.users
+    FOR EACH ROW EXECUTE FUNCTION kaname._authority_invite_service_origin_insert_v1();
+
+-- +goose StatementBegin
+CREATE FUNCTION kaname._authority_invite_service_origin_ready_v1(p_pair kaname.authority_account_create_executor) RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $ready$
+    SELECT (p_pair).singleton
+       AND kaname._authority_account_create_pair_v1((p_pair).runtime_oid,(p_pair).runtime_name::text,(p_pair).executor_oid)
+       AND EXISTS(SELECT FROM pg_catalog.pg_roles r WHERE (r.oid,r.rolname)=((p_pair).executor_oid,(p_pair).executor_name))
+       AND EXISTS(SELECT FROM kaname.authority_invite_phase_snapshot())
+       AND NOT has_any_column_privilege((p_pair).executor_oid,'kaname.users','INSERT,UPDATE')
+       AND NOT has_any_column_privilege((p_pair).executor_oid,'kaname.memberships','INSERT,UPDATE')
+       AND NOT has_table_privilege((p_pair).executor_oid,'kaname.users','DELETE,TRIGGER,TRUNCATE')
+       AND NOT has_table_privilege((p_pair).executor_oid,'kaname.memberships','DELETE,TRIGGER,TRUNCATE')
+       AND NOT EXISTS(SELECT FROM (VALUES
+           ('kaname.authority_invite_service_origin'::regclass,false),
+           ('kaname.authority_invite_service_origin_ticket'::regclass,true)
+       ) expected(relation,is_ticket) WHERE NOT EXISTS(SELECT FROM pg_catalog.pg_class c
+           WHERE c.oid=expected.relation AND c.relowner=current_user::regrole
+             AND c.relkind='r' AND c.relpersistence='p'
+             AND NOT(c.relrowsecurity OR c.relforcerowsecurity OR c.relhasrules OR c.relispartition)
+             AND NOT EXISTS(SELECT FROM pg_catalog.pg_inherits i WHERE c.oid IN (i.inhrelid,i.inhparent))
+             AND NOT EXISTS(SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid AND a.attacl IS NOT NULL)
+             AND NOT EXISTS(SELECT FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a WHERE a.grantee<>c.relowner)
+             AND NOT EXISTS(SELECT FROM pg_catalog.pg_trigger t WHERE t.tgrelid=c.oid AND NOT t.tgisinternal)
+             AND (NOT expected.is_ticket OR EXISTS(SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid=c.oid
+                 AND a.attname='secret_bytes' AND a.atttypid='bytea'::regtype AND a.attstattarget=0
+                 AND a.attnotnull AND NOT a.attisdropped))))
+       AND EXISTS(SELECT FROM pg_catalog.pg_constraint c
+           WHERE c.conname='authority_invite_service_origin_recipient_fk'
+             AND c.conrelid='kaname.authority_invite_service_origin'::regclass
+             AND c.confrelid='kaname.users'::regclass AND c.contype='f' AND c.convalidated
+             AND NOT(c.condeferrable OR c.condeferred) AND c.confdeltype='c'
+             AND c.conkey=ARRAY[1]::smallint[]
+             AND c.confkey=ARRAY[(SELECT a.attnum FROM pg_catalog.pg_attribute a
+                 WHERE a.attrelid=c.confrelid AND a.attname='id' AND NOT a.attisdropped)]
+             AND (SELECT count(*) FROM pg_catalog.pg_trigger t WHERE t.tgconstraint=c.oid
+                    AND t.tgisinternal AND t.tgenabled='O')=4)
+       AND EXISTS(SELECT FROM pg_catalog.pg_trigger t
+           WHERE t.tgrelid='kaname.users'::regclass AND t.tgname='zz_authority_invite_service_origin_insert'
+             AND t.tgfoid='kaname._authority_invite_service_origin_insert_v1()'::regprocedure AND t.tgtype=5
+             AND t.tgenabled='O' AND NOT(t.tgisinternal OR t.tgdeferrable OR t.tginitdeferred)
+             AND t.tgnargs=0 AND t.tgqual IS NULL AND t.tgconstraint=0)
+       AND NOT EXISTS(SELECT FROM (VALUES
+           ('_authority_invite_service_origin_proof_v1()','9493b40a1753e72f5632c9eebef42a34793b8ad45908633fe4b381ae80bfa179',false,'v','jsonb',false,'private'),
+           ('authority_invite_service_origin_issue_v1(text,text,text)','7547b0bc7f6aca03302e822437447db397090fb4afdb69b1ae4cab3537d30c17',true,'v','record',true,'seat'),
+           ('authority_invite_service_origin_challenge_v1(uuid)','f54adf978eefb85106893a8757720b0d3c6bca15ee911e539736d75e9082e5ef',true,'v','bytea',false,'runtime'),
+           ('_authority_invite_service_origin_insert_v1()','6a09d51e25d4425055ffc9f75fe7d362e1d7359d0d47bb0000039e5d6461253a',true,'v','trigger',false,'private'),
+           ('authority_invite_service_origin_record_v1(uuid,bytea)','a08839dd894920e1c7321b9141e7b105e429512e7d8c96e0143940960980c49c',true,'v','void',false,'runtime'),
+           ('_authority_invite_service_origin_read_v1(text)','afa3852f69da8dc98fcd34c2c532386e07a81825e019e987ee371c5763373725',false,'s','jsonb',false,'private'),
+           ('authority_invite_service_origin_matches_v1(text,text)','76b8e605dcb10aa981bf825914e10b8128e4dbff6e96afad739d34ebb2fd8990',true,'s','boolean',false,'runtime'),
+           ('_authority_personal_bootstrap_ticket_hmac_v1(bytea,bytea)','2cec0b10f5dedbaf99d4bc9dd876908a75a7d0def6853d627599fee92fb1c456',false,'i','bytea',false,'private')
+       ) expected(signature,digest,definer,volatility,ret,set_return,audience)
+       CROSS JOIN LATERAL (SELECT CASE expected.audience WHEN 'seat' THEN (p_pair).executor_oid
+           WHEN 'runtime' THEN (p_pair).runtime_oid ELSE current_user::regrole::oid END AS login) allowed
+       WHERE NOT EXISTS(SELECT FROM pg_catalog.pg_proc p
+           WHERE p.oid=to_regprocedure('kaname.'||expected.signature) AND p.proowner=current_user::regrole
+             AND p.prokind='f' AND p.prosecdef=expected.definer AND p.proparallel='u'
+             AND p.provolatile::text=expected.volatility AND p.prorettype=to_regtype(expected.ret)
+             AND p.proretset=expected.set_return AND NOT(p.proisstrict OR p.proleakproof)
+             AND p.pronargdefaults=0 AND p.provariadic=0 AND p.prosupport=0
+             AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+             AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=expected.digest
+             AND has_function_privilege(allowed.login,p.oid,'EXECUTE')
+             AND NOT EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                 WHERE a.grantee<>p.proowner AND (a.grantee<>allowed.login OR a.is_grantable OR a.privilege_type<>'EXECUTE'))))
+$ready$;
+
+CREATE FUNCTION kaname._authority_invite_service_origin_acl_v1(p_runtime name,p_seat name) RETURNS void
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $custody_acl$
+DECLARE
+    target record;
+    grantee record;
+BEGIN
+    PERFORM kaname.authority_protocol_require_owner();
+    PERFORM kaname.authority_protocol_require_drain();
+    FOR target IN SELECT c.oid::regclass AS rel,c.relowner,c.relacl
+        FROM pg_catalog.pg_class c
+        WHERE c.oid IN ('kaname.authority_invite_service_origin'::regclass,
+            'kaname.authority_invite_service_origin_ticket'::regclass)
+    LOOP
+        FOR grantee IN SELECT a.grantee,r.rolname
+            FROM aclexplode(coalesce(target.relacl,acldefault('r',target.relowner))) a
+            LEFT JOIN pg_catalog.pg_roles r ON r.oid=a.grantee WHERE a.grantee<>target.relowner
+        LOOP
+            EXECUTE format('REVOKE ALL ON TABLE %s FROM %s CASCADE',target.rel,
+                CASE WHEN grantee.grantee=0 THEN 'PUBLIC' ELSE quote_ident(grantee.rolname) END);
+        END LOOP;
+    END LOOP;
+    FOR target IN SELECT p.oid::regprocedure AS fn,p.proowner,p.proacl,expected.login
+        FROM (VALUES
+            ('kaname._authority_invite_service_origin_proof_v1()',NULL),
+            ('kaname._authority_invite_service_origin_insert_v1()',NULL),
+            ('kaname._authority_invite_service_origin_read_v1(text)',NULL),
+            ('kaname._authority_invite_service_origin_ready_v1(kaname.authority_account_create_executor)',NULL),
+            ('kaname._authority_invite_service_origin_acl_v1(name,name)',NULL),
+            ('kaname.authority_invite_service_origin_issue_v1(text,text,text)',p_seat),
+            ('kaname.authority_invite_service_origin_challenge_v1(uuid)',p_runtime),
+            ('kaname.authority_invite_service_origin_record_v1(uuid,bytea)',p_runtime),
+            ('kaname.authority_invite_service_origin_matches_v1(text,text)',p_runtime)
+        ) expected(signature,login)
+        JOIN pg_catalog.pg_proc p ON p.oid=to_regprocedure(expected.signature)
+    LOOP
+        FOR grantee IN SELECT a.grantee,r.rolname
+            FROM aclexplode(coalesce(target.proacl,acldefault('f',target.proowner))) a
+            LEFT JOIN pg_catalog.pg_roles r ON r.oid=a.grantee WHERE a.grantee<>target.proowner
+        LOOP
+            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s CASCADE',target.fn,
+                CASE WHEN grantee.grantee=0 THEN 'PUBLIC' ELSE quote_ident(grantee.rolname) END);
+        END LOOP;
+        IF target.login IS NOT NULL THEN
+            EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I',target.fn,target.login);
+        END IF;
+    END LOOP;
+END;
+$custody_acl$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $origin_acl_initial$
+DECLARE enrolled kaname.authority_account_create_executor%ROWTYPE;
+BEGIN
+    SELECT e.* INTO enrolled FROM ONLY kaname.authority_account_create_executor e
+    WHERE e.singleton AND kaname._authority_account_create_pair_v1(e.runtime_oid,e.runtime_name::text,e.executor_oid)
+      AND has_function_privilege(e.executor_oid,'kaname.authority_personal_bootstrap_ticket_issue_v1(text,text)','EXECUTE');
+    PERFORM kaname._authority_invite_service_origin_acl_v1(enrolled.runtime_name,enrolled.executor_name);
+END;
+$origin_acl_initial$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $origin_repins$
+DECLARE
+    item record; edit jsonb; fn regprocedure; original text; replacement text; definition text; marker text;
+BEGIN
+    IF kaname._authority_full_contract_storage_v3() IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'service invitation predecessor storage differs' USING ERRCODE='55000';
+    END IF;
+    FOR item IN SELECT * FROM (VALUES
+        ('authority_personal_bootstrap_prepare_v1(uuid,text,jsonb,text)',
+         '0eae7a48dac3afb07a05160505ebb007e71cf475a0fb4d4b4ba632fd0c3e3965',
+         '1a7e84f0586bade5d029731386ea3ddbeba664b9a4b5735036c68a9b1dd49188',
+         $edits$[["    old_user jsonb; old_members jsonb;","    old_user jsonb; old_origin jsonb; old_members jsonb;"],["    IF p_branch='fresh' THEN\n        IF p_intent","    old_origin:=kaname._authority_invite_service_origin_read_v1(uid);\n    IF p_branch='fresh' THEN\n        IF old_origin IS NOT NULL OR p_intent"],["            AND u.invite_status='PENDING' AND u.external_id='' AND u.invited_by IS NOT NULL","            AND u.invite_status='PENDING' AND u.external_id=''\n            AND (u.invited_by IS NOT NULL OR (old_origin->>'original_account')=u.account_id)"],["        code_row jsonb,credential_expiry timestamptz,phase text NOT NULL,decision_at timestamptz,digest bytea","        code_row jsonb,credential_expiry timestamptz,phase text NOT NULL,decision_at timestamptz,digest bytea,old_origin jsonb"],["'prepared',NULL,NULL);","'prepared',NULL,NULL,old_origin);"]]$edits$::jsonb),
+        ('_authority_personal_bootstrap_deferred_v1()',
+         '02bc79586deac93048ca3dea48069e8982dff141b45bd70db6ceb6b984f5b86c',
+         '5c364d12be9e9cb92d8c1c0e506e4d958691cae4647472f537bbdec35fae8e4b',
+         $edits$[["    u jsonb; m jsonb; code_row jsonb;","    u jsonb; m jsonb; code_row jsonb; service_origin jsonb;"],["    PERFORM kaname._authority_personal_bootstrap_complete_v1(i);","    PERFORM kaname._authority_personal_bootstrap_complete_v1(i);\n    service_origin:=kaname._authority_invite_service_origin_read_v1(i->>'UserID');\n    IF service_origin IS DISTINCT FROM nullif(held->'old_origin','null'::jsonb) THEN\n        RAISE EXCEPTION 'personal invitation origin changed' USING ERRCODE='42501';\n    END IF;"]]$edits$::jsonb),
+        ('authority_personal_bootstrap_ready_v1()',
+         'a06e60c9feddbdeafaa9ac1ba4561055030e376966ec843d8d48193a2a655faa',
+         '40349832220541d5fb562442d4a2f3a7ebb61c934dd4fd1b7210c5a98a093240',
+         $edits$[["0eae7a48dac3afb07a05160505ebb007e71cf475a0fb4d4b4ba632fd0c3e3965","1a7e84f0586bade5d029731386ea3ddbeba664b9a4b5735036c68a9b1dd49188"],["02bc79586deac93048ca3dea48069e8982dff141b45bd70db6ceb6b984f5b86c","5c364d12be9e9cb92d8c1c0e506e4d958691cae4647472f537bbdec35fae8e4b"],["           ('_authority_personal_bootstrap_ticket_hmac_v1(bytea,bytea)',","           ('_authority_invite_service_origin_read_v1(text)', 'afa3852f69da8dc98fcd34c2c532386e07a81825e019e987ee371c5763373725', 'plpgsql', 's', 'jsonb', false, false, 1, 'private', NULL),\n           ('_authority_invite_service_origin_ready_v1(kaname.authority_account_create_executor)', '414b6cbaf9d263239f47e8c91fbe63597c5b0c33bc375b8281b6f3115cbe7186', 'sql', 's', 'boolean', false, false, 1, 'private', NULL),\n           ('_authority_personal_bootstrap_ticket_hmac_v1(bytea,bytea)',"]]$edits$::jsonb),
+        ('authority_account_create_install_v1(regrole,regrole)',
+         '733dbd2cfd0fa7c082dc055f4f926ee4874279b84365ea6712e65f085b55fe5e',
+         'ee20b5b292f3dd920db62402cc8633d93554d866c47aaa6167a3c3df6c06c346',
+         $edits$[["    END LOOP;\nEND;","    END LOOP;\n    PERFORM kaname._authority_invite_service_origin_acl_v1(runtime_name,seat);\nEND;"]]$edits$::jsonb),
+        ('authority_account_create_ready_v1(oid,text)',
+         'fb5c0d5c2c45147181bb11447dc616c262d0bcd6fafeb56c2faffff349aadd17',
+         '83d1c0d65d81acf75f56555679e338f265af0a097a5f27ae9c7e9942265794d4',
+         $edits$[["733dbd2cfd0fa7c082dc055f4f926ee4874279b84365ea6712e65f085b55fe5e","ee20b5b292f3dd920db62402cc8633d93554d866c47aaa6167a3c3df6c06c346"]]$edits$::jsonb),
+        ('authority_role_actor_grant_v1(regrole)',
+         '1d6709c1b413a4612286b8a1b22141d91264e4a1bd93533c1607593e03110a37',
+         '7451acdc3948866a649c6b99b7d01c33b8b5da3954a0625c3c758811b79fa5c1',
+         $edits$[["DECLARE role_name name;item record;signature text;owner_oid oid:=current_user::regrole::oid;","DECLARE role_name name;item record;signature text;owner_oid oid:=current_user::regrole::oid;\n enrolled kaname.authority_account_create_executor%ROWTYPE;"],[" -- PUBLIC или изменённый default grant не должен открыть private storage/core."," -- The finite profile reset removed the prior direct issuer grant.\n SELECT e.* INTO enrolled FROM ONLY kaname.authority_account_create_executor e\n WHERE e.singleton AND (e.executor_oid,e.executor_name)=(p_role::oid,role_name)\n   AND kaname._authority_account_create_pair_v1(e.runtime_oid,e.runtime_name::text,e.executor_oid);\n IF FOUND THEN\n  PERFORM kaname._authority_invite_service_origin_acl_v1(enrolled.runtime_name,enrolled.executor_name);\n END IF;\n -- PUBLIC или изменённый default grant не должен открыть private storage/core."]]$edits$::jsonb),
+        ('_authority_project_create_gen1_dependencies_v1(oid)',
+         '532c35dcc25182276ab68e83c8433b0cfbdc2198cd97b8aa95aaadfc8dca7001',
+         'ff96e1661798525e2bb37430ee3c414e974f349929383b518ad5417a40151d26',
+         $edits$[["a06e60c9feddbdeafaa9ac1ba4561055030e376966ec843d8d48193a2a655faa","40349832220541d5fb562442d4a2f3a7ebb61c934dd4fd1b7210c5a98a093240"],["fb5c0d5c2c45147181bb11447dc616c262d0bcd6fafeb56c2faffff349aadd17","83d1c0d65d81acf75f56555679e338f265af0a097a5f27ae9c7e9942265794d4"]]$edits$::jsonb),
+        ('authority_project_create_gen1_ready_v1(oid,text)',
+         'c13c805f5d88c66a69e13f3408cea37f64a4aeb7cb782b47f29123925c2d334a',
+         '724af29de88db286d5784027160d30d04a3cad184760b270e1517f782d53e9ff',
+         $edits$[["532c35dcc25182276ab68e83c8433b0cfbdc2198cd97b8aa95aaadfc8dca7001","ff96e1661798525e2bb37430ee3c414e974f349929383b518ad5417a40151d26"]]$edits$::jsonb),
+        ('_authority_crud_storage_v3()',
+         '2ab324b1dcfffbdc080ea318ef3df55570af197cc087ee486c5026525abcc467',
+         'aef2dcdf18981ebd78b9c0a7466af17ee43a251ea7c16eb7d52516d089d55ad4',
+         $edits$[["733dbd2cfd0fa7c082dc055f4f926ee4874279b84365ea6712e65f085b55fe5e","ee20b5b292f3dd920db62402cc8633d93554d866c47aaa6167a3c3df6c06c346"],["1d6709c1b413a4612286b8a1b22141d91264e4a1bd93533c1607593e03110a37","7451acdc3948866a649c6b99b7d01c33b8b5da3954a0625c3c758811b79fa5c1"]]$edits$::jsonb),
+        ('_authority_full_contract_storage_v3()',
+         '4d2b7b9eb6d173dc0adc7a623c929c939efa724bad67b075f2c522e96db00f2b',
+         '508f55b8e3f1ea7e7597b3d265a62f7010d6ade5930089ab53d437d45ec6ca66',
+         $edits$[["2ab324b1dcfffbdc080ea318ef3df55570af197cc087ee486c5026525abcc467","aef2dcdf18981ebd78b9c0a7466af17ee43a251ea7c16eb7d52516d089d55ad4"]]$edits$::jsonb),
+        ('authority_metadata_service_account_access_label_ready_v1()',
+         'b93172698d04cb09e9bf19f74837bcf87fd2f42015657bce734d299e5089a13c',
+         '39dfc2fd81453f05231851da44c6d5f9f8e26e906727fdef3bdabd350493bdc8',
+         $edits$[["2ab324b1dcfffbdc080ea318ef3df55570af197cc087ee486c5026525abcc467","aef2dcdf18981ebd78b9c0a7466af17ee43a251ea7c16eb7d52516d089d55ad4"],["4d2b7b9eb6d173dc0adc7a623c929c939efa724bad67b075f2c522e96db00f2b","508f55b8e3f1ea7e7597b3d265a62f7010d6ade5930089ab53d437d45ec6ca66"]]$edits$::jsonb),
+        ('_authority_metadata_user_exports_v1(oid,boolean)',
+         '2b35d95648cba83180ca794303de9709df1854062cdcc8941862dfab6a0896b6',
+         '93f411b3aa7651e4d4f33b80b1a2bba88fd83c2b482e869b63c4a66725566e2d',
+         $edits$[["4d2b7b9eb6d173dc0adc7a623c929c939efa724bad67b075f2c522e96db00f2b","508f55b8e3f1ea7e7597b3d265a62f7010d6ade5930089ab53d437d45ec6ca66"]]$edits$::jsonb),
+        ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         'ebcc0a59e5c89a8981d14c63f13b4d99c024c123b2272025a3c1a9de920887d8',
+         '904370160132bf5dbca6784b106904082fd2d36b3bb5e707472939fde86fe607',
+         $edits$[["2b35d95648cba83180ca794303de9709df1854062cdcc8941862dfab6a0896b6","93f411b3aa7651e4d4f33b80b1a2bba88fd83c2b482e869b63c4a66725566e2d"]]$edits$::jsonb)
+    ) expected(signature,before_hash,after_hash,edits) LOOP
+        fn:=to_regprocedure('kaname.'||item.signature);
+        SELECT p.prosrc,pg_get_functiondef(p.oid) INTO STRICT original,definition
+        FROM pg_catalog.pg_proc p WHERE p.oid=fn AND p.proowner=current_user::regrole;
+        IF encode(sha256(convert_to(original,'UTF8')),'hex') IS DISTINCT FROM item.before_hash THEN
+            RAISE EXCEPTION 'service invitation predecessor differs: %',fn USING ERRCODE='55000';
+        END IF;
+        replacement:=original;
+        FOR edit IN SELECT value FROM jsonb_array_elements(item.edits) LOOP
+            IF length(edit->>0)=0 OR length(replacement)-length(replace(replacement,edit->>0,''))<>length(edit->>0) THEN
+                RAISE EXCEPTION 'service invitation replacement is ambiguous: %',fn USING ERRCODE='55000';
+            END IF;
+            replacement:=replace(replacement,edit->>0,edit->>1);
+        END LOOP;
+        marker:=substring(left(definition,strpos(definition,original)-1) FROM '([$][[:alnum:]_]*[$])$');
+        IF marker IS NULL OR strpos(definition,marker||original||marker)=0
+           OR encode(sha256(convert_to(replacement,'UTF8')),'hex') IS DISTINCT FROM item.after_hash THEN
+            RAISE EXCEPTION 'service invitation replacement differs: %',fn USING ERRCODE='55000';
+        END IF;
+        EXECUTE replace(definition,marker||original||marker,quote_literal(replacement));
+        IF (SELECT encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') FROM pg_catalog.pg_proc p WHERE p.oid=fn)
+            IS DISTINCT FROM item.after_hash THEN
+            RAISE EXCEPTION 'service invitation installed body differs: %',fn USING ERRCODE='55000';
+        END IF;
+    END LOOP;
+    IF kaname._authority_full_contract_storage_v3() IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'service invitation writer storage differs' USING ERRCODE='55000';
+    END IF;
+END;
+$origin_repins$;
+-- +goose StatementEnd
+
+SELECT pg_catalog.set_config('lock_timeout',
+    pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);
+
 -- #1043 end source sections
 -- The rename still counts every inspected location. An empty candidate set
 -- needs no UPDATE. A nonempty candidate set retains every installed guard.
@@ -78428,6 +78911,129 @@ REVOKE ALL ON FUNCTION pg_temp.kaname_registry_delivery_require_drain() FROM PUB
 
 SELECT pg_catalog.set_config('lock_timeout',
     pg_catalog.current_setting('kaname.registry_delivery_original_lock_timeout'), true);
+
+
+-- #1043 service invitation origin
+SELECT pg_temp.kaname_registry_delivery_require_drain();
+SELECT kaname.authority_protocol_require_owner();
+
+-- A recorded origin is still needed to redeem or renew this invitation.
+-- Keep it through a failed downgrade rather than silently erase provenance.
+-- +goose StatementBegin
+DO $origin_downgrade$
+BEGIN
+    IF EXISTS(SELECT FROM ONLY kaname.authority_invite_service_origin) THEN
+        RAISE EXCEPTION 'service invitation origins prevent downgrade' USING ERRCODE='55000';
+    END IF;
+END;
+$origin_downgrade$;
+-- +goose StatementEnd
+
+-- +goose StatementBegin
+DO $origin_repins$
+DECLARE
+    item record; edit jsonb; fn regprocedure; original text; replacement text; definition text; marker text;
+BEGIN
+    IF kaname._authority_full_contract_storage_v3() IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'service invitation predecessor storage differs' USING ERRCODE='55000';
+    END IF;
+    FOR item IN SELECT * FROM (VALUES
+        ('authority_metadata_user_install_v1(regrole,regrole,boolean)',
+         '904370160132bf5dbca6784b106904082fd2d36b3bb5e707472939fde86fe607',
+         'ebcc0a59e5c89a8981d14c63f13b4d99c024c123b2272025a3c1a9de920887d8',
+         $edits$[["93f411b3aa7651e4d4f33b80b1a2bba88fd83c2b482e869b63c4a66725566e2d","2b35d95648cba83180ca794303de9709df1854062cdcc8941862dfab6a0896b6"]]$edits$::jsonb),
+        ('_authority_metadata_user_exports_v1(oid,boolean)',
+         '93f411b3aa7651e4d4f33b80b1a2bba88fd83c2b482e869b63c4a66725566e2d',
+         '2b35d95648cba83180ca794303de9709df1854062cdcc8941862dfab6a0896b6',
+         $edits$[["508f55b8e3f1ea7e7597b3d265a62f7010d6ade5930089ab53d437d45ec6ca66","4d2b7b9eb6d173dc0adc7a623c929c939efa724bad67b075f2c522e96db00f2b"]]$edits$::jsonb),
+        ('authority_metadata_service_account_access_label_ready_v1()',
+         '39dfc2fd81453f05231851da44c6d5f9f8e26e906727fdef3bdabd350493bdc8',
+         'b93172698d04cb09e9bf19f74837bcf87fd2f42015657bce734d299e5089a13c',
+         $edits$[["508f55b8e3f1ea7e7597b3d265a62f7010d6ade5930089ab53d437d45ec6ca66","4d2b7b9eb6d173dc0adc7a623c929c939efa724bad67b075f2c522e96db00f2b"],["aef2dcdf18981ebd78b9c0a7466af17ee43a251ea7c16eb7d52516d089d55ad4","2ab324b1dcfffbdc080ea318ef3df55570af197cc087ee486c5026525abcc467"]]$edits$::jsonb),
+        ('_authority_full_contract_storage_v3()',
+         '508f55b8e3f1ea7e7597b3d265a62f7010d6ade5930089ab53d437d45ec6ca66',
+         '4d2b7b9eb6d173dc0adc7a623c929c939efa724bad67b075f2c522e96db00f2b',
+         $edits$[["aef2dcdf18981ebd78b9c0a7466af17ee43a251ea7c16eb7d52516d089d55ad4","2ab324b1dcfffbdc080ea318ef3df55570af197cc087ee486c5026525abcc467"]]$edits$::jsonb),
+        ('_authority_crud_storage_v3()',
+         'aef2dcdf18981ebd78b9c0a7466af17ee43a251ea7c16eb7d52516d089d55ad4',
+         '2ab324b1dcfffbdc080ea318ef3df55570af197cc087ee486c5026525abcc467',
+         $edits$[["7451acdc3948866a649c6b99b7d01c33b8b5da3954a0625c3c758811b79fa5c1","1d6709c1b413a4612286b8a1b22141d91264e4a1bd93533c1607593e03110a37"],["ee20b5b292f3dd920db62402cc8633d93554d866c47aaa6167a3c3df6c06c346","733dbd2cfd0fa7c082dc055f4f926ee4874279b84365ea6712e65f085b55fe5e"]]$edits$::jsonb),
+        ('authority_project_create_gen1_ready_v1(oid,text)',
+         '724af29de88db286d5784027160d30d04a3cad184760b270e1517f782d53e9ff',
+         'c13c805f5d88c66a69e13f3408cea37f64a4aeb7cb782b47f29123925c2d334a',
+         $edits$[["ff96e1661798525e2bb37430ee3c414e974f349929383b518ad5417a40151d26","532c35dcc25182276ab68e83c8433b0cfbdc2198cd97b8aa95aaadfc8dca7001"]]$edits$::jsonb),
+        ('_authority_project_create_gen1_dependencies_v1(oid)',
+         'ff96e1661798525e2bb37430ee3c414e974f349929383b518ad5417a40151d26',
+         '532c35dcc25182276ab68e83c8433b0cfbdc2198cd97b8aa95aaadfc8dca7001',
+         $edits$[["83d1c0d65d81acf75f56555679e338f265af0a097a5f27ae9c7e9942265794d4","fb5c0d5c2c45147181bb11447dc616c262d0bcd6fafeb56c2faffff349aadd17"],["40349832220541d5fb562442d4a2f3a7ebb61c934dd4fd1b7210c5a98a093240","a06e60c9feddbdeafaa9ac1ba4561055030e376966ec843d8d48193a2a655faa"]]$edits$::jsonb),
+        ('authority_role_actor_grant_v1(regrole)',
+         '7451acdc3948866a649c6b99b7d01c33b8b5da3954a0625c3c758811b79fa5c1',
+         '1d6709c1b413a4612286b8a1b22141d91264e4a1bd93533c1607593e03110a37',
+         $edits$[[" -- The finite profile reset removed the prior direct issuer grant.\n SELECT e.* INTO enrolled FROM ONLY kaname.authority_account_create_executor e\n WHERE e.singleton AND (e.executor_oid,e.executor_name)=(p_role::oid,role_name)\n   AND kaname._authority_account_create_pair_v1(e.runtime_oid,e.runtime_name::text,e.executor_oid);\n IF FOUND THEN\n  PERFORM kaname._authority_invite_service_origin_acl_v1(enrolled.runtime_name,enrolled.executor_name);\n END IF;\n -- PUBLIC или изменённый default grant не должен открыть private storage/core."," -- PUBLIC или изменённый default grant не должен открыть private storage/core."],["DECLARE role_name name;item record;signature text;owner_oid oid:=current_user::regrole::oid;\n enrolled kaname.authority_account_create_executor%ROWTYPE;","DECLARE role_name name;item record;signature text;owner_oid oid:=current_user::regrole::oid;"]]$edits$::jsonb),
+        ('authority_account_create_ready_v1(oid,text)',
+         '83d1c0d65d81acf75f56555679e338f265af0a097a5f27ae9c7e9942265794d4',
+         'fb5c0d5c2c45147181bb11447dc616c262d0bcd6fafeb56c2faffff349aadd17',
+         $edits$[["ee20b5b292f3dd920db62402cc8633d93554d866c47aaa6167a3c3df6c06c346","733dbd2cfd0fa7c082dc055f4f926ee4874279b84365ea6712e65f085b55fe5e"]]$edits$::jsonb),
+        ('authority_account_create_install_v1(regrole,regrole)',
+         'ee20b5b292f3dd920db62402cc8633d93554d866c47aaa6167a3c3df6c06c346',
+         '733dbd2cfd0fa7c082dc055f4f926ee4874279b84365ea6712e65f085b55fe5e',
+         $edits$[["    END LOOP;\n    PERFORM kaname._authority_invite_service_origin_acl_v1(runtime_name,seat);\nEND;","    END LOOP;\nEND;"]]$edits$::jsonb),
+        ('authority_personal_bootstrap_ready_v1()',
+         '40349832220541d5fb562442d4a2f3a7ebb61c934dd4fd1b7210c5a98a093240',
+         'a06e60c9feddbdeafaa9ac1ba4561055030e376966ec843d8d48193a2a655faa',
+         $edits$[["           ('_authority_invite_service_origin_read_v1(text)', 'afa3852f69da8dc98fcd34c2c532386e07a81825e019e987ee371c5763373725', 'plpgsql', 's', 'jsonb', false, false, 1, 'private', NULL),\n           ('_authority_invite_service_origin_ready_v1(kaname.authority_account_create_executor)', '414b6cbaf9d263239f47e8c91fbe63597c5b0c33bc375b8281b6f3115cbe7186', 'sql', 's', 'boolean', false, false, 1, 'private', NULL),\n           ('_authority_personal_bootstrap_ticket_hmac_v1(bytea,bytea)',","           ('_authority_personal_bootstrap_ticket_hmac_v1(bytea,bytea)',"],["5c364d12be9e9cb92d8c1c0e506e4d958691cae4647472f537bbdec35fae8e4b","02bc79586deac93048ca3dea48069e8982dff141b45bd70db6ceb6b984f5b86c"],["1a7e84f0586bade5d029731386ea3ddbeba664b9a4b5735036c68a9b1dd49188","0eae7a48dac3afb07a05160505ebb007e71cf475a0fb4d4b4ba632fd0c3e3965"]]$edits$::jsonb),
+        ('_authority_personal_bootstrap_deferred_v1()',
+         '5c364d12be9e9cb92d8c1c0e506e4d958691cae4647472f537bbdec35fae8e4b',
+         '02bc79586deac93048ca3dea48069e8982dff141b45bd70db6ceb6b984f5b86c',
+         $edits$[["    PERFORM kaname._authority_personal_bootstrap_complete_v1(i);\n    service_origin:=kaname._authority_invite_service_origin_read_v1(i->>'UserID');\n    IF service_origin IS DISTINCT FROM nullif(held->'old_origin','null'::jsonb) THEN\n        RAISE EXCEPTION 'personal invitation origin changed' USING ERRCODE='42501';\n    END IF;","    PERFORM kaname._authority_personal_bootstrap_complete_v1(i);"],["    u jsonb; m jsonb; code_row jsonb; service_origin jsonb;","    u jsonb; m jsonb; code_row jsonb;"]]$edits$::jsonb),
+        ('authority_personal_bootstrap_prepare_v1(uuid,text,jsonb,text)',
+         '1a7e84f0586bade5d029731386ea3ddbeba664b9a4b5735036c68a9b1dd49188',
+         '0eae7a48dac3afb07a05160505ebb007e71cf475a0fb4d4b4ba632fd0c3e3965',
+         $edits$[["'prepared',NULL,NULL,old_origin);","'prepared',NULL,NULL);"],["        code_row jsonb,credential_expiry timestamptz,phase text NOT NULL,decision_at timestamptz,digest bytea,old_origin jsonb","        code_row jsonb,credential_expiry timestamptz,phase text NOT NULL,decision_at timestamptz,digest bytea"],["            AND u.invite_status='PENDING' AND u.external_id=''\n            AND (u.invited_by IS NOT NULL OR (old_origin->>'original_account')=u.account_id)","            AND u.invite_status='PENDING' AND u.external_id='' AND u.invited_by IS NOT NULL"],["    old_origin:=kaname._authority_invite_service_origin_read_v1(uid);\n    IF p_branch='fresh' THEN\n        IF old_origin IS NOT NULL OR p_intent","    IF p_branch='fresh' THEN\n        IF p_intent"],["    old_user jsonb; old_origin jsonb; old_members jsonb;","    old_user jsonb; old_members jsonb;"]]$edits$::jsonb)
+    ) expected(signature,before_hash,after_hash,edits) LOOP
+        fn:=to_regprocedure('kaname.'||item.signature);
+        SELECT p.prosrc,pg_get_functiondef(p.oid) INTO STRICT original,definition
+        FROM pg_catalog.pg_proc p WHERE p.oid=fn AND p.proowner=current_user::regrole;
+        IF encode(sha256(convert_to(original,'UTF8')),'hex') IS DISTINCT FROM item.before_hash THEN
+            RAISE EXCEPTION 'service invitation predecessor differs: %',fn USING ERRCODE='55000';
+        END IF;
+        replacement:=original;
+        FOR edit IN SELECT value FROM jsonb_array_elements(item.edits) LOOP
+            IF length(edit->>0)=0 OR length(replacement)-length(replace(replacement,edit->>0,''))<>length(edit->>0) THEN
+                RAISE EXCEPTION 'service invitation replacement is ambiguous: %',fn USING ERRCODE='55000';
+            END IF;
+            replacement:=replace(replacement,edit->>0,edit->>1);
+        END LOOP;
+        marker:=substring(left(definition,strpos(definition,original)-1) FROM '([$][[:alnum:]_]*[$])$');
+        IF marker IS NULL OR strpos(definition,marker||original||marker)=0
+           OR encode(sha256(convert_to(replacement,'UTF8')),'hex') IS DISTINCT FROM item.after_hash THEN
+            RAISE EXCEPTION 'service invitation replacement differs: %',fn USING ERRCODE='55000';
+        END IF;
+        EXECUTE replace(definition,marker||original||marker,quote_literal(replacement));
+        IF (SELECT encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') FROM pg_catalog.pg_proc p WHERE p.oid=fn)
+            IS DISTINCT FROM item.after_hash THEN
+            RAISE EXCEPTION 'service invitation installed body differs: %',fn USING ERRCODE='55000';
+        END IF;
+    END LOOP;
+    IF kaname._authority_full_contract_storage_v3() IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'service invitation writer storage differs' USING ERRCODE='55000';
+    END IF;
+END;
+$origin_repins$;
+-- +goose StatementEnd
+
+DROP TRIGGER zz_authority_invite_service_origin_insert ON kaname.users;
+DROP FUNCTION kaname._authority_invite_service_origin_acl_v1(name,name);
+DROP FUNCTION kaname._authority_invite_service_origin_ready_v1(kaname.authority_account_create_executor);
+DROP FUNCTION kaname.authority_invite_service_origin_matches_v1(text,text);
+DROP FUNCTION kaname._authority_invite_service_origin_read_v1(text);
+DROP FUNCTION kaname.authority_invite_service_origin_record_v1(uuid,bytea);
+DROP FUNCTION kaname._authority_invite_service_origin_insert_v1();
+DROP FUNCTION kaname.authority_invite_service_origin_challenge_v1(uuid);
+DROP FUNCTION kaname.authority_invite_service_origin_issue_v1(text,text,text);
+DROP FUNCTION kaname._authority_invite_service_origin_proof_v1();
+DROP TABLE kaname.authority_invite_service_origin_ticket;
+DROP TABLE kaname.authority_invite_service_origin;
 
 -- #1043 module seed origin seals
 SELECT kaname.authority_protocol_require_owner();

@@ -224,12 +224,14 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			for _, scenario := range []struct {
 				name                  string
+				serviceInvitation     bool
 				accountReader         bool
 				ownerBinding          bool
 				changedHolder         bool
 				materializePriorOwner bool
 			}{
 				{name: "own-bootstrap"},
+				{name: "service-issued-invite", serviceInvitation: true},
 				{name: "third-party-account-reader", accountReader: true},
 				{name: "held-previous-account-owner-binding", ownerBinding: true},
 				{name: "materialized-previous-account-owner", ownerBinding: true, materializePriorOwner: true},
@@ -237,10 +239,20 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 			} {
 				t.Run(scenario.name, func(t *testing.T) {
 					pending := make(map[string]domain.User)
+					origins := make(map[string]string)
+					var serviceActor domain.Subject
 					var priorOwner, otherHolder string
 					var priorBinding domain.AccessBindingID
 					w, seat, _ := personalBootstrapTestRig(t, phase, scenario.accountReader, func(r protocolRig, repo *kanamepg.Repository) {
 						account, inviter := r.a, bindingPublicOwner(t, r)
+						if scenario.serviceInvitation {
+							fixture := inviteDecisionFixture{r: r, actor: inviter}
+							admin := grantInviteAccountAdmin(t, fixture)
+							serviceActor = seedServiceInviteOriginActor(t, r, bindingRow(t, r, admin).RoleID)
+							fixture.actor = string(serviceActor.ID)
+							seedInviteAccountHierarchy(t, fixture)
+							return
+						}
 						if scenario.ownerBinding {
 							previous, binding := sevenCRUDSeedAccount(t, r, "personal-inviter")
 							account, inviter = string(previous.ID), string(previous.OwnerUserID)
@@ -274,6 +286,24 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 						require.NoError(t, seed.Commit(r.ctx))
 					})
 					r := w.r
+					if scenario.serviceInvitation {
+						uc, ops := serviceInviteOriginUseCase(t, r, seat)
+						ctx := serviceInviteActorContext(r.ctx, serviceActor)
+						for _, lane := range []string{"verification", "recovery"} {
+							email := domain.Email("bootstrap-service-" + lane + "@example.invalid")
+							op, err := uc.Execute(ctx, userapp.InviteUserInput{AccountID: domain.AccountID(r.a), Email: email})
+							require.NoError(t, err)
+							require.NotNil(t, op)
+							done := awaitDelegatedOperation(t, r.ctx, ops, op.ID)
+							require.Nil(t, done.Error)
+							var user domain.User
+							require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id,account_id,email
+ FROM ONLY kaname.users WHERE email=$1 AND invite_status='PENDING' AND invited_by IS NULL`,
+								email).Scan(&user.ID, &user.AccountID, &user.Email))
+							pending[lane] = user
+							origins[lane] = serviceInviteOriginRow(t, r, user.ID, serviceActor)
+						}
+					}
 					participant := personalBootstrapAdmission(t, r, seat)
 					registrationStore := kanamepg.NewRegistrationStore(r.runtime).WithHumanAdmissionParticipant(participant)
 					registrar, hasher, rule := admissionRegistrar(t, r, regStore{inner: registrationStore})
@@ -377,6 +407,9 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 							}
 							require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.users
 								WHERE id=$1 AND account_id=$2 AND invite_status='ACTIVE' AND email_verified_at IS NOT NULL`, user.ID, user.AccountID))
+							if scenario.serviceInvitation {
+								require.Equal(t, origins[lane], serviceInviteOriginRow(t, r, user.ID, serviceActor))
+							}
 							var account string
 							require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM kaname.accounts WHERE owner_user_id=$1`, user.ID).Scan(&account))
 							require.NotEqual(t, string(user.AccountID), account)

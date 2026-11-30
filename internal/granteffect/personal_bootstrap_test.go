@@ -36,7 +36,7 @@ func TestPersonalBootstrapFreshPointers(t *testing.T) {
 	b := personalBootstrapBundle(t)
 	a := personalBootstrapAccount()
 	user := domain.User{ID: a.OwnerUserID, AccountID: a.ID, InviteStatus: domain.InviteStatusActive}
-	image, err := b.PreparePersonalBootstrap(user, false, false, nil, a, "prj-new", "acb-owner", "acb-admin")
+	image, err := b.PreparePersonalBootstrap(user, false, false, false, nil, a, "prj-new", "acb-owner", "acb-admin")
 	require.NoError(t, err)
 	reader := personalBootstrapHolder("usr-reader")
 	direct := Direct{SourceID: "cluster-source", ObjectType: "cluster", ObjectID: domain.ClusterSingletonID, Relation: "system_admin", Recipient: reader}
@@ -89,7 +89,7 @@ func TestPersonalBootstrapInvitationPreservesNativeScopeAndAddsModelPointer(t *t
 	}
 	u := domain.User{ID: a.OwnerUserID, AccountID: old[0].ID, InvitedBy: "usr-inviter", InviteStatus: domain.InviteStatusPending,
 		Labels: domain.Labels{"team": "blue"}, AccessLabels: domain.Labels{}}
-	image, err := b.PreparePersonalBootstrap(u, true, false, old, a, "prj-new", "acb-owner", "acb-admin")
+	image, err := b.PreparePersonalBootstrap(u, true, false, false, old, a, "prj-new", "acb-owner", "acb-admin")
 	require.NoError(t, err)
 	u.Labels["team"] = "red"
 	src := binding(domain.Rule{Module: "iam", Resources: []string{"user"}, Verbs: []string{"get"}, MatchLabels: map[string]string{"team": "blue"}})
@@ -140,13 +140,20 @@ func TestPersonalBootstrapInvalidImage(t *testing.T) {
 	primary := domain.Account{ID: "acc-primary", Labels: domain.Labels{}, AccessLabels: domain.Labels{}}
 	u := domain.User{ID: a.OwnerUserID, AccountID: primary.ID, InvitedBy: "usr-inviter", InviteStatus: domain.InviteStatusPending, Labels: domain.Labels{}, AccessLabels: domain.Labels{}}
 	for _, previous := range [][]domain.Account{nil, {}, {primary, primary}, {primary, a}} {
-		_, err := b.PreparePersonalBootstrap(u, true, false, previous, a, "prj-new", "acb-owner", "acb-admin")
+		_, err := b.PreparePersonalBootstrap(u, true, false, false, previous, a, "prj-new", "acb-owner", "acb-admin")
 		require.Error(t, err)
 	}
-	_, err := b.PreparePersonalBootstrap(u, true, false, []domain.Account{primary}, a, "prj-new", "acb-owner", "acb-owner")
+	_, err := b.PreparePersonalBootstrap(u, true, false, false, []domain.Account{primary}, a, "prj-new", "acb-owner", "acb-owner")
 	require.Error(t, err)
+	_, err = b.PreparePersonalBootstrap(u, true, false, true, []domain.Account{primary}, a, "prj-new", "acb-owner", "acb-admin")
+	require.Error(t, err, "a service invitation has no human inviter")
+	u.InvitedBy = ""
+	_, err = b.PreparePersonalBootstrap(u, true, false, false, []domain.Account{primary}, a, "prj-new", "acb-owner", "acb-admin")
+	require.Error(t, err, "a missing human inviter requires private service origin")
+	_, err = b.PreparePersonalBootstrap(u, true, false, true, []domain.Account{primary}, a, "prj-new", "acb-owner", "acb-admin")
+	require.NoError(t, err)
 	a.Name = "ordinary-name"
-	_, err = b.PreparePersonalBootstrap(u, true, false, []domain.Account{primary}, a, "prj-new", "acb-owner", "acb-admin")
+	_, err = b.PreparePersonalBootstrap(u, true, false, true, []domain.Account{primary}, a, "prj-new", "acb-owner", "acb-admin")
 	require.Error(t, err)
 }
 
@@ -157,12 +164,12 @@ func TestPersonalBootstrapHeldAbsenceOfGroupMembership(t *testing.T) {
 	group := domain.Subject{Type: domain.SubjectTypeGroup, ID: "grp-writers"}
 	clusterRight := Direct{SourceID: "cluster-writer", ObjectType: "cluster", ObjectID: domain.ClusterSingletonID, Relation: "fga_writer", Recipient: group}
 
-	unknown, err := b.PreparePersonalBootstrap(u, false, false, nil, a, "prj-new", "acb-owner", "acb-admin")
+	unknown, err := b.PreparePersonalBootstrap(u, false, false, false, nil, a, "prj-new", "acb-owner", "acb-admin")
 	require.NoError(t, err)
 	whole := completeMetadata(t, unknown.Direct(clusterRight, NewProofBudget()))
 	require.NotEmpty(t, whole.After.Effects())
 
-	withoutMembership, err := b.PreparePersonalBootstrap(u, false, true, nil, a, "prj-new", "acb-owner", "acb-admin")
+	withoutMembership, err := b.PreparePersonalBootstrap(u, false, true, false, nil, a, "prj-new", "acb-owner", "acb-admin")
 	require.NoError(t, err)
 	noNewUse := completeMetadata(t, withoutMembership.Direct(clusterRight, NewProofBudget()))
 	require.Empty(t, noNewUse.After.Effects())

@@ -829,6 +829,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return startupFailureAt(loadErr)
 		}
 		inviteDecisions, loadErr = kanamepg.NewInviteDecisionRunner(ctx, kanameRepo, bundle)
+		if loadErr == nil {
+			inviteDecisions, loadErr = inviteDecisions.WithInviteServiceOriginIssuer(ctx, kanamepg.New(rolePool, nil))
+		}
 		if loadErr != nil {
 			return startupFailureAt(fmt.Errorf("invite authority participant: %w", loadErr))
 		}

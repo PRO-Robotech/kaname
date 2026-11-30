@@ -146,10 +146,6 @@ func (r *publishedWriterGenerations) generationFor(ctx context.Context, snapshot
 	if err != nil {
 		return nil, err
 	}
-	invites, err := kanamepg.NewInviteDecisionRunner(ctx, repo, publication.Bundle)
-	if err != nil {
-		return nil, err
-	}
 	policy, err := newPublishedPolicyParticipants(ctx, repo, publication.Bundle)
 	if err != nil {
 		return nil, err
@@ -190,6 +186,10 @@ func (r *publishedWriterGenerations) generationFor(ctx context.Context, snapshot
 		if err != nil {
 			return nil, err
 		}
+	}
+	invites, err := kanamepg.NewFullInviteDecisionRunner(ctx, repo, publication.Bundle, roleWriters)
+	if err != nil {
+		return nil, err
 	}
 	metadataPorts, err := metadata.WithInstalledAccessLabels(ctx)
 	if err != nil {

@@ -23,7 +23,10 @@ import (
 
 // Конструктор связывает ровно один runtime repo с immutable bundle. Режим
 // prepared/strict не кэшируется и не задаётся вызывающим; activation здесь нет.
-type InviteDecisions struct{ policy *GrantPolicyWriters }
+type InviteDecisions struct {
+	policy              *GrantPolicyWriters
+	serviceOriginIssuer *Repository
+}
 
 func NewInviteDecisionRunner(ctx context.Context, repo *Repository, bundle *granteffect.Bundle) (*InviteDecisions, error) {
 	p, err := NewGrantPolicyWriters(ctx, repo, bundle)
@@ -32,6 +35,18 @@ func NewInviteDecisionRunner(ctx context.Context, repo *Repository, bundle *gran
 	}
 	return &InviteDecisions{policy: p}, nil
 }
+
+func NewFullInviteDecisionRunner(ctx context.Context, repo *Repository, bundle *granteffect.Bundle, role *RolePolicyWriters) (*InviteDecisions, error) {
+	runner, err := NewInviteDecisionRunner(ctx, repo, bundle)
+	if err != nil || role == nil {
+		return runner, err
+	}
+	if err := role.ValidateFor(repo, bundle); err != nil {
+		return nil, err
+	}
+	return runner.WithInviteServiceOriginIssuer(ctx, role.policy.repo)
+}
+
 func validateInviteIntent(ctx context.Context, in kaname.InviteDecisionIntent) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -141,14 +156,31 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	// the negative proof for every potentially extending, already-held pair.
 	checkRenewal := identity.status == domain.InviteStatusPending && identity.hasDeadline &&
 		identity.membership == domain.MembershipStatePending && in.InviteTTL > 0
-	var ordinaryRenewal bool
-	if checkRenewal {
-		ordinaryRenewal, err = readOrdinaryInviteRenewal(ctx, snapshot, identity.recipient, in.AccountID)
+	// Only a fresh, role-free service invitation in the enrolled profile can
+	// record origin. Existing identities may read it for renewal.
+	checkFreshOrigin := !identity.existing && in.Actor.Type == domain.SubjectTypeServiceAccount && in.ProjectID == ""
+	checkOriginProfile := checkFreshOrigin || checkRenewal
+	var originProfile inviteServiceOriginProfile
+	if checkOriginProfile {
+		originProfile, err = readInviteServiceOriginProfile(ctx, snapshot)
 		if err != nil {
 			return err
 		}
-		reads += ordinaryInviteRenewalProbes
-		rows += ordinaryInviteRenewalProbes + 1
+		reads += inviteServiceOriginProfileReads
+		rows += inviteServiceOriginProfileRows
+	}
+	var ordinaryRenewal bool
+	renewalProbes := ordinaryInviteRenewalProbes
+	if checkRenewal {
+		ordinaryRenewal, err = readOrdinaryInviteRenewal(ctx, snapshot, identity.recipient, in.AccountID, originProfile.enabled())
+		if err != nil {
+			return err
+		}
+		if originProfile.enabled() {
+			renewalProbes += ordinaryInviteServiceOriginProbes
+		}
+		reads += renewalProbes
+		rows += renewalProbes + 1
 	}
 	req.consumedReads = reads
 	binding := inviteBinding(in, identity.recipient)
@@ -222,6 +254,14 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	if err = validateAuthorityIntent(intent); err != nil {
 		return err
 	}
+	var origin *inviteServiceOriginAttempt
+	if checkFreshOrigin && originProfile.enabled() {
+		origin, err = p.issueInviteServiceOrigin(ctx, in, originProfile.enrollment)
+		if err != nil {
+			return err
+		}
+		defer origin.close()
+	}
 	w, err := enterInviteWriter(ctx, conn.BeginTx, func(ctx context.Context, tx pgx.Tx) (*authorityWriteTx, error) {
 		return p.policy.repo.enterAuthority(ctx, tx, intent, []byte("[]"), kaname.AuthorityFenceGlobal, nil, false, "participant", plan)
 	})
@@ -269,12 +309,26 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	if held != phase {
 		return kaname.ErrAuthorityClassificationChanged
 	}
+	if checkOriginProfile {
+		if err = chargeNativePolicyBudget(plan.nativeBudget, inviteServiceOriginProfileRows, inviteServiceOriginProfileReads); err != nil {
+			return err
+		}
+		// The owner installs or changes the enrollment under the same global
+		// drain barrier already held by this transaction.
+		heldProfile, err := readInviteServiceOriginProfile(ctx, w.tx)
+		if err != nil {
+			return err
+		}
+		if heldProfile != originProfile {
+			return kaname.ErrAuthorityClassificationChanged
+		}
+	}
 	if checkRenewal {
-		if err = chargeNativePolicyBudget(plan.nativeBudget, ordinaryInviteRenewalProbes+1, ordinaryInviteRenewalProbes); err != nil {
+		if err = chargeNativePolicyBudget(plan.nativeBudget, renewalProbes+1, renewalProbes); err != nil {
 			return err
 		}
 		// GLOBAL and invite preflight hold every source table through commit.
-		heldRenewal, err := readOrdinaryInviteRenewal(ctx, w.tx, current.recipient, in.AccountID)
+		heldRenewal, err := readOrdinaryInviteRenewal(ctx, w.tx, current.recipient, in.AccountID, originProfile.enabled())
 		if err != nil {
 			return err
 		}
@@ -379,6 +433,14 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 			return err
 		}
 	}
+	if origin != nil {
+		if err = chargeNativePolicyBudget(plan.nativeBudget, inviteServiceOriginWriteProbes, inviteServiceOriginWriteProbes); err != nil {
+			return err
+		}
+		if err = origin.challenge(ctx, w.tx); err != nil {
+			return err
+		}
+	}
 	prepared := &preparedInvite{recipient: identity.recipient, binding: binding, at: w.fence.decisionAt}
 	facade := &inviteMutationFacade{
 		InviteMutationEffects: w,
@@ -387,6 +449,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 		identity:              identity,
 		expiresAt:             issuedExpiry,
 		insertPending:         w.UsersW().InsertPending,
+		serviceOrigin:         origin,
 	}
 	if err = body(ctx, facade, prepared); err != nil {
 		return err
@@ -395,6 +458,9 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	// даже если тело приглашения не вернуло её.
 	if facade.inviteeErr != nil {
 		return facade.inviteeErr
+	}
+	if origin != nil && !origin.recorded {
+		return kaname.ErrSourceUnconfirmed
 	}
 	// A new account path changes the existing user's selector inputs.
 	// Hold the reconcile intent in the same transaction as the new pair.
@@ -417,6 +483,7 @@ type inviteMutationFacade struct {
 	identity           inviteIdentityPlan
 	insertPending      func(context.Context, domain.User, time.Time) (domain.User, bool, error)
 	expiresAt          time.Time
+	serviceOrigin      *inviteServiceOriginAttempt
 	inviteeErr         error
 	existingUserJoined bool
 }
@@ -483,6 +550,16 @@ func (w *inviteMutationFacade) InsertPendingInvitee(ctx context.Context, candida
 		user.InviteStatus != expected.status || !user.InviteExpiresAt.Equal(expected.expiresAt) {
 		w.inviteeErr = kaname.ErrAuthorityClassificationChanged
 		return domain.User{}, false, w.inviteeErr
+	}
+	if w.serviceOrigin != nil {
+		if user.AccountID != w.intent.AccountID || user.InvitedBy != "" {
+			w.inviteeErr = kaname.ErrAuthorityClassificationChanged
+			return domain.User{}, false, w.inviteeErr
+		}
+		if err = w.serviceOrigin.record(ctx); err != nil {
+			w.inviteeErr = err
+			return domain.User{}, false, err
+		}
 	}
 	w.existingUserJoined = w.identity.existing && w.identity.membership == ""
 	return user, inserted, nil

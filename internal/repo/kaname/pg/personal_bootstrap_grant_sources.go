@@ -161,7 +161,7 @@ func personalBootstrapPerson(ctx context.Context, p *resourceParentCapture, in k
 		return domain.User{}, kaname.ErrSourceUnconfirmed
 	}
 	row := users[0]
-	if row.ID != in.UserID || row.Email != in.Email || row.Account != in.PreviousAccount || row.Status != domain.InviteStatusPending || row.Inviter == "" || row.External != "" {
+	if row.ID != in.UserID || row.Email != in.Email || row.Account != in.PreviousAccount || row.Status != domain.InviteStatusPending || row.External != "" {
 		return domain.User{}, kaname.ErrSourceUnconfirmed
 	}
 	members, err := resourceDecodeRows[struct {
@@ -173,9 +173,30 @@ func personalBootstrapPerson(ctx context.Context, p *resourceParentCapture, in k
 	if err != nil || len(members) != 1 || members[0].User != row.ID || members[0].Account != row.Account || members[0].State != "PENDING" || members[0].Inviter != row.Inviter {
 		return domain.User{}, kaname.ErrSourceUnconfirmed
 	}
+	if row.Inviter == "" {
+		if err := requirePersonalBootstrapServiceOrigin(ctx, p.tx, p.source.budget, row.ID, row.Account); err != nil {
+			return domain.User{}, err
+		}
+	}
 	u = g.user
 	u.AccountID, u.Email, u.InvitedBy, u.InviteStatus = row.Account, row.Email, row.Inviter, row.Status
 	return u, nil
+}
+
+func requirePersonalBootstrapServiceOrigin(ctx context.Context, tx pgx.Tx, budget *relverdict.AdministrativeReadBudget, userID domain.UserID, accountID domain.AccountID) error {
+	// The two scalar queries cover catalog access and the matcher. The matcher
+	// also checks enrollment, role login, origin and its three catalog witnesses.
+	if err := chargeNativePolicyBudget(budget, 2, 2+ordinaryInviteServiceOriginProbes); err != nil {
+		return err
+	}
+	matches, err := inviteServiceOriginMatches(ctx, tx, userID, accountID)
+	if err != nil {
+		return err
+	}
+	if !matches {
+		return kaname.ErrSourceUnconfirmed
+	}
+	return nil
 }
 
 // Even a role without an authored Apply rule must have a matching private

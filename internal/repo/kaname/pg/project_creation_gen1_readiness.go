@@ -68,7 +68,10 @@ func NewStagedProjectCreation(ctx context.Context, primary, seat *Repository, bu
 	return &enrolledProjectCreation{login: login}, nil
 }
 
-const projectCreationGen1ReadyDigest = "c13c805f5d88c66a69e13f3408cea37f64a4aeb7cb782b47f29123925c2d334a"
+const projectCreationGen1ReadyDigestSQL = `CASE (` + inviteServiceOriginSchemaSQL + `)
+    WHEN false THEN 'c13c805f5d88c66a69e13f3408cea37f64a4aeb7cb782b47f29123925c2d334a'
+    WHEN true THEN '724af29de88db286d5784027160d30d04a3cad184760b270e1517f782d53e9ff'
+END`
 
 const projectCreationGen1ReadinessSQL = `
 SELECT current_user=session_user AND EXISTS(
@@ -81,7 +84,7 @@ SELECT current_user=session_user AND EXISTS(
     AND p.proargnames=ARRAY['p_runtime','p_runtime_name'] AND p.proargmodes IS NULL AND p.proallargtypes IS NULL
     AND p.pronargdefaults=0 AND p.provariadic=0 AND p.prosupport=0
     AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
-    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='` + projectCreationGen1ReadyDigest + `'
+    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=` + projectCreationGen1ReadyDigestSQL + `
     AND has_function_privilege(p.oid,'EXECUTE')
     AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc a WHERE a.pronamespace=n.oid AND a.proname=p.proname AND a.oid<>p.oid)
     AND NOT EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a

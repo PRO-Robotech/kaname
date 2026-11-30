@@ -9,8 +9,21 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Eight indexed existence probes, with at most one row per probe and one result.
+// Each indexed existence probe yields at most one row. The matcher checks
+// enrollment, role login and origin plus the three catalog custody probes.
 const ordinaryInviteRenewalProbes = 8
+const ordinaryInviteServiceOriginProbes = 6
+
+// Older schemas can parse this statement without the service origin migration.
+const ordinaryInviteRenewalSQL = `SELECT
+ EXISTS (SELECT FROM kaname.users u WHERE u.id=$1 AND u.account_id=$2 AND nullif(u.invited_by,'') IS NOT NULL)` +
+	ordinaryInviteRenewalStandingSQL
+
+const ordinaryInviteServiceOriginRenewalSQL = `SELECT
+ EXISTS (SELECT FROM kaname.users u WHERE u.id=$1 AND u.account_id=$2 AND CASE
+   WHEN nullif(u.invited_by,'') IS NOT NULL THEN true
+   ELSE kaname.authority_invite_service_origin_matches_v1($1,$2) END)` +
+	ordinaryInviteRenewalStandingSQL
 
 // The caller has confirmed the existing PENDING pair for this account. Renewal
 // may eventually admit the person globally, so the negative predicates are by
@@ -18,8 +31,7 @@ const ordinaryInviteRenewalProbes = 8
 // set contains every stored binding's header pair. Check standing facts even
 // for expired carriers because the ordinary fact reader and WhoAmI do not share
 // the role arm's lifetime filter.
-const ordinaryInviteRenewalSQL = `SELECT
- EXISTS (SELECT FROM kaname.users u WHERE u.id=$1 AND u.account_id=$2 AND nullif(u.invited_by,'') IS NOT NULL)
+const ordinaryInviteRenewalStandingSQL = `
  AND NOT EXISTS (SELECT FROM kaname.memberships m WHERE m.user_id=$1 AND m.account_id<>$2)
  AND NOT EXISTS (SELECT FROM kaname.group_members gm WHERE gm.member_type='user' AND gm.member_id=$1)
  AND NOT EXISTS (SELECT FROM kaname.access_binding_subjects s WHERE s.subject_type='user' AND s.subject_id=$1)
@@ -28,8 +40,12 @@ const ordinaryInviteRenewalSQL = `SELECT
  AND NOT EXISTS (SELECT FROM kaname.producer_source_receipt r WHERE r.active AND r.kind='registration_owner' AND r.subject_type='user' AND r.subject_id=$1)
  AND NOT EXISTS (SELECT FROM kaname.relation_fact f WHERE f.subject='user:'||$1)`
 
-func readOrdinaryInviteRenewal(ctx context.Context, tx pgx.Tx, user domain.UserID, account domain.AccountID) (bool, error) {
+func readOrdinaryInviteRenewal(ctx context.Context, tx pgx.Tx, user domain.UserID, account domain.AccountID, serviceOriginEnrolled bool) (bool, error) {
+	query := ordinaryInviteRenewalSQL
+	if serviceOriginEnrolled {
+		query = ordinaryInviteServiceOriginRenewalSQL
+	}
 	var ordinary bool
-	err := tx.QueryRow(ctx, ordinaryInviteRenewalSQL, string(user), string(account), domain.ClusterSingletonID).Scan(&ordinary)
+	err := tx.QueryRow(ctx, query, string(user), string(account), domain.ClusterSingletonID).Scan(&ordinary)
 	return ordinary, err
 }

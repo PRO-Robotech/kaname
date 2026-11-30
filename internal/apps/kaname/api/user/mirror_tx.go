@@ -35,6 +35,7 @@ import (
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	abrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
+	userrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
@@ -439,7 +440,14 @@ func personalAccountName(accID domain.AccountID, attempt int) domain.AccountName
 func ActivateInviteTx(ctx context.Context, w Writer, pending domain.User,
 	externalID domain.ExternalSubject, displayName domain.DisplayName, actor string,
 ) (domain.User, error) {
-	activated, err := w.UsersW().ActivateInvite(ctx, pending.ID, externalID, displayName)
+	users := w.UsersW()
+	var activated domain.User
+	var err error
+	if scoped, ok := users.(userrepo.ScopedInviteActivationWriter); ok {
+		activated, err = scoped.ActivateInviteInAccount(ctx, pending.ID, pending.AccountID, externalID, displayName)
+	} else {
+		activated, err = users.ActivateInvite(ctx, pending.ID, externalID, displayName)
+	}
 	if err != nil {
 		return domain.User{}, err
 	}
@@ -537,9 +545,13 @@ func RegisterMirrorTx(ctx context.Context, w Writer, in MirrorInput) (MirrorResu
 		// Ключ почты полный (`lower(email)`), поэтому строка приглашения по
 		// адресу ровно одна.
 		p := pendings[0]
-		if p.InvitedBy == "" {
-			// Строку PENDING без пригласившего завела установка, а не
-			// распорядитель: она не приглашение, и регистрация её не присваивает.
+		invitation, err := hasPendingInviteOrigin(ctx, w, p)
+		if err != nil {
+			return MirrorResult{}, err
+		}
+		if !invitation {
+			// Установочная или старая строка без подтверждённого источника
+			// держит адрес, и регистрация её не присваивает.
 			return MirrorResult{}, iamerr.Wrapf(iamerr.ErrAlreadyExists, "address is held by a row that is not an invitation")
 		}
 		// Срок судится по часам службы тем же сравнением, что у строки
@@ -560,6 +572,17 @@ func RegisterMirrorTx(ctx context.Context, w Writer, in MirrorInput) (MirrorResu
 	return MirrorResult{User: res.User, OwnerBindingID: res.OwnerBindingID, AccountID: res.AccountID}, nil
 }
 
+func hasPendingInviteOrigin(ctx context.Context, w Writer, pending domain.User) (bool, error) {
+	if pending.InvitedBy != "" {
+		return true, nil
+	}
+	origin, ok := w.Users().(userrepo.InviteServiceOriginReader)
+	if !ok || pending.AccountID == "" {
+		return false, nil
+	}
+	return origin.InviteServiceOriginMatches(ctx, pending.ID, pending.AccountID)
+}
+
 // ActivateInviteOnVerificationTx — активация приглашения В ИСХОДЕ
 // ПОДТВЕРЖДЕНИЯ адреса, ОДНИМ writer'ом вызывающего (kaname#456, Р10 п. 5,
 // Р11 п. 2): тот же оператор активации, что сегодня, — состояние PENDING, живой
@@ -571,6 +594,13 @@ func RegisterMirrorTx(ctx context.Context, w Writer, in MirrorInput) (MirrorResu
 // приглашение истекло либо снято; ErrNotFound — строка уже не PENDING. Функция
 // НЕ коммитит и НЕ откатывает: транзакция принадлежит вызывающему.
 func ActivateInviteOnVerificationTx(ctx context.Context, w Writer, pending domain.User, actor string) (BootstrapResult, error) {
+	invitation, err := hasPendingInviteOrigin(ctx, w, pending)
+	if err != nil {
+		return BootstrapResult{}, err
+	}
+	if !invitation {
+		return BootstrapResult{}, iamerr.ErrNotFound
+	}
 	in := BootstrapInput{
 		CandidateUserID: string(pending.ID), ExternalID: domain.NewOwnLaneSubject(),
 		Email: pending.Email, DisplayName: pending.DisplayName, Actor: actor,

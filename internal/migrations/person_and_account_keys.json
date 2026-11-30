@@ -15,6 +15,13 @@
       "reason": "владеющий аккаунтом человек не снимается: отказ «owns accounts» называет следующий шаг — снять аккаунт (kaname#664, Р3)"
     },
     {
+      "name": "authority_invite_service_origin_recipient_fk",
+      "table": "authority_invite_service_origin",
+      "references": "users",
+      "on_delete": "CASCADE",
+      "reason": "происхождение приглашения относится к получателю и удаляется вместе с ним"
+    },
+    {
       "name": "email_change_codes_user_fk",
       "table": "email_change_codes",
       "references": "users",

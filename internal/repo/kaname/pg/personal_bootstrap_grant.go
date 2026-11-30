@@ -37,6 +37,7 @@ type personalBootstrapGrant struct {
 	image               *granteffect.PersonalBootstrapEffects
 	work                *granteffect.ProofBudget
 	catalogViewer       bool
+	serviceOrigin       bool
 	oldAccountPointer   bool
 	pendingOwner        registrationCarrierKey
 	rechecked, consumed bool
@@ -78,8 +79,10 @@ func preparePersonalBootstrapGrant(ctx context.Context, tx pgx.Tx, bundle *grant
 	account := domain.Account{ID: in.AccountID, OwnerUserID: user.ID, Name: in.Names[0]}
 	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(user.ID)}
 	held := &initialRegistrationCapture{actor: actor, accountOwner: granteffect.Direct{SourceID: "personal.account.owner", ObjectType: "account", ObjectID: string(account.ID), Relation: "owner", Recipient: actor}}
+	// For a pending row with no human inviter, the held source capture has
+	// confirmed the private origin against the same user and previous account.
 	g := &personalBootstrapGrant{tx: tx, in: in, bundle: bundle, held: held, parents: parents, work: granteffect.NewProofBudget(),
-		pointers: map[domain.MembershipTuple]bool{}, catalogViewer: catalogViewer}
+		pointers: map[domain.MembershipTuple]bool{}, catalogViewer: catalogViewer, serviceOrigin: !in.Fresh && user.InvitedBy == ""}
 	refs := []domain.ResourceRef{{Type: "iam.account", ID: string(in.AccountID)}, {Type: "iam.project", ID: string(in.ProjectID)}, {Type: "iam.accessBinding", ID: string(in.OwnerBindingID)}, {Type: "iam.accessBinding", ID: string(in.ProjectBindingID)}}
 	models := [...]string{"account", "project", "iam_access_binding", "iam_access_binding"}
 	for i, ref := range refs {
@@ -132,7 +135,7 @@ func preparePersonalBootstrapGrant(ctx context.Context, tx pgx.Tx, bundle *grant
 	}
 	// The residue census proved this user has no group membership under
 	// the held group_members lock. Personal bootstrap does not insert one.
-	g.image, err = bundle.PreparePersonalBootstrap(user, !in.Fresh, groupMembershipsAbsent, previous, account, in.ProjectID, in.OwnerBindingID, in.ProjectBindingID)
+	g.image, err = bundle.PreparePersonalBootstrap(user, !in.Fresh, groupMembershipsAbsent, g.serviceOrigin, previous, account, in.ProjectID, in.OwnerBindingID, in.ProjectBindingID)
 	if err != nil {
 		return nil, fmt.Errorf("prepare Personal object image: %w: %w", kaname.ErrSourceUnconfirmed, err)
 	}
@@ -233,6 +236,11 @@ func (g *personalBootstrapGrant) Recheck(ctx context.Context, tx pgx.Tx) error {
 		}
 		if !slices.EqualFunc(old, rows, func(a, b resourceSourceRow) bool { return a.state == b.state && bytes.Equal(a.value, b.value) }) {
 			return kaname.ErrAuthorityClassificationChanged
+		}
+	}
+	if g.serviceOrigin {
+		if err := requirePersonalBootstrapServiceOrigin(ctx, tx, source.budget, g.in.UserID, g.in.PreviousAccount); err != nil {
+			return err
 		}
 	}
 	for _, capture := range g.parents.catalogs {

@@ -30,7 +30,9 @@ type PersonalBootstrapEffects struct {
 // Both the exact emitted path and the native selector scope are significant.
 // Set groupMembershipsAbsent only when the writer holds the absence of all
 // group memberships for this person through the entire admission.
-func (b *Bundle) PreparePersonalBootstrap(user domain.User, existing, groupMembershipsAbsent bool, previous []domain.Account, account domain.Account, project domain.ProjectID, owner, admin domain.AccessBindingID) (*PersonalBootstrapEffects, error) {
+// Set serviceOrigin only after proving the pending user and previous account
+// against the private ordinary service invitation origin.
+func (b *Bundle) PreparePersonalBootstrap(user domain.User, existing, groupMembershipsAbsent, serviceOrigin bool, previous []domain.Account, account domain.Account, project domain.ProjectID, owner, admin domain.AccessBindingID) (*PersonalBootstrapEffects, error) {
 	invalid := errors.New("unconfirmed native personal bootstrap image")
 	if !domain.IsPersonalAccountName(account.Name) || len(account.Labels) != 0 || len(account.AccessLabels) != 0 ||
 		user.ID != account.OwnerUserID || admin == "" {
@@ -40,12 +42,13 @@ func (b *Bundle) PreparePersonalBootstrap(user domain.User, existing, groupMembe
 		return nil, ErrUnionLimit
 	}
 	if existing {
-		if user.InviteStatus != domain.InviteStatusPending || !metadataUserID.MatchString(string(user.InvitedBy)) || user.ExternalID != "" ||
+		validOrigin := metadataUserID.MatchString(string(user.InvitedBy)) && !serviceOrigin || user.InvitedBy == "" && serviceOrigin
+		if user.InviteStatus != domain.InviteStatusPending || !validOrigin || user.ExternalID != "" ||
 			user.AccountID == account.ID || !slices.ContainsFunc(previous, func(a domain.Account) bool { return a.ID == user.AccountID }) ||
 			slices.ContainsFunc(previous, func(a domain.Account) bool { return a.ID == account.ID }) {
 			return nil, invalid
 		}
-	} else if user.InviteStatus != domain.InviteStatusActive || user.InvitedBy != "" || user.AccountID != account.ID || len(previous) != 0 {
+	} else if user.InviteStatus != domain.InviteStatusActive || user.InvitedBy != "" || serviceOrigin || user.AccountID != account.ID || len(previous) != 0 {
 		return nil, invalid
 	}
 	subject := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(user.ID)}

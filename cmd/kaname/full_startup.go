@@ -219,7 +219,7 @@ func wireFullStartupServices(ctx context.Context, profile *fullStartupProfile, r
 	if err != nil {
 		return nil, err
 	}
-	invites, err := kanamepg.NewInviteDecisionRunner(ctx, repo, profile.bundle)
+	invites, err := kanamepg.NewFullInviteDecisionRunner(ctx, repo, profile.bundle, roleWriters)
 	if err != nil {
 		return nil, err
 	}

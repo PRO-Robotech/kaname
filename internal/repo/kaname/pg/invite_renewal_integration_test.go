@@ -5,10 +5,15 @@ package pg_test
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	membershipapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/membership"
 	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -43,13 +48,193 @@ func seedInviteRenewalTarget(t *testing.T, r protocolRig, email domain.Email, ex
 	return candidate.ID
 }
 
+func seedServiceInviteOriginActor(t *testing.T, r protocolRig, role domain.RoleID) domain.Subject {
+	t.Helper()
+	actor := domain.Subject{
+		Type: domain.SubjectTypeServiceAccount,
+		ID:   domain.SubjectID(seedSAID(t, r.ctx, r.admin, r.a, "invite-origin-issuer")),
+	}
+	w, err := lifecycleOwner(r).Writer(r.ctx)
+	require.NoError(t, err)
+	defer policyFixtureRollback(w)
+	binding, err := bindingset.Insert(r.ctx, w.AccessBindingsW(), domain.AccessBinding{
+		ID:           domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)),
+		Subjects:     []domain.Subject{actor},
+		SubjectType:  actor.Type,
+		SubjectID:    actor.ID,
+		RoleID:       role,
+		ResourceType: "account",
+		ResourceID:   r.a,
+		Scope:        domain.ScopeAccount,
+		Target:       domain.AccessTarget{AllInScope: true},
+	})
+	require.NoError(t, err)
+	require.NoError(t, w.Commit(r.ctx))
+	catalog := rolePolicyCatalog(t, r)
+	engine := reconcile.New(kanamepg.NewReconcileAdapter(r.admin, catalog), slog.Default(), catalog)
+	require.NoError(t, engine.ReconcileBinding(r.ctx, binding.ID))
+	return actor
+}
+
+func enrollServiceInviteOriginSeat(t *testing.T, r protocolRig) *kanamepg.Repository {
+	t.Helper()
+	pool, name, _ := roleActorFiniteLogin(t, r)
+	tx, err := r.admin.Begin(r.ctx)
+	require.NoError(t, err)
+	lifecycleRollback(t, tx)
+	_, err = tx.Exec(r.ctx, `SELECT kaname.authority_protocol_drain()`)
+	require.NoError(t, err)
+	_, err = tx.Exec(r.ctx, `SELECT kaname.authority_account_create_install_v1($1::regrole,$2::regrole)`, r.role, name)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(r.ctx))
+	return kanamepg.New(pool, nil)
+}
+
+func serviceInviteOriginRunner(t *testing.T, r protocolRig, seat *kanamepg.Repository) *kanamepg.InviteDecisions {
+	t.Helper()
+	runner, err := kanamepg.NewInviteDecisionRunner(r.ctx, r.repo, r.bundle)
+	require.NoError(t, err)
+	runner, err = runner.WithInviteServiceOriginIssuer(r.ctx, seat)
+	require.NoError(t, err)
+	return runner
+}
+
+func serviceInviteOriginUseCase(t *testing.T, r protocolRig, seat *kanamepg.Repository) (*userapp.InviteUserUseCase, operations.Repo) {
+	t.Helper()
+	runner := serviceInviteOriginRunner(t, r, seat)
+	ops := operations.NewRepo(r.runtime, "kaname")
+	return userapp.NewInviteUserUseCase(r.repo, ops, delegationNativeDoor{r: r}).
+		WithInviteDecisions(runner).WithInviteTTL(10*time.Minute).
+		WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil), ops
+}
+
+func serviceInviteOriginRow(t *testing.T, r protocolRig, user domain.UserID, actor domain.Subject) string {
+	t.Helper()
+	var raw, account, issuer string
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT to_jsonb(o)::text,o.original_account,o.service_actor
+ FROM ONLY kaname.authority_invite_service_origin o WHERE o.recipient=$1`, user).Scan(&raw, &account, &issuer))
+	require.Equal(t, r.a, account)
+	require.Equal(t, string(actor.ID), issuer)
+	return raw
+}
+
+func serviceInviteActorContext(ctx context.Context, actor domain.Subject) context.Context {
+	return operations.WithPrincipal(ctx, operations.Principal{Type: string(actor.Type), ID: string(actor.ID)})
+}
+
+func exerciseServiceInviteRenewal(t *testing.T, r protocolRig, seat *kanamepg.Repository, actor domain.Subject) {
+	t.Helper()
+	var rawAccess bool
+	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT has_table_privilege(
+ 'kaname.authority_invite_service_origin','SELECT, INSERT, UPDATE, DELETE, TRUNCATE')`).Scan(&rawAccess))
+	require.False(t, rawAccess, "the primary runtime only sees the guarded origin matcher")
+
+	t.Run("rollback", func(t *testing.T) {
+		runner := serviceInviteOriginRunner(t, r, seat)
+		email := domain.Email("service-origin-rollback@example.invalid")
+		in := inviteRunnerIntent(inviteDecisionFixture{r: r, actor: string(actor.ID)}, email)
+		in.Actor = actor
+		in.InvitedBy = ""
+		in.GrantedBy = domain.UserID(actor.ID)
+		before := inviteArtifacts(t, r, email)
+		stop := errors.New("stop after the protected insert")
+		err := runner.RunInviteDecision(serviceInviteActorContext(r.ctx, actor), in,
+			func(ctx context.Context, w userapp.InviteMutationWriter, p userapp.PreparedInvite) error {
+				if err := inviteRunnerInsert(ctx, w, p, in); err != nil {
+					return err
+				}
+				return stop
+			})
+		require.ErrorIs(t, err, stop)
+		require.Equal(t, before, inviteArtifacts(t, r, email))
+		var retained bool
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS (
+ SELECT FROM ONLY kaname.authority_invite_service_origin WHERE recipient=$1)`,
+			in.CandidateUserID).Scan(&retained))
+		require.False(t, retained)
+	})
+
+	for _, firstMembership := range []bool{false, true} {
+		name := "invite-first"
+		if firstMembership {
+			name = "membership-first"
+		}
+		t.Run(name, func(t *testing.T) {
+			uc, ops := serviceInviteOriginUseCase(t, r, seat)
+			ctx := serviceInviteActorContext(r.ctx, actor)
+			email := domain.Email("service-origin-" + name + "@example.invalid")
+			account := domain.AccountID(r.a)
+			call := func(membership bool) (domain.UserID, string) {
+				var op *operations.Operation
+				var err error
+				if membership {
+					op, err = uc.CreateMembership(ctx, membershipapp.CreateInput{AccountID: account, Email: email})
+				} else {
+					op, err = uc.Execute(ctx, userapp.InviteUserInput{AccountID: account, Email: email})
+				}
+				require.NoError(t, err)
+				require.NotNil(t, op)
+				done := awaitDelegatedOperation(t, r.ctx, ops, op.ID)
+				require.Nil(t, done.Error)
+				require.NotNil(t, done.Response)
+				if membership {
+					var result iamv1.Membership
+					require.NoError(t, done.Response.UnmarshalTo(&result))
+					require.Equal(t, r.a, result.GetAccountId())
+					require.Equal(t, iamv1.Membership_PENDING, result.GetState())
+					return domain.UserID(result.GetUserId()), result.GetId()
+				}
+				var result iamv1.User
+				require.NoError(t, done.Response.UnmarshalTo(&result))
+				require.Equal(t, iamv1.User_PENDING, result.GetInviteStatus())
+				return domain.UserID(result.GetId()), ""
+			}
+			read := func(id domain.UserID) (time.Time, string, int) {
+				var deadline time.Time
+				var member string
+				var mail int
+				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT u.invite_expires_at,m.id,
+ (SELECT count(*) FROM ONLY kaname.invite_mail_outbox q WHERE q.payload->>'user_id'=u.id)
+ FROM ONLY kaname.users u JOIN ONLY kaname.memberships m ON m.user_id=u.id AND m.account_id=$2
+ WHERE u.id=$1 AND u.invited_by IS NULL AND m.invited_by IS NULL AND m.state='PENDING'`,
+					id, account).Scan(&deadline, &member, &mail))
+				return deadline, member, mail
+			}
+
+			firstID, firstMember := call(firstMembership)
+			require.NotEmpty(t, firstID)
+			firstDeadline, member, firstMail := read(firstID)
+			require.NotEmpty(t, member)
+			if firstMembership {
+				require.Equal(t, member, firstMember)
+			}
+			require.Equal(t, 1, firstMail)
+			origin := serviceInviteOriginRow(t, r, firstID, actor)
+
+			uc.WithInviteTTL(time.Hour)
+			repeatedID, repeatedMember := call(!firstMembership)
+			require.Equal(t, firstID, repeatedID)
+			if !firstMembership {
+				require.Equal(t, member, repeatedMember)
+			}
+			deadline, memberAfter, mail := read(firstID)
+			require.Equal(t, member, memberAfter)
+			require.True(t, deadline.After(firstDeadline))
+			require.Equal(t, 2, mail)
+			require.Equal(t, origin, serviceInviteOriginRow(t, r, firstID, actor))
+		})
+	}
+}
+
 func TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts(t *testing.T) {
 	for _, profile := range []string{"prepared", "active", "static_full", "published_full"} {
 		t.Run(profile, func(t *testing.T) {
 			f := newInviteDecisionFixture(t)
 			editor, _ := seedInviteEditor(t, f.r, "invite-renewal-editor", "invite_renewal_editor")
-			grantInviteAccountAdmin(t, f)
+			adminBinding := grantInviteAccountAdmin(t, f)
 			grantInviteScopeAdmin(t, f, domain.ScopeAnchor{Type: "project", ID: string(f.project)})
+			serviceActor := seedServiceInviteOriginActor(t, f.r, bindingRow(t, f.r, adminBinding).RoleID)
+			serviceSeat := enrollServiceInviteOriginSeat(t, f.r)
 			var now time.Time
 			require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT clock_timestamp()`).Scan(&now))
 			type testCase struct {
@@ -150,6 +335,10 @@ func TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts(t *testing.T) {
 					WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil)
 			}
 			base := context.WithoutCancel(f.r.ctx)
+			t.Run("service-issued", func(t *testing.T) {
+				r := bindingFunctionalRequestRig(t, f.r, base)
+				exerciseServiceInviteRenewal(t, r, serviceSeat, serviceActor)
+			})
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
 					attempt := f

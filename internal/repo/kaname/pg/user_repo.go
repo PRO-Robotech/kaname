@@ -58,6 +58,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 )
 
@@ -204,6 +205,45 @@ func (r *userReader) FindPendingByEmail(ctx context.Context, email domain.Email)
 	}
 	return out, nil
 }
+
+const inviteServiceOriginMatcherOIDSQL = `pg_catalog.to_regprocedure('kaname.authority_invite_service_origin_matches_v1(text,text)')`
+
+// A NULL result indicates an incomplete origin migration.
+const inviteServiceOriginSchemaSQL = `CASE (
+	(pg_catalog.to_regclass('kaname.authority_invite_service_origin') IS NOT NULL)::integer
+	+ (pg_catalog.to_regclass('kaname.authority_invite_service_origin_ticket') IS NOT NULL)::integer
+	+ (` + inviteServiceOriginMatcherOIDSQL + ` IS NOT NULL)::integer
+) WHEN 0 THEN false WHEN 3 THEN true END`
+
+func inviteServiceOriginAccess(ctx context.Context, tx pgx.Tx) (bool, bool, error) {
+	var installed *bool
+	var canMatch bool
+	const query = `SELECT ` + inviteServiceOriginSchemaSQL + `,
+		coalesce(pg_catalog.has_function_privilege(` + inviteServiceOriginMatcherOIDSQL + `::oid,'EXECUTE'),false)`
+	if err := tx.QueryRow(ctx, query).Scan(&installed, &canMatch); err != nil {
+		return false, false, err
+	}
+	if installed == nil {
+		return false, false, kaname.ErrSourceUnconfirmed
+	}
+	return *installed, canMatch, nil
+}
+
+func inviteServiceOriginMatches(ctx context.Context, tx pgx.Tx, userID domain.UserID, accountID domain.AccountID) (bool, error) {
+	_, canMatch, err := inviteServiceOriginAccess(ctx, tx)
+	if err != nil || !canMatch {
+		return false, err
+	}
+	var matches bool
+	err = tx.QueryRow(ctx, `SELECT kaname.authority_invite_service_origin_matches_v1($1,$2) IS TRUE`, string(userID), string(accountID)).Scan(&matches)
+	return matches, err
+}
+
+func (r *userReader) InviteServiceOriginMatches(ctx context.Context, userID domain.UserID, accountID domain.AccountID) (bool, error) {
+	return inviteServiceOriginMatches(ctx, r.tx, userID, accountID)
+}
+
+var _ user.InviteServiceOriginReader = (*userReader)(nil)
 
 // FindByExternalIDInStatuses — все row'ы по identity (субъект `sub`) через все
 // Account'ы, ограниченные множеством invite_status'ов, ORDER BY created_at ASC.
@@ -651,11 +691,8 @@ func (w *userWriter) InsertPending(ctx context.Context, u domain.User, inviteExp
 //
 // # ПОЧЕМУ ПОСЛЕ НУЛЯ СТРОК ИДЁТ ВТОРОЕ ЧТЕНИЕ — И ПОЧЕМУ ЭТО НЕ TOCTOU
 //
-// Ноль строк означает три РАЗНЫХ вещи: строки нет · она уже не PENDING (гонку
-// выиграл конкурент) · срок истёк. Исходы у них разные, и человеку они говорят
-// разное: «искать нечего» против «попросите пригласить заново». Второе чтение
-// выбирает СЛОВА, а не исход: доступа оно не открывает ни при каком ответе, и
-// вернуться к активации после него нельзя — оператор уже отработал.
+// После нуля строк второе чтение различает истёкший срок и неподтверждённый
+// адрес. Прочие отказы возвращаются как ErrNotFound.
 //
 // NULL-срок означает «не назначен» и активацию не отвергает: иначе колонка,
 // заведённая позже строк, обесценила бы каждое приглашение, выданное раньше.
@@ -665,17 +702,51 @@ func (w *userWriter) InsertPending(ctx context.Context, u domain.User, inviteExp
 // же транзакцией раньше активации. Внутренний глагол заведения личности
 // отметки нашей полосы не несёт и приглашения не активирует.
 func (w *userWriter) ActivateInvite(ctx context.Context, userID domain.UserID, externalID domain.ExternalSubject, displayName domain.DisplayName) (domain.User, error) {
+	return w.activateInvite(ctx, userID, nil, externalID, displayName)
+}
+
+func (w *userWriter) ActivateInviteInAccount(ctx context.Context, userID domain.UserID, accountID domain.AccountID, externalID domain.ExternalSubject, displayName domain.DisplayName) (domain.User, error) {
+	expected := string(accountID)
+	return w.activateInvite(ctx, userID, &expected, externalID, displayName)
+}
+
+var _ user.ScopedInviteActivationWriter = (*userWriter)(nil)
+
+func (w *userWriter) activateInvite(ctx context.Context, userID domain.UserID, accountID *string, externalID domain.ExternalSubject, displayName domain.DisplayName) (domain.User, error) {
+	installed, canMatch, err := inviteServiceOriginAccess(ctx, w.tx)
+	if err != nil {
+		return domain.User{}, err
+	}
+	// An unenrolled login can activate human invitations on the new schema.
+	// Only reference the private matcher in SQL when the login can execute it.
+	originGuard := ""
+	switch {
+	case canMatch:
+		originGuard = `AND CASE
+			WHEN invited_by IS NOT NULL THEN true
+			WHEN account_id <> '' THEN
+				kaname.authority_invite_service_origin_matches_v1(id,account_id) IS TRUE
+				AND EXISTS (SELECT FROM ONLY kaname.memberships m WHERE m.user_id = users.id
+					AND m.account_id = users.account_id AND m.state = 'PENDING' AND m.invited_by IS NULL)
+				AND NOT EXISTS (SELECT FROM ONLY kaname.memberships m WHERE m.user_id = users.id
+					AND m.account_id IS DISTINCT FROM users.account_id)
+			ELSE false END`
+	case installed:
+		originGuard = `AND invited_by IS NOT NULL`
+	}
 	q := fmt.Sprintf(`
 		UPDATE users
 		   SET external_id = $1,
 		       display_name = COALESCE(NULLIF($2, ''), display_name),
 		       invite_status = 'ACTIVE'
 		 WHERE id = $3
+		   AND ($4::text IS NULL OR account_id IS NOT DISTINCT FROM NULLIF($4, ''))
 		   AND invite_status = 'PENDING'
 		   AND (invite_expires_at IS NULL OR invite_expires_at > now())
 		   AND email_verified_at IS NOT NULL
-		RETURNING %s`, userCols)
-	row := w.tx.QueryRow(ctx, q, string(externalID), string(displayName), string(userID))
+		   %s
+		RETURNING %s`, originGuard, userCols)
+	row := w.tx.QueryRow(ctx, q, string(externalID), string(displayName), string(userID), accountID)
 	out, err := scanUser(row)
 	if err == nil {
 		return out, nil
@@ -686,8 +757,7 @@ func (w *userWriter) ActivateInvite(ctx context.Context, userID domain.UserID, e
 	return domain.User{}, w.explainRefusedActivation(ctx, userID)
 }
 
-// explainRefusedActivation называет ПРИЧИНУ отказа активации. Исхода два, и
-// каждый говорит человеку СВОЙ следующий шаг.
+// explainRefusedActivation отличает истёкший срок и неподтверждённый адрес.
 func (w *userWriter) explainRefusedActivation(ctx context.Context, userID domain.UserID) error {
 	var (
 		status   string
@@ -717,8 +787,7 @@ func (w *userWriter) explainRefusedActivation(ctx context.Context, userID domain
 		return iamerr.Wrapf(iamerr.ErrInviteNotVerified,
 			"Invite for User %s is activated only by confirming the address", userID)
 	}
-	// Строка есть и уже не PENDING — её активировал конкурент либо участие
-	// сняли. Тон отказа тот же, что был до появления срока: он не менялся.
+	// Состояние, аккаунт или происхождение строки не разрешает активацию.
 	return iamerr.Wrapf(iamerr.ErrNotFound, "User %s not found in PENDING state", userID)
 }
 
