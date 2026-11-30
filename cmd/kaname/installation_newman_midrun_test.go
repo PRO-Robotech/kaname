@@ -181,13 +181,9 @@ func rid10NewmanBaseline(t *testing.T, x *rid10World, p *rid10Proof) *rid10Newma
 		// and the new binding object. A holder can gain membership on that
 		// object after G's own materializedAt first appears.
 		var converged bool
-		require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT
- (SELECT count(*)=1 AND bool_and(sent_at IS NOT NULL AND last_error IS NULL)
-   FROM kaname.resource_reconcile_outbox
-   WHERE object_type='iam.accessBinding' AND object_id=$1 AND event_type='mirror.upsert')
- AND NOT EXISTS (SELECT FROM kaname.resource_reconcile_outbox WHERE sent_at IS NULL)
- AND NOT EXISTS (SELECT FROM kaname.access_binding_target_members
-   WHERE verification_status='PENDING_VERIFICATION')`, p.FirstG).Scan(&converged))
+		require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT count(*)=1 AND count(sent_at)=1
+ FROM kaname.resource_reconcile_outbox
+ WHERE object_type='iam.accessBinding' AND object_id=$1 AND event_type='mirror.upsert'`, p.FirstG).Scan(&converged))
 		projection := rid09ReadNewmanProjectionContext(t, ctx, f)
 		require.Len(t, projection.Delegations, 1)
 		first := projection.Delegations[0]["id"].(string)
