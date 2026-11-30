@@ -5,29 +5,76 @@ package pg_test
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
+	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/fga_outbox"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestReconcileRegistryRemovalGen1UsesExactActiveClaims(t *testing.T) {
 	f := newResourceParticipantFixture(t, false)
 	ctx, pool := f.ctx, f.r.admin
 	const typ = "registry.repositories"
-	const id = "reg53eeeg3578y4ah0q9/team/app"
-	const ledgerOnlyID = "reg53eeeg3578y4ah0q9/team/ledger-only"
-	object, ledgerOnlyObject := "registry_repository:"+id, "registry_repository:"+ledgerOnlyID
+	const model = "registry_repository"
+	const registryID = "reg53eeeg3578y4ah0q9"
+	const id = registryID + "/team/app"
+	const ledgerOnlyID = registryID + "/team/ledger-only"
+	const raceID = registryID + "/team/re-registration"
+	const parent = "registry_registry:" + registryID
+	const object, ledgerOnlyObject, raceObject = model + ":" + id, model + ":" + ledgerOnlyID, model + ":" + raceID
 	subject := "user:" + f.member
 	revoked := domain.AccessBindingID(ids.NewID("acb"))
+	version := time.Now().UTC().Truncate(time.Microsecond)
+
+	setup := publicReadFixtureOver(pool)
+	require.NoError(t, setup.Register(ctx, &iamv1.RegisterResourceRequest{
+		SubjectId: "project:" + f.scene.Project, Relation: "project", Object: parent,
+		ParentProjectId: f.scene.Project, ParentAccountId: f.scene.Account,
+		ParentChain: f.scene.ProjectChain(), SourceVersion: timestamppb.New(version),
+	}))
+	repositoryChain := append([]string{parent}, f.scene.ProjectChain()...)
+	require.NoError(t, setup.Register(ctx, &iamv1.RegisterResourceRequest{
+		SubjectId: parent, Relation: "parent", Object: object,
+		ParentProjectId: f.scene.Project, ParentAccountId: f.scene.Account,
+		ParentChain: repositoryChain, SourceVersion: timestamppb.New(version),
+	}))
+	owner := lifecycleOwner(f.r)
+	roster, err := moduleidentity.Parse([]string{"modules/kacho-registry=module-writer"})
+	require.NoError(t, err)
+	moduleWriter, err := owner.Writer(ctx)
+	require.NoError(t, err)
+	defer policyFixtureRollback(moduleWriter)
+	_, err = moduleWriter.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{
+		ID: domain.ServiceAccountID(authzguard.ServiceAccountIDForService("registry")), AccountID: domain.AccountID(f.r.a),
+		Name: "kacho-registry", Description: "Registry removal module identity",
+	})
+	require.NoError(t, err)
+	require.NoError(t, moduleWriter.Commit(ctx))
+	require.NoError(t, seed.ApplyRegistrationAccountWriters(ctx, kanamepg.NewRegistrationAccountWriterStore(pool), roster,
+		seed.RegistrationWriterPlan{Assignments: []domain.RegistrationAccountWriter{
+			{AssignmentID: "registry-removal", AccountID: f.scene.Account, Module: "registry"},
+		}}))
+	seedResourceParticipantGrant(t, f.r, f.scene, f.source, "registry", domain.ScopeAccount)
 
 	tx, err := pool.Begin(ctx)
 	require.NoError(t, err)
@@ -62,10 +109,28 @@ func TestReconcileRegistryRemovalGen1UsesExactActiveClaims(t *testing.T) {
 	}))
 	require.NoError(t, tx.Commit(ctx))
 	seedMirrorRow(t, ctx, pool, "registry.registries", id, f.scene.Project, f.scene.Account, nil, time.Now())
-	require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(ctx, f.r.bundle))
+	require.NoError(t, owner.ActivateAuthorityBundle(ctx, f.r.bundle))
 
 	engine := reconcile.New(kanamepg.NewReconcileAdapter(f.r.runtime, f.source), nil, f.source)
 	require.NoError(t, engine.WithObjectReconciler(f.engine))
+
+	commitHold := &registryRemovalRegistrationCommitHold{
+		reached: make(chan uint32, 1), release: make(chan struct{}), committed: make(chan error, 1),
+	}
+	executor, _, _ := roleActorFiniteLogin(t, f.r)
+	cfg := executor.Config()
+	cfg.ConnConfig.Tracer = multitracer.New(cfg.ConnConfig.Tracer, commitHold)
+	writerPool, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(writerPool.Close)
+	registryCtx := grpcsrv.WithCertIdentityIn(ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/kacho-registry", true)
+	gate := authzguard.NewRelationWriteGate(delegationNativeDoor{f.r}).WithModuleRoster(roster)
+	require.NoError(t, gate.AuthorizeAccount(registryCtx, f.scene.Account))
+	runner, err := kanamepg.NewResourceDecisionRunner(registryCtx, f.r.repo, f.r.bundle, gate)
+	require.NoError(t, err)
+	runner, err = runner.WithGen1PublicationExecutor(registryCtx, kanamepg.New(writerPool, nil))
+	require.NoError(t, err)
+
 	count := func(query string, args ...any) int {
 		t.Helper()
 		var n int
@@ -84,71 +149,164 @@ func TestReconcileRegistryRemovalGen1UsesExactActiveClaims(t *testing.T) {
 		return count(`SELECT count(*) FROM kaname.fga_outbox
 			WHERE event_type=$1 AND payload->>'object'=ANY($2)`, eventType, []string{object, ledgerOnlyObject})
 	}
-	require.Equal(t, 2, removedMemberCount())
-	require.Equal(t, 3, removedClaimCount())
-	require.Equal(t, 3, factsOn(t, ctx, pool, subject, "registry_repository", id))
+	parentJournalCount := func(eventType, object string) int {
+		return count(`SELECT count(*) FROM kaname.fga_outbox
+			WHERE event_type=$1 AND payload->>'object'=$2 AND payload->>'user'=$3
+			  AND COALESCE(payload->'relations', jsonb_build_array(payload->>'relation'))='["parent"]'::jsonb`, eventType, object, parent)
+	}
+	mirrorCount := func(id string) int {
+		return count(`SELECT count(*) FROM kaname.resource_mirror WHERE object_type=$1 AND object_id=$2`, typ, id)
+	}
+	assertClaimsHeld := func() {
+		t.Helper()
+		require.Equal(t, 2, removedMemberCount())
+		require.Equal(t, 3, removedClaimCount())
+		require.Equal(t, 3, factsOn(t, ctx, pool, subject, model, id))
+	}
+	assertClaimsHeld()
 	writes, deletes := journalCount(fga_outbox.EventTypeWrite), journalCount(fga_outbox.EventTypeDelete)
+	require.Equal(t, 1, mirrorCount(id))
+	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
+	assertClaimsHeld()
+	require.Equal(t, writes, journalCount(fga_outbox.EventTypeWrite))
+	require.Equal(t, deletes, journalCount(fga_outbox.EventTypeDelete))
 
-	// A re-registration owns GLOBAL while its new mirror is uncommitted. The
-	// deletion pass must wait and read the live mirror after that commit.
-	writer, err := f.beginner.Begin(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { policyFixtureRollback(writer) })
-	_, err = writer.(pgx.Tx).Exec(ctx, `INSERT INTO kaname.resource_mirror
-		(object_type, object_id, parent_project_id, parent_account_id, source_version)
-		VALUES ($1,$2,$3,$4,statement_timestamp())`, typ, id, f.scene.Project, f.scene.Account)
-	require.NoError(t, err)
+	// Exercise the absent-to-live race on a repository with a canonical
+	// registration proof. The compatibility claims above predate activation.
+	require.Zero(t, mirrorCount(raceID))
+	registerCtx, stopRegister := context.WithTimeout(registryCtx, 30*time.Second)
+	defer stopRegister()
+	type registrationResult struct {
+		decision kaname.ResourceDecisionResult
+		err      error
+	}
+	registered := make(chan registrationResult, 1)
+	go func() {
+		result, err := runner.RunResourceDecision(context.WithValue(registerCtx, registryRemovalRegistrationCommitKey{}, true), kaname.ResourceDecisionIntent{
+			Action: kaname.ResourceDecisionRegister,
+			Tuple:  outboxtypes.RelationTuple{User: parent, Relation: "parent", Object: raceObject},
+			Mirror: outboxtypes.ResourceMirrorRow{
+				ObjectType: model, ObjectID: raceID, SourceVersion: version,
+				ParentProjectID: f.scene.Project, ParentAccountID: f.scene.Account,
+				ParentChain: repositoryChain,
+			},
+		})
+		registered <- registrationResult{result, err}
+	}()
+	var blocker uint32
+	select {
+	case blocker = <-commitHold.reached:
+	case result := <-registered:
+		resourcePublicRequireNoError(t, result.err)
+		t.Fatal("Registry registration finished before reaching its commit barrier")
+	case <-registerCtx.Done():
+		t.Fatal(registerCtx.Err())
+	}
+	require.Zero(t, mirrorCount(raceID))
+
 	waitCtx, stopWait := context.WithTimeout(ctx, 10*time.Second)
 	defer stopWait()
 	outcome := make(chan error, 1)
 	go func() {
-		outcome <- engine.ReconcileRegistryRemoval(waitCtx, typ, id)
+		outcome <- engine.ReconcileRegistryRemoval(waitCtx, typ, raceID)
 	}()
 	require.Eventually(t, func() bool {
 		var waiting bool
 		err := pool.QueryRow(ctx, `SELECT EXISTS(
 			SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
 			WHERE a.usename=$1 AND l.locktype='advisory' AND l.classid=1262569283::oid
-			  AND l.objid=0::oid AND NOT l.granted)`, f.r.role).Scan(&waiting)
+			  AND l.objid=0::oid AND NOT l.granted
+			  AND $2::integer=ANY(pg_blocking_pids(l.pid)))`, f.r.role, blocker).Scan(&waiting)
 		return err == nil && waiting
 	}, 5*time.Second, 10*time.Millisecond)
-	require.NoError(t, writer.Commit(ctx))
+	close(commitHold.release)
 	select {
-	case err := <-outcome:
-		require.NoError(t, err)
+	case err := <-commitHold.committed:
+		resourcePublicRequireNoError(t, err)
 	case <-waitCtx.Done():
 		t.Fatal(waitCtx.Err())
 	}
-	require.Equal(t, 2, removedMemberCount())
-	require.Equal(t, 3, removedClaimCount())
-	require.Equal(t, 3, factsOn(t, ctx, pool, subject, "registry_repository", id))
+	select {
+	case result := <-registered:
+		resourcePublicRequireNoError(t, result.err)
+		require.True(t, result.decision.Changed)
+	case <-waitCtx.Done():
+		t.Fatal(waitCtx.Err())
+	}
+	select {
+	case err := <-outcome:
+		resourcePublicRequireNoError(t, err)
+	case <-waitCtx.Done():
+		t.Fatal(waitCtx.Err())
+	}
+	require.Equal(t, 1, mirrorCount(raceID))
+	require.Equal(t, 1, parentJournalCount(fga_outbox.EventTypeWrite, raceObject))
+	require.Zero(t, count(`SELECT count(*) FROM kaname.fga_outbox WHERE event_type=$1 AND payload->>'object'=$2`,
+		fga_outbox.EventTypeDelete, raceObject))
+	assertClaimsHeld()
 	require.Equal(t, writes, journalCount(fga_outbox.EventTypeWrite))
 	require.Equal(t, deletes, journalCount(fga_outbox.EventTypeDelete))
 
-	withdrawal, err := f.beginner.Begin(ctx)
-	require.NoError(t, err)
-	t.Cleanup(func() { policyFixtureRollback(withdrawal) })
-	_, err = withdrawal.(pgx.Tx).Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type=$1 AND object_id=$2`, typ, id)
-	require.NoError(t, err)
-	require.NoError(t, withdrawal.Commit(ctx))
+	withdrawal, err := runner.RunResourceDecision(registryCtx, kaname.ResourceDecisionIntent{
+		Action: kaname.ResourceDecisionUnregister,
+		Tuple:  outboxtypes.RelationTuple{User: parent, Relation: "parent", Object: object},
+		Mirror: outboxtypes.ResourceMirrorRow{ObjectType: model, ObjectID: id, SourceVersion: version.Add(time.Second)},
+	})
+	resourcePublicRequireNoError(t, err)
+	require.True(t, withdrawal.Changed)
+	require.Zero(t, mirrorCount(id))
+	require.Equal(t, 1, parentJournalCount(fga_outbox.EventTypeDelete, object))
+	deletesAfterWithdrawal := journalCount(fga_outbox.EventTypeDelete)
+	require.Equal(t, deletes+1, deletesAfterWithdrawal)
+	assertClaimsHeld()
 
-	require.NoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
+	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
 	require.Zero(t, removedMemberCount())
 	require.Zero(t, removedClaimCount())
-	require.Equal(t, 2, factsOn(t, ctx, pool, subject, "registry_repository", id), "the sibling and structural claim still hold their facts")
+	require.Equal(t, 2, factsOn(t, ctx, pool, subject, model, id), "the sibling and structural claim still hold their facts")
 	require.Zero(t, count(`SELECT count(*) FROM kaname.relation_fact
 		WHERE object_type='registry_repository' AND object_id=$1 AND subject=$2 AND relation='admin'`, id, subject))
 	require.Equal(t, 2, count(`SELECT count(*) FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_id=$2`, f.binding, id), "pending and sibling members remain")
 	require.Equal(t, 1, count(`SELECT count(*) FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_id=$2`, revoked, id))
 	require.Equal(t, 1, ledgerRowsOn(t, ctx, pool, revoked, object), "historical claims remain")
 
-	require.NoError(t, engine.ReconcileRegistryRemoval(ctx, typ, ledgerOnlyID))
+	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, ledgerOnlyID))
 	require.Zero(t, ledgerRowsOn(t, ctx, pool, f.binding, ledgerOnlyObject))
-	require.Zero(t, factsOn(t, ctx, pool, subject, "registry_repository", ledgerOnlyID))
+	require.Zero(t, factsOn(t, ctx, pool, subject, model, ledgerOnlyID))
 	require.Equal(t, writes, journalCount(fga_outbox.EventTypeWrite))
-	require.Equal(t, deletes+2, journalCount(fga_outbox.EventTypeDelete))
+	require.Equal(t, deletesAfterWithdrawal+2, journalCount(fga_outbox.EventTypeDelete))
 
-	require.NoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
-	require.NoError(t, engine.ReconcileRegistryRemoval(ctx, typ, ledgerOnlyID))
-	require.Equal(t, deletes+2, journalCount(fga_outbox.EventTypeDelete), "duplicate delivery has no effects")
+	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, id))
+	resourcePublicRequireNoError(t, engine.ReconcileRegistryRemoval(ctx, typ, ledgerOnlyID))
+	require.Equal(t, deletesAfterWithdrawal+2, journalCount(fga_outbox.EventTypeDelete), "duplicate delivery has no effects")
+}
+
+type registryRemovalRegistrationCommitKey struct{}
+type registryRemovalHeldCommitKey struct{}
+
+type registryRemovalRegistrationCommitHold struct {
+	reached   chan uint32
+	release   chan struct{}
+	committed chan error
+	once      sync.Once
+}
+
+func (h *registryRemovalRegistrationCommitHold) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(registryRemovalRegistrationCommitKey{}) == true && strings.EqualFold(strings.TrimSpace(query.SQL), "commit") {
+		h.once.Do(func() {
+			ctx = context.WithValue(ctx, registryRemovalHeldCommitKey{}, true)
+			h.reached <- conn.PgConn().PID()
+			select {
+			case <-h.release:
+			case <-ctx.Done():
+			}
+		})
+	}
+	return ctx
+}
+
+func (h *registryRemovalRegistrationCommitHold) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryEndData) {
+	if ctx.Value(registryRemovalHeldCommitKey{}) == true {
+		h.committed <- query.Err
+	}
 }
