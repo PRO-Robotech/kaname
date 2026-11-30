@@ -72,6 +72,7 @@ func (a *nativeRIDProtectedAuthority) enrollBase(t *testing.T, f *installationNa
 	}), "enroll stock Binding, Group and Account.Create commands")
 
 	args := a.enrollmentArgs("--gen1", "--image-only")
+	a.runOwner(t, f, "enroll-project-create-gen1", args...)
 	bootstrapPin := nativeAccessLabelBootstrapPin(t, f.session.Environment)
 	a.runOwner(t, f, "enroll-service-account-writers", append(args, "--bootstrap-pem-sha256", bootstrapPin)...)
 	moduleEnrollment := a.runOwner(t, f, "enroll-module-seed", args...)

@@ -265,6 +265,12 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	}
 	deliveryProcess := f.apply(t, in)
 	requireNativeOK(t, deliveryProcess, len(accounts))
+	convergenceCtx, cancelConvergence := context.WithTimeout(f.given.ctx, 30*time.Second)
+	convergenceErr := deliveryProcess.AwaitReady(convergenceCtx, func(ctx context.Context) error {
+		return rid01BindingConvergenceReady(ctx, deliveryProcess.StdoutPath)
+	})
+	cancelConvergence()
+	require.NoError(t, convergenceErr, "delivery serve must finish binding convergence before lifecycle operations")
 	f.renewOperator(t, f.given.ctx)
 	w := &ridLifecycleWorld{f: f, delivery: in, deliveryProcess: deliveryProcess, accounts: accounts}
 	var issuerID, writerID string
