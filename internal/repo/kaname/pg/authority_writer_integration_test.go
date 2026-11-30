@@ -43,12 +43,12 @@ func authorityTestDB(t *testing.T, stage ...migrationStage) (context.Context, *p
 	var dsn string
 	if len(stage) != 0 {
 		dsn = setupStagedMigrationDB(t, stage[0])
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	t.Cleanup(cancel)
-	if len(stage) == 0 {
+	} else {
 		dsn = setupTestDB(t)
 	}
+	// Бюджет проб начинается после подготовки тестовой базы при любом способе миграции.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
 	cfg, err := pgxpool.ParseConfig(dsn)
 	require.NoError(t, err)
 	cfg.MaxConns = 8
