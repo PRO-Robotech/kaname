@@ -553,7 +553,7 @@ SET created_at=$2::timestamptz-interval '1 hour',expires_at=$2 WHERE id=$1 AND s
 			}
 			result, trace, err := kanamepg.ProbeRuntimeFirstRegistrationCombinedHolds(ctx, r.repo, r.bundle, gate, in, false)
 			var sqlErr *pgconn.PgError
-			require.ErrorAs(t, err, &sqlErr)
+			require.ErrorAs(t, err, &sqlErr, "этап подготовки регистрации: %q", trace.Stage)
 			require.Equal(t, "42501", sqlErr.Code)
 			require.Equal(t, "resource_registration_initial_labels_apply_denied", sqlErr.ConstraintName)
 			require.Equal(t, "actual finalize", trace.Stage)

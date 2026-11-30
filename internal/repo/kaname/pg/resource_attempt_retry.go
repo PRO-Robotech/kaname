@@ -21,8 +21,18 @@ type resourceAttemptError struct {
 	retry   bool
 }
 
-func (e *resourceAttemptError) Error() string   { return "resource decision attempt failed" }
-func (e *resourceAttemptError) Unwrap() []error { return []error{e.cause, e.cleanup} }
+func (e *resourceAttemptError) Error() string { return "resource decision attempt failed" }
+
+func (e *resourceAttemptError) Unwrap() []error {
+	causes := make([]error, 0, 2)
+	if e.cause != nil {
+		causes = append(causes, e.cause)
+	}
+	if e.cleanup != nil {
+		causes = append(causes, e.cleanup)
+	}
+	return causes
+}
 
 func resourceRetryableSQL(err error) bool {
 	if errors.Is(err, kaname.ErrAuthorityClassificationChanged) || errors.Is(err, iamerr.ErrAborted) {

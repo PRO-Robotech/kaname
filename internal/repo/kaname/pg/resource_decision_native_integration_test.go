@@ -308,7 +308,7 @@ func resourcePublicDelta(after, before []int64) []int64 {
 }
 
 func TestResourcePublicRunSameSAAccountIsolation(t *testing.T) {
-	f := newResourcePublicFixtureWithNames(t, 2, [2][]string{{"public-isolation-A"}, {"public-isolation-B"}})
+	f := setupResourcePublicFixture(t, 2, [2][]string{{"public-isolation-A"}, {"public-isolation-B"}}, true)
 	// Одновременно удержаны A и домашний аккаунт module SA. У B нет зависимости
 	// ни от одного из них; общий actor/type не превращает footprint в GLOBAL.
 	held := resourcePublicHold(t, f.r, `SELECT pg_advisory_xact_lock(1262569281,hashtext($1)),pg_advisory_xact_lock(1262569281,hashtext($2))`, f.scenes[0].Account, f.r.a)
@@ -330,7 +330,7 @@ func TestResourcePublicRunSameSAAccountIsolation(t *testing.T) {
 }
 
 func TestResourcePublicRunOneConnectionCancellationAndObjectRoutes(t *testing.T) {
-	f := newResourcePublicFixture(t, 1)
+	f := newResourcePublicFixtureWithRegistrationGrant(t, 1)
 	require.EqualValues(t, 1, f.r.runtime.Config().MaxConns)
 	before := resourcePublicSnapshot(t, f.r)
 	held := resourcePublicHold(t, f.r, `SELECT pg_advisory_xact_lock(1262569281,hashtext($1))`, f.scenes[0].Account)
@@ -354,7 +354,7 @@ func TestResourcePublicRunOneConnectionCancellationAndObjectRoutes(t *testing.T)
 func TestResourcePublicRunDeferredCommitAbort(t *testing.T) {
 	for _, sqlstate := range []string{"55P03", "P1034"} {
 		t.Run(sqlstate, func(t *testing.T) {
-			f := newResourcePublicFixture(t, 1)
+			f := newResourcePublicFixtureWithRegistrationGrant(t, 1)
 			before := resourcePublicCounts(t, f.r)
 			require.NoError(t, f.uc.Register(f.ctx, f.request(0, "public-clean-control", time.Now().UTC())))
 			control := resourcePublicDelta(resourcePublicCounts(t, f.r), before)
@@ -402,7 +402,7 @@ CREATE CONSTRAINT TRIGGER resource_public_commit_abort AFTER INSERT ON kaname.re
 }
 
 func TestResourcePublicRunInstallationRevokedWhileWaiting(t *testing.T) {
-	f := newResourcePublicFixture(t, 1)
+	f := newResourcePublicFixtureWithRegistrationGrant(t, 1)
 	require.NoError(t, f.gate.AuthorizeAccount(f.ctx, f.scenes[0].Account))
 	// Настоящий installer получает GLOBAL до plan advisory. Observer удерживает
 	// только существующий плановый замок: source rows/grants не подделываются.
@@ -417,7 +417,8 @@ func TestResourcePublicRunInstallationRevokedWhileWaiting(t *testing.T) {
 	resourcePublicWaitBlocked(t, f.r, installerPID, f.r.role, "authority_resource_enter_v2")
 	require.NoError(t, held.Rollback(f.r.ctx))
 	require.NoError(t, resourcePublicAwait(t, revoke))
-	require.Equal(t, codes.PermissionDenied, status.Code(resourcePublicAwait(t, call)))
+	err := resourcePublicAwait(t, call)
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "регистрация после отзыва: %s", resourcePublicErrorDetails(err))
 	authorityWaitReleased(t, f.r.runtime)
 	require.Equal(t, codes.PermissionDenied, status.Code(f.gate.AuthorizeAccount(f.ctx, f.scenes[0].Account)))
 	require.NoError(t, f.gate.AuthorizeAccount(f.ctx, f.scenes[1].Account))
