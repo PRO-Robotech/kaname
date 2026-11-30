@@ -24,6 +24,10 @@ type InviteDecisionIntent struct {
 	InvitedBy       domain.UserID
 	GrantedBy       domain.UserID
 	InviteTTL       time.Duration
+
+	// AllowMembershipAtExistingDeadline lets a role-free invite to a secondary
+	// account add or replay a PENDING pair within the recipient's live deadline.
+	AllowMembershipAtExistingDeadline bool
 }
 
 // PreparedInvite создаёт только runner после protected reread своей попытки.

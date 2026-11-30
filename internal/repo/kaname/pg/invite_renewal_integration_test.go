@@ -17,6 +17,7 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,6 +49,7 @@ func TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts(t *testing.T) {
 			f := newInviteDecisionFixture(t)
 			editor, _ := seedInviteEditor(t, f.r, "invite-renewal-editor", "invite_renewal_editor")
 			grantInviteAccountAdmin(t, f)
+			grantInviteScopeAdmin(t, f, domain.ScopeAnchor{Type: "project", ID: string(f.project)})
 			var now time.Time
 			require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT clock_timestamp()`).Scan(&now))
 			type testCase struct {
@@ -55,35 +57,49 @@ func TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts(t *testing.T) {
 				membership bool
 				deny       bool
 				renew      bool
+				optional   bool
+				bounded    bool
 				email      domain.Email
 				user       domain.UserID
 				deadline   time.Time
 				active     bool
 			}
 			var cases []testCase
+			foreignOnly := []string{f.r.b}
+			homePair := []string{f.r.a, f.r.b}
+			secondaryPair := []string{f.r.b, f.r.a}
 			for _, door := range []string{"invite", "membership"} {
 				for _, branch := range []struct {
-					name          string
-					alreadyMember bool
-					deny          bool
+					name     string
+					accounts []string
+					deny     bool
+					optional bool
+					bounded  bool
+					detached bool
+					ttl      time.Duration
 				}{
-					{"existing_member_denied", true, true},
-					{"foreign_member_denied", false, true},
-					{"existing_member_keeps_deadline", true, false},
-					{"adds_membership_within_deadline", false, false},
+					{name: "existing_member_denied", accounts: homePair, deny: true, ttl: 10 * time.Minute},
+					{name: "foreign_expired_member_denied", accounts: foreignOnly, deny: true, ttl: -time.Minute},
+					{name: "foreign_expired_replay_denied", accounts: secondaryPair, deny: true, ttl: -time.Minute},
+					{name: "unknown_home_member_denied", accounts: foreignOnly, deny: true, detached: true, ttl: 10 * time.Minute},
+					{name: "unknown_home_replay_denied", accounts: secondaryPair, deny: true, detached: true, ttl: 10 * time.Minute},
+					{name: "foreign_member_with_project_role_denied", accounts: foreignOnly, deny: true, optional: true, ttl: 10 * time.Minute},
+					{name: "existing_member_keeps_deadline", accounts: homePair, ttl: 3 * time.Hour},
+					{name: "adds_membership_within_deadline", accounts: foreignOnly, ttl: 3 * time.Hour},
+					{name: "adds_and_replays_membership_at_existing_deadline", accounts: foreignOnly, bounded: true, ttl: 10 * time.Minute},
 				} {
-					expiry := now.Add(3 * time.Hour)
-					if branch.deny {
-						expiry = now.Add(10 * time.Minute)
-					}
-					accounts := []string{f.r.b}
-					if branch.alreadyMember {
-						accounts = []string{f.r.a, f.r.b}
-					}
+					expiry := now.Add(branch.ttl)
 					email := domain.Email("invite-renewal-" + ids.NewID("tst") + "@example.invalid")
-					user := seedInviteRenewalTarget(t, f.r, email, expiry, editor, accounts...)
+					user := seedInviteRenewalTarget(t, f.r, email, expiry, editor, branch.accounts...)
+					if branch.detached {
+						// Before activation, seed the nullable home shape left by account deletion.
+						tag, err := f.r.admin.Exec(f.r.ctx, `UPDATE kaname.users SET account_id=NULL WHERE id=$1`, user)
+						require.NoError(t, err)
+						require.EqualValues(t, 1, tag.RowsAffected())
+					}
 					cases = append(cases, testCase{name: door + "/" + branch.name, membership: door == "membership",
-						deny: branch.deny, email: email, user: user, deadline: expiry})
+						deny: branch.deny, optional: branch.optional, bounded: branch.bounded,
+						email: email, user: user, deadline: expiry})
 				}
 				for _, initial := range []struct {
 					name string
@@ -139,9 +155,26 @@ func TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts(t *testing.T) {
 					attempt := f
 					attempt.r = bindingFunctionalRequestRig(t, f.r, base)
 					if tc.deny {
-						requireInviteGrantDenied(t, attempt, tc.email, tc.membership, false)
+						requireInviteGrantDenied(t, attempt, tc.email, tc.membership, tc.optional)
 						authorityWaitReleased(t, attempt.r.runtime)
 						return
+					}
+					const previousMembershipSQL = `SELECT to_jsonb(m)::text
+ FROM kaname.memberships m WHERE user_id=$1 AND account_id=$2 AND state='PENDING'`
+					var previousMembership string
+					if tc.bounded {
+						require.NoError(t, attempt.r.admin.QueryRow(attempt.r.ctx, previousMembershipSQL, tc.user, attempt.r.b).Scan(&previousMembership))
+						if !tc.membership {
+							// Internal callers still request the extension unless they opt in.
+							in := inviteRunnerIntent(attempt, tc.email)
+							before := inviteAllArtifacts(t, attempt.r)
+							ctx := declarerCtx(attempt.r.ctx, attempt.actor)
+							err := attempt.runner.RunInviteDecision(ctx, in, func(ctx context.Context, w userapp.InviteMutationWriter, p userapp.PreparedInvite) error {
+								return inviteRunnerInsert(ctx, w, p, in)
+							})
+							require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+							require.Equal(t, before, inviteAllArtifacts(t, attempt.r))
+						}
 					}
 					complete := profile == "prepared" && tc.renew && tc.deadline.Before(now)
 					if tc.renew {
@@ -151,8 +184,46 @@ func TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts(t *testing.T) {
 						_, err := readInviteRenewalRegistration(t, attempt, tc.email)
 						require.ErrorIs(t, err, iamerr.ErrInviteExpired)
 					}
-					op := attempt.execute(t, tc.email, tc.membership, false)
-					require.Nil(t, awaitDelegatedOperation(t, attempt.r.ctx, attempt.ops, op.ID).Error)
+					doors := []bool{tc.membership}
+					if tc.bounded {
+						doors = append(doors, !tc.membership)
+					}
+					var createdMembership string
+					for _, membershipDoor := range doors {
+						op := attempt.execute(t, tc.email, membershipDoor, false)
+						done := awaitDelegatedOperation(t, attempt.r.ctx, attempt.ops, op.ID)
+						require.Nil(t, done.Error)
+						if !tc.bounded {
+							continue
+						}
+						var id, row string
+						var count int
+						require.NoError(t, attempt.r.admin.QueryRow(attempt.r.ctx, `SELECT m.id, to_jsonb(m)::text, count(*) OVER()
+ FROM kaname.memberships m WHERE user_id=$1 AND account_id=$2 AND state='PENDING'`, tc.user, attempt.r.a).Scan(&id, &row, &count))
+						require.Equal(t, 1, count)
+						if createdMembership == "" {
+							createdMembership = row
+						} else {
+							require.Equal(t, createdMembership, row)
+						}
+						if membershipDoor {
+							var result iamv1.Membership
+							require.NoError(t, done.Response.UnmarshalTo(&result))
+							require.Equal(t, id, result.GetId())
+							require.Equal(t, string(tc.user), result.GetUserId())
+							require.Equal(t, attempt.r.a, result.GetAccountId())
+							require.Equal(t, iamv1.Membership_PENDING, result.GetState())
+						} else {
+							var result iamv1.User
+							require.NoError(t, done.Response.UnmarshalTo(&result))
+							require.Equal(t, string(tc.user), result.GetId())
+						}
+					}
+					if tc.bounded {
+						var membership string
+						require.NoError(t, attempt.r.admin.QueryRow(attempt.r.ctx, previousMembershipSQL, tc.user, attempt.r.b).Scan(&membership))
+						require.Equal(t, previousMembership, membership)
+					}
 					var user string
 					var deadline *time.Time
 					var state string
@@ -174,7 +245,7 @@ func TestInviteFiniteDeadlineRenewalKeepsHeldArtifacts(t *testing.T) {
 							require.True(t, deadline.Equal(tc.deadline))
 						}
 						require.Equal(t, "PENDING", state)
-						require.Equal(t, 1, mail)
+						require.Equal(t, len(doors), mail)
 					}
 					if complete {
 						registered, err := readInviteRenewalRegistration(t, attempt, tc.email)

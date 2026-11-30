@@ -42,6 +42,7 @@ func readInvitePhase(ctx context.Context, tx pgx.Tx, protected bool) (invitePhas
 type inviteIdentityPlan struct {
 	recipient   domain.UserID
 	existing    bool
+	homeAccount domain.AccountID
 	status      domain.InviteStatus
 	expiresAt   time.Time
 	hasDeadline bool
@@ -65,6 +66,7 @@ func readInviteIdentity(ctx context.Context, tx pgx.Tx, in kaname.InviteDecision
 	var facts struct {
 		Person *struct {
 			ID        domain.UserID       `json:"id"`
+			AccountID domain.AccountID    `json:"account_id"`
 			Status    domain.InviteStatus `json:"invite_status"`
 			ExpiresAt *time.Time          `json:"invite_expires_at"`
 		} `json:"person"`
@@ -91,6 +93,7 @@ func readInviteIdentity(ctx context.Context, tx pgx.Tx, in kaname.InviteDecision
 		if person.ID != out.recipient || person.Status.Validate() != nil {
 			return out, kaname.ErrCanonicalSourceInvalid
 		}
+		out.homeAccount = person.AccountID
 		out.status = person.Status
 		if person.ExpiresAt != nil {
 			out.expiresAt = person.ExpiresAt.UTC()

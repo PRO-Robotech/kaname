@@ -339,7 +339,17 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	// recipient has no additional recorded sources. A broader extension needs
 	// a separate Grant proof for the newly available effects.
 	if current.extendsFiniteDeadline(issuedExpiry) && !ordinaryRenewal {
-		return iamerr.ErrPermissionDenied
+		// A restaged or repeated invite to a secondary account can observe the
+		// PENDING pair already inserted. Its home account must still be known.
+		secondaryAccount := current.homeAccount != "" && current.homeAccount != in.AccountID
+		absentOrPending := current.membership == "" || current.membership == domain.MembershipStatePending
+		if !in.AllowMembershipAtExistingDeadline || in.ProjectID != "" ||
+			!secondaryAccount || !absentOrPending || !current.expiresAt.After(w.fence.decisionAt) {
+			return iamerr.ErrPermissionDenied
+		}
+		// The hierarchy grant below still authorizes any new membership. Its
+		// activation uses the already-issued window for the global person.
+		issuedExpiry = current.expiresAt
 	}
 	semantic := newSemanticAuthorityWriter(w, p.policy.bundle)
 	if grantSource != nil {

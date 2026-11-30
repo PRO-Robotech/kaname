@@ -771,7 +771,18 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in InviteUs
 			return inviteOutcome{}, err
 		}
 		p := operations.PrincipalFromContext(ctx)
-		intent := InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectType(p.Type), ID: domain.SubjectID(p.ID)}, CandidateUserID: candidateID, AccountID: in.AccountID, Email: in.Email, ProjectID: in.ProjectID, RoleID: in.RoleID, InvitedBy: adm.invitedBy, GrantedBy: adm.grantedBy, InviteTTL: uc.inviteTTL}
+		intent := InviteDecisionIntent{
+			Actor:                             domain.Subject{Type: domain.SubjectType(p.Type), ID: domain.SubjectID(p.ID)},
+			CandidateUserID:                   candidateID,
+			AccountID:                         in.AccountID,
+			Email:                             in.Email,
+			ProjectID:                         in.ProjectID,
+			RoleID:                            in.RoleID,
+			InvitedBy:                         adm.invitedBy,
+			GrantedBy:                         adm.grantedBy,
+			InviteTTL:                         uc.inviteTTL,
+			AllowMembershipAtExistingDeadline: in.ProjectID == "",
+		}
 		if in.ProjectID != "" {
 			intent.BindingID = domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding))
 		}
