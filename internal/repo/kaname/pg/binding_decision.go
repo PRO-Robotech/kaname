@@ -92,12 +92,24 @@ func (p *GrantPolicyWriters) runBindingDecision(ctx context.Context, actor domai
 func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor domain.Subject, proposed domain.AccessBinding, create bool,
 	captured *domain.GrantDelegationID, metadata *kaname.BindingMetadataDecision, checkOnly bool, tuples func(domain.AccessBinding, domain.Role) []ab.RelationTuple,
 	apply func(context.Context, kaname.SemanticAuthorityWriter, domain.AccessBinding, domain.Role) error,
-	enrolled *enrolledBindingCreateAttempt) error {
+	enrolled *enrolledBindingCreateAttempt) (decisionErr error) {
+	stage := "acquire-connection"
+	if failure := kaname.BindingCreateFailureFromContext(ctx); failure != nil {
+		*failure = kaname.BindingCreateFailure{}
+		defer func() {
+			// The write callback can already have recorded a more specific failure
+			// before converting the repository error to a public status.
+			if decisionErr != nil && failure.Stage == "" {
+				failure.Record(stage, decisionErr)
+			}
+		}()
+	}
 	conn, err := p.repo.master.Acquire(ctx)
 	if err != nil {
 		return mapErr(err, "", "")
 	}
 	defer conn.Release()
+	stage = "open-discovery"
 	snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return mapErr(err, "", "")
@@ -107,6 +119,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		defer cancel()
 		_ = snapshot.Rollback(cleanup)
 	}()
+	stage = "discover-binding-input"
 	reader := &readTx{tx: snapshot}
 	b := proposed
 	if !create {
@@ -159,6 +172,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	// Только отрицательный admission в том же RR до owner/epoch discovery.
 	// Положительный результат не заменяет поздний KEY SHARE и final OLD gates.
 	var recipientRows, recipientReads int
+	stage = "discover-recipients"
 	if create {
 		recipientRows, recipientReads, err = bindingRecipientDiscovery(ctx, snapshot, b.Subjects)
 		if err != nil {
@@ -168,6 +182,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	var role domain.Role
 	var readRoles []domain.RoleID
 	roleID := b.RoleID
+	stage = "read-role-for-discovery"
 	if roleID != "" {
 		role, err = reader.Roles().Get(ctx, roleID)
 		if err != nil {
@@ -208,6 +223,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	if tuples != nil {
 		emitted = tuples(b, role)
 	}
+	stage = "discover-tuple-scopes"
 	additionalSet := map[string]bool{}
 	for _, tuple := range emitted {
 		// Новый parent ещё отсутствует в DB; equality с полным proposed carrier
@@ -239,6 +255,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	}
 	// D5 требует отдельного полного issuer census; здесь подключён только D1
 	// и metadata. Никакой вопрос не выводится из раннего положительного ответа.
+	stage = "discover-authority"
 	var questions *nativePolicyQuestions
 	if captured == nil {
 		questions = newNativePolicyQuestions()
@@ -303,9 +320,11 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		}
 		return err
 	}
+	stage = "commit-discovery"
 	if err = snapshot.Commit(ctx); err != nil {
 		return err
 	}
+	stage = "open-writer"
 	var w *authorityWriteTx
 	if enrolled != nil {
 		w, err = enrolled.enter(ctx, conn.Conn(), plan, actor, b.ID, checkOnly)
@@ -320,6 +339,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		defer cancel()
 		_ = w.Rollback(cleanup)
 	}()
+	stage = "hold-authority"
 	if protectedUpdate != nil {
 		if err = protectedUpdate.prepare(ctx, w.tx, plan, actor); err != nil {
 			return err
@@ -362,6 +382,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 			return err
 		}
 	}
+	stage = "hold-role"
 	var prepaid kaname.SourceReadCost
 	if roleID != "" {
 		prepaid, err = holdBindingRoleForPreparation(ctx, w, role, create && (!checkOnly || captured == nil), create && !checkOnly)
@@ -371,6 +392,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	}
 	// Только точный уже вычисленный emitter set. Новые locks после решения не
 	// прячут ожидание обычной folded row до expiry actor authority.
+	stage = "hold-relation-facts"
 	foldTuples := emitted
 	if enrolled != nil && checkOnly {
 		foldTuples = nil
@@ -403,9 +425,11 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 			return err
 		}
 	} else {
+		stage = "preflight-write"
 		if err = bindingDecisionPreflight(ctx, w.tx, b, create); err != nil {
 			return err
 		}
+		stage = "prepare-sequence"
 		if err = prepareBindingSequenceProgram(ctx, w, b, actor, prepaid, metadata, create, checkOnly); err != nil {
 			return err
 		}
@@ -431,9 +455,11 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 			return err
 		}
 	}
+	stage = "recheck-authority"
 	if err = p.protectPolicyPlan(ctx, w, plan); err != nil {
 		return err
 	}
+	stage = "finalize-sequence"
 	finalize := `SELECT kaname.authority_binding_sequence_finalize_v3()`
 	if enrolled != nil {
 		finalize = `SELECT kaname.authority_binding_gen1_create_phase_v1('finalize',NULL,0,0)`
@@ -443,6 +469,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	}
 	// Повторный read под защитой возвращает актуальное состояние, а не proposal
 	// как основание полномочий. OLD grant fields у metadata Update неизменяемы.
+	stage = "read-authorized-binding"
 	if !create {
 		b, err = w.AccessBindings().Get(ctx, b.ID)
 		if err != nil {
@@ -487,6 +514,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 			return err
 		}
 	}
+	stage = "apply-grant"
 	callback, err := newBindingCallbackWriter(semantic, plan, b, role, create, !checkOnly)
 	if err != nil {
 		return err
@@ -517,6 +545,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	if enrolled != nil {
 		enrolled.commitStarted = true
 	}
+	stage = "commit-write"
 	return w.Commit(ctx)
 }
 

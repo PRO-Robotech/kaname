@@ -405,8 +405,18 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 				}
 			}
 		}()
+		var failure *kanamerepo.BindingCreateFailure
+		if u.logger != nil && u.decisions != nil && b.DelegationID == "" && len(b.AccessLabels) == 0 {
+			ctx, failure = kanamerepo.WithBindingCreateFailure(ctx)
+		}
 		res, derr = u.doCreate(ctx, b, actor)
-		if derr != nil && u.logger != nil {
+		if failure != nil && status.Code(derr) == codes.Internal {
+			if failure.Stage == "" {
+				failure.Record("write-decision", derr)
+			}
+			u.logger.ErrorContext(ctx, "access_binding create operation failed",
+				"op", op.ID, "stage", failure.Stage, "class", failure.Class, "sqlstate", failure.SQLState)
+		} else if derr != nil && u.logger != nil {
 			u.logger.Error("access_binding create operation failed",
 				"op", op.ID, "err", derr,
 				"subjects", subjectsLabel(b.Subjects),
@@ -443,6 +453,11 @@ func (u *CreateAccessBindingUseCase) doCreate(ctx context.Context, b domain.Acce
 	return marshalAB(created)
 }
 
+func mapBindingCreateWriteError(ctx context.Context, stage string, err error) error {
+	kanamerepo.BindingCreateFailureFromContext(ctx).Record(stage, err)
+	return shared.MapRepoErr(err)
+}
+
 func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w Writer, b domain.AccessBinding, actor string, capability bool) (domain.AccessBinding, domain.Role, error) {
 	// Вторая половина проверки цели (Р2) — В ЭТОЙ транзакции и ПЕРВЫМ её
 	// оператором: строки каталога типов цели читаются под замком, согласованным с
@@ -454,7 +469,7 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 	if types := b.Target.DistinctTypes(); len(types) > 0 {
 		live, lerr := w.AccessBindingsW().LockLiveTargetTypes(ctx, types)
 		if lerr != nil {
-			return domain.AccessBinding{}, domain.Role{}, shared.MapRepoErr(lerr)
+			return domain.AccessBinding{}, domain.Role{}, mapBindingCreateWriteError(ctx, "hold-live-target-types", lerr)
 		}
 		if typ, bad := b.Target.FirstNonLiveType(newLiveTypeSet(live)); bad {
 			return domain.AccessBinding{}, domain.Role{}, status.Error(codes.FailedPrecondition, targetTypeNotLiveTxMsg(typ))
@@ -494,7 +509,7 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 		if stderrors.Is(err, iamerr.ErrNotFound) {
 			return domain.AccessBinding{}, domain.Role{}, status.Errorf(codes.FailedPrecondition, "Role %s not found", b.RoleID)
 		}
-		return domain.AccessBinding{}, domain.Role{}, shared.MapRepoErr(err)
+		return domain.AccessBinding{}, domain.Role{}, mapBindingCreateWriteError(ctx, "read-role-for-insert", err)
 	}
 
 	// Проверяем именно возвращаемый порт: внешний writer может продвинуть
@@ -510,7 +525,7 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 	}
 	created, err := w.AccessBindingsW().Insert(ctx, b)
 	if err != nil {
-		return domain.AccessBinding{}, domain.Role{}, shared.MapRepoErr(err)
+		return domain.AccessBinding{}, domain.Role{}, mapBindingCreateWriteError(ctx, "insert-binding", err)
 	}
 
 	// Persist the multi-subject set atomically with the binding
@@ -520,7 +535,7 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 	// Execute always normalizes Subjects to ≥1 element before doCreate.
 	created.Subjects = b.Subjects
 	if err := w.AccessBindingsW().InsertSubjects(ctx, created.ID, b.Subjects); err != nil {
-		return domain.AccessBinding{}, domain.Role{}, shared.MapRepoErr(err)
+		return domain.AccessBinding{}, domain.Role{}, mapBindingCreateWriteError(ctx, "insert-subjects", err)
 	}
 
 	// Кортежи уровня выдачи — НЕЗАВИСИМЫЙ набор на каждого субъекта
@@ -537,7 +552,7 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 	// INSERT commits (запрет #10), and a trigger on that INSERT folds the row
 	// into a direct fact within the same commit.
 	if err := w.AccessBindingsW().EmitRelationWrite(ctx, tuples); err != nil {
-		return domain.AccessBinding{}, domain.Role{}, shared.MapRepoErr(err)
+		return domain.AccessBinding{}, domain.Role{}, mapBindingCreateWriteError(ctx, "emit-relation-write", err)
 	}
 	// Persist the EXACT emitted-set in the SAME writer-tx (co-commit
 	// with the fga_outbox emit, ban #10). This is the source of truth for a
@@ -545,7 +560,7 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 	// possibly-mutated role) and the diff base for the Role.Update reconcile
 	// fan-out. "What is emitted to FGA is what is recorded as emitted."
 	if err := w.AccessBindingsW().InsertEmittedTuples(ctx, created.ID, tuples); err != nil {
-		return domain.AccessBinding{}, domain.Role{}, shared.MapRepoErr(err)
+		return domain.AccessBinding{}, domain.Role{}, mapBindingCreateWriteError(ctx, "insert-emitted-tuples", err)
 	}
 
 	// Emit a subject_change_outbox row + a durable audit_outbox compliance event
@@ -560,7 +575,7 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 			EventType:   "binding_grant",
 			Op:          "binding_upsert",
 		}); err != nil {
-			return domain.AccessBinding{}, domain.Role{}, shared.MapRepoErr(err)
+			return domain.AccessBinding{}, domain.Role{}, mapBindingCreateWriteError(ctx, "emit-subject-change", err)
 		}
 		if err := w.AccessBindingsW().EmitAuditEvent(ctx, abrepo.AuditEvent{
 			EventType:       abrepo.AuditEventTypeGranted,
@@ -574,7 +589,7 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 			TenantAccountID: auditTenant,
 			ExtraPayload:    auditExtra,
 		}); err != nil {
-			return domain.AccessBinding{}, domain.Role{}, shared.MapRepoErr(err)
+			return domain.AccessBinding{}, domain.Role{}, mapBindingCreateWriteError(ctx, "emit-audit-event", err)
 		}
 	}
 	// rbac-contract-a-fix (forward-mat, C-01b): co-commit a reconcile event for the
@@ -586,7 +601,7 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 	// also uses this event to retry THIS binding's own grant membership via
 	// ReconcileBinding(created.ID) if the detached forward pass fails.
 	if err := w.EmitReconcileEvent(ctx, shared.ReconcileEventUpsert, "iam.accessBinding", string(created.ID)); err != nil {
-		return domain.AccessBinding{}, domain.Role{}, shared.MapRepoErr(err)
+		return domain.AccessBinding{}, domain.Role{}, mapBindingCreateWriteError(ctx, "emit-reconcile-event", err)
 	}
 	return created, role, nil
 }
