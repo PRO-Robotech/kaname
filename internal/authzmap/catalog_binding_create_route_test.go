@@ -118,11 +118,7 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 		`)},
 		{bindingCreateApp + "binding_decision.go", bindingCreateUC, "checkBindingDecision", "FULL admission checks and delegation receipt", bindingCreateFullAdmission},
 		{bindingCreateApp + "binding_decision.go", bindingCreateUC, "doCreateDecision", "FULL write checks and delegation receipt", bindingCreateFullWrite},
-		{bindingCreateApp + "delegated_binding_decision.go", "", "requireDelegatedBindingDecision", "delegated Grant on the captured delegation", bindingCreateOrdered(`
-			d, err := w.AccessBindings().GrantDelegations().Get(ctx, b.DelegationID)
-			creator := domain.Subject{Type: creatorType, ID: domain.SubjectID(d.DelegatedBy.ID)}
-			return grantpolicy.RequireScopeAdministration(ctx, w, creator, domain.ScopeAnchor{Type: "account", ID: string(d.AccountID)})
-		`)},
+		{bindingCreateApp + "delegated_binding_decision.go", "", "requireDelegatedBindingDecision", "delegated Grant on the captured delegation", bindingCreateDelegatedGrant},
 		{bindingCreateApp + "binding_decision.go", bindingCreateUC, "doEnrolledCreate", "signed write dispatch", bindingCreateOrdered(`
 			created, role, err := u.enrolled.CreateProtectedBinding(ctx, actor, b, buildSubjectsDecisionTuples,
 				func(ctx context.Context, r kaname.Reader, role domain.Role, binding domain.AccessBinding) error {
@@ -330,6 +326,21 @@ func bindingCreateFullAdmission(body []ast.Stmt) bool {
 		if err != nil { return "", bindingDecisionError(err) }
 		return captured, nil
 	`)
+}
+
+func bindingCreateDelegatedGrant(body []ast.Stmt) bool {
+	want := bindingCreateStatements(`
+		creator := domain.Subject{Type: creatorType, ID: domain.SubjectID(d.DelegatedBy.ID)}
+		err = grantpolicy.RequireScopeAdministration(ctx, w, creator, domain.ScopeAnchor{Type: "account", ID: string(d.AccountID)})
+		if errors.Is(err, kaname.ErrSourceActorMissing) { return authzguard.PermissionDenied() }
+		return err
+	`)
+	decisionAt := len(body) - len(want)
+	return decisionAt >= 0 && bindingCreateOrdered(`
+		d, err := w.AccessBindings().GrantDelegations().Get(ctx, b.DelegationID)
+	`)(body[:decisionAt]) && slices.EqualFunc(body[decisionAt:], want, func(a, b ast.Stmt) bool {
+		return bindingCreateEqual(a, b)
+	})
 }
 
 func bindingCreateFullWrite(body []ast.Stmt) bool {

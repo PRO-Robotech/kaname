@@ -55,6 +55,29 @@ func TestCatalogBindingCreateFullAdmissionSource(t *testing.T) {
 	}
 }
 
+func TestCatalogBindingCreateDelegatedGrantSource(t *testing.T) {
+	const decision = `
+		d, err := w.AccessBindings().GrantDelegations().Get(ctx, b.DelegationID)
+		if err != nil { return denyOnNotFound(err) }
+		creator := domain.Subject{Type: creatorType, ID: domain.SubjectID(d.DelegatedBy.ID)}
+		err = grantpolicy.RequireScopeAdministration(ctx, w, creator, domain.ScopeAnchor{Type: "account", ID: string(d.AccountID)})
+		if errors.Is(err, kaname.ErrSourceActorMissing) { return authzguard.PermissionDenied() }
+		return err
+	`
+	require.True(t, bindingCreateDelegatedGrant(parseBindingCreateRouteFixture(t, decision)))
+	for _, test := range []struct{ name, before, after string }{
+		{"uses delegate authority", "ctx, w, creator,", "ctx, w, actor,"},
+		{"classifies unconfirmed provenance as absence", "kaname.ErrSourceActorMissing", "kaname.ErrSourceUnconfirmed"},
+		{"allows missing creator", "return authzguard.PermissionDenied()", "return nil"},
+		{"clears authority result", "if errors.Is", "err = nil\nif errors.Is"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := replaceBindingCreateRouteFixture(t, decision, test.before, test.after)
+			require.False(t, bindingCreateDelegatedGrant(body))
+		})
+	}
+}
+
 func TestCatalogBindingCreateFullWriteSource(t *testing.T) {
 	const write = `
 		apply := func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, r domain.Role) error {
