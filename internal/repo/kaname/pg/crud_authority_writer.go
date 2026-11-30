@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -116,6 +117,7 @@ type crudStage struct {
 	native        *nativeReadBoundary
 	epochs        json.RawMessage
 	questions     *nativePolicyQuestions
+	systemRole    bool
 }
 
 func (stage *crudStage) envelope() ([]byte, error) {
@@ -207,6 +209,29 @@ func (p *CRUDWriters) stageCRUD(ctx context.Context, tx pgx.Tx, in crudIntent, b
 	}
 	if err != nil {
 		return nil, err
+	}
+	if in.Command == "role.delete" {
+		var source struct {
+			Primary struct {
+				Row *struct {
+					IsSystem *bool `json:"is_system"`
+				} `json:"row"`
+			} `json:"primary"`
+		}
+		if err = json.Unmarshal(stage.capture.Sources, &source); err != nil {
+			return nil, err
+		}
+		if row := source.Primary.Row; row != nil {
+			if row.IsSystem == nil {
+				return nil, kaname.ErrSourceUnconfirmed
+			}
+			stage.systemRole = *row.IsSystem
+		}
+		if stage.systemRole {
+			if err = stage.questions.add(actor, "system_admin", "cluster", domain.ClusterSingletonID); err != nil {
+				return nil, err
+			}
+		}
 	}
 	keys := []string{"*", in.Actor}
 	if len(stage.questions.roots) > 0 {
@@ -354,6 +379,10 @@ func (stage *crudStage) authorize(ctx context.Context, writer *authorityWriteTx,
 	if budgetErr := chargeNativePolicyBudget(budget, actorCost.Rows, actorCost.Reads); budgetErr != nil {
 		err = errors.Join(err, budgetErr)
 	}
+	if err == nil && stage.systemRole {
+		// OLD уже перепроверен под оградой. Отказ по неизменяемости не открывает writer body.
+		return semantic, stage.refuseSystemRoleDelete(ctx, semantic, actor)
+	}
 	// Право спрашивается по OLD после последнего physical wait и единственного final clock.
 	for q := range stage.questions.roots {
 		if err != nil {
@@ -375,6 +404,22 @@ func (stage *crudStage) authorize(ctx context.Context, writer *authorityWriteTx,
 		}
 	}
 	return semantic, err
+}
+
+func (stage *crudStage) refuseSystemRoleDelete(ctx context.Context, semantic *semanticAuthorityWriteTx, actor domain.Subject) error {
+	checker := semantic.SemanticRelationChecker()
+	subject := subjectPolicyKey(actor)
+	allowed, err := authzguard.SubjectIsClusterAdminPlainE(ctx, checker, subject)
+	if err == nil && !allowed {
+		allowed, err = checker.Check(ctx, subject, "v_delete", stage.capture.NativeType+":"+stage.capture.NativeID)
+	}
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return iamerr.Wrapf(iamerr.ErrPermissionDenied, "CRUD authority denied")
+	}
+	return iamerr.Wrapf(iamerr.ErrFailedPrecondition, "System role %s cannot be deleted", stage.capture.NativeID)
 }
 
 func crudActor(key string) (domain.Subject, error) {

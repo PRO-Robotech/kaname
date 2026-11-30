@@ -486,6 +486,47 @@ func TestFullSevenCRUDRoleDeletePublic(t *testing.T) {
 	})
 }
 
+func TestFullSevenCRUDRoleDeleteSystemPublic(t *testing.T) {
+	w := sevenCRUDPublicFixture(t, "role.delete", "", func(w *sevenCRUDPublicWorld) {
+		tx := mustBeginTx(t, w.r.ctx, w.r.admin)
+		grant, created, err := kanamepg.NewClusterAdminGrantWriter(w.r.admin).Grant(w.r.ctx, tx, domain.GrantSubjectTypeUser, domain.SubjectID(w.owner), w.owner)
+		require.NoError(t, err)
+		require.True(t, created)
+		require.True(t, grant.IsActive())
+		require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(w.r.ctx, tx, fgaTuplesGrantSystemAdmin(w.owner)))
+		require.NoError(t, tx.Commit(w.r.ctx))
+	})
+	id := domain.SystemRoleID("view")
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.roles WHERE id=$1 AND is_system AND cluster_id=$2`, id, domain.ClusterSingletonID))
+	require.Zero(t, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.access_bindings WHERE role_id=$1`, id))
+	before := sevenCRUDSnapshot(t, w)
+	deleteRole := roleapp.NewDeleteRoleUseCase(w.full, w.ops).WithRoleDeleteWriter(w.factory)
+	for _, tc := range []struct {
+		name, actor  string
+		clusterAdmin bool
+		code         codes.Code
+	}{
+		{name: "ordinary-user", actor: w.outsider, code: codes.PermissionDenied},
+		{name: "cluster-admin", actor: w.owner, clusterAdmin: true, code: codes.FailedPrecondition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := declarerCtx(w.ctx, tc.actor)
+			allowed, err := w.door.Check(ctx, "user:"+tc.actor, "system_admin", "cluster:"+domain.ClusterSingletonID)
+			require.NoError(t, err)
+			require.Equal(t, tc.clusterAdmin, allowed)
+			if !tc.clusterAdmin {
+				allowed, err = w.door.Check(ctx, "user:"+tc.actor, "v_delete", "iam_role:"+string(id))
+				require.NoError(t, err)
+				require.False(t, allowed)
+			}
+			op, err := deleteRole.Execute(ctx, id)
+			done := sevenCRUDResult(t, w, op, err, tc.code)
+			require.Nil(t, done.Response)
+			require.Equal(t, before, sevenCRUDSnapshot(t, w), "отказ Role.Delete не меняет доменные данные")
+		})
+	}
+}
+
 func TestFullSevenCRUDProjectDeleteNonemptyPublic(t *testing.T) {
 	w := sevenCRUDPublicFixture(t, "project.delete", "nonempty")
 	before := sevenCRUDSnapshot(t, w)
