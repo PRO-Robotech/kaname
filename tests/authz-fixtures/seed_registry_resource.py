@@ -17,6 +17,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.parse
 
 import seed_own_stand as own
@@ -25,6 +26,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 KEYS = ("gdRegistryId", "gdRegistryProjectId", "escRoleEdit", "escGroupEdit")
 PROTO = "kaname/cloud/iam/v1/internal_iam_service.proto"
 SERVICE = "kaname.cloud.iam.v1.InternalIAMService/"
+# grpcurl v1.9.3 exits with 64 + gRPC code for a non-OK server status.
+GRPC_FAILURE_STATUSES = (
+    "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND",
+    "ALREADY_EXISTS", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION",
+    "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS",
+    "UNAUTHENTICATED",
+)
+
+
+def grpc_status(returncode):
+    if returncode == 0:
+        return "OK"
+    index = returncode - 65
+    if 0 <= index < len(GRPC_FAILURE_STATUSES):
+        return GRPC_FAILURE_STATUSES[index]
+    return "NO_STATUS"
 
 
 def required(values, key):
@@ -32,6 +49,96 @@ def required(values, key):
     if not isinstance(value, str) or not value:
         raise own.Unmet("нет условия машинного посева: " + key)
     return value
+
+
+def await_full_stand_convergence(log):
+    # P8 starts after both role projections, including when a projection failed.
+    own.await_binding_convergence(log)
+    projections = {"перепись пересчёта проекции глаголов роли",
+                   "перепись пересчёта проекции сегментов правила"}
+    with log.open(encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            message = record.get("msg") if isinstance(record, dict) else None
+            if not isinstance(message, str) or message not in projections:
+                continue
+            if (record.get("completed") is True and record.get("roles_failed") == 0
+                    and type(record.get("roles_examined")) is int
+                    and record["roles_examined"] == record.get("roles_reseeded")):
+                projections.remove(message)
+    if projections:
+        raise own.Finding("стартовая проекция ролей registry не подтверждена")
+
+
+def prepare_full_stand(args, http, public, pki, token, account):
+    if not re.fullmatch(r"acc[0-9a-hjkmnp-tv-z]{17}", account):
+        raise own.Finding("неверная форма идентификатора аккаунта Registry")
+    await_full_stand_convergence(args.prepare_full_stand)
+    try:
+        boot = own.mint_bootstrap(pki, "localhost", 9091)
+    except (own.Finding, OSError, subprocess.TimeoutExpired):
+        raise own.Unmet("стенд не выпустил удостоверение для подготовки Registry") from None
+
+    def read(path, access_token, **query):
+        url = public + "/iam/v1/" + path
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
+        try:
+            code, body = http.json_ask(url, token=access_token, timeout=5)
+        except own.Finding:
+            raise own.Finding("подготовка Registry: ответ API не JSON") from None
+        if code != 200 or not isinstance(body, dict) or body.get("nextPageToken"):
+            raise own.Finding(f"подготовка Registry: ответ API неполон, HTTP={code}")
+        return body
+
+    systems = read("accounts", boot, filter='name="system"', pageSize=2).get("accounts", [])
+    if len(systems) != 1 or systems[0].get("name") != "system" or not systems[0].get("id"):
+        raise own.Finding("системный аккаунт модуля Registry не подтверждён")
+    system = systems[0]["id"]
+    if account == system:
+        raise own.Finding("цель выдачи Registry должна быть аккаунтом фикстуры")
+    actors = read("serviceAccounts", boot, accountId=system, filter='name="kacho-registry"',
+                  pageSize=2).get("serviceAccounts", [])
+    if (len(actors) != 1 or actors[0].get("accountId") != system
+            or actors[0].get("name") != "kacho-registry" or actors[0].get("enabled") is not True
+            or not re.fullmatch(r"sva[0-9a-hjkmnp-tv-z]{17}", actors[0].get("id", ""))):
+        raise own.Finding("служебная учётка Registry не подтверждена в системном аккаунте")
+    actor = actors[0]["id"]
+    try:
+        role = own.builtin_role_id(http, public, token, "iam.account.admin")
+    except own.Finding:
+        raise own.Finding("встроенная роль для Registry не подтверждена") from None
+    expected = {"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": actor}],
+                "roleId": role, "scopeType": "iam.account", "scopeId": account,
+                "target": {"allInScope": {}}, "status": "ACTIVE"}
+    bindings = read("accessBindings", token, accountId=account, filter=f'subject="{actor}"',
+                    pageSize=1000).get("accessBindings", [])
+    existing = [binding for binding in bindings
+                if all(binding.get(key) == value for key, value in expected.items())
+                and not binding.get("expiresAt")]
+    if len(existing) > 1:
+        raise own.Finding("найдено несколько одинаковых выдач Registry")
+    if existing:
+        binding_id = required(existing[0], "id")
+    else:
+        try:
+            binding_id = own.grant_role(http, public, token, actor, role, "iam.account", account)
+        except own.Finding:
+            raise own.Finding("штатный API отклонил выдачу Registry на аккаунт фикстуры") from None
+
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        binding = read("accessBindings/" + binding_id, token)
+        if any(binding.get(key) != value for key, value in expected.items()) or binding.get("expiresAt"):
+            raise own.Finding("штатный API не подтвердил точную выдачу Registry")
+        if binding.get("materializedAt"):
+            print("registry fixture: account-scoped Grant confirmed and materialized")
+            return 0
+        time.sleep(0.25)
+    raise own.Finding("выдача Registry не материализовалась за 30 секунд")
 
 
 def intent(values):
@@ -85,6 +192,8 @@ class Registrar:
                      "-max-time", "20", "-import-path", str(ROOT / "proto"),
                      "-import-path", str(own.module_proto_root()), "-proto", PROTO]
         self.address = address
+        self.persisted_intent = False
+        self.registration_ordinal = 0
 
     def request(self, method, body):
         try:
@@ -95,13 +204,25 @@ class Registrar:
         return proc
 
     def call(self, method, body):
-        proc = self.request(method, body)
+        status = "NO_STATUS"
+        try:
+            proc = self.request(method, body)
+            status = grpc_status(proc.returncode)
+        finally:
+            if method == "RegisterResource":
+                self.registration_ordinal += 1
+                if self.registration_ordinal > 1:
+                    phase = "identical-replay"
+                else:
+                    phase = "persisted-intent" if self.persisted_intent else "fresh"
+                print(f"registry registration: phase={phase} ordinal={self.registration_ordinal} "
+                      f"grpc_status={status}", flush=True)
         if proc.returncode:
             error = proc.stderr.lower()
             if any(word in error for word in ("connection refused", "no such host", "context deadline", "code: unavailable")):
-                raise own.Unmet("внутренний слушатель или источник вердикта недоступен")
+                raise own.Unmet("внутренний слушатель или источник вердикта недоступен, grpc_status=" + status)
             # Не печатаем сырой ответ, ключи или адреса.
-            raise own.Finding(method + ": отказ владельцу registry, grpcurl rc=" + str(proc.returncode))
+            raise own.Finding(method + ": отказ владельцу registry, grpc_status=" + status)
         try:
             return json.loads(proc.stdout)
         except json.JSONDecodeError:
@@ -220,10 +341,16 @@ def run(args):
               if item.get("enabled", True)}
     token, public = required(values, "jwtAccountAdminA"), required(values, "ownRestBaseUrl")
     project = required(values, "projectA1Id")
+    account = required(values, "accountAId")
+    if args.prepare_full_stand is not None and (public != "https://localhost:9098"
+                                                or args.grpc_addr != "localhost:9091"):
+        raise own.Unmet("подготовка Registry требует локальных слушателей стенда CI")
     http = own.Http(pki)
     code, body = http.json_ask(public + "/iam/v1/projects/" + project, token=token)
-    if code != 200 or body.get("accountId") != required(values, "accountAId"):
+    if code != 200 or body.get("accountId") != account:
         raise own.Finding("проект не подтвердил свой аккаунт")
+    if args.prepare_full_stand is not None:
+        return prepare_full_stand(args, http, public, pki, token, account)
     registrar = Registrar(pki, args.grpc_addr)
     roles = {}
     for key, name in (("escRoleEdit", "iam.role.edit"), ("escGroupEdit", "iam.group.edit")):
@@ -239,7 +366,8 @@ def run(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise own.Unmet("посев registry уже занят") from None
-        if ledger.exists():
+        registrar.persisted_intent = ledger.exists()
+        if registrar.persisted_intent:
             row = json.loads(ledger.read_text())
         else:
             if any(values.get(key) for key in KEYS[:2]):
@@ -367,6 +495,8 @@ def main():
     parser.add_argument("--grpc-addr", default="localhost:9091")
     parser.add_argument("--env-file", default=str(ROOT / "tests/newman/environments/local.postman_environment.json"))
     parser.add_argument("--ledger", default=str(ROOT / ".stand/run/registry-intent.json"))
+    parser.add_argument("--prepare-full-stand", type=pathlib.Path, metavar="LOG",
+                        help="подтвердить сходимость нового процесса и подготовить Grant Registry в CI")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--minted-keys", action="store_true")
     parser.add_argument("--minted-surface", action="store_true")

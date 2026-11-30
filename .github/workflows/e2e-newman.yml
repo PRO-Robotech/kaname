@@ -1221,6 +1221,10 @@ jobs:
           KANAME_STAND_SIGNED_AUTHORITY: '1'
         run: .github/scripts/stand-own.sh registration-writer-plan tests/newman/environments/local.postman_environment.json
 
+      - name: точная выдача Grant владельцу registry после перезапуска FULL
+        timeout-minutes: 5
+        run: python3 tests/authz-fixtures/seed_registry_resource.py --prepare-full-stand .stand/run/kaname.log
+
       - name: условие registry создано владельцем модуля
         timeout-minutes: 5
         run: |
