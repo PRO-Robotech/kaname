@@ -17,7 +17,7 @@ import (
 func TestResourcePublicRunMemberStatementDoesNotAuthorizeForeignRow(t *testing.T) {
 	const objectA = "public-row-guard-A"
 	const objectB = "public-row-guard-B"
-	f := newResourcePublicFixtureWithNames(t, 1, [2][]string{{objectA}, {objectB}})
+	f := setupResourcePublicFixture(t, 1, [2][]string{{objectA}, {objectB}}, true)
 	ctx, cancel := context.WithTimeout(f.ctx, 60*time.Second)
 	defer cancel()
 
