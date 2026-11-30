@@ -28,36 +28,42 @@ type registrationMemberProof struct {
 }
 
 func (p *registrationMemberProof) confirm(ctx context.Context, h initialRegistrationLedgerHolder, g *initialRegistrationBindingGrant, at time.Time) error {
+	_, err := p.confirmWithScopeSelf(ctx, h, g, at)
+	return err
+}
+
+// The boolean records that the confirmed tuple was produced by a scope-self member.
+func (p *registrationMemberProof) confirmWithScopeSelf(ctx context.Context, h initialRegistrationLedgerHolder, g *initialRegistrationBindingGrant, at time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	if at.IsZero() || g == nil || h.member.ID == "" || (h.member.Type != "iam.account" && h.member.Type != "iam.project") ||
 		h.role.ID == "" || h.role.ID != h.binding.RoleID || h.role.ID != g.binding.Role.ID ||
 		h.role.Lifecycle.State != domain.RoleLifecycleDeclared || g.binding.Role.Lifecycle.State != domain.RoleLifecycleDeclared ||
 		len(h.role.Rules) == 0 || len(g.binding.Role.Rules) == 0 || h.recipient != g.binding.Recipient || !slices.Contains(h.binding.Subjects, h.recipient) ||
 		g.binding.SourceID != string(h.binding.ID) || scopeAnchorFor(h.binding) != g.binding.Scope {
-		return kaname.ErrSourceUnconfirmed
+		return false, kaname.ErrSourceUnconfirmed
 	}
 	source := p.capture.source
 	bundle := source.lifetime.bundle
 	if p.facts == nil {
 		raw := bundle.CanonicalCatalog()
 		if !p.work.Charge(1 + len(raw)/64) {
-			return kaname.ErrSourceReadLimit
+			return false, kaname.ErrSourceReadLimit
 		}
 		var halves catalog.Halves
 		if err := json.Unmarshal(raw, &halves); err != nil {
-			return kaname.ErrSourceUnconfirmed
+			return false, kaname.ErrSourceUnconfirmed
 		}
 		var err error
 		p.facts, err = catalog.NewFacts(halves)
 		if err != nil {
-			return kaname.ErrSourceUnconfirmed
+			return false, kaname.ErrSourceUnconfirmed
 		}
 	}
 	objectRows := source.entries[resourceSourceKey{kind: resourceSourceIAMObject, typ: h.member.Type, id: h.member.ID}]
 	if len(objectRows) != 1 {
-		return kaname.ErrSourceUnconfirmed
+		return false, kaname.ErrSourceUnconfirmed
 	}
 	var obj struct {
 		ID           string            `json:"id"`
@@ -66,33 +72,33 @@ func (p *registrationMemberProof) confirm(ctx context.Context, h initialRegistra
 		AccessLabels map[string]string `json:"access_labels"`
 	}
 	if !p.work.Charge(1 + len(objectRows[0].value)/64) {
-		return kaname.ErrSourceReadLimit
+		return false, kaname.ErrSourceReadLimit
 	}
 	if json.Unmarshal(objectRows[0].value, &obj) != nil || obj.ID != h.member.ID || obj.Labels == nil || obj.AccessLabels == nil {
-		return kaname.ErrSourceUnconfirmed
+		return false, kaname.ErrSourceUnconfirmed
 	}
 	object := domain.MirrorObject{ObjectType: h.member.Type, ObjectID: h.member.ID, Labels: obj.Labels, AccessLabels: obj.AccessLabels}
 	if h.member.Type == "iam.account" {
 		object.ParentAccountIDs = []string{obj.ID}
 	} else {
 		if !nativeQuestionToken(obj.AccountID) {
-			return kaname.ErrSourceUnconfirmed
+			return false, kaname.ErrSourceUnconfirmed
 		}
 		object.ParentAccountIDs = []string{obj.AccountID}
 		object.ParentProjectID = obj.ID
 	}
 	rows, held := source.entries[resourceSourceKey{kind: resourceSourceObjectMembers, typ: h.member.Type, id: h.member.ID}]
 	if !held {
-		return kaname.ErrSourceUnconfirmed
+		return false, kaname.ErrSourceUnconfirmed
 	}
 	projected := bindingScopeFrom(p.facts, h.binding, h.role)
 	matched, scopeSelf := false, false
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		if !p.work.Charge(1 + len(row.value)/64) {
-			return kaname.ErrSourceReadLimit
+			return false, kaname.ErrSourceReadLimit
 		}
 		var m struct {
 			Binding domain.AccessBindingID    `json:"binding_id"`
@@ -103,24 +109,24 @@ func (p *registrationMemberProof) confirm(ctx context.Context, h initialRegistra
 			Status  domain.VerificationStatus `json:"verification_status"`
 		}
 		if json.Unmarshal(row.value, &m) != nil || m.Type != h.member.Type || m.ID != h.member.ID {
-			return kaname.ErrSourceUnconfirmed
+			return false, kaname.ErrSourceUnconfirmed
 		}
 		if m.Binding != h.binding.ID {
 			continue
 		}
 		if !p.work.Charge(1 + len(h.binding.Subjects)*(1+len(projected.Selectors))) {
-			return kaname.ErrSourceReadLimit
+			return false, kaname.ErrSourceReadLimit
 		}
 		member := domain.TargetMember{BindingID: m.Binding, RoleID: m.Role, RuleFP: m.FP, ObjectType: m.Type, ObjectID: m.ID, VerificationStatus: m.Status}
 		ok, err := reconcile.ProducesTargetMemberTuple(p.facts, projected, object, nil, member, h.tuple)
 		if err != nil {
-			return kaname.ErrSourceUnconfirmed
+			return false, kaname.ErrSourceUnconfirmed
 		}
 		matched = matched || ok
 		scopeSelf = scopeSelf || (ok && member.RuleFP == "scope_self")
 	}
 	if !matched {
-		return kaname.ErrSourceUnconfirmed
+		return false, kaname.ErrSourceUnconfirmed
 	}
 
 	// A matching physical projection is necessary but cannot justify a
@@ -136,41 +142,41 @@ func (p *registrationMemberProof) confirm(ctx context.Context, h initialRegistra
 			proof = bundle.ProveAccountOwnerScopeSelf(g.binding, h.role, object, owner.Recipient, h.tuple, p.work)
 		}
 		if proof.Reason == grantcoverage.ReasonWorkLimit || proof.Reason == grantcoverage.ReasonLimit {
-			return kaname.ErrSourceReadLimit
+			return false, kaname.ErrSourceReadLimit
 		}
 		if proof.Status == grantcoverage.Proved {
-			return ctx.Err()
+			return scopeSelf, ctx.Err()
 		}
 	}
 	physical := bundle.CompileScopedMaterializedTuple(h.binding.ID, object, g.binding.Scope, h.recipient, h.tuple)
 	if !physical.Complete() {
-		return kaname.ErrSourceUnconfirmed
+		return false, kaname.ErrSourceUnconfirmed
 	}
 	n, _, steps := physical.Cost()
 	if n == 0 {
-		return kaname.ErrSourceUnconfirmed
+		return false, kaname.ErrSourceUnconfirmed
 	}
 	if !p.work.Charge(1 + steps) {
-		return kaname.ErrSourceReadLimit
+		return false, kaname.ErrSourceReadLimit
 	}
 	for _, role := range []domain.Role{g.binding.Role, h.role} {
 		b := g.binding
 		b.Role = role
 		effect := bundle.Compile(b)
 		if !effect.Complete() {
-			return kaname.ErrSourceUnconfirmed
+			return false, kaname.ErrSourceUnconfirmed
 		}
 		_, _, steps = effect.Cost()
 		if !p.work.Charge(1 + steps) {
-			return kaname.ErrSourceReadLimit
+			return false, kaname.ErrSourceReadLimit
 		}
 		proof := p.work.Prove(effect, physical)
 		if proof.Reason == grantcoverage.ReasonWorkLimit || proof.Reason == grantcoverage.ReasonLimit {
-			return kaname.ErrSourceReadLimit
+			return false, kaname.ErrSourceReadLimit
 		}
 		if proof.Status != grantcoverage.Proved {
-			return kaname.ErrSourceUnconfirmed
+			return false, kaname.ErrSourceUnconfirmed
 		}
 	}
-	return ctx.Err()
+	return scopeSelf, ctx.Err()
 }

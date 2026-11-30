@@ -895,6 +895,15 @@ func invitePromoteCoverage(t *testing.T, f inviteDecisionFixture, id domain.Role
 }
 func inviteActivateRecipient(t *testing.T, f inviteDecisionFixture, id domain.UserID, email domain.Email) {
 	t.Helper()
+	r, err := lifecycleOwner(f.r).Reader(f.r.ctx)
+	require.NoError(t, err)
+	pending, err := r.Users().Get(f.r.ctx, id)
+	policyFixtureRollback(r)
+	require.NoError(t, err)
+	require.Equal(t, domain.AccountID(f.r.a), pending.AccountID)
+	require.Equal(t, email, pending.Email)
+	require.Equal(t, domain.InviteStatusPending, pending.InviteStatus)
+	require.NotEmpty(t, pending.InvitedBy)
 	participant, err := kanamepg.NewHumanAdmissionParticipant(f.r.ctx, f.r.repo, f.r.bundle)
 	require.NoError(t, err)
 	store, err := kanamepg.NewRecoveryCompletionStore(f.r.runtime, userapp.ActivateInviteForLane)
@@ -911,7 +920,7 @@ func inviteActivateRecipient(t *testing.T, f inviteDecisionFixture, id domain.Us
 	marked, err := w.MarkEmailVerified(f.r.ctx, id, email, time.Now())
 	require.NoError(t, err)
 	require.True(t, marked)
-	_, err = w.ActivateInviteOnVerification(f.r.ctx, domain.User{ID: id, AccountID: domain.AccountID(f.r.a), Email: email, InviteStatus: domain.InviteStatusPending})
+	_, err = w.ActivateInviteOnVerification(f.r.ctx, pending)
 	require.NoError(t, err)
 	require.NoError(t, w.Commit(f.r.ctx))
 }

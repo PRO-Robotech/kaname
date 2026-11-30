@@ -77,6 +77,7 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 	// The editor owns the service account's tenant. The issuer owns the separate
 	// installation tenant and holds the service account's method permission.
 	seedMembership(t, r.ctx, r.admin, domain.UserID(issuer), domain.AccountID(r.a), "ACTIVE")
+	foreignProject := seedProject(t, r.ctx, owner, domain.AccountID(r.a), "state-restore-foreign")
 	setup, err := owner.Writer(r.ctx)
 	require.NoError(t, err)
 	defer policyFixtureRollback(setup)
@@ -85,6 +86,9 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 		{User: "user:" + issuer, Relation: "owner", Object: "account:" + r.b},
 		{User: "account:" + r.a, Relation: "account", Object: "iam_service_account:" + saID},
 	}))
+	seedResourceParticipantStructuralFacts(t, r.ctx, setup, registrationscene.Scene{
+		Account: r.a, Project: string(foreignProject.ID),
+	})
 	require.NoError(t, setup.Commit(r.ctx))
 	rule := domain.Rule{Module: "iam", Resources: []string{"serviceAccount"}, Verbs: []string{"update"}}
 	source := rolePolicyCatalog(t, r)
@@ -93,7 +97,6 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 		grant := groupLifecycleBinding(t, r, r.a, actor.id, actor.role, rule)
 		require.NoError(t, reconciler.ReconcileBinding(r.ctx, grant))
 	}
-	foreignProject := seedProject(t, r.ctx, owner, domain.AccountID(r.a), "state-restore-foreign")
 	installedProject := seedProject(t, r.ctx, owner, domain.AccountID(r.b), "state-restore-installed")
 	// RegisterResource adds inherited access for a new project pointer. Give the
 	// module the ordinary Grant only in the account that installed the writer.
@@ -134,6 +137,9 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 			require.NoError(t, err)
 			policy, err := kanamepg.NewRolePolicyWriters(ctx, repo, seat, bundle)
 			require.NoError(t, err)
+			runner, err = runner.WithInstalledFirstRegistration(ctx, policy)
+			require.NoError(t, err)
+			require.True(t, runner.CanRegisterInitialAccessLabels(), "FULL first-registration writer is installed")
 			runner, err = runner.WithFullPublicationExecutor(ctx, policy)
 			require.NoError(t, err)
 		}

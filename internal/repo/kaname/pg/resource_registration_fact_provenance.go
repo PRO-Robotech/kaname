@@ -80,6 +80,12 @@ func checkInitialObjectAncestorFacts(ctx context.Context, c *initialRegistration
 }
 
 func checkHeldObjectAncestorFacts(ctx context.Context, c *initialRegistrationCapture, effects *initialRegistrationGrantEffects, at time.Time, work *granteffect.ProofBudget, scopes []domain.ScopeAnchor, account domain.ScopeAnchor, pointers map[domain.MembershipTuple]bool, image any, direct func(granteffect.Direct) granteffect.MetadataDelta, existingOwners []granteffect.Direct) error {
+	return checkHeldObjectAncestorFactsWithScopeSelf(ctx, c, effects, at, work, scopes, account, pointers, image, direct, existingOwners, nil)
+}
+
+// standingScopeSelf receives only folded, active tuples whose source was
+// confirmed against the exact scope-self target member in this census.
+func checkHeldObjectAncestorFactsWithScopeSelf(ctx context.Context, c *initialRegistrationCapture, effects *initialRegistrationGrantEffects, at time.Time, work *granteffect.ProofBudget, scopes []domain.ScopeAnchor, account domain.ScopeAnchor, pointers map[domain.MembershipTuple]bool, image any, direct func(granteffect.Direct) granteffect.MetadataDelta, existingOwners []granteffect.Direct, standingScopeSelf func(initialRegistrationLedgerHolder)) error {
 	bundle := c.source.lifetime.bundle
 	accountless := account == (domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID})
 	if at.IsZero() || !slices.EqualFunc(c.ancestors, scopes, func(ancestor initialRegistrationAncestorSources, scope domain.ScopeAnchor) bool {
@@ -267,8 +273,10 @@ func checkHeldObjectAncestorFacts(ctx context.Context, c *initialRegistrationCap
 		if !work.Charge(1 + len(h.role.Permissions) + len(h.binding.Subjects)) {
 			return kaname.ErrSourceReadLimit
 		}
+		scopeSelf := false
 		if h.member != (domain.ResourceRef{}) {
-			if err := members.confirm(ctx, h, g, at); err != nil {
+			scopeSelf, err = members.confirmWithScopeSelf(ctx, h, g, at)
+			if err != nil {
 				return err
 			}
 		} else {
@@ -287,6 +295,9 @@ func checkHeldObjectAncestorFacts(ctx context.Context, c *initialRegistrationCap
 		}
 		if registrationActiveBinding(h.binding, at) {
 			live[h.tuple] = true
+			if standingScopeSelf != nil && scopeSelf && folded[key] {
+				standingScopeSelf(h)
+			}
 		}
 	}
 	for key := range folded {
