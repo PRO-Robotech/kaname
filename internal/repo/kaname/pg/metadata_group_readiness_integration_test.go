@@ -4,8 +4,10 @@
 package pg_test
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -63,7 +65,9 @@ func TestGroupMetadataReadinessRejectsChangedRoutinesAndPartialFacades(t *testin
 	_, err = provider.DownTo(r.ctx, 20261128007000)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, err := provider.UpTo(r.ctx, latest)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), 30*time.Second)
+		defer cancel()
+		_, err := provider.UpTo(cleanup, latest)
 		require.NoError(t, err)
 	})
 	ports, err = factory.WithInstalledGroupAccessLabels(r.ctx)
