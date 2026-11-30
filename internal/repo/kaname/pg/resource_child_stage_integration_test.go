@@ -134,6 +134,21 @@ func childStageFixtureWithPolicy(t *testing.T, rule catalog.ChildRegistrationRul
 	return r, owner, scene, operations.Principal{Type: "user", ID: actor}
 }
 
+// Полные пробы записи требуют и права регистрации у родителя, и отдельного
+// Grant на унаследованные эффекты в том же аккаунте.
+func allowChildFixtureGrant(t *testing.T, r protocolRig, scene registrationscene.Scene, principal operations.Principal) {
+	t.Helper()
+	binding := groupLifecycleBinding(t, r, scene.Account, principal.ID, "child_stage_account_grant", domain.Rule{
+		Module: "iam", Resources: []string{"account"}, Verbs: []string{"*"},
+	})
+	source := rolePolicyCatalog(t, r)
+	engine := reconcile.New(kanamepg.NewReconcileAdapter(r.admin, source), slog.Default(), source)
+	require.NoError(t, engine.ReconcileBinding(r.ctx, binding))
+	allowed, err := (delegationNativeDoor{r}).Check(r.ctx, "user:"+principal.ID, "admin", "account:"+scene.Account)
+	require.NoError(t, err)
+	require.True(t, allowed, "the proof actor must hold Grant in the destination account")
+}
+
 func TestUserChildStageRRCapturesAuthorizedModuleParentAndAbsentChild(t *testing.T) {
 	const parentID, childID = "container-one", "container-one/candidate"
 	r, _, scene, principal := childStageFixture(t)

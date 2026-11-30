@@ -15,6 +15,7 @@ import (
 
 func TestUserChildBodyCommitsAtomicCreationAndReplaysWithoutEffects(t *testing.T) {
 	r, owner, scene, principal := childStageFixture(t)
+	allowChildFixtureGrant(t, r, scene, principal)
 	ctx := operations.WithPrincipal(r.ctx, principal)
 	require.NoError(t, owner.PrepareAuthorityBundle(ctx, r.bundle))
 	fullContractActivate(t, r)
@@ -77,7 +78,8 @@ func TestUserChildBodyCommitsAtomicCreationAndReplaysWithoutEffects(t *testing.T
 }
 
 func TestUserChildBodyIncompleteCommitRollsBackEffects(t *testing.T) {
-	r, owner, _, principal := childStageFixture(t)
+	r, owner, scene, principal := childStageFixture(t)
+	allowChildFixtureGrant(t, r, scene, principal)
 	ctx := operations.WithPrincipal(r.ctx, principal)
 	require.NoError(t, owner.PrepareAuthorityBundle(ctx, r.bundle))
 	fullContractActivate(t, r)

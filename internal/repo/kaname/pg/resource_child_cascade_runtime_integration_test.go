@@ -115,6 +115,7 @@ func TestUserChildRuntimeParentUnregisterCascadePrewaitAndReceiptRetention(t *te
 func childRuntimeModuleFixture(t *testing.T) (protocolRig, *kanamepg.ResourceDecisionRunner, context.Context, registrationscene.Scene, operations.Principal) {
 	t.Helper()
 	r, owner, scene, principal := childStageFixture(t)
+	allowChildFixtureGrant(t, r, scene, principal)
 	roster, err := moduleidentity.Parse([]string{"modules/kacho-childstage=module-writer"})
 	require.NoError(t, err)
 	writer, err := owner.Writer(r.ctx)
