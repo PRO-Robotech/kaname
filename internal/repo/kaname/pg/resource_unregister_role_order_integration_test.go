@@ -27,7 +27,7 @@ import (
 func TestGen1ResourceUnregisterConsumesOrderedRoleReceipt(t *testing.T) {
 	const removed = "ordered-role-removed"
 	const survivor = "ordered-role-survivor"
-	f := newResourcePublicFixtureWithNames(t, 1, [2][]string{{removed, survivor}, nil})
+	f := setupResourcePublicFixture(t, 1, [2][]string{{removed, survivor}, nil}, true)
 	ctx := f.ctx
 	version := time.Now().UTC().Truncate(time.Microsecond)
 	resourcePublicRequireNoError(t, f.uc.Register(ctx, f.request(0, removed, version)))
@@ -35,7 +35,7 @@ func TestGen1ResourceUnregisterConsumesOrderedRoleReceipt(t *testing.T) {
 	f.native(t, 0, removed, true)
 	f.native(t, 0, survivor, true)
 
-	installGen1ResourceRoleReceipts(t, f.r)
+	enableGen1ResourceRoleReceipts(t, f.r)
 
 	const read = `
 SELECT (SELECT to_jsonb(r)::text FROM kaname.roles r WHERE r.id=b.role_id),
@@ -103,13 +103,19 @@ REVOKE ALL ON FUNCTION kaname.test_forget_unregister_role_receipt() FROM PUBLIC`
 func installGen1ResourceRoleReceipts(t *testing.T, r protocolRig) *pgxpool.Pool {
 	t.Helper()
 	seat, _, _ := roleActorFiniteLogin(t, r)
+	enableGen1ResourceRoleReceipts(t, r)
+	return seat
+}
+
+// Install the receipt program for the existing paired LOGIN.
+func enableGen1ResourceRoleReceipts(t *testing.T, r protocolRig) {
+	t.Helper()
 	install, err := r.admin.Begin(r.ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = install.Rollback(r.ctx) })
 	_, err = install.Exec(r.ctx, `SELECT kaname.authority_protocol_drain(); SELECT kaname.authority_role_gen1_install_v1()`)
 	require.NoError(t, err)
 	require.NoError(t, install.Commit(r.ctx))
-	return seat
 }
 
 func TestGen1ResourceUnregisterCascadeChainsRoleReceipts(t *testing.T) {
@@ -145,6 +151,7 @@ func TestGen1ResourceUnregisterCascadeChainsRoleReceipts(t *testing.T) {
 	require.NoError(t, w.Commit(r.ctx))
 	require.NoError(t, seed.ApplyRegistrationAccountWriters(r.ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), roster,
 		seed.RegistrationWriterPlan{Assignments: []domain.RegistrationAccountWriter{{AssignmentID: "ordered-cascade", AccountID: scene.Account, Module: "childstage"}}}))
+	seedResourceParticipantGrant(t, r, scene, catalog.Fixed{F: facts}, "childstage", domain.ScopeAccount)
 	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
 	require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
 
@@ -152,6 +159,9 @@ func TestGen1ResourceUnregisterCascadeChainsRoleReceipts(t *testing.T) {
 	ctx := grpcsrv.WithCertIdentityIn(r.ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/kacho-childstage", true)
 	require.NoError(t, gate.AuthorizeAccount(ctx, scene.Account))
 	runner, err := kanamepg.NewResourceDecisionRunner(ctx, r.repo, r.bundle, gate)
+	require.NoError(t, err)
+	grantPool, _, _ := roleActorFiniteLogin(t, r)
+	runner, err = runner.WithGen1PublicationExecutor(ctx, kanamepg.New(grantPool, nil))
 	require.NoError(t, err)
 	version := time.Now().UTC().Truncate(time.Microsecond)
 	for _, child := range []struct{ id, parent string }{{removedA, parent}, {removedB, parent}, {survivor, otherParent}} {
@@ -166,7 +176,7 @@ func TestGen1ResourceUnregisterCascadeChainsRoleReceipts(t *testing.T) {
 		resourcePublicRequireNoError(t, err)
 		require.True(t, result.Changed)
 	}
-	installGen1ResourceRoleReceipts(t, r)
+	enableGen1ResourceRoleReceipts(t, r)
 
 	intent := kaname.ResourceDecisionIntent{
 		Action: kaname.ResourceDecisionUnregister,
