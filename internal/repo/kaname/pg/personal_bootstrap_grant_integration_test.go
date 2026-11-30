@@ -137,12 +137,85 @@ func (s *personalBootstrapVerificationObserver) RunVerificationWrite(ctx context
 
 type personalBootstrapRecoveryObserver struct {
 	*kanamepg.RecoveryCompletionStore
-	err error
+	target    domain.UserID
+	calls     int
+	callbacks int
+	err       error
 }
 
 func (s *personalBootstrapRecoveryObserver) RunRecoveryCompletionWrite(ctx context.Context, id domain.UserID, body func(context.Context, humansession.RecoveryCompletionWriter) error) error {
-	s.err = s.RecoveryCompletionStore.RunRecoveryCompletionWrite(ctx, id, body)
+	s.target = id
+	s.calls++
+	s.err = s.RecoveryCompletionStore.RunRecoveryCompletionWrite(ctx, id, func(ctx context.Context, w humansession.RecoveryCompletionWriter) error {
+		s.callbacks++
+		return body(ctx, w)
+	})
 	return s.err
+}
+
+func TestEnrolledPersonalBootstrapRecoveryRefusesUnregisteredAddress(t *testing.T) {
+	w, seat, _ := personalBootstrapTestRig(t, "active", false, nil)
+	r := w.r
+	participant := personalBootstrapAdmission(t, r, seat)
+	registrationStore := kanamepg.NewRegistrationStore(r.runtime).WithHumanAdmissionParticipant(participant)
+	_, hasher, rule := admissionRegistrar(t, r, regStore{inner: registrationStore})
+	sessions := kanamepg.NewHumanSessionRepo(r.runtime)
+	recovery, err := kanamepg.NewRecoveryCompletionStore(r.runtime, userapp.ActivateInviteForLane)
+	require.NoError(t, err)
+	observed := &personalBootstrapRecoveryObserver{RecoveryCompletionStore: recovery.WithHumanAdmissionParticipant(participant)}
+
+	at := time.Now().UTC().Truncate(time.Second)
+	now := func() time.Time { return at }
+	limits := humansession.Limits{AddressAttempts: 1, AddressWindow: time.Hour, SourceAttempts: 2, SourceWindow: time.Hour}
+	complete, err := humansession.NewCompleteRecoveryUseCase(humansession.CompleteRecoveryDeps{
+		RequirePreparedWrite: true, Store: sessions, Completion: observed, Hasher: hasher, Rule: rule,
+		Limits: limits, TTL: 24 * time.Hour, Now: now, CutoffClock: momentclock.Func(now),
+	})
+	require.NoError(t, err)
+	input := humansession.CompleteRecoveryInput{
+		Email: "unregistered-recovery@example.invalid", Source: "203.0.113.82",
+		Code: "AAAAA-AAAAA", NewPassword: "different-correct-horse-battery-7",
+	}
+	_, found, err := sessions.RecoveryTarget(r.ctx, domain.Email(input.Email))
+	require.NoError(t, err)
+	require.False(t, found)
+	requireAttempts := func(want int) {
+		t.Helper()
+		address, err := sessions.CountFailures(r.ctx, humansession.FailureByAddress, humansession.AddressKey(input.Email), at.Add(-limits.AddressWindow))
+		require.NoError(t, err)
+		source, err := sessions.CountFailures(r.ctx, humansession.FailureBySource, input.Source, at.Add(-limits.SourceWindow))
+		require.NoError(t, err)
+		require.Equal(t, want, address, "address attempts")
+		require.Equal(t, want, source, "source attempts")
+	}
+	countIssuerCalls := func() int {
+		t.Helper()
+		return sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.authority_personal_bootstrap_ticket
+			WHERE branch='recovery' AND user_id='usr-recovery-no-row-'`)
+	}
+	requireAttempts(0)
+	require.Zero(t, countIssuerCalls())
+	before := personalBootstrapSnapshot(t, w)
+
+	out, err := complete.Execute(r.ctx, input)
+	require.ErrorIs(t, err, humansession.ErrAccessNotRestored)
+	require.True(t, out.Bearer.IsZero())
+	require.Empty(t, observed.target)
+	require.Equal(t, 1, observed.callbacks, "the enrolled writer reached the refusal decision")
+	require.Error(t, observed.err, "the refusal rolled back the recovery transaction")
+	requireAttempts(1)
+	require.Equal(t, 1, countIssuerCalls(), "the absent target goes through the enrolled executor once")
+
+	out, err = complete.Execute(r.ctx, input)
+	var limited *humansession.TooManyAttemptsError
+	require.ErrorAs(t, err, &limited)
+	require.Equal(t, humansession.FailureByAddress, limited.Scope)
+	require.Equal(t, limits.AddressWindow, limited.RetryAfter)
+	require.True(t, out.Bearer.IsZero())
+	require.Equal(t, 1, observed.calls, "the rate limit precedes opening the recovery writer")
+	requireAttempts(1)
+	require.Equal(t, 1, countIssuerCalls(), "the limit does not open another prepared attempt")
+	require.True(t, before == personalBootstrapSnapshot(t, w), "the refusal and rate limit preserve bootstrap and recovery state")
 }
 
 func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {

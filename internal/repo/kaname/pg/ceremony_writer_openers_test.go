@@ -623,7 +623,7 @@ func admissionCeremonyChain(srcs map[string]string) []string {
 		}
 	}
 	personal := funcs[personalAdmissionHelper]
-	if personal == nil || personal.Body == nil || len(personal.Body.List) != 8 || openingCalls(personal) != 2 {
+	if personal == nil || personal.Body == nil || len(personal.Body.List) != 11 || openingCalls(personal) != 2 {
 		fail("personal opener bypass")
 	} else {
 		// Ветка без билета возвращает писателя напрямую. Ветка с билетом
@@ -634,13 +634,23 @@ func admissionCeremonyChain(srcs map[string]string) []string {
 			len(fallback.Body.List) != 1 || render(fallback.Body.List[0]) != "return s.beginAdmissionSession(ctx)" {
 			fail("personal fallback bypass")
 		}
-		if render(body[4]) != "w, err := s.beginAdmissionSession(ctx)" {
+		absent, ok := body[2].(*ast.IfStmt)
+		if render(body[1]) != "ticketUser := user" || !ok || absent.Init != nil || absent.Else != nil ||
+			render(absent.Cond) != `branch == "recovery" && user == ""` || len(absent.Body.List) != 1 ||
+			render(absent.Body.List[0]) != `ticketUser = "usr-recovery-no-row-"` ||
+			!strings.Contains(render(body[4]), "branch, string(ticketUser))") {
+			fail("personal recovery ticket subject")
+		}
+		if render(body[6]) != "w, err := s.beginAdmissionSession(ctx)" {
 			fail("personal ticket opener bypass")
 		}
-		onError, ok := body[5].(*ast.IfStmt)
+		onError, ok := body[7].(*ast.IfStmt)
+		discard, discards := body[8].(*ast.IfStmt)
 		if !ok || onError.Init != nil || onError.Else != nil || render(onError.Cond) != "err != nil" ||
 			len(onError.Body.List) != 2 || render(onError.Body.List[0]) != "ticket.close()" || render(onError.Body.List[1]) != "return nil, err" ||
-			render(body[6]) != "w.personal = ticket" || render(body[7]) != "return w, nil" {
+			!discards || discard.Init != nil || discard.Else != nil || render(discard.Cond) != "ticketUser != user" ||
+			len(discard.Body.List) != 2 || render(discard.Body.List[0]) != "ticket.close()" || render(discard.Body.List[1]) != "return w, nil" ||
+			render(body[9]) != "w.personal = ticket" || render(body[10]) != "return w, nil" {
 			fail("personal writer substitution")
 		}
 	}
@@ -719,6 +729,10 @@ func TestHumanAdmissionCeremonyChainRejectsBypasses(t *testing.T) {
 			personalFallbackCondition, `true`, "personal fallback bypass"},
 		{"personal_ticket_opener", "personal_bootstrap_command.go",
 			`w, err := s.beginAdmissionSession(ctx)`, `w, err := beginHumanSessionWriter(ctx, s.pool)`, "personal ticket opener bypass"},
+		{"personal_empty_recovery_ticket_attached", "personal_bootstrap_command.go",
+			`ticketUser != user`, `false`, "personal writer substitution"},
+		{"personal_recovery_issuer_subject", "personal_bootstrap_command.go",
+			`branch, string(ticketUser))`, `branch, string(user))`, "personal recovery ticket subject"},
 		{"personal_extra_opener", "personal_bootstrap_command.go",
 			`if err != nil || len(ticket.key)`, `if _, _ = s.pool.Begin(ctx); err != nil || len(ticket.key)`, "personal opener bypass"},
 		{"personal_writer_substitution", "personal_bootstrap_command.go",

@@ -123,12 +123,18 @@ func (s *RegistrationStore) beginPersonalAdmissionSession(ctx context.Context, b
 	if s == nil || !s.participantConfigured || s.participant == nil || s.participant.personal == nil {
 		return s.beginAdmissionSession(ctx)
 	}
+	ticketUser := user
+	if branch == "recovery" && user == "" {
+		// В обеих полосах до проверки кода нужен одинаковый вызов executor.
+		// Служебный ID исключён из формы личности для активации.
+		ticketUser = "usr-recovery-no-row-"
+	}
 	ticket := &personalBootstrapAttempt{participant: s.participant, branch: branch, user: user}
 	// Autocommit releases the finite executor connection before the primary
 	// connection is requested. No ceremony lock or transaction spans both.
 	err := s.participant.personal.master.QueryRow(ctx,
 		`SELECT ticket_id::text,secret FROM kaname.authority_personal_bootstrap_ticket_issue_v1($1,nullif($2,''))`,
-		branch, string(user)).Scan(&ticket.id, &ticket.key)
+		branch, string(ticketUser)).Scan(&ticket.id, &ticket.key)
 	if err != nil || len(ticket.key) != sha256.Size || ticket.id == "" {
 		ticket.close()
 		return nil, errors.Join(kaname.ErrSemanticIdentityUnavailable, err)
@@ -137,6 +143,10 @@ func (s *RegistrationStore) beginPersonalAdmissionSession(ctx context.Context, b
 	if err != nil {
 		ticket.close()
 		return nil, err
+	}
+	if ticketUser != user {
+		ticket.close()
+		return w, nil
 	}
 	w.personal = ticket
 	return w, nil
