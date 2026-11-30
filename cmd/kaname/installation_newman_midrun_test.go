@@ -293,6 +293,7 @@ func rid10NewmanPhase(t *testing.T, x *rid10World, p *rid10Proof, history *rid10
 					!reflect.DeepEqual(e.Snapshot.GDRows, after.GDRows),
 					!reflect.DeepEqual(e.Snapshot.BindingRows, after.BindingRows),
 					!reflect.DeepEqual(e.Snapshot.OperationRows, after.OperationRows))
+				t.Logf("RID10_PHASE phase=%s", phase)
 			}
 			rid08Write(t, f.session.Root, "newman-"+label+"-primary-bracket", map[string]any{"state": state, "caseId": caseID, "fullPrimarySnapshotUnchangedDuringPhase": stable, "wholeDoDAccepted": false})
 			require.Equal(t, e.Snapshot, after, "fixture NOT_ACCEPTED: full primary snapshot/materialization/Operation ledger moved during single Newman phase; no retry")

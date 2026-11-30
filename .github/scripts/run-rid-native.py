@@ -131,6 +131,8 @@ RID10_NESTED = frozenset({
     "remove_only_fault_or_restore_only_admin;_retry_N_stable_first_ID;_no-fault_twins/retirement-independent-twin",
     "remove_only_fault_or_restore_only_admin;_retry_N_stable_first_ID;_no-fault_twins/retirement-independent-twin/retirement-lawful-twin",
 })
+RID10_SNAPSHOT_SOURCE = "cmd/kaname/installation_newman_midrun_test.go"
+RID10_PHASE_MARKER = "RID10_PHASE"
 
 # Полные матрицы существующих фикстур: slash в t.Run не создаёт промежуточных узлов.
 RID_MATRIX_NESTED = {
@@ -800,7 +802,8 @@ def bounded_rid_marker(output, marker, bounds):
         "RID02_OPERATION_CENSUS": "cmd/kaname/installation_native_concurrency_test.go",
         "RID02_STANDING_CREATOR": "cmd/kaname/installation_native_fixture_test.go",
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
-        "RID10_SNAPSHOT": "cmd/kaname/installation_newman_midrun_test.go",
+        "RID10_SNAPSHOT": RID10_SNAPSHOT_SOURCE,
+        RID10_PHASE_MARKER: RID10_SNAPSHOT_SOURCE,
         "RID_PROJECTION": "cmd/kaname/installation_newman_whole_projection_test.go",
         "RID_ROLE_DELTA": "cmd/kaname/installation_newman_whole_projection_test.go",
         RID06_FAILED_STARTUP_MARKER: RID06_FAILED_STARTUP_SOURCE,
@@ -815,6 +818,9 @@ def bounded_rid_marker(output, marker, bounds):
         r"([^\r\n]{1,350})\n", output)
     if match is None or int(match[1]) > bounds.get(source, 0):
         return None
+    if marker == RID10_PHASE_MARKER:
+        phase = re.fullmatch(r"phase=(partial|recovered|twin)", match[2])
+        return (int(match[1]), phase[1]) if phase else None
     if marker == RID04_NATIVE_BOUNDARY_MARKER:
         phase = match[2].removeprefix("phase=")
         if match[2] == "phase=" + phase and any(phase in phases for phases in RID04_NATIVE_BOUNDARY_PHASES.values()):
@@ -942,6 +948,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     rid02_creator_site = None
     rid04_boundary_sites = None
     rid06_failed_startup_sites = None
+    rid10_snapshot_sites = None
     for relative in ASSERTION_FILES:
         try:
             lines = (ROOT / relative).read_text(encoding="utf-8").splitlines()
@@ -967,6 +974,13 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
                 if len(producer_sites) == len(assertion_sites) == 1:
                     rid06_failed_startup_sites = (producer_sites[0], assertion_sites[0])
+            if root_test == CASES["registry-installation-rid10"][0] and relative == RID10_SNAPSHOT_SOURCE:
+                producer = f't.Logf("{RID10_PHASE_MARKER} phase=%s", phase)'
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1)
+                                   if line.strip().startswith("require.Equal(t, e.Snapshot, after, ")]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid10_snapshot_sites = (producer_sites[0], assertion_sites[0])
         except (OSError, UnicodeError):
             continue
     rid03_names = set()
@@ -1023,7 +1037,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     elif root_test == CASES["registry-installation-rid10"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID10_NESTED
                           if not name.endswith("-independent-twin")}
-        bounded_kinds = ("RID10_SNAPSHOT", "RID_PROJECTION")
+        bounded_kinds = ("RID10_SNAPSHOT", "RID_PROJECTION", RID10_PHASE_MARKER)
     premise_reasons = {
         "budget-or-facts", "retired-history", "inventory", "role-index", "user-index", "subject-census",
         "member-census", "duplicate-member", "member-clock", "binding-status", "binding-lifecycle",
@@ -1232,8 +1246,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
             for kind, source, field in (
                     ("RID02_OPERATION_CENSUS", "cmd/kaname/installation_native_concurrency_test.go", "operationCensus"),
                     ("RID02_STANDING_CREATOR", "cmd/kaname/installation_native_fixture_test.go", "standingCreator"),
-                    ("RID10_SNAPSHOT", "cmd/kaname/installation_newman_midrun_test.go", "snapshotChanges"),
-                    ("RID_PROJECTION", "cmd/kaname/installation_newman_midrun_test.go", "changedProjectionFields")):
+                    ("RID10_SNAPSHOT", RID10_SNAPSHOT_SOURCE, "snapshotChanges"),
+                    ("RID_PROJECTION", RID10_SNAPSHOT_SOURCE, "changedProjectionFields")):
                 key = (first, kind)
                 if kind == "RID02_STANDING_CREATOR" and site.get("line") != rid02_creator_site:
                     continue
@@ -1262,6 +1276,13 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 producer_line, reason = bounded_markers[key]
                 if rid06_failed_startup_sites == (producer_line, site.get("line")):
                     result["failedStartupRejection"] = reason
+            key = (first, RID10_PHASE_MARKER)
+            if (site.get("file") == RID10_SNAPSHOT_SOURCE and key in bounded_markers
+                    and key not in invalid_bounded_markers):
+                producer_line, phase = bounded_markers[key]
+                if (rid10_snapshot_sites == (producer_line, site.get("line"))
+                        and (phase == "twin") == first.endswith("-lawful-twin")):
+                    result["snapshotPhase"] = phase
         if (site.get("file") == "cmd/kaname/installation_newman_deletion_delta_test.go"
                 and first in rid05_cleanup and first not in ambiguous_cleanup):
             result["deleteCleanup"] = rid05_cleanup[first]

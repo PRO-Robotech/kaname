@@ -487,6 +487,48 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
         emitted = re.findall(r'return fail\("(RID06_[A-Z_]+)"\)', producer_source.read_text(encoding="utf-8"))
         self.assertEqual(set(emitted), h.RID06_FAILED_STARTUP_REASONS)
 
+    def test_rid10_snapshot_phase_reports_only_closed_matched_failure(self):
+        h = self.hosted
+        source = h.RID10_SNAPSHOT_SOURCE
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        producer = next(i for i, line in enumerate(lines, 1) if h.RID10_PHASE_MARKER in line)
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if line.strip().startswith("require.Equal(t, e.Snapshot, after, "))
+        fault = next(case for case in h.RID10_NESTED if case.endswith("/fault"))
+        twin = next(case for case in h.RID10_NESTED if case.endswith("/fault-lawful-twin"))
+        marker = f"    {Path(source).name}:{producer}: {h.RID10_PHASE_MARKER} phase=recovered\n"
+        changes = ("    installation_newman_midrun_test.go:1: RID10_SNAPSHOT pull_role=false "
+                   "public_operations=false raw_delegations=false raw_bindings=false raw_operations=false\n")
+
+        def diagnose(outputs, *, trace=source, trace_line=assertion, case=fault, **options):
+            return self.diagnose_role_markers("registry-installation-rid10", outputs, trace=trace,
+                                              trace_line=trace_line, case=case, **options)
+
+        for phase, case in (("partial", fault), ("recovered", fault), ("twin", twin)):
+            with self.subTest(phase=phase):
+                result = diagnose([changes, marker.replace("recovered", phase)], case=case)
+                self.assertEqual(result["snapshotPhase"], phase)
+                self.assertEqual(result["snapshotChanges"], diagnose([changes], case=case)["snapshotChanges"])
+        variants = (
+            ([marker.replace("recovered", "unit-secret")], {}),
+            ([marker.rstrip() + " unit-secret\n"], {}),
+            ([marker.replace(Path(source).name, "installation_newman_retirement_test.go")], {}),
+            ([marker.replace(f":{producer}:", f":{producer - 1}:")], {}),
+            ([marker, marker], {}),
+            ([marker], {"trace_line": assertion - 1}),
+            ([marker], {"trace": "cmd/kaname/installation_newman_retirement_test.go"}),
+            ([marker], {"case": twin}),
+            ([marker.replace("recovered", "twin")], {}),
+            ([marker], {"end": "pass"}),
+            ([marker], {"active": False}),
+            ([marker], {"suffix": "invalid-json"}),
+        )
+        for outputs, options in variants:
+            with self.subTest(outputs=outputs, options=options):
+                result = diagnose(outputs, **options)
+                self.assertNotIn("snapshotPhase", result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
     def test_role_readiness_keeps_only_closed_active_first_failure_marker(self):
         for suite in ("registry-installation-rid07", "registry-installation-rid11"):
             with self.subTest(suite=suite):
