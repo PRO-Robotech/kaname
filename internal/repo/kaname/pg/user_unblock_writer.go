@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -98,21 +99,32 @@ func (p *UserUnblockWriter) UnblockUser(ctx context.Context, actor domain.Subjec
 		return nil, kaname.ErrSourceUnconfirmed
 	}
 	if err := p.confirmRequestPin(ctx); err != nil {
+		if isUserUnblockUnavailable(err) {
+			logUserUnblockUnavailable(ctx, unblockStageRequestPin, err)
+		}
 		return nil, err
 	}
 	command := userUnblockCommand{actor: actor, target: target, home: home, request: request, audit: newAuditEventID()}
 	conn, err := p.policy.repo.master.Acquire(ctx)
 	if err != nil {
-		return nil, mapErr(err, "User.Unblock", string(target))
+		mapped := mapErr(err, "User.Unblock", string(target))
+		if isUserUnblockUnavailable(mapped) {
+			logUserUnblockUnavailable(ctx, unblockStageWriterConnection, err)
+		}
+		return nil, mapped
 	}
 	defer conn.Release()
 	var response *anypb.Any
 	work := granteffect.NewProofBudget()
+	stage := unblockStageExecution
 	err = executePreparedAttempts(ctx, func(attempt context.Context) (*userUnblockReserved, error) {
-		return p.open(attempt, conn, command)
+		return p.open(attempt, conn, command, &stage)
 	}, func(attempt context.Context, reserved *userUnblockReserved) error {
 		var applyErr error
-		response, applyErr = reserved.execute(attempt, work)
+		response, applyErr = reserved.execute(attempt, work, &stage)
+		if applyErr == nil {
+			stage = unblockStageFinalize
+		}
 		return applyErr
 	})
 	if err != nil {
@@ -120,11 +132,103 @@ func (p *UserUnblockWriter) UnblockUser(ctx context.Context, actor domain.Subjec
 		if errors.Is(err, kaname.ErrSourceUnconfirmed) || errors.Is(err, kaname.ErrSourceReadLimit) ||
 			errors.Is(err, kaname.ErrSemanticIdentityUnavailable) ||
 			(errors.As(err, &pe) && (pe.Code == "42501" || pe.Code == "55000" || pe.Code == "54000" || pe.Code == "P1036")) {
+			logUserUnblockUnavailable(ctx, stage, err)
 			return nil, iamerr.ErrUnavailable
 		}
-		return nil, mapErr(err, "User.Unblock", string(target))
+		mapped := mapErr(err, "User.Unblock", string(target))
+		if isUserUnblockUnavailable(mapped) {
+			logUserUnblockUnavailable(ctx, stage, err)
+		}
+		return nil, mapped
 	}
 	return response, nil
+}
+
+type userUnblockStage uint8
+
+const (
+	unblockStageExecution userUnblockStage = iota
+	unblockStageRequestPin
+	unblockStageWriterConnection
+	unblockStageClaimedOperationRead
+	unblockStageDiscovery
+	unblockStageSignedSourceHold
+	unblockStageHeldScopeMatch
+	unblockStageHeldSourceCapture
+	unblockStageIssuerQuestions
+	unblockStageEffectReservation
+	unblockStagePolicyProtection
+	unblockStageOperationReadback
+	unblockStageGrantProof
+	unblockStageResponseEncode
+	unblockStageSignedEffect
+	unblockStageFinalize
+)
+
+var userUnblockStageLabels = [...]string{
+	unblockStageExecution:            "execution",
+	unblockStageRequestPin:           "request_pin",
+	unblockStageWriterConnection:     "writer_connection",
+	unblockStageClaimedOperationRead: "claimed_operation_read",
+	unblockStageDiscovery:            "discovery",
+	unblockStageSignedSourceHold:     "signed_source_hold",
+	unblockStageHeldScopeMatch:       "held_scope_match",
+	unblockStageHeldSourceCapture:    "held_source_capture",
+	unblockStageIssuerQuestions:      "issuer_questions",
+	unblockStageEffectReservation:    "effect_reservation",
+	unblockStagePolicyProtection:     "policy_protection",
+	unblockStageOperationReadback:    "operation_readback",
+	unblockStageGrantProof:           "grant_proof",
+	unblockStageResponseEncode:       "response_encode",
+	unblockStageSignedEffect:         "signed_effect",
+	unblockStageFinalize:             "finalize",
+}
+
+func isUserUnblockUnavailable(err error) bool {
+	return errors.Is(err, iamerr.ErrUnavailable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// The public operation keeps the fixed Unavailable response. Server logs keep
+// a fixed stage and reason class without target IDs or error text.
+func logUserUnblockUnavailable(ctx context.Context, stage userUnblockStage, err error) {
+	label := "unknown"
+	if int(stage) < len(userUnblockStageLabels) {
+		label = userUnblockStageLabels[stage]
+	}
+	var sqlErr *pgconn.PgError
+	var class string
+	switch {
+	case preparedCleanupFailed(err):
+		class = "transaction_cleanup"
+	case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+		class = "context_ended"
+	case errors.Is(err, kaname.ErrSourceUnconfirmed):
+		class = "source_unconfirmed"
+	case errors.Is(err, kaname.ErrSourceReadLimit):
+		class = "source_budget"
+	case errors.Is(err, kaname.ErrSemanticIdentityUnavailable):
+		class = "semantic_identity"
+	case errors.Is(err, authzsnapshot.ErrUnconfirmed):
+		class = "snapshot_unconfirmed"
+	case errors.As(err, &sqlErr) && sqlErr != nil:
+		slog.WarnContext(ctx, "signed user unblock unavailable", "stage", label, "reason_class", "database",
+			"sqlstate", userUnblockDiagnosticSQLState(sqlErr.Code))
+		return
+	default:
+		class = "unavailable"
+	}
+	slog.WarnContext(ctx, "signed user unblock unavailable", "stage", label, "reason_class", class)
+}
+
+// Log the SQLSTATEs this path maps to Unavailable and standard connection failures.
+func userUnblockDiagnosticSQLState(code string) string {
+	switch code {
+	case "08000", "08001", "08003", "08004", "08006", "08007", "08P01",
+		"42501", "53300", "54000", "55000", "55P03", "57P03", "P1036":
+		return code
+	default:
+		return "other"
+	}
 }
 
 func (p *UserUnblockWriter) confirmRequestPin(ctx context.Context) error {
@@ -160,12 +264,14 @@ FROM ONLY kaname.operations o WHERE o.id=$1 AND NOT o.done AND NOT o.user_access
 	return pending, err
 }
 
-func (p *UserUnblockWriter) open(ctx context.Context, conn *pgxpool.Conn, command userUnblockCommand) (_ *userUnblockReserved, err error) {
+func (p *UserUnblockWriter) open(ctx context.Context, conn *pgxpool.Conn, command userUnblockCommand, stage *userUnblockStage) (_ *userUnblockReserved, err error) {
+	*stage = unblockStageClaimedOperationRead
 	budget := preparedAdministrativeReadBudget(ctx)
 	pending, err := p.pending(ctx, command, budget)
 	if err != nil {
 		return nil, err
 	}
+	*stage = unblockStageDiscovery
 	snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
@@ -174,6 +280,7 @@ func (p *UserUnblockWriter) open(ctx context.Context, conn *pgxpool.Conn, comman
 	if err = preparedEntryFailure(err, policyRollback(ctx, snapshot)); err != nil {
 		return nil, err
 	}
+	*stage = unblockStageSignedSourceHold
 	population, err := plan.population.json()
 	if err != nil {
 		return nil, err
@@ -196,6 +303,7 @@ func (p *UserUnblockWriter) open(ctx context.Context, conn *pgxpool.Conn, comman
 	if err != nil {
 		return nil, err
 	}
+	*stage = unblockStageHeldScopeMatch
 	s := &userUnblockHeldSources{tx: tx, bundle: p.policy.bundle, budget: budget, applyPort: p.ports.apply,
 		cutoff: heldScope.Cutoff, scope: heldScope.Scope, target: domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(command.target)}}
 	if s.scope.Request != command.request || s.scope.ActorType != command.actor.Type || s.scope.Actor != command.actor.ID ||
@@ -205,17 +313,21 @@ func (p *UserUnblockWriter) open(ctx context.Context, conn *pgxpool.Conn, comman
 	if !s.matchesDiscovery(expected) {
 		return nil, kaname.ErrAuthorityClassificationChanged
 	}
+	*stage = unblockStageHeldSourceCapture
 	if err = s.captureSignedSources(ctx); err != nil {
 		return nil, err
 	}
+	*stage = unblockStageIssuerQuestions
 	if err = s.requireIssuerQuestions(command.actor, plan); err != nil {
 		return nil, err
 	}
+	*stage = unblockStageEffectReservation
 	if err = s.reserveSigned(ctx, p.ports.reserve, command.audit); err != nil {
 		return nil, err
 	}
 	w := &authorityWriteTx{writeTx: &writeTx{readTx: readTx{tx: tx}}, population: plan.population,
 		fence: authorityFence{mode: kaname.AuthorityFenceGlobal, decisionAt: at}}
+	*stage = unblockStagePolicyProtection
 	if err = p.policy.protectPolicyPlan(ctx, w, plan); err != nil {
 		return nil, err
 	}
@@ -280,7 +392,8 @@ type userUnblockReserved struct {
 	ports           userUnblockSignedPorts
 }
 
-func (e *userUnblockReserved) execute(ctx context.Context, work *granteffect.ProofBudget) (*anypb.Any, error) {
+func (e *userUnblockReserved) execute(ctx context.Context, work *granteffect.ProofBudget, stage *userUnblockStage) (*anypb.Any, error) {
+	*stage = unblockStageOperationReadback
 	s, w := e.held, e.planned
 	if err := chargeNativePolicyBudget(s.budget, 4, 3); err != nil {
 		return nil, err
@@ -292,13 +405,16 @@ func (e *userUnblockReserved) execute(ctx context.Context, work *granteffect.Pro
 	if readback.Status != s.scope.Status || readback.Home != s.scope.Home || !bytes.Equal(readback.Metadata, e.pendingMetadata) {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
+	*stage = unblockStageGrantProof
 	if err = s.evaluate(ctx, w, e.plan, work); err != nil {
 		return nil, err
 	}
+	*stage = unblockStageResponseEncode
 	response, err := s.operationResponse(ctx, w)
 	if err != nil {
 		return nil, err
 	}
+	*stage = unblockStageSignedEffect
 	var appliedAt time.Time
 	if err = s.tx.QueryRow(ctx, e.ports.execute, response.Value).Scan(&appliedAt); err != nil {
 		return nil, err
