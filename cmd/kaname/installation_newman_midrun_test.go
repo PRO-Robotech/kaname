@@ -222,6 +222,26 @@ func rid10NewmanBaseline(t *testing.T, x *rid10World, p *rid10Proof) *rid10Newma
 	}
 }
 
+func rid10AwaitNewmanMaterialization(t *testing.T, ctx context.Context, f *installationNativeWorld) {
+	t.Helper()
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		var ready bool
+		require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT
+			NOT EXISTS (SELECT FROM kaname.resource_reconcile_outbox WHERE sent_at IS NULL)
+			AND NOT EXISTS (SELECT FROM kaname.access_binding_target_members WHERE verification_status = 'PENDING_VERIFICATION')`).Scan(&ready))
+		if ready {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("fixture NOT_ACCEPTED: RID10 materialization did not converge before the Newman phase")
+		case <-poll.C:
+		}
+	}
+}
+
 func rid10NewmanPhase(t *testing.T, x *rid10World, p *rid10Proof, history *rid10NewmanContext, phase string) {
 	t.Helper()
 	require.Contains(t, []string{"partial", "recovered", "twin"}, phase)
@@ -251,6 +271,8 @@ func rid10NewmanPhase(t *testing.T, x *rid10World, p *rid10Proof, history *rid10
 	snapshot := func() rid10NewmanSnapshot {
 		snapshotCtx, snapshotCancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 		defer snapshotCancel()
+		// The whole projection includes materialization of every fixture binding.
+		rid10AwaitNewmanMaterialization(t, snapshotCtx, f)
 		return rid10ReadNewmanSnapshot(t, snapshotCtx, f)
 	}()
 	e := rid10NewmanExpectation{CaseID: caseID, Mode: p.Mode, Phase: phase, Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, FirstGD: history.FirstGD, OldG: history.OldG, Snapshot: snapshot, Previous: history.Partial}
