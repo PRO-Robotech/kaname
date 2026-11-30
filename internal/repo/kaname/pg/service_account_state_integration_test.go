@@ -584,7 +584,7 @@ func saStateMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
 	t.Helper()
 	entries, err := fs.ReadDir(migrations.FS, ".")
 	require.NoError(t, err)
-	var own, previous, latest int64
+	var own, previous int64
 	var versions []int64
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".sql") {
@@ -595,16 +595,12 @@ func saStateMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
 		n, e := strconv.ParseInt(head, 10, 64)
 		require.NoError(t, e)
 		versions = append(versions, n)
-		if n > latest {
-			latest = n
-		}
 		if strings.HasSuffix(entry.Name(), "_service_account_state_prepares_all_cutoff_waits.sql") {
 			require.Zero(t, own)
 			own = n
 		}
 	}
 	require.NotZero(t, own)
-	require.GreaterOrEqual(t, latest, own)
 	for _, n := range versions {
 		if n < own && n > previous {
 			previous = n
@@ -615,9 +611,8 @@ func saStateMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	goose.SetBaseFS(migrations.FS)
 	require.NoError(t, goose.SetDialect("postgres"))
-	// Новые append снимаются только в nonfull GIVEN; cleanup возвращает всю цепь.
+	// Проверяемая версия остаётся в отдельной БД до её удаления фикстурой.
 	require.NoError(t, goose.DownTo(db, ".", own))
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", latest)) })
 	version, err := goose.GetDBVersion(db)
 	require.NoError(t, err)
 	require.Equal(t, own, version)
@@ -651,6 +646,9 @@ func TestServiceAccountStateMigrationGooseDownUpRestoresExact24(t *testing.T) {
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,'kaname.authority_sa_state_preflight_v3(text,boolean,text)','EXECUTE'),has_function_privilege(current_user,'kaname._authority_minted_cutoff_key_v3(text)','EXECUTE')`).Scan(&public, &private))
 	require.True(t, public)
 	require.False(t, private)
+	currentCatalogID := r.bundle.Identity().CatalogID
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
+	require.NotEqual(t, currentCatalogID, r.bundle.Identity().CatalogID)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
@@ -658,6 +656,9 @@ func TestServiceAccountStateMigrationGooseDownUpRestoresExact24(t *testing.T) {
 func TestServiceAccountStateMigrationGooseDownRefusesFullWithoutChanges(t *testing.T) {
 	r, _ := writerProtocolRigBeforePreparation(t)
 	db, own, _ := saStateMigrationDB(t, r)
+	currentCatalogID := r.bundle.Identity().CatalogID
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
+	require.NotEqual(t, currentCatalogID, r.bundle.Identity().CatalogID)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	before := rolePrelockMigrationSnapshot(t, r)

@@ -24,6 +24,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -183,8 +184,15 @@ func TestRole_A13_DirectInsertMalformedRulesRejected(t *testing.T) {
 				VALUES ($1, $2, $3, '', '["vpc.subnet.*.get"]'::jsonb, $4::jsonb, now())`,
 				ids.NewID(domain.PrefixRole), string(acc.ID), "bad_"+ids.NewID(domain.PrefixRole)[:8], c.rules,
 			)
-			require.Error(t, err, "iam_rules_valid CHECK must reject malformed rules at the DB level")
-			assert.Contains(t, err.Error(), "roles_rules_valid")
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, err, &pgErr, "a role rules CHECK must reject malformed rules at the DB level")
+			require.Equal(t, "23514", pgErr.Code)
+			checks := []string{"roles_rules_valid"}
+			if c.name == "too many rules (65)" {
+				// Both CHECKs enforce the rule count limit.
+				checks = append(checks, "roles_access_label_rules_valid")
+			}
+			require.Contains(t, checks, pgErr.ConstraintName)
 		})
 	}
 }

@@ -19,11 +19,13 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationscene"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -93,7 +95,14 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 	}
 	foreignProject := seedProject(t, r.ctx, owner, domain.AccountID(r.a), "state-restore-foreign")
 	installedProject := seedProject(t, r.ctx, owner, domain.AccountID(r.b), "state-restore-installed")
+	// RegisterResource adds inherited access for a new project pointer. Give the
+	// module the ordinary Grant only in the account that installed the writer.
+	seedResourceParticipantGrant(t, r, registrationscene.Scene{
+		Account: r.b, Project: string(installedProject.ID),
+	}, source, module, domain.ScopeAccount)
 	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
+	grantPool, _, _ := roleActorFiniteLogin(t, r)
+	grantRepo := kanamepg.New(grantPool, nil)
 
 	door := delegationNativeDoor{r}
 	ops := operations.NewRepo(r.runtime, "kaname")
@@ -106,7 +115,8 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 		require.NoError(t, err)
 		require.Equal(t, want, allowed, "%s %s %s", actor, relation, object)
 	}
-	run := func(t *testing.T, ctx context.Context, repo *kanamepg.Repository, factory *kanamepg.ServiceAccountStateWriters) {
+	run := func(t *testing.T, ctx context.Context, repo *kanamepg.Repository, bundle *granteffect.Bundle,
+		factory *kanamepg.ServiceAccountStateWriters, grantContract *kanamepg.FullWriterContract) {
 		t.Helper()
 		assertNative(t, editor, "v_update", "iam_service_account:"+saID, true)
 		assertNative(t, issuer, "v_update", "iam_service_account:"+saID, true)
@@ -114,8 +124,19 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 		assertNative(t, editor, "admin", "account:"+r.b, false)
 		assertNative(t, issuer, "admin", "account:"+r.b, true)
 
-		runner, err := kanamepg.NewResourceDecisionRunner(ctx, repo, r.bundle, gate)
+		runner, err := kanamepg.NewResourceDecisionRunner(ctx, repo, bundle, gate)
 		require.NoError(t, err)
+		if grantContract == nil {
+			runner, err = runner.WithGen1PublicationExecutor(ctx, grantRepo)
+			require.NoError(t, err)
+		} else {
+			seat, err := grantRepo.WithFullWriterContract(grantContract)
+			require.NoError(t, err)
+			policy, err := kanamepg.NewRolePolicyWriters(ctx, repo, seat, bundle)
+			require.NoError(t, err)
+			runner, err = runner.WithFullPublicationExecutor(ctx, policy)
+			require.NoError(t, err)
+		}
 		moduleCtx := grpcsrv.WithCertIdentityIn(ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/kacho-registry", true)
 		register := func(project domain.Project, want codes.Code) {
 			t.Helper()
@@ -208,7 +229,7 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 		require.NoError(t, err)
 		factory, err := metadata.WithInstalledServiceAccountState(r.ctx)
 		require.NoError(t, err)
-		run(t, r.ctx, r.repo, factory)
+		run(t, r.ctx, r.repo, bundle, factory, nil)
 	}
 	t.Run("prepared", func(t *testing.T) { runGen1(t, "prepared", "compatibility") })
 	t.Run("active", func(t *testing.T) {
@@ -220,7 +241,10 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 		full, contract := fullContractActivate(t, r)
 		factory, err := kanamepg.NewServiceAccountStateWriters(r.ctx, full, r.bundle)
 		require.NoError(t, err)
-		run(t, contract.Context(r.ctx), full, factory)
+		ctx := contract.Context(r.ctx)
+		grantContract, err := kanamepg.NewFullWriterContract(ctx, grantRepo, r.bundle)
+		require.NoError(t, err)
+		run(t, ctx, full, r.bundle, factory, grantContract)
 	})
 	t.Run("published", func(t *testing.T) {
 		publication, err := owner.BootstrapCatalogPublication(r.ctx, r.bundle, nil)
@@ -231,6 +255,9 @@ func TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter(t
 		require.NoError(t, err)
 		factory, err := kanamepg.NewServiceAccountStateWriters(r.ctx, full, publication.Bundle)
 		require.NoError(t, err)
-		run(t, contract.Context(r.ctx), full, factory)
+		ctx := contract.Context(r.ctx)
+		grantContract, err := kanamepg.NewPublishedFullWriterContract(ctx, grantRepo, publication)
+		require.NoError(t, err)
+		run(t, ctx, full, publication.Bundle, factory, grantContract)
 	})
 }
