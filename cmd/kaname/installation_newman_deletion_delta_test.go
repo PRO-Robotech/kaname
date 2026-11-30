@@ -496,6 +496,7 @@ func (p *rid05PublicContext) deleteAction(t *testing.T, w *ridLifecycleWorld, sc
 			proof, ok := rid05DeleteRawDelta(a.Core, b.Core, w.f.creator.ID, w.f.creator.AccountID, failed)
 			if !ok {
 				rid05LogCleanupDiagnosis(t, a.Core, b.Core)
+				rid03WriteRawDeltaCensus(t, w.f, e.CaseID, a.Core, b.Core)
 			}
 			require.True(t, ok, "closed BEFORE-derived delete cleanup delta required")
 			proof.CaseID = e.CaseID
@@ -555,7 +556,14 @@ func rid05RequireDeleteOperation(t *testing.T, w *ridLifecycleWorld, a, b rid05S
 		}
 	}
 	require.NotEmpty(t, id)
-	require.True(t, rid03Columns(now[id], "id description created_at created_by principal_type principal_id principal_display_name modified_at done metadata_type metadata_data resource_id error_code error_message error_details response_type response_data account_id"), "closed full Operation schema required")
+	row := now[id]
+	require.True(t, rid03Columns(row, "id description created_at created_by principal_type principal_id principal_display_name modified_at done "+
+		"metadata_type metadata_data resource_id error_code error_message error_details response_type response_data account_id "+
+		"user_access_labels signed_second_factor_reset second_factor_reset_audit_id second_factor_reset_full_pin"), "closed full Operation schema required")
+	require.True(t, rid03SameCell(row, "user_access_labels", false) &&
+		rid03SameCell(row, "signed_second_factor_reset", false) &&
+		rid03SameCell(row, "second_factor_reset_audit_id", nil) &&
+		rid03SameCell(row, "second_factor_reset_full_pin", nil), "ordinary ServiceAccount.Delete keeps the exact Operation defaults")
 	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
 	defer cancel()
 	op, err := operations.NewRepo(w.f.given.pool, "kaname").Get(ctx, id)
@@ -636,6 +644,7 @@ func (p *rid05PublicContext) nativeDeleted(t *testing.T, w *ridLifecycleWorld) {
 	proof, ok := rid05DeleteRawDelta(a.Core, b.Core, w.f.creator.ID, w.f.creator.AccountID, false)
 	if !ok {
 		rid05LogCleanupDiagnosis(t, a.Core, b.Core)
+		rid03WriteRawDeltaCensus(t, w.f, "rid05-"+p.owner+"-"+rid03Mode(t, w)+"-native-delete", a.Core, b.Core)
 	}
 	require.True(t, ok, "native Delete closed full raw cleanup required")
 	proof.OperationID = op.ID
