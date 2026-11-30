@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import time
 import urllib.parse
+from http.client import BadStatusLine, HTTPException
 
 import seed_own_stand as own
 
@@ -82,7 +83,7 @@ def await_full_stand_role_projections(log):
 def read_preparation_json(http, url, token, timeout=5):
     try:
         return http.json_ask(url, token=token, timeout=timeout)
-    except own.Unmet:
+    except (own.Unmet, HTTPException):
         raise own.Unmet("API подготовки Registry недоступен") from None
     except (own.Finding, ValueError):
         raise own.Finding("Для подготовки Registry требуется JSON-ответ API") from None
@@ -122,7 +123,7 @@ def prepare_full_stand(args, http, public, pki, token, account):
     actor = actors[0]["id"]
     try:
         role = own.builtin_role_id(http, public, token, "iam.account.admin")
-    except own.Unmet:
+    except (own.Unmet, HTTPException):
         raise own.Unmet("каталог встроенных ролей Registry недоступен") from None
     except (own.Finding, ValueError):
         raise own.Finding("встроенная роль для Registry не подтверждена") from None
@@ -141,7 +142,7 @@ def prepare_full_stand(args, http, public, pki, token, account):
     else:
         try:
             binding_id = own.grant_role(http, public, token, actor, role, "iam.account", account)
-        except own.Unmet:
+        except (own.Unmet, HTTPException):
             raise own.Unmet("API выдачи Registry на аккаунт фикстуры недоступен") from None
         except (own.Finding, ValueError):
             raise own.Finding("штатный API отклонил выдачу Registry на аккаунт фикстуры") from None
@@ -489,6 +490,7 @@ def self_test():
 
     for error_type, outcome_type, message in (
             (own.Unmet, own.Unmet, "API подготовки Registry недоступен"),
+            (BadStatusLine, own.Unmet, "API подготовки Registry недоступен"),
             (own.Finding, own.Finding, "Для подготовки Registry требуется JSON-ответ API"),
             (ValueError, own.Finding, "Для подготовки Registry требуется JSON-ответ API")):
         for completed_reads in ([], [(200, person)]):
