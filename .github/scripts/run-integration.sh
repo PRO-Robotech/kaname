@@ -242,7 +242,7 @@ echo ""
 # Матрица CI использует только известные тяжёлые TOP и точные дополнения.
 # Неизвестные будущие Test/Example/Fuzz остаются в дополнениях; перечня всего дерева нет.
 partition_units_file=""
-if [ "$shard_total" = 14 ]; then
+if [ "$shard_total" = 15 ]; then
     printf '%s\n' "$pkgs" > "$work/selected-packages.txt" || exit 2
     python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" <<'PYMATRIX' || exit 2
 import collections, pathlib, re, sys
@@ -252,12 +252,14 @@ selected = selected_file.read_text().splitlines()
 ab = "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 pg = "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 migration = "github.com/PRO-Robotech/kaname/internal/migrations"
-shards = range(14)
+migrator_cli = "github.com/PRO-Robotech/kaname/cmd/migrator"
+shards = range(15)
 migration_shards = (2, 12)
 ab_clock_and_plans_shard = 13
-dedicated_shards = (*migration_shards, ab_clock_and_plans_shard)
-if len(selected) != len(set(selected)) or not {ab, pg, migration} <= set(selected):
-    raise SystemExit("матрица требует неповторный отбор с AB, PG и migrations")
+migrator_cli_tail_shard, migrator_cli_history_shard = 10, 14
+dedicated_shards = (*migration_shards, ab_clock_and_plans_shard, migrator_cli_history_shard)
+if len(selected) != len(set(selected)) or not {ab, pg, migration, migrator_cli} <= set(selected):
+    raise SystemExit("матрица требует неповторный отбор с AB, PG, migrations и cmd/migrator")
 weights = {}
 for line in weights_file.read_text().splitlines():
     if not line.strip() or line.lstrip().startswith("#"):
@@ -533,6 +535,20 @@ migration_heavy = [
     "TestRegistrationRepeatableRead_MovedRawEdgeUpdate",
     "TestReview983_RawEdgeVersusFirstBinding",
 ]
+migrator_cli_history = [
+    "TestRegistrationMigrator_AccountWriterHistoryIsIrreversible",
+    "TestRegistrationMigrator_ChangedValidatorStillRefusesReconciliation",
+    "TestRegistrationMigrator_CreatorDataCannotBeDiscarded",
+    "TestRegistrationMigrator_DefaultRepeatableReadRefusesBeforeAnyDown",
+    "TestRegistrationMigrator_OriginFlagsAreBoundToOriginalDefinitions",
+    "TestRegistrationMigrator_OriginalLineageDownUpRoundTrips",
+    "TestRegistrationMigrator_PhasedUpStillRefusesUnconsumedLimit",
+    "TestRegistrationMigrator_PreservesExistingWriterPolicy",
+    "TestRegistrationMigrator_RepeatableReadRefusesBeforeHistoricalDown",
+    "TestRegistrationMigrator_RollbackWaitsForWriterThenJudgesCommittedPolicy",
+    "TestRegistrationMigrator_UnknownOriginRefusesBeforeAnyDown",
+    "TestRegistrationMigrator_UnrelatedPlainRoleSurvivesCreatorDown",
+]
 def pattern(names):
     if not names or len(names) != len(set(names)) or any(re.fullmatch(r"Test[A-Za-z0-9_]+", n) is None for n in names):
         raise SystemExit("непустые точные имена TOP обязательны")
@@ -545,12 +561,17 @@ ab_union = pattern(ab_core + fb21_and_rights + ab_delegations + ab_clock_and_pla
 ab_clock_and_plans_filter = pattern(ab_clock_and_plans)
 pg_union = pattern(pg_heavy + pg_expiry + pg_long_tail)
 migration_filter = pattern(migration_heavy)
+migrator_cli_history_filter = pattern(migrator_cli_history)
 # Плановые резервы LPT ниже не являются временем успешного прогона частей.
 # c39: AB core1139.09 с завершился RED; FB21 package819.668 с PASS.
 # Переносимые20 TOP PASS =258.75 с,63 TOP PASS =622.72 с.
 # FB31 package325.426 с PASS; отдельный S1P8 =183.33 с.
 # kaname#1043, CI 46333586723: делегирование прошло за 845.27 с, FB31 за 365.10 с.
 # S1P8 оборван на посеве через 289.56 с. Выделяем два точных TOP в свой шард.
+# В том же CI целое задание 11 исчерпало 30 минут внутри cmd/migrator.
+# Его пробы истории прошли 661.76 с до прерывания, оставшиеся пробы прошли за
+# 281.01 с. Историю выносим отдельно, прежний вес оставляем для раскладки
+# остальных пакетов в дополнении. 1200 с для истории — плановый резерв.
 # Дополнение: прежний PASS prefix472.71 + tail139 PASS509.75 =982.46 с.
 # Tail150 на R4 завершился139 PASS/11 FAIL: успешная цена11 пока неизвестна.
 # Резервы1200/1300 оставляют AB отдельно от обычных пакетов;25m не меняется.
@@ -565,9 +586,11 @@ parts = {
     5: (pg, "run", pattern(pg_heavy), 660),
     6: (pg, "run", pattern(pg_expiry), 700),
     7: (pg, "skip", pg_union, 1200),
+    migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, weights.get(migrator_cli, default_weight)),
     11: (pg, "run", pattern(pg_long_tail), 400),
     12: (migration, "skip", migration_filter, 900),
     ab_clock_and_plans_shard: (ab, "run", ab_clock_and_plans_filter, 1300),
+    migrator_cli_history_shard: (migrator_cli, "run", migrator_cli_history_filter, 1200),
 }
 loads = {index: 0 for index in shards}
 for index, (_, _, _, reserve) in parts.items():
@@ -578,8 +601,9 @@ owners = [
     (0, weights.get(ab, default_weight), ab),
     (5, weights.get(pg, default_weight), pg),
     (2, weights.get(migration, default_weight), migration),
+    (migrator_cli_tail_shard, weights.get(migrator_cli, default_weight), migrator_cli),
 ]
-partitioned = {ab, pg, migration}
+partitioned = {ab, pg, migration, migrator_cli}
 for package in sorted(set(selected) - partitioned, key=lambda p: (-weights.get(p, default_weight), p)):
     if package not in weights:
         print(f"вес не замерен, взят по умолчанию {default_weight} с: {package}", file=sys.stderr)
@@ -593,13 +617,15 @@ rows += [(index, package, mode, regex) for index, (package, mode, regex, _) in p
 if collections.Counter(package for _, _, package in owners) != collections.Counter(selected):
     raise SystemExit("потерян или повторён владелец пакета")
 owner_shards = {package: index for index, _, package in owners}
-if {package: owner_shards[package] for package in partitioned} != {ab: 0, pg: 5, migration: 2}:
-    raise SystemExit("неверный исходный владелец AB, PG или migrations")
+if {package: owner_shards[package] for package in partitioned} != {
+    ab: 0, pg: 5, migration: 2, migrator_cli: migrator_cli_tail_shard,
+}:
+    raise SystemExit("неверный исходный владелец разделённого пакета")
 if any(index not in shards for index, _, _ in owners):
     raise SystemExit("неизвестный шард владельца")
 expected = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 expected += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
-if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 8:
+if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 9:
     raise SystemExit("потеря, повтор или чужой фильтр единицы исполнения")
 migration_units = [row for row in rows if row[0] in migration_shards or row[1] == migration]
 if collections.Counter(migration_units) != collections.Counter([
@@ -611,6 +637,12 @@ if [row for row in rows if row[0] == ab_clock_and_plans_shard] != [
     (ab_clock_and_plans_shard, ab, "run", ab_clock_and_plans_filter),
 ]:
     raise SystemExit("FB31 и S1P8 требуют отдельный шард с точным выбором")
+migrator_cli_units = [row for row in rows if row[0] == migrator_cli_history_shard or row[1] == migrator_cli]
+if collections.Counter(migrator_cli_units) != collections.Counter([
+    (migrator_cli_tail_shard, migrator_cli, "skip", migrator_cli_history_filter),
+    (migrator_cli_history_shard, migrator_cli, "run", migrator_cli_history_filter),
+]):
+    raise SystemExit("cmd/migrator требует точный выбор истории и его дополнение")
 if any(not any(index == i for index, _, _, _ in rows) for i in shards):
     raise SystemExit("пустой шард исполнения")
 owner_file.write_text("".join(f"{i}\t{weight}\t{package}\n" for i, weight, package in owners))

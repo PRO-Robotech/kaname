@@ -28,6 +28,7 @@ import (
 const shardAccessBinding = "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 const shardPG = "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 const shardMigrations = "github.com/PRO-Robotech/kaname/internal/migrations"
+const shardMigratorCLI = "github.com/PRO-Robotech/kaname/cmd/migrator"
 const shardSlowPattern = "^(TestFullBind_FB21_GroupAdditionChecksTheLastBindingPage|TestFullBind_FB31_SourceExpiryAfterHeldWriterClockDoesNotShortenGrant)$"
 
 // Двойник исполняет контракт аргументов и событий; реальные БД и сроки он не судит.
@@ -64,7 +65,7 @@ for package in (a for a in args if a in packages):
     emit("start")
     names = ["TestComplement", "ExampleComplement", "FuzzComplement"]
     if os.environ.get("FAKE_FULL_MATRIX") == "1":
-        names += ["TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit"]
+        names += ["TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"]
     if mode == "run":
         names = args[args.index("-run") + 1][2:-2].split("|")
     defect = os.environ.get("FAKE_DEFECT", "")
@@ -126,8 +127,8 @@ func runShardFixture(t *testing.T, script, shard string, plan, moveOwner bool, e
 	}
 	for _, option := range extra {
 		if option == "FAKE_FULL_MATRIX=1" {
-			packages = append(packages, shardPG, shardMigrations)
-			weights += "10 " + shardPG + "\n10 " + shardMigrations + "\n"
+			packages = append(packages, shardPG, shardMigrations, shardMigratorCLI)
+			weights += "10 " + shardPG + "\n10 " + shardMigrations + "\n31 " + shardMigratorCLI + "\n"
 		}
 		if strings.HasPrefix(option, "FAKE_MIGRATIONS_WEIGHT=") {
 			weight, parseErr := strconv.Atoi(strings.TrimPrefix(option, "FAKE_MIGRATIONS_WEIGHT="))
@@ -443,10 +444,11 @@ func TestRunIntegrationShardsMigrationsOtherTotalsKeepLPT(t *testing.T) {
 func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) {
 	const clock = "TestFullBind_FB31_SourceExpiryAfterHeldWriterClockDoesNotShortenGrant"
 	const plans = "TestRoleRights_S1P8_ActualGrantReadPlans"
+	const migratorRoundTrip = "TestRegistrationMigrator_OriginalLineageDownUpRoundTrips"
 	seen := make(map[string]int)
 	var execution string
-	for shard := 0; shard < 14; shard++ {
-		o := runShardFixture(t, runIntegrationSource(t), fmt.Sprintf("%d/14", shard), false, false, "FAKE_FULL_MATRIX=1")
+	for shard := 0; shard < 15; shard++ {
+		o := runShardFixture(t, runIntegrationSource(t), fmt.Sprintf("%d/15", shard), false, false, "FAKE_FULL_MATRIX=1")
 		require.Zero(t, o.rc, o.output)
 		plan := shardEvidence(t, o, "execution-plan.tsv")
 		if shard == 0 {
@@ -454,14 +456,14 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 		}
 		require.Equal(t, execution, plan, "все задания строят один полный план")
 		rows := strings.Split(strings.TrimSpace(plan), "\n")
-		require.Len(t, rows, 21, "13 владельцев и восемь дополнительных единиц")
+		require.Len(t, rows, 23, "14 владельцев и девять дополнительных единиц")
 		owners := make(map[string]int)
 		for _, row := range strings.Split(strings.TrimSpace(shardEvidence(t, o, "shard-plan.tsv")), "\n") {
 			fields := strings.Split(row, "\t")
 			require.Len(t, fields, 3)
 			owners[fields[2]]++
 		}
-		require.Len(t, owners, 13)
+		require.Len(t, owners, 14)
 		for name, count := range owners {
 			require.Equal(t, 1, count, name)
 		}
@@ -498,6 +500,14 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Equal(t, "c7df52e5541e1fc1d0a223d0a62801b50d557b929e8cb13e26bef6bcd254f9e4",
 					fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный набор долгих проб миграций")
 			}
+			if fields[0] == "14" || fields[1] == shardMigratorCLI {
+				require.Equal(t, shardMigratorCLI, fields[1])
+				mode, ok := map[string]string{"10": "skip", "14": "run"}[fields[0]]
+				require.True(t, ok, "cmd/migrator исполняется в шарде 10 и отдельном шарде 14")
+				require.Equal(t, mode, fields[2])
+				require.Equal(t, "cf82e7656194dedf30ad00293a0671b75c584d7764032702b0e4ba876a60b6d5",
+					fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный набор проб истории cmd/migrator")
+			}
 		}
 		require.Positive(t, units, "непустота судится по исполнению")
 		require.NotEmpty(t, o.calls)
@@ -505,12 +515,12 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			require.Contains(t, call, "-race")
 			require.Contains(t, strings.Join(call, " "), "-timeout 25m -p 1")
 			for _, arg := range call {
-				if arg == shardAccessBinding || arg == shardPG || arg == shardMigrations || strings.HasPrefix(arg, "example.test/") {
+				if arg == shardAccessBinding || arg == shardPG || arg == shardMigrations || arg == shardMigratorCLI || strings.HasPrefix(arg, "example.test/") {
 					seen[arg]++
 				}
 			}
 		}
-		if shard < 8 || shard >= 11 {
+		if shard < 8 || shard >= 10 {
 			raw := shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d.json", shard))
 			if shard == 2 || shard == 12 {
 				require.Len(t, o.calls, 1, "в задании миграций один вызов")
@@ -527,12 +537,19 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Contains(t, raw, clock)
 				require.Contains(t, raw, plans)
 			}
+			if shard == 10 {
+				require.NotContains(t, raw, migratorRoundTrip)
+			}
+			if shard == 14 {
+				require.Len(t, o.calls, 1, "в отдельном шарде истории cmd/migrator один вызов")
+				require.Contains(t, raw, migratorRoundTrip)
+			}
 			if shard == 11 {
 				require.Contains(t, raw, "TestFullServiceAccountStateWholeAttemptInjectedBodyOutcomes")
 				require.Contains(t, raw, "TestRoleActualUpdateFinalDecisionAfterLegacyWait")
 			}
-			for _, future := range []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit"} {
-				if shard == 4 || shard == 7 || shard == 12 {
+			for _, future := range []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"} {
+				if shard == 4 || shard == 7 || shard == 10 || shard == 12 {
 					require.Contains(t, raw, future)
 				} else {
 					require.NotContains(t, raw, future)
@@ -540,15 +557,15 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			}
 		}
 	}
-	want := map[string]int{shardAccessBinding: 5, shardPG: 4, shardMigrations: 2}
+	want := map[string]int{shardAccessBinding: 5, shardPG: 4, shardMigrations: 2, shardMigratorCLI: 2}
 	for i := 0; i < 10; i++ {
 		want[fmt.Sprintf("example.test/p%d", i)] = 1
 	}
 	require.Equal(t, want, seen)
-	for _, pkg := range []string{shardAccessBinding, shardPG, shardMigrations} {
+	for _, pkg := range []string{shardAccessBinding, shardPG, shardMigrations, shardMigratorCLI} {
 		var selectors []*regexp.Regexp
 		var modes []string
-		candidates := []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", plans, plans + "Future", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit"}
+		candidates := []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", plans, plans + "Future", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"}
 		for _, row := range strings.Split(strings.TrimSpace(execution), "\n") {
 			fields := strings.Split(row, "\t")
 			if fields[1] != pkg {
@@ -582,20 +599,20 @@ func TestRunIntegrationShardsMatrixNamedPartsFailClosed(t *testing.T) {
 	// Двойники используют отдельные песочницы. Держим не больше двух
 	// одновременно, включая их очистку.
 	slots := make(chan struct{}, 2)
-	for _, shard := range []int{0, 1, 2, 3, 5, 11, 13} {
+	for _, shard := range []int{0, 1, 2, 3, 5, 11, 13, 14} {
 		for _, defect := range []string{"run-empty", "run-missing", "run-renamed", "run-skipped", "run-one-skipped", "run-duplicate", "run-nonjson", "run-wrong-package"} {
 			t.Run(fmt.Sprintf("%d/%s", shard, defect), func(t *testing.T) {
 				t.Parallel()
 				slots <- struct{}{}
 				t.Cleanup(func() { <-slots })
-				o := runShardFixture(t, script, fmt.Sprintf("%d/14", shard), false, false,
+				o := runShardFixture(t, script, fmt.Sprintf("%d/15", shard), false, false,
 					"FAKE_FULL_MATRIX=1", "FAKE_DEFECT="+defect)
 				require.Equal(t, 2, o.rc, o.output)
 			})
 		}
 	}
-	for _, shard := range []int{4, 7, 12} {
-		o := runShardFixture(t, script, fmt.Sprintf("%d/14", shard), false, false,
+	for _, shard := range []int{4, 7, 10, 12} {
+		o := runShardFixture(t, script, fmt.Sprintf("%d/15", shard), false, false,
 			"FAKE_FULL_MATRIX=1", "FAKE_DEFECT=skip-selected")
 		require.Equal(t, 2, o.rc, o.output)
 	}
@@ -613,12 +630,13 @@ func TestRunIntegrationShardsMatrixPlanRejectsLostDuplicateAndForeignUnits(t *te
 		"parts[12] = (migration, 'skip', '^(TestFutureAfterSplit)$', 900)\nrows = [(s, p, m, parts[12][2] if s == 12 else r) for s, p, m, r in rows]",
 		"owners = [(12 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(12 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(13 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(13 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
+		"owners = [(14 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(14 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 	} {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			script := runIntegrationSource(t)
 			require.Contains(t, script, marker)
 			script = strings.Replace(script, marker, mutation+"\n"+marker, 1)
-			o := runShardFixture(t, script, "0/14", true, false, "FAKE_FULL_MATRIX=1")
+			o := runShardFixture(t, script, "0/15", true, false, "FAKE_FULL_MATRIX=1")
 			require.Equal(t, 2, o.rc, o.output)
 			require.Empty(t, o.calls)
 		})
