@@ -17,6 +17,9 @@ import (
 var ErrSourceUnconfirmed = errors.New("actor source provenance unconfirmed")
 var ErrSourceReadLimit = errors.New("actor provenance read limit")
 
+// ErrSourceActorMissing marks an authoritative negative lookup by actor type.
+var ErrSourceActorMissing = fmt.Errorf("source actor missing: %w", ErrSourceUnconfirmed)
+
 // SourceReadCost учитывает прочитанные строки, metadata и чтения.
 // Для joins допустима консервативная верхняя граница, но не бесплатные строки.
 type SourceReadCost struct{ Rows, Reads int }

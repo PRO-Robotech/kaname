@@ -42,7 +42,7 @@ func (w *semanticAuthorityWriteTx) AdmitSourceActor(ctx context.Context, actor d
 		return cost, err
 	}
 	if !exists {
-		return cost, kaname.ErrSourceUnconfirmed
+		return cost, kaname.ErrSourceActorMissing
 	}
 	cost.Rows++
 	// Тот же канонический допуск, что native checker, без независимой проверки

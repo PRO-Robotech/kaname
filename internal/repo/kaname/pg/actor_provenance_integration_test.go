@@ -170,12 +170,14 @@ func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t 
 		t.Helper()
 		_, e := reader.AdmitSourceActor(ctx, subject)
 		require.ErrorIs(t, e, kaname.ErrSourceUnconfirmed)
+		require.ErrorIs(t, e, kaname.ErrSourceActorMissing)
 		page, token, e := reader.ProducerSources(ctx, kaname.CanonicalSourceFilter{Actor: subject, Limit: 1})
 		require.ErrorIs(t, e, kaname.ErrSourceUnconfirmed)
 		require.Equal(t, kaname.ProducerSourcePage{}, page)
 		require.Empty(t, token)
 		out, e := grantsource.CollectSemanticActor(ctx, w, subject)
 		require.ErrorIs(t, e, kaname.ErrSourceUnconfirmed)
+		require.ErrorIs(t, e, kaname.ErrSourceActorMissing)
 		require.Equal(t, grantsource.ActorEffects{}, out)
 		allowed, e := w.SemanticRelationChecker().Check(ctx, string(subject.Type)+":"+string(subject.ID), publicReadRelation, publicReadObject(id))
 		require.NoError(t, e)
@@ -241,6 +243,7 @@ func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t 
 	defer next.Rollback(ctx)
 	none, err := grantsource.CollectSemanticActor(ctx, next, actor)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+	require.NotErrorIs(t, err, kaname.ErrSourceActorMissing)
 	require.Equal(t, grantsource.ActorEffects{}, none)
 }
 
