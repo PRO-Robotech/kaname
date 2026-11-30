@@ -242,7 +242,7 @@ echo ""
 # Матрица CI использует только известные тяжёлые TOP и точные дополнения.
 # Неизвестные будущие Test/Example/Fuzz остаются в дополнениях; перечня всего дерева нет.
 partition_units_file=""
-if [ "$shard_total" = 17 ]; then
+if [ "$shard_total" = 18 ]; then
     printf '%s\n' "$pkgs" > "$work/selected-packages.txt" || exit 2
     python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" <<'PYMATRIX' || exit 2
 import collections, pathlib, re, sys
@@ -253,12 +253,14 @@ ab = "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 pg = "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 migration = "github.com/PRO-Robotech/kaname/internal/migrations"
 migrator_cli = "github.com/PRO-Robotech/kaname/cmd/migrator"
-shards = range(17)
+shards = range(18)
 migration_shards = (2, 12, 16)
 ab_clock_plans_and_creator_shard = 13
 migrator_cli_tail_shard, migrator_cli_history_shard = 10, 14
 pg_additional_shard = 15
-dedicated_shards = (*migration_shards, ab_clock_plans_and_creator_shard, migrator_cli_history_shard, pg_additional_shard)
+ab_fb21_shard = 17
+dedicated_shards = (*migration_shards, ab_clock_plans_and_creator_shard,
+                    migrator_cli_history_shard, pg_additional_shard, ab_fb21_shard)
 if len(selected) != len(set(selected)) or not {ab, pg, migration, migrator_cli} <= set(selected):
     raise SystemExit("матрица требует неповторный отбор с AB, PG, migrations и cmd/migrator")
 weights = {}
@@ -695,7 +697,7 @@ ab_delegations = [
     "TestGrantDelegation_GDU04_EmptySelectedAxisRejected",
     "TestGrantDelegation_GDU06_WholeFinalComposition",
 ]
-fb21_and_rights = ["TestFullBind_FB21_GroupAdditionChecksTheLastBindingPage"] + ab_named_rights
+ab_fb21 = ["TestFullBind_FB21_GroupAdditionChecksTheLastBindingPage"]
 ab_clock_plans_and_creator = [
     "TestFullBind_FB31_SourceExpiryAfterHeldWriterClockDoesNotShortenGrant",
     "TestRoleRights_S1P8_ActualGrantReadPlans",
@@ -861,14 +863,15 @@ def pattern(names):
         raise SystemExit("непустые точные имена TOP обязательны")
     return "^(" + "|".join(sorted(names)) + ")$"
 for groups in (
-    (ab_core, fb21_and_rights, ab_delegations, ab_clock_plans_and_creator),
+    (ab_core, ab_named_rights, ab_fb21, ab_delegations, ab_clock_plans_and_creator),
     (pg_heavy, pg_expiry, pg_long_tail, pg_additional),
     (migration_heavy, migration_additional),
 ):
     union = [name for group in groups for name in group]
     if len(union) != len(set(union)):
         raise SystemExit("части пересекаются по TOP")
-ab_union = pattern(ab_core + fb21_and_rights + ab_delegations + ab_clock_plans_and_creator)
+ab_union = pattern(ab_core + ab_named_rights + ab_fb21 + ab_delegations + ab_clock_plans_and_creator)
+ab_fb21_filter = pattern(ab_fb21)
 ab_clock_plans_and_creator_filter = pattern(ab_clock_plans_and_creator)
 pg_additional_filter = pattern(pg_additional)
 pg_union = pattern(pg_heavy + pg_expiry + pg_long_tail + pg_additional)
@@ -892,9 +895,11 @@ migrator_cli_history_filter = pattern(migrator_cli_history)
 # CI 46407945865: PG heavy PASS 1128.91 с, expiry PASS 861.66 с,
 # long_tail PASS 402.74 с до переноса. Резервы учитывают новый состав
 # и оставляют запас для задания с обычными пакетами.
+# CI 46433342976, шард 2, артефакт 15389149494. FB21 прошёл за 948.12 с.
+# Из 21 выбранной пробы AB успели пройти 15 до отмены задания на отметке 30 мин.
 parts = {
     0: (ab, "run", pattern(ab_core), 1200),
-    1: (ab, "run", pattern(fb21_and_rights), 950),
+    1: (ab, "run", pattern(ab_named_rights), 950),
     2: (migration, "run", migration_filter, 1220),
     3: (ab, "run", pattern(ab_delegations), 1300),
     4: (ab, "skip", ab_union, 1150),
@@ -908,6 +913,7 @@ parts = {
     migrator_cli_history_shard: (migrator_cli, "run", migrator_cli_history_filter, 1200),
     pg_additional_shard: (pg, "run", pg_additional_filter, 1020),
     16: (migration, "run", migration_additional_filter, 1080),
+    ab_fb21_shard: (ab, "run", ab_fb21_filter, 950),
 }
 loads = {index: 0 for index in shards}
 for index, (_, _, _, reserve) in parts.items():
@@ -942,7 +948,7 @@ if any(index not in shards for index, _, _ in owners):
     raise SystemExit("неизвестный шард владельца")
 expected = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 expected += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
-if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 11:
+if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 12:
     raise SystemExit("потеря, повтор или чужой фильтр единицы исполнения")
 migration_units = [row for row in rows if row[0] in migration_shards or row[1] == migration]
 if collections.Counter(migration_units) != collections.Counter([
@@ -959,6 +965,8 @@ if [row for row in rows if row[0] == ab_clock_plans_and_creator_shard] != [
     (ab_clock_plans_and_creator_shard, ab, "run", ab_clock_plans_and_creator_filter),
 ]:
     raise SystemExit("FB31, S1P8 и пробы ServiceAccountCreator требуют отдельный шард с точным выбором")
+if [row for row in rows if row[0] == ab_fb21_shard] != [(ab_fb21_shard, ab, "run", ab_fb21_filter)]:
+    raise SystemExit("FB21 требует отдельный шард с точным выбором")
 migrator_cli_units = [row for row in rows if row[0] == migrator_cli_history_shard or row[1] == migrator_cli]
 if collections.Counter(migrator_cli_units) != collections.Counter([
     (migrator_cli_tail_shard, migrator_cli, "skip", migrator_cli_history_filter),
