@@ -5,6 +5,7 @@ package pg
 
 import (
 	"testing"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
@@ -125,6 +126,49 @@ func TestRegistrationOwnerScopeSelfNeedsNativeOwnerAndActiveMember(t *testing.T)
 				direct := granteffect.Direct{ObjectType: "account", ObjectID: account.ID, Relation: "owner", Recipient: owner}
 				proof.accountOwners[initialRelationTuple(direct)] = direct
 			}
+			require.ErrorIs(t, proof.confirm(t.Context(), h, g), tc.want)
+		})
+	}
+}
+
+func TestRegistrationBuiltinAdminScopeSelfNeedsExactActiveMember(t *testing.T) {
+	bundle := registrationMemberBundle(t)
+	account := domain.ResourceRef{Type: "iam.account", ID: "acc-a---------------"}
+	scope := domain.ScopeAnchor{Type: "account", ID: account.ID}
+	recipient := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-account-admin---"}
+	tuple := domain.MembershipTuple{Object: "account:" + account.ID, Relation: "admin", User: "service_account:" + string(recipient.ID)}
+	decisionAt := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		roleID       domain.RoleID
+		memberStatus domain.VerificationStatus
+		expiresAt    *time.Time
+		want         error
+	}{
+		{"active built-in admin", domain.ClusterAdminRoleID, domain.VerificationActive, nil, nil},
+		{"different system role with the same wildcard", "rol-foreign---------", domain.VerificationActive, nil, kaname.ErrSourceUnconfirmed},
+		{"unverified member", domain.ClusterAdminRoleID, domain.VerificationPending, nil, kaname.ErrSourceUnconfirmed},
+		{"expired binding", domain.ClusterAdminRoleID, domain.VerificationActive, &decisionAt, kaname.ErrSourceUnconfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := domain.Rules{{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}}
+			role := domain.Role{ID: tc.roleID, ClusterID: domain.ClusterSingletonID, IsSystem: true,
+				Rules: rules, Lifecycle: domain.RoleLifecycle{State: domain.RoleLifecycleDeclared}}
+			binding := domain.AccessBinding{ID: "acb-admin-----------", RoleID: role.ID, SubjectType: recipient.Type, SubjectID: recipient.ID,
+				Subjects: []domain.Subject{recipient}, Scope: domain.ScopeAccount, ResourceType: "account", ResourceID: scope.ID,
+				Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true}, ExpiresAt: tc.expiresAt}
+			source := &resourceSourceCapture{lifetime: &resourceAttemptLifetime{bundle: bundle, at: decisionAt}, entries: map[resourceSourceKey][]resourceSourceRow{}}
+			parents := &resourceParentCapture{source: source}
+			parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceIAMObject, typ: account.Type, id: account.ID},
+				map[string]any{"id": account.ID, "labels": map[string]string{}, "access_labels": map[string]string{}})
+			parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceObjectMembers, typ: account.Type, id: account.ID},
+				map[string]any{"binding_id": binding.ID, "role_id": role.ID, "rule_fp": "scope_self", "object_type": account.Type,
+					"object_id": account.ID, "verification_status": tc.memberStatus})
+			h := initialRegistrationLedgerHolder{tuple: tuple, member: account, binding: binding, role: role, recipient: recipient}
+			g := &initialRegistrationBindingGrant{binding: granteffect.Binding{SourceID: string(binding.ID), Role: role, Scope: scope,
+				Target: binding.Target, Recipient: recipient, Subjects: binding.Subjects, CapabilityVersion: 1}}
+			proof := registrationMemberProof{capture: &initialRegistrationCapture{initialRegistrationBindingCensus: &initialRegistrationBindingCensus{source: source}},
+				work: granteffect.NewProofBudget()}
 			require.ErrorIs(t, proof.confirm(t.Context(), h, g), tc.want)
 		})
 	}

@@ -124,11 +124,16 @@ func (p *registrationMemberProof) confirm(ctx context.Context, h initialRegistra
 
 	// A matching physical projection is necessary but cannot justify a
 	// stronger grant than the authored role, including inherited effects.
-	owner := p.accountOwners[domain.MembershipTuple{Object: h.tuple.Object, Relation: "owner", User: h.tuple.User}]
-	if scopeSelf && h.binding.Scope == domain.ScopeAccount && h.binding.Status == domain.AccessBindingStatusActive &&
-		h.binding.RevokedAt == nil && h.binding.Target.AllInScope && len(h.binding.Target.Resources) == 0 &&
-		len(h.binding.Subjects) == 1 && owner.Recipient == h.recipient && owner.Recipient.Type == domain.SubjectTypeUser {
-		proof := bundle.ProveAccountOwnerScopeSelf(g.binding, h.role, object, owner.Recipient, h.tuple, p.work)
+	if scopeSelf && h.binding.Scope == domain.ScopeAccount && registrationActiveBinding(h.binding, source.lifetime.at) &&
+		h.binding.Target.AllInScope && len(h.binding.Target.Resources) == 0 {
+		owner := p.accountOwners[domain.MembershipTuple{Object: h.tuple.Object, Relation: "owner", User: h.tuple.User}]
+		var proof grantcoverage.Result
+		switch {
+		case h.binding.RoleID == domain.ClusterAdminRoleID:
+			proof = bundle.ProveBuiltinAdminAccountScopeSelf(g.binding, h.role, object, h.tuple, p.work)
+		case len(h.binding.Subjects) == 1 && owner.Recipient == h.recipient && owner.Recipient.Type == domain.SubjectTypeUser:
+			proof = bundle.ProveAccountOwnerScopeSelf(g.binding, h.role, object, owner.Recipient, h.tuple, p.work)
+		}
 		if proof.Reason == grantcoverage.ReasonWorkLimit || proof.Reason == grantcoverage.ReasonLimit {
 			return kaname.ErrSourceReadLimit
 		}

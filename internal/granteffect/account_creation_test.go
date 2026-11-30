@@ -238,7 +238,7 @@ func TestAccountOwnerScopeSelfExactEffectsAndWorkBudget(t *testing.T) {
 				}
 			}
 			require.NotEmpty(t, fullScopeSelf.effects)
-			exact := complete(t, bundle.compiler.compileAccountOwnerScopeSelf(input))
+			exact := complete(t, bundle.compiler.compileAccountScopeSelf(input))
 			require.True(t, EqualEffects(fullScopeSelf, exact))
 			require.Equal(t, grantcoverage.Proved, fullWork.Prove(fullScopeSelf, physical).Status)
 		}
