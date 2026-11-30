@@ -97,6 +97,18 @@ func TestGroupCreationSpecializesNativeGroup(t *testing.T) {
 	target.Subjects = nil
 	require.False(t, image.Binding(target).After.Complete())
 
+	wildcard := binding(domain.Rule{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}})
+	wildcard.Role.ID, wildcard.Role.IsSystem = domain.SystemRoleID("admin"), true
+	wildcard.Recipient = domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-admin"}
+	wildcard.Subjects = []domain.Subject{wildcard.Recipient}
+	require.True(t, hasObligation(bundle.Compile(wildcard), "wildcard_type_producer"))
+	check(image.Binding(wildcard), true, false)
+	wildcard.Scope.ID = "acc-other"
+	check(image.Binding(wildcard), false, false)
+	wildcard.Scope.ID = string(account.ID)
+	wildcard.Role.Rules = domain.Rules{{Module: "iam", Resources: []string{"*"}, Verbs: []string{"get"}}}
+	require.True(t, hasObligation(image.Binding(wildcard).After, "wildcard_type_producer"))
+
 	source := Direct{SourceID: "account-owner", ObjectType: "account", ObjectID: string(account.ID), Relation: "owner", Recipient: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-owner"}}
 	check(image.Direct(source), true, true)
 	source.ObjectID = "acc-other"

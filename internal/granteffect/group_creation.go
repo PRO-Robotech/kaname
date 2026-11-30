@@ -87,7 +87,8 @@ func (g *GroupCreationEffects) Binding(binding Binding) MetadataDelta {
 	if len(binding.Subjects) == 0 {
 		return g.compiler.initialRegistrationFailure("binding recipient census omitted")
 	}
-	return g.compiler.specializeInitialObject(g.compiler.Compile(binding), "iam_group", g.nodes)
+	source := g.compiler.compileBinding(binding, nil, g.nodes[""].ObjectType)
+	return g.compiler.specializeInitialObject(source, "iam_group", g.nodes)
 }
 
 // Direct covers structural or materialized sources at the exact new group,

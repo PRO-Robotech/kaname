@@ -11,6 +11,7 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
+	kanameseed "github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
@@ -64,6 +65,20 @@ func TestFullStartupGroupCreationUsesEnrolledCommand(t *testing.T) {
 			}))
 			require.NoError(t, seed.Commit(ctx))
 			_, bundle := fullStartupTestBundle(t, ctx, owner)
+			seedHalves, err := kanamepg.NewCatalogRepo(owner).ReadCatalogHalves(ctx)
+			require.NoError(t, err)
+			seedFacts, err := catalog.NewFacts(seedHalves)
+			require.NoError(t, err)
+			require.NoError(t, kanameseed.SyncAllSystemRoleSelectorsWithFacts(ctx, owner, seedFacts))
+			census, err := kanameseed.ReseedSystemRoleVerbs(ctx, admin, owner, seedFacts, nil)
+			require.NoError(t, err)
+			require.True(t, census.Completed)
+			adminRoleID := domain.SystemRoleID("admin")
+			var projected bool
+			require.NoError(t, owner.QueryRow(ctx, `SELECT EXISTS(
+ SELECT FROM kaname.role_verb WHERE role_id=$1 AND object_type='iam.group' AND verb='get')
+ AND NOT EXISTS(SELECT FROM kaname.role_selector_verbs_pending WHERE role_id=$1)`, adminRoleID).Scan(&projected))
+			require.True(t, projected, "the built-in admin role has its group projection before activation")
 			if mode == "published" {
 				_, err = admin.BootstrapCatalogPublication(ctx, bundle, nil)
 				require.NoError(t, err)
@@ -126,7 +141,7 @@ func TestFullStartupGroupCreationUsesEnrolledCommand(t *testing.T) {
 				machineID := string(machine.ID)
 				operatorCtx := operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: operator})
 				binding, err := svcs.accessBindingHandler.Create(operatorCtx, &iamv1.CreateAccessBindingRequest{
-					RoleId: string(domain.SystemRoleID("admin")), ScopeType: "iam.account", ScopeId: account,
+					RoleId: string(adminRoleID), ScopeType: "iam.account", ScopeId: account,
 					Subjects: []*iamv1.Subject{{Type: iamv1.SubjectType_SUBJECT_TYPE_SERVICE_ACCOUNT, Id: machineID}},
 					Target:   &iamv1.AccessTarget{Target: &iamv1.AccessTarget_AllInScope{AllInScope: &iamv1.AccessTargetAllInScope{}}},
 				})
