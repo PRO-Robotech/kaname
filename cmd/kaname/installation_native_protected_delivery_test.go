@@ -68,9 +68,29 @@ func (a *nativeRIDProtectedAuthority) prepareDelivery(t *testing.T, f *installat
 	require.NoError(t, err)
 	pool := nativeAccessLabelLoginPool(t, f, a.runtime)
 	defer pool.Close()
-	require.NoError(t, kanamepg.New(pool, nil).ValidateAuthorityRuntime(ctx))
+	repo := kanamepg.New(pool, nil)
+	require.NoError(t, repo.ValidateAuthorityRuntime(ctx))
+	target := kanamepg.ModuleSeedApprovalTarget{WriterContract: 1}
+	seedProfile, actionSuffix := "--gen1", ""
+	if a.fullDelivery {
+		target.WriterContract = 2
+		seedProfile, actionSuffix = "--full", "-full"
+	}
+	var activeContract int
+	require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT required_contract
+		FROM kaname.authority_writer_contract WHERE singleton`).Scan(&activeContract))
+	require.Contains(t, []int{1, target.WriterContract}, activeContract)
+	catalogWriter := kanamepg.NewCatalogWriteRepo(pool)
+	if activeContract == 2 {
+		installed, loadErr := repo.LoadAuthorityBundle(ctx, prepared.text, prepared.report.KeyTerms...)
+		require.NoError(t, loadErr)
+		contract, contractErr := kanamepg.NewFullWriterContract(ctx, repo, installed)
+		require.NoError(t, contractErr)
+		catalogWriter, err = catalogWriter.WithFullWriterContract(contract)
+		require.NoError(t, err)
+	}
 	var census modulecatalog.Census
-	require.NoError(t, kanamepg.NewCatalogWriteRepo(pool).RunInWriteTx(ctx, func(ctx context.Context, writer modulecatalog.CatalogWriter) error {
+	require.NoError(t, catalogWriter.RunInWriteTx(ctx, func(ctx context.Context, writer modulecatalog.CatalogWriter) error {
 		var err error
 		census, err = modulecatalog.NewApplier(ridDeliveryCatalogTx{writer}).ApplyAll(ctx, delivered)
 		if err == nil && census.Applied != len(delivered) {
@@ -83,35 +103,34 @@ func (a *nativeRIDProtectedAuthority) prepareDelivery(t *testing.T, f *installat
 	require.NoError(t, err)
 	bundle, err := granteffect.NewBundle(ctx, prepared.text, rows, granteffect.ProjectorVersion, prepared.report.KeyTerms...)
 	require.NoError(t, err)
-	id := bundle.Identity()
+	target.Identity = bundle.Identity()
 	var phase string
 	var prior grantcoverage.Identity
 	require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT phase,model_id,catalog_id,projector_version
 		FROM kaname.authority_semantic_identity WHERE singleton`).Scan(&phase, &prior.ModelID, &prior.CatalogID, &prior.ProjectorVersion))
 	require.Contains(t, []string{"active", "transition"}, phase)
 	source := []string{"--manifest-dir", dir}
-	if phase == "active" && prior != id {
-		// A model-only change may leave the catalog and its trigger untouched.
+	if phase == "active" && (prior != target.Identity || activeContract != target.WriterContract) {
+		// A model-only change or contract promotion can leave the catalog unchanged.
 		a.runOwner(t, f, "close")
 		phase = "transition"
 	}
 	if phase == "transition" {
-		a.runOwner(t, f, "stage", source...)
-		a.runOwner(t, f, "activate", source...)
+		a.runOwner(t, f, "stage"+actionSuffix, source...)
+		a.runOwner(t, f, "activate"+actionSuffix, source...)
 	}
-	a.runOwner(t, f, "verify", source...)
-	if a.moduleSeedExecutor != id {
-		args := a.enrollmentArgs("--gen1", "--manifest-dir", dir)
-		a.runOwner(t, f, "enroll-module-seed", args...)
-		a.moduleSeedExecutor = id
+	a.runOwner(t, f, "verify"+actionSuffix, source...)
+	args := append([]string{seedProfile}, source...)
+	if a.moduleSeedExecutor != target {
+		a.runOwner(t, f, "enroll-module-seed", a.enrollmentArgs(args...)...)
+		a.moduleSeedExecutor = target
 	}
-	args := []string{"--gen1", "--manifest-dir", dir}
 	approved := a.runOwner(t, f, "stage-module-seed", args...)
 	image := manifest.DeliveredDocument{Manifest: own, Bytes: servicemanifest.Raw()}
-	requireRIDDeliveredSeedApprovals(t, id, approved, append([]manifest.DeliveredDocument{image}, docs...))
+	requireRIDDeliveredSeedApprovals(t, target, approved, append([]manifest.DeliveredDocument{image}, docs...))
 }
 
-func requireRIDDeliveredSeedApprovals(t *testing.T, identity grantcoverage.Identity, raw []byte, docs []manifest.DeliveredDocument) {
+func requireRIDDeliveredSeedApprovals(t *testing.T, target kanamepg.ModuleSeedApprovalTarget, raw []byte, docs []manifest.DeliveredDocument) {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	for i, doc := range docs {
@@ -131,8 +150,8 @@ func requireRIDDeliveredSeedApprovals(t *testing.T, identity grantcoverage.Ident
 		require.Equal(t, "stage-module-seed", receipt.Action)
 		require.Equal(t, doc.Manifest.Module, receipt.Module)
 		require.Equal(t, string(selection), receipt.Selection)
-		require.Equal(t, identity, receipt.Identity)
-		require.Equal(t, 1, receipt.WriterContract)
+		require.Equal(t, target.Identity, receipt.Identity)
+		require.Equal(t, target.WriterContract, receipt.WriterContract)
 		require.Equal(t, doc.Manifest.Digest(), receipt.DocumentDigest)
 		require.Equal(t, fmt.Sprintf("sha256:%x", sha256.Sum256(doc.Bytes)), receipt.RawDigest)
 		if doc.Manifest.Seed == nil {

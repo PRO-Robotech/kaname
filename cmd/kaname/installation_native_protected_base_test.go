@@ -30,7 +30,8 @@ type nativeRIDProtectedAuthority struct {
 	migrator, migratorSHA256 string
 	ownerDSN, executorDSN    string
 	ownerCommandSequence     int
-	moduleSeedExecutor       grantcoverage.Identity
+	moduleSeedExecutor       kanamepg.ModuleSeedApprovalTarget
+	fullDelivery             bool
 }
 
 func (a *nativeRIDProtectedAuthority) enrollBase(t *testing.T, f *installationNativeWorld) {

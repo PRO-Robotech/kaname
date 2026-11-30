@@ -55,6 +55,11 @@ type ridLifecycleWorld struct {
 
 func ridLifecycleDelivery(t *testing.T, systemClass bool) installruntime.RIDDeliveryFixture {
 	t.Helper()
+	return ridLifecycleDeliveryWithReaderBinding(t, systemClass, true)
+}
+
+func ridLifecycleDeliveryWithReaderBinding(t *testing.T, systemClass, readerBinding bool) installruntime.RIDDeliveryFixture {
+	t.Helper()
 	raw, err := os.ReadFile("../../internal/manifest/testdata/registry.delegation-fixture.yaml")
 	require.NoError(t, err)
 	raw, err = publicreadfixture.WithWrites(raw)
@@ -65,13 +70,16 @@ func ridLifecycleDelivery(t *testing.T, systemClass bool) installruntime.RIDDeli
 	if systemClass {
 		subjects = append(subjects, "SUBJECT_TYPE_SYSTEM_CLASS")
 	}
-	doc["seed"] = map[string]any{
+	seed := map[string]any{
 		"serviceAccounts":  []any{map[string]any{"account": "system", "name": "rid-public-issuer", "description": "Generic RID issuer exercises only its explicitly installed grant delegation"}, map[string]any{"account": "system", "name": "kacho-registry", "description": "Existing module writer identity registers lawful resource targets for generic RID tests"}},
 		"groups":           []any{map[string]any{"account": "system", "name": "rid-public-readers", "description": "Fixture reader group receives the delivered read role without granting issuer admin authority"}},
-		"accessBindings":   []any{map[string]any{"subjects": []any{map[string]any{"type": "group", "name": "rid-public-readers"}}, "roleId": "registry.puller", "scopeType": "iam.cluster", "scopeId": "cluster_root", "target": "allInScope"}},
 		"joins":            []any{map[string]any{"serviceAccount": map[string]any{"account": "system", "name": "kacho-registry"}, "group": map[string]any{"account": "system", "name": "module-relation-writers"}, "why": "Generic RID fixture uses the existing module writer mechanism"}},
 		"grantDelegations": []any{map[string]any{"delegate": map[string]any{"account": "system", "name": "rid-public-issuer"}, "roleIds": []string{"registry.puller"}, "targetTypes": []string{"registry.registries"}, "subjectTypes": subjects}},
 	}
+	if readerBinding {
+		seed["accessBindings"] = []any{map[string]any{"subjects": []any{map[string]any{"type": "group", "name": "rid-public-readers"}}, "roleId": "registry.puller", "scopeType": "iam.cluster", "scopeId": "cluster_root", "target": "allInScope"}}
+	}
+	doc["seed"] = seed
 	raw, err = yaml.Marshal(doc)
 	require.NoError(t, err)
 	// Проверяем точный порождённый вход штатным производственным парсером до
@@ -244,7 +252,9 @@ func newRIDLifecycleWorldAccounts(t *testing.T, mode string, systemClass bool, s
 
 func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool, setup func(*testing.T, *installationNativeWorld) []string, options nativeWorldOptions) *ridLifecycleWorld {
 	t.Helper()
-	manifests := ridLifecycleDelivery(t, systemClass)
+	// Registration can expand the effects of a cluster-wide reader binding.
+	// This world gives W Grant only in the tenant that owns the test project.
+	manifests := ridLifecycleDeliveryWithReaderBinding(t, systemClass, false)
 	f := newInstallationNativeWorldConfigured(t, 7200, "", true, true, options)
 
 	// Конструктор уже сравнил полный штатный каталог до/после базы,
@@ -263,6 +273,13 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	if mode == "S1" {
 		in.TenantAccountID = &f.tenantID
 	}
+	// The initial installation still authenticates C and installs its delegation.
+	// The later ordinary and delegated Binding.Create calls use the FULL writer.
+	require.NotNil(t, f.protectedAuthority)
+	f.protectedAuthority.fullDelivery = true
+	f.session.Environment = nativeAccessLabelEnvironment(f.session.Environment, map[string]string{
+		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "true",
+	})
 	deliveryProcess := f.apply(t, in)
 	requireNativeOK(t, deliveryProcess, len(accounts))
 	convergenceCtx, cancelConvergence := context.WithTimeout(f.given.ctx, 30*time.Second)
@@ -327,14 +344,19 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	require.True(t, writerGroupFound)
 	require.NotEqual(t, f.creator.ID, issuerID)
 	requireNativeAuthority(t, f.given, "service_account", issuerID, 0)
+	var tenantAdminRole string
 	for _, raw := range f.ridList(t, "/iam/v1/roles", "roles", nil) {
 		var role iamv1.Role
 		require.NoError(t, protojson.Unmarshal(raw, &role))
-		if role.Name == "registry.puller" {
+		switch role.Name {
+		case "registry.puller":
 			w.pull = role.Id
-		}
-		if role.Name == "registry.pusher" {
+		case "registry.pusher":
 			w.push = role.Id
+		case "iam.account.admin":
+			require.Empty(t, tenantAdminRole)
+			require.Equal(t, domain.ClusterSingletonID, role.GetClusterId())
+			tenantAdminRole = role.Id
 		}
 	}
 	require.NotEmpty(t, w.pull)
@@ -366,6 +388,8 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	f.publicRead(t, "/iam/v1/projects/"+w.project, &project)
 	require.Equal(t, w.project, project.Id)
 	require.Equal(t, f.tenantID, project.AccountId, "actual project belongs to the grant scope")
+	require.NotEmpty(t, tenantAdminRole)
+	grantNativeRegistryAccountAdmin(t, f, f.tenantID, tenantAdminRole, writerID)
 	w.object = "rid-native-registry"
 	w.repository = "rid-native-repository"
 	conn, err := f.wire.ModuleWriter(filepath.Join(f.session.Root, "pki"))
@@ -416,6 +440,9 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	}
 
 	for _, account := range accounts {
+		writerAdmin, e := module.Check(f.given.ctx, &iamv1.CheckRequest{SubjectId: "service_account:" + writerID, Relation: "admin", Object: "account:" + account, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY})
+		require.NoError(t, e)
+		require.Equal(t, account == f.tenantID, writerAdmin.Allowed, "W has Grant only in the fixture tenant")
 		for _, subject := range []string{issuerID, f.creator.ID} {
 			judged, e := module.Check(f.given.ctx, &iamv1.CheckRequest{SubjectId: "service_account:" + subject, Relation: "admin", Object: "account:" + account, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY})
 			require.NoError(t, e)
