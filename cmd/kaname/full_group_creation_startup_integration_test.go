@@ -32,7 +32,19 @@ func TestFullStartupGroupCreationUsesEnrolledCommand(t *testing.T) {
 			cfg.AuthorityProtocol = config.AuthorityProtocolConfig{Participation: "participant", FullSemantics: true}
 			ctx, owner, _, logger := bootRolesOnLiveBase(t)
 			uid, account := fullStartupSeedPerson(t, ctx, owner, "group-command-owner")
-			_, err := owner.Exec(ctx, `INSERT INTO kaname.memberships(id,user_id,account_id,state)
+			operator, _ := fullStartupSeedPerson(t, ctx, owner, "group-command-operator")
+			adminGrant, err := owner.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = adminGrant.Rollback(ctx) }()
+			_, granted, err := kanamepg.NewClusterAdminGrantWriter(owner).Grant(
+				ctx, adminGrant, domain.GrantSubjectTypeUser, domain.SubjectID(operator), operator)
+			require.NoError(t, err)
+			require.True(t, granted)
+			require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(ctx, adminGrant, []service.RelationTuple{
+				{User: "user:" + operator, Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID},
+			}))
+			require.NoError(t, adminGrant.Commit(ctx))
+			_, err = owner.Exec(ctx, `INSERT INTO kaname.memberships(id,user_id,account_id,state)
                 VALUES(kaname.membership_mirror_id($1,$2),$1,$2,'ACTIVE') ON CONFLICT(user_id,account_id) DO UPDATE SET state='ACTIVE'`, uid, account)
 			require.NoError(t, err)
 			admin := kanamepg.New(owner, nil)
@@ -112,7 +124,18 @@ func TestFullStartupGroupCreationUsesEnrolledCommand(t *testing.T) {
 
 			t.Run("service-account-admin", func(t *testing.T) {
 				machineID := string(machine.ID)
-				grantRegistryPB06Account(t, ctx, owner, svcs, ops, account, machineID)
+				operatorCtx := operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: operator})
+				binding, err := svcs.accessBindingHandler.Create(operatorCtx, &iamv1.CreateAccessBindingRequest{
+					RoleId: string(domain.SystemRoleID("admin")), ScopeType: "iam.account", ScopeId: account,
+					Subjects: []*iamv1.Subject{{Type: iamv1.SubjectType_SUBJECT_TYPE_SERVICE_ACCOUNT, Id: machineID}},
+					Target:   &iamv1.AccessTarget{Target: &iamv1.AccessTarget_AllInScope{AllInScope: &iamv1.AccessTargetAllInScope{}}},
+				})
+				require.NoError(t, err)
+				fullStartupAwait(t, ctx, ops, binding.GetId())
+				var metadata iamv1.CreateAccessBindingMetadata
+				require.NoError(t, binding.GetMetadata().UnmarshalTo(&metadata))
+				require.NotEmpty(t, metadata.GetAccessBindingId())
+				require.NoError(t, svcs.bindingReconciler.ReconcileBinding(ctx, domain.AccessBindingID(metadata.GetAccessBindingId())))
 				asker := relverdict.NewAsker(runtime)
 				subject := "service_account:" + machineID
 				allowed, err := asker.Allowed(ctx, subject, "account", account, "editor", nil)
