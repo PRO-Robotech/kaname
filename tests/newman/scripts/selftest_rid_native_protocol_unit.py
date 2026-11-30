@@ -393,6 +393,61 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             self.assertNotIn("changedRoleFields", result)
             self.assertNotIn("unit-secret", json.dumps(result))
 
+    def test_rid04_native_boundary_reports_only_closed_matched_projection(self):
+        h = self.hosted
+        source = h.RID04_NATIVE_BOUNDARY_SOURCE
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        producer = next(i for i, line in enumerate(lines, 1) if h.RID04_NATIVE_BOUNDARY_MARKER in line)
+        assertion = next(i for i, line in enumerate(lines, 1) if line.strip() == "require.Equal(t, a.Projection, b.Projection)")
+        emitted = re.findall(r'rid04LogNativeBoundaryDiff\(t, "([A-Z-]+)",', "\n".join(lines))
+        self.assertEqual(set(emitted), {phase for phases in h.RID04_NATIVE_BOUNDARY_PHASES.values() for phase in phases})
+        phase = "RESTORED-REAPPLY"
+        marker = f"    {Path(source).name}:{producer}: {h.RID04_NATIVE_BOUNDARY_MARKER} phase={phase}\n"
+        prefix = "    installation_newman_whole_projection_test.go:1: "
+        projection = prefix + ("RID_PROJECTION accounts=false service_accounts=false groups=false members=false "
+                               "roles=true bindings=false delegations=false catalog=false materialization=false\n")
+        role = prefix + "RID_ROLE_DELTA fields=health,updated_at\n"
+
+        def diagnose(outputs, *, trace=source, trace_line=assertion, case=h.RID04_RECOVERY_CASE + "/S1", **options):
+            return self.diagnose_role_markers("registry-installation-rid04", outputs, trace=trace,
+                                              trace_line=trace_line, case=case, **options)
+
+        for case, phases in h.RID04_NATIVE_BOUNDARY_PHASES.items():
+            for mode in ("S1", "S2"):
+                for expected_phase in phases:
+                    with self.subTest(case=case, mode=mode, phase=expected_phase):
+                        result = diagnose([marker.replace(phase, expected_phase), projection, role], case=case + "/" + mode)
+                        self.assertEqual(result["nativeBoundaryPhase"], expected_phase)
+                        self.assertEqual(result["changedProjectionFields"], ["roles"])
+                        self.assertEqual(result["changedRoleFields"], ["health", "updated_at"])
+
+        good = [marker, projection, role]
+        variants = (
+            ([marker.replace(phase, "unit-secret"), projection], {}),
+            ([marker.replace(Path(source).name, "installation_newman_revoke_test.go"), projection], {}),
+            ([marker.replace(f":{producer}:", f":{producer - 1}:"), projection], {}),
+            ([marker, projection.replace("roles=true", "roles=unit-secret")], {}),
+            ([marker, projection.replace("roles=true", "roles=false")], {}),
+            ([marker, projection, projection], {}),
+            (good + [marker], {}),
+            (good, {"trace_line": assertion - 1}),
+            (good, {"trace": "cmd/kaname/installation_newman_revoke_test.go"}),
+            (good, {"case": h.RID04_REFUSAL_CASE + "/S1"}),
+            (good, {"end": "pass"}),
+            (good, {"active": False}),
+            (good, {"suffix": "invalid-json"}),
+        )
+        for outputs, options in variants:
+            with self.subTest(options=options):
+                result = diagnose(outputs, **options)
+                for field in ("nativeBoundaryPhase", "changedProjectionFields", "changedRoleFields"):
+                    self.assertNotIn(field, result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+        invalid_role = diagnose([marker, projection, role.replace("health", "unit-secret")])
+        self.assertEqual(invalid_role["nativeBoundaryPhase"], phase)
+        self.assertNotIn("changedRoleFields", invalid_role)
+        self.assertNotIn("unit-secret", json.dumps(invalid_role))
+
     def test_rid06_failed_startup_reports_only_closed_matched_refusal(self):
         h = self.hosted
         source = h.RID06_FAILED_STARTUP_SOURCE

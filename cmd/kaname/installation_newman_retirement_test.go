@@ -166,6 +166,7 @@ func (p *rid04PublicContext) afterRefusedApply(t *testing.T, w *ridLifecycleWorl
 	require.True(t, rid04RefusalProofReady(p), "pre-restoration full primary proof is mandatory")
 	require.NotNil(t, p.preRestore)
 	after := rid03StableNewmanSnapshot(t, w)
+	rid04LogNativeBoundaryDiff(t, "POST-REFUSAL-RESTORE", *p.preRestore, after)
 	rid04RequireNormalBoundary(t, w, *p.preRestore, after, 0)
 	rid04RequireAuthority(t, w, after, false)
 	rid04RequireOldActive(t, w, after, p.oldGrant)
@@ -207,6 +208,7 @@ func (p *rid04PublicContext) afterReapply(t *testing.T, w *ridLifecycleWorld) {
 	t.Helper()
 	require.NotNil(t, p.beforeApply)
 	after := rid03StableNewmanSnapshot(t, w)
+	rid04LogNativeBoundaryDiff(t, "RESTORED-REAPPLY", *p.beforeApply, after)
 	rid04RequireNormalBoundary(t, w, *p.beforeApply, after, len(w.accounts))
 	rid04RequireAuthority(t, w, after, true)
 	rid04RequireOldActive(t, w, after, p.oldGrant)
@@ -294,6 +296,14 @@ func rid04RequireOldActive(t *testing.T, w *ridLifecycleWorld, s rid03NewmanSnap
 	}
 	require.True(t, old && gd)
 }
+
+// Журнал сохраняет имя этапа из нативной фикстуры, без содержимого снимков.
+func rid04LogNativeBoundaryDiff(t *testing.T, phase string, a, b rid03NewmanSnapshot) {
+	if !reflect.DeepEqual(a.Projection, b.Projection) {
+		t.Logf("RID04_NATIVE_BOUNDARY phase=%s", phase)
+	}
+}
+
 func rid04RequireNormalBoundary(t *testing.T, w *ridLifecycleWorld, a, b rid03NewmanSnapshot, delta int) {
 	t.Helper()
 	// Штатный нативный запуск может заново проецировать учёт каталога. Это отделено

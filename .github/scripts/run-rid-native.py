@@ -23,13 +23,20 @@ PACKAGE = "github.com/PRO-Robotech/kaname/cmd/kaname"
 # Имена прямых подтестов после замены пробелов на подчёркивания в testing.T.Run.
 CATALOG_PUBLICATION_SUITE = "catalog-publication-two-replicas"
 CATALOG_PUBLICATION_TEST = "TestCatalogPublicationTwoNativeReplicas"
+RID04_REFUSAL_CASE = "new_grant_and_apply_denied;_old_G_and_GD_ACTIVE_and_no_self-restoration"
+RID04_RECOVERY_CASE = "O_explicit_GrantAdmin_only_->_same_request_succeeds_with_same_delegationId"
 RID04_READ_ONLY_PHASES = {
     "independent_verified_O_gateway_RevokeAdmin_materialized_before_I_grant_and_apply": (
         "BEFORE-RETIREMENT",),
-    "new_grant_and_apply_denied;_old_G_and_GD_ACTIVE_and_no_self-restoration": (
-        "REFUSED-APPLY-SNAPSHOT",),
-    "O_explicit_GrantAdmin_only_->_same_request_succeeds_with_same_delegationId": (
+    RID04_REFUSAL_CASE: ("REFUSED-APPLY-SNAPSHOT",),
+    RID04_RECOVERY_CASE: (
         "RETIRED-DENIED-ACT", "RETIRED-DENIED-VERIFY", "RESTORED-GRANT-VERIFY", "RESTORED-REAPPLY"),
+}
+RID04_NATIVE_BOUNDARY_SOURCE = "cmd/kaname/installation_newman_retirement_test.go"
+RID04_NATIVE_BOUNDARY_MARKER = "RID04_NATIVE_BOUNDARY"
+RID04_NATIVE_BOUNDARY_PHASES = {
+    RID04_REFUSAL_CASE: ("POST-REFUSAL-RESTORE",),
+    RID04_RECOVERY_CASE: ("POST-REFUSAL-RESTORE", "RESTORED-REAPPLY"),
 }
 CASES = {
     CATALOG_PUBLICATION_SUITE: (CATALOG_PUBLICATION_TEST, frozenset({
@@ -792,6 +799,7 @@ def bounded_rid_marker(output, marker, bounds):
     sources = {
         "RID02_OPERATION_CENSUS": "cmd/kaname/installation_native_concurrency_test.go",
         "RID02_STANDING_CREATOR": "cmd/kaname/installation_native_fixture_test.go",
+        RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         "RID10_SNAPSHOT": "cmd/kaname/installation_newman_midrun_test.go",
         "RID_PROJECTION": "cmd/kaname/installation_newman_whole_projection_test.go",
         "RID_ROLE_DELTA": "cmd/kaname/installation_newman_whole_projection_test.go",
@@ -806,6 +814,11 @@ def bounded_rid_marker(output, marker, bounds):
         re.escape(Path(source).name) + r":([1-9][0-9]{0,6}): " + re.escape(prefix) +
         r"([^\r\n]{1,350})\n", output)
     if match is None or int(match[1]) > bounds.get(source, 0):
+        return None
+    if marker == RID04_NATIVE_BOUNDARY_MARKER:
+        phase = match[2].removeprefix("phase=")
+        if match[2] == "phase=" + phase and any(phase in phases for phases in RID04_NATIVE_BOUNDARY_PHASES.values()):
+            return int(match[1]), phase
         return None
     if marker == RID06_FAILED_STARTUP_MARKER:
         return (int(match[1]), match[2]) if match[2] in RID06_FAILED_STARTUP_REASONS else None
@@ -927,6 +940,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     seen, fragmented, sites = set(), set(), {}
     bounds = {}
     rid02_creator_site = None
+    rid04_boundary_sites = None
     rid06_failed_startup_sites = None
     for relative in ASSERTION_FILES:
         try:
@@ -938,6 +952,13 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                            if line.strip() == 'require.FailNow(t, "RID02 standing creator provisioning failed")']
                 if len(matches) == 1:
                     rid02_creator_site = matches[0]
+            if root_test == CASES["registry-installation-rid04"][0] and relative == RID04_NATIVE_BOUNDARY_SOURCE:
+                producer = f't.Logf("{RID04_NATIVE_BOUNDARY_MARKER} phase=%s", phase)'
+                assertion = 'require.Equal(t, a.Projection, b.Projection)'
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid04_boundary_sites = (producer_sites[0], assertion_sites[0])
             if root_test == CASES["registry-installation-rid06"][0] and relative == RID06_FAILED_STARTUP_SOURCE:
                 producer = f't.Logf("{RID06_FAILED_STARTUP_MARKER}%s", rejectionReason)'
                 assertion = ('require.True(t, ok, "closed failed-startup replay and native Operation '
@@ -974,6 +995,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         safe_diff_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
         safe_diff_kind = ("RID03_READ_ONLY_DIFF" if rid03_names else "RID05_OLD_OPERATION_DIFF")
     bounded_leaves, bounded_kinds = set(), ()
+    rid04_boundary_phases_by_leaf = {}
     rid06_failed_startup_leaves = set()
     if root_test == CASES["registry-installation-rid02"][0]:
         bounded_leaves = {
@@ -983,6 +1005,14 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
             }
         }
         bounded_kinds = ("RID02_OPERATION_CENSUS", "RID02_STANDING_CREATOR")
+    elif root_test == CASES["registry-installation-rid04"][0]:
+        rid04_boundary_phases_by_leaf = {
+            root_test + "/" + name + "/" + mode: phases
+            for name, phases in RID04_NATIVE_BOUNDARY_PHASES.items() if name in predicates
+            for mode in ("S1", "S2")
+        }
+        bounded_leaves = rid04_boundary_phases_by_leaf.keys()
+        bounded_kinds = (RID04_NATIVE_BOUNDARY_MARKER, "RID_PROJECTION", "RID_ROLE_DELTA")
     elif root_test == CASES["registry-installation-rid06"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
         bounded_kinds = ("RID_ROLE_DELTA", RID06_FAILED_STARTUP_MARKER)
@@ -1211,6 +1241,21 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     value = bounded_markers[key]
                     result[field] = ([name for name, changed in value.items() if changed]
                                      if kind == "RID_PROJECTION" else value)
+            boundary_key = (first, RID04_NATIVE_BOUNDARY_MARKER)
+            projection_key = (first, "RID_PROJECTION")
+            if (first in rid04_boundary_phases_by_leaf and site.get("file") == RID04_NATIVE_BOUNDARY_SOURCE
+                    and all(key in bounded_markers and key not in invalid_bounded_markers
+                            for key in (boundary_key, projection_key))):
+                producer_line, phase = bounded_markers[boundary_key]
+                fields = [name for name, changed in bounded_markers[projection_key].items() if changed]
+                if (rid04_boundary_sites == (producer_line, site.get("line"))
+                        and phase in rid04_boundary_phases_by_leaf[first] and fields):
+                    result["nativeBoundaryPhase"] = phase
+                    result["changedProjectionFields"] = fields
+                    role_key = (first, "RID_ROLE_DELTA")
+                    if ("roles" in fields and role_key in bounded_markers
+                            and role_key not in invalid_bounded_markers):
+                        result["changedRoleFields"] = bounded_markers[role_key]
             key = (first, RID06_FAILED_STARTUP_MARKER)
             if (first in rid06_failed_startup_leaves and site.get("file") == RID06_FAILED_STARTUP_SOURCE
                     and key in bounded_markers and key not in invalid_bounded_markers):
