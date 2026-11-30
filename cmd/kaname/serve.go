@@ -207,7 +207,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// новую.
 	// Full profile проверяется read-only ДО любых startup/maintenance writes.
 	// false-ветка также отказывает поверх уже активированного full2.
-	ctx, fullStartup, err := prepareFullStartup(ctx, cfg, pool, logger)
+	ctx, fullStartup, err := prepareFullStartupMode(ctx, cfg, pool, logger, true)
 	if err != nil {
 		return startupFailureAt(err)
 	}
@@ -220,9 +220,11 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if err != nil {
 		return startupFailureAt(err)
 	}
-	if rolePool != nil {
-		defer rolePool.Close()
-	}
+	defer func() {
+		if rolePool != nil {
+			rolePool.Close()
+		}
+	}()
 	if cfg.AuthorityProtocol.Participant() && rolePool == nil {
 		return startupFailureAt(fmt.Errorf("signed module seed requires the configured separate role-writer LOGIN"))
 	}
@@ -235,6 +237,24 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// профиль (незаданная — отказ старта стражем полосы).
 	if err := projectAdmissionRate(ctx, logger, kanamepg.NewOwnCeilingRepo(pool), cfg); err != nil {
 		return startupFailureAt(err)
+	}
+
+	if fullStartup != nil && fullStartup.initialDelivery != nil {
+		// Stock writers are bound to the previous profile. Close the separate
+		// role pool before applying the catalog and bind it afresh on activation.
+		rolePool.Close()
+		rolePool = nil
+		ctx, fullStartup, err = completeInitialFullInstallation(ctx, cfg, pool, logger, fullStartup, installationDependencies)
+		if err != nil {
+			return startupFailureAt(err)
+		}
+		rolePool, roleWriters, err = prepareRolePolicyPool(ctx, cfg, pool, fullStartup)
+		if err != nil {
+			return startupFailureAt(err)
+		}
+		if err := awaitInitialFullSeedApprovals(ctx, fullStartup.primary, rolePool, fullStartup); err != nil {
+			return startupFailureAt(fmt.Errorf("wait for initial FULL installation seed approval: %w", err))
+		}
 	}
 
 	// slave-pool wiring (read-replica). Если slave-url
@@ -485,6 +505,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if err != nil {
 			return startupFailureAt(failInstallation(logger, "authentication", "", "", "", 0, err))
 		}
+		if err := requireInitialFullInstallationCreator(verified, fullStartup, installationAuthn.credential); err != nil {
+			return startupFailureAt(failInstallation(logger, "authentication", "", "", "", 0, err))
+		}
 		if err := authzguard.RequireClusterAdmin(verified, installationRelations); err != nil {
 			return startupFailureAt(failInstallation(logger, "preflight-authority", "moduleSeedInstaller.credentialFile", "", "", 0, err))
 		}
@@ -530,9 +553,13 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		// и страж ниже судят доставку целиком, как прежде.
 		var notAppliedManifests []modulecatalog.RevisionSkip
 		var aErr error
-		appliedManifests, notAppliedManifests, aErr = applyDeliveredManifests(ctx, logger, catalogApplier, deliveredManifests)
-		if aErr != nil {
-			return startupFailureAt(aErr)
+		if fullStartup != nil && fullStartup.initialDelivery != nil {
+			appliedManifests = deliveredManifests
+		} else {
+			appliedManifests, notAppliedManifests, aErr = applyDeliveredManifests(ctx, logger, catalogApplier, deliveredManifests)
+			if aErr != nil {
+				return startupFailureAt(aErr)
+			}
 		}
 
 		// МОДЕЛЬ ПРОТИВ КАТАЛОГА — сразу за применителем каталога и ДО стража

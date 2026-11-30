@@ -106,8 +106,11 @@ CROSS JOIN pg_catalog.pg_roles seat WHERE current_user=session_user AND runtime.
 
 // Pin both owner closures before calling the readiness function. The
 // publication and each exact approval are checked again by the SQL command.
-const moduleSeedExecutionReadinessSQL = `
+const moduleSeedReadinessPrefix = `
 WITH expected(signature,digest,volatility,result,argument_names) AS (VALUES
+`
+
+const moduleSeedExecutionReadinessSQL = moduleSeedReadinessPrefix + `
  ('kaname.authority_module_seed_execute_ready_v1(oid,text,integer,text,text,text,bigint,text)',
   '470859abddb1c9dccbec4a4aac2ac8382b1453414fe4764326a1781a3d6a8027','s','boolean',
   ARRAY['p_runtime','p_runtime_name','p_writer_contract','p_model','p_catalog','p_projector','p_publication_revision','p_publication_digest']),
@@ -115,6 +118,16 @@ WITH expected(signature,digest,volatility,result,argument_names) AS (VALUES
   '69d64b79fb5417ea02f90a8a582cd3e5116892001221c9e714a523da3b25356e','v','jsonb',
   ARRAY['p_module','p_selection','p_document_revision','p_document_digest','p_raw_digest','p_effect_digest','p_action_wire',
         'p_writer_contract','p_model','p_catalog','p_projector','p_publication_revision','p_publication_digest'])
+` + moduleSeedReadinessSuffix
+
+const moduleSeedApprovalReadinessSQL = moduleSeedReadinessPrefix + `
+ ('kaname.authority_module_seed_approval_ready_v1(oid,text,text,text,text,text,text,bigint,text,text,text,bytea)',
+  '33f3d1f305fe182255948e9bd54f6269071c3e2e0b1e4af2e3f902ea97db5326','s','boolean',
+  ARRAY['p_runtime','p_runtime_name','p_model','p_catalog','p_projector','p_module','p_selection',
+        'p_document_revision','p_document_digest','p_raw_digest','p_effect_digest','p_action_wire'])
+` + moduleSeedReadinessSuffix
+
+const moduleSeedReadinessSuffix = `
 )
 SELECT current_user=session_user AND NOT EXISTS (
  SELECT FROM expected e WHERE NOT EXISTS (
@@ -145,6 +158,31 @@ func (e *ModuleSeedExecutor) verifyAdmission(ctx context.Context, tx pgx.Tx) err
 	t := e.target
 	return requireCredentialWriterProof(ctx, tx, ready, e.runtimeOID, e.runtimeName, t.WriterContract,
 		t.ModelID, t.CatalogID, t.ProjectorVersion, t.PublicationRevision, t.PublicationDigest, e.seatName, e.seatOID)
+}
+
+// ApprovalReady reads only the exact owner approval for an unpublished FULL
+// seed. The executor still verifies its live sources and admission on Apply.
+func (e *ModuleSeedExecutor) ApprovalReady(ctx context.Context, plan *moduleseed.SignedPlan,
+	selection ModuleSeedSelection, documentRevision *int64,
+) (bool, error) {
+	if e == nil || e.repo == nil || e.target.WriterContract != 2 || e.target.PublicationRevision != 0 ||
+		plan == nil || plan.Module() == "" ||
+		(selection != ModuleSeedDelivered && (selection != ModuleSeedImageOwn || plan.Module() != "iam")) {
+		return false, kaname.ErrInvalidAuthorityFencePlan
+	}
+	var ready bool
+	err := pgx.BeginTxFunc(ctx, e.repo.master, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := requireCredentialWriterProof(ctx, tx, moduleSeedApprovalReadinessSQL); err != nil {
+			return err
+		}
+		const query = `SELECT kaname.authority_module_seed_approval_ready_v1(
+ $1::oid,$2::text,$3::text,$4::text,$5::text,$6::text,$7::text,$8::bigint,$9::text,$10::text,$11::text,$12::bytea)`
+		t := e.target
+		return tx.QueryRow(ctx, query, e.runtimeOID, e.runtimeName, t.ModelID, t.CatalogID, t.ProjectorVersion,
+			plan.Module(), string(selection), documentRevision, plan.DocumentDigest(), plan.RawDigest(),
+			plan.EffectDigest(), plan.ActionsJSON()).Scan(&ready)
+	})
+	return ready && err == nil, err
 }
 
 type moduleSeedExecutionReceipt struct {

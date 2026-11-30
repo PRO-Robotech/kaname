@@ -26,16 +26,21 @@ import (
 // Ни этот сборщик, ни serve не выполняют Stage/Activate. Пустая/неактивная база
 // в full-режиме означает отказ старта, а не предложение запустить legacy.
 type fullStartupProfile struct {
-	contract    *kanamepg.FullWriterContract
-	primary     *kanamepg.Repository
-	bundle      *granteffect.Bundle
-	manifests   []*manifest.Manifest
-	documents   []manifest.DeliveredDocument
-	model       preparedModel
-	publication *publishedStartupProfile
+	contract        *kanamepg.FullWriterContract
+	primary         *kanamepg.Repository
+	bundle          *granteffect.Bundle
+	manifests       []*manifest.Manifest
+	documents       []manifest.DeliveredDocument
+	model           preparedModel
+	publication     *publishedStartupProfile
+	initialDelivery *initialFullInstallation
 }
 
 func prepareFullStartup(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) (context.Context, *fullStartupProfile, error) {
+	return prepareFullStartupMode(ctx, cfg, pool, logger, false)
+}
+
+func prepareFullStartupMode(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger, allowInitialDelivery bool) (context.Context, *fullStartupProfile, error) {
 	if err := cfg.AuthorityProtocol.Validate(); err != nil {
 		return ctx, nil, err
 	}
@@ -66,6 +71,24 @@ func prepareFullStartup(ctx context.Context, cfg config.Config, pool *pgxpool.Po
 	if err != nil {
 		return ctx, nil, err
 	}
+	next, profile, err := loadStaticFullStartup(ctx, pool, repository, model, anchor)
+	if err == nil {
+		profile.manifests, profile.documents = manifests, documents
+		return next, profile, nil
+	}
+	if !allowInitialDelivery || !hasInstallationDelegations(manifests) {
+		return ctx, nil, err
+	}
+	stockCtx, stock, stockErr := prepareInitialFullInstallation(ctx, pool, repository, logger, model, anchor, manifests, documents)
+	if stockErr != nil {
+		return ctx, nil, err
+	}
+	return stockCtx, stock, nil
+}
+
+func loadStaticFullStartup(ctx context.Context, pool *pgxpool.Pool, repository *kanamepg.Repository,
+	model preparedModel, anchor seed.Anchor,
+) (context.Context, *fullStartupProfile, error) {
 	census, err := seed.AssertCatalogParity(ctx, kanamepg.NewCatalogRepo(pool), anchor)
 	if err != nil {
 		return ctx, nil, fmt.Errorf("authority-protocol full installed catalog: %w", err)
@@ -91,7 +114,7 @@ func prepareFullStartup(ctx context.Context, cfg config.Config, pool *pgxpool.Po
 	}
 	return contract.Context(ctx), &fullStartupProfile{
 		contract: contract, primary: tagged, bundle: expected,
-		manifests: manifests, documents: documents, model: model,
+		model: model,
 	}, nil
 }
 
