@@ -746,6 +746,47 @@ def rid03_old_operation_diff(output, line_limit, *, marker="RID03_OLD_OPERATION_
     return value
 
 
+RID06_FAILED_STARTUP_MARKER = "RID06 failed-startup rejection reason="
+RID06_FAILED_STARTUP_SOURCE = "cmd/kaname/installation_newman_revoke_test.go"
+RID06_FAILED_STARTUP_REASONS = frozenset({
+    "RID06_AFTER_OPERATIONS_BOUND",
+    "RID06_AFTER_REPLAY_BOUND_OR_CARDINALITY",
+    "RID06_ANCESTOR_DELEGATION_CLOSURE",
+    "RID06_ANCESTOR_RESPONSE_BYTES",
+    "RID06_ANCESTOR_RESPONSE_CLOSURE",
+    "RID06_ANCESTOR_SUCCESS_CODE",
+    "RID06_ASSERTION_BINDING_TIME_CLOSURE",
+    "RID06_BEFORE_OPERATIONS_BOUND",
+    "RID06_BEFORE_REPLAY_BOUND",
+    "RID06_BOOKKEEPING_AFTER_COUNT",
+    "RID06_BOOKKEEPING_BEFORE_COUNT",
+    "RID06_BOOKKEEPING_CLOSURE",
+    "RID06_DELIVERY_RAW_BUSINESS",
+    "RID06_EVENT_WINDOW",
+    "RID06_EXPECTED_ACCOUNT_SET",
+    "RID06_EXPECTED_IDENTITY",
+    "RID06_EXPECTED_SEPARATION",
+    "RID06_HISTORY_CEILINGS",
+    "RID06_LOG_BINDING",
+    "RID06_NEW_OPERATION_CARDINALITY",
+    "RID06_NEW_OPERATION_IDENTITY",
+    "RID06_OLD_OPERATION_IMMUTABLE",
+    "RID06_OLD_REPLAY_IMMUTABLE",
+    "RID06_OPERATION_CREATED_PARSE",
+    "RID06_OPERATION_METADATA_BYTES",
+    "RID06_OPERATION_METADATA_CLOSURE",
+    "RID06_OPERATION_TIME_WINDOW",
+    "RID06_PRIMARY_BOUNDS",
+    "RID06_RAW_OPERATION_COHERENCE",
+    "RID06_RAW_OPERATION_IDENTITY",
+    "RID06_REPLAY_EXPIRY_PARSE",
+    "RID06_REPLAY_REDEMPTION_PARSE",
+    "RID06_SEPARATION_STABLE",
+    "RID06_TENANT_FAILURE_CLOSURE",
+    "RID06_WHOLE_DELIVERY",
+})
+
+
 def bounded_rid_marker(output, marker, bounds):
     # Только полная строка из точного исходника; никаких значений из журнала в ключах.
     sources = {
@@ -754,16 +795,20 @@ def bounded_rid_marker(output, marker, bounds):
         "RID10_SNAPSHOT": "cmd/kaname/installation_newman_midrun_test.go",
         "RID_PROJECTION": "cmd/kaname/installation_newman_whole_projection_test.go",
         "RID_ROLE_DELTA": "cmd/kaname/installation_newman_whole_projection_test.go",
+        RID06_FAILED_STARTUP_MARKER: RID06_FAILED_STARTUP_SOURCE,
     }
     source = sources[marker]
     if not isinstance(output, str) or len(output) > 512:
         return None
+    prefix = marker if marker == RID06_FAILED_STARTUP_MARKER else marker + " "
     match = re.fullmatch(
         r"[ \t]+(?:" + re.escape(str(ROOT / "cmd/kaname") + "/") + r")?" +
-        re.escape(Path(source).name) + r":([1-9][0-9]{0,6}): " + marker +
-        r" ([^\r\n]{1,350})\n", output)
+        re.escape(Path(source).name) + r":([1-9][0-9]{0,6}): " + re.escape(prefix) +
+        r"([^\r\n]{1,350})\n", output)
     if match is None or int(match[1]) > bounds.get(source, 0):
         return None
+    if marker == RID06_FAILED_STARTUP_MARKER:
+        return (int(match[1]), match[2]) if match[2] in RID06_FAILED_STARTUP_REASONS else None
     if marker == "RID_ROLE_DELTA":
         allowed = ("health", "history", "inventory", "order", "other", "rule_states", "rules", "updated_at", "verbs")
         categories = re.fullmatch(r"fields=([a-z_,]+)", match[2])
@@ -882,6 +927,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     seen, fragmented, sites = set(), set(), {}
     bounds = {}
     rid02_creator_site = None
+    rid06_failed_startup_sites = None
     for relative in ASSERTION_FILES:
         try:
             lines = (ROOT / relative).read_text(encoding="utf-8").splitlines()
@@ -892,6 +938,14 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                            if line.strip() == 'require.FailNow(t, "RID02 standing creator provisioning failed")']
                 if len(matches) == 1:
                     rid02_creator_site = matches[0]
+            if root_test == CASES["registry-installation-rid06"][0] and relative == RID06_FAILED_STARTUP_SOURCE:
+                producer = f't.Logf("{RID06_FAILED_STARTUP_MARKER}%s", rejectionReason)'
+                assertion = ('require.True(t, ok, "closed failed-startup replay and native Operation '
+                             'proof required before restoration")')
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid06_failed_startup_sites = (producer_sites[0], assertion_sites[0])
         except (OSError, UnicodeError):
             continue
     rid03_names = set()
@@ -920,6 +974,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         safe_diff_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
         safe_diff_kind = ("RID03_READ_ONLY_DIFF" if rid03_names else "RID05_OLD_OPERATION_DIFF")
     bounded_leaves, bounded_kinds = set(), ()
+    rid06_failed_startup_leaves = set()
     if root_test == CASES["registry-installation-rid02"][0]:
         bounded_leaves = {
             root_test + "/" + name for name in RID02_NESTED | {
@@ -930,7 +985,11 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         bounded_kinds = ("RID02_OPERATION_CENSUS", "RID02_STANDING_CREATOR")
     elif root_test == CASES["registry-installation-rid06"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
-        bounded_kinds = ("RID_ROLE_DELTA",)
+        bounded_kinds = ("RID_ROLE_DELTA", RID06_FAILED_STARTUP_MARKER)
+        rid06_failed_startup_leaves = {
+            root_test + "/overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero/" + mode
+            for mode in ("S1", "S2")
+        }
     elif root_test == CASES["registry-installation-rid10"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID10_NESTED
                           if not name.endswith("-independent-twin")}
@@ -1152,6 +1211,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     value = bounded_markers[key]
                     result[field] = ([name for name, changed in value.items() if changed]
                                      if kind == "RID_PROJECTION" else value)
+            key = (first, RID06_FAILED_STARTUP_MARKER)
+            if (first in rid06_failed_startup_leaves and site.get("file") == RID06_FAILED_STARTUP_SOURCE
+                    and key in bounded_markers and key not in invalid_bounded_markers):
+                producer_line, reason = bounded_markers[key]
+                if rid06_failed_startup_sites == (producer_line, site.get("line")):
+                    result["failedStartupRejection"] = reason
         if (site.get("file") == "cmd/kaname/installation_newman_deletion_delta_test.go"
                 and first in rid05_cleanup and first not in ambiguous_cleanup):
             result["deleteCleanup"] = rid05_cleanup[first]

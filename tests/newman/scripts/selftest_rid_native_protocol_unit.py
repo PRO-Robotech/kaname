@@ -7,6 +7,7 @@ import json
 import tempfile
 import os
 from pathlib import Path
+import re
 import selectors
 import sys
 import unittest
@@ -238,7 +239,7 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             path.write_text("".join(rows) + scan_suffix)
             return h.test_diagnostics(path, root, predicates), leaf
 
-    def diagnose_role_markers(self, suite, outputs, *, trace, case=None, end="fail", active=True, suffix=""):
+    def diagnose_role_markers(self, suite, outputs, *, trace, trace_line=1, case=None, end="fail", active=True, suffix=""):
         h = self.hosted
         root, predicates, _ = h.CASES[suite]
         leaf = root + "/" + (case if case is not None else sorted(h.RID_MATRIX_NESTED[root])[0])
@@ -246,7 +247,7 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
         if active:
             rows.append({"Action": "run", "Test": leaf})
         rows += [{"Action": "output", "Test": leaf, "Output": value} for value in outputs]
-        rows += [{"Action": "output", "Test": leaf, "Output": "    Error Trace: " + str(h.ROOT / trace) + ":1\n"},
+        rows += [{"Action": "output", "Test": leaf, "Output": f"    Error Trace: {h.ROOT / trace}:{trace_line}\n"},
                  {"Action": end, "Test": leaf}, {"Action": end, "Test": root}]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "events.jsonl"
@@ -391,6 +392,45 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             result = diagnose(outputs)
             self.assertNotIn("changedRoleFields", result)
             self.assertNotIn("unit-secret", json.dumps(result))
+
+    def test_rid06_failed_startup_reports_only_closed_matched_refusal(self):
+        h = self.hosted
+        source = h.RID06_FAILED_STARTUP_SOURCE
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        producer = next(i for i, line in enumerate(lines, 1) if h.RID06_FAILED_STARTUP_MARKER in line)
+        assertion = next(i for i, line in enumerate(lines, 1) if "proof required before restoration" in line)
+        reason = "RID06_TENANT_FAILURE_CLOSURE"
+        good = f"    {Path(source).name}:{producer}: {h.RID06_FAILED_STARTUP_MARKER}{reason}\n"
+        overlap = "overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero"
+
+        def diagnose(outputs, *, trace=source, trace_line=assertion, case=overlap + "/S1", **options):
+            return self.diagnose_role_markers("registry-installation-rid06", outputs, trace=trace,
+                                              trace_line=trace_line, case=case, **options)
+
+        for mode in ("S1", "S2"):
+            self.assertEqual(diagnose([good], case=overlap + "/" + mode)["failedStartupRejection"], reason)
+        variants = (
+            ([good, good], {}),
+            ([good.replace(reason, "RID06_UNIT_SECRET")], {}),
+            ([good.rstrip() + " unit-secret\n"], {}),
+            ([good.replace(f":{producer}:", f":{producer - 1}:")], {}),
+            ([good], {"trace_line": assertion - 1}),
+            ([good], {"trace": "cmd/kaname/installation_native_fixture_test.go"}),
+            ([good], {"case": "no-revoke_overlap_twin_preserves_original_ID/S1"}),
+            ([good], {"end": "pass"}),
+            ([good], {"active": False}),
+            ([good], {"suffix": "invalid-json"}),
+        )
+        for outputs, options in variants:
+            with self.subTest(options=options):
+                observed = diagnose(outputs, **options)
+                self.assertNotIn("failedStartupRejection", observed)
+                self.assertNotIn("unit-secret", json.dumps(observed).lower())
+                self.assertNotIn("unit_secret", json.dumps(observed).lower())
+
+        producer_source = h.ROOT / "cmd/kaname/installation_revoke_failed_startup_test.go"
+        emitted = re.findall(r'return fail\("(RID06_[A-Z_]+)"\)', producer_source.read_text(encoding="utf-8"))
+        self.assertEqual(set(emitted), h.RID06_FAILED_STARTUP_REASONS)
 
     def test_role_readiness_keeps_only_closed_active_first_failure_marker(self):
         for suite in ("registry-installation-rid07", "registry-installation-rid11"):
