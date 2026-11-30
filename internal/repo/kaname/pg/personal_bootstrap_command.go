@@ -167,6 +167,10 @@ func (w *personalBootstrapMirror) PreparePersonalBootstrap(ctx context.Context, 
 	}
 	_, err = w.tx.Exec(ctx, `SELECT kaname.authority_personal_bootstrap_prepare_v1($1::uuid,$2,$3::jsonb,$4)`, a.id, a.branch, encoded, string(a.credential))
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if in.Fresh && errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "users_email_unique" {
+			return iamerr.ErrAlreadyExists
+		}
 		return fmt.Errorf("prepare personal bootstrap ticket: %w", err)
 	}
 	grant, err := preparePersonalBootstrapGrant(ctx, w.tx, a.participant.bundle, in, budget)

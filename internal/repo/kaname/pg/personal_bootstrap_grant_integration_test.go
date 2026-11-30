@@ -55,9 +55,11 @@ func TestEnrolledPersonalBootstrapGrantThroughRegistration(t *testing.T) {
 					store := personalBootstrapRegistrationStore(t, r, seat)
 					observed := &personalBootstrapRegistrationObserver{regStore: regStore{inner: store}}
 					registrar, _, _ := admissionRegistrar(t, r, observed)
-					email := "guest-" + ids.NewID("tst") + "@example.invalid"
+					input := registration.Input{
+						Email: "guest-" + ids.NewID("tst") + "@example.invalid", Password: "correct-horse-battery-staple-9",
+					}
 					before := personalBootstrapSnapshot(t, w)
-					out, err := registrar.Execute(r.ctx, registration.Input{Email: email, Password: "correct-horse-battery-staple-9"})
+					out, err := registrar.Execute(r.ctx, input)
 					if tc.deny {
 						require.ErrorIs(t, err, humansession.ErrStoreUnavailable)
 						require.ErrorIs(t, observed.err, iamerr.ErrPermissionDenied)
@@ -70,6 +72,13 @@ func TestEnrolledPersonalBootstrapGrantThroughRegistration(t *testing.T) {
 					require.False(t, out.Invited)
 					require.False(t, out.View.EmailVerified)
 					requirePersonalBootstrapRegistration(t, w, out)
+
+					registered := personalBootstrapSnapshot(t, w)
+					repeated, err := registrar.Execute(r.ctx, input)
+					require.ErrorIs(t, err, registration.ErrRefused)
+					require.ErrorIs(t, observed.err, iamerr.ErrAlreadyExists)
+					require.Equal(t, registration.Output{}, repeated)
+					require.Equal(t, registered, personalBootstrapSnapshot(t, w))
 				})
 			}
 		})
