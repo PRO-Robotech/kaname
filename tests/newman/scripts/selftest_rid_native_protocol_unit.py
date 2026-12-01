@@ -488,6 +488,38 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
         emitted = re.findall(r'return fail\("(RID06_[A-Z_]+)"\)', producer_source.read_text(encoding="utf-8"))
         self.assertEqual(set(emitted), h.RID06_FAILED_STARTUP_REASONS)
 
+    def test_rid06_native_history_reports_only_closed_matched_delta(self):
+        h = self.hosted
+        source = h.RID06_FAILED_STARTUP_SOURCE
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        producer = next(i for i, line in enumerate(lines, 1) if h.RID06_NATIVE_HISTORY_MARKER in line)
+        assertion = next(i for i, line in enumerate(lines, 1) if "full primary GD/G history must survive" in line)
+        fields = ["access_binding_emitted_tuples", "binding_projection"]
+        good = f"    {Path(source).name}:{producer}: {h.RID06_NATIVE_HISTORY_MARKER} fields={','.join(fields)}\n"
+        twin = "no-revoke_overlap_twin_preserves_original_ID"
+
+        def diagnose(outputs, *, trace=source, trace_line=assertion, case=twin + "/S1", **options):
+            return self.diagnose_role_markers("registry-installation-rid06", outputs, trace=trace,
+                                              trace_line=trace_line, case=case, **options)
+
+        for mode in ("S1", "S2"):
+            self.assertEqual(diagnose([good], case=twin + "/" + mode)["changedNativeHistoryFields"], fields)
+        variants = (
+            ([good, good], {}),
+            ([good.replace(fields[0], "unit_secret")], {}),
+            ([good.replace(",".join(fields), ",".join(reversed(fields)))], {}),
+            ([good.replace(f":{producer}:", f":{producer - 1}:")], {}),
+            ([good], {"trace_line": assertion - 1}),
+            ([good], {"case": "overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero/S1"}),
+            ([good], {"end": "pass"}),
+            ([good], {"active": False}),
+        )
+        for outputs, options in variants:
+            with self.subTest(options=options):
+                observed = diagnose(outputs, **options)
+                self.assertNotIn("changedNativeHistoryFields", observed)
+                self.assertNotIn("unit_secret", json.dumps(observed).lower())
+
     def test_rid10_snapshot_phase_reports_only_closed_matched_failure(self):
         h = self.hosted
         source = h.RID10_SNAPSHOT_SOURCE

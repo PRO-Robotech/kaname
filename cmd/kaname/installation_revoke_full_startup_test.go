@@ -426,8 +426,10 @@ func rid06OverlapObserved(t *testing.T, w *ridLifecycleWorld, g *iamv1.AccessBin
 		rid06ReadResult(t, c, rid06Result(w))
 	} else {
 		ready, stop := context.WithTimeout(f.given.ctx, 45*time.Second)
+		defer stop()
 		ticker := time.NewTicker(25 * time.Millisecond)
 		defer ticker.Stop()
+		stdout := filepath.Join(c.dir, "stdout")
 		for {
 			select {
 			case <-c.exited:
@@ -437,18 +439,27 @@ func rid06OverlapObserved(t *testing.T, w *ridLifecycleWorld, g *iamv1.AccessBin
 			attempt, finish := context.WithTimeout(ready, time.Second)
 			err := wire.ProductionReady(attempt)
 			finish()
+			stage := "TLS readiness"
+			if err == nil {
+				stage = "role projections"
+				err = ridCatalogRoleProjectionsReady(stdout)
+			}
+			if err == nil {
+				// The backfill runs after the role projections and can write binding ledgers.
+				// Observe the owned child's completed pass before stopping the process.
+				stage = "binding convergence"
+				err = rid01BindingConvergenceReady(ready, stdout)
+			}
 			if err == nil {
 				require.NoError(t, ready.Err())
 				break
 			}
 			select {
 			case <-ready.Done():
-				stop()
-				t.Fatal("full-startup twin readiness deadline")
+				t.Fatalf("full-startup twin readiness deadline during %s", stage)
 			case <-ticker.C:
 			}
 		}
-		stop()
 		require.NoError(t, installruntime.CheckOwnedListeners(c.cmd.Process.Pid, c.dir, installruntime.SecondNativePorts().All()...))
 		rid06ReadResult(t, c, installationResult{Stage: "delegation", Code: "OK", CompletedPairs: len(w.accounts)})
 		rid06GracefulStop(t, c)
@@ -492,9 +503,56 @@ func ridNativeNoRevokeOverlapTwin(t *testing.T) {
 	rid03BothModes(t, false, func(t *testing.T, w *ridLifecycleWorld) {
 		public := rid06PublicConsumer(t, w, "twin")
 		g := rid06Grant(t, w)
+		rid06AwaitTwinGrantMaterialized(t, w, g)
 		rid06OverlapObserved(t, w, g, false, public)
 	})
 }
+
+func rid06AwaitTwinGrantMaterialized(t *testing.T, w *ridLifecycleWorld, g *iamv1.AccessBinding) {
+	t.Helper()
+	require.Len(t, g.GetSubjects(), 1)
+	require.Equal(t, iamv1.SubjectType_SUBJECT_TYPE_SERVICE_ACCOUNT, g.GetSubjects()[0].GetType())
+	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		// The delivered pull role covers the Registry and its nested Repository.
+		// Both must have an active member, emitted viewer tuple and corresponding fact
+		// before the strict startup snapshot, even when Create/Get returned early.
+		var materialized bool
+		err := w.f.given.pool.QueryRow(ctx, `WITH targets (member_type, model_type, id) AS (
+			VALUES ('registry.registries', 'registry_registry', $4::text),
+			       ('registry.repositories', 'registry_repository', $5::text)
+		)
+		SELECT NOT EXISTS (SELECT FROM targets target WHERE NOT EXISTS (
+			SELECT FROM ONLY kaname.access_binding_target_members member
+			JOIN ONLY kaname.access_binding_emitted_tuples emitted
+			  ON emitted.binding_id=member.binding_id AND emitted.member_object_type=member.object_type
+			  AND emitted.member_object_id=member.object_id AND emitted.source='member'
+			JOIN ONLY kaname.relation_fact fact
+			  ON fact.object_type=target.model_type AND fact.object_id=target.id
+			  AND fact.relation=emitted.relation AND fact.subject=emitted.fga_user
+			  AND fact.condition_name='' AND fact.condition_params='{}'::jsonb
+			WHERE member.binding_id=$1 AND member.role_id=$2 AND member.live
+			  AND member.verification_status='ACTIVE'
+			  AND member.object_type=target.member_type AND member.object_id=target.id
+			  AND emitted.fga_user=$3 AND emitted.relation='viewer'
+			  AND emitted.object=target.model_type||':'||target.id
+		)) AND NOT EXISTS (SELECT FROM ONLY kaname.resource_reconcile_outbox WHERE sent_at IS NULL)`,
+			g.GetId(), g.GetRoleId(), "service_account:"+g.GetSubjects()[0].GetId(), w.object, w.repository).Scan(&materialized)
+		require.NoError(t, err, "read no-revoke twin materialization on primary")
+		if materialized {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("no-revoke twin grant and Registry descendants must materialize before startup snapshot")
+		case <-ticker.C:
+		}
+	}
+}
+
 func ridNativeRevokeExplicitRecovery(t *testing.T) {
 	rid03BothModes(t, false, func(t *testing.T, w *ridLifecycleWorld) {
 		public := rid06PublicConsumer(t, w, "recovery")

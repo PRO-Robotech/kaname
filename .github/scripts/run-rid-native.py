@@ -775,6 +775,12 @@ def rid03_old_operation_diff(output, line_limit, *, marker="RID03_OLD_OPERATION_
 
 RID06_FAILED_STARTUP_MARKER = "RID06 failed-startup rejection reason="
 RID06_FAILED_STARTUP_SOURCE = "cmd/kaname/installation_newman_revoke_test.go"
+RID06_NATIVE_HISTORY_MARKER = "RID06_NATIVE_HISTORY_DELTA"
+RID06_NATIVE_HISTORY_FIELDS = frozenset({
+    "access_bindings", "access_binding_subjects", "access_binding_target_members",
+    "access_binding_emitted_tuples", "grant_delegations", "binding_projection",
+    "delegation_projection", "other_binding_history",
+})
 RID06_FAILED_STARTUP_REASONS = frozenset({
     "RID06_AFTER_OPERATIONS_BOUND",
     "RID06_AFTER_REPLAY_BOUND_OR_CARDINALITY",
@@ -828,6 +834,7 @@ def bounded_rid_marker(output, marker, bounds):
         "RID_PROJECTION": "cmd/kaname/installation_newman_whole_projection_test.go",
         "RID_ROLE_DELTA": "cmd/kaname/installation_newman_whole_projection_test.go",
         RID06_FAILED_STARTUP_MARKER: RID06_FAILED_STARTUP_SOURCE,
+        RID06_NATIVE_HISTORY_MARKER: RID06_FAILED_STARTUP_SOURCE,
     }
     source = sources[marker]
     if not isinstance(output, str) or len(output) > 512:
@@ -860,6 +867,14 @@ def bounded_rid_marker(output, marker, bounds):
         return None
     if marker == RID06_FAILED_STARTUP_MARKER:
         return (int(match[1]), match[2]) if match[2] in RID06_FAILED_STARTUP_REASONS else None
+    if marker == RID06_NATIVE_HISTORY_MARKER:
+        categories = re.fullmatch(r"fields=([a-z_,]+)", match[2])
+        if not categories:
+            return None
+        fields = categories[1].split(",")
+        if fields != sorted(set(fields)) or not set(fields) <= RID06_NATIVE_HISTORY_FIELDS:
+            return None
+        return int(match[1]), fields
     if marker == "RID_ROLE_DELTA":
         allowed = ("health", "history", "inventory", "order", "other", "rule_states", "rules", "updated_at", "verbs")
         categories = re.fullmatch(r"fields=([a-z_,]+)", match[2])
@@ -988,6 +1003,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     rid03_anonymous_registration_sites = None
     rid04_boundary_sites = None
     rid06_failed_startup_sites = None
+    rid06_native_history_sites = None
     rid07_newman_phase_sites = None
     rid10_snapshot_sites = None
     rid12_newman_phase_sites = None
@@ -1031,6 +1047,13 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
                 if len(producer_sites) == len(assertion_sites) == 1:
                     rid06_failed_startup_sites = (producer_sites[0], assertion_sites[0])
+                producer = (f't.Logf("{RID06_NATIVE_HISTORY_MARKER} fields=%s", '
+                            'strings.Join(rid06NativeHistoryChanges(a, b), ","))')
+                assertion = 'require.True(t, historyEqual, "full primary GD/G history must survive successful startup")'
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid06_native_history_sites = (producer_sites[0], assertion_sites[0])
             if root_test == CASES["registry-installation-rid07"][0] and relative == RID07_NEWMAN_SOURCE:
                 producer = f't.Logf("{RID07_NEWMAN_PHASE_MARKER} phase=%s", phase)'
                 assertion = ('require.Equal(t, a.Projection, b.Projection, '
@@ -1089,6 +1112,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     bounded_leaves, bounded_kinds = set(), ()
     rid04_boundary_phases_by_leaf = {}
     rid06_failed_startup_leaves = set()
+    rid06_native_history_leaves = set()
     if root_test == CASES["registry-installation-rid02"][0]:
         bounded_leaves = {
             root_test + "/" + name for name in RID02_NESTED | {
@@ -1110,10 +1134,13 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         bounded_kinds = (RID04_NATIVE_BOUNDARY_MARKER, "RID_PROJECTION", "RID_ROLE_DELTA")
     elif root_test == CASES["registry-installation-rid06"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
-        bounded_kinds = ("RID_ROLE_DELTA", RID06_FAILED_STARTUP_MARKER)
+        bounded_kinds = ("RID_ROLE_DELTA", RID06_FAILED_STARTUP_MARKER, RID06_NATIVE_HISTORY_MARKER)
         rid06_failed_startup_leaves = {
             root_test + "/overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero/" + mode
             for mode in ("S1", "S2")
+        }
+        rid06_native_history_leaves = {
+            root_test + "/no-revoke_overlap_twin_preserves_original_ID/" + mode for mode in ("S1", "S2")
         }
     elif root_test == CASES["registry-installation-rid07"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
@@ -1369,6 +1396,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 producer_line, reason = bounded_markers[key]
                 if rid06_failed_startup_sites == (producer_line, site.get("line")):
                     result["failedStartupRejection"] = reason
+            key = (first, RID06_NATIVE_HISTORY_MARKER)
+            if (first in rid06_native_history_leaves and site.get("file") == RID06_FAILED_STARTUP_SOURCE
+                    and key in bounded_markers and key not in invalid_bounded_markers):
+                producer_line, fields = bounded_markers[key]
+                if rid06_native_history_sites == (producer_line, site.get("line")):
+                    result["changedNativeHistoryFields"] = fields
             key = (first, RID07_NEWMAN_PHASE_MARKER)
             if (site.get("file") == RID07_NEWMAN_SOURCE and key in bounded_markers
                     and key not in invalid_bounded_markers):
