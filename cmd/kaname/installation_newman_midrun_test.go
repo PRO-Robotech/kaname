@@ -60,6 +60,13 @@ type rid10NewmanContext struct {
 
 func rid10ReadNewmanSnapshot(t *testing.T, ctx context.Context, f *installationNativeWorld) rid10NewmanSnapshot {
 	t.Helper()
+	s, composed := rid10CaptureNewmanSnapshot(t, ctx, f)
+	require.True(t, composed, "fixture NOT_ACCEPTED: primary public projection moved while composing rawGD/G/Operation snapshot; no phase retry")
+	return s
+}
+
+func rid10CaptureNewmanSnapshot(t *testing.T, ctx context.Context, f *installationNativeWorld) (rid10NewmanSnapshot, bool) {
+	t.Helper()
 	require.NoError(t, ctx.Err(), "midrun snapshot caller context expired")
 	s := rid10NewmanSnapshot{Projection: rid09ReadNewmanProjectionContext(t, ctx, f), Operations: []map[string]any{}, GDRows: map[string]json.RawMessage{}, BindingRows: map[string]json.RawMessage{}, OperationRows: map[string]json.RawMessage{}}
 	tx, err := f.given.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -158,9 +165,8 @@ func rid10ReadNewmanSnapshot(t *testing.T, ctx context.Context, f *installationN
 	rows.Close()
 	require.NoError(t, tx.Commit(ctx))
 	after := rid09ReadNewmanProjectionContext(t, ctx, f)
-	require.Equal(t, s.Projection, after, "fixture NOT_ACCEPTED: primary public projection moved while composing rawGD/G/Operation snapshot; no admission")
 	require.NoError(t, ctx.Err(), "midrun snapshot caller context expired before return")
-	return s
+	return s, reflect.DeepEqual(s.Projection, after)
 }
 
 // Захватываем лишь независимую первичную базу, без дополнительной публичной фазы.
@@ -242,6 +248,41 @@ func ridAwaitNewmanMaterialization(t *testing.T, ctx context.Context, f *install
 	}
 }
 
+func rid10NewmanPhaseBaseline(t *testing.T, f *installationNativeWorld, phase string) rid10NewmanSnapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
+	defer cancel()
+	// Readiness can precede binding convergence on the serve that answers Newman.
+	history := f.session.History
+	require.NotEmpty(t, history, "RID10 phase requires an owned serve")
+	process := history[len(history)-1]
+	require.NotNil(t, process)
+	require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
+		return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
+	}), "fixture NOT_ACCEPTED: RID10 phase requires current serve binding convergence")
+
+	var previous *rid10NewmanSnapshot
+	for {
+		// An acknowledged outbox does not include in-flight detached reconciliation.
+		// Compare two complete primary snapshots before admitting the single phase.
+		ridAwaitNewmanMaterialization(t, ctx, f, "RID10 "+phase)
+		snapshot, composed := rid10CaptureNewmanSnapshot(t, ctx, f)
+		if composed && previous != nil && reflect.DeepEqual(*previous, snapshot) {
+			require.NoError(t, ctx.Err(), "aggregate RID10 phase baseline budget expired before admission")
+			return snapshot
+		}
+		previous = nil
+		if composed {
+			previous = &snapshot
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("fixture NOT_ACCEPTED: aggregate30s RID10 phase baseline expired before stable full primary history")
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func rid10NewmanPhase(t *testing.T, x *rid10World, p *rid10Proof, history *rid10NewmanContext, phase string) {
 	t.Helper()
 	require.Contains(t, []string{"partial", "recovered", "twin"}, phase)
@@ -268,13 +309,7 @@ func rid10NewmanPhase(t *testing.T, x *rid10World, p *rid10Proof, history *rid10
 	// явный C /me Newman доказывает владение субъектом этой фазы.
 	// Node никогда не получает адрес выдачи или закрытый ключ C.
 	creatorToken := f.ridToken(t, f.creator)
-	snapshot := func() rid10NewmanSnapshot {
-		snapshotCtx, snapshotCancel := context.WithTimeout(f.given.ctx, 30*time.Second)
-		defer snapshotCancel()
-		// The whole projection includes materialization of every fixture binding.
-		ridAwaitNewmanMaterialization(t, snapshotCtx, f, "RID10")
-		return rid10ReadNewmanSnapshot(t, snapshotCtx, f)
-	}()
+	snapshot := rid10NewmanPhaseBaseline(t, f, phase)
 	e := rid10NewmanExpectation{CaseID: caseID, Mode: p.Mode, Phase: phase, Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, FirstGD: history.FirstGD, OldG: history.OldG, Snapshot: snapshot, Previous: history.Partial}
 	rid10RequireNewmanPremise(t, x, p, history, &e)
 	func() {
