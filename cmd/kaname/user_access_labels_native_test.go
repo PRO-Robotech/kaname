@@ -94,6 +94,7 @@ func TestUserAccessLabelsTwoNativeReplicas(t *testing.T) {
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `SELECT kaname.authority_metadata_user_install_v1($1::regrole,$2::regrole,true)`, primary.User, executor.User)
 	require.NoError(t, err)
+	newNativeAccessLabelAuthority(t, f, primary, executor).stagePublishedModuleSeed(t, f, "--image-only")
 	a := startNativeAccessLabelReplica(t, f, "user-a", installruntime.DefaultNativePorts(), primary, executor)
 	b := startNativeAccessLabelReplica(t, f, "user-b", installruntime.SecondNativePorts(), primary, executor)
 	require.NotEqual(t, a.pid, b.pid)

@@ -199,8 +199,16 @@ func enrollNativeAccessLabelAuthority(t *testing.T, f *installationNativeWorld, 
 	require.NotNil(t, creation)
 	_, err = kanamepg.NewStagedSAKeyIssueWriter(ctx, primary, seat, handoff)
 	require.NoError(t, err)
+	a := newNativeAccessLabelAuthority(t, f, runtime, executor)
+	enrollment, approval := a.stageModuleSeed(t, f, "--gen1", "--image-only")
+	requireRIDStockSeedApproval(t, enrollment, approval)
+	return a
+}
+
+func newNativeAccessLabelAuthority(t *testing.T, f *installationNativeWorld, runtime, executor *pgx.ConnConfig) nativeAccessLabelAuthority {
+	t.Helper()
 	a := nativeAccessLabelAuthority{runtime: runtime, executor: executor}
-	ownerDSN := owner.Config().ConnString()
+	ownerDSN := f.given.pool.Config().ConnString()
 	executorURL, err := url.Parse(ownerDSN)
 	require.True(t, err == nil && (executorURL.Scheme == "postgres" || executorURL.Scheme == "postgresql") && executorURL.Host != "",
 		"migration owner connection must use the fixture PostgreSQL URL")
@@ -213,8 +221,6 @@ func enrollNativeAccessLabelAuthority(t *testing.T, f *installationNativeWorld, 
 		ownerDSN:                   ownerDSN,
 		executorDSN:                executorURL.String(),
 	}
-	enrollment, approval := a.stageModuleSeed(t, f, "--gen1", "--image-only")
-	requireRIDStockSeedApproval(t, enrollment, approval)
 	return a
 }
 
