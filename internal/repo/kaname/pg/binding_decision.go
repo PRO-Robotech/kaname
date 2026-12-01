@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -82,9 +83,17 @@ func (p *GrantPolicyWriters) runBindingDecision(ctx context.Context, actor domai
 		if last == nil {
 			return nil
 		}
+		if preparedCleanupFailed(last) {
+			return last
+		}
 		var pe *pgconn.PgError
 		if !errors.Is(last, kaname.ErrAuthorityClassificationChanged) && !errors.Is(last, iamerr.ErrAborted) && status.Code(last) != codes.Aborted && (!errors.As(last, &pe) || (pe.Code != "40001" && pe.Code != "40P01")) {
 			return last
+		}
+		if attempt+1 < authorityEntryAttempts {
+			if err := shared.WaitSerializationRetry(ctx, last, attempt+1); err != nil {
+				return err
+			}
 		}
 	}
 	return fmt.Errorf("binding decision retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
@@ -117,7 +126,10 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = snapshot.Rollback(cleanup)
+		rollback := snapshot.Rollback(cleanup)
+		if decisionErr != nil {
+			decisionErr = preparedEntryFailure(decisionErr, rollback)
+		}
 	}()
 	stage = "discover-binding-input"
 	reader := &readTx{tx: snapshot}
@@ -337,7 +349,10 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = w.Rollback(cleanup)
+		rollback := w.Rollback(cleanup)
+		if decisionErr != nil {
+			decisionErr = preparedEntryFailure(decisionErr, rollback)
+		}
 	}()
 	stage = "hold-authority"
 	if protectedUpdate != nil {
@@ -540,7 +555,11 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	// Проверочный callback никогда не фиксирует транзакцию: даже побочный
 	// журнал, не являющийся domain write, не может пережить этот режим.
 	if checkOnly {
-		return w.Rollback(ctx)
+		rollback := w.Rollback(ctx)
+		if rollback == pgx.ErrTxClosed {
+			return rollback
+		}
+		return preparedEntryFailure(nil, rollback)
 	}
 	if enrolled != nil {
 		enrolled.commitStarted = true

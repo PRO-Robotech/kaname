@@ -91,7 +91,8 @@ var errRoleMutationCleanup = errors.New("role mutation cleanup failed")
 // Три полных попытки: фабрика, OLD-authority gate, тело и Commit. Ошибка
 // после возврата writer тоже откатывает audit/projection и начинает новый RR.
 func roleMutationRetryClass(err error) string {
-	if errors.Is(err, errRoleMutationCleanup) {
+	var cleanup interface{ PreparedCleanupFailed() bool }
+	if errors.Is(err, errRoleMutationCleanup) || (errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed()) {
 		return ""
 	}
 	if errors.Is(err, kaname.ErrAuthorityClassificationChanged) {
@@ -128,6 +129,11 @@ func roleMutationAttempts(ctx context.Context, attempt func() (domain.Role, erro
 		retryClasses[n] = roleMutationRetryClass(err)
 		if retryClasses[n] == "" {
 			return domain.Role{}, err
+		}
+		if n+1 < len(retryClasses) {
+			if waitErr := shared.WaitSerializationRetry(ctx, err, n+1); waitErr != nil {
+				return domain.Role{}, waitErr
+			}
 		}
 	}
 	slog.WarnContext(ctx, "role mutation retry budget exhausted", "retry_classes", retryClasses)
