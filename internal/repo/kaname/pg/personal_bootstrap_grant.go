@@ -398,8 +398,9 @@ func (g *personalBootstrapGrant) Authorize(ctx context.Context, tx pgx.Tx, at ti
 			pendingOwnerConfirmed = true
 		}
 		admin, hasAdmin := oldAdmins[key]
+		pendingAdmin := g.pendingAdmins[key]
 		var adminBefore granteffect.Set
-		if g.pendingAdmins[key] {
+		if pendingAdmin {
 			holder, found := pendingHolders[key]
 			if !found || oldOwners[key] || grant.pending || grant.projectionPending || !registrationActiveBinding(holder.binding, at) {
 				return kaname.ErrSourceUnconfirmed
@@ -415,7 +416,6 @@ func (g *personalBootstrapGrant) Authorize(ctx context.Context, tx pgx.Tx, at ti
 			if err := g.covers(delta.Before, delta.After); err != nil {
 				return fmt.Errorf("compare previous builtin administrator effects: %w", err)
 			}
-			adminBefore = delta.Before
 			delete(pendingHolders, key)
 		} else if hasAdmin && !oldOwners[key] && !grant.pending && !grant.projectionPending {
 			adminBefore = g.direct(admin).Before
@@ -435,9 +435,9 @@ func (g *personalBootstrapGrant) Authorize(ctx context.Context, tx pgx.Tx, at ti
 				return fmt.Errorf("confirm standing role binding effects: %w", personalBootstrapDenied())
 			}
 			before := delta.Before
-			if !oldOwners[key] {
-				// Only the OLD folded admin fact supplies credit. The
-				// authored role could also describe unmaterialized rights.
+			if !oldOwners[key] && !pendingAdmin {
+				// For service-origin grants without an exact pending object
+				// proof, only the OLD folded admin fact supplies credit.
 				before = adminBefore
 			}
 			if err := g.covers(before, delta.After); err != nil {

@@ -345,7 +345,9 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 
 						runner, err := kanamepg.NewInviteDecisionRunner(r.ctx, r.repo, r.bundle)
 						require.NoError(t, err)
-						invite := userapp.NewInviteUserUseCase(r.repo, ops, delegationNativeDoor{r: r}).WithInviteDecisions(runner).WithInviteTTL(time.Hour)
+						invite := userapp.NewInviteUserUseCase(r.repo, ops, delegationNativeDoor{r: r}).
+							WithInviteDecisions(runner).WithInviteTTL(time.Hour).
+							WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil)
 						for _, lane := range []string{"verification", "recovery"} {
 							email := domain.Email("bootstrap-admin-" + lane + "@example.invalid")
 							op, err := invite.Execute(actor, userapp.InviteUserInput{AccountID: domain.AccountID(priorAccount), Email: email})
