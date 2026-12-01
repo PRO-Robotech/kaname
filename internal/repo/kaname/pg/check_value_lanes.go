@@ -158,6 +158,10 @@ var checkValueLanes = map[string]*checkTableLanes{
 			"authority_initial_cluster_apply_issuance_role_id_check",
 		},
 	},
+	// Координаты приглашения проверяются до записи, а закрытый билет и
+	// сохранённое происхождение формирует программа БД.
+	"authority_invite_service_origin":        nil,
+	"authority_invite_service_origin_ticket": nil,
 	// stage-module-seed читает модуль, редакцию и поля действий из доставленного
 	// манифеста. Проверка действий судит и присланные строки, например описание.
 	// Источник документа и контракт выбирает команда из закрытых вариантов,
