@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
@@ -130,6 +131,8 @@ func TestUserMetadataSignedProtectedOperationCommit(t *testing.T) {
 		require.NoError(t, traced.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,
 			'kaname._authority_metadata_user_operation_triggers_v1()','EXECUTE')`).Scan(&valid))
 		require.False(t, valid)
+		_, err := r.runtime.Exec(r.ctx, manifest)
+		requireAccessDefinitionSQLState(t, err, "42501")
 		for _, drift := range []struct {
 			name string
 			sql  string
@@ -225,15 +228,18 @@ func TestUserMetadataSignedProtectedOperationCommit(t *testing.T) {
 	var expectedLoginKind string
 	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT to_jsonb(u),u.expected_login_kind::text FROM ONLY kaname.users u WHERE id=$1`, uid).Scan(&original, &expectedLoginKind))
 	require.Equal(t, "password", expectedLoginKind, "вычисляемая колонка пользователя участвует в проверке полного образа после UPDATE")
-	run := func(value string, labels map[string]string) *operations.Operation {
-		t.Helper()
+	updateRequest := func(value string, labels map[string]string) *iamv1.UpdateUserRequest {
 		mask := []string{"access_labels"}
 		if labels != nil {
 			mask = append(mask, "labels")
 		}
-		op, err := handler.Update(ctx, &iamv1.UpdateUserRequest{
+		return &iamv1.UpdateUserRequest{
 			UserId: uid, AccessLabels: map[string]string{"classification": value}, Labels: labels, UpdateMask: &fieldmaskpb.FieldMask{Paths: mask},
-		})
+		}
+	}
+	run := func(value string, labels map[string]string) *operations.Operation {
+		t.Helper()
+		op, err := handler.Update(ctx, updateRequest(value, labels))
 		require.NoError(t, err)
 		require.NotEmpty(t, op.GetId())
 		return awaitOperation(t, ctx, w.ops, op.GetId())
@@ -396,6 +402,54 @@ func TestUserMetadataSignedProtectedOperationCommit(t *testing.T) {
 	require.NoError(t, r.admin.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM ONLY kaname.authority_access_label_dirty_root
 		WHERE root_type='iam.user' AND root_id=$1)`, uid).Scan(&clean))
 	require.True(t, clean, "совпадение обычного selector сохраняет все координаты")
+	require.True(t, t.Run("signed update refuses live reset trigger drift", func(t *testing.T) {
+		const manifest = `SELECT kaname._authority_metadata_user_operation_triggers_v1()`
+		operationHashes := func() map[string]string {
+			t.Helper()
+			var hashes map[string]string
+			require.NoError(t, r.admin.QueryRow(ctx, `SELECT COALESCE(
+			 jsonb_object_agg(o.id, encode(sha256(convert_to(to_jsonb(o)::text, 'UTF8')), 'hex')), '{}'::jsonb)
+			 FROM ONLY kaname.operations o WHERE o.resource_id=$1 AND o.principal_type='user' AND o.principal_id=$2`, uid, actor).Scan(&hashes))
+			return hashes
+		}
+		beforeDrift := snapshot()
+		beforeOperations := operationHashes()
+		beforeReserveDenials := trace.reserveDenials.Load()
+		t.Cleanup(func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_, err := r.admin.Exec(cleanup, `ALTER TABLE kaname.operations ENABLE ALWAYS TRIGGER signed_second_factor_reset_update`)
+			require.NoError(t, err)
+			var valid bool
+			require.NoError(t, r.admin.QueryRow(cleanup, manifest).Scan(&valid))
+			require.True(t, valid)
+		})
+		_, err := r.admin.Exec(ctx, `ALTER TABLE kaname.operations DISABLE TRIGGER signed_second_factor_reset_update`)
+		require.NoError(t, err)
+		var valid bool
+		require.NoError(t, r.admin.QueryRow(ctx, manifest).Scan(&valid))
+		require.False(t, valid)
+		unavailable, err := roles.InstalledUserAccessLabels(ctx)
+		require.Nil(t, unavailable)
+		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+
+		// This handler already owns a writer. Admission creates one pending
+		// Operation; the live reserve guard must deny its execution.
+		pending, err := handler.Update(ctx, updateRequest("public", map[string]string{"team": "green"}))
+		require.NoError(t, err)
+		require.NotEmpty(t, pending.GetId())
+		done := awaitOperation(t, ctx, w.ops, pending.GetId())
+		require.True(t, done.Done)
+		require.Nil(t, done.Response)
+		require.NotNil(t, done.Error)
+		require.Equal(t, codes.PermissionDenied, codes.Code(done.Error.Code))
+		require.Equal(t, beforeReserveDenials+1, trace.reserveDenials.Load())
+		afterOperations := operationHashes()
+		require.Contains(t, afterOperations, pending.GetId())
+		delete(afterOperations, pending.GetId())
+		require.Equal(t, beforeOperations, afterOperations, "only the terminal denied Operation may be new")
+		require.Equal(t, beforeDrift, snapshot(), "trigger drift must leave User, journal, audit and reconcile state unchanged")
+	}))
 	mixed := run("public", map[string]string{"team": "green"})
 	checkCommit(mixed, map[string]string{"team": "green"}, "public", []string{"labels", "access_labels"})
 	checkRead(false)
@@ -474,8 +528,9 @@ func (w userMetadataLoggingWriter) UpdateUserAccessLabels(ctx context.Context, i
 // Пишем исходную PgError до её преобразования в PermissionDenied в writer.
 // Аргументы команд и текст посторонних запросов в диагностику не попадают.
 type userMetadataFacadeTrace struct {
-	t        *testing.T
-	prepared atomic.Bool
+	t              *testing.T
+	prepared       atomic.Bool
+	reserveDenials atomic.Int64
 }
 
 type userMetadataFacadeTraceKey struct{}
@@ -499,6 +554,9 @@ func (tr *userMetadataFacadeTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Con
 	method, ok := ctx.Value(userMetadataFacadeTraceKey{}).(string)
 	var dbErr *pgconn.PgError
 	if ok && errors.As(result.Err, &dbErr) {
+		if method == "kaname.authority_metadata_user_reserve_v1" && dbErr.Code == "42501" {
+			tr.reserveDenials.Add(1)
+		}
 		tr.t.Logf("User.Update SQL %s: SQLSTATE %s: %s; detail=%s; where=%s", method, dbErr.Code, dbErr.Message, dbErr.Detail, dbErr.Where)
 	}
 }
