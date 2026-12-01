@@ -162,6 +162,9 @@ SELECT obj->>'object_type',obj->>'object_id',obj->'labels',obj->'access_labels'
 		return nil
 	})
 	if err != nil {
+		if measurement != nil && errors.Is(err, kaname.ErrSourceReadLimit) {
+			measurement.logBudgetRefused(ctx, request.operation.pending.ID, mirrorWork, preparedCleanupFailed(err))
+		}
 		return domain.ResourceMetadata{}, err
 	}
 	if measurement != nil && measurement.attempt.protected {

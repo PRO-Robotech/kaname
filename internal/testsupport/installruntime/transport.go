@@ -236,6 +236,18 @@ func (w *Wire) JSON(ctx context.Context, method, path, bearer string, in, out an
 	return code, nil
 }
 
+// JSONWithTimeout applies a bounded timeout to one request using the same TLS client transport.
+func (w *Wire) JSONWithTimeout(ctx context.Context, timeout time.Duration, method, path, bearer string, in, out any) (int, error) {
+	if timeout <= 0 {
+		return 0, errors.New("native JSON request requires a positive timeout")
+	}
+	wire := *w
+	client := *w.http
+	client.Timeout = timeout
+	wire.http = &client
+	return wire.JSON(ctx, method, path, bearer, in, out)
+}
+
 func (w *Wire) Gateway(address string) (*grpc.ClientConn, error) {
 	if address != w.InternalGatewayAddress() {
 		return nil, errors.New("gateway fixture must target the selected native loopback listener")

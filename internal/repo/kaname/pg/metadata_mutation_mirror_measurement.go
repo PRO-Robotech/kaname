@@ -66,6 +66,17 @@ func (a *mirrorMetadataProofAttempt) authorize(ctx context.Context, grant *metad
 	return err
 }
 
+func (m *mirrorMetadataProofMeasurement) logBudgetRefused(ctx context.Context, operationID string, remainingProtectedWork int, cleanupFailed bool) {
+	m.logger.LogAttrs(ctx, slog.LevelDebug, "mirror metadata proof budget refused",
+		slog.String("operation_id", operationID),
+		slog.Int("attempts", m.attempts),
+		slog.Bool("cleanup_failed", cleanupFailed),
+		slog.Int("protected_work_all_attempts", metadataProtectedWorkLimit-remainingProtectedWork),
+		slog.Int64("writer_wall_ns", time.Since(m.started).Nanoseconds()),
+		slog.Group("charged", m.initial.charged("all_attempts", mirrorMetadataRemaining(m.budget))),
+	)
+}
+
 func (m *mirrorMetadataProofMeasurement) logCommitted(ctx context.Context, operationID string, remainingProtectedWork int) {
 	a := m.attempt
 	end := mirrorMetadataRemaining(m.budget)
