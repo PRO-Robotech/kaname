@@ -84,6 +84,9 @@ func (g *personalBootstrapGrant) checkPendingObject(ctx context.Context) error {
 		}) {
 		return kaname.ErrSourceUnconfirmed
 	}
+	if !g.work.Charge(1 + len(facts) + len(members) + len(ledger) + len(holders)) {
+		return kaname.ErrSourceReadLimit
+	}
 	sources, err := resourceDecodeRows[struct {
 		Source string `json:"source"`
 	}](ledger)
@@ -108,7 +111,7 @@ func (g *personalBootstrapGrant) checkPendingObject(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(output.bindings) != 1 || len(output.selected) != 1 {
+	if len(output.bindings) != len(output.selected) {
 		return kaname.ErrSourceUnconfirmed
 	}
 	object, present, err := g.parents.captureObjectProjection(ctx, dotted, id)
@@ -135,43 +138,99 @@ func (g *personalBootstrapGrant) checkPendingObject(ctx context.Context) error {
 		return err
 	}
 	owner := g.owners[0].Recipient
-	if len(inputs) != 1 || !pendingOwnerMaterializationMatches(inputs[0], owner, model+":"+id, folded) {
+	var pendingOwner registrationCarrierKey
+	pendingAdmins := make(map[registrationCarrierKey]bool)
+	expectedFolded := make(map[domain.MembershipTuple]bool, len(folded))
+	for _, input := range inputs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		binding := output.bindings[string(input.Binding.BindingID)]
+		if !g.work.Charge(1 + len(binding.Subjects) + len(input.Desired) + len(input.Ledger)) {
+			return kaname.ErrSourceReadLimit
+		}
+		switch binding.RoleID {
+		case domain.OwnerRoleID:
+			if pendingOwner.id != "" || len(binding.Subjects) != 1 || binding.Subjects[0] != owner {
+				return kaname.ErrSourceUnconfirmed
+			}
+			pendingOwner = registrationCarrierKey{id: binding.ID, recipient: owner}
+		case domain.ClusterAdminRoleID:
+			if !g.pendingBuiltinAdminBinding(binding) {
+				return kaname.ErrSourceUnconfirmed
+			}
+			for _, recipient := range binding.Subjects {
+				if !g.oldAccountAdminRecipient(recipient) {
+					return kaname.ErrSourceUnconfirmed
+				}
+				pendingAdmins[registrationCarrierKey{id: binding.ID, recipient: recipient}] = true
+			}
+		default:
+			return kaname.ErrSourceUnconfirmed
+		}
+		if !pendingMaterializationMatches(input, binding, model+":"+id, expectedFolded) {
+			return kaname.ErrSourceUnconfirmed
+		}
+	}
+	if pendingOwner.id == "" || !maps.Equal(expectedFolded, folded) {
 		return kaname.ErrSourceUnconfirmed
 	}
-	// Authorize still requires the same permanent owner and typed recipient
-	// to explain the held OLD account fact at the signed decision time.
-	g.pendingOwner = registrationCarrierKey{id: inputs[0].Binding.BindingID, recipient: owner}
+	if len(pendingAdmins) != 0 {
+		account, present, err := g.parents.captureObjectProjectionFrom(ctx, "iam.account", string(g.in.PreviousAccount), resourceSourceIAMObject)
+		if err != nil {
+			return err
+		}
+		if !present {
+			return kaname.ErrSourceUnconfirmed
+		}
+		g.oldAccount = account
+	}
+	// The same typed carriers must also explain the held account facts at
+	// the signed decision time.
+	g.pendingOwner, g.pendingAdmins = pendingOwner, pendingAdmins
 	return nil
 }
 
-func pendingOwnerMaterializationMatches(input reconcile.CapturedObjectDiff, owner domain.Subject, object string, folded map[domain.MembershipTuple]bool) bool {
-	binding := input.Binding
-	if !binding.Active || binding.RoleID != string(domain.OwnerRoleID) || len(binding.Subjects) != 1 ||
-		binding.Subjects[0] != owner || len(input.Desired) != len(input.Current) {
+func (g *personalBootstrapGrant) pendingBuiltinAdminBinding(binding domain.AccessBinding) bool {
+	return binding.RoleID == domain.ClusterAdminRoleID && binding.Scope == domain.ScopeAccount &&
+		scopeAnchorFor(binding) == g.previousAccountScope() && binding.Status == domain.AccessBindingStatusActive &&
+		binding.RevokedAt == nil && binding.GrantedRelation == "" && binding.Target.AllInScope &&
+		len(binding.Target.Resources) == 0 && bindingProjectionInSubjects(binding)
+}
+
+func pendingMaterializationMatches(input reconcile.CapturedObjectDiff, binding domain.AccessBinding, object string, folded map[domain.MembershipTuple]bool) bool {
+	if !input.Binding.Active || input.Binding.BindingID != binding.ID || input.Binding.RoleID != string(binding.RoleID) ||
+		!slices.Equal(input.Binding.Subjects, binding.Subjects) || len(input.Desired) == 0 ||
+		len(input.Desired) != len(input.Current) {
 		return false
 	}
 	members := make(map[domain.TargetMember]bool, len(input.Desired))
-	tuples := make(map[domain.MembershipTuple]bool)
-	expectedFolded := make(map[domain.MembershipTuple]bool)
-	subject := domain.FGASubjectRef(string(owner.Type), string(owner.ID))
+	tuples := make(map[reconcile.LedgerRow]bool, len(input.Ledger))
+	subjects := make(map[string]bool, len(binding.Subjects))
+	for _, recipient := range binding.Subjects {
+		subjects[domain.FGASubjectRef(string(recipient.Type), string(recipient.ID))] = true
+	}
+	emitted := make(map[string]bool, len(subjects))
 	for _, desired := range input.Desired {
 		if desired.Status != domain.VerificationActive || len(desired.Tuples) == 0 {
 			return false
 		}
-		member := domain.TargetMember{BindingID: binding.BindingID, RoleID: domain.OwnerRoleID, RuleFP: desired.RuleFP,
+		member := domain.TargetMember{BindingID: binding.ID, RoleID: binding.RoleID, RuleFP: desired.RuleFP,
 			ObjectType: desired.ObjectType, ObjectID: desired.ObjectID, VerificationStatus: desired.Status}
 		if members[member] {
 			return false
 		}
 		members[member] = true
+		coord := reconcile.MemberCoord{ObjectType: desired.ObjectType, ObjectID: desired.ObjectID}
 		for _, tuple := range desired.Tuples {
-			if tuple.User != subject || tuple.Object != object {
+			if !subjects[tuple.User] || tuple.Object != object {
 				return false
 			}
-			tuples[tuple] = true
+			emitted[tuple.User] = true
+			tuples[reconcile.LedgerRow{Member: coord, Tuple: tuple}] = true
 			// Неупорядоченные выдачи хранят глаголы v_* только в ведомости.
 			if !strings.HasPrefix(tuple.Relation, "v_") {
-				expectedFolded[tuple] = true
+				folded[tuple] = true
 			}
 		}
 	}
@@ -181,14 +240,14 @@ func pendingOwnerMaterializationMatches(input reconcile.CapturedObjectDiff, owne
 		}
 		delete(members, member)
 	}
-	if len(tuples) != len(input.Ledger) || !maps.Equal(expectedFolded, folded) {
+	if len(tuples) != len(input.Ledger) || !maps.Equal(subjects, emitted) {
 		return false
 	}
 	for _, row := range input.Ledger {
-		if !tuples[row.Tuple] {
+		if !tuples[row] {
 			return false
 		}
-		delete(tuples, row.Tuple)
+		delete(tuples, row)
 	}
 	return true
 }

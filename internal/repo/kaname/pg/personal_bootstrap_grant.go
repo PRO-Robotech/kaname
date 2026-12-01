@@ -39,7 +39,9 @@ type personalBootstrapGrant struct {
 	catalogViewer       bool
 	serviceOrigin       bool
 	oldAccountPointer   bool
+	oldAccount          domain.MirrorObject
 	pendingOwner        registrationCarrierKey
+	pendingAdmins       map[registrationCarrierKey]bool
 	rechecked, consumed bool
 }
 
@@ -287,16 +289,24 @@ func (g *personalBootstrapGrant) Authorize(ctx context.Context, tx pgx.Tx, at ti
 	g.consumed = true
 	account := domain.ScopeAnchor{Type: "account", ID: string(g.in.AccountID)}
 	oldAdmins := make(map[registrationCarrierKey]granteffect.Direct)
+	pendingHolders := make(map[registrationCarrierKey]initialRegistrationLedgerHolder, len(g.pendingAdmins))
 	var recordOldAdmin func(initialRegistrationLedgerHolder)
-	if g.serviceOrigin && g.oldAccountPointer {
+	if g.oldAccountPointer && (g.serviceOrigin || len(g.pendingAdmins) != 0) {
 		recordOldAdmin = func(holder initialRegistrationLedgerHolder) {
+			key := registrationCarrierKey{id: holder.binding.ID, recipient: holder.recipient}
 			if source, ok := g.oldAccountAdminSource(holder); ok {
-				oldAdmins[registrationCarrierKey{id: holder.binding.ID, recipient: holder.recipient}] = source
+				oldAdmins[key] = source
+				if g.pendingAdmins[key] {
+					pendingHolders[key] = holder
+				}
 			}
 		}
 	}
 	if err := checkHeldObjectAncestorFactsWithScopeSelf(ctx, g.held, &g.effects, at, g.work, g.scopes, account, g.pointers, g.in, g.direct, g.owners, recordOldAdmin); err != nil {
 		return fmt.Errorf("confirm held ancestor facts: %w", err)
+	}
+	if len(pendingHolders) != len(g.pendingAdmins) {
+		return kaname.ErrSourceUnconfirmed
 	}
 	for _, owner := range g.nativeOwners {
 		// The old account's native owner already addresses this exact user
@@ -389,7 +399,25 @@ func (g *personalBootstrapGrant) Authorize(ctx context.Context, tx pgx.Tx, at ti
 		}
 		admin, hasAdmin := oldAdmins[key]
 		var adminBefore granteffect.Set
-		if hasAdmin && !oldOwners[key] && !grant.pending && !grant.projectionPending {
+		if g.pendingAdmins[key] {
+			holder, found := pendingHolders[key]
+			if !found || oldOwners[key] || grant.pending || grant.projectionPending || !registrationActiveBinding(holder.binding, at) {
+				return kaname.ErrSourceUnconfirmed
+			}
+			proof := g.bundle.ProveBuiltinAdminAccountScopeSelf(grant.binding, holder.role, g.oldAccount, holder.tuple, g.work)
+			if proof.Reason == grantcoverage.ReasonWorkLimit || proof.Reason == grantcoverage.ReasonLimit {
+				return kaname.ErrSourceReadLimit
+			}
+			if proof.Status != grantcoverage.Proved {
+				return kaname.ErrSourceUnconfirmed
+			}
+			delta := g.direct(admin)
+			if err := g.covers(delta.Before, delta.After); err != nil {
+				return fmt.Errorf("compare previous builtin administrator effects: %w", err)
+			}
+			adminBefore = delta.Before
+			delete(pendingHolders, key)
+		} else if hasAdmin && !oldOwners[key] && !grant.pending && !grant.projectionPending {
 			adminBefore = g.direct(admin).Before
 		}
 		for _, delta := range []granteffect.MetadataDelta{
@@ -417,7 +445,7 @@ func (g *personalBootstrapGrant) Authorize(ctx context.Context, tx pgx.Tx, at ti
 			}
 		}
 	}
-	if !pendingOwnerConfirmed {
+	if !pendingOwnerConfirmed || len(pendingHolders) != 0 {
 		return kaname.ErrSourceUnconfirmed
 	}
 	return ctx.Err()
@@ -426,16 +454,31 @@ func (g *personalBootstrapGrant) Authorize(ctx context.Context, tx pgx.Tx, at ti
 // oldAccountAdminSource restricts the already verified scope-self witness to
 // this invitation's former account and an independently admitted recipient.
 func (g *personalBootstrapGrant) oldAccountAdminSource(holder initialRegistrationLedgerHolder) (granteffect.Direct, bool) {
-	scope := domain.ScopeAnchor{Type: "account", ID: string(g.in.PreviousAccount)}
+	scope := g.previousAccountScope()
 	binding, recipient := holder.binding, holder.recipient
+	key := registrationCarrierKey{id: binding.ID, recipient: recipient}
+	if g.pendingAdmins[key] {
+		if !g.pendingBuiltinAdminBinding(binding) {
+			return granteffect.Direct{}, false
+		}
+	} else if !g.serviceOrigin || binding.RoleID == domain.ClusterAdminRoleID {
+		return granteffect.Direct{}, false
+	}
 	if holder.member != (domain.ResourceRef{Type: "iam.account", ID: scope.ID}) ||
 		scopeAnchorFor(binding) != scope || !binding.Target.AllInScope || len(binding.Target.Resources) != 0 ||
-		binding.RoleID == domain.OwnerRoleID || binding.RoleID == domain.ClusterAdminRoleID ||
-		(recipient.Type != domain.SubjectTypeUser && recipient.Type != domain.SubjectTypeServiceAccount) || recipient == g.held.actor {
+		binding.RoleID == domain.OwnerRoleID || !g.oldAccountAdminRecipient(recipient) {
 		return granteffect.Direct{}, false
 	}
 	source := granteffect.Direct{SourceID: string(binding.ID), ObjectType: scope.Type, ObjectID: scope.ID, Relation: "admin", Recipient: recipient}
 	return source, initialRelationTuple(source) == holder.tuple
+}
+
+func (g *personalBootstrapGrant) previousAccountScope() domain.ScopeAnchor {
+	return domain.ScopeAnchor{Type: "account", ID: string(g.in.PreviousAccount)}
+}
+
+func (g *personalBootstrapGrant) oldAccountAdminRecipient(recipient domain.Subject) bool {
+	return (recipient.Type == domain.SubjectTypeUser || recipient.Type == domain.SubjectTypeServiceAccount) && recipient != g.held.actor
 }
 
 // The folded OLD pointer and the held native owner fact establish standing
@@ -450,7 +493,7 @@ func (g *personalBootstrapGrant) oldAccountOwnerBindings(at time.Time) (map[regi
 	}
 	owner := g.owners[0]
 	tuple := initialRelationTuple(owner)
-	scope := domain.ScopeAnchor{Type: "account", ID: string(g.in.PreviousAccount)}
+	scope := g.previousAccountScope()
 	old := make(map[registrationCarrierKey]bool)
 	for _, holder := range g.held.ledgerHolders {
 		b := holder.binding

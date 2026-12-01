@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/corelib/operations"
+	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registration"
 	userapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
@@ -230,6 +232,7 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 				ownerBinding          bool
 				changedHolder         bool
 				materializePriorOwner bool
+				builtinAdmin          bool
 			}{
 				{name: "own-bootstrap"},
 				{name: "service-issued-invite", serviceInvitation: true},
@@ -237,15 +240,21 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 				{name: "third-party-account-reader", accountReader: true},
 				{name: "held-previous-account-owner-binding", ownerBinding: true},
 				{name: "materialized-previous-account-owner", ownerBinding: true, materializePriorOwner: true},
+				{name: "materialized-previous-account-owner-and-builtin-admin", ownerBinding: true, materializePriorOwner: true, builtinAdmin: true},
 				{name: "changed-previous-account-owner-holder", ownerBinding: true, changedHolder: true},
 			} {
+				if scenario.builtinAdmin && phase != "active" {
+					continue
+				}
 				t.Run(scenario.name, func(t *testing.T) {
 					pending := make(map[string]domain.User)
 					origins := make(map[string]string)
 					var serviceActor domain.Subject
 					var adminBinding domain.AccessBindingID
 					var adminHolder, addedAdmin domain.Subject
-					var priorOwner, otherHolder string
+					var priorAccount, priorOwner, otherHolder string
+					var builtinAdmin string
+					var builtinAdminBinding domain.AccessBindingID
 					var priorBinding domain.AccessBindingID
 					w, seat, _ := personalBootstrapTestRig(t, phase, scenario.accountReader, func(r protocolRig, repo *kanamepg.Repository) {
 						account, inviter := r.a, bindingPublicOwner(t, r)
@@ -274,7 +283,13 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 						if scenario.ownerBinding {
 							previous, binding := sevenCRUDSeedAccount(t, r, "personal-inviter")
 							account, inviter = string(previous.ID), string(previous.OwnerUserID)
-							priorOwner, priorBinding = inviter, binding
+							priorAccount, priorOwner, priorBinding = account, inviter, binding
+							if scenario.builtinAdmin {
+								builtinAdmin = seedMemberUser(t, r.ctx, r.admin, account, "personal-prior-admin")
+								_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, builtinAdmin)
+								require.NoError(t, err)
+								return
+							}
 							if scenario.changedHolder {
 								otherHolder = seedMemberUser(t, r.ctx, r.admin, r.b, "personal-owner-additional-holder")
 								_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, otherHolder)
@@ -304,6 +319,45 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 						require.NoError(t, seed.Commit(r.ctx))
 					})
 					r := w.r
+					if scenario.builtinAdmin {
+						actor := declarerCtx(r.ctx, priorOwner)
+						ops := operations.NewRepo(r.runtime, "kaname")
+						writers, err := kanamepg.NewGrantPolicyWriters(r.ctx, r.repo, r.bundle)
+						require.NoError(t, err)
+						create := bindingapp.NewCreateAccessBindingUseCase(r.repo, ops, rolePolicyCatalog(t, r)).WithBindingDecisions(writers)
+						op, err := create.Execute(actor, domain.AccessBinding{
+							RoleID: domain.ClusterAdminRoleID, Scope: domain.ScopeAccount, ResourceType: "account", ResourceID: priorAccount,
+							Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(builtinAdmin)}},
+							Target:   domain.AccessTarget{AllInScope: true},
+						})
+						require.NoError(t, err)
+						require.Nil(t, awaitDelegatedOperation(t, r.ctx, ops, op.ID).Error)
+						require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT id FROM kaname.access_bindings
+							WHERE resource_type='account' AND resource_id=$1 AND role_id=$2 AND subject_type='user'
+							AND subject_id=$3 AND status='ACTIVE' AND grant_capability_version=1`,
+							priorAccount, domain.ClusterAdminRoleID, builtinAdmin).Scan(&builtinAdminBinding))
+						require.NoError(t, bindingStageEngine(t, r, nil).ReconcileBindingForward(r.ctx, builtinAdminBinding))
+						require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.access_binding_target_members
+							WHERE binding_id=$1 AND rule_fp='scope_self' AND object_type='iam.account' AND object_id=$2
+							AND verification_status=$3`, builtinAdminBinding, priorAccount, domain.VerificationActive))
+						require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, builtinAdminBinding, "user:"+builtinAdmin, "admin", "account:"+priorAccount))
+						sevenCRUDFact(t, w, "user:"+builtinAdmin, "admin", "account:"+priorAccount, true)
+
+						runner, err := kanamepg.NewInviteDecisionRunner(r.ctx, r.repo, r.bundle)
+						require.NoError(t, err)
+						invite := userapp.NewInviteUserUseCase(r.repo, ops, delegationNativeDoor{r: r}).WithInviteDecisions(runner).WithInviteTTL(time.Hour)
+						for _, lane := range []string{"verification", "recovery"} {
+							email := domain.Email("bootstrap-admin-" + lane + "@example.invalid")
+							op, err := invite.Execute(actor, userapp.InviteUserInput{AccountID: domain.AccountID(priorAccount), Email: email})
+							require.NoError(t, err)
+							require.Nil(t, awaitDelegatedOperation(t, r.ctx, ops, op.ID).Error)
+							user := domain.User{AccountID: domain.AccountID(priorAccount), Email: email}
+							require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM ONLY kaname.users
+								WHERE account_id=$1 AND email=$2 AND invite_status='PENDING' AND invited_by=$3`,
+								user.AccountID, user.Email, priorOwner).Scan(&user.ID))
+							pending[lane] = user
+						}
+					}
 					if scenario.serviceInvitation {
 						uc, ops := serviceInviteOriginUseCase(t, r, seat)
 						ctx := serviceInviteActorContext(r.ctx, serviceActor)
@@ -377,6 +431,13 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 									require.Contains(t, b.Subjects, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(otherHolder)})
 									require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, priorBinding, "user:"+otherHolder, "owner", previous))
 								}
+							}
+							if scenario.builtinAdmin {
+								object := "iam_user:" + string(user.ID)
+								require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, builtinAdminBinding, "user:"+builtinAdmin, "v_get", object))
+								allowed, err := door.Check(r.ctx, "user:"+builtinAdmin, "v_get", object)
+								require.NoError(t, err)
+								require.True(t, allowed, "the existing administrator already reads the pending invitee")
 							}
 							started, err := registrar.Execute(r.ctx, registration.Input{
 								Email: string(user.Email), Password: "correct-horse-battery-staple-9",
@@ -471,6 +532,17 @@ func TestEnrolledPersonalBootstrapGrantThroughInviteActivation(t *testing.T) {
 								allowed, err := door.Check(r.ctx, "user:"+priorOwner, "v_get", "account:"+account)
 								require.NoError(t, err)
 								require.False(t, allowed, "the previous owner cannot read the new personal account")
+							}
+							if scenario.builtinAdmin {
+								admin := "user:" + builtinAdmin
+								object := "iam_user:" + string(user.ID)
+								require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, builtinAdminBinding, admin, "v_get", object))
+								allowed, err := door.Check(r.ctx, admin, "v_get", object)
+								require.NoError(t, err)
+								require.True(t, allowed, "the existing administrator still reads the activated member")
+								allowed, err = door.Check(r.ctx, admin, "v_get", "account:"+account)
+								require.NoError(t, err)
+								require.False(t, allowed, "the existing administrator cannot read the new personal account")
 							}
 						})
 					}
