@@ -140,52 +140,96 @@ func rid11BuildRestoreEpochPlan(raw map[string][]rid09PrimaryRow, restore rid11R
 	for _, row := range restore.Selectors {
 		selector(row)
 	}
+	ownerFactScopes := map[rid03Tuple]string{}
 	for member := range bindings.Policy.Members {
 		carrier, exists := carriers[member.Binding]
 		if !exists || rid03S(carrier, "role_id") != member.Role || rid03S(carrier, "resource_type") != "account" {
 			return p, false
 		}
-		scope := rid03S(carrier, "resource_id")
-		if scope == "" {
+		account := rid03S(carrier, "resource_id")
+		if account == "" {
 			return p, false
 		}
+		scope := account
 		if globalRoles[member.Role] {
 			scope = ""
 		}
-		if member.Type == "iam.group" {
+		switch member.Type {
+		case "iam.group":
 			group, exists := groups[member.ID]
 			if !exists {
 				return p, false
 			}
-			if rid03S(group, "account_id") == "" || rid03S(group, "account_id") != rid03S(carrier, "resource_id") {
+			if rid03S(group, "account_id") != account {
 				scope = ""
 			}
-		} else if member.Type != "iam.serviceAccount" {
+		case "iam.serviceAccount":
+		case "iam.account", "iam.accessBinding", "iam.user":
+			if bindings.FirstOwnerScopes[member.Binding] != account || member.Role != domain.OwnerRoleID || rid03S(carrier, "subject_type") != "user" {
+				return p, false
+			}
+			user := rid03S(carrier, "subject_id")
+			var objectType, objectID string
+			switch member.Type {
+			case "iam.account":
+				objectType, objectID = "account", account
+			case "iam.accessBinding":
+				objectType, objectID = "iam_access_binding", member.Binding
+			case "iam.user":
+				objectType, objectID = "iam_user", user
+			}
+			tuples := bindings.Desired[member]
+			if user == "" || member.ID != objectID || len(tuples) == 0 {
+				return p, false
+			}
+			for _, tuple := range tuples {
+				ledger := rid03Ledger{Binding: member.Binding, Source: "member", MemberType: member.Type, MemberID: member.ID, Tuple: tuple}
+				if tuple.Subject != "user:"+user || tuple.Type != objectType || tuple.ID != objectID || !bindings.Policy.Ledger[ledger] {
+					return p, false
+				}
+				if bindings.Policy.DirectTuples[tuple] {
+					ownerFactScopes[tuple] = account
+				}
+			}
+		default:
 			return p, false
 		}
 		p.Binding[scope] = true
 	}
-	// Закрытый план допускает только факты IAM group/SA для субъекта user.
+	// Прямые факты IAM берутся из доказанной ведомости по объекту и субъекту.
 	// Заголовки и субъекты выдач неизменны: carriers:role и latch не растут.
 	for tuple := range bindings.Policy.DirectTuples {
 		kind, id, valid := strings.Cut(tuple.Subject, ":")
 		if !valid || kind != "user" || id == "" || strings.ContainsAny(id, "#*") {
 			return p, false
 		}
-		var object rid09PrimaryRow
+		p.Policy[tuple.Subject] = true
+		var account string
 		switch tuple.Type {
 		case "iam_group":
-			object = groups[tuple.ID]
+			account = rid03S(groups[tuple.ID], "account_id")
 		case "iam_service_account":
-			object = serviceAccounts[tuple.ID]
+			account = rid03S(serviceAccounts[tuple.ID], "account_id")
+		case "account", "iam_access_binding", "iam_user":
+			account = ownerFactScopes[tuple]
+			if account == "" {
+				return p, false
+			}
+			if tuple.Type == "iam_user" {
+				// authority_policy_keys uses the target user when the mirror
+				// has no account for this object, as in the closed BEFORE inventory.
+				if mirror, exists := raw["resource_mirror"]; !exists || len(mirror) != 0 {
+					return p, false
+				}
+				p.Policy["user:"+tuple.ID] = true
+				continue
+			}
 		default:
 			return p, false
 		}
-		account := rid03S(object, "account_id")
 		if account == "" {
 			return p, false
 		}
-		p.Policy[tuple.Subject] = true
 		p.Policy["scope:"+account] = true
 	}
 	// Эти роли и области уже материализованы в BEFORE. Отсутствие обязательного
@@ -337,4 +381,60 @@ func TestRID11RestorationEpochFootprintComesFromBeforeProducers(t *testing.T) {
 	raw["authority_policy_epoch"] = raw["authority_policy_epoch"][1:]
 	_, ok = rid11BuildRestoreEpochPlan(raw, restore, bindings)
 	require.False(t, ok, "a missing mandatory BEFORE key is not permission to create it")
+}
+
+func TestRID11RestorationEpochFirstOwnerCoordinates(t *testing.T) {
+	const account, binding, user = "acc_owner", "acb_owner", "usr_owner"
+	const subject = "user:" + user
+	for _, tc := range []struct {
+		memberType, objectType, objectID string
+		marksScope                       bool
+	}{
+		{"iam.account", "account", account, true},
+		{"iam.accessBinding", "iam_access_binding", binding, true},
+		{"iam.user", "iam_user", user, false},
+	} {
+		t.Run(tc.objectType, func(t *testing.T) {
+			row := rid11RestoreRow
+			raw := map[string][]rid09PrimaryRow{
+				"roles": {}, "projects": {}, "groups": {}, "service_accounts": {}, "resource_mirror": {},
+				"access_bindings": {row(map[string]any{
+					"id": binding, "role_id": domain.OwnerRoleID, "resource_type": "account",
+					"resource_id": account, "subject_type": "user", "subject_id": user,
+				})},
+				"authority_binding_epoch": {row(map[string]any{"scope": account, "generation": "17", "revision": 1})},
+				"authority_policy_epoch":  {row(map[string]any{"key": subject, "generation": "17", "revision": 1})},
+			}
+			policyKeys := map[string]bool{subject: true}
+			if tc.marksScope {
+				key := "scope:" + account
+				raw["authority_policy_epoch"] = append(raw["authority_policy_epoch"], row(map[string]any{"key": key, "generation": "17", "revision": 1}))
+				policyKeys[key] = true
+			}
+			member := rid03Member{Binding: binding, Role: domain.OwnerRoleID, Type: tc.memberType, ID: tc.objectID}
+			tuple := rid03Tuple{Subject: subject, Relation: "admin", Type: tc.objectType, ID: tc.objectID}
+			ledger := rid03Ledger{Binding: binding, Source: "member", MemberType: tc.memberType, MemberID: tc.objectID, Tuple: tuple}
+			bindings := rid11BindingRestorePlan{
+				FirstOwnerScopes: map[string]string{binding: account},
+				Desired:          map[rid03Member][]rid03Tuple{member: {tuple}},
+				Policy: rid03DeltaPolicy{
+					Members:      map[rid03Member]bool{member: true},
+					DirectTuples: map[rid03Tuple]bool{tuple: true},
+					Ledger:       map[rid03Ledger]bool{ledger: true},
+				},
+			}
+			p, ok := rid11BuildRestoreEpochPlan(raw, rid11RestorePlan{}, bindings)
+			require.True(t, ok)
+			require.Equal(t, policyKeys, p.Policy)
+			require.Equal(t, map[string]bool{account: true}, p.Binding)
+
+			delete(bindings.Policy.Ledger, ledger)
+			_, ok = rid11BuildRestoreEpochPlan(raw, rid11RestorePlan{}, bindings)
+			require.False(t, ok, "a direct tuple without the exact member ledger is insufficient")
+			bindings.Policy.Ledger[ledger] = true
+			bindings.FirstOwnerScopes[binding] = "acc_foreign"
+			_, ok = rid11BuildRestoreEpochPlan(raw, rid11RestorePlan{}, bindings)
+			require.False(t, ok, "another account's proof cannot authorize this scope")
+		})
+	}
 }

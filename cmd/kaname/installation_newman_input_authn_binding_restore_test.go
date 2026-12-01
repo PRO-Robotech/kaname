@@ -30,6 +30,7 @@ type rid11BindingRestorePlan struct {
 	Policy               rid03DeltaPolicy
 	Desired              map[rid03Member][]rid03Tuple
 	RetiredLegacyBinding string
+	FirstOwnerScopes     map[string]string
 }
 type rid11BindingRestoreProof struct {
 	Enabled                 bool `json:"enabled"`
@@ -414,11 +415,21 @@ func rid11RetiredLegacyHistory(a rid03NewmanSnapshot) (string, bool) {
 }
 
 func rid11BuildBindingRestore(a rid03NewmanSnapshot, facts *catalog.Facts, upper time.Time) (rid11BindingRestorePlan, bool) {
-	p := rid11BindingRestorePlan{Desired: map[rid03Member][]rid03Tuple{}, Policy: rid03DeltaPolicy{Path: "/iam/v1/accessBindings", Start: a.Whole.PrimaryFinishedAt, End: upper, Members: map[rid03Member]bool{}, Ledger: map[rid03Ledger]bool{}, Tuples: map[rid03Tuple]bool{}, DirectTuples: map[rid03Tuple]bool{}}}
+	p := rid11BindingRestorePlan{Desired: map[rid03Member][]rid03Tuple{}, FirstOwnerScopes: map[string]string{}, Policy: rid03DeltaPolicy{Path: "/iam/v1/accessBindings", Start: a.Whole.PrimaryFinishedAt, End: upper, Members: map[rid03Member]bool{}, Ledger: map[rid03Ledger]bool{}, Tuples: map[rid03Tuple]bool{}, DirectTuples: map[rid03Tuple]bool{}}}
 	// Только закрытые коды стадий; содержимое BEFORE не попадает в диагностику.
 	fail := func(reason string) (rid11BindingRestorePlan, bool) {
 		p.PremiseReason = reason
 		return p, false
+	}
+	addMaterialization := func(member rid03Member, tuples []rid03Tuple) {
+		p.Policy.Members[member] = true
+		for _, tuple := range tuples {
+			p.Policy.Ledger[rid03Ledger{member.Binding, "member", member.Type, member.ID, tuple}] = true
+			p.Policy.Tuples[tuple] = true
+			if !strings.HasPrefix(tuple.Relation, "v_") {
+				p.Policy.DirectTuples[tuple] = true
+			}
+		}
 	}
 	if facts == nil || p.Policy.Start.IsZero() || upper.Before(p.Policy.Start) {
 		return fail("budget-or-facts")
@@ -446,6 +457,23 @@ func rid11BuildBindingRestore(a rid03NewmanSnapshot, facts *catalog.Facts, upper
 	if !rid11BindingUnique(a.Raw, "access_binding_target_members") {
 		return fail("member-census")
 	}
+	accountOwners := map[string]string{}
+	for _, account := range a.Raw["accounts"] {
+		accountOwners[rid03S(account, "id")] = rid03S(account, "owner_user_id")
+	}
+	activeMemberships := map[[2]string]bool{}
+	for _, member := range a.Raw["memberships"] {
+		if rid03S(member, "state") == "ACTIVE" {
+			activeMemberships[[2]string{rid03S(member, "account_id"), rid03S(member, "user_id")}] = true
+		}
+	}
+	unconditionalFacts := map[rid03Tuple]bool{}
+	for _, fact := range a.Raw["relation_fact"] {
+		if rid03SameCell(fact, "condition_name", "") && rid03SameCell(fact, "condition_params", map[string]string{}) {
+			unconditionalFacts[rid03Tuple{rid03S(fact, "subject"), rid03S(fact, "relation"), rid03S(fact, "object_type"), rid03S(fact, "object_id")}] = true
+		}
+	}
+	materialized := map[string]bool{}
 	oldMembers := map[rid03Member]rid09PrimaryRow{}
 	for _, r := range a.Raw["access_binding_target_members"] {
 		m := rid11BindingMember(r)
@@ -458,6 +486,12 @@ func rid11BuildBindingRestore(a rid03NewmanSnapshot, facts *catalog.Facts, upper
 			return fail("member-clock")
 		}
 		oldMembers[m] = r
+		materialized[m.Binding] = true
+	}
+	for _, r := range a.Raw["access_binding_emitted_tuples"] {
+		if rid03S(r, "source") == "member" {
+			materialized[rid03S(r, "binding_id")] = true
+		}
 	}
 	for _, binding := range a.Raw["access_bindings"] {
 		id := rid03S(binding, "id")
@@ -527,16 +561,31 @@ func rid11BuildBindingRestore(a rid03NewmanSnapshot, facts *catalog.Facts, upper
 			if rid03S(subjects[0], "subject_type") != "user" {
 				return fail("subject-type")
 			}
-			if _, exists := users[rid03S(subjects[0], "subject_id")]; !exists {
+			subjectID := rid03S(subjects[0], "subject_id")
+			user, exists := users[subjectID]
+			if !exists {
 				return fail("subject-user")
 			}
-			subject := domain.FGASubjectRef("user", rid03S(subjects[0], "subject_id"))
+			subject := domain.FGASubjectRef("user", subjectID)
 			if subject == "user:" {
 				return fail("subject-reference")
 			}
 			account := rid03S(binding, "resource_id")
 			if account == "" {
 				return fail("account-reference")
+			}
+			// Первая материализация допустима для исходной канонической выдачи
+			// владельцу, у которой ещё нет ни member, ни ведомости member.
+			verifiedAt, verified := rid03Cell[time.Time](user, "email_verified_at")
+			firstOwnerMaterialization := !materialized[id] && system && roleID == domain.OwnerRoleID &&
+				rid03SameCell(binding, "deletion_protection", true) && accountOwners[account] == subjectID &&
+				rid03S(binding, "granted_by_user_id") == "system" &&
+				activeMemberships[[2]string{account, subjectID}] && rid03S(user, "invite_status") == "ACTIVE" &&
+				verified && !verifiedAt.IsZero() &&
+				unconditionalFacts[rid03Tuple{subject, "owner", "account", account}] &&
+				unconditionalFacts[rid03Tuple{"account:" + account, "account", "iam_access_binding", id}]
+			if firstOwnerMaterialization {
+				p.FirstOwnerScopes[id] = account
 			}
 			for _, o := range objects {
 				if o.Account != account || !rid03Has(sel.ObjectTypes, o.Type) {
@@ -557,23 +606,18 @@ func rid11BuildBindingRestore(a rid03NewmanSnapshot, facts *catalog.Facts, upper
 					}
 					continue
 				}
-				// Холодная поставка создаёт новые SA/группы; иной пропуск требует отдельного объяснения.
-				if o.Type != "iam.serviceAccount" && o.Type != "iam.group" {
+				// Для уже сведённой выдачи холодная поставка добавляет только SA и группы.
+				ownerObject := firstOwnerMaterialization && (o.Type == "iam.account" && o.ID == account ||
+					o.Type == "iam.user" && o.ID == subjectID || o.Type == "iam.accessBinding" && o.ID == id)
+				if !ownerObject && o.Type != "iam.serviceAccount" && o.Type != "iam.group" {
 					return fail("missing-object-type")
 				}
-				p.Policy.Members[m] = true
-				for _, tuple := range tuples {
-					p.Policy.Ledger[rid03Ledger{id, "member", o.Type, o.ID, tuple}] = true
-					p.Policy.Tuples[tuple] = true
-					if !strings.HasPrefix(tuple.Relation, "v_") {
-						p.Policy.DirectTuples[tuple] = true
-					}
-				}
+				addMaterialization(m, tuples)
 			}
-			// Scope-self уже существовал до First. Его появление или изменение здесь запрещено.
 			sm := rid03Member{id, roleID, "scope_self", "iam.account", account}
 			old, exists := oldMembers[sm]
-			if !exists || rid03S(old, "verification_status") != "ACTIVE" || !rid03SameCell(old, "live", true) {
+			if (exists && (rid03S(old, "verification_status") != "ACTIVE" || !rid03SameCell(old, "live", true))) ||
+				(!exists && !firstOwnerMaterialization) {
 				return fail("scope-self-member")
 			}
 			scopeVerbs := facts.VerbsOfType("account")
@@ -597,6 +641,9 @@ func rid11BuildBindingRestore(a rid03NewmanSnapshot, facts *catalog.Facts, upper
 				return fail("scope-self-tuples")
 			}
 			p.Desired[sm] = scopeTuples
+			if !exists {
+				addMaterialization(sm, scopeTuples)
+			}
 		}
 	}
 	// Прежний ACTIVE-состав также должен быть желаемым: иначе неизменность
