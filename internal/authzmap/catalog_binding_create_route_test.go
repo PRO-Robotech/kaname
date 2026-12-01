@@ -202,7 +202,11 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 				if objectGrant != nil && errors.Is(err, kaname.ErrCapturedProducerInsufficient) { return iamerr.ErrPermissionDenied }
 				return err
 			}
-			if checkOnly { return w.Rollback(ctx) }
+			if checkOnly {
+				rollback := w.Rollback(ctx)
+				if rollback == pgx.ErrTxClosed { return rollback }
+				return preparedEntryFailure(nil, rollback)
+			}
 			return w.Commit(ctx)
 		`)},
 		{bindingCreatePolicySource, "", "NewFullBindingCreationGrantPlan", "FULL executable gate construction", bindingCreateOrdered(`
