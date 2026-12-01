@@ -778,7 +778,6 @@ migration_heavy = [
     "TestIntegration_LoginMethodBelongsToAPersonAndLeavesWithHim",
     "TestIntegration_SecondMembershipOfAPersonWhoNeverLoggedInStaysPending",
     "TestIntegration_ThePendingMembershipPredicateCanSeeAViolation",
-    "TestA197_06_ExistingWindowsAreCarriedOverWithoutReset",
     "TestAccessBindingPairInSet_ConcurrentPairMoveAndRowRemovalKeepThePairInTheSet",
     "TestAccessBindingPairInSet_InsertWithAForeignPairIsRefusedAtCommit",
     "TestAccessBindingPairInSet_PairMovesOnlyInsideTheSet",
@@ -815,7 +814,6 @@ migration_heavy = [
     "TestIntegration_UnknownDottedTypeIsRefusedByTheSchemaNotMeasuredQuietly",
     "TestLimitDropRefusal_EmptyTableIsNotRefused",
     "TestLimitDropRefusal_NamesTheExportProcedureBeforeDestruction",
-    "TestMRW18_DeliveryStillJoiningTheRetiredGroupGetsANamedRefusal",
     "TestObjectProjectBindingDown_ConcurrentWriter",
     "TestRegistrationCatalogFence_DifferentTypesAndInvalidSecondCall",
     "TestRegistrationCatalogFence_DownUpAndFullXid",
@@ -826,7 +824,6 @@ migration_heavy = [
     "TestRegistrationCatalogWitness_IdentityAndCardinality",
     "TestRegistrationCatalogWitness_MetadataCannotGrantAuthority",
     "TestRegistrationCatalogWitness_RejectsWrongKeyAndTruncate",
-    "TestRegistrationLineages_ProductMigratorReconcilesBothHistories",
     "TestRegistrationRawUpdateVersusFirstBinding",
     "TestRegistrationRepeatableRead_CatalogGateHasNoSemanticEffects",
     "TestRegistrationRepeatableRead_EdgeAfterBinding",
@@ -875,6 +872,15 @@ migration_additional = [
     "TestRoleRightsStayNamed_ESC32_ForeignAccountGroupMemberSurvivesTheRollForward",
     "TestTokenFamilySchema_KN_FRV_07_TheBaseAcceptsTheVocabularyAndRefusesTheRest",
 ]
+# CI 46643812721, артефакт 15489091282: шард 3 за 1334.85 с прошёл
+# 57 TOP и исчерпал 25 минут на истории регистрации. Две завершённые пробы
+# ниже заняли 138.75 с. Шард 16 завершил часть PG за 631.792 с и получает
+# эти три TOP отдельным вызовом с прежним пределом на пакет.
+migration_history = [
+    "TestA197_06_ExistingWindowsAreCarriedOverWithoutReset",
+    "TestMRW18_DeliveryStillJoiningTheRetiredGroupGetsANamedRefusal",
+    "TestRegistrationLineages_ProductMigratorReconcilesBothHistories",
+]
 migrator_cli_history = [
     "TestRegistrationMigrator_AccountWriterHistoryIsIrreversible",
     "TestRegistrationMigrator_ChangedValidatorStillRefusesReconciliation",
@@ -896,7 +902,7 @@ def pattern(names):
 for groups in (
     (ab_core, ab_named_rights, ab_fb21, ab_delegations, ab_clock_plans_and_creator),
     (pg_heavy, pg_expiry, pg_long_tail, pg_additional),
-    (migration_heavy, migration_additional),
+    (migration_heavy, migration_additional, migration_history),
 ):
     union = [name for group in groups for name in group]
     if len(union) != len(set(union)):
@@ -908,7 +914,8 @@ pg_additional_filter = pattern(pg_additional)
 pg_union = pattern(pg_heavy + pg_expiry + pg_long_tail + pg_additional)
 migration_filter = pattern(migration_heavy)
 migration_additional_filter = pattern(migration_additional)
-migration_union = pattern(migration_heavy + migration_additional)
+migration_history_filter = pattern(migration_history)
+migration_union = pattern(migration_heavy + migration_additional + migration_history)
 migrator_cli_history_filter = pattern(migrator_cli_history)
 # Плановые резервы LPT ниже не являются временем успешного прогона частей.
 # c39: AB core1139.09 с завершился RED; FB21 package819.668 с PASS.
@@ -949,6 +956,7 @@ parts = {
 loads = {index: 0 for index in shards}
 for index, (_, _, _, reserve) in parts.items():
     loads[index] = reserve
+loads[pg_additional_shard] += 450  # Плановый резерв отдельного вызова migrations.
 # Ведомость владельцев сохраняет исторический вес пакета; для специальных
 # частей LPT использует только резервы выше, а не повторно этот полный вес.
 owners = [
@@ -967,6 +975,8 @@ for package in sorted(set(selected) - partitioned, key=lambda p: (-weights.get(p
     loads[index] += weight
 rows = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 rows += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
+migration_history_unit = (pg_additional_shard, migration, "run", migration_history_filter)
+rows.append(migration_history_unit)
 # Независимая проверка матрицы: владельцы и единицы исполнения различаются.
 if collections.Counter(package for _, _, package in owners) != collections.Counter(selected):
     raise SystemExit("потерян или повторён владелец пакета")
@@ -979,19 +989,22 @@ if any(index not in shards for index, _, _ in owners):
     raise SystemExit("неизвестный шард владельца")
 expected = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 expected += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
-if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 12:
+expected.append(migration_history_unit)
+if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 13:
     raise SystemExit("потеря, повтор или чужой фильтр единицы исполнения")
 migration_units = [row for row in rows if row[0] in migration_shards or row[1] == migration]
 if collections.Counter(migration_units) != collections.Counter([
     (2, migration, "run", migration_filter),
     (12, migration, "skip", migration_union),
     (16, migration, "run", migration_additional_filter),
+    migration_history_unit,
 ]):
-    raise SystemExit("migrations требует три отдельных шарда с точными частями и их дополнением")
+    raise SystemExit("migrations требует три точные части и их дополнение")
 if [row for row in rows if row[0] == pg_additional_shard] != [
     (pg_additional_shard, pg, "run", pg_additional_filter),
+    migration_history_unit,
 ]:
-    raise SystemExit("дополнительная часть PG требует отдельный шард с точным выбором")
+    raise SystemExit("дополнительный шард PG требует точные части PG и migrations")
 if [row for row in rows if row[0] == ab_clock_plans_and_creator_shard] != [
     (ab_clock_plans_and_creator_shard, ab, "run", ab_clock_plans_and_creator_filter),
 ]:
@@ -1290,9 +1303,15 @@ if [ -n "$partition_mode" ]; then
     fi
 fi
 if [ -n "$partition_units_file" ]; then
+    part=0
     while IFS=$'\t' read -r index package mode regex; do
         part_rc=0
-        run_tests "$package" "$mode" "go-test-partition-$index" "$regex" "$package" || part_rc=$?
+        label="go-test-partition-$index"
+        if [ "$part" -gt 0 ]; then
+            label="$label-${package##*/}"
+        fi
+        run_tests "$package" "$mode" "$label" "$regex" "$package" || part_rc=$?
+        part=$((part + 1))
         if [ "$result" -eq 0 ] || { [ "$result_red" -eq 0 ] && [ "$command_red" -eq 1 ]; }; then
             result="$part_rc"
             result_red="$command_red"
