@@ -20,7 +20,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -48,7 +47,7 @@ func TestUserAccessLabelsRecipientReadsTwoNativeReplicas(t *testing.T) {
 		boundedPostgres: true,
 		operatorOnly:    true,
 	})
-	ctx, pool := f.given.ctx, f.given.pool
+	ctx := f.given.ctx
 	s := nativeUserLabelScene{world: f, target: string(f.given.user)}
 	loses := newNativeUserLabelReader(t, f, "user-label-loses")
 	retains := newNativeUserLabelReader(t, f, "user-label-retains")
@@ -71,86 +70,34 @@ func TestUserAccessLabelsRecipientReadsTwoNativeReplicas(t *testing.T) {
 	f.renewOperator(t, ctx)
 
 	s.patch(t, a, b, "internal")
-	s.check(t, b, loses, "before grants", false, false)
-	s.check(t, b, retains, "before grants", false, false)
+	s.check(t, ctx, b, loses, "before grants", false, false, time.Time{})
+	s.check(t, ctx, b, retains, "before grants", false, false, time.Time{})
 	both := []nativeUserLabelReader{loses, retains}
 	losing := s.grant(t, a, b, "user_label_selector", both, map[string]string{"classification": "internal"}, s.target)
 	controls := s.grant(t, a, b, "user_label_controls", both, nil, s.first, s.last)
 	keeping := s.grant(t, a, b, "user_label_independent", []nativeUserLabelReader{retains}, nil, s.target)
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		var selectorHolders, controlHolders, independentHolders int
-		err := pool.QueryRow(ctx, `SELECT
- count(DISTINCT (e.member_object_id,e.fga_user)) FILTER (WHERE e.binding_id=$1 AND e.member_object_id=$4),
- count(DISTINCT (e.member_object_id,e.fga_user)) FILTER (WHERE e.binding_id=$2 AND e.member_object_id=ANY($5::text[])),
- count(DISTINCT (e.member_object_id,e.fga_user)) FILTER (WHERE e.binding_id=$3 AND e.member_object_id=$4 AND e.fga_user=$6)
- FROM ONLY kaname.access_binding_emitted_tuples e
- WHERE e.source='member' AND e.member_object_type='iam.user' AND e.relation='v_get'
-  AND e.binding_id=ANY($7::text[]) AND e.fga_user=ANY($8::text[])
-  AND e.object='iam_user:'||e.member_object_id`, losing, controls, keeping, s.target, []string{s.first, s.last},
-			"user:"+retains.id, []string{losing, controls, keeping}, []string{"user:" + loses.id, "user:" + retains.id}).
-			Scan(&selectorHolders, &controlHolders, &independentHolders)
-		assert.NoError(c, err)
-		assert.Equal(c, 2, selectorHolders)
-		assert.Equal(c, 4, controlHolders)
-		assert.Equal(c, 1, independentHolders)
-	}, 45*time.Second, 50*time.Millisecond, "the two target holders and the control grants must materialize")
-
 	beforeLoses := []string{s.first, s.target, s.last, loses.id}
 	beforeRetains := []string{s.first, s.target, s.last, retains.id}
-	s.check(t, b, loses, "before revoke", true, false)
-	s.check(t, b, retains, "before revoke", true, false)
-	oldLoses := s.list(t, b, loses, "before revoke", "", beforeLoses, false)
-	oldRetains := s.list(t, b, retains, "before revoke", "", beforeRetains, false)
-	require.NotEmpty(t, oldLoses)
-	require.NotEmpty(t, oldRetains)
-	s.list(t, b, loses, "original continuation before revoke", oldLoses, beforeLoses[1:], false)
-	s.list(t, b, retains, "original continuation before revoke", oldRetains, beforeRetains[1:], false)
-
-	s.patch(t, b, a, "public")
-	acknowledged := time.Now()
 	afterLoses := []string{s.first, s.last, loses.id}
-	s.list(t, a, loses, "acknowledged revoke with original continuation", oldLoses, afterLoses[1:], true)
-	s.check(t, a, loses, "acknowledged revoke", false, true)
-	s.list(t, a, loses, "acknowledged revoke from first page", "", afterLoses, true)
-	s.check(t, a, retains, "acknowledged revoke", true, false)
-	s.list(t, a, retains, "acknowledged revoke with surviving holder", oldRetains, beforeRetains[1:], false)
-	s.list(t, a, retains, "acknowledged revoke from first page", "", beforeRetains, false)
-
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		var converged bool
-		err := pool.QueryRow(ctx, `SELECT
- NOT EXISTS(SELECT FROM ONLY kaname.authority_access_label_dirty_root WHERE root_type='iam.user' AND root_id=$1)
- AND NOT EXISTS(SELECT FROM ONLY kaname.access_binding_emitted_tuples WHERE binding_id=$2
-  AND member_object_type='iam.user' AND member_object_id=$1)
- AND NOT EXISTS(SELECT FROM ONLY kaname.relation_fact WHERE object_type='iam_user' AND object_id=$1
-  AND subject=$4 AND relation IN ('viewer','v_get','v_list'))
- AND EXISTS(SELECT FROM ONLY kaname.access_binding_emitted_tuples WHERE binding_id=$3
-  AND member_object_type='iam.user' AND member_object_id=$1 AND relation='v_get' AND fga_user=$5)
- AND EXISTS(SELECT FROM ONLY kaname.relation_fact WHERE object_type='iam_user' AND object_id=$1
-  AND subject=$5 AND relation='viewer')`,
-			s.target, losing, keeping, "user:"+loses.id, "user:"+retains.id).Scan(&converged)
-		assert.NoError(c, err)
-		assert.True(c, converged)
-	}, 45*time.Second, 50*time.Millisecond, "reconcile must remove the lost holder and keep the independent one")
-
-	for _, replica := range replicas {
-		s.check(t, replica, loses, "converged", false, false)
-		s.check(t, replica, retains, "converged", true, false)
-		s.list(t, replica, loses, "converged", "", afterLoses, false)
-		s.list(t, replica, loses, "converged from original continuation", oldLoses, afterLoses[1:], false)
-		s.list(t, replica, retains, "converged", "", beforeRetains, false)
-		s.list(t, replica, retains, "converged from original continuation", oldRetains, beforeRetains[1:], false)
-		replica.assertContinuing(t)
+	revocation := nativeUserLabelRevocation{
+		loses: loses, retains: retains, selectorBinding: losing, controlBinding: controls, independentBinding: keeping,
+		beforeLoses: beforeLoses, beforeRetains: beforeRetains, afterLoses: afterLoses,
 	}
+	first := s.revoke(t, b, a, revocation)
+	s.patch(t, b, a, "internal")
+	second := s.revoke(t, a, b, revocation)
+	require.NotEqual(t, first.Generation, second.Generation)
+
 	rid08Write(t, f.session.Root, "access-label-user-recipient-observations", map[string]any{
 		"schema_version": 1, "scenario": "user-access-label-recipient-reads",
 		"binary_sha256": f.session.BinarySHA256, "migrator_sha256": nativeAccessLabelDigest(t, os.Getenv("KANAME_RID_MIGRATOR")),
 		"replicas":  []nativeAccessLabelReplicaObservation{a.observation(t), b.observation(t)},
-		"page_size": 1, "revoke_acknowledged_at": acknowledged.UTC(),
+		"page_size": 1, "revoke_acknowledged_at": first.AcknowledgedAt,
 		"losing_reader_before_ids": beforeLoses, "losing_reader_after_ids": afterLoses,
 		"surviving_reader_before_and_after_ids":            beforeRetains,
 		"original_continuations_verified_on_both_replicas": true,
-		"reconciler_barrier":                               false,
+		"reconciler_barrier":                               true,
+		"held_revocations":                                 []nativeUserLabelRevocationObservation{first, second},
 	})
 }
 
@@ -249,6 +196,12 @@ func (s nativeUserLabelScene) mutate(t *testing.T, writer, observer *nativeAcces
 	t.Helper()
 	ctx, cancel := context.WithTimeout(s.world.given.ctx, 30*time.Second)
 	defer cancel()
+	op := s.submitMutation(t, ctx, writer, method, path, body)
+	return s.awaitMutation(t, ctx, observer, method+" "+path, op)
+}
+
+func (s nativeUserLabelScene) submitMutation(t *testing.T, ctx context.Context, writer *nativeAccessLabelReplica, method, path string, body any) installruntime.Operation {
+	t.Helper()
 	bearer := s.world.operator.Bearer()
 	var reply struct {
 		installruntime.Operation
@@ -258,21 +211,35 @@ func (s nativeUserLabelScene) mutate(t *testing.T, writer, observer *nativeAcces
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, code, "%s %s via %s, gRPC %d", method, path, writer.name, reply.Code)
 	require.NotEmpty(t, reply.ID)
-	op, err := observer.wire.AwaitOperation(ctx, bearer, installruntime.Operation{ID: reply.ID})
+	return reply.Operation
+}
+
+func (s nativeUserLabelScene) awaitMutation(t *testing.T, ctx context.Context, observer *nativeAccessLabelReplica, stage string, pending installruntime.Operation) installruntime.Operation {
+	t.Helper()
+	op, err := observer.wire.AwaitOperation(ctx, s.world.operator.Bearer(), installruntime.Operation{ID: pending.ID})
 	if err != nil && op.Error != nil {
-		recordNativeAccessLabelMutationFailure(t, s.world, method+" "+path, op.ID)
+		recordNativeAccessLabelMutationFailure(t, s.world, stage, op.ID)
 	}
-	require.NoError(t, err, "%s %s Operation via %s", method, path, observer.name)
+	require.NoError(t, err, "%s Operation via %s", stage, observer.name)
 	require.True(t, op.Done)
 	return op
 }
 
 func (s nativeUserLabelScene) patch(t *testing.T, writer, observer *nativeAccessLabelReplica, value string) {
 	t.Helper()
-	path := "/iam/v1/users/" + url.PathEscape(s.target)
-	op := s.mutate(t, writer, observer, http.MethodPatch, path, map[string]any{
+	path, body := s.labelPatchRequest(value)
+	op := s.mutate(t, writer, observer, http.MethodPatch, path, body)
+	s.requirePatchResult(t, op, value)
+}
+
+func (s nativeUserLabelScene) labelPatchRequest(value string) (string, map[string]any) {
+	return "/iam/v1/users/" + url.PathEscape(s.target), map[string]any{
 		"userId": s.target, "updateMask": "accessLabels", "accessLabels": map[string]string{"classification": value},
-	})
+	}
+}
+
+func (s nativeUserLabelScene) requirePatchResult(t *testing.T, op installruntime.Operation, value string) {
+	t.Helper()
 	var response, metadata anypb.Any
 	require.NoError(t, protojson.Unmarshal(op.Response, &response))
 	require.NoError(t, protojson.Unmarshal(op.Metadata, &metadata))
@@ -321,8 +288,9 @@ func (s nativeUserLabelScene) grant(t *testing.T, a, b *nativeAccessLabelReplica
 	return binding.ID
 }
 
-func (s nativeUserLabelScene) check(t *testing.T, replica *nativeAccessLabelReplica, reader nativeUserLabelReader, stage string, allowed, pending bool) {
+func (s nativeUserLabelScene) check(t *testing.T, ctx context.Context, replica *nativeAccessLabelReplica, reader nativeUserLabelReader, stage string, allowed, pending bool, acknowledged time.Time) []nativeUserLabelCheck {
 	t.Helper()
+	var checks []nativeUserLabelCheck
 	for _, probe := range []struct{ action, relation string }{
 		{"iam.users.get", ""},
 		{"iam.users.get", "v_get"},
@@ -338,8 +306,11 @@ func (s nativeUserLabelScene) check(t *testing.T, replica *nativeAccessLabelRepl
 			Allowed bool `json:"allowed"`
 			Code    int  `json:"code"`
 		}
-		code, err := replica.wire.JSON(s.world.given.ctx, http.MethodPost, "/iam/v1/authorize:check", reader.bearer, body, &result)
+		started := time.Now()
+		code, err := replica.wire.JSON(ctx, http.MethodPost, "/iam/v1/authorize:check", reader.bearer, body, &result)
+		elapsed := measureAccessLabelRead(started, time.Now(), acknowledged)
 		require.NoError(t, err, "%s %s %v", stage, replica.name, probe)
+		checks = append(checks, nativeUserLabelCheck{Action: probe.action, Relation: probe.relation, Status: code, Allowed: result.Allowed, Time: elapsed})
 		if pending && code == http.StatusServiceUnavailable {
 			require.Equal(t, int(codes.Unavailable), result.Code)
 			require.False(t, result.Allowed)
@@ -351,10 +322,13 @@ func (s nativeUserLabelScene) check(t *testing.T, replica *nativeAccessLabelRepl
 		t.Logf("USER_LABEL_CHECK stage=%q replica=%s reader=%s action=%s relation=%q http=%d allowed=%t",
 			stage, replica.name, reader.name, probe.action, probe.relation, code, result.Allowed)
 	}
+	return checks
 }
 
-func (s nativeUserLabelScene) list(t *testing.T, replica *nativeAccessLabelReplica, reader nativeUserLabelReader, stage, token string, want []string, pending bool) string {
+func (s nativeUserLabelScene) list(t *testing.T, ctx context.Context, replica *nativeAccessLabelReplica, reader nativeUserLabelReader, stage, token string, want []string, pending bool, acknowledged time.Time) (string, nativeAccessLabelList) {
 	t.Helper()
+	started := time.Now()
+	var observed nativeAccessLabelList
 	query := url.Values{"accountId": {s.world.tenantID}, "pageSize": {"1"}}
 	seen := map[string]bool{token: true}
 	var firstToken string
@@ -370,29 +344,35 @@ func (s nativeUserLabelScene) list(t *testing.T, replica *nativeAccessLabelRepli
 			Next string `json:"nextPageToken"`
 			Code int    `json:"code"`
 		}
-		code, err := replica.wire.JSON(s.world.given.ctx, http.MethodGet, "/iam/v1/users?"+query.Encode(), reader.bearer, nil, &response)
+		code, err := replica.wire.JSON(ctx, http.MethodGet, "/iam/v1/users?"+query.Encode(), reader.bearer, nil, &response)
 		require.NoError(t, err, "%s %s User.List", stage, replica.name)
+		current := nativeAccessLabelListPage{Status: code, Rows: len(response.Users)}
 		if pending && code == http.StatusServiceUnavailable {
 			require.Equal(t, int(codes.Unavailable), response.Code)
 			require.Empty(t, response.Users)
 			require.Empty(t, response.Next)
 			t.Logf("USER_LABEL_LIST stage=%q replica=%s reader=%s pages=%d rows=%d http=%d", stage, replica.name, reader.name, page, read, code)
-			return firstToken
+			observed.Pages = append(observed.Pages, current)
+			observed.Time = measureAccessLabelRead(started, time.Now(), acknowledged)
+			return firstToken, observed
 		}
 		require.Equal(t, http.StatusOK, code, "%s %s User.List, gRPC %d", stage, replica.name, response.Code)
 		require.LessOrEqual(t, len(response.Users), 1, "%s User.List exceeded pageSize=1", stage)
 		for _, user := range response.Users {
 			require.Less(t, read, len(want), "%s User.List returned an unexpected User", stage)
 			require.Equal(t, want[read], user.ID, "%s User.List authorization and cursor order", stage)
+			current.TargetPresent = current.TargetPresent || user.ID == s.target
 			read++
 		}
+		observed.Pages = append(observed.Pages, current)
 		if page == 1 {
 			firstToken = response.Next
 		}
 		if response.Next == "" {
 			require.Equal(t, len(want), read, "%s %s User.List ended early", stage, replica.name)
 			t.Logf("USER_LABEL_LIST stage=%q replica=%s reader=%s pages=%d rows=%d http=%d", stage, replica.name, reader.name, page, read, code)
-			return firstToken
+			observed.Time = measureAccessLabelRead(started, time.Now(), acknowledged)
+			return firstToken, observed
 		}
 		require.Len(t, response.Users, 1, "%s User.List token after an empty page", stage)
 		require.False(t, seen[response.Next], "%s User.List repeated a continuation token", stage)
