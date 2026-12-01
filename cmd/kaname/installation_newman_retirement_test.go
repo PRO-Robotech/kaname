@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 var rid04NewmanActors = map[string]string{
@@ -193,14 +196,72 @@ func (p *rid04PublicContext) restoredGrant(t *testing.T, w *ridLifecycleWorld) {
 	rid04RequireOldActive(t, w, s, p.oldGrant)
 	p.actionPair(t, w, "RESTORED-GRANT", false, true)
 }
-func (p *rid04PublicContext) beforeReapply(t *testing.T, w *ridLifecycleWorld) {
+func (p *rid04PublicContext) beforeReapply(t *testing.T, w *ridLifecycleWorld, grant *iamv1.AccessBinding) {
 	if p == nil {
 		return
 	}
+	t.Helper()
+	history := w.f.session.History
+	require.NotEmpty(t, history, "RID04 reapply requires an owned live serve")
+	rid04AwaitReapplyConvergence(t, w.f.given.ctx, history[len(history)-1], "before reapply")
+	ridAwaitRegistryGrantMaterialized(t, w, grant)
+	rid04AwaitGrantObjectMaterialized(t, w, grant.GetId())
 	before := rid03StableNewmanSnapshot(t, w)
 	rid04RequireAuthority(t, w, before, true)
 	p.beforeApply = &before
 }
+
+func rid04AwaitReapplyConvergence(t *testing.T, ctx context.Context, process *installruntime.Process, phase string) {
+	t.Helper()
+	ready, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	require.NoError(t, process.AwaitReady(ready, func(ctx context.Context) error {
+		if err := ridCatalogRoleProjectionsReady(process.StdoutPath); err != nil {
+			return err
+		}
+		return rid01BindingConvergenceReady(ctx, process.StdoutPath)
+	}), "RID04 must observe the current serve complete its role projections and binding convergence %s", phase)
+}
+
+// Create can return while its detached pass still materializes owner access
+// to the new binding object. Observe that separate effect before the snapshot.
+func rid04AwaitGrantObjectMaterialized(t *testing.T, w *ridLifecycleWorld, grantID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var materialized bool
+		require.NoError(t, w.f.given.pool.QueryRow(ctx, `SELECT
+			EXISTS (SELECT FROM ONLY kaname.resource_reconcile_outbox q
+				WHERE q.object_type='iam.accessBinding' AND q.object_id=$1
+				  AND q.event_type='mirror.upsert' AND q.sent_at IS NOT NULL)
+			AND EXISTS (
+				SELECT FROM ONLY kaname.access_bindings b
+				JOIN ONLY kaname.access_binding_target_members m ON m.binding_id=b.id AND m.role_id=b.role_id
+				JOIN ONLY kaname.access_binding_emitted_tuples e
+				  ON e.binding_id=m.binding_id AND e.member_object_type=m.object_type AND e.member_object_id=m.object_id
+				JOIN ONLY kaname.relation_fact f
+				  ON f.object_type='iam_access_binding' AND f.object_id=m.object_id
+				  AND f.subject=e.fga_user AND f.relation=e.relation
+				  AND f.condition_name='' AND f.condition_params='{}'::jsonb
+				WHERE b.role_id=$2 AND b.status='ACTIVE' AND b.resource_type='account' AND b.resource_id=$3
+				  AND m.object_type='iam.accessBinding' AND m.object_id=$1 AND m.live AND m.verification_status='ACTIVE'
+				  AND e.source='member' AND e.fga_user=$4 AND e.relation='admin' AND e.object='iam_access_binding:'||$1
+			)`, grantID, domain.OwnerRoleID, w.f.tenantID, "user:"+w.f.operator.UserID()).Scan(&materialized),
+			"read the owner materialization of the restored grant on primary")
+		if materialized {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("RID04 owner materialization of the restored grant must finish before the primary snapshot")
+		case <-ticker.C:
+		}
+	}
+}
+
 func (p *rid04PublicContext) afterReapply(t *testing.T, w *ridLifecycleWorld) {
 	if p == nil {
 		return
@@ -385,6 +446,56 @@ func (p *rid04PublicContext) read(t *testing.T, w *ridLifecycleWorld, suffix str
 		require.True(t, receipt.OK)
 	}()
 }
+func rid04AwaitRestoredActionGrant(t *testing.T, w *ridLifecycleWorld, e rid04NewmanExpectation, before, observed rid03NewmanSnapshot) {
+	t.Helper()
+	old := rid03ProjectionRows(t, before.Projection.Bindings)
+	current := rid03ProjectionRows(t, observed.Projection.Bindings)
+	require.Len(t, current, len(old)+1)
+	var added map[string]any
+	for id, row := range current {
+		if old[id] == nil {
+			require.Nil(t, added, "the restored action adds exactly one binding")
+			added = row
+		}
+	}
+	require.NotNil(t, added)
+	raw, err := json.Marshal(added)
+	require.NoError(t, err)
+	var grant iamv1.AccessBinding
+	require.NoError(t, protojson.Unmarshal(raw, &grant))
+	w.requireGrantRequest(t, rid03BindingRequest(t, e.Request), &grant)
+	require.Equal(t, e.InstallationGD, grant.GetDelegationId())
+	require.Equal(t, iamv1.AccessBinding_ACTIVE, grant.GetStatus())
+	ridAwaitRegistryGrantMaterialized(t, w, &grant)
+	rid04AwaitGrantObjectMaterialized(t, w, grant.GetId())
+}
+
+func rid04RestoredActionSnapshot(t *testing.T, w *ridLifecycleWorld) rid03NewmanSnapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
+	defer cancel()
+	var previous *rid03NewmanSnapshot
+	for {
+		snapshot, composed := rid03CaptureNewmanSnapshot(t, ctx, w.f)
+		if composed && rid03MaterializationReady(snapshot) {
+			if previous != nil && rid03SnapshotEqual(*previous, snapshot) {
+				require.NoError(t, ctx.Err())
+				return snapshot
+			}
+			previous = &snapshot
+		} else {
+			previous = nil
+		}
+		// Acknowledge one event-drain poll interval of unchanged primary state
+		// after both grant effects are present, before any VERIFY request.
+		select {
+		case <-ctx.Done():
+			t.Fatal("fixture NOT_ACCEPTED: restored grant primary history did not settle before VERIFY")
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func (p *rid04PublicContext) actionPair(t *testing.T, w *ridLifecycleWorld, scenario string, denied, authority bool) {
 	t.Helper()
 	// Настоящий штатный удостоверяющий материал I захватывается неизменным допуском FD5. Материал C
@@ -405,6 +516,12 @@ func (p *rid04PublicContext) actionPair(t *testing.T, w *ridLifecycleWorld, scen
 	func() {
 		defer func() {
 			after = rid03StableNewmanSnapshot(t, w)
+			if !denied && receipt.OK {
+				// Include both of Create's materialization effects in the closed ACT audit.
+				// VERIFY reuses this audited snapshot as its only read baseline.
+				rid04AwaitRestoredActionGrant(t, w, e, before, after)
+				after = rid04RestoredActionSnapshot(t, w)
+			}
 			if denied && !rid03SnapshotEqual(before, after) {
 				rid04LogReadOnlyDiff(t, scenario+"-ACT", before, after)
 			}

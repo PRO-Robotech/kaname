@@ -503,12 +503,12 @@ func ridNativeNoRevokeOverlapTwin(t *testing.T) {
 	rid03BothModes(t, false, func(t *testing.T, w *ridLifecycleWorld) {
 		public := rid06PublicConsumer(t, w, "twin")
 		g := rid06Grant(t, w)
-		rid06AwaitTwinGrantMaterialized(t, w, g)
+		ridAwaitRegistryGrantMaterialized(t, w, g)
 		rid06OverlapObserved(t, w, g, false, public)
 	})
 }
 
-func rid06AwaitTwinGrantMaterialized(t *testing.T, w *ridLifecycleWorld, g *iamv1.AccessBinding) {
+func ridAwaitRegistryGrantMaterialized(t *testing.T, w *ridLifecycleWorld, g *iamv1.AccessBinding) {
 	t.Helper()
 	require.Len(t, g.GetSubjects(), 1)
 	require.Equal(t, iamv1.SubjectType_SUBJECT_TYPE_SERVICE_ACCOUNT, g.GetSubjects()[0].GetType())
@@ -541,13 +541,13 @@ func rid06AwaitTwinGrantMaterialized(t *testing.T, w *ridLifecycleWorld, g *iamv
 			  AND emitted.object=target.model_type||':'||target.id
 		)) AND NOT EXISTS (SELECT FROM ONLY kaname.resource_reconcile_outbox WHERE sent_at IS NULL)`,
 			g.GetId(), g.GetRoleId(), "service_account:"+g.GetSubjects()[0].GetId(), w.object, w.repository).Scan(&materialized)
-		require.NoError(t, err, "read no-revoke twin materialization on primary")
+		require.NoError(t, err, "read Registry grant materialization on primary")
 		if materialized {
 			return
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("no-revoke twin grant and Registry descendants must materialize before startup snapshot")
+			t.Fatal("Registry grant and descendants must materialize before startup snapshot")
 		case <-ticker.C:
 		}
 	}
