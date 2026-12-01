@@ -42,10 +42,30 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 			if svcs != nil && svcs.accessBindingHandler != nil {
 				iamv1.RegisterAccessBindingServiceServer(srv, svcs.accessBindingHandler)
 			}`)},
-		{"cmd/kaname/serve.go", "", "runServe", "Gen1 startup", bindingCreateOrdered(`
+		{"cmd/kaname/serve.go", "", "runServe", "Gen1 protected startup", bindingCreateOrdered(`
 			if err := wireGen1BindingCreation(ctx, svcs.accessBindingHandler, enrolledBindingMetadata); err != nil {
 				return startupFailureAt(err)
 			}`)},
+		{"cmd/kaname/serve.go", "", "runServe", "Gen1 ordinary startup", func(body []ast.Stmt) bool {
+			const install = `
+				bindingDecisions, bindingErr := kanamepg.NewGrantPolicyWriters(ctx, kanameRepo, stagedCredentialBundle)
+				if bindingErr != nil {
+					return startupFailureAt(fmt.Errorf("binding create authority participant: %w", bindingErr))
+				}
+				svcs.accessBindingHandler.WithBindingCreateDecisions(bindingDecisions)
+			`
+			for _, stmt := range body {
+				if branch, ok := stmt.(*ast.IfStmt); ok &&
+					bindingCreateIf(branch, "cfg.AuthorityProtocol.Participant() && fullStartup == nil") &&
+					bindingCreatePrefix(branch.Body.List, install) {
+					return true
+				}
+				if _, terminal := stmt.(*ast.ReturnStmt); terminal {
+					return false
+				}
+			}
+			return false
+		}},
 		{"cmd/kaname/serve.go", "", "runServe", "FULL startup", func(body []ast.Stmt) bool {
 			want := bindingCreateOrdered(`
 				participants, composeErr := wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool, roleDependencies...)
@@ -88,9 +108,12 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 			if err != nil { return nil, err }
 			return shared.OperationToProto(op), nil
 		`)},
-		{bindingCreateApp + "binding_decision.go", "Handler", "WithBindingDecisions", "FULL handler runner", bindingCreateOrdered(`
-			h.create.WithBindingDecisions(p)
-		`)},
+		{bindingCreateApp + "binding_decision.go", "Handler", "WithBindingDecisions", "FULL handler runner", func(body []ast.Stmt) bool {
+			return bindingCreatePrefix(body, `h.WithBindingCreateDecisions(p)`)
+		}},
+		{bindingCreateApp + "binding_decision.go", "Handler", "WithBindingCreateDecisions", "handler Create runner", func(body []ast.Stmt) bool {
+			return bindingCreateExact(body, `h.create.WithBindingDecisions(p)`)
+		}},
 		{bindingCreateApp + "binding_decision.go", bindingCreateUC, "WithBindingDecisions", "FULL use-case runner", bindingCreateOrdered(`
 			u.decisions = p
 			return u
