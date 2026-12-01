@@ -102,12 +102,13 @@ func newAdministrativeSourceChecker(
 }
 
 type nativeAdministrativeSources struct {
-	w                   *authorityWriteTx
-	snapshot            pgx.Tx
-	snapshotAt          time.Time
-	bundle              *granteffect.Bundle
-	catalogRelations    map[[2]string]bool
-	restoreMaterialized bool
+	w                    *authorityWriteTx
+	snapshot             pgx.Tx
+	snapshotAt           time.Time
+	bundle               *granteffect.Bundle
+	catalogRelations     map[[2]string]bool
+	restoreMaterialized  bool
+	rolelessBindingsOnly bool
 }
 
 func (s *nativeAdministrativeSources) transaction() pgx.Tx {
@@ -332,7 +333,11 @@ func (s *nativeAdministrativeSources) bindingProduces(ctx context.Context, id do
 	if err := budget.Charge(1, 1); err != nil {
 		return false, err
 	}
-	b, err := scanAB(s.transaction().QueryRow(ctx, `SELECT `+abCols+` FROM kaname.access_bindings WHERE id=$1`, id))
+	query := `SELECT ` + abCols + ` FROM kaname.access_bindings WHERE id=$1`
+	if s.rolelessBindingsOnly {
+		query += ` AND role_id IS NULL`
+	}
+	b, err := scanAB(s.transaction().QueryRow(ctx, query, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

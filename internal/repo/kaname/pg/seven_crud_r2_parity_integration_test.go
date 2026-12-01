@@ -88,9 +88,18 @@ func TestBindingStageFullSharedProgramMatchesActualMultiEmitterAndTTL(t *testing
 			require.Equal(t, 1, stageCount(t, r, id))
 			_, err := r.admin.Exec(r.ctx, `UPDATE kaname.groups SET labels='{"tier":"red"}'::jsonb WHERE id=$1`, old)
 			require.NoError(t, err)
-			fresh := stageSeedGroups(t, r, r.a, 1, "new")[0]
-			_, err = r.admin.Exec(r.ctx, `UPDATE kaname.groups SET labels='{"tier":"blue"}'::jsonb WHERE id=$1`, fresh)
+			// Посев под владельцем задаёт новый blue-объект до захвата программы.
+			// Расширение метки через прямой UPDATE требует отдельного Grant.
+			fresh := ids.NewID(domain.PrefixGroup)
+			seed, err := lifecycleOwner(r).Writer(r.ctx)
 			require.NoError(t, err)
+			defer func() { _ = seed.Rollback(context.WithoutCancel(r.ctx)) }()
+			_, err = seed.GroupsW().Insert(r.ctx, domain.Group{
+				ID: domain.GroupID(fresh), AccountID: domain.AccountID(r.a),
+				Name: "stage-new-0", Labels: domain.Labels{"tier": "blue"},
+			})
+			require.NoError(t, err)
+			require.NoError(t, seed.Commit(r.ctx))
 			var expires time.Time
 			if variant == "expired-after-RR" {
 				require.NoError(t, r.admin.QueryRow(r.ctx, `UPDATE kaname.access_bindings SET expires_at=clock_timestamp()+interval '8 seconds' WHERE id=$1 RETURNING expires_at`, string(id)).Scan(&expires))

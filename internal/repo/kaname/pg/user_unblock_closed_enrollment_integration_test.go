@@ -107,7 +107,10 @@ func TestUserUnblockClosedEnrollment(t *testing.T) {
 		t.Run("pair-refresh", func(t *testing.T) {
 			_, err := r.admin.Exec(r.ctx, configure, r.role, seatName)
 			require.NoError(t, err)
-			denied(t, seat)
+			require.False(t, read(t, seat, oid, login, 0, ""))
+			require.False(t, read(t, seat, oid, login, published.Revision, "sha256:stale"))
+			require.True(t, read(t, seat, oid, login, published.Revision, published.Digest))
+			denied(t, r.runtime)
 			_, err = r.admin.Exec(r.ctx, enroll, args...)
 			requireAccessDefinitionSQLState(t, err, "42501")
 			_, err = r.admin.Exec(r.ctx, enroll, enrollmentArgs(seatName, published.Revision, published.Digest)...)

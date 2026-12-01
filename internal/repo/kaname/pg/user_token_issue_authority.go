@@ -134,8 +134,8 @@ func (a *userTokenIssueAuthority) evaluate(ctx context.Context, w *authorityWrit
 
 // Строка owner производит один tuple subject для самого человека. Обе
 // декларации плоские: group/userset, wildcard или класс не заменяют точного
-// субъекта. Для надзора происхождение оставшегося tuple проверяется общим
-// читателем (включая system binding и допустимые role-backed источники).
+// субъекта. Для надзора остаются прямой cluster_admin_grant и системный
+// binding без роли, как в SQL-команде выдачи этого токена.
 func (a *userTokenIssueAuthority) verify(sources *nativeAdministrativeSources, ctx context.Context, f relverdict.AdministrativeFact, budget *relverdict.AdministrativeReadBudget) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -151,7 +151,9 @@ func (a *userTokenIssueAuthority) verify(sources *nativeAdministrativeSources, c
 		if f.Subject != actor {
 			return false, nil
 		}
-		return sources.verify(ctx, f, budget)
+		tokenSources := *sources
+		tokenSources.rolelessBindingsOnly = true
+		return tokenSources.verify(ctx, f, budget)
 	default:
 		return false, relverdict.ErrAdministrativeSourceUnconfirmed
 	}
