@@ -683,11 +683,14 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	spawned := time.Now().UTC()
 	child := rid11Start(t, w, c, credential, mount)
 	t.Log("RID11_PHASE process-started")
+	// Census reaches catalog installation even when the delegation step fails.
+	// Take its public snapshot after the binding convergence pass.
+	waitForBindings := c.Active || c.usesStockFull() || c.Variant == "census"
 	if c.Twin {
 		if c.usesStockFull() {
 			rid11CompleteStockHandoff(t, w, child, mount, ownerBefore)
 		}
-		rid11Ready(t, f, child, c.Active || c.usesStockFull())
+		rid11Ready(t, f, child, waitForBindings)
 		p.Ready = true
 		watch.Stop()
 		rid06ReadResult(t, child, p.Expected)
@@ -788,13 +791,13 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 		if c.Active || public != nil {
 			ridAwaitRoleProjectionsAt(t, f.given.ctx, restored, "restored-base")
 		}
-		if c.Active || c.usesStockFull() {
+		if waitForBindings {
 			ready, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 			err := restored.AwaitReady(ready, func(ctx context.Context) error {
 				return rid01BindingConvergenceReady(ctx, restored.StdoutPath)
 			})
 			cancel()
-			require.NoError(t, err, "FULL restoration must settle existing bindings before observation")
+			require.NoError(t, err, "restoration must settle existing bindings before observation")
 		}
 		f.renewOperator(t, f.given.ctx)
 		if c.Variant == "deleted-creator" {
