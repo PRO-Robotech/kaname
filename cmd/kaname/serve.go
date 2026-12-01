@@ -945,6 +945,11 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		svcs.serviceAccountDisable.WithServiceAccountStateWriter(gen1ServiceAccountState)
 	}
 	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
+		bindingDecisions, bindingErr := kanamepg.NewGrantPolicyWriters(ctx, kanameRepo, stagedCredentialBundle)
+		if bindingErr != nil {
+			return startupFailureAt(fmt.Errorf("binding create authority participant: %w", bindingErr))
+		}
+		svcs.accessBindingHandler.WithBindingCreateDecisions(bindingDecisions)
 		if err := svcs.wireGen1ProjectCreation(kanameRepo, rolePool, stagedCredentialBundle); err != nil {
 			return startupFailureAt(err)
 		}

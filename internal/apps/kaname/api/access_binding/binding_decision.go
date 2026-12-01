@@ -32,9 +32,14 @@ func (u *UpdateAccessBindingUseCase) WithBindingDecisions(p kaname.BindingDecisi
 // WithBindingDecisions подключает оба уже созданных use-case; режим выбирает
 // композиционный корень отдельно от ordinary participant и только явно.
 func (h *Handler) WithBindingDecisions(p kaname.BindingDecisionRunner) *Handler {
-	h.create.WithBindingDecisions(p)
+	h.WithBindingCreateDecisions(p)
 	h.update.WithBindingDecisions(p)
 	return h
+}
+
+// WithBindingCreateDecisions installs the signed Create path for Gen1.
+func (h *Handler) WithBindingCreateDecisions(p kaname.BindingDecisionRunner) {
+	h.create.WithBindingDecisions(p)
 }
 
 func (h *Handler) WithEnrolledBindingMetadata(writer EnrolledBindingMetadata) {
