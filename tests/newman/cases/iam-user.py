@@ -2407,7 +2407,7 @@ CASES.append(Case(
         # права, потом участие», к его предмету отношения не имеющем. Сам
         # порядок утверждается там, где он и есть предмет:
         # IAM-USR-EXCL-NEG-LIVE-GRANT.
-        *_invite_probe("exclVictimId", "exclprobe", with_grant=False),
+        *_invite_probe("exclVictimId", "exclprobe", with_grant=False, retry_unapplied=True),
         # ПРЕДПОСЫЛКА: он ДЕЙСТВИТЕЛЬНО в списке аккаунта. Без неё «его нет»
         # ниже истинно и на дереве, где список сломан целиком.
         Step(
