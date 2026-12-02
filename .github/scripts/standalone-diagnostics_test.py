@@ -794,6 +794,35 @@ class ExportControls(unittest.TestCase):
         self.assertEqual(exporter.export(self.src, self.dst), 0)
         self.assertTrue(json.loads((self.dst / "export.json").read_text())["complete"])
 
+    def test_outer_alarm_reports_only_package_progress_without_publishing(self):
+        directory = self.src / "target-active" / "producer-active"
+        directory.mkdir(parents=True)
+        (directory / "manifest.json").write_text(json.dumps({
+            "version": 1, "kind": "producer", "target": "test-standalone",
+            "complete": False, "captureStatus": "incomplete", "goRC": None,
+        }))
+        active = "github.com/PRO-Robotech/kaname/internal/check"
+        complete = "github.com/PRO-Robotech/kaname/internal/treeroot"
+        missing = "github.com/PRO-Robotech/kaname/internal/private-unsent-package"
+        events = [{"Action": "start", "Package": complete}, {"Action": "pass", "Package": complete},
+                  {"Action": "start", "Package": active}, {"Action": "start", "Package": missing},
+                  {"Action": "pass", "Package": active, "Test": "TestControl/opaque-secret"},
+                  {"Action": "output", "Package": active, "Output": "do not publish fixture payload"}]
+        stream = directory / "stdout.jsonl"
+        stream.write_text("".join(json.dumps(event) + "\n" for event in events) + '{"Action":"sta')
+        readiness = self.base / "readiness"
+        command = [sys.executable, str(pathlib.Path(exporter.__file__)), str(self.src), str(self.dst)]
+        result = subprocess.run(command, env={**os.environ, "GITHUB_OUTPUT": str(readiness)},
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(readiness.read_text(), "ready=false\n")
+        self.assertIn("завершилось пакетов 1", result.stderr)
+        self.assertIn(active, result.stderr)
+        for secret in ("opaque-secret", "fixture payload", "private-unsent-package"):
+            self.assertNotIn(secret, result.stderr)
+        self.assertEqual(json.loads((self.dst / "export.json").read_text()),
+                         {"version": 1, "complete": False, "error": exporter.EXPORT_ERROR})
+
 
 if __name__ == "__main__":
     unittest.main()
