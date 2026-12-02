@@ -240,7 +240,7 @@ func rid03PublicDelegatedGrant(t *testing.T, w *ridLifecycleWorld) {
 	if !rid03PublicEnabled(t, w, "GRANT") {
 		return
 	}
-	u := w.f.ridSA(t, w.f.tenantID, "rid03-newman-grantee")
+	u := w.f.rid03Grantee(t, w.f.tenantID, "rid03-newman-grantee")
 	rid03PublicActionPair(t, w, "GRANT", w.bindingInput("service_account", u, w.pull, "registry.registries", w.object), false)
 }
 func rid03PublicDelegatedAxis(t *testing.T, w *ridLifecycleWorld, axis string) {

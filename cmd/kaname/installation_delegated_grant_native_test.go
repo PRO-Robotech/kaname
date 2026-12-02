@@ -25,7 +25,7 @@ func ridLifecycleBothModes(t *testing.T, systemClass bool, options nativeWorldOp
 }
 func ridNativeDelegatedGrant(t *testing.T) {
 	ridBothModesWithSettledKeys(t, false, func(t *testing.T, w *ridLifecycleWorld) {
-		u := w.f.ridSA(t, w.f.tenantID, "rid-grantee")
+		u := w.f.rid03Grantee(t, w.f.tenantID, "rid-grantee")
 		g := w.grant(t, w.bindingInput("service_account", u, w.pull, "registry.registries", w.object))
 		require.Equal(t, w.gd.Id, g.DelegationId)
 		require.NotEqual(t, w.issuer.ID, w.f.creator.ID)

@@ -36,16 +36,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type ridLifecycleOperation struct {
-	ID    string `json:"id"`
-	Done  bool   `json:"done"`
-	Error *struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	} `json:"error"`
-	Response json.RawMessage `json:"response"`
-	Metadata json.RawMessage `json:"metadata"`
-}
+type ridLifecycleOperation = installruntime.Operation
 type ridLifecycleWorld struct {
 	f                                       *installationNativeWorld
 	delivery                                installruntime.DeliveryInput
@@ -121,17 +112,22 @@ func (f *installationNativeWorld) ridOperation(t *testing.T, method, path, beare
 		require.Equal(t, previous, op.ID)
 	}
 	if wantCode == 0 {
-		if op.Error != nil {
-			reportRIDLifecycleOperationFailure(t, method, path, op)
-			recordNativeAccessLabelMutationFailure(t, f, method+" "+path, op.ID)
-		}
-		require.Nil(t, op.Error)
-		require.NotEmpty(t, op.Response)
+		f.requireLifecycleOperationSucceeded(t, method, path, op)
 	} else {
 		require.NotNil(t, op.Error)
 		require.Equal(t, wantCode, op.Error.Code)
 	}
 	return op
+}
+
+func (f *installationNativeWorld) requireLifecycleOperationSucceeded(t *testing.T, method, path string, op ridLifecycleOperation) {
+	t.Helper()
+	if op.Error != nil {
+		reportRIDLifecycleOperationFailure(t, method, path, op)
+		recordNativeAccessLabelMutationFailure(t, f, method+" "+path, op.ID)
+	}
+	require.Nil(t, op.Error)
+	require.NotEmpty(t, op.Response)
 }
 
 // Keep this logger visible to testing.T so the collector can bind the marker
@@ -195,6 +191,16 @@ func ridResponseID(t *testing.T, op ridLifecycleOperation) string {
 }
 func (f *installationNativeWorld) ridSA(t *testing.T, account, name string) string {
 	return ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/serviceAccounts", f.operator.Bearer(), map[string]any{"accountId": account, "name": name}, 0))
+}
+
+func (f *installationNativeWorld) rid03Grantee(t *testing.T, account, name string) string {
+	t.Helper()
+	op, err := f.wire.PrepareRID03Grantee(f.given.ctx, f.operator, account, name)
+	if op.Error != nil {
+		f.requireLifecycleOperationSucceeded(t, http.MethodPost, "/iam/v1/serviceAccounts", op)
+	}
+	require.NoError(t, err)
+	return ridResponseID(t, op)
 }
 func (f *installationNativeWorld) ridList(t *testing.T, path, field string, query url.Values) []json.RawMessage {
 	t.Helper()
