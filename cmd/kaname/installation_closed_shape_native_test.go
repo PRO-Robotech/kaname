@@ -161,21 +161,24 @@ func rid12Declarations(t *testing.T, in rid09Input) map[string]*manifest.Manifes
 	require.Len(t, out, 2)
 	return out
 }
-func rid12AwaitBaseConvergence(t *testing.T, ctx context.Context, process *installruntime.Process) {
+func rid12AwaitBaseConvergence(t *testing.T, ctx context.Context, process *installruntime.Process) error {
 	t.Helper()
 	// Проекции ролей и выдач завершаются в одном штатном бюджете запуска.
 	// Публичные чтения не конкурируют со стартовым сведением за тот же PRIMARY.
 	ready, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	rid09AwaitBaseRoleProjections(t, ready, process)
-	require.NoError(t, process.AwaitReady(ready, func(probeCtx context.Context) error {
+	return process.AwaitReady(ready, func(probeCtx context.Context) error {
 		return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
-	}), "fixture NOT_ACCEPTED: RID12 base must finish binding convergence before public reads")
+	})
 }
 
 func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsumer) *rid12Proof {
 	t.Helper()
 	f := newInstallationNativeWorldLifecycle(t, 7200, "", false, true)
+	// Give the base process a clean startup census before the fixture issues
+	// account writes. The Newman baseline still waits for their materialization.
+	require.NoError(t, rid12AwaitBaseConvergence(t, f.given.ctx, f.base), "fixture NOT_ACCEPTED: initial RID12 base must finish binding convergence before account setup")
 	accounts, named, initial, full := rid08SetupN3(t, f)
 	require.Len(t, accounts, 3)
 	require.EqualValues(t, 1, initial.Admitted)
@@ -185,8 +188,6 @@ func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsu
 	require.Contains(t, accounts, named)
 	require.NotContains(t, accounts, f.baseline.SystemID)
 
-	// Снимок до установки снимаем после записи стартовых проекций.
-	rid12AwaitBaseConvergence(t, f.given.ctx, f.base)
 	rid09RequireNoDelivery(t, f, accounts)
 	var boundaryBefore int
 	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT (SELECT count(*) FROM kaname.catalog_module WHERE module='ridbounds')+(SELECT count(*) FROM kaname.roles WHERE owner_module='ridbounds')+(SELECT count(*) FROM kaname.service_accounts WHERE name='svc-ridbounds')`).Scan(&boundaryBefore))
@@ -231,7 +232,7 @@ func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsu
 		p, err := f.session.StartBase(f.given.ctx, f.writerPlan)
 		require.NoError(t, err)
 		require.NoError(t, p.OwnsListeners(installruntime.DefaultNativePorts().All()...))
-		rid12AwaitBaseConvergence(t, f.given.ctx, p)
+		require.NoError(t, rid12AwaitBaseConvergence(t, f.given.ctx, p), "fixture NOT_ACCEPTED: restored RID12 base must finish binding convergence before public reads")
 		rid09RequireNoDelivery(t, f, accounts)
 		out.PublicAfter = rid09ReadPublic(t, f)
 		require.Equal(t, beforePublic, out.PublicAfter)

@@ -12,6 +12,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -23,6 +24,7 @@ type fakeNotifyEngine struct {
 	mu        sync.Mutex
 	objects   []string
 	called    chan struct{}
+	expired   chan domain.AccessBindingID
 	onBinding func(context.Context, domain.AccessBindingID) error
 }
 
@@ -42,7 +44,14 @@ func (f *fakeNotifyEngine) ReconcileBinding(ctx context.Context, id domain.Acces
 	}
 	return nil
 }
-func (f *fakeNotifyEngine) ExpireBinding(context.Context, domain.AccessBindingID) error { return nil }
+func (f *fakeNotifyEngine) ExpireBinding(ctx context.Context, id domain.AccessBindingID) error {
+	select {
+	case f.expired <- id:
+	case <-ctx.Done():
+	default:
+	}
+	return nil
+}
 
 // fakeNotifyQueue — отдает ровно одно событие на первом claim, затем пусто.
 type fakeNotifyQueue struct {
@@ -50,6 +59,7 @@ type fakeNotifyQueue struct {
 	claimed   bool
 	marked    []int64
 	selectors []domain.AccessBindingID
+	expired   []domain.AccessBindingID
 }
 
 func (*fakeNotifyQueue) DeferReconcileEvent(context.Context, int64) error { return nil }
@@ -85,7 +95,7 @@ func (q *fakeNotifyQueue) ListSelectorBindingIDs(context.Context) ([]domain.Acce
 	return q.selectors, nil
 }
 func (q *fakeNotifyQueue) ListExpiredBindingIDs(context.Context) ([]domain.AccessBindingID, error) {
-	return nil, nil
+	return q.expired, nil
 }
 
 // fakeNotifyWatcher — имитирует доставленный NOTIFY: один раз сигналит wakeup,
@@ -165,6 +175,45 @@ func TestReconcileWorkerDrainsBeforeNextSweepBinding(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the startup sweep did not reach the second binding")
 	}
+}
+
+func TestReconcileWorkerUsesStartupConvergenceAndKeepsPeriodicSweep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		swept := make(chan domain.AccessBindingID, 1)
+		engine := &fakeNotifyEngine{
+			called:  make(chan struct{}, 1),
+			expired: make(chan domain.AccessBindingID, 1),
+			onBinding: func(_ context.Context, id domain.AccessBindingID) error {
+				swept <- id
+				return nil
+			},
+		}
+		queue := &fakeNotifyQueue{
+			selectors: []domain.AccessBindingID{"acb-selector"},
+			expired:   []domain.AccessBindingID{"acb-expired"},
+		}
+		w := NewReconcileWorker(engine, queue, ReconcileWorkerConfig{
+			DrainInterval:              time.Hour,
+			SweepInterval:              time.Minute,
+			InitialSweepViaConvergence: true,
+			Notify:                     fakeNotifyWatcher{},
+		})
+		go func() { _ = w.Run(ctx) }()
+		synctest.Wait()
+		if len(queue.marked) != 1 || queue.marked[0] != 7 || len(engine.expired) != 1 {
+			t.Fatal("notification drain and expiry must run at startup")
+		}
+		if len(swept) != 0 {
+			t.Fatal("selector sweep duplicated the startup convergence pass")
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if len(swept) != 1 || <-swept != "acb-selector" {
+			t.Fatal("selector sweep did not run on the first periodic tick")
+		}
+	})
 }
 
 func TestReconcileWorker_DrainsOnNotify_NotOnlyPoll(t *testing.T) {

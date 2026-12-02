@@ -2435,7 +2435,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	reconcileAdapter := kanamepg.NewReconcileAdapter(pool, catalogSnapshot)
 	reconcileEngine := reconcile.New(reconcileAdapter,
 		logger.With(slog.String("component", "rsab_reconciler")), catalogSnapshot)
-	if publication != nil || cfg.AuthorityProtocol.Participant() {
+	signedReconcile := publication != nil || cfg.AuthorityProtocol.Participant()
+	if signedReconcile {
 		if err := wireBackgroundAuthorityParticipants(reconcileEngine, bindingStageParticipant, resourceObjectParticipant, groupObjectParticipant); err != nil {
 			return startupFailureAt(err)
 		}
@@ -2466,10 +2467,11 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		return startupFailureAt(err)
 	}
 	reconcileWorker := seed.NewReconcileWorker(reconcileEngine, reconcileAdapter, seed.ReconcileWorkerConfig{
-		SweepInterval: reconcileWindows.Sweep,
-		DrainInterval: reconcileWindows.Drain,
-		Notify:        reconcileAdapter,
-		Logger:        logger.With(slog.String("component", "rsab_reconciler")),
+		SweepInterval:              reconcileWindows.Sweep,
+		DrainInterval:              reconcileWindows.Drain,
+		InitialSweepViaConvergence: signedReconcile,
+		Notify:                     reconcileAdapter,
+		Logger:                     logger.With(slog.String("component", "rsab_reconciler")),
 	})
 	tasks = append(tasks, func() error {
 		logger.Info("rsab reconciler-worker starting (selector membership + containment + expiry)")

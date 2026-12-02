@@ -91,6 +91,10 @@ type ReconcileWorkerConfig struct {
 	DrainInterval time.Duration
 	// BatchSize for each drain claim. Defaults to 64 when zero.
 	BatchSize int
+	// InitialSweepViaConvergence delegates the extra boot selector sweep to a
+	// startup pass over all active bindings. The periodic sweep still starts on
+	// its first scheduled tick, with event processing and expiry active at boot.
+	InitialSweepViaConvergence bool
 	// Notify — опциональный LISTEN/NOTIFY-источник пробуждений. Когда задан, worker
 	// дренажит очередь по NOTIFY, а DrainInterval вырождается в poll-fallback. nil →
 	// poll-only.
@@ -100,13 +104,14 @@ type ReconcileWorkerConfig struct {
 
 // ReconcileWorker — the γ reconciler loop.
 type ReconcileWorker struct {
-	engine    ReconcileEngine
-	queue     ReconcileQueue
-	notify    NotifyWatcher
-	sweepIvl  time.Duration
-	drainIvl  time.Duration
-	batchSize int
-	logger    *slog.Logger
+	engine                     ReconcileEngine
+	queue                      ReconcileQueue
+	notify                     NotifyWatcher
+	sweepIvl                   time.Duration
+	drainIvl                   time.Duration
+	batchSize                  int
+	initialSweepViaConvergence bool
+	logger                     *slog.Logger
 }
 
 // NewReconcileWorker constructs the worker.
@@ -130,6 +135,7 @@ func NewReconcileWorker(engine ReconcileEngine, queue ReconcileQueue, cfg Reconc
 	return &ReconcileWorker{
 		engine: engine, queue: queue, notify: cfg.Notify,
 		sweepIvl: sweep, drainIvl: drain, batchSize: batch, logger: logger,
+		initialSweepViaConvergence: cfg.InitialSweepViaConvergence,
 	}
 }
 
@@ -175,10 +181,11 @@ func (w *ReconcileWorker) Run(ctx context.Context) error {
 		}
 	}
 
-	// Immediate sweep on boot (converge memberships against the current mirror
-	// before the first interval elapses). Yield to a queued drain between bindings.
-	// Both passes share this loop, so steady traffic still leaves time for the sweep.
-	w.sweep(ctx, drainBetweenBindings)
+	// Where startup has its own convergence pass, avoid a second signed scan
+	// while the catalog projections and first binding pass are getting ready.
+	if !w.initialSweepViaConvergence {
+		w.sweep(ctx, drainBetweenBindings)
+	}
 
 	for {
 		select {
