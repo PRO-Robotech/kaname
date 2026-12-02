@@ -1287,12 +1287,12 @@ def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test
             f"pm.environment.unset({pending});",
             *(pre_script or []),
         ]
-    metadata_guard = " && j.metadata === undefined" if reject_operation_metadata else ""
     guard = ("(() => { try { const j = pm.response.json(); "
-             "return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined"
-             f"{metadata_guard}"
-             " && j.message === 'conflicting concurrent change, retry the request'; "
-             "} catch { return false; } })()")
+             "return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined")
+    if reject_operation_metadata:
+        guard += " && j.metadata === undefined"
+    guard += (" && j.message === 'conflicting concurrent change, retry the request'; "
+              "} catch { return false; } })()")
     return poll_request_until_status(name, "POST", "/iam/v1/accessBindings", test_script,
                                      auth=auth, body=body, pre_script=pre_script,
                                      retry_on=(409,), retry_guard=guard, retry_cap=retry_cap,
