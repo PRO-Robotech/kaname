@@ -503,12 +503,15 @@ def _gdu_check(name, subject="S", target="X", relation="get", allowed=False, wai
               "action": "registry." + resource + "." + relation, "requiredRelation": "v_" + relation}, test_script=checks)
 
 
-def _gdu_mutate(name, path, body, capture=None, auth=_GDU_U, method="POST", response=None):
+def _gdu_mutate(name, path, body, capture=None, auth=_GDU_U, method="POST", response=None, *, retry_unapplied=False):
     tests = [*assert_status(200), *save_from_response("j.id", "opId")]
+    if retry_unapplied:
+        tests.insert(1, "if (pm.response.code !== 200) { pm.environment.unset('opId'); return; }")
     if capture:
         tests.extend(save_from_response("j.metadata && j.metadata." + capture[0], capture[1]))
+    followup = [assert_op_success(retry_unapplied_to=name)] if retry_unapplied else [poll_operation_until_done(), assert_op_success()]
     result = [Step(name=name, method=method, path=path, body=body, auth=auth, test_script=tests),
-              poll_operation_until_done(), assert_op_success()]
+              *followup]
     if response:
         result.append(Step(name=name + "-response", method="GET", path="/operations/{{opId}}", auth=auth,
             test_script=[*assert_status(200),
@@ -647,8 +650,8 @@ def _gdu_given(name, creator=_GDU_U, creator_id="ceremonyUserId"):
     return steps
 
 
-def _gdu_cleanup(name):
-    return [*_gdu_mutate(name + "-Revoke", "/iam/v1/grantDelegations/{{gduId}}:revoke", {}),
+def _gdu_cleanup(name, *, retry_unapplied=False):
+    return [*_gdu_mutate(name + "-Revoke", "/iam/v1/grantDelegations/{{gduId}}:revoke", {}, retry_unapplied=retry_unapplied),
             Step(name=name + "-D-REVOKED", method="GET", path="/iam/v1/grantDelegations/{{gduId}}", auth=_GDU_U,
                 test_script=[*assert_status(200),
                     "pm.test('d REVOKED с отметкой времени', () => { const j=pm.response.json(); pm.expect(j.status).to.eql('REVOKED'); pm.expect(j.revokedAt).to.be.a('string').and.not.empty; });"]),
@@ -675,7 +678,7 @@ def _gdu_expand(axis, case_id):
             *_gdu_grant(case_id + "-same-grant", axis, compare=True),
             _gdu_distinct(case_id + "-after-grant", axis, allowed=True, wait=True),
             _gdu_snapshot(case_id + "-B0-after-grant"), _gdu_check(case_id + "-B0-still-allowed", allowed=True),
-            *_gdu_cleanup(case_id)])
+            *_gdu_cleanup(case_id, retry_unapplied=axis == "role")])
 
 
 for _axis, _id in (("role", "IAM-GDU-EXPAND-ROLE-ALLOWED"), ("target", "IAM-GDU-EXPAND-TARGET-ALLOWED"),

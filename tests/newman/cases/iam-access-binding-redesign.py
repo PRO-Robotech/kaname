@@ -641,6 +641,17 @@ CASES.append(Case(
 ))
 
 
+_soft_revoke = retry_until_authorized(Step(
+    name="revoke-soft",
+    method="POST",
+    path="/iam/v1/accessBindings/{{rdAcbRv}}:revoke",
+    body={},
+    auth="jwtAccountAdminA",
+    pre_script=["pm.environment.unset('rdSoftRevokeOpId');"],
+    test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                 *assert_iam_op(), *save_from_response("j.id", "rdSoftRevokeOpId")],
+))
+
 CASES.append(Case(
     id="IAM-ACB-RD-REVOKE-SOFT-OK",
     title="IAM-1-28: :revoke = soft-revoke (POST …:revoke → Operation) → Get ВСЁ ЕЩЁ возвращает row "
@@ -650,16 +661,9 @@ CASES.append(Case(
     steps=[
         *_seed_role("rv", "rdRoleRv"),
         *_create_binding("cr-for-revoke", _acb_body("rdRoleRv", {"allInScope": {}}), "rdAcbRv"),
-        retry_until_authorized(Step(
-            name="revoke-soft",
-            method="POST",
-            path="/iam/v1/accessBindings/{{rdAcbRv}}:revoke",
-            body={},
-            auth="jwtAccountAdminA",
-            test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId")],
-        )),
-        poll_operation_until_done(),
-        assert_op_success(),
+        _soft_revoke,
+        assert_op_success(auth="jwtAccountAdminA", op_var="rdSoftRevokeOpId",
+            retry_unapplied_to=f"IAM-ACB-RD-REVOKE-SOFT-OK :: {_soft_revoke.name}"),
         # Row RETAINED with status REVOKED + revokedAt set (Get still returns it, unlike hard-delete).
         retry_until_authorized(Step(
             name="get-revoked-row",

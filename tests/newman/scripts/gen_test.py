@@ -381,8 +381,10 @@ def test_system_class_binding_create_retries_only_pre_operation_serialization_ab
     negative = next(step for c in module.CASES for step in c.steps if step.name == "sc19-project")
     esc = gen.load_cases_module(gen.CASES_DIR / "iam-role-rights-stay-named.py", gen._INJECTED,
                                 before=gen._reset_step_name_counters)
-    twin = next(step for case in esc.CASES for step in case.steps if step.name == "grant-escSaTwinHold")
-    script = {step.name: [step.pre_script, step.test_script] for step in (first, negative, twin)}
+    twins = [step for case in esc.CASES if case.id in ("IAM-ESC-E2", "IAM-ESC-E3")
+             for step in case.steps if step.name in ("grant-escSaTwinHold", "grant-escEditHold")]
+    assert [step.name for step in twins] == ["grant-escSaTwinHold", "grant-escEditHold"]
+    script = {step.name: [step.pre_script, step.test_script] for step in (first, negative, *twins)}
     driver = r"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -433,13 +435,15 @@ const refusal = {
 };
 assert.deepEqual(send(400, JSON.stringify(refusal), 'sc19-project'),
   {retry: false, asserted: [true, true, true, true, true]});
-const twin = 'grant-escSaTwinHold';
-assert.deepEqual(send(409, JSON.stringify(aborted), twin), {retry: true, asserted: []});
-assert.deepEqual(send(200, '{"id":"ioptwin"}', twin), {retry: false, asserted: [true]});
-assert.equal(env.get('opId'), 'ioptwin');
-assert.deepEqual(send(409, JSON.stringify({...aborted, id: 'iopprior'}), twin), {retry: false, asserted: [false]});
-assert.deepEqual(send(409, JSON.stringify({...aborted, message: aborted.message.replace('full policy population', 'policy source footprint')}), twin), {retry: false, asserted: [false]});
-assert.deepEqual(send(403, '{"code":7,"message":"permission denied"}', twin), {retry: false, asserted: [false]});
+for (const twin of ['grant-escSaTwinHold', 'grant-escEditHold']) {
+  assert.deepEqual(send(409, JSON.stringify(aborted), twin), {retry: true, asserted: []});
+  assert.deepEqual(send(200, '{"id":"ioptwin"}', twin), {retry: false, asserted: [true]});
+  assert.equal(env.get('opId'), 'ioptwin');
+  assert.deepEqual(send(409, JSON.stringify({...aborted, id: 'iopprior'}), twin), {retry: false, asserted: [false]});
+  assert.deepEqual(send(409, JSON.stringify({...aborted, done: true}), twin), {retry: false, asserted: [false]});
+  assert.deepEqual(send(409, JSON.stringify({...aborted, message: aborted.message.replace('full policy population', 'policy source footprint')}), twin), {retry: false, asserted: [false]});
+  assert.deepEqual(send(403, '{"code":7,"message":"permission denied"}', twin), {retry: false, asserted: [false]});
+}
 """
     proc = subprocess.run(["node", "-e", driver], input=json.dumps(script),
                           capture_output=True, text=True, timeout=15)
@@ -543,6 +547,57 @@ def _esc_fixture():
     return gen.load_cases_module(
         gen.CASES_DIR / "iam-role-rights-stay-named.py", gen._INJECTED,
         before=gen._reset_step_name_counters)
+
+
+def test_esc_witnessed_role_setups_retry_the_terminal_rollback():
+    fixture = _esc_fixture()
+    targets = {"IAM-ESC-E2": "create-escDelete", "IAM-ESC-E3": "create-escRole"}
+    redirects = []
+    for case in fixture.CASES:
+        for item in _items(case).values():
+            script = _script(item, "test")
+            if "the operation was not applied; submit a new request" in script:
+                target = gen.js_str(f"{case.id} :: {targets[case.id]}")
+                redirects.append((case.id, f"setNextRequest({target})" in script))
+    assert redirects == [("IAM-ESC-E2", True), ("IAM-ESC-E3", True)]
+    case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E3")
+    refusal = _script(_items(case)["rules-refusal"], "test")
+    assert "status 403" in refusal and "refusal bytes equal same-method door refusal" in refusal
+
+
+def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
+    observed = [
+        ("iam-system-class-subjects", "SC08-CLASS-NOT-GROUP-MEMBER", "sc08-group", "sc08GrpOpId"),
+        ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "create-e30-group", "e30GrpOpId"),
+        ("iam-access-binding-redesign", "IAM-ACB-RD-REVOKE-SOFT-OK", "revoke-soft", "rdSoftRevokeOpId"),
+    ]
+    for collection, case_id, name, op_var in observed:
+        module = gen.load_cases_module(gen.CASES_DIR / f"{collection}.py", gen._INJECTED,
+                                       before=gen._reset_step_name_counters)
+        guard = f"pm.environment.get({gen.js_str(op_var)})"
+        matching = [(case.id, _script(item, "test")) for case in module.CASES
+                    for item in _items(case).values() if item["request"]["method"] == "GET"
+                    and guard in _script(item, "test")
+                    and "the operation was not applied; submit a new request" in _script(item, "test")]
+        assert len(matching) == 1 and matching[0][0] == case_id
+        case = next(case for case in module.CASES if case.id == case_id)
+        steps = [item for bare, item in _items(case).items() if bare == name or bare.startswith(f"{name}-rya")]
+        assert len(steps) == 1 and steps[0]["request"]["method"] == "POST"
+        assert f"setNextRequest({gen.js_str(steps[0]['name'])})" in matching[0][1]
+
+
+def test_gdu_first_role_expansion_revoke_retries_the_terminal_rollback():
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    cases = [case for case in module.CASES if case.id.startswith("IAM-GDU-")]
+    redirects = []
+    for case in cases:
+        for item in _items(case).values():
+            script = _script(item, "test")
+            if "the operation was not applied; submit a new request" in script:
+                target = gen.js_str(case.id + " :: " + case.id + "-Revoke")
+                redirects.append((case.id, f"setNextRequest({target})" in script))
+    assert redirects == [("IAM-GDU-EXPAND-ROLE-ALLOWED", True)]
 
 
 def test_esc_fixture_nine_role_names_obey_the_custom_role_contract():

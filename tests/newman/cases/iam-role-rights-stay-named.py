@@ -25,35 +25,43 @@ def done():
     return [poll_operation_until_done(), assert_op_success()]
 
 
-def mutation(name, path, body, auth=OWNER, capture=None, method="POST"):
+def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
+             retry_unapplied=False, retry_binding=False):
     tests = [*assert_status(200), *save_from_response("j.id", "opId")]
+    pre = ["pm.environment.unset('opId');"]
+    if retry_unapplied:
+        tests.insert(1, "if (pm.response.code !== 200) return;")
+    if capture and (retry_unapplied or retry_binding):
+        pre.append(f"pm.environment.unset({js_str(capture)});")
     request = Step(name=name, method=method, path=path, body=body, auth=auth,
-                   pre_script=["pm.environment.unset('opId');"], test_script=tests)
+                   pre_script=pre, test_script=tests)
     if name in ("description-control", "empty-group-control", "wildcard-holder-grants"):
         request = retry_until_authorized(request)
-    if name == "grant-escSaTwinHold":
-        request = retry_binding_create_before_operation(name, body, auth, tests, request.pre_script, population_only=True)
-    steps = [request, *done()]
+    if retry_binding:
+        request = retry_binding_create_before_operation(name, body, auth, tests, pre, population_only=True)
+    followup = [assert_op_success(retry_unapplied_to=name)] if retry_unapplied else done()
+    steps = [request, *followup]
     if capture:
         # Фиксируем только после успешного завершения, из завершённой операции.
         steps[-1].test_script.extend(save_from_response(
-            "j.response && j.response.id", capture))
+            "j.done === true && !j.error && j.response && j.response.id" if retry_unapplied else "j.response && j.response.id", capture))
     return steps
 
 
-def role(key, module, resource, verbs):
+def role(key, module, resource, verbs, *, retry_unapplied=False):
     return mutation("create-" + key, "/iam/v1/roles", {
         "name": key.lower() + "_{{runId}}",
         "definitionTier": {"tierType": "iam.account", "tierId": var("accountAId")},
-        "rules": [{"module": module, "resources": [resource], "verbs": verbs}]}, capture=key)
+        "rules": [{"module": module, "resources": [resource], "verbs": verbs}]},
+        capture=key, retry_unapplied=retry_unapplied)
 
 
-def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False):
+def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False, *, retry_binding=False):
     return mutation("grant-" + key, "/iam/v1/accessBindings", {
         "subjects": [{"type": "SUBJECT_TYPE_" + kind, "id": var(subject)}],
         "roleId": var(role_id), "scopeType": "iam.account" if account else "iam.project",
         "scopeId": var("accountAId" if account else "gdRegistryProjectId"),
-        "target": {"allInScope": {}}}, capture=key)
+        "target": {"allInScope": {}}}, capture=key, retry_binding=retry_binding)
 
 
 def remove(path, key):
@@ -133,7 +141,8 @@ case(1, "delete cannot grant; wildcard twin can", [
     *remove("/iam/v1/roles", "escGrantRole"), *remove("/iam/v1/serviceAccounts", "escSa")])
 
 case(2, "delete-only and update/delete twin", [
-    *empty(), *role("escDelete", "registry", "registries", ["delete"]), *grant("escHold", "escDelete"),
+    *empty(), *role("escDelete", "registry", "registries", ["delete"], retry_unapplied=True),
+    *grant("escHold", "escDelete"),
     check("delete", True, "delete-binding-is-visible"),
     check("update", False, "delete-does-not-update"), check("delete", True, "delete-is-allowed"),
     *remove("/iam/v1/accessBindings", "escHold"),
@@ -161,7 +170,7 @@ case(2, "delete-only and update/delete twin", [
              "pm.test('denied mutation leaves the full resource unchanged', () => pm.expect(pm.response.json()).to.eql(JSON.parse(pm.environment.get('escBeforeDeniedUpdate'))));"]),
     *remove("/iam/v1/accessBindings", "escSaHold"),
     *role("escSaBoth", "iam", "serviceAccount", ["update", "delete"]),
-    *grant("escSaTwinHold", "escSaBoth", account=True),
+    *grant("escSaTwinHold", "escSaBoth", account=True, retry_binding=True),
     check("update", True, "sa-twin-update-policy-visible", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
     *mutation("lawful-twin-real-update", "/iam/v1/serviceAccounts/{{escMutationTarget}}",
               {"updateMask": "description", "description": "esc-allowed-{{runId}}"}, HUMAN, method="PATCH"),
@@ -182,10 +191,10 @@ case(2, "delete-only and update/delete twin", [
 
 ur = {"updateMask": "rules", "rules": [{"module": "registry", "resources": ["registries"], "verbs": ["*"]}]}
 case(3, "role editing has no grant authority; refusal privacy", [
-    *empty(), *role("escRole", "registry", "registries", ["get"]), *grant("escHold", "escRole"),
+    *empty(), *role("escRole", "registry", "registries", ["get"], retry_unapplied=True), *grant("escHold", "escRole"),
     Step(name="door-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(saved="escT0")),
-    *grant("escEditHold", "escRoleEdit", account=True),
+    *grant("escEditHold", "escRoleEdit", account=True, retry_binding=True),
     *mutation("description-control", "/iam/v1/roles/{{escRole}}",
               {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN, method="PATCH"),
     Step(name="rules-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,

@@ -413,6 +413,14 @@ def mint_user(env_var, ext, auth="jwtAccountAdminA"):
 # subjects[] of length 2, each subject preserved. (R-5 — subjects independence.)
 # ---------------------------------------------------------------------------
 
+_e30_group = assert_op_success(auth="jwtAccountAdminA", op_var="e30GrpOpId", poll_cap=POLL_CAP,
+    retry_unapplied_to="RBACSUBJ-CR-MULTI-OK :: create-e30-group")
+_e30_group.name = "poll-e30GrpOpId"
+_e30_group.test_script += [
+    "if (!(j.done === true && j.response && !j.error)) return;",
+    *save_from_response("j.response.id", "e30GroupId"),
+]
+
 CASES.append(Case(
     id="RBACSUBJ-CR-MULTI-OK",
     title="Create AccessBinding with subjects[]=[user, group] → Operation done; Get carries subjects[] of length 2, each independent",
@@ -433,13 +441,14 @@ CASES.append(Case(
                 "description": "newman multi-subject probe group",
             },
             auth="jwtAccountAdminA",
+            pre_script=["pm.environment.unset('e30GrpOpId'); pm.environment.unset('e30GroupId');"],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *save_from_response("j.id", "e30GrpOpId"),
-                *save_from_response("j.metadata && j.metadata.groupId", "e30GroupId"),
             ],
         ),
-        poll_op_done("e30GrpOpId", out_id_var="e30GroupId"),
+        _e30_group,
         Step(
             name="create-multi-subject",
             method="POST",

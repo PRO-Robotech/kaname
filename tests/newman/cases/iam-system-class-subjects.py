@@ -266,12 +266,22 @@ _case("SC07-LEGACY-PAIR-ACCEPTS-CLASS", "SC-07: устаревшая пара sy
           *revoke("sc07AcbId"),
       ])
 
+_sc08_group = assert_op_success(auth="jwtAccountAdminA", op_var="sc08GrpOpId", poll_cap=POLL_CAP,
+    retry_unapplied_to="SC08-CLASS-NOT-GROUP-MEMBER :: sc08-group")
+_sc08_group.name = "sc08-group-poll"
+_sc08_group.test_script += [
+    "if (!(j.done === true && j.response && !j.error)) return;",
+    *save_from_response("j.response.id", "sc08GrpId"),
+]
+
 _case("SC08-CLASS-NOT-GROUP-MEMBER", "SC-08: класс не становится членом группы (member_type); близнец — человек",
       ["VAL", "NEG"], [
           Step(name="sc08-group", method="POST", path="/iam/v1/groups", auth="jwtAccountAdminA",
                body={"accountId": "{{accountAId}}", "name": "sc08-grp-{{runId}}"},
-               test_script=[*assert_status(200), *save_from_response("j.id", "sc08GrpOpId")]),
-          _poll("sc08GrpOpId", "jwtAccountAdminA", "sc08-group-poll", capture="sc08GrpId", extra=_done_ok()),
+               pre_script=["pm.environment.unset('sc08GrpOpId'); pm.environment.unset('sc08GrpId');"],
+               test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                            *save_from_response("j.id", "sc08GrpOpId")]),
+          _sc08_group,
           Step(name="sc08-twin-user", method="POST", path="/iam/v1/groups/{{sc08GrpId}}:addMember", auth="jwtAccountAdminA",
                body={"memberType": "user", "memberId": "{{groupMemberAUserId}}"},
                test_script=[*assert_status(200), *save_from_response("j.id", "sc08AddOpId")]),
