@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -50,15 +51,23 @@ func readOrdinaryInviteRenewal(ctx context.Context, tx pgx.Tx, user domain.UserI
 	return ordinary, err
 }
 
-// Match the exact access_bindings_active_grant_uniq key. The caller rechecks
-// this read under invite preflight and may report it only after authorizing
-// the proposed grant against OLD state.
+// Match the invitation's complete single-recipient grant. The caller rechecks
+// this read under invite preflight and authorizes against OLD state first.
 func readInviteDuplicateProjectGrant(ctx context.Context, tx pgx.Tx, binding domain.AccessBinding) (bool, error) {
+	if len(binding.Subjects) != 1 {
+		return false, kaname.ErrSourceUnconfirmed
+	}
+	subject := binding.Subjects[0]
 	var duplicate bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ONLY kaname.access_bindings
-        WHERE subject_id=$1 AND subject_type=$2 AND role_id=$3 AND resource_type=$4 AND resource_id=$5
-        AND target_digest=$6 AND revoked_at IS NULL AND narrowed_at IS NULL)`,
-		string(binding.SubjectID), string(binding.SubjectType), string(binding.RoleID),
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+        SELECT 1 FROM ONLY kaname.access_binding_subjects s
+        JOIN ONLY kaname.access_bindings b ON b.id=s.binding_id
+        WHERE s.subject_id=$1 AND s.subject_type=$2 AND s.resource_type=$4 AND s.resource_id=$5
+        AND b.role_id=$3 AND b.resource_type=$4 AND b.resource_id=$5 AND b.target_digest=$6
+        AND b.revoked_at IS NULL AND b.narrowed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM ONLY kaname.access_binding_subjects other
+            WHERE other.binding_id=b.id AND (other.subject_type,other.subject_id)<>(s.subject_type,s.subject_id)))`,
+		string(subject.ID), string(subject.Type), string(binding.RoleID),
 		string(binding.ResourceType), binding.ResourceID, binding.Target.Digest()).Scan(&duplicate)
 	return duplicate, err
 }

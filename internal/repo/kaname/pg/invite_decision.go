@@ -472,7 +472,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 			return iamerr.ErrPermissionDenied
 		}
 		scope := string(binding.ResourceType) + ":" + binding.ResourceID
-		return iamerr.Wrapf(iamerr.ErrAlreadyExists, "%s", duplicateBindingGrantText(string(binding.SubjectID), scope))
+		return iamerr.Wrapf(iamerr.ErrAlreadyExists, "%s", duplicateBindingGrantText(string(current.recipient), scope))
 	}
 	if origin != nil {
 		if err = chargeNativePolicyBudget(plan.nativeBudget, inviteServiceOriginWriteProbes, inviteServiceOriginWriteProbes); err != nil {
