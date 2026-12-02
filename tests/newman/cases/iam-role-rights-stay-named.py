@@ -101,9 +101,35 @@ def empty():
 
 
 def sa(key, account="A"):
-    return mutation("create-" + key, "/iam/v1/serviceAccounts", {
-        "name": key.lower() + "-{{runId}}", "accountId": var("account" + account + "Id")},
-        auth="jwtAccountAdmin" + account, capture=key)
+    """Use a service account only after its own successful Create Operation."""
+    create_name = "create-" + key
+    operation = key + "CreateOpId"
+    retired = operation + "Unapplied"
+    pending = js_str(retired + "Pending")
+    operation_id = ("typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && "
+                    "j.metadata && typeof j.metadata === 'object' && !Array.isArray(j.metadata) ? j.id : undefined")
+    completion = assert_op_success(op_var=operation, retry_unapplied_to=create_name,
+                                   retry_once_var=retired)
+    completion.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        "const serviceAccountId = j.metadata && j.metadata.serviceAccountId;",
+        "const committed = typeof serviceAccountId === 'string' && /^sva[a-z0-9]+$/.test(serviceAccountId) &&",
+        "  j.response.id === serviceAccountId;",
+        "pm.test('created service account matches the Operation metadata', () => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(key)}, serviceAccountId);",
+    ]
+    return [
+        Step(name=create_name, method="POST", path="/iam/v1/serviceAccounts",
+             body={"name": key.lower() + "-{{runId}}", "accountId": var("account" + account + "Id")},
+             auth="jwtAccountAdmin" + account,
+             pre_script=[f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
+                         f"pm.environment.unset({pending});",
+                         f"pm.environment.unset({js_str(operation)});",
+                         f"pm.environment.unset({js_str(key)});"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          *assert_operation_envelope(), *save_from_response(operation_id, operation)]),
+        completion,
+    ]
 
 
 def denied(saved=None, same=None):

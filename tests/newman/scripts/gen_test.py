@@ -557,19 +557,37 @@ def _esc_fixture():
         before=gen._reset_step_name_counters)
 
 
-def test_esc_witnessed_setups_retry_the_terminal_rollback():
+def test_esc_fixture_setups_retry_the_terminal_rollback():
     fixture = _esc_fixture()
-    expected = [("IAM-ESC-E2", "create-escDelete"), ("IAM-ESC-E2", "grant-escTwinHold"),
-                ("IAM-ESC-E3", "create-escRole")]
+    expected = [("IAM-ESC-E1", "create-escSa"),
+                ("IAM-ESC-E2", "create-escDelete"), ("IAM-ESC-E2", "grant-escTwinHold"),
+                ("IAM-ESC-E2", "create-escMutationTarget"), ("IAM-ESC-E3", "create-escRole"),
+                ("IAM-ESC-E4", "create-escSa"), ("IAM-ESC-E4", "create-escSb")]
+    service_accounts = {
+        ("IAM-ESC-E1", "create-escSa"): ("escSa", "jwtAccountAdminA"),
+        ("IAM-ESC-E2", "create-escMutationTarget"): ("escMutationTarget", "jwtAccountAdminA"),
+        ("IAM-ESC-E4", "create-escSa"): ("escSa", "jwtAccountAdminA"),
+        ("IAM-ESC-E4", "create-escSb"): ("escSb", "jwtAccountAdminB"),
+    }
     redirects = []
     for case in fixture.CASES:
-        for item in _items(case).values():
+        items = _items(case)
+        for item in items.values():
             script = _script(item, "test")
             if "the operation was not applied; submit a new request" in script:
                 target = [name for case_id, name in expected if case_id == case.id
                           and f"setNextRequest({gen.js_str(f'{case_id} :: {name}')})" in script]
                 assert len(target) == 1
-                redirects.append((case.id, target[0]))
+                redirect = (case.id, target[0])
+                redirects.append(redirect)
+                if redirect in service_accounts:
+                    resource, auth = service_accounts[redirect]
+                    op_var = resource + "CreateOpId"
+                    assert f"/operations/{{{{{op_var}}}}}" in item["request"]["url"]["raw"]
+                    assert f"pm.environment.get({gen.js_str(auth)})" in _script(item, "prerequest")
+                    create_pre = _script(items[target[0]], "prerequest")
+                    assert f"pm.environment.unset({gen.js_str(resource)})" in create_pre
+                    assert "j.response.id === serviceAccountId" in script
     assert redirects == expected
     case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E3")
     refusal = _script(_items(case)["rules-refusal"], "test")
