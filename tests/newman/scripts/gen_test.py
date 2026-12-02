@@ -559,7 +559,7 @@ def _esc_fixture():
 
 def test_esc_fixture_setups_retry_the_terminal_rollback():
     fixture = _esc_fixture()
-    expected = [("IAM-ESC-E1", "create-escSa"),
+    expected = [("IAM-ESC-E1", "create-escSa"), ("IAM-ESC-E1", "delete-escHold"),
                 ("IAM-ESC-E2", "create-escDelete"), ("IAM-ESC-E2", "grant-escTwinHold"),
                 ("IAM-ESC-E2", "create-escMutationTarget"), ("IAM-ESC-E3", "create-escRole"),
                 ("IAM-ESC-E3", "description-control-rya2"),
@@ -599,6 +599,12 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                     assert "_p200c < 1 && !pm.environment.get('escTwinHoldOpIdUnapplied')" in submission
                     assert "const retired = pm.environment.get('escTwinHoldOpIdUnapplied');" in script
                     assert "/operations/{{escTwinHoldOpId}}" in item["request"]["url"]["raw"]
+                if redirect == ("IAM-ESC-E1", "delete-escHold"):
+                    submission = items[target[0]]
+                    assert submission["request"]["method"] == "DELETE"
+                    assert submission["request"]["url"]["raw"].endswith("/iam/v1/accessBindings/{{escHold}}")
+                    assert "conflicting concurrent change, retry the request" not in _script(submission, "test")
+                    assert "/operations/{{delete_escHoldOpId}}" in item["request"]["url"]["raw"]
                 if redirect == ("IAM-ESC-E3", "description-control-rya2"):
                     submission = _script(items[target[0]], "test")
                     assert "[403,404].includes(pm.response.code) && _arc < 15" in submission

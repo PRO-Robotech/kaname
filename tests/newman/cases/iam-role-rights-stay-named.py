@@ -90,8 +90,9 @@ def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False, *,
         retry_binding=retry_binding, retry_unapplied=retry_unapplied)
 
 
-def remove(path, key):
-    return mutation("delete-" + key, path + "/" + var(key), None, method="DELETE")
+def remove(path, key, *, retry_unapplied=False):
+    return mutation("delete-" + key, path + "/" + var(key), None, method="DELETE",
+                    retry_unapplied=retry_unapplied)
 
 
 def empty():
@@ -191,7 +192,7 @@ case(1, "delete cannot grant; wildcard twin can", [
     check("delete", True, "delete-binding-is-visible", "iam", "project", "gdRegistryProjectId", "project"),
     Step(name="delete-holder-cannot-grant", method="POST", path="/iam/v1/accessBindings",
          body=ve, auth=HUMAN, test_script=denied()),
-    *remove("/iam/v1/accessBindings", "escHold"),
+    *remove("/iam/v1/accessBindings", "escHold", retry_unapplied=True),
     *role("escWildcard", "iam", "project", ["*"]), *grant("escTwinHold", "escWildcard"),
     *mutation("wildcard-holder-grants", "/iam/v1/accessBindings", ve, HUMAN, "escGranted"),
     *remove("/iam/v1/accessBindings", "escGranted"), *remove("/iam/v1/accessBindings", "escTwinHold"),
