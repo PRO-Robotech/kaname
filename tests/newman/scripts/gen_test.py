@@ -436,6 +436,98 @@ assert.deepEqual(send(400, JSON.stringify(refusal), 'sc19-project'),
     assert proc.returncode == 0, proc.stderr
 
 
+def test_self_token_issue_retries_only_the_documented_terminal_refusal():
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-user.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    case = next(c for c in module.CASES if c.id == "IAM-USR-TOK-ACTAS-POS-SELF")
+    items = _items(case)
+    issue, poll = items["self-issues-own-token"], items["assert-op-success"]
+    revoke = items["self-revokes-own-token"]
+    assert "{{actAsSelfTokenId}}" in gen._url_raw(revoke)
+    assert "jwtHumanCeremonyStepUp" in _script(poll, "prerequest")
+    scripts = {"issue": _script(issue, "test"), "poll": _script(poll, "test"),
+               "issueName": issue["name"], "pollName": poll["name"], "cap": gen.POLL_CAP}
+    driver = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const env = new Map();
+const serializationRefusal = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
+const rejected = {id: 'iopfirst', done: true, error: serializationRefusal, metadata: {keyId: 'uocfirst'}};
+const success = {id: 'iopsecond', done: true, response: {}, metadata: {keyId: 'uocsecond'}};
+const revocationKey = 'actAsSelfTokenId';
+function send(step, body, code) {
+  let time = 0;
+  const result = {next: null, asserted: []};
+  const pm = {
+    info: {requestName: scripts[step + 'Name']},
+    environment: {get: k => env.get(k), set: (k, v) => env.set(k, v), unset: k => env.delete(k)},
+    response: {code, text: () => JSON.stringify(body), json: () => body},
+    execution: {setNextRequest(name) {result.next = name;}},
+    test(name, fn) {try {fn(); result.asserted.push(true);} catch {result.asserted.push(false);}},
+    expect: actual => ({to: {
+      equal: wanted => assert.equal(actual, wanted),
+      eql: wanted => assert.equal(actual, wanted),
+      match: regex => assert.match(actual, regex),
+      be: {a: type => assert.equal(typeof actual, type)},
+    }}),
+  };
+  vm.runInNewContext(`(function(){\n${scripts[step]}\n})()`, {pm, Date: {now: () => time += 500}});
+  return result;
+}
+function issue(id, keyId) {
+  return send('issue', {id, done: false, metadata: {keyId}}, 200);
+}
+assert.deepEqual(issue(rejected.id, 'uocfirst').asserted, [true, true, true]);
+assert.deepEqual(send('poll', {...rejected, done: false}, 200), {next: scripts.pollName, asserted: []});
+assert.deepEqual(send('poll', rejected, 200), {next: scripts.issueName, asserted: []});
+assert.equal(env.has(revocationKey), false);
+assert.equal(env.get('_opOkCount'), '1');
+assert.deepEqual(issue(success.id, 'uocsecond').asserted, [true, true, true]);
+assert.deepEqual(send('poll', success, 200), {next: null, asserted: [true, true, true]});
+assert.equal(env.get(revocationKey), 'uocsecond');
+for (const [body, code] of [
+  [{...rejected, id: 'iopwrong'}, 200],
+  [{...rejected, error: {code: 7, message: 'permission denied'}}, 200],
+  [{...rejected, error: {...serializationRefusal, message: 'Authority changed, retry'}}, 200],
+  [{...rejected, response: {}}, 200],
+  [rejected, 409],
+  [rejected, undefined],
+]) {
+  env.clear();
+  issue(rejected.id, 'uocfirst');
+  const final = send('poll', body, code);
+  assert.equal(final.next, null);
+  assert(final.asserted.includes(false));
+  assert.equal(env.has(revocationKey), false);
+}
+env.clear();
+issue(rejected.id, 'uocfirst');
+assert.deepEqual(send('issue', rejected, 409), {next: null, asserted: [true, false]});
+assert.equal(env.has('actAsSelfIssueOpId'), false);
+env.clear();
+issue(rejected.id, 'uocfirst');
+assert.equal(send('poll', rejected, 200).next, scripts.issueName);
+issue(success.id, 'uocsecond');
+assert.deepEqual(send('poll', {...rejected, id: success.id}, 200), {next: null, asserted: [true, false]});
+env.clear();
+issue(rejected.id, 'uocfirst');
+assert.equal(send('poll', rejected, 200).next, scripts.issueName);
+issue(rejected.id, 'uocsecond');
+assert.deepEqual(send('poll', {...success, id: rejected.id}, 200), {next: null, asserted: [false]});
+env.clear();
+issue(rejected.id, 'uocfirst');
+env.set('_opOkStarted', scripts.pollName);
+env.set('_opOkCount', String(scripts.cap));
+assert.deepEqual(send('poll', rejected, 200), {next: null, asserted: [true, false]});
+"""
+    proc = subprocess.run(["node", "-e", driver], input=json.dumps(scripts),
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
+
+
 # ESC: пропущенная мутация не должна подтверждать чужую завершённую операцию.
 def _esc_fixture():
     return gen.load_cases_module(

@@ -3096,6 +3096,18 @@ CASES.append(Case(
 ))
 
 
+def _assert_self_token_issue():
+    step = assert_op_success(op_var="actAsSelfIssueOpId", retry_unapplied_to="self-issues-own-token")
+    step.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        "const keyId = j.metadata && j.metadata.keyId;",
+        "const validKey = typeof keyId === 'string' && keyId.startsWith('uoc');",
+        "pm.test('успешная операция содержит ключ выпущенного токена', () => pm.expect(validKey).to.eql(true));",
+        "if (validKey) pm.environment.set('actAsSelfTokenId', keyId);",
+    ]
+    return step
+
+
 CASES.append(Case(
     id="IAM-USR-TOK-ACTAS-POS-SELF",
     title="Сам человек выпускает и отзывает СВОЙ персональный токен "
@@ -3108,6 +3120,7 @@ CASES.append(Case(
             method="POST",
             path="/iam/v1/users/{{ceremonyUserId}}/tokens",
             auth="jwtHumanCeremonyStepUp",
+            pre_script=["pm.environment.unset('actAsSelfTokenId');"],
             body={
                 "userId": "{{ceremonyUserId}}",
                 "createdByUserId": "{{ceremonyUserId}}",
@@ -3119,16 +3132,12 @@ CASES.append(Case(
                 "pm.test('человек выпускает СВОЙ токен: удостоверение принадлежит ему, "
                 "и запрет на чужой выпуск не имеет права отнимать собственный', "
                 "() => pm.expect(pm.response.code, pm.response.text()).to.equal(200));",
+                "if (pm.response.code !== 200) { pm.environment.unset('actAsSelfIssueOpId'); return; }",
                 *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                # Идентификатор берётся из metadata, где он предвыделен ДО
-                # асинхронного исхода, — поэтому ниже стоит проверка самого исхода,
-                # а не только `done`.
-                *save_from_response("j.metadata && j.metadata.keyId", "actAsSelfTokenId"),
+                *save_from_response("j.id", "actAsSelfIssueOpId"),
             ],
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
+        _assert_self_token_issue(),
         Step(
             name="self-revokes-own-token",
             method="DELETE",

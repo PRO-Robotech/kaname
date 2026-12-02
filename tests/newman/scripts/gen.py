@@ -1344,7 +1344,8 @@ def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
                 auth=auth, op_var=op_var, pre_script=_op_id_guard(op_var, True), test_script=body)
 
 
-def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId") -> Step:
+def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
+                      retry_unapplied_to: Optional[str] = None) -> Step:
     """Опрашивает /operations/{op_var} до done и утверждает успех: response есть, error нет.
 
     The auth parameter ensures the step carries a valid Bearer token; by default
@@ -1360,11 +1361,40 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId") -> Step
     Форма та же, что у `assert_op_error`: самоповтор шага (setNextRequest на себя,
     предел POLL_CAP) с настоящей паузой между опросами и счётчиком, сбрасываемым по
     имени шага. Перед шагом стоит опрос — первый же ответ уже done, повтора нет.
+
+    KN-RTX-01 permits a new request only after the exact terminal refusal of
+    this operation. An opted-in step keeps its polling budget across both IDs.
     """
+    identity, retry = [], []
+    if retry_unapplied_to is not None:
+        retired = js_str(f"_{op_var}Unapplied")
+        identity = [
+            f"const retired = pm.environment.get({retired});",
+            f"const expected = pm.environment.get({js_str(op_var)});",
+            "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+            "if (!matches) {",
+            "  pm.environment.unset('_opOkCount');",
+            "  pm.environment.unset('_opOkStarted');",
+            f"  pm.environment.unset({retired});",
+            "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+            "  return;",
+            "}",
+        ]
+        retry = [
+            f"if (!retired && pc < {POLL_CAP} && j.done === true && j.response === undefined && j.error &&",
+            "    j.error.code === 10 && j.error.message === "
+            "'conflicting concurrent change, the operation was not applied; submit a new request') {",
+            f"  pm.environment.set({retired}, j.id);",
+            f"  pm.execution.setNextRequest({js_str(retry_unapplied_to)});",
+            "  return;",
+            "}",
+            f"pm.environment.unset({retired});",
+        ]
     return Step(name="assert-op-success", method="GET", path="/operations/{{" + op_var + "}}",
                 auth=auth, op_var=op_var, pre_script=_op_id_guard(op_var, True),
                 test_script=[
                     "const j = pm.response.json();",
+                    *identity,
                     "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                     "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
                     f"if (!j.done && pc < {POLL_CAP}) {{",
@@ -1373,6 +1403,7 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId") -> Step
                     "  pm.execution.setNextRequest(pm.info.requestName);",
                     "  return;",
                     "}",
+                    *retry,
                     "pm.environment.unset('_opOkCount');",
                     "pm.environment.unset('_opOkStarted');",
                     "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
