@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io/fs"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -103,13 +104,9 @@ func TestResourcePublicCutoverUpgradesExisting1200(t *testing.T) {
 	// подставляет её как собственную опцию и не переписывает таблицу версий.
 	runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
 	require.NoError(t, err)
-	registryVersion, err := goose.NumericComponent(migrations.RegistryDeliveryFile)
-	require.NoError(t, err)
 	// Обычный Up с полным dropguard применяет исторический cutover и Registry за один вызов.
 	require.NoError(t, runner.Up(ctx, ""))
-	version, err = goose.GetDBVersionContext(ctx, db)
-	require.NoError(t, err)
-	require.Equal(t, registryVersion, version)
+	requireShippedRegistryUpgradeHistory(t, ctx, db)
 	current := resourceExisting1200State(t, ctx, db)
 	requireExisting1200RegistryDelta(t, before, current, true)
 	requireExisting1200Phase(t, ctx, db, "transition")
@@ -212,11 +209,7 @@ func TestResourcePublicCutoverUpgradesActiveFullRegistryPredecessor(t *testing.T
 	runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
 	require.NoError(t, err)
 	require.NoError(t, runner.Up(ctx, ""))
-	registryVersion, err := goose.NumericComponent(migrations.RegistryDeliveryFile)
-	require.NoError(t, err)
-	version, err = goose.GetDBVersionContext(ctx, db)
-	require.NoError(t, err)
-	require.Equal(t, registryVersion, version)
+	requireShippedRegistryUpgradeHistory(t, ctx, db)
 	current := resourceExisting1200State(t, ctx, db)
 	requireExisting1200RegistryDelta(t, before, current, false)
 	requireExisting1200Phase(t, ctx, db, "transition")
@@ -238,6 +231,43 @@ func TestResourcePublicCutoverUpgradesActiveFullRegistryPredecessor(t *testing.T
 	requireExisting1200Phase(t, ctx, db, "active")
 	requireRegistryUpgradeContract(t, ctx, db, 2)
 	require.NoError(t, runtimeRepo.ValidateFullAuthorityBundle(ctx, currentBundle))
+}
+
+func requireShippedRegistryUpgradeHistory(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	registryVersion, err := goose.NumericComponent(migrations.RegistryDeliveryFile)
+	require.NoError(t, err)
+	names, err := fs.Glob(migrations.FS, "*.sql")
+	require.NoError(t, err)
+	var expected []int64
+	for _, name := range names {
+		version, err := goose.NumericComponent(name)
+		require.NoError(t, err, "embedded migration %s", name)
+		if version >= registryVersion {
+			expected = append(expected, version)
+		}
+	}
+	slices.Sort(expected)
+	require.NotEmpty(t, expected)
+	require.Equal(t, registryVersion, expected[0], "the embedded upgrade includes Registry delivery")
+	version, err := goose.GetDBVersionContext(ctx, db)
+	require.NoError(t, err)
+	require.Equal(t, expected[len(expected)-1], version, "production Up reaches the shipped schema tip")
+
+	rows, err := db.QueryContext(ctx, `SELECT version_id, is_applied
+ FROM public.goose_db_version WHERE version_id >= $1 ORDER BY id`, registryVersion)
+	require.NoError(t, err)
+	defer rows.Close()
+	var actual []int64
+	for rows.Next() {
+		var version int64
+		var applied bool
+		require.NoError(t, rows.Scan(&version, &applied))
+		require.True(t, applied, "version %d has an applied receipt", version)
+		actual = append(actual, version)
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, expected, actual, "Registry delivery and its successors were applied in shipped order")
 }
 
 func openRegistryUpgradeRuntime(t *testing.T, ctx context.Context, db *sql.DB, owner *pgxpool.Pool) *pgxpool.Pool {
