@@ -381,9 +381,30 @@ def test_system_class_binding_create_retries_only_pre_operation_serialization_ab
     negative = next(step for c in module.CASES for step in c.steps if step.name == "sc19-project")
     esc = gen.load_cases_module(gen.CASES_DIR / "iam-role-rights-stay-named.py", gen._INJECTED,
                                 before=gen._reset_step_name_counters)
+    expected_grants = {
+        "IAM-ESC-E1": ["grant-escHold", "grant-escTwinHold"],
+        "IAM-ESC-E2": ["grant-escHold", "grant-escTwinHold", "grant-escSaHold",
+                       "grant-escSaTwinHold", "grant-escSaHold"],
+        "IAM-ESC-E3": ["grant-escHold", "grant-escEditHold"],
+        "IAM-ESC-E4": ["grant-escHold", "grant-escEditHold"],
+    }
+    for esc_case in esc.CASES:
+        grants = [step for step in esc_case.steps if step.method == "POST"
+                  and step.path == "/iam/v1/accessBindings" and step.name.startswith("grant-")]
+        assert [grant.name for grant in grants] == expected_grants[esc_case.id]
+        for grant in grants:
+            script = "\n".join(grant.test_script)
+            assert "[409].includes(pm.response.code)" in script
+            assert "j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined" in script
+            shared = esc_case.id == "IAM-ESC-E2" and grant.name == "grant-escTwinHold"
+            assert f"_p200c < {1 if shared else 2}" in script
+        for step in esc_case.steps:
+            if step.name in ("delete-holder-cannot-grant", "rules-refusal", "grant-authority-refusal"):
+                assert "_p200retryCode" not in "\n".join(step.test_script)
     twins = [step for case in esc.CASES if case.id in ("IAM-ESC-E2", "IAM-ESC-E3")
-             for step in case.steps if step.name in ("grant-escSaTwinHold", "grant-escEditHold")]
-    assert [step.name for step in twins] == ["grant-escSaTwinHold", "grant-escEditHold"]
+             for step in case.steps if step.name in ("grant-escSaTwinHold", "grant-escEditHold")
+             or (case.id == "IAM-ESC-E2" and step.name == "grant-escHold")]
+    assert [step.name for step in twins] == ["grant-escHold", "grant-escSaTwinHold", "grant-escEditHold"]
     script = {step.name: [step.pre_script, step.test_script] for step in (first, negative, *twins)}
     driver = r"""
 const assert = require('node:assert/strict');
@@ -441,7 +462,7 @@ const refusal = {
 };
 assert.deepEqual(send(400, JSON.stringify(refusal), 'sc19-project'),
   {retry: false, asserted: [true, true, true, true, true]});
-for (const twin of ['grant-escSaTwinHold', 'grant-escEditHold']) {
+for (const twin of ['grant-escHold', 'grant-escSaTwinHold', 'grant-escEditHold']) {
   assert.deepEqual(send(409, JSON.stringify(aborted), twin), {retry: true, asserted: []});
   assert.deepEqual(send(200, '{"id":"ioptwin"}', twin), {retry: false, asserted: [true]});
   assert.equal(env.get('opId'), 'ioptwin');
@@ -560,16 +581,28 @@ def _esc_fixture():
 def test_esc_fixture_setups_retry_the_terminal_rollback():
     fixture = _esc_fixture()
     expected = [("IAM-ESC-E1", "create-escRole"), ("IAM-ESC-E1", "create-escBoth"),
-                ("IAM-ESC-E1", "create-escSa"),
-                ("IAM-ESC-E1", "delete-escHold"),
+                ("IAM-ESC-E1", "create-escSa"), ("IAM-ESC-E1", "create-escGrantRole"),
+                ("IAM-ESC-E1", "create-escDelete"), ("IAM-ESC-E1", "delete-escHold"),
+                ("IAM-ESC-E1", "create-escWildcard"),
                 ("IAM-ESC-E2", "create-escDelete"), ("IAM-ESC-E2", "grant-escTwinHold"),
                 ("IAM-ESC-E2", "create-escMutationTarget"),
+                ("IAM-ESC-E2", "create-escSaDelete"), ("IAM-ESC-E2", "create-escSaBoth"),
                 ("IAM-ESC-E3", "description-control-rya2"),
                 ("IAM-ESC-E4", "create-escGroup"), ("IAM-ESC-E4", "create-escEmptyGroup"),
-                ("IAM-ESC-E4", "create-escSa"), ("IAM-ESC-E4", "create-escSb")]
+                ("IAM-ESC-E4", "create-escSa"), ("IAM-ESC-E4", "create-escSb"),
+                ("IAM-ESC-E4", "create-escRole")]
+    role_inputs = {
+        ("IAM-ESC-E1", "create-escRole"): ("registry", "registries", ["get"]),
+        ("IAM-ESC-E1", "create-escBoth"): ("registry", "registries", ["update", "delete"]),
+        ("IAM-ESC-E1", "create-escGrantRole"): ("registry", "registries", ["get"]),
+        ("IAM-ESC-E1", "create-escDelete"): ("iam", "project", ["delete"]),
+        ("IAM-ESC-E1", "create-escWildcard"): ("iam", "project", ["*"]),
+        ("IAM-ESC-E2", "create-escDelete"): ("registry", "registries", ["delete"]),
+        ("IAM-ESC-E2", "create-escSaDelete"): ("iam", "serviceAccount", ["delete"]),
+        ("IAM-ESC-E2", "create-escSaBoth"): ("iam", "serviceAccount", ["update", "delete"]),
+        ("IAM-ESC-E4", "create-escRole"): ("registry", "registries", ["get"]),
+    }
     fixtures = {
-        ("IAM-ESC-E1", "create-escRole"): ("escRole", "jwtAccountAdminAStepUp", "roleId"),
-        ("IAM-ESC-E1", "create-escBoth"): ("escBoth", "jwtAccountAdminAStepUp", "roleId"),
         ("IAM-ESC-E1", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
         ("IAM-ESC-E2", "create-escMutationTarget"): ("escMutationTarget", "jwtAccountAdminA", "serviceAccountId"),
         ("IAM-ESC-E4", "create-escGroup"): ("escGroup", "jwtAccountAdminAStepUp", "groupId"),
@@ -577,6 +610,8 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
         ("IAM-ESC-E4", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
         ("IAM-ESC-E4", "create-escSb"): ("escSb", "jwtAccountAdminB", "serviceAccountId"),
     }
+    fixtures.update({key: (key[1].removeprefix("create-"), "jwtAccountAdminAStepUp", "roleId")
+                     for key in role_inputs})
     redirects = []
     for case in fixture.CASES:
         items = _items(case)
@@ -597,6 +632,17 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                     assert f"pm.environment.unset({gen.js_str(resource)})" in create_pre
                     assert f"j.metadata[{gen.js_str(id_field)}]" in script
                     assert "j.response.id === committedId" in script
+                    if redirect in role_inputs:
+                        assert f"pm.environment.get({gen.js_str(auth)})" in create_pre
+                        assert "const prefix = 'rol';" in script
+                        request = items[target[0]]["request"]
+                        assert request["method"] == "POST" and request["url"]["raw"].endswith("/iam/v1/roles")
+                        module, kind, verbs = role_inputs[redirect]
+                        assert json.loads(request["body"]["raw"]) == {
+                            "name": resource.lower() + "_{{runId}}",
+                            "definitionTier": {"tierType": "iam.account", "tierId": "{{accountAId}}"},
+                            "rules": [{"module": module, "resources": [kind], "verbs": verbs}],
+                        }
                 if redirect == ("IAM-ESC-E2", "grant-escTwinHold"):
                     submission = _script(items[target[0]], "test")
                     assert "conflicting concurrent change, retry the request" in submission
