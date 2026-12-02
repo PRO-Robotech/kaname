@@ -631,9 +631,8 @@ CASES.append(Case(
         # verifies (new-author → legacy-fields-filled)
         # subject must be a REAL user (migration 0049) — mint one for this run.
         *mint_user("e34NewUserId", "usr-e34-new"),
-        Step(
+        retry_post_before_operation(
             name="create-new-form",
-            method="POST",
             path="/iam/v1/accessBindings",
             body={
                 # Canonical NEW input ONLY — no legacy subjectType/subjectId,
@@ -647,12 +646,17 @@ CASES.append(Case(
                 "target": {"allInScope": {}},
             },
             auth="jwtAccountAdminA",
+            pre_script=["pm.environment.unset('e34NewOpId'); pm.environment.unset('e34NewAcbId');"],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *assert_iam_operation_envelope(),
                 *save_from_response("j.id", "e34NewOpId"),
                 *save_from_response("j.metadata && j.metadata.accessBindingId", "e34NewAcbId"),
             ],
+            retry_cap=1,
+            reject_operation_metadata=True,
+            wait_for_fresh_target=True,
         ),
         poll_capture_acb("e34NewOpId", "e34NewAcbId"),
         # Read-after-write on the fresh binding OBJECT: the author's v_get on it
