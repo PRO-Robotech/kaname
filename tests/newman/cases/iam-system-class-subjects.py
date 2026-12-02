@@ -118,9 +118,25 @@ def _create_operation(name, body, op_var, auth):
     return retry_binding_create_before_operation(name, body, auth, [*assert_status(200), *save_from_response("j.id", op_var)])
 
 
-def create_ok(name, body, id_var, auth="jwtAccountAdminA"):
+def create_ok(name, body, id_var, auth="jwtAccountAdminA", *, retry_unapplied=False):
     """Выдача заводится: 200 + Operation, опрос до done без error, id выдачи."""
     op_var = js_name(f"{id_var}OpId", where=f"iam-system-class-subjects/create_ok/{id_var}")
+    if retry_unapplied:
+        retry_var = op_var + "Resubmitted"
+        request = retry_binding_create_before_operation(
+            name, body, auth,
+            [*assert_status(200), "if (pm.response.code !== 200) return;", *save_from_response("j.id", op_var)],
+            pre_script=[f"pm.environment.unset({js_str(op_var)});", f"pm.environment.unset({js_str(id_var)});"],
+            retry_cap=1, retry_once_var=retry_var,
+        )
+        completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=name,
+                                       retry_once_var=retry_var)
+        completion.name = f"{name}-poll"
+        completion.test_script += [
+            "if (!(j.done === true && !j.error && j.response)) return;",
+            *save_from_response("j.response.id", id_var),
+        ]
+        return [request, completion]
     return [
         _create_operation(name, body, op_var, auth),
         _poll(op_var, auth, f"{name}-poll", capture=id_var, extra=_done_ok()),
@@ -429,7 +445,7 @@ _case("SC20-NO-AUTHORITY-NO-CLASS-GRANT", "SC-20: без права выдать
 ])
 
 _case("SC21-WRITE-ROLE-REFUSED", "SC-21: роль с пишущим глаголом классу → 400 FAILED_PRECONDITION", ["VAL", "NEG"], [
-    *create_ok("sc21-twin", _body([_klass("authenticated")]), "sc21TwinId"),
+    *create_ok("sc21-twin", _body([_klass("authenticated")]), "sc21TwinId", retry_unapplied=True),
     create_refused("sc21-refused", _body([_klass("authenticated")], role=ROLE_EDIT), 400, 9,
                    f"Role {ROLE_EDIT} grants verbs beyond get and list; a system class subject accepts read-only roles"),
     *revoke("sc21TwinId"),
