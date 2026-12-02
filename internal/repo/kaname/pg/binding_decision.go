@@ -74,18 +74,29 @@ func (p *GrantPolicyWriters) runBindingDecision(ctx context.Context, actor domai
 		copy.Labels, copy.AccessLabels = maps.Clone(copy.Labels), maps.Clone(copy.AccessLabels)
 		metadata = &copy
 	}
+	return runBindingDecisionAttempts(ctx, create && !checkOnly, func() error {
+		return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
+	})
+}
+
+func runBindingDecisionAttempts(ctx context.Context, confirmCreateRollback bool, once func() error) error {
+	allSerializationConflicts := confirmCreateRollback
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		last = p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
+		last = once()
 		if last == nil {
 			return nil
 		}
 		if preparedCleanupFailed(last) {
 			return last
 		}
+		// Only actual create operations with a database-confirmed abort on
+		// every attempt may invite the caller to submit a new request.
+		raw, ok := last.(*pgconn.PgError)
+		allSerializationConflicts = allSerializationConflicts && ok && raw.Code == "40001"
 		var pe *pgconn.PgError
 		if !errors.Is(last, kaname.ErrAuthorityClassificationChanged) && !errors.Is(last, iamerr.ErrAborted) && status.Code(last) != codes.Aborted && (!errors.As(last, &pe) || (pe.Code != "40001" && pe.Code != "40P01")) {
 			return last
@@ -95,6 +106,9 @@ func (p *GrantPolicyWriters) runBindingDecision(ctx context.Context, actor domai
 				return err
 			}
 		}
+	}
+	if allSerializationConflicts && ctx.Err() == nil {
+		return iamerr.Wrapf(iamerr.ErrAborted, "%w", preparedAttemptsExhausted{preparedConflict{cause: last}})
 	}
 	return fmt.Errorf("binding decision retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
 }

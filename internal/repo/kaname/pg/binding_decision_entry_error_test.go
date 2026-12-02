@@ -8,6 +8,7 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,6 +22,44 @@ import (
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
+
+func TestBindingCreateRetryRequiresConfirmedRollback(t *testing.T) {
+	conflict := &pgconn.PgError{Code: "40001", Message: "full policy population changed"}
+	for _, tc := range []struct {
+		name         string
+		createWorker bool
+		first        error
+		wantAttempts int
+		canonical    bool
+	}{
+		{"create worker", true, conflict, 3, true},
+		{"synchronous admission", false, conflict, 3, false},
+		{"mixed outcomes", true, kaname.ErrAuthorityClassificationChanged, 3, false},
+		{"failed cleanup", true, preparedEntryFailure(conflict, context.DeadlineExceeded), 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				err := runBindingDecisionAttempts(t.Context(), tc.createWorker, func() error {
+					attempts++
+					if attempts == 1 {
+						return tc.first
+					}
+					return conflict
+				})
+				require.Equal(t, tc.wantAttempts, attempts)
+				require.ErrorIs(t, err, conflict)
+				public := status.Convert(shared.MapRepoErr(err))
+				if tc.canonical {
+					require.Equal(t, codes.Aborted, public.Code())
+					require.Equal(t, iamerr.SerializationConflictSyncText, public.Message())
+				} else {
+					require.NotEqual(t, iamerr.SerializationConflictSyncText, public.Message())
+				}
+			})
+		})
+	}
+}
 
 // Проба только входа runner: настоящий pool/driver формирует ConnectError,
 // DialFunc не открывает сеть. Bundle не нужен: до authority/read/body дело
