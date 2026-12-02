@@ -135,7 +135,8 @@ func (f *installationNativeWorld) requireLifecycleOperationSucceeded(t *testing.
 func reportRIDLifecycleOperationFailure(t *testing.T, method, path string, op ridLifecycleOperation) {
 	test := t.Name()
 	rid05 := strings.HasPrefix(test, "TestRID_05_CreatorDeletionAndNewID/")
-	if !(rid05 || strings.HasPrefix(test, "TestRID_03_DelegatedGrantAndIssuerBounds/")) ||
+	rid07 := strings.HasPrefix(test, "TestRID_07_ExistingPairConflict/")
+	if !(rid05 || rid07 || strings.HasPrefix(test, "TestRID_03_DelegatedGrantAndIssuerBounds/")) ||
 		!(strings.HasSuffix(test, "/S1") || strings.HasSuffix(test, "/S2")) ||
 		!op.Done || op.Error == nil {
 		return
@@ -158,6 +159,12 @@ func reportRIDLifecycleOperationFailure(t *testing.T, method, path string, op ri
 			family = "access-binding-create"
 		case "/iam/v1/grantDelegations":
 			family = "grant-delegation-create"
+		default:
+			id, hasPrefix := strings.CutPrefix(path, "/iam/v1/grantDelegations/")
+			id, hasSuffix := strings.CutSuffix(id, ":revoke")
+			if rid07 && hasPrefix && hasSuffix && ids.IsValid(id, domain.PrefixGrantDelegation) {
+				family = "grant-delegation-revoke"
+			}
 		}
 	case http.MethodDelete:
 		suffix, ok := strings.CutPrefix(path, "/iam/v1/serviceAccounts/")
