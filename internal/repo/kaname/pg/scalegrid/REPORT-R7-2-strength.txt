@@ -3,8 +3,8 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 =================================================================================================================================
 
 ПРОВЕНАНС
-  снято               2026-12-02 17:41:36 MSK
-  ревизия дерева      ed997ec0b2d7fd5e5334281d209370c1e5993a65
+  снято               2026-12-02 20:15:30 MSK
+  ревизия дерева      33ab1c956692001e084c3864d85a5cbc53423ce8
   состояние дерева    чистое (несохранённых правок нет) — ревизия описывает
                       исполнявшееся дерево целиком
   машина              неизвестна (arm64), ядер 10
@@ -12,7 +12,7 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
 ОТПЕЧАТОК ПРЕДМЕТА ЗАМЕРА (гейт свежести сверяет его с текущим деревом)
   отпечаток состава     42ae6ba84fd55c40
-  отпечаток содержимого 3d37105bd2b77df8
+  отпечаток содержимого c92ac49c7527436e
   файлов под отпечатком 89, таблиц выведено 21 (kaname.access_binding_subjects, kaname.access_bindings, kaname.accounts, kaname.authority_access_label_fact_fresh_v1, kaname.catalog_resource, kaname.clusters, kaname.group_members, kaname.groups, kaname.memberships, kaname.projects, kaname.relation_fact, kaname.resource_mirror, kaname.resource_parent_edge, kaname.resource_scope_edge, kaname.role_bind_role_rule, kaname.role_create_binding_rule, kaname.role_rule_selectors, kaname.role_verb, kaname.roles, kaname.service_accounts, kaname.users)
   предикат отпечатка    все не-тестовые .go каталогов services/iam/internal/repo/kaname/pg/relverdict и services/iam/internal/repo/kaname/pg/scalegrid; те .sql каталога services/iam/internal/migrations, у которых хотя бы один оператор определения имеет СУБЪЕКТОМ таблицу, которую читает запрос вердикта, — то есть таблица стоит на месте того, что оператор ИЗМЕНЯЕТ, а не того, на что он ссылается: оператор РАЗБИРАЕТСЯ (глагол, вид объекта, имена в грамматически определённых позициях), а не ищется подстрокой; границы операторов тоже разбираются — точка с запятой внутри литерала (обычного и с экранированием E'…\'…'), внутри имени в кавычках и внутри тела в долларовых кавычках оператора не кончает; комментарий не исполняется и субъектом не бывает; DDL над временным объектом, над функцией и над последовательностью субъектом ТАБЛИЦЫ не является by construction, а безвредность вида объекта НЕ ОБЪЯВЛЯЕТСЯ, а доказывается парой операторов с положительным контролем; СВЕРХ ОПРЕДЕЛЕНИЯ судятся формы, меняющие план не будучи им, — расширенная статистика, политика построчной безопасности, наследование, ANALYZE/REINDEX/CLUSTER/VACUUM; исполняемый SQL (EXECUTE) разбирается ТЕМ ЖЕ разбором, второго перечня глаголов нет — выписанный оператор судится ТОЧНО по своему субъекту, а подстановка format(%I) делает имя подстановочным и совпадает с любой измеряемой таблицей В ТОМ ПОЛЕ, где стоит; индекс и расширенная статистика, названные по имени, связываются с таблицей по словарю, ВЫВЕДЕННОМУ обходом того же каталога, а неизвестное имя и незнакомый вид объекта судятся ОСТОРОЖНО — «задевает», потому что молчание на них было бы слепотой; ОТБОР ЧИТАЕТ ФАЙЛ ЦЕЛИКОМ, включая раздел ОТКАТА, который в работе не исполняется: миграция попадает под отпечаток и за оператор, стоящий только там; имена таблиц ВЫВЕДЕНЫ из кода вердикта по приставке "kaname.", а не выписаны; БЕЗ файлов, объявленных оснасткой отпечатка (они не касаются базы — проверяется разбором, а не перечнем); у .go под отпечаток идёт ЗНАЧАЩЕЕ содержимое — поток лексем БЕЗ комментариев (директивы //go: сохранены), поэтому смена заголовка лицензии или прозы замер НЕ обесценивает; строковая лексема, называющая КООРДИНАТУ собственного дерева (путь импорта своего модуля, координата модуля в дереве платформы либо путь, начинающийся с каталога верхнего уровня ПОСТАВКИ МОДУЛЯ), заменяется постоянной меткой — адрес кода не есть его поведение, поэтому переезд каталога замер тоже НЕ обесценивает, а словарь координат выведен из поставки модуля и потому ОДИН В ОБЕИХ ПОСАДКАХ; .sql берётся ПОБАЙТОВО — в его комментариях живут директивы мигратора (-- +goose), а отделить их текстом нельзя: две дефиса встречаются и внутри литерала; файл опознаётся ТОЖДЕСТВОМ «роль каталога/имя файла», а не путём, и в этом же порядке считается содержимое — поэтому оба плеча неподвижны при переименовании каталога by construction; семейство прочность: дополнительно полный явный readReportFixtureClosure (посев, TX, измерители, renderer, TestMain, версии зависимостей и само определение); отсутствие обязательного файла — отказ
   ФАЙЛЫ ПОД ОТПЕЧАТКОМ (хэш · тождество · путь на момент замера)
@@ -90,7 +90,7 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
     ba3c8116d7a4d47d  миграции/20261121150000_cluster_anchor_preserves_publication_history.sql  services/iam/internal/migrations/20261121150000_cluster_anchor_preserves_publication_history.sql
     1af59d85e1d4cb5d  миграции/20261121160000_catalog_wildcard_uses_live_authority_catalog.sql  services/iam/internal/migrations/20261121160000_catalog_wildcard_uses_live_authority_catalog.sql
     e68d2e224e0743c4  миграции/20261130153500_registry_delivery.sql  services/iam/internal/migrations/20261130153500_registry_delivery.sql
-    19fa178b138485b7  миграции/20261202140000_native_delete_fact_point_lock.sql  services/iam/internal/migrations/20261202140000_native_delete_fact_point_lock.sql
+    6e4d5246d194383c  миграции/20261202140000_native_delete_fact_point_lock.sql  services/iam/internal/migrations/20261202140000_native_delete_fact_point_lock.sql
     f9c1fec3e902c8a6  миграции/migrations.go  services/iam/internal/migrations/migrations.go
     f3613baa25b5395e  посадка-модуля/treeposture.go  services/iam/internal/treeposture/treeposture.go
     2b29b17cb3fde280  производитель-зеркала/emitter.go  services/iam/internal/repo/kaname/pg/resource_mirror/emitter.go
@@ -155,26 +155,26 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  100             28        57        85       47        119      3    3.141ms   10.714ms allow   
-  1000            28        54        82       47        108      3    1.215ms    3.215ms allow   
-  10000           28        54        82       47        108      3    1.293ms    4.994ms allow   
-  100000          28        54        82       47        108      3    1.212ms    1.707ms allow   
+  100             28        57        85       47        119      3    2.365ms    7.711ms allow   
+  1000            28        54        82       47        108      3    1.294ms    3.341ms allow   
+  10000           28        54        82       47        108      3    1.355ms    1.878ms allow   
+  100000          28        54        82       47        108      3    1.403ms     2.18ms allow   
     отношение верхней к нижней: тронуто 0.96× · сканов 1.00×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  100             34       127       161       57        179      3    1.348ms    1.571ms deny    
-  1000            34       125       159       57        177      3     1.26ms    1.557ms deny    
-  10000           34       125       159       57        177      3    1.381ms     5.46ms deny    
-  100000          34       125       159       57        177      3    1.424ms    2.959ms deny    
+  100             34       127       161       57        179      3    1.724ms    4.061ms deny    
+  1000            34       125       159       57        177      3    1.018ms    1.181ms deny    
+  10000           34       125       159       57        177      3    1.308ms    1.587ms deny    
+  100000          34       125       159       57        177      3     1.31ms    1.645ms deny    
     отношение верхней к нижней: тронуто 0.99× · сканов 1.00×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  100             32       125       157       57         75      3    1.245ms    1.512ms deny    
-  1000            32       125       157       57         75      3    1.169ms    2.178ms deny    
-  10000           32       125       157       57         75      3     1.21ms    4.327ms deny    
-  100000          32       125       157       57         75      3    1.064ms    1.392ms deny    
+  100             32       125       157       57         75      3    1.989ms    3.394ms deny    
+  1000            32       125       157       57         75      3    1.019ms    1.877ms deny    
+  10000           32       125       157       57         75      3    1.219ms    1.981ms deny    
+  100000          32       125       157       57         75      3    1.044ms     1.17ms deny    
     отношение верхней к нижней: тронуто 1.00× · сканов 1.00×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -217,32 +217,32 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  0               28        54        82       47        116      3    2.196ms    4.004ms allow   
-  1               29        55        84       47        109      3    1.502ms    3.446ms allow   
-  8               36        62        98       47        116      3    1.307ms     2.05ms allow   
-  64              92       124       216       47        960      3    1.833ms    3.655ms allow   
-  256*           284      6509      6793     1079       3456      3    3.023ms   26.427ms allow   
-  1024*         1052     31927     32979     4151      25772      3    5.311ms    16.06ms allow   
+  0               28        54        82       47        116      3    3.847ms    6.918ms allow   
+  1               29        55        84       47        109      3    1.152ms    1.295ms allow   
+  8               36        62        98       47        116      3    2.014ms    2.826ms allow   
+  64              92       124       216       47        960      3    1.524ms    2.318ms allow   
+  256*           284      6509      6793     1079       3456      3    2.229ms    3.259ms allow   
+  1024*         1052     31927     32979     4151      25772      3    4.735ms    7.082ms allow   
     отношение верхней к нижней: тронуто 402.18× · сканов 88.32×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  0               34       125       159       57        177      3    1.596ms    4.441ms deny    
-  1               35       156       191       62        208      3    1.825ms    2.942ms deny    
-  8               42       373       415       97        425      3    1.452ms    3.773ms deny    
-  64              98      2115      2213      377       2158      3    2.898ms    6.604ms deny    
-  256*           290      8066      8356     1337       8110      3    2.952ms    3.311ms deny    
-  1024*         1058     38092     39150     5177      31918      3    8.925ms   11.628ms deny    
+  0               34       125       159       57        177      3    1.273ms    2.177ms deny    
+  1               35       156       191       62        208      3    1.501ms    3.017ms deny    
+  8               42       373       415       97        425      3    1.808ms    5.211ms deny    
+  64              98      2115      2213      377       2158      3    1.645ms    3.607ms deny    
+  256*           290      8066      8356     1337       8110      3    2.749ms    4.896ms deny    
+  1024*         1058     38092     39150     5177      31918      3    8.242ms   11.415ms deny    
     отношение верхней к нижней: тронуто 246.23× · сканов 90.82×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  0               32       125       157       57         75      3    1.122ms    2.062ms deny    
-  1               33       156       189       62         76      3        1ms    1.316ms deny    
-  8               40       373       413       97         83      3     1.33ms    2.084ms deny    
-  64              88        89       177       43       2157      3     2.42ms    4.092ms deny    
-  256*           280       281       561       43        331      3    1.488ms    3.056ms deny    
-  1024*         1048      7272      8320       43       1099      3    4.443ms    8.666ms deny    
+  0               32       125       157       57         75      3    1.936ms    3.236ms deny    
+  1               33       156       189       62         76      3    1.405ms    1.917ms deny    
+  8               40       373       413       97         83      3     1.26ms    1.612ms deny    
+  64              88        89       177       43       2157      3    1.409ms    4.395ms deny    
+  256*           280       281       561       43        331      3    1.565ms    2.144ms deny    
+  1024*         1048      7272      8320       43       1099      3    4.033ms    6.104ms deny    
     отношение верхней к нижней: тронуто 52.99× · сканов 0.75×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -293,26 +293,26 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               28        54        82       47        116      3    1.813ms    8.265ms allow   
-  8               37       118       155       47        135      3    1.034ms    2.317ms allow   
-  64              32       563       595       47       1278      3    1.699ms    1.985ms allow   
-  512*            32        26        58       47         79      3    1.524ms    5.023ms allow   
+  1               28        54        82       47        116      3   13.274ms   71.451ms allow   
+  8               37       118       155       47        135      3     1.34ms    1.587ms allow   
+  64              32       563       595       47       1278      3    2.225ms    7.444ms allow   
+  512*            32        26        58       47         85      3     1.86ms    4.403ms allow   
     отношение верхней к нижней: тронуто 0.71× · сканов 1.00×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               34       125       159       57        177      3    1.613ms     2.26ms deny    
-  8               59       390       449       57        394      3    1.311ms    1.602ms deny    
-  64             156      2013      2169      121       2200      3    2.061ms    5.281ms deny    
-  512*          1054       539      1593      569       1102      3    3.218ms    6.922ms deny    
+  1               34       125       159       57        177      3    2.073ms     7.76ms deny    
+  8               59       390       449       57        394      3    1.142ms    1.432ms deny    
+  64             156      2013      2169      121       2200      3    3.052ms    5.697ms deny    
+  512*          1054       539      1593      569       1102      3    2.343ms    2.467ms deny    
     отношение верхней к нижней: тронуто 10.02× · сканов 9.98×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               32       125       157       57         75      3    2.646ms    5.294ms deny    
-  8               24        25        49       43         75      3    1.547ms    4.594ms deny    
-  64             149      1945      2094      121         80      3    1.432ms    4.029ms deny    
-  512*            24        23        47       43         73      3    1.057ms    1.595ms deny    
+  1               32       125       157       57         75      3    1.594ms   10.943ms deny    
+  8               24        25        49       43         75      3    1.296ms    4.279ms deny    
+  64             149      1945      2094      121         80      3    4.264ms   13.393ms deny    
+  512*            24        23        47       43         73      3    1.083ms    1.362ms deny    
     отношение верхней к нижней: тронуто 0.30× · сканов 0.75×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -337,8 +337,8 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
               deny  [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
     64        allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
               deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    512       allow [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→memberships Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
-              deny  [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→memberships Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
+    512       allow [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
+              deny  [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
 
   ПЕРЕПИСЬ ПОСАЖЕННОГО в верхней точке (по каждой величине порознь, счётом по факту):
     объектов зеркала / рёбер родителя      1004 / 3009
@@ -355,26 +355,26 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               22        43        65       29         86      3    2.559ms    8.278ms allow   
-  7               31       141       172       44        191      3    1.656ms    2.942ms allow   
-  11              37       203       240       51        260      3    1.266ms    1.671ms allow   
-  341*           369     14347     14716     1389       4440      3    3.526ms     3.83ms allow   
+  1               22        43        65       29         86      3     7.69ms   14.395ms allow   
+  7               31       141       172       44        191      3    1.288ms    1.766ms allow   
+  11              37       203       240       51        260      3    1.371ms    2.165ms allow   
+  341*           369     14347     14716     1389       4440      3    7.635ms   10.661ms allow   
     отношение верхней к нижней: тронуто 226.40× · сканов 47.90×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               23        45        68       29         85      3    1.363ms     2.29ms deny    
-  7               32       143       175       44        190      3    1.165ms    1.251ms deny    
-  11              38       205       243       51        259      3    1.248ms    2.196ms deny    
-  341*           370     14349     14719     1389      14729      3    4.654ms     5.63ms deny    
+  1               23        45        68       29         85      3    7.163ms    9.255ms deny    
+  7               32       143       175       44        190      3    1.059ms    1.433ms deny    
+  11              38       205       243       51        259      3    1.599ms    8.954ms deny    
+  341*           370     14349     14719     1389      14729      3    6.768ms   10.919ms deny    
     отношение верхней к нижней: тронуто 216.46× · сканов 47.90×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1                8        10        18       27         47      3    1.251ms    2.483ms deny    
-  7               15        10        25       33         54      3     1.18ms    1.386ms deny    
-  11              19        10        29       37         61      3    1.164ms    1.528ms deny    
-  341*           349        10       359      367        387      3    3.432ms    4.331ms deny    
+  1                8        10        18       27         47      3    1.578ms    2.996ms deny    
+  7               15        10        25       33         54      3     1.11ms    1.339ms deny    
+  11              19        10        29       37         61      3    1.801ms    2.852ms deny    
+  341*           349        10       359      367        387      3    5.219ms   10.372ms deny    
     отношение верхней к нижней: тронуто 19.94× · сканов 13.59×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -417,26 +417,26 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               28        54        82       47        116      3    1.844ms    5.138ms allow   
-  8               28        54        82       47        122      3    1.327ms    1.722ms allow   
-  32              28        54        82       47        170      3    1.438ms    2.317ms allow   
-  64              28        54        82       47        234      3    1.299ms    1.641ms allow   
+  1               28        54        82       47        116      3    3.773ms    5.057ms allow   
+  8               28        54        82       47        122      3     1.22ms    2.471ms allow   
+  32              28        54        82       47        170      3      1.9ms    4.037ms allow   
+  64              28        54        82       47        234      3    1.091ms    1.772ms allow   
     отношение верхней к нижней: тронуто 1.00× · сканов 1.00×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               34       125       159       57        177      3    2.105ms    5.311ms deny    
-  8               41       132       173       57        191      3    1.183ms    4.056ms deny    
-  32              65       156       221       57        239      3    1.265ms    2.096ms deny    
-  64              97       188       285       57        303      3    1.453ms    2.343ms deny    
+  1               34       125       159       57        177      3    1.382ms    2.285ms deny    
+  8               41       132       173       57        191      3    1.256ms    1.581ms deny    
+  32              65       156       221       57        239      3    1.992ms    5.242ms deny    
+  64              97       188       285       57        303      3     1.27ms    3.045ms deny    
     отношение верхней к нижней: тронуто 1.79× · сканов 1.00×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               32       125       157       57         75      3      877µs    1.093ms deny    
-  8               39       125       164       57         82      3    1.144ms    1.346ms deny    
-  32              63       125       188       57        106      3    1.213ms    1.594ms deny    
-  64              26        55        81       47        138      3     1.21ms    1.349ms deny    
+  1               32       125       157       57         75      3    1.184ms    1.231ms deny    
+  8               39       125       164       57         82      3    1.662ms    4.624ms deny    
+  32              63       125       188       57        106      3    1.728ms    4.478ms deny    
+  64              26        55        81       47        138      3    1.477ms    3.135ms deny    
     отношение верхней к нижней: тронуто 0.52× · сканов 0.82×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -482,18 +482,18 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
   никогда, и ОДИН вызов просматривает ВЕСЬ тип. Колонка «заходов» — несущая.
 
   стр.    доступно   заходов   отдано осмотрено<=    строк*  тронуто*  сверочная время вызова
-  50      100%             1       50         50       970      2732       2613         25ms
-  500     100%             1      500        500      9520     25730      24261         33ms
-  1000    100%             1     1000       1000     19020     51424      48455         81ms
-  5000*   100%             1     5000       5000     95020    256238     241269        754ms
-  50      50%              1       50         50       970      2732       2613         12ms
-  500     50%              2      500       1000      5020     13434      24968         54ms
-  1000    50%              2     1000       2000     10020     26766      49492         73ms
-  5000*   50%              2     5000      10000     50020    133014     246150        653ms
-  50      0%            2001        0     100050        63       305     400196      10.551s
-  500     0%             201        0     100500       513      1655     130188       1.139s
-  1000    0%             101        0     101000      1013      3155     115188        674ms
-  5000*   0%              21        0     105000      5013     15155     103188       3.448s
+  50      100%             1       50         50       970      2732       2613         21ms
+  500     100%             1      500        500      9520     25730      24261         34ms
+  1000    100%             1     1000       1000     19020     51424      48455         57ms
+  5000*   100%             1     5000       5000     95020    256238     241269        694ms
+  50      50%              1       50         50       970      2732       2613         11ms
+  500     50%              2      500       1000      5020     13434      24968         48ms
+  1000    50%              2     1000       2000     10020     26766      49492         74ms
+  5000*   50%              2     5000      10000     50020    133014     246150        605ms
+  50      0%            2001        0     100050        63       305     400188       10.14s
+  500     0%             201        0     100500       513      1655     130188       1.236s
+  1000    0%             101        0     101000      1013      3155     115188        622ms
+  5000*   0%              21        0     105000      5013     15155     103188       3.366s
 
   «строк*» и «тронуто*» сняты с ПЕРВОГО захода: суммировать планы разных заходов
   нельзя — это разные исполнения. Стоимость ВЫЗОВА читается по «заходов» × «строк*».
@@ -519,4 +519,4 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
   вызовов API 804; EXPLAIN ANALYZE и перепись в это число не входят
   STRENGTH_PLAN axes=6 plannedAxes=6 points=34 scenarios=78 askScenarios=66 listScenarios=12 apiInvocations=804 askRepeats=11 listRepeats=1
   STRENGTH_CENSUS axes=6 plannedAxes=6 points=34 scenarios=78 askScenarios=66 listScenarios=12 apiInvocations=804 askRepeats=11 listRepeats=1
-  настенное время 9m59s
+  настенное время 9m34s
