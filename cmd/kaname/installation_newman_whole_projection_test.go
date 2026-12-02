@@ -174,6 +174,14 @@ func rid09ReadNewmanProjectionContext(t *testing.T, ctx context.Context, f *inst
 		defer c()
 		_ = tx.Rollback(cctx)
 	}()
+	projection := rid09ReadNewmanProjectionTx(t, ctx, tx)
+	require.NoError(t, tx.Commit(ctx))
+	require.NoError(t, ctx.Err(), "primary projection caller context expired before return")
+	return projection
+}
+
+func rid09ReadNewmanProjectionTx(t *testing.T, ctx context.Context, tx pgx.Tx) rid09NewmanProjection {
+	t.Helper()
 	var recovery bool
 	require.NoError(t, tx.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&recovery))
 	require.False(t, recovery)
@@ -222,8 +230,6 @@ func rid09ReadNewmanProjectionContext(t *testing.T, ctx context.Context, f *inst
 	// Сохраняем полный безопасный журнал, включая нематериализованных членов. Движущееся
 	// обогащение нельзя скрыть заменой MaterializedAt нулевым значением.
 	e.Materialization = ridWholeDigest(t, rid09PrimaryRows(t, ctx, tx, "access_binding_target_members"))
-	require.NoError(t, tx.Commit(ctx))
-	require.NoError(t, ctx.Err(), "primary projection caller context expired before return")
 	return e
 }
 

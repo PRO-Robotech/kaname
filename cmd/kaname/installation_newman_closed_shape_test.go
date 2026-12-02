@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -62,30 +63,29 @@ func rid12ReadNewmanSnapshot(t *testing.T, f *installationNativeWorld) rid12Newm
 func rid12ReadNewmanSnapshotContext(t *testing.T, ctx context.Context, f *installationNativeWorld) rid12NewmanSnapshot {
 	t.Helper()
 	require.NoError(t, ctx.Err(), "aggregate RID12 snapshot deadline before read")
-	p := rid09ReadNewmanProjectionContext(t, ctx, f)
-	readWorld, readGiven := *f, *f.given
-	readGiven.ctx = ctx
-	readWorld.given = &readGiven
-	whole := ridReadWholeDelivery(t, &readWorld)
-	require.Equal(t, p, rid09ReadNewmanProjectionContext(t, ctx, f), "fixture NOT_ACCEPTED: full primary projection moved while composing whole raw history")
+	tx, err := f.given.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	require.NoError(t, err)
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = tx.Rollback(closeCtx)
+	}()
+	// Общий снимок PRIMARY связывает проекцию и все исходные таблицы с одним
+	// состоянием. Сравнение полных снимков до и после Newman остаётся внешней проверкой.
+	projection := rid09ReadNewmanProjectionTx(t, ctx, tx)
+	wholeCtx, cancelWhole := context.WithTimeout(ctx, ridWholeDeliverySnapshotBudget)
+	defer cancelWhole()
+	whole := ridReadWholeDeliveryTx(t, wholeCtx, tx)
+	require.NoError(t, wholeCtx.Err())
+	require.NoError(t, tx.Commit(ctx))
 	require.NoError(t, ctx.Err(), "aggregate RID12 snapshot deadline before success return")
-	return rid12NewmanSnapshot{Projection: p, Whole: whole}
+	return rid12NewmanSnapshot{Projection: projection, Whole: whole}
 }
 
 func rid12ReadNewmanBaseline(t *testing.T, f *installationNativeWorld, phase string) rid12NewmanSnapshot {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 	defer cancel()
-	if phase == "before" || phase == "after-negative" {
-		// StartBase подтверждает готовность API раньше фонового сведения выдач.
-		history := f.session.History
-		require.NotEmpty(t, history, "RID12 baseline requires an owned serve")
-		process := history[len(history)-1]
-		require.NotNil(t, process)
-		require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
-			return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
-		}), "fixture NOT_ACCEPTED: RID12 baseline requires current serve binding convergence")
-	}
 	// Account setup and startup can queue work covered by the full projection.
 	ridAwaitNewmanMaterialization(t, ctx, f, "RID12 "+phase)
 	return rid12ReadNewmanSnapshotContext(t, ctx, f)

@@ -61,9 +61,11 @@ var ridWholeBookkeeping = map[string]string{
 	"operations":                  "normal Operation ledger; installation Operations checked separately",
 }
 
+const ridWholeDeliverySnapshotBudget = 20 * time.Second
+
 func ridReadWholeDelivery(t *testing.T, f *installationNativeWorld) ridWholeDeliverySnapshot {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(f.given.ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(f.given.ctx, ridWholeDeliverySnapshotBudget)
 	defer cancel()
 	tx, err := f.given.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	require.NoError(t, err)
@@ -72,32 +74,40 @@ func ridReadWholeDelivery(t *testing.T, f *installationNativeWorld) ridWholeDeli
 		defer c()
 		_ = tx.Rollback(closeCtx)
 	}()
+	out := ridReadWholeDeliveryTx(t, ctx, tx)
+	require.NoError(t, tx.Commit(ctx))
+	require.NoError(t, ctx.Err())
+	return out
+}
+
+func ridReadWholeDeliveryTx(t *testing.T, ctx context.Context, tx pgx.Tx) ridWholeDeliverySnapshot {
+	t.Helper()
 	var recovery bool
 	var started time.Time
 	require.NoError(t, tx.QueryRow(ctx, "SELECT pg_is_in_recovery(),clock_timestamp()").Scan(&recovery, &started))
 	require.False(t, recovery, "whole-delivery oracle is PRIMARY")
-	rs, err := tx.Query(ctx, `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kaname' AND c.relkind IN ('r','p') ORDER BY c.relname`)
+	rs, err := tx.Query(ctx, `SELECT c.relname,
+		COALESCE(array_agg(a.attname::text ORDER BY a.attnum) FILTER (WHERE a.attname IS NOT NULL), ARRAY[]::text[])
+		FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+		LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+		WHERE n.nspname='kaname' AND c.relkind IN ('r','p') GROUP BY c.relname ORDER BY c.relname`)
 	require.NoError(t, err)
-	var tables []string
+	type tableMetadata struct {
+		name    string
+		columns []string
+	}
+	var tables []tableMetadata
 	for rs.Next() {
-		var name string
-		require.NoError(t, rs.Scan(&name))
-		tables = append(tables, name)
+		var table tableMetadata
+		require.NoError(t, rs.Scan(&table.name, &table.columns))
+		tables = append(tables, table)
 	}
 	require.NoError(t, rs.Err())
 	rs.Close()
 	out := ridWholeDeliverySnapshot{PrimaryStartedAt: started, OwnCeilings: ridWholeOwnCeilings{Semantic: map[string]string{}, StatedAt: map[string]time.Time{}}, Delivery: map[string]ridWholeTable{}, Bookkeeping: map[string]ridWholeTable{}, Separation: map[string]string{}}
-	for _, table := range tables {
-		col, err := tx.Query(ctx, `SELECT a.attname FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kaname' AND c.relname=$1 AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum`, table)
-		require.NoError(t, err)
-		entry := ridWholeTable{Columns: []string{}, Rows: []string{}}
-		for col.Next() {
-			var name string
-			require.NoError(t, col.Scan(&name))
-			entry.Columns = append(entry.Columns, name)
-		}
-		require.NoError(t, col.Err())
-		col.Close()
+	for _, metadata := range tables {
+		table := metadata.name
+		entry := ridWholeTable{Columns: append([]string{}, metadata.columns...), Rows: []string{}}
 		// Замок популяции — таблица без пользовательских столбцов. Саму
 		// таблицу и все её строки включаем в снимок на общих основаниях.
 		if table == "authority_producer_population_latch" {
@@ -184,8 +194,6 @@ func ridReadWholeDelivery(t *testing.T, f *installationNativeWorld) ridWholeDeli
 	require.Contains(t, out.OwnCeilings.Raw.Columns, "stated_at")
 	require.NoError(t, tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&out.PrimaryFinishedAt))
 	require.False(t, out.PrimaryFinishedAt.Before(out.PrimaryStartedAt))
-	require.NoError(t, tx.Commit(ctx))
-	require.NoError(t, ctx.Err())
 	return out
 }
 func ridRequireWholeDeliveryUnchanged(t *testing.T, before, after ridWholeDeliverySnapshot) {
