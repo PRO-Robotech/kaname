@@ -402,16 +402,30 @@ _case("SC19-AUTHENTICATED-ALL-IN-SCOPE-REFUSED", "SC-19: authenticated + allInSc
           *revoke("sc19TwinId"),
       ])
 
+_sc20_refusal = [
+    *assert_status(403),
+    "const j = pm.response.json();",
+    "pm.test('code 7', () => pm.expect(j.code).to.eql(7));",
+    "const noOperation = j.id === undefined && j.done === undefined && j.response === undefined;",
+    "pm.test('отказ без Operation', () => pm.expect(noOperation).to.eql(true));",
+]
+
 _case("SC20-NO-AUTHORITY-NO-CLASS-GRANT", "SC-20: без права выдать — 403 тем же текстом, что человеку", ["AUTHZ", "NEG"], [
-    Step(name="sc20-twin-user-refused", method="POST", path="/iam/v1/accessBindings", auth="jwtNoBindings",
-         body=_body([_user("userNOBId")]),
-         test_script=[*assert_status(403), "pm.environment.set('sc20UserRefusal', pm.response.json().message);"]),
-    Step(name="sc20-class-refused", method="POST", path="/iam/v1/accessBindings", auth="jwtNoBindings",
-         body=_body([_klass("authenticated")]),
-         test_script=[*assert_status(403), "const j = pm.response.json();",
-                      "pm.test('code 7', () => pm.expect(j.code).to.eql(7));",
-                      "pm.test('тот же текст, что у выдачи человеку', () => pm.expect(j.message).to.eql(pm.environment.get('sc20UserRefusal')));",
-                      "pm.environment.unset('sc20UserRefusal');"]),
+    retry_binding_create_before_operation(
+        "sc20-twin-user-refused", _body([_user("userNOBId")]), "jwtNoBindings",
+        [*_sc20_refusal,
+         "if (pm.response.code === 403 && j.code === 7 && noOperation) "
+         "pm.environment.set('sc20UserRefusal', pm.response.text());"],
+        pre_script=["pm.environment.unset('sc20UserRefusal');"], retry_cap=1,
+    ),
+    retry_binding_create_before_operation(
+        "sc20-class-refused", _body([_klass("authenticated")]), "jwtNoBindings",
+        [*_sc20_refusal,
+         "pm.test('тот же текст, что у выдачи человеку', () => "
+         "pm.expect(pm.response.text()).to.eql(pm.environment.get('sc20UserRefusal')));",
+         "pm.environment.unset('sc20UserRefusal');"],
+        retry_cap=1,
+    ),
 ])
 
 _case("SC21-WRITE-ROLE-REFUSED", "SC-21: роль с пишущим глаголом классу → 400 FAILED_PRECONDITION", ["VAL", "NEG"], [
