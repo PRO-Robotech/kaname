@@ -143,6 +143,59 @@ def create_ok(name, body, id_var, auth="jwtAccountAdminA", *, retry_unapplied=Fa
     ]
 
 
+def _create_sc17_binding(name, body, id_var):
+    """Prepare a list fixture only from the committed, typed Create Operation."""
+    op_var = id_var + "OpId"
+    accepted_var = op_var + "BindingId"
+    retry_var = op_var + "Resubmitted"
+    metadata_type = js_str("type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata")
+    auth = "jwtAccountAdminA"
+    request = retry_binding_create_before_operation(
+        name, body, auth,
+        [
+            *assert_status(200), "if (pm.response.code !== 200) return;",
+            "const j = pm.response.json();",
+            f"const typedCreate = j?.metadata?.['@type'] === {metadata_type} &&",
+            "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+            "  typeof j.metadata.accessBindingId === 'string' && /^acb[a-z0-9]+$/.test(j.metadata.accessBindingId);",
+            "pm.test('response is a typed CreateAccessBinding Operation', "
+            "() => pm.expect(typedCreate).to.eql(true));",
+            "if (typedCreate) {",
+            f"  pm.environment.set({js_str(op_var)}, j.id);",
+            f"  pm.environment.set({js_str(accepted_var)}, j.metadata.accessBindingId);",
+            "}",
+        ],
+        pre_script=[f"pm.environment.unset({js_str(op_var)});",
+                    f"pm.environment.unset({js_str(accepted_var)});",
+                    f"pm.environment.unset({js_str(id_var)});"],
+        retry_cap=1, retry_once_var=retry_var, reject_operation_metadata=True,
+    )
+    completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=name,
+                                   poll_cap=POLL_CAP, retry_once_var=retry_var)
+    completion.name = f"{name}-poll"
+    # Keep the shared identity, budget and replay checks. Narrow their JSON input
+    # to the same typed metadata and resource identity as the accepted POST.
+    parse_operation, *terminal_checks = completion.test_script
+    assert parse_operation.startswith("const j = ")
+    completion.test_script = [
+        "const j = (() => { try { const candidate = pm.response.json(); "
+        f"const matches = candidate?.metadata?.['@type'] === {metadata_type} && "
+        f"candidate.metadata.accessBindingId === pm.environment.get({js_str(accepted_var)}); "
+        "return matches ? candidate : undefined; } catch { return undefined; } })();",
+        *terminal_checks,
+        f"pm.environment.unset({js_str(accepted_var)});",
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        "const committedId = j.response.id;",
+        "const bindingMatches = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
+        "  typeof committedId === 'string' && /^acb[a-z0-9]+$/.test(committedId) &&",
+        "  committedId === j.metadata.accessBindingId;",
+        "pm.test('committed AccessBinding matches the Create Operation metadata', "
+        "() => pm.expect(bindingMatches).to.eql(true));",
+        f"if (bindingMatches) pm.environment.set({js_str(id_var)}, committedId);",
+    ]
+    return [request, completion]
+
+
 def create_refused(name, body, status, code, text, auth="jwtAccountAdminA", field=None):
     """Синхронный отказ: статус, code и ДОСЛОВНЫЙ текст; Operation не создана."""
     script = [
@@ -376,8 +429,8 @@ def _list_by_class(name, auth, klass, want_js=None, wait_for=None):
 
 _case("SC17-LIST-BY-CLASS", "SC-17: перечень выдач классу сужен по праву на область; чужой арендатор — пустая страница; кластерный администратор — без сужения",
       ["FILTER", "AUTHZ"], [
-          *create_ok("sc17-auth", _body([_klass("authenticated")]), "sc17AuthId"),
-          *create_ok("sc17-anon", _body([_klass("anonymous")]), "sc17AnonId"),
+          *_create_sc17_binding("sc17-auth", _body([_klass("authenticated")]), "sc17AuthId"),
+          *_create_sc17_binding("sc17-anon", _body([_klass("anonymous")]), "sc17AnonId"),
           _list_by_class("sc17-own-anonymous", "jwtAccountAdminA", "anonymous",
                          want_js="[pm.environment.get('sc17AnonId')]", wait_for="sc17AnonId"),
           # Отрицательный близнец: тот же вызов от вызывающего ДРУГОГО арендатора без
@@ -486,11 +539,16 @@ _SVA_A = {"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": "{{svaAId}}"}
 _case("SC27-SERVICE-ACCOUNT-GRANTS-TO-CLASS", "SC-27: учётка с admin на проекте выдаёт классу; grantedByUserId пуст; близнец без admin — 403", ["AUTHZ", "CRUD", "NEG"], [
     # Близнец (SC-20): посев выдач учётке A не заводит, и без admin на проекте
     # она выдать классу не вправе. Отличие от предмета — один факт: выдача admin.
-    Step(name="sc27-twin-no-admin-refused", method="POST", path="/iam/v1/accessBindings", auth="jwtSAA",
-         body=_body([_klass("authenticated")]),
-         test_script=[*assert_status(403), "const j = pm.response.json();",
-                      "pm.test('code 7', () => pm.expect(j.code, JSON.stringify(j)).to.eql(7));",
-                      "pm.test('Operation не создана', () => pm.expect(j.done, JSON.stringify(j)).to.not.exist);"]),
+    retry_binding_create_before_operation(
+        "sc27-twin-no-admin-refused", _body([_klass("authenticated")]), "jwtSAA",
+        [*assert_status(403), "const j = pm.response.json();",
+         "pm.test('code 7', () => pm.expect(j.code, JSON.stringify(j)).to.eql(7));",
+         "pm.test('Operation не создана', () => {",
+         "  const fields = ['id', 'done', 'metadata', 'response'].filter(k => Object.prototype.hasOwnProperty.call(j, k));",
+         "  pm.expect(fields, JSON.stringify(j)).to.eql([]);",
+         "});"],
+        retry_cap=1, reject_operation_metadata=True,
+    ),
     # Дано SC-27: у sva-A есть admin на prj-A — выдаёт распорядитель аккаунта A.
     *create_ok("sc27-given-admin", _body([_SVA_A], role=ROLE_CLUSTER_ADMIN, target=_ALL), "sc27AdminAcbId"),
     # Operation подтверждает коммит; перед выдачей от учётки ждём именно её

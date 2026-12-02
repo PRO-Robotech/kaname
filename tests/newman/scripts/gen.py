@@ -1276,7 +1276,8 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
 
 def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test_script: List[str],
                                           pre_script: Optional[List[str]] = None, *, retry_cap: int = 2,
-                                          retry_once_var: Optional[str] = None) -> Step:
+                                          retry_once_var: Optional[str] = None,
+                                          reject_operation_metadata: bool = False) -> Step:
     """Retry only the public KN-RTX-02 sync conflict before an Operation exists."""
     if retry_once_var:
         # A retry dispatch is consumed once. An independent submission starts fresh.
@@ -1286,8 +1287,10 @@ def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test
             f"pm.environment.unset({pending});",
             *(pre_script or []),
         ]
+    metadata_guard = " && j.metadata === undefined" if reject_operation_metadata else ""
     guard = ("(() => { try { const j = pm.response.json(); "
              "return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined"
+             f"{metadata_guard}"
              " && j.message === 'conflicting concurrent change, retry the request'; "
              "} catch { return false; } })()")
     return poll_request_until_status(name, "POST", "/iam/v1/accessBindings", test_script,
