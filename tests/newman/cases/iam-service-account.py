@@ -117,6 +117,27 @@ def _revoke_key_steps(name, key_var):
 # IAM-SVA-CR-CRUD-OK — Create SA → Operation done → Get confirms
 # ---------------------------------------------------------------------------
 
+_crud_create_op = "crudSvaCreateOpId"
+_crud_create_rollback = "crudSvaCreateUnapplied"
+_crud_create_retry = _crud_create_rollback + "Pending"
+_crud_create_metadata = "type.googleapis.com/kaname.cloud.iam.v1.CreateServiceAccountMetadata"
+_crud_create_completion = assert_op_success(
+    auth="jwtAccountAdminA", op_var=_crud_create_op, retry_unapplied_to="create",
+    poll_cap=30, retry_once_var=_crud_create_rollback,
+)
+_crud_create_completion.name = "poll-op"
+_crud_create_completion.test_script += [
+    "if (!(j.done === true && j.response && !j.error)) return;",
+    "const metadata = j.metadata;",
+    "const committedId = j.response.id;",
+    f"const committedMatches = metadata && metadata['@type'] === {js_str(_crud_create_metadata)} &&",
+    "  typeof committedId === 'string' && /^sva[a-z0-9]+$/.test(committedId) &&",
+    "  committedId === metadata.serviceAccountId;",
+    "pm.test('committed SA matches the Create Operation metadata', "
+    "() => pm.expect(Boolean(committedMatches)).to.eql(true));",
+    "if (committedMatches) pm.environment.set('crudSvaId', committedId);",
+]
+
 CASES.append(Case(
     id="IAM-SVA-CR-CRUD-OK",
     title="Create service account in accountAId → Operation(iop) done → Get confirms id prefix `sva`",
@@ -129,38 +150,26 @@ CASES.append(Case(
             path="/iam/v1/serviceAccounts",
             body={"accountId": "{{accountAId}}", "name": "sva-{{runId}}", "description": "newman SA create probe"},
             auth="jwtAccountAdminA",
+            pre_script=[
+                f"if (pm.environment.get({js_str(_crud_create_retry)}) !== '1') "
+                f"pm.environment.unset({js_str(_crud_create_rollback)});",
+                f"pm.environment.unset({js_str(_crud_create_retry)});",
+                f"pm.environment.unset({js_str(_crud_create_op)});",
+                "pm.environment.unset('crudSvaId');",
+            ],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.serviceAccountId", "crudSvaId"),
-            ],
-        ),
-        Step(
-            name="poll-op",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
                 "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                "if (j.response && j.response.id && !pm.environment.get('crudSvaId')) {",
-                "  pm.environment.set('crudSvaId', j.response.id);",
-                "}",
+                f"const typed = j.metadata && j.metadata['@type'] === {js_str(_crud_create_metadata)};",
+                "pm.test('Create returns typed ServiceAccount metadata', "
+                "() => pm.expect(Boolean(typed)).to.eql(true));",
+                "if (typed && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean')",
+                f"  pm.environment.set({js_str(_crud_create_op)}, j.id);",
             ],
         ),
+        _crud_create_completion,
         retry_until_authorized(Step(
             name="get-confirms",
             method="GET",
@@ -234,6 +243,14 @@ CASES.append(Case(
             path="/iam/v1/serviceAccounts",
             body={"accountId": "{{accountAId}}", "name": "sva-{{runId}}", "description": "dup-name"},
             auth="jwtAccountAdminA",
+            pre_script=[
+                "if (!pm.environment.get('crudSvaId')) {",
+                "  pm.environment.unset('opId');",
+                *report_then_skip("duplicate case has its committed original service account",
+                                  "IAM-SVA-CR-CRUD-OK did not commit the service account for this duplicate check.",
+                                  indent="  "),
+                "}",
+            ],
             test_script=[
                 *assert_status(200),
                 *save_from_response("j.id", "opId"),
