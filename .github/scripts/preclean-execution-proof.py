@@ -18,11 +18,11 @@ import subprocess
 import sys
 
 STEMS = (
-    'authz-deny', 'iam-account', 'iam-account-redesign', 'iam-membership-mine',
+    'iam-role-rights-stay-named', 'authz-deny', 'iam-account', 'iam-account-redesign', 'iam-membership-mine',
     'iam-membership-read', 'iam-read-authz-vget', 'iam-user', 'iam-whoami',
     'rbac-subject-channel-equivalence', 'rbac-visibility-set',
     'iam-access-binding-account-scope', 'iam-access-binding-include-revoked',
-    'iam-access-binding-revocation-reason', 'iam-role-rights-stay-named',
+    'iam-access-binding-revocation-reason',
     'iam-grant-delegation', 'iam-authz-grant-check-propagation',
     'iam-service-account', 'iam-service-account-creator', 'kaname-cluster-admins',
 )
