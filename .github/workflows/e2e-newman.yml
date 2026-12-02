@@ -170,6 +170,8 @@ jobs:
           (work / "runtime-tools-public.json").write_text(text + "\n")
           print("RUNNER_PROVIDER_RECEIPT " + text)
           PY_RECEIPT
+      - name: сверить зависимости вердикта с картой
+        run: python3 .github/scripts/affected.py --check-wiring .github/workflows
       - name: выбор затронутого по карте путей
         id: pick
         env:
@@ -312,12 +314,9 @@ jobs:
       - name: прогонщик проб способен упасть (самопроба инъекцией)
         run: python3 .github/scripts/run-python-probes.py --self-test
 
-      # Выбор затронутого (kaname#707): пробы карты, детектора и сводного вердикта
-      # запроса, и сверка проводки процессов с картой в обе стороны.
-      - name: выбор затронутого — пробы и проводка
-        run: |
-          python3 .github/scripts/affected_test.py
-          python3 .github/scripts/affected.py --check-wiring .github/workflows
+      # Выбор затронутого (kaname#707): пробы карты, детектора и сводного вердикта запроса.
+      - name: выбор затронутого — самопроверка
+        run: python3 .github/scripts/affected_test.py
 
       # ── ВЕНДОРЕННЫЙ СЛОЙ, ПОЛОВИНА ПЕРВАЯ: КОПИЯ СХОДИТСЯ С ЗАПИСЬЮ ─────────
       #
@@ -2919,7 +2918,7 @@ jobs:
   prverdict:
     name: сводный вердикт запроса (e2e-newman)
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, stand, stand-ceremony-shards, stand-ceremony, suite]
+    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09-shards, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, stand, stand-ceremony-shards, stand-ceremony, suite]
     runs-on: ubuntu-24.04
     # Полный поставщик сохранён: до 420 с на индекс снимка и конечный общий бюджет остальных стадий.
     timeout-minutes: 15
