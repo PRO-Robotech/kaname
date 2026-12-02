@@ -314,8 +314,6 @@ ab_core = [
     "TestGrantDelegation_GDU08_ActorAuthorityFirst"
 ]
 pg_heavy = [
-    "TestFullProtocolReconcileDeltaMeasurements",
-    "TestSubjectFilterPlan",
     "TestNativeDeleteExpiry10000_OriginalPrimaryConverges",
     "TestBindingWithdrawalLastPageRollbackAndHeldFold",
     "TestInviteDecisionWaitsBeforeFinalClock",
@@ -511,6 +509,10 @@ pg_expiry = [
 # запускается в этой же отдельной части, чтобы получить собственный исход.
 # Новые и остальные имена по-прежнему исполняются в дополнении PG.
 pg_long_tail = [
+    # CI 46811263718: эти две пробы прошли за 254,85 с в шарде 6, где
+    # весь пакет исчерпал 25 минут. Часть PG в шарде 12 прошла за 733,91 с.
+    "TestFullProtocolReconcileDeltaMeasurements",
+    "TestSubjectFilterPlan",
     "TestFullServiceAccountStateExpiryAfterRealRowAndCutoffWaits",
     "TestFullServiceAccountStateWholeAttemptInjectedBodyOutcomes",
     "TestLoginVerifierContainmentGateInjection",
@@ -968,7 +970,7 @@ parts = {
     6: (pg, "run", pattern(pg_expiry), 1250),
     7: (pg, "skip", pg_union, 1200),
     migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, 300),
-    11: (pg, "run", pattern(pg_long_tail), 950),
+    11: (pg, "run", pattern(pg_long_tail), 1205),
     12: (migration, "skip", migration_union, 900),
     ab_clock_plans_and_creator_shard: (ab, "run", ab_clock_plans_and_creator_filter, 1300),
     migrator_cli_history_shard: (migrator_cli, "run", migrator_cli_history_filter, 1200),
