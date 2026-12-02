@@ -239,7 +239,8 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             path.write_text("".join(rows) + scan_suffix)
             return h.test_diagnostics(path, root, predicates), leaf
 
-    def diagnose_role_markers(self, suite, outputs, *, trace, trace_line=1, case=None, end="fail", active=True, suffix=""):
+    def diagnose_role_markers(self, suite, outputs, *, trace, trace_line=1, case=None, end="fail",
+                              active=True, suffix="", selected_predicates=None):
         h = self.hosted
         root, predicates, _ = h.CASES[suite]
         leaf = root + "/" + (case if case is not None else sorted(h.RID_MATRIX_NESTED[root])[0])
@@ -253,7 +254,8 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "events.jsonl"
             path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows) + suffix)
-            return h.test_diagnostics(path, root, predicates, timeout_seconds=1200)
+            return h.test_diagnostics(path, root, predicates if selected_predicates is None else selected_predicates,
+                                      timeout_seconds=1200)
 
     def test_native_fixture_failure_markers_bind_to_source_and_drop_untrusted_fields(self):
         h = self.hosted
@@ -698,6 +700,82 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                     self.assertEqual(result["anonymousFailureSites"],
                                      [{"test": name, "file": source, "line": 150} for name in expected])
                     self.assertNotIn("fixture-secret", json.dumps(result))
+
+    def test_lifecycle_operation_failure_is_bounded_to_the_first_matching_failed_leaf(self):
+        h = self.hosted
+        marker, source = h.RID_LIFECYCLE_OPERATION_FAILURE_MARKER, h.RID_LIFECYCLE_OPERATION_FAILURE_SOURCE
+        lines = (h.ROOT / source).read_text().splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip().startswith(f't.Logf("{marker} '))
+        assertion = next(i for i, line in enumerate(lines, 1) if line.strip() == "require.Nil(t, op.Error)")
+
+        def line(family, code=10, rollback="true"):
+            return f"    {Path(source).name}:{producer}: {marker} family={family} code={code} rollback={rollback}\n"
+
+        for rid, case, family in (
+                ("03", h.RID03_ROLE_CASE + "/S1", "access-binding-create"),
+                ("03", h.RID03_ROLE_CASE + "/S2", "grant-delegation-create"),
+                ("05", "old_creator_credentials_unauthenticated;_new_same-name_C2_does_not_resurrect_GD/S1",
+                 "service-account-delete"),
+                ("05", "old_creator_credentials_unauthenticated;_new_same-name_C2_does_not_resurrect_GD/S2",
+                 "service-account-key-revoke")):
+            suite = "registry-installation-rid" + rid
+            good = line(family)
+
+            def diagnose(output, **changes):
+                return self.diagnose_role_markers(
+                    suite, output, **{"trace": source, "trace_line": assertion, "case": case, **changes})
+
+            self.assertEqual(diagnose([good])["operationFailure"],
+                             {"family": family, "grpcCode": 10, "rollback": True})
+            self.assertEqual(diagnose([line(family, 7, "false")])["operationFailure"],
+                             {"family": family, "grpcCode": 7, "rollback": False})
+            variants = (
+                ([good, good], {}),
+                ([good.replace(Path(source).name, "untrusted.go")], {}),
+                ([good.replace(f":{producer}:", f":{producer + 1}:")], {}),
+                ([good], {"trace": h.RID03_ANONYMOUS_SOURCE}),
+                ([good], {"trace_line": assertion + 1}),
+                ([good], {"case": case + "/unit-secret"}),
+                ([good], {"selected_predicates": frozenset()}),
+                ([good], {"end": "pass"}),
+                ([good], {"end": "skip"}),
+                ([good], {"active": False}),
+                ([good], {"suffix": "invalid-json"}),
+                ([good.rstrip() + " id=unit-secret\n"], {}),
+                ([line("unit-secret")], {}),
+                ([line(family, 17)], {}),
+                ([line(family, 0)], {}),
+                ([line(family, 7)], {}),
+                ([line(family, 10, "TRUE")], {}),
+            )
+            if rid == "03":
+                variants += tuple(([line(delete_family)], {}) for delete_family in h.RID05_OPERATION_DELETE_FAMILIES)
+            for output, changes in variants:
+                with self.subTest(suite=suite, case=case, output=output, changes=changes):
+                    result = diagnose(output, **changes)
+                    self.assertNotIn("operationFailure", result)
+                    self.assertNotIn("unit-secret", json.dumps(result))
+
+            root, predicates, _ = h.CASES[suite]
+            first = root + "/" + case
+            sibling_case = case[:-1] + ("1" if case.endswith("2") else "2")
+            sibling = root + "/" + sibling_case
+            trace = f"    Error Trace: {h.ROOT / source}:{assertion}\n"
+            rows = [{"Action": "run", "Test": root},
+                    {"Action": "run", "Test": sibling},
+                    {"Action": "output", "Test": sibling, "Output": good},
+                    {"Action": "fail", "Test": sibling},
+                    {"Action": "run", "Test": first},
+                    {"Action": "output", "Test": first, "Output": good},
+                    {"Action": "output", "Test": first, "Output": trace},
+                    {"Action": "fail", "Test": first}]
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "events.jsonl"
+                path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows))
+                result = h.test_diagnostics(path, root, predicates)
+                self.assertEqual(result["firstFailureSite"]["test"], sibling)
+                self.assertNotIn("operationFailure", result)
 
     def test_non_red_or_inactive_or_unrecognized_markers_are_omitted(self):
         variants = ({"end": "pass"}, {"end": "skip"}, {"before_run": True},

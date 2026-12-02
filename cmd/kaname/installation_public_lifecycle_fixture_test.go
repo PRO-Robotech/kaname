@@ -18,14 +18,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -119,6 +122,7 @@ func (f *installationNativeWorld) ridOperation(t *testing.T, method, path, beare
 	}
 	if wantCode == 0 {
 		if op.Error != nil {
+			reportRIDLifecycleOperationFailure(t, method, path, op)
 			recordNativeAccessLabelMutationFailure(t, f, method+" "+path, op.ID)
 		}
 		require.Nil(t, op.Error)
@@ -129,6 +133,57 @@ func (f *installationNativeWorld) ridOperation(t *testing.T, method, path, beare
 	}
 	return op
 }
+
+// Keep this logger visible to testing.T so the collector can bind the marker
+// to its exact source line and the terminal assertion in ridOperation.
+func reportRIDLifecycleOperationFailure(t *testing.T, method, path string, op ridLifecycleOperation) {
+	test := t.Name()
+	rid05 := strings.HasPrefix(test, "TestRID_05_CreatorDeletionAndNewID/")
+	if !(rid05 || strings.HasPrefix(test, "TestRID_03_DelegatedGrantAndIssuerBounds/")) ||
+		!(strings.HasSuffix(test, "/S1") || strings.HasSuffix(test, "/S2")) ||
+		!op.Done || op.Error == nil {
+		return
+	}
+	code := op.Error.Code
+	if code < int(codes.Canceled) || code > int(codes.Unauthenticated) {
+		return
+	}
+	var family string
+	switch method {
+	case http.MethodPost:
+		switch path {
+		case "/iam/v1/accounts":
+			family = "account-create"
+		case "/iam/v1/projects":
+			family = "project-create"
+		case "/iam/v1/serviceAccounts":
+			family = "service-account-create"
+		case "/iam/v1/accessBindings":
+			family = "access-binding-create"
+		case "/iam/v1/grantDelegations":
+			family = "grant-delegation-create"
+		}
+	case http.MethodDelete:
+		suffix, ok := strings.CutPrefix(path, "/iam/v1/serviceAccounts/")
+		parts := strings.Split(suffix, "/")
+		if !rid05 || !ok || !ids.IsValid(parts[0], domain.PrefixServiceAccount) {
+			return
+		}
+		switch {
+		case len(parts) == 1:
+			family = "service-account-delete"
+		case len(parts) == 3 && parts[1] == "keys" && domain.SAOAuthClientID(parts[2]).Validate() == nil:
+			family = "service-account-key-revoke"
+		}
+	}
+	if family == "" {
+		return
+	}
+	rollback := code == int(codes.Aborted) && len(op.Response) == 0 &&
+		op.Error.Message == iamerr.SerializationConflictTerminalText
+	t.Logf("RID_LIFECYCLE_OPERATION_FAILURE family=%s code=%d rollback=%t", family, code, rollback)
+}
+
 func ridResponseID(t *testing.T, op ridLifecycleOperation) string {
 	t.Helper()
 	var out struct {

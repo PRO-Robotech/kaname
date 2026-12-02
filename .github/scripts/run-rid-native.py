@@ -44,6 +44,9 @@ RID03_TARGET_CASE = "out-of-axis_target_denial_and_same-subject_legal_target_twi
 RID03_SUBJECT_CASE = "out-of-axis_subject_type_denial_and_same-target_legal_subject_twin"
 RID03_ANONYMOUS_SOURCE = "cmd/kaname/installation_newman_delegated_grant_test.go"
 RID03_ANONYMOUS_REGISTRATION_MARKER = "RID03_ANONYMOUS_REGISTRATION"
+RID_LIFECYCLE_OPERATION_FAILURE_MARKER = "RID_LIFECYCLE_OPERATION_FAILURE"
+RID_LIFECYCLE_OPERATION_FAILURE_SOURCE = "cmd/kaname/installation_public_lifecycle_fixture_test.go"
+RID05_OPERATION_DELETE_FAMILIES = ("service-account-delete", "service-account-key-revoke")
 RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
 RID_BINDING_CONVERGENCE_MARKER = "RID_BINDING_CONVERGENCE"
 RID_BINDING_CONVERGENCE_SOURCE = "cmd/kaname/installation_newman_install_test.go"
@@ -893,6 +896,7 @@ def bounded_rid_marker(output, marker, bounds):
         RID_BINDING_CONVERGENCE_MARKER: RID_BINDING_CONVERGENCE_SOURCE,
         RID_STANDING_CREATOR_MARKER: RID_STANDING_CREATOR_SOURCE,
         RID03_ANONYMOUS_REGISTRATION_MARKER: RID03_ANONYMOUS_SOURCE,
+        RID_LIFECYCLE_OPERATION_FAILURE_MARKER: RID_LIFECYCLE_OPERATION_FAILURE_SOURCE,
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
         RID12_NEWMAN_PHASE_MARKER: RID12_NEWMAN_SOURCE,
@@ -952,6 +956,14 @@ def bounded_rid_marker(output, marker, bounds):
         if registration is None:
             return None
         return int(match[1]), {"relation": registration[1], "grpcCode": int(registration[2])}
+    if marker == RID_LIFECYCLE_OPERATION_FAILURE_MARKER:
+        failure = re.fullmatch(
+            r"family=(account-create|project-create|service-account-create|access-binding-create|grant-delegation-create|"
+            + "|".join(RID05_OPERATION_DELETE_FAMILIES) + r") "
+            r"code=([1-9]|1[0-6]) rollback=(true|false)", match[2])
+        if failure is None or (failure[3] == "true" and failure[2] != "10"):
+            return None
+        return int(match[1]), {"family": failure[1], "grpcCode": int(failure[2]), "rollback": failure[3] == "true"}
     if marker == RID07_NEWMAN_PHASE_MARKER:
         phase = re.fullmatch(r"phase=(before|after)", match[2])
         return (int(match[1]), phase[1]) if phase else None
@@ -1078,6 +1090,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     watch_role_readiness = (root_test == CASES["registry-installation-rid07"][0]
                             or (markers is not None and root_test == CASES["registry-installation-rid11"][0]))
     watch_rid03 = root_test == CASES["registry-installation-rid03"][0]
+    watch_lifecycle_operation = watch_rid03 or root_test == CASES["registry-installation-rid05"][0]
     rid03_anonymous_leaves = tuple(f"{root_test}/{RID03_ANONYMOUS_CASE}/{mode}"
                                   for mode in ("S1", "S2") if watch_rid03)
     watch_rid08 = root_test == CASES["registry-installation-rid08"][0]
@@ -1104,6 +1117,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     rid02_creator_site = None
     rid_fixture_sites = {}
     rid03_anonymous_registration_sites = None
+    lifecycle_operation_failure_sites = None
     rid04_boundary_sites = None
     rid06_failed_startup_sites = None
     rid06_native_history_sites = None
@@ -1144,6 +1158,14 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
                 if len(producer_sites) == len(assertion_sites) == 1:
                     rid03_anonymous_registration_sites = (producer_sites[0], assertion_sites[0])
+            if watch_lifecycle_operation and relative == RID_LIFECYCLE_OPERATION_FAILURE_SOURCE:
+                producer = (f't.Logf("{RID_LIFECYCLE_OPERATION_FAILURE_MARKER} family=%s code=%d rollback=%t", '
+                            'family, code, rollback)')
+                assertion = "require.Nil(t, op.Error)"
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    lifecycle_operation_failure_sites = (producer_sites[0], assertion_sites[0])
             if root_test == CASES["registry-installation-rid04"][0] and relative == RID04_NATIVE_BOUNDARY_SOURCE:
                 producer = f't.Logf("{RID04_NATIVE_BOUNDARY_MARKER} phase=%s", phase)'
                 assertion = 'require.Equal(t, a.Projection, b.Projection)'
@@ -1197,8 +1219,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         except (OSError, UnicodeError):
             continue
     rid03_names = set()
-    if root_test == CASES["registry-installation-rid03"][0]:
+    if watch_rid03:
         rid03_names = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
+    lifecycle_operation_leaves = {
+        f"{root_test}/{name}" for name in RID_MATRIX_NESTED[root_test]
+        if name.endswith(("/S1", "/S2")) and name.rsplit("/", 1)[0] in predicates
+    } if watch_lifecycle_operation else set()
     old_operation_diffs, old_operation_counts = {}, {}
     rid05_cleanup, ambiguous_cleanup = {}, set()
     projection_changes, ambiguous_projection = {}, set()
@@ -1233,9 +1259,9 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
             }
         }
         bounded_kinds = ("RID02_OPERATION_CENSUS", "RID02_STANDING_CREATOR")
-    elif watch_rid03:
-        bounded_leaves = set(rid03_anonymous_leaves)
-        bounded_kinds = (RID03_ANONYMOUS_REGISTRATION_MARKER,)
+    elif watch_lifecycle_operation:
+        bounded_leaves = set(rid03_anonymous_leaves) | lifecycle_operation_leaves
+        bounded_kinds = (RID03_ANONYMOUS_REGISTRATION_MARKER, RID_LIFECYCLE_OPERATION_FAILURE_MARKER)
     elif root_test == CASES["registry-installation-rid04"][0]:
         rid04_boundary_phases_by_leaf = {
             root_test + "/" + name + "/" + mode: phases
@@ -1302,6 +1328,10 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 if action == "output" and isinstance(name, str) and name in bounded_leaves:
                     output = event.get("Output")
                     for kind in bounded_kinds:
+                        if kind == RID03_ANONYMOUS_REGISTRATION_MARKER and name not in rid03_anonymous_leaves:
+                            continue
+                        if kind == RID_LIFECYCLE_OPERATION_FAILURE_MARKER and name not in lifecycle_operation_leaves:
+                            continue
                         if not isinstance(output, str) or kind not in output:
                             continue
                         key = (name, kind)
@@ -1490,6 +1520,13 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     value = bounded_markers[key]
                     result[field] = ([name for name, changed in value.items() if changed]
                                      if kind == "RID_PROJECTION" else value)
+            operation_key = (first, RID_LIFECYCLE_OPERATION_FAILURE_MARKER)
+            if (first in lifecycle_operation_leaves and site.get("file") == RID_LIFECYCLE_OPERATION_FAILURE_SOURCE
+                    and operation_key in bounded_markers and operation_key not in invalid_bounded_markers):
+                producer, value = bounded_markers[operation_key]
+                if (lifecycle_operation_failure_sites == (producer, site.get("line"))
+                        and not (watch_rid03 and value["family"] in RID05_OPERATION_DELETE_FAMILIES)):
+                    result["operationFailure"] = value
             for kind, (source, _, field, _) in RID_FIXTURE_FAILURES.items():
                 key = (first, kind)
                 if (kind not in rid_fixture_sites or site.get("file") != source
