@@ -92,5 +92,12 @@ func (r *serviceAccountCreationGrantReview) checkGrantAt(ctx context.Context, w 
 	if err != nil {
 		return err
 	}
+	sources, err = r.creatorGrantResidual(w.bundle, life.at, sources)
+	if err != nil {
+		return err
+	}
+	if len(sources) == 0 {
+		return ctx.Err()
+	}
 	return grantpolicy.RequireServiceAccountCreationGrant(ctx, w, c.actor, c.target, c.account, domain.ClusterSingletonID, sources, r.work)
 }

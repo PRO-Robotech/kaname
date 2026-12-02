@@ -79,6 +79,15 @@ func (s *AccountChildCreationEffects) Binding(binding Binding) MetadataDelta {
 	return s.compiler.specializeObject(source, s.rootType, s.nodes, s.absentPaths)
 }
 
+// StandingServiceAccountBinding compiles an existing binding over all service
+// accounts in its scope, before restricting it to the prospective child.
+func (s *AccountChildCreationEffects) StandingServiceAccountBinding(binding Binding) Set {
+	if s == nil || s.compiler == nil || s.rootType != serviceAccountCreationType {
+		return Set{}
+	}
+	return s.compiler.compileBinding(binding, nil, s.nodes[""].ObjectType)
+}
+
 // Direct computes OLD-empty -> NEW for a held direct fact on the new object,
 // its actual owner account, or that account's cluster.
 func (s *AccountChildCreationEffects) Direct(source Direct) MetadataDelta {
