@@ -430,7 +430,7 @@ def emit(case_id_prefix, title, scope, method, path, body, subject, empty_list_k
         # KN-RTX-01: повторяем только подтверждённый конфликт до выдачи Operation.
         if decision == "DENY":
             asserts += [
-                f"pm.test('[{case_id}] DENY: no Operation', () => {{",
+                f"pm.test({js_str(f'[{case_id}] DENY: no Operation')}, () => {{",
                 "  pm.expect(j).to.be.an('object');",
                 "  for (const field of ['id', 'done', 'response']) pm.expect(j).not.to.have.property(field);",
                 "});",
