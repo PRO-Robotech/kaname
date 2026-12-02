@@ -580,7 +580,7 @@ func TestFullServiceAccountStateReadinessPinsSharedCutoffGuard(t *testing.T) {
 }
 
 // Goose исполняет настоящую latest migration; предыдущая версия берётся из FS.
-func saStateMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
+func saStateMigrationDB(t *testing.T, r *protocolRig) (*sql.DB, int64, int64) {
 	t.Helper()
 	entries, err := fs.ReadDir(migrations.FS, ".")
 	require.NoError(t, err)
@@ -612,18 +612,29 @@ func saStateMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
 	goose.SetBaseFS(migrations.FS)
 	require.NoError(t, goose.SetDialect("postgres"))
 	// Проверяемая версия остаётся в отдельной БД до её удаления фикстурой.
-	require.NoError(t, goose.DownTo(db, ".", own))
-	version, err := goose.GetDBVersion(db)
+	setup, stopSetup := context.WithTimeout(t.Context(), 90*time.Second)
+	defer stopSetup()
+	require.NoError(t, goose.DownToContext(setup, db, ".", own))
+	version, err := goose.GetDBVersionContext(setup, db)
 	require.NoError(t, err)
 	require.Equal(t, own, version)
+
+	// Подготовка исторической версии не расходует время самих проверок.
+	assertions, stopAssertions := context.WithTimeout(t.Context(), 30*time.Second)
+	r.ctx = assertions
+	t.Cleanup(stopAssertions)
 	return db, own, previous
 }
 func TestServiceAccountStateMigrationGooseDownUpRestoresExact24(t *testing.T) {
 	r, _ := writerProtocolRigBeforePreparation(t)
-	db, own, previous := saStateMigrationDB(t, r)
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", own)) })
-	require.NoError(t, goose.Down(db, "."))
-	version, err := goose.GetDBVersion(db)
+	db, own, previous := saStateMigrationDB(t, &r)
+	t.Cleanup(func() {
+		restore, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
+		require.NoError(t, goose.UpToContext(restore, db, ".", own))
+	})
+	require.NoError(t, goose.DownContext(r.ctx, db, "."))
+	version, err := goose.GetDBVersionContext(r.ctx, db)
 	require.NoError(t, err)
 	require.Equal(t, previous, version)
 	var readiness, grant string
@@ -639,7 +650,7 @@ func TestServiceAccountStateMigrationGooseDownUpRestoresExact24(t *testing.T) {
 	require.Equal(t, "4b5037c020ac6314ccb6e335658c8ec82ec21829a8e0c4b1d5806b6a2c355eb7", grant)
 	require.True(t, absent)
 	require.True(t, ready)
-	require.NoError(t, goose.UpTo(db, ".", own))
+	require.NoError(t, goose.UpToContext(r.ctx, db, ".", own))
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_full_contract_storage_v3()`).Scan(&ready))
 	require.True(t, ready)
 	var public, private bool
@@ -655,18 +666,18 @@ func TestServiceAccountStateMigrationGooseDownUpRestoresExact24(t *testing.T) {
 }
 func TestServiceAccountStateMigrationGooseDownRefusesFullWithoutChanges(t *testing.T) {
 	r, _ := writerProtocolRigBeforePreparation(t)
-	db, own, _ := saStateMigrationDB(t, r)
+	db, own, _ := saStateMigrationDB(t, &r)
 	currentCatalogID := r.bundle.Identity().CatalogID
 	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
 	require.NotEqual(t, currentCatalogID, r.bundle.Identity().CatalogID)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	before := rolePrelockMigrationSnapshot(t, r)
-	err := goose.Down(db, ".")
+	err := goose.DownContext(r.ctx, db, ".")
 	var pe *pgconn.PgError
 	require.ErrorAs(t, err, &pe)
 	require.Equal(t, "P1036", pe.Code)
-	version, err := goose.GetDBVersion(db)
+	version, err := goose.GetDBVersionContext(r.ctx, db)
 	require.NoError(t, err)
 	require.Equal(t, own, version)
 	require.Equal(t, before, rolePrelockMigrationSnapshot(t, r))

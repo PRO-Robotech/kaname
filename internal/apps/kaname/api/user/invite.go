@@ -819,26 +819,14 @@ func (uc *InviteUserUseCase) run(ctx context.Context, adm admission, in InviteUs
 	// выдачи (project-scoped v_* + tier) по-прежнему материализует общий
 	// реконсайлер ниже, а не рука.
 
-	// SYNCHRONOUSLY materialize the
-	// per-object access on the just-committed invite-flow objects so the owner /
-	// account-admin per-object admin/v_* tuple is observable when the Operation
-	// reports done — closing the GET-after-create race the async event drain (the
-	// co-committed EmitReconcileEvent rows above) would otherwise lose under the flat
-	// model. Best-effort/non-fatal: rows are durably committed; reconcile event +
-	// sweep backstop. nil-safe.
-	if haveAB {
-		// Materialize the invite grant's OWN membership (per-object v_* + tier from the
-		// role's verbs) through the unified reconciler — Design-B verb-bearing parity
-		// with AccessBindingService.Create (the invitee gets v_get/v_update on the
-		// granted project, not just `editor`). nil-safe / non-fatal (sweep
-		// backstops).
-		uc.reconcileBinding(ctx, createdAB.ID)
-		// Also reconcile the iam_access_binding OBJECT so the owner/account-admin's
-		// per-object admin tuple on the new binding materializes (flat model).
-		uc.reconcileObject(ctx, "iam.accessBinding", string(createdAB.ID))
-	}
+	// Give the inviter's immediate GETs the synchronous per-object fast path.
+	// Both projections can converge independently of the grant's own membership.
 	if userIsNew {
 		uc.reconcileObject(ctx, "iam.user", string(user.ID))
+	}
+	if haveAB {
+		uc.reconcileObject(ctx, "iam.accessBinding", string(createdAB.ID))
+		uc.reconcileBinding(ctx, createdAB.ID)
 	}
 
 	return inviteOutcome{user: user, membership: res.membership}, nil
@@ -890,16 +878,20 @@ func (uc *InviteUserUseCase) reconcileObject(ctx context.Context, objectType, ob
 	}
 }
 
-// reconcileBinding runs the post-commit synchronous grant-membership materialization
+const inviteGrantReconcileBudget = 2 * time.Second
+
+// reconcileBinding attempts synchronous post-commit grant-membership materialization
 // for the invite-flow AccessBinding (nil-safe, non-fatal). It drives the unified
 // reconciler so the grant emits the per-object verb-bearing v_* (+ back-compat tier)
 // tuples derived from the granted role's verbs — Design-B parity with
-// AccessBindingService.Create. The periodic sweep + the binding's reconcile-event
-// backstop a transient failure.
+// AccessBindingService.Create. The durable reconcile event and the periodic sweep
+// finish materialization when the pass fails or exceeds its budget.
 func (uc *InviteUserUseCase) reconcileBinding(ctx context.Context, bindingID domain.AccessBindingID) {
 	if uc.reconciler == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, inviteGrantReconcileBudget)
+	defer cancel()
 	if rerr := uc.reconciler.ReconcileBinding(ctx, bindingID); rerr != nil && uc.logger != nil {
 		uc.logger.Error("invite user: binding grant reconcile failed (sweep will retry)",
 			"binding_id", string(bindingID), "err", rerr)

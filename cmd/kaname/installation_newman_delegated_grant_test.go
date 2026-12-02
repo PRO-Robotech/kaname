@@ -108,6 +108,7 @@ func rid03StableNewmanSnapshot(t *testing.T, w *ridLifecycleWorld) rid03NewmanSn
 	var previous *rid03NewmanSnapshot
 	for {
 		require.NoError(t, ctx.Err(), "RID03 aggregate primary readiness deadline")
+		ridAwaitNewmanMaterialization(t, ctx, w.f, "RID03 primary baseline")
 		s, composed := rid03CaptureNewmanSnapshot(t, ctx, w.f)
 		materialized := rid03MaterializationReady(s)
 		if composed && materialized && previous != nil && rid03SnapshotEqual(*previous, s) {
@@ -121,7 +122,7 @@ func rid03StableNewmanSnapshot(t *testing.T, w *ridLifecycleWorld) rid03NewmanSn
 		select {
 		case <-ctx.Done():
 			t.Fatal("RID03 primary full ledger/materialization not stable before admission")
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(time.Second):
 		}
 	}
 }

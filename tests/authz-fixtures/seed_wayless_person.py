@@ -8,9 +8,9 @@
 Init Job kind-стенда кладёт пять `ACTIVE` личностей в форме «после переноса».
 Для Ф5-29 и Ф5-30 адрес неподтверждён, для близнеца Ф5-30 и двух ветвей Ф5-34
 подтверждён. Ф5-34 сам блокирует и разблокирует `wayNB`, поэтому читает и её id.
-Открытый путь, положение адреса и отсутствие способов посев проверяет чтением,
-а через полосу входа проверяет единый отказ пароля. Восстановление выполняет
-сам набор через штатные маршруты службы.
+Открытый путь, положение адреса, отсутствие способов входа и происхождение
+выдачи владельца посев проверяет чтением. Через полосу входа проверяет единый
+отказ пароля. Восстановление выполняет сам набор через штатные маршруты службы.
 """
 
 from __future__ import annotations
@@ -48,7 +48,20 @@ WHERE u.id = '{user}' AND u.email = '{email}' AND u.invite_status = 'ACTIVE'
   AND (u.email_verified_at IS NOT NULL) = {'true' if verified else 'false'}
   AND u.recovery_path_opened_at IS NOT NULL
   AND NOT EXISTS (SELECT FROM kaname.user_login_methods m WHERE m.user_id = u.id)
-  AND NOT EXISTS (SELECT FROM kaname.user_access_keys k WHERE k.user_id = u.id);
+  AND NOT EXISTS (SELECT FROM kaname.user_access_keys k WHERE k.user_id = u.id)
+  AND EXISTS (
+      SELECT FROM kaname.access_bindings b
+      JOIN kaname.access_binding_subjects s ON s.binding_id = b.id
+      JOIN kaname.access_binding_emitted_tuples t ON t.binding_id = b.id
+      JOIN kaname.relation_fact f ON f.object_type = 'account' AND f.object_id = u.account_id
+          AND f.relation = t.relation AND f.subject = t.fga_user
+      WHERE b.resource_type = 'account' AND b.resource_id = u.account_id
+        AND b.role_id = 'rol' || substr(md5('owner'), 1, 17) AND b.status = 'ACTIVE'
+        AND b.deletion_protection AND s.subject_type = 'user' AND s.subject_id = u.id
+        AND t.source = 'binding' AND t.member_object_type = '' AND t.member_object_id = ''
+        AND t.relation = 'owner' AND t.fga_user = 'user:' || u.id AND t.object = 'account:' || u.account_id
+        AND f.condition_name = '' AND f.condition_params = '{{}}'::jsonb
+  );
 """)
     if state != ["ready"]:
         raise Finding(f"личность «{prefix}» не в заявленной форме после переноса")
@@ -102,6 +115,8 @@ def self_test() -> int:
         assert set(patch) == set(MINTED_KEYS)
         assert len({v for k, v in patch.items() if k.endswith("Email")}) == len(WAYLESS_PREFIXES)
         assert all(q.startswith("SELECT") and "recovery_path_opened_at IS NOT NULL" in q for q in store.queries)
+        assert all("t.source = 'binding'" in q and "NOT EXISTS (SELECT FROM kaname.user_login_methods" in q
+                   for q in store.queries)
         assert sum("email_verified_at IS NOT NULL) = true" in q for q in store.queries) == 3
         assert sum("email_verified_at IS NOT NULL) = false" in q for q in store.queries) == 2
         assert patch["wayNBUserId"] == rows["wayNB"]["user_id"]
@@ -123,7 +138,7 @@ def self_test() -> int:
     spec.loader.exec_module(mod)
     assert mod.surface_of("", {"loginLaneBaseUrl"}) == MINTED_SURFACE
     print("ДОКАЗАНО: пять отдельных личностей, проверяется заявленное положение адреса, "
-          "отсутствие способов входа и отказ пароля.")
+          "отсутствие способов входа, отказ пароля и происхождение выдачи владельца.")
     return 0
 
 

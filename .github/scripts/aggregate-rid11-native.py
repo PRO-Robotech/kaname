@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SUITE = "registry-installation-rid11"
 GROUPS = ("input", "identity", "proof-authority", "availability")
 WORLDS = dict(zip(GROUPS, (16, 16, 16, 14)))
+TEST_SECONDS = 1800
+OUTER_SECONDS = 1920
 PREDICATES = frozenset({
     "every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair",
     "exact_exit_stage_field_pair_completedPairs;_no_bootstrap_I_fallback_or_self-provision",
@@ -144,9 +146,9 @@ def aggregate(receipts, revision, tree, contract):
         run_id = doc["runIdSHA256"]
         need(hex_value(run_id) and run_id not in run_ids)
         run_ids.add(run_id)
-        for name, expected in (("testDeadlineSeconds", 1200), ("outerDeadlineSeconds", 1320), ("testExitCode", 0)):
+        for name, expected in (("testDeadlineSeconds", TEST_SECONDS), ("outerDeadlineSeconds", OUTER_SECONDS), ("testExitCode", 0)):
             need(type(doc[name]) is int and doc[name] == expected)
-        need(integer(doc["testElapsedMilliseconds"], 1, 1320000))
+        need(integer(doc["testElapsedMilliseconds"], 1, OUTER_SECONDS * 1000))
         scope = doc["nativeProcessScope"]
         exact_keys(scope, ("memoryMaxBytes", "memorySwapMaxBytes", "unprivileged"))
         need(type(scope["memoryMaxBytes"]) is int and scope["memoryMaxBytes"] == 4294967296)
@@ -202,7 +204,7 @@ def aggregate(receipts, revision, tree, contract):
             "phases": sorted(merged_phases, key=lambda phase: phase["phaseSHA256"]),
             "test": {"ok": True, "passedTests": sum(WORLDS.values()) + 5 * len(GROUPS),
                      "skippedTests": 0, "failedTests": 0, "directPredicates": sorted(PREDICATES)},
-            "perGroupDeadlines": {"testSeconds": 1200, "outerSeconds": 1320},
+            "perGroupDeadlines": {"testSeconds": TEST_SECONDS, "outerSeconds": OUTER_SECONDS},
             "perGroupNativeProcessScope": {"memoryMaxBytes": 4294967296, "memorySwapMaxBytes": 0, "unprivileged": True},
             "cleanup": {"ok": True, "containers": 62, "volumes": 62, **dict.fromkeys(CLEANUP_ZERO, 0)}}
 

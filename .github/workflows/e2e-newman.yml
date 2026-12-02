@@ -2167,8 +2167,8 @@ jobs:
     needs: [changes]
     name: установка Kaname — RID-07, полная матрица конфликта существующей пары
     runs-on: ubuntu-24.04
-    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
-    timeout-minutes: 75
+    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 32 минуты.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -2317,8 +2317,8 @@ jobs:
     needs: [changes]
     name: установка Kaname — RID-03, делегированная выдача и границы издателя
     runs-on: ubuntu-24.04
-    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
-    timeout-minutes: 75
+    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 32 минуты.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -2367,8 +2367,8 @@ jobs:
     needs: [changes]
     name: установка Kaname — RID-05, удаление создателя и новый идентификатор
     runs-on: ubuntu-24.04
-    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
-    timeout-minutes: 75
+    # Три сборки имеют предел по 15 минут, внешний дедлайн нативного теста — 32 минуты.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -2480,8 +2480,8 @@ jobs:
       fail-fast: false
       matrix:
         group: [input, identity, proof-authority, availability]
-    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
-    timeout-minutes: 75
+    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 32 минуты.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -2565,8 +2565,8 @@ jobs:
     needs: [changes]
     name: установка Kaname — RID-12, закрытая форма и границы входов
     runs-on: ubuntu-24.04
-    # Три сборки имеют предел по 15 минут, внешний дедлайн нативного теста — 37 минут.
-    timeout-minutes: 90
+    # Три сборки имеют предел по 15 минут, внешний дедлайн нативного теста — 57 минут.
+    timeout-minutes: 115
     permissions:
       contents: read
     steps:

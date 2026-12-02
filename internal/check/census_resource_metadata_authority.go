@@ -523,7 +523,12 @@ func metadataPreparedMirrorWrite(write *ast.FuncDecl) bool {
 			"if measurement != nil { proof = measurement.beginAttempt(preparedAdministrativeReadBudget(ctx), mirrorWork) }",
 			"return p.openMetadataTx(ctx, request, actor, &mirrorWork, proof)") &&
 			hasAction && metadataGuardedApply(action.Body) &&
-			i+1 < len(write.Body.List) && childAuthoritySame(write.Body.List[i+1], "if err != nil { return domain.ResourceMetadata{}, err }")
+			i+1 < len(write.Body.List) && childAuthoritySame(write.Body.List[i+1], `if err != nil {
+ if measurement != nil && errors.Is(err, kaname.ErrSourceReadLimit) {
+  measurement.logBudgetRefused(ctx, request.operation.pending.ID, mirrorWork, preparedCleanupFailed(err))
+ }
+ return domain.ResourceMetadata{}, err
+}`)
 	}
 	return false
 }

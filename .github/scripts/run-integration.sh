@@ -362,6 +362,12 @@ pg_heavy = [
     "TestRoleSelectorMoveUpdatePreservesActiveNestedProjectNoCopy",
     "TestReconcileForward_07_DoesNotQueueBehindInFlightFullPass",
     "TestFullProjectCreatePublicHeldGrant",
+    # В CI 46659710437 эти две пробы заняли 59,44 с в дополнении PG.
+    "TestRolePrelockMigrationGooseDownRefusesActiveFullWithoutChanges",
+    "TestRolePrelockMigrationGooseRoundTripRestoresExactPreviousContract",
+    # Эти два прогона Goose не успели начаться в том же дополнении PG.
+    "TestSevenCRUDMigrationGooseDownRefusesActiveFullWithoutChanges",
+    "TestSevenCRUDMigrationGooseRoundTripRestoresExactPreviousContract",
 ]
 pg_expiry = [
     "TestBindingMetadataMutationPreflightWait",
@@ -494,6 +500,11 @@ pg_expiry = [
     "TestRoleProjectionCheckpointSQLComponentConcurrentAuthoredMismatchChargesSnapshot",
     "TestUserDelete_ConcurrentAddSubjectN_NoDangling",
     "TestWithoutRevisionTheModuleRowStaysFreeWhileTheApplierWaitsOnTheModuleRow",
+    # В CI 46659710437 cutover занял 154,50 с, два прогона Goose — 63,85 с.
+    "TestResourcePublicCutoverUpgradesActiveFullRegistryPredecessor",
+    "TestResourcePublicCutoverUpgradesExisting1200",
+    "TestServiceAccountStateMigrationGooseDownRefusesFullWithoutChanges",
+    "TestServiceAccountStateMigrationGooseDownUpRestoresExact24",
 ]
 # CI 44529872540, шард 8: дополнение PG прервано общим пределом 25m.
 # Шесть завершённых проб ниже заняли 302.31 с вместе; прерванная проба
@@ -941,8 +952,8 @@ parts = {
     2: (migration, "run", migration_filter, 1220),
     3: (ab, "run", pattern(ab_delegations), 1300),
     4: (ab, "skip", ab_union, 1150),
-    5: (pg, "run", pattern(pg_heavy), 1300),
-    6: (pg, "run", pattern(pg_expiry), 1250),
+    5: (pg, "run", pattern(pg_heavy), 1420),
+    6: (pg, "run", pattern(pg_expiry), 1470),
     7: (pg, "skip", pg_union, 1200),
     migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, 300),
     11: (pg, "run", pattern(pg_long_tail), 950),

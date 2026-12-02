@@ -722,13 +722,13 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
         leaf = root + "/O_explicitly_grants_C2;_old_GD_revoked;_explicit_new_Create_restores_issuance/S2"
         extra = h.NATIVE_EXTRA_SECONDS.get(suite, 0)
         timeout_seconds = h.TEST_SECONDS + extra
-        self.assertEqual((timeout_seconds, h.OUTER_SECONDS + extra), (1200, 1320))
-        header = "panic: test timed out after 20m0s\n"
+        self.assertEqual((timeout_seconds, h.OUTER_SECONDS + extra), (1800, 1920))
+        header = "panic: test timed out after 30m0s\n"
         alarm = "testing.(*M).startAlarm.func1()\n"
         variants = (
             (leaf, header, alarm, "go-timeout", "configured-deadline-and-alarm"),
             (leaf, header, "synthetic-private-frame\n", "unknown", "timeout-without-alarm"),
-            (leaf, "panic: test timed out after 19m59s\n", alarm, "unknown", "ambiguous-output"),
+            (leaf, "panic: test timed out after 29m59s\n", alarm, "unknown", "ambiguous-output"),
             (leaf + "/synthetic-private-leaf", header, alarm, "unknown", "no-recognized-marker"),
         )
         with tempfile.TemporaryDirectory() as directory:

@@ -431,7 +431,7 @@ func TestGroupAdditionPreparedCommandReadinessABIAndACL(t *testing.T) {
 // Active FULL refusal уже независимо покрыт неизменённым исходным тестом.
 func TestGroupAdditionPreparedCommandGooseRoundTrip(t *testing.T) {
 	r := writerProtocolRig(t)
-	db, own, previous := sevenCRUDMigrationDB(t, r)
+	db, own, previous := sevenCRUDMigrationDB(t, &r)
 	r = fullMeasurementRigContext(t, r)
 	const stateSQL = `SELECT jsonb_build_object(
  'functions',(SELECT jsonb_agg(jsonb_build_object('name',proname,'definition',pg_get_functiondef(oid),'acl',proacl,'owner',proowner) ORDER BY proname) FROM pg_proc WHERE pronamespace='kaname'::regnamespace AND (proname LIKE '%group_add%v3' OR proname IN ('relation_fact_fold_row','authority_subject_change_id_guard_v2','authority_subject_change_applied_v2','authority_subject_change_statement_guard_v2','_authority_resource_subject_change_wait_v2'))),

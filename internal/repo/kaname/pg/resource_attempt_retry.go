@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/jackc/pgx/v5"
@@ -88,6 +89,11 @@ func runResourceAttempts[T any](ctx context.Context, once func() (T, error)) (T,
 		}
 		if !errors.As(err, &failed) || !failed.retry {
 			return zero, err
+		}
+		if attempt+1 < authorityEntryAttempts {
+			if err := shared.WaitSerializationRetry(ctx, failed.cause, attempt+1); err != nil {
+				return zero, err
+			}
 		}
 	}
 	return zero, errors.Join(iamerr.ErrAborted, last)

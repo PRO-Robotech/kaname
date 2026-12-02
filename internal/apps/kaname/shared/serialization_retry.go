@@ -19,7 +19,7 @@ func WaitSerializationRetry(ctx context.Context, cause error, attempts int) erro
 	if !errors.As(cause, &pgErr) || pgErr.Code != "40001" {
 		return nil
 	}
-	timer := time.NewTimer(time.Duration(attempts) * 100 * time.Millisecond)
+	timer := time.NewTimer(time.Duration(attempts) * 250 * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():

@@ -113,6 +113,9 @@ func ridRegistrationWriterAuthorityTwins(t *testing.T) {
 	plan := installruntime.CloneRegistrationWriterPlan(w.delivery.RegistrationWriters)
 	require.Len(t, plan.Assignments, 1)
 	originalID := plan.Assignments[0].AssignmentID
+	// Готовим аккаунт вне плана до перезапуска, чтобы его проекция успела сойтись.
+	other := ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/accounts", f.operator.Bearer(), map[string]any{"name": "rid-writer-unassigned"}, 0))
+	otherProject := ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/projects", f.operator.Bearer(), map[string]any{"accountId": other, "name": "rid-writer-unassigned-project"}, 0))
 	// Отрицательный wildcard проходит настоящий полный запуск и не меняет
 	// ни одну строку ранее выданных регистрационных полномочий.
 	writerSnapshot := func() string {
@@ -146,14 +149,17 @@ func ridRegistrationWriterAuthorityTwins(t *testing.T) {
 	restored := f.apply(t, w.delivery)
 	require.Equal(t, originalID, f.writerPlan.Assignments[0].AssignmentID)
 	ridAwaitRoleProjectionsAt(t, f.given.ctx, restored, "rid03-restored-delivery")
+	convergence, cancelConvergence := context.WithTimeout(f.given.ctx, 30*time.Second)
+	defer cancelConvergence()
+	require.NoError(t, restored.AwaitReady(convergence, func(ctx context.Context) error {
+		return rid01BindingConvergenceReady(ctx, restored.StdoutPath)
+	}), "restored delivery must settle existing bindings before registration")
+	ridAwaitNewmanMaterialization(t, convergence, f, "RID03 restored delivery")
 	f.renewOperator(t, f.given.ctx)
 	authority, cancelAuthority := context.WithTimeout(f.given.ctx, 60*time.Second)
 	err = f.wire.AwaitOperatorAdmin(authority, f.operator)
 	cancelAuthority()
 	require.NoError(t, err, "restored delivery must expose the operator's active authority")
-	// Дополнительный известный аккаунт — отрицательный вход без назначения.
-	other := ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/accounts", f.operator.Bearer(), map[string]any{"name": "rid-writer-unassigned"}, 0))
-	otherProject := ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/projects", f.operator.Bearer(), map[string]any{"accountId": other, "name": "rid-writer-unassigned-project"}, 0))
 	check := func(account, project, object string, allowed bool) {
 		t.Helper()
 		conn, err := f.wire.ModuleWriter(filepath.Join(f.session.Root, "pki"))

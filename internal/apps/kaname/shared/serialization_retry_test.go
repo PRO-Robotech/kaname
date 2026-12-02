@@ -22,11 +22,11 @@ func TestWaitSerializationRetry(t *testing.T) {
 
 		conflict := errors.Join(errors.New("wrapped"), &pgconn.PgError{Code: "40001"})
 		require.NoError(t, WaitSerializationRetry(t.Context(), conflict, 1))
-		require.Equal(t, 100*time.Millisecond, time.Since(started))
+		require.Equal(t, 250*time.Millisecond, time.Since(started))
 
 		started = time.Now()
 		require.NoError(t, WaitSerializationRetry(t.Context(), conflict, 2))
-		require.Equal(t, 200*time.Millisecond, time.Since(started))
+		require.Equal(t, 500*time.Millisecond, time.Since(started))
 
 		started = time.Now()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)

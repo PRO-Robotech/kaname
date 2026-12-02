@@ -97,11 +97,11 @@ func rid07ReadNewmanSnapshotContext(t *testing.T, ctx context.Context, f *instal
 // без повтора настоящей фазы Newman. w.grant может возвращать стабильный nil
 // materializedAt, поэтому требуем настоящего обогащения активного G и стабильности полного
 // журнала проекций/необработанной истории/Operation между двумя полными чтениями.
-func rid07NewmanBaseline(t *testing.T, ctx context.Context, w *ridLifecycleWorld, in rid07NewmanInput) rid07NewmanSnapshot {
+func rid07NewmanBaseline(t *testing.T, ctx context.Context, w *ridLifecycleWorld, in rid07NewmanInput, phase string) rid07NewmanSnapshot {
 	t.Helper()
 	var previous *rid07NewmanSnapshot
 	for {
-		require.NoError(t, ctx.Err(), "fixture NOT_ACCEPTED: aggregate RID07 baseline budget expired")
+		ridAwaitNewmanMaterialization(t, ctx, w.f, "RID07 "+phase)
 		snapshot, composed := rid07CaptureNewmanSnapshotContext(t, ctx, w.f)
 		materialized := false
 		for _, binding := range snapshot.Projection.Bindings {
@@ -111,13 +111,7 @@ func rid07NewmanBaseline(t *testing.T, ctx context.Context, w *ridLifecycleWorld
 				materialized = binding["materializedAt"] != nil
 			}
 		}
-		ready := false
-		if materialized && composed {
-			// Не принимаем базу посреди фонового сведения после подготовки стенда.
-			require.NoError(t, w.f.given.pool.QueryRow(ctx, `SELECT
-				NOT EXISTS (SELECT FROM kaname.resource_reconcile_outbox WHERE sent_at IS NULL)
-				AND NOT EXISTS (SELECT FROM kaname.access_binding_target_members WHERE verification_status = 'PENDING_VERIFICATION')`).Scan(&ready))
-		}
+		ready := materialized && composed
 		if ready && previous != nil &&
 			reflect.DeepEqual(previous.Projection, snapshot.Projection) &&
 			reflect.DeepEqual(previous.Whole.Delivery, snapshot.Whole.Delivery) &&
@@ -130,10 +124,11 @@ func rid07NewmanBaseline(t *testing.T, ctx context.Context, w *ridLifecycleWorld
 		if ready {
 			previous = &snapshot
 		}
+		// Отдельный проход после коммита может ещё выполняться при пустой очереди.
 		select {
 		case <-ctx.Done():
 			t.Fatal("fixture NOT_ACCEPTED: aggregate30s RID07 baseline expired before materialized active G, reconcile convergence and stable full primary history")
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(time.Second):
 		}
 	}
 }
@@ -143,21 +138,16 @@ func rid07NewmanPhaseBaseline(t *testing.T, w *ridLifecycleWorld, in rid07Newman
 	f := w.f
 	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 	defer cancel()
-	if phase == "after" {
-		// Оба пути перезапуска завершают пересчёт ролей до снимка. Сведение выдач
-		// текущего процесса должно завершиться в том же бюджете, что и чтение базы.
-		history := f.session.History
-		require.NotEmpty(t, history, "RID07 after baseline requires an owned serve")
-		process := history[len(history)-1]
-		require.NotNil(t, process)
-		require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
-			return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
-		}), "fixture NOT_ACCEPTED: RID07 after baseline requires current serve binding convergence")
-	}
-	if phase == "before" || in.Exact {
-		return rid07NewmanBaseline(t, ctx, w, in)
-	}
-	return rid07ReadNewmanSnapshotContext(t, ctx, f)
+	// Сведение выдач текущего процесса должно завершиться в том же бюджете,
+	// что и чтение базы, в обеих публичных фазах.
+	history := f.session.History
+	require.NotEmpty(t, history, "RID07 baseline requires an owned serve")
+	process := history[len(history)-1]
+	require.NotNil(t, process)
+	require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
+		return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
+	}), "fixture NOT_ACCEPTED: RID07 baseline requires current serve binding convergence")
+	return rid07NewmanBaseline(t, ctx, w, in, phase)
 }
 
 // Без t.Helper, чтобы сборщик проверил строку источника метки.

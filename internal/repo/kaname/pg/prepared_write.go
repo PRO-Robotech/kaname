@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -161,6 +162,11 @@ func executePreparedAttempts[T preparedTransaction](ctx context.Context, open fu
 		}
 		if !preparedRetryable(last, commitStarted) {
 			return last
+		}
+		if attempt+1 < authorityEntryAttempts {
+			if err := shared.WaitSerializationRetry(ctx, last, attempt+1); err != nil {
+				return errors.Join(err, last)
+			}
 		}
 	}
 	return iamerr.Wrapf(iamerr.ErrAborted, "%w", preparedAttemptsExhausted{preparedConflict{cause: last}})

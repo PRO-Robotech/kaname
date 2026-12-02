@@ -388,7 +388,7 @@ func TestForwardAllocationReceiptReadinessAndPrivateACL(t *testing.T) {
 
 func TestForwardAllocationReceiptGooseRoundTrip(t *testing.T) {
 	r := writerProtocolRig(t)
-	db, own, previous := sevenCRUDMigrationDB(t, r)
+	db, own, previous := sevenCRUDMigrationDB(t, &r)
 	r = fullMeasurementRigContext(t, r)
 	const state = `SELECT jsonb_build_object('functions',(SELECT jsonb_agg(jsonb_build_object('name',proname,'definition',pg_get_functiondef(oid),'acl',proacl,'owner',proowner) ORDER BY proname) FROM pg_proc WHERE pronamespace='kaname'::regnamespace AND proname LIKE '%forward%v4'),'anchor',(SELECT jsonb_build_object('owner',relowner,'acl',relacl) FROM pg_class WHERE oid='kaname.authority_forward_emit_anchor_v4'::regclass))::text`
 	var before, after string

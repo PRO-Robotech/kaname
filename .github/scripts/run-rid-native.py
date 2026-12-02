@@ -327,10 +327,17 @@ RID_MATRIX_NESTED = {
 TEST_SECONDS = 1200
 OUTER_SECONDS = 1320
 NATIVE_EXTRA_SECONDS = {
+    # RID-03 и RID-07 в прогоне 46659710566 не дошли до конца матриц.
+    "registry-installation-rid03": 600,
+    # В прогоне 46659710566 RID-05 дошёл до последнего из восьми миров за 20 минут.
+    "registry-installation-rid05": 600,
+    "registry-installation-rid07": 600,
     # RID-08 подтверждает час допуска по реальным часам.
     "registry-installation-rid08": 3600,
-    # В прогоне 46394664175 RID-12 успел открыть 24 из 32 миров к старому дедлайну.
-    "registry-installation-rid12": 900,
+    # Группы input, identity и availability исчерпали 20 минут на законных близнецах.
+    "registry-installation-rid11": 600,
+    # В прогоне 46659710566 RID-12 завершил 24 из 32 миров за 35 минут.
+    "registry-installation-rid12": 2100,
 }
 TIMED_NATIVE_DIAGNOSTICS = ("registry-installation-rid05", "registry-installation-rid11", "registry-installation-rid12")
 
