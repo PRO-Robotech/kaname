@@ -58,14 +58,19 @@ def assert_iam_op():
 def _grant(name, scope_type, scope_id, save_var):
     """Выдать субъекту {{userNOBId}} роль просмотра в названной области."""
     return [
-        Step(name=name, method="POST", path="/iam/v1/accessBindings",
-             body={"subjectType": "user", "subjectId": "{{userNOBId}}",
-                   "roleId": SYS_VIEW, "scopeType": scope_type, "scopeId": scope_id,
-                   "target": {"allInScope": {}}},
-             auth="jwtAccountAdminA",
-             test_script=[*assert_status(200), *assert_iam_op(),
-                          *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)]),
+        retry_binding_create_before_operation(
+            name,
+            body={"subjectType": "user", "subjectId": "{{userNOBId}}",
+                  "roleId": SYS_VIEW, "scopeType": scope_type, "scopeId": scope_id,
+                  "target": {"allInScope": {}}},
+            auth="jwtAccountAdminA",
+            pre_script=["pm.environment.unset('opId');",
+                        f"pm.environment.unset({js_str(save_var)});"],
+            test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                         *assert_iam_op(), *save_from_response("j.id", "opId"),
+                         *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)],
+            retry_cap=1,
+        ),
         poll_operation_until_done(),
         assert_op_success(),
     ]
