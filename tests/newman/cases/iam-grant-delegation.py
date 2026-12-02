@@ -538,7 +538,7 @@ def _gdu_binding(axis="old"):
     return body
 
 
-def _gdu_grant(name, axis="old", denied=False, compare=False):
+def _gdu_grant(name, axis="old", denied=False, compare=False, *, retry_source_footprint=False):
     body = _gdu_binding(axis)
     before = ["const bytes = pm.variables.replaceIn(pm.request.body.raw);",
         "pm.environment.set('gduExactGrant', bytes);"] if denied else []
@@ -551,6 +551,21 @@ def _gdu_grant(name, axis="old", denied=False, compare=False):
     result = _gdu_mutate(name, "/iam/v1/accessBindings", body,
         capture=("accessBindingId", "gduB0" if axis == "old" else "gduNewBinding"), auth=_GDU_D)
     result[0].pre_script.extend(before)
+    if retry_source_footprint:
+        # Подтверждённый конфликт до выдачи Operation. Сравнение тела действует и на повторе.
+        request = result[0]
+        request.test_script.insert(1, "if (pm.response.code !== 200) return;")
+        message = js_str("binding decision retry exhausted: aborted\n"
+                         "ERROR: policy source footprint changed (SQLSTATE 40001)")
+        result[0] = poll_request_until_status(
+            name, "POST", request.path, request.test_script, auth=request.auth, body=body,
+            pre_script=[*request.pre_script, "pm.environment.unset('opId');",
+                        "pm.environment.unset('gduNewBinding');"],
+            retry_on=(409,), retry_cap=1,
+            retry_guard=("(() => { try { const j = pm.response.json(); return j.code === 10"
+                         f" && j.id === undefined && j.done === undefined && j.message === {message};"
+                         " } catch { return false; } })()"),
+        )
     key = "gduB0" if axis == "old" else "gduNewBinding"
     result.append(Step(name=name + "-attribution", method="GET", path="/iam/v1/accessBindings/" + _gdu_var(key), auth=_GDU_U,
         test_script=[*assert_status(200),
@@ -699,7 +714,7 @@ def _gdu_expand(axis, case_id):
             *_gdu_grant(case_id + "-grant-denied", axis, denied=True),
             *_gdu_patch(case_id + "-PATCH", _gdu_axes(axis)),
             _gdu_distinct(case_id + "-after-PATCH-before-grant", axis),
-            *_gdu_grant(case_id + "-same-grant", axis, compare=True),
+            *_gdu_grant(case_id + "-same-grant", axis, compare=True, retry_source_footprint=axis == "role"),
             _gdu_distinct(case_id + "-after-grant", axis, allowed=True, wait=True),
             _gdu_snapshot(case_id + "-B0-after-grant"), _gdu_check(case_id + "-B0-still-allowed", allowed=True),
             *_gdu_cleanup(case_id, retry_unapplied=axis == "role")])
