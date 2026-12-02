@@ -72,12 +72,17 @@ def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
     return steps
 
 
-def role(key, module, resource, verbs, *, retry_unapplied=False):
-    return mutation("create-" + key, "/iam/v1/roles", {
+def role_input(key, module, resource, verbs):
+    return {
         "name": key.lower() + "_{{runId}}",
         "definitionTier": {"tierType": "iam.account", "tierId": var("accountAId")},
-        "rules": [{"module": module, "resources": [resource], "verbs": verbs}]},
-        capture=key, retry_unapplied=retry_unapplied)
+        "rules": [{"module": module, "resources": [resource], "verbs": verbs}],
+    }
+
+
+def role(key, module, resource, verbs, *, retry_unapplied=False):
+    return mutation("create-" + key, "/iam/v1/roles", role_input(key, module, resource, verbs),
+                    capture=key, retry_unapplied=retry_unapplied)
 
 
 def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False, *,
@@ -187,7 +192,12 @@ ve = {"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": var("escSa")}]
       "roleId": var("escGrantRole"), "scopeType": "iam.project",
       "scopeId": var("gdRegistryProjectId"), "target": {"allInScope": {}}}
 case(1, "delete cannot grant; wildcard twin can", [
-    *empty(), *sa("escSa"), *role("escGrantRole", "registry", "registries", ["get"]),
+    *empty(),
+    # E3 tests editing an existing role. Prepare its unbound role before E1/E2
+    # make grants and retire their own roles on this account.
+    *_create_fixture("escRole", "/iam/v1/roles", role_input("escRole", "registry", "registries", ["get"]),
+                     OWNER, id_field="roleId", id_prefix="rol", resource="role"),
+    *sa("escSa"), *role("escGrantRole", "registry", "registries", ["get"]),
     *role("escDelete", "iam", "project", ["delete"]), *grant("escHold", "escDelete"),
     check("delete", True, "delete-binding-is-visible", "iam", "project", "gdRegistryProjectId", "project"),
     Step(name="delete-holder-cannot-grant", method="POST", path="/iam/v1/accessBindings",
@@ -251,7 +261,7 @@ case(2, "delete-only and update/delete twin", [
 
 ur = {"updateMask": "rules", "rules": [{"module": "registry", "resources": ["registries"], "verbs": ["*"]}]}
 case(3, "role editing has no grant authority; refusal privacy", [
-    *empty(), *role("escRole", "registry", "registries", ["get"], retry_unapplied=True), *grant("escHold", "escRole"),
+    *empty(), *grant("escHold", "escRole"),
     Step(name="door-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(saved="escT0")),
     *grant("escEditHold", "escRoleEdit", account=True, retry_binding=True),

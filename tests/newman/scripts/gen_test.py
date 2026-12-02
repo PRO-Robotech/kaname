@@ -559,13 +559,15 @@ def _esc_fixture():
 
 def test_esc_fixture_setups_retry_the_terminal_rollback():
     fixture = _esc_fixture()
-    expected = [("IAM-ESC-E1", "create-escSa"), ("IAM-ESC-E1", "delete-escHold"),
+    expected = [("IAM-ESC-E1", "create-escRole"), ("IAM-ESC-E1", "create-escSa"),
+                ("IAM-ESC-E1", "delete-escHold"),
                 ("IAM-ESC-E2", "create-escDelete"), ("IAM-ESC-E2", "grant-escTwinHold"),
-                ("IAM-ESC-E2", "create-escMutationTarget"), ("IAM-ESC-E3", "create-escRole"),
+                ("IAM-ESC-E2", "create-escMutationTarget"),
                 ("IAM-ESC-E3", "description-control-rya2"),
                 ("IAM-ESC-E4", "create-escGroup"), ("IAM-ESC-E4", "create-escEmptyGroup"),
                 ("IAM-ESC-E4", "create-escSa"), ("IAM-ESC-E4", "create-escSb")]
     fixtures = {
+        ("IAM-ESC-E1", "create-escRole"): ("escRole", "jwtAccountAdminAStepUp", "roleId"),
         ("IAM-ESC-E1", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
         ("IAM-ESC-E2", "create-escMutationTarget"): ("escMutationTarget", "jwtAccountAdminA", "serviceAccountId"),
         ("IAM-ESC-E4", "create-escGroup"): ("escGroup", "jwtAccountAdminAStepUp", "groupId"),
@@ -610,6 +612,9 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                     assert "[403,404].includes(pm.response.code) && _arc < 15" in submission
                     assert "/operations/{{description_controlOpId}}" in item["request"]["url"]["raw"]
     assert redirects == expected
+    case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E1")
+    first_write = next(item for item in _items(case).values() if item["request"]["method"] != "GET")
+    assert first_write["name"] == "IAM-ESC-E1 :: create-escRole"
     case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E3")
     refusal = _script(_items(case)["rules-refusal"], "test")
     assert "status 403" in refusal and "refusal bytes equal same-method door refusal" in refusal
@@ -620,6 +625,7 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         ("iam-system-class-subjects", "SC08-CLASS-NOT-GROUP-MEMBER", "sc08-group", "sc08GrpOpId"),
         ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "create-e30-group", "e30GrpOpId"),
         ("iam-access-binding-redesign", "IAM-ACB-RD-REVOKE-SOFT-OK", "revoke-soft", "rdSoftRevokeOpId"),
+        ("iam-membership-read", "IAM-ID2-INVITED-PENDING-OK", "invite-fresh-person", "mbrInvOp"),
     ]
     for collection, case_id, name, op_var in observed:
         module = gen.load_cases_module(gen.CASES_DIR / f"{collection}.py", gen._INJECTED,

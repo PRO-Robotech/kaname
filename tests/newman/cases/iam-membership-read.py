@@ -217,6 +217,20 @@ CASES.append(Case(
 # Положительный контроль состояния остаётся на аккаунте A: он утверждает, что
 # поле РАЗЛИЧАЕТ, и для этого ему довольно любого членства в состоянии «активно».
 # ---------------------------------------------------------------------------
+pending_invitation = assert_op_success(
+    auth="jwtHumanCeremonyStepUp", op_var="mbrInvOp", retry_unapplied_to="invite-fresh-person",
+    poll_cap=60, retry_once_var="mbrInvUnapplied",
+)
+pending_invitation.name = "invite-poll"
+pending_invitation.test_script += [
+    "if (!(j.done === true && j.response && !j.error)) return;",
+    "const invitedUser = j.response.id;",
+    "const committed = typeof invitedUser === 'string' && /^usr[a-z0-9]+$/.test(invitedUser) &&",
+    "  j.metadata && j.metadata.userId === invitedUser;",
+    "pm.test('приглашённый человек совпадает в результате и метаданных операции', () =>",
+    "  pm.expect(Boolean(committed)).to.eql(true));",
+    "if (committed) pm.environment.set('mbrInvUserId', invitedUser);",
+]
 CASES.append(Case(
     id="IAM-ID2-INVITED-PENDING-OK",
     title="Приглашённый ЧЕЛОВЕКОМ в его аккаунт виден как PENDING с непустым invitedBy; активный сосед — ACTIVE",
@@ -233,39 +247,24 @@ CASES.append(Case(
                 "displayName": "membership pending {{runId}}",
             },
             auth="jwtHumanCeremonyStepUp",
+            pre_script=[
+                "if (pm.environment.get('mbrInvUnappliedPending') !== '1') pm.environment.unset('mbrInvUnapplied');",
+                "pm.environment.unset('mbrInvUnappliedPending');",
+                "pm.environment.unset('mbrInvOp');",
+                "pm.environment.unset('mbrInvUserId');",
+            ],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
+                *assert_operation_envelope(),
                 *save_from_response("j.id", "mbrInvOp"),
-                *save_from_response("(j.metadata && j.metadata.userId) || j.id", "mbrInvUserId"),
-                "pm.test('приглашение вернуло идентификатор человека', () => "
-                "pm.expect(pm.environment.get('mbrInvUserId') || '', 'invited user id').to.match(/^usr[a-z0-9]+$/));",
-            ],
-        ),
-        Step(
-            name="invite-poll",
-            method="GET",
-            path="/operations/{{mbrInvOp}}",
-            auth="jwtHumanCeremonyStepUp",
-            op_var="mbrInvOp",
-            test_script=[
-                "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 60) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* пауза между поллами */ }",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "pm.test('ПРЕДМЕТ КЕЙСА СОЗДАН — операция завершилась без отказа', () => {",
-                "  pm.expect(j.done, JSON.stringify(j)).to.eql(true);",
-                "  pm.expect(j.error, JSON.stringify(j)).to.not.exist;",
+                "pm.test('приглашение вернуло идентификатор человека', () => {",
+                "  const j = pm.response.json();",
+                "  pm.expect(j.metadata && j.metadata.userId, 'invited user id').to.match(/^usr[a-z0-9]+$/);",
                 "});",
             ],
         ),
+        pending_invitation,
         Step(
             name="read-invited-membership",
             method="GET",
