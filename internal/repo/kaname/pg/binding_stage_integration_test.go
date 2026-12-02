@@ -155,12 +155,16 @@ type stageQueryBarrier struct {
 	release  chan struct{}
 	once     sync.Once
 	stages   atomic.Int32
+	captures atomic.Int32
 	pid      atomic.Uint32
 }
 
 func (b *stageQueryBarrier) TraceQueryStart(ctx context.Context, conn *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(d.SQL, "CREATE TEMP TABLE kaname_binding_stage") {
 		b.stages.Add(1)
+	}
+	if strings.Contains(d.SQL, "FROM kaname.authority_binding_stage_sequence_capture_v3(") {
+		b.captures.Add(1)
 	}
 	if strings.Contains(d.SQL, b.contains) {
 		b.pid.Store(conn.PgConn().PID())

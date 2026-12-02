@@ -711,6 +711,14 @@ func (r *Reconciler) ReconcileBinding(ctx context.Context, bindingID domain.Acce
 	return r.fullPass(ctx, bindingID, false)
 }
 
+// SweepBinding checks selector membership during periodic maintenance.
+func (r *Reconciler) SweepBinding(ctx context.Context, bindingID domain.AccessBindingID) error {
+	if staged, ok := r.stagedBindings.(StagedBindingSweeper); ok {
+		return staged.SweepStagedBinding(ctx, bindingID, r.size)
+	}
+	return r.ReconcileBinding(ctx, bindingID)
+}
+
 // ConvergeBinding — тот же полный проход, но СВОДЯЩИЙ: каждый неизменный
 // действующий член доводится до своего желаемого набора кортежей при любом числе
 // субъектов — недостающее дописывается, лишнее снимается (emitted_completion.go,

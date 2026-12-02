@@ -18,6 +18,11 @@ type StagedBindingReconciler interface {
 	ReconcileStagedBinding(context.Context, domain.AccessBindingID, bool, SizeRecorder) error
 }
 
+// StagedBindingSweeper provides the periodic maintenance path for selector bindings.
+type StagedBindingSweeper interface {
+	SweepStagedBinding(context.Context, domain.AccessBindingID, SizeRecorder) error
+}
+
 func (r *Reconciler) WithStagedBindingReconciler(staged StagedBindingReconciler) error {
 	if r == nil || staged == nil {
 		return errors.New("binding stage is absent")

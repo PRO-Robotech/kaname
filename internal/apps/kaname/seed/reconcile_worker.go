@@ -298,6 +298,12 @@ func (w *ReconcileWorker) recordFailure(ctx context.Context, e reconcile_outbox.
 // the last step of this pass, which meant the end of a grant waited on a
 // re-reconcile of every selector binding in the cluster.
 func (w *ReconcileWorker) sweep(ctx context.Context, drainBetweenBindings func()) {
+	sweepBinding := w.engine.ReconcileBinding
+	if engine, ok := w.engine.(interface {
+		SweepBinding(context.Context, domain.AccessBindingID) error
+	}); ok {
+		sweepBinding = engine.SweepBinding
+	}
 	selectorIDs, err := w.queue.ListSelectorBindingIDs(ctx)
 	if err != nil {
 		w.logger.WarnContext(ctx, "reconcile sweep: list selector bindings failed", slog.Any("err", err))
@@ -307,7 +313,7 @@ func (w *ReconcileWorker) sweep(ctx context.Context, drainBetweenBindings func()
 		if ctx.Err() != nil {
 			return
 		}
-		if err := w.engine.ReconcileBinding(ctx, id); err != nil {
+		if err := sweepBinding(ctx, id); err != nil {
 			w.logger.WarnContext(ctx, "reconcile sweep: reconcile binding failed",
 				slog.String("binding_id", string(id)), slog.Any("err", err))
 		}

@@ -147,6 +147,14 @@ func (r *publishedWriterGenerations) ReconcileStagedBinding(ctx context.Context,
 	return generation.policy.stages.ReconcileStagedBinding(pinned, id, converge, recorder)
 }
 
+func (r *publishedWriterGenerations) SweepStagedBinding(ctx context.Context, id domain.AccessBindingID, recorder reconcile.SizeRecorder) error {
+	pinned, generation, err := r.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	return generation.policy.stages.SweepStagedBinding(pinned, id, recorder)
+}
+
 func (r *publishedWriterGenerations) selectRoleProjection(ctx context.Context) (context.Context, kaname.Repository, *catalog.Facts, error) {
 	pinned, generation, err := r.resolve(ctx)
 	if err != nil {
@@ -161,4 +169,5 @@ var (
 	_ kaname.ResourceDecisionRunner            = (*publishedWriterGenerations)(nil)
 	_ reconcile.ObjectDecisionRunner           = (*publishedWriterGenerations)(nil)
 	_ reconcile.StagedBindingReconciler        = (*publishedWriterGenerations)(nil)
+	_ reconcile.StagedBindingSweeper           = (*publishedWriterGenerations)(nil)
 )

@@ -195,6 +195,8 @@ func TestBindingStageFullSharedProgramMatchesActualMultiEmitterAndTTL(t *testing
 func TestBindingStageFullEmptyMaximumKeepsExactNoEffects(t *testing.T) {
 	r := writerProtocolRig(t)
 	id := stageBinding(t, r, r.a, false)
+	selector := stageBinding(t, r, r.b, true)
+	stageSeedGroups(t, r, r.b, 1, "blue")
 	full, contract := fullContractActivate(t, r)
 	r.repo = full
 	r.ctx = contract.Context(r.ctx)
@@ -202,6 +204,24 @@ func TestBindingStageFullEmptyMaximumKeepsExactNoEffects(t *testing.T) {
 	require.NoError(t, bindingStageEngine(t, r, nil).ReconcileBinding(r.ctx, id))
 	require.Equal(t, before, sevenCRUDCommandSnapshot(t, r))
 	require.Zero(t, stageCount(t, r, id))
+
+	writeEntry := stageBarrier(t, "SELECT kaname.authority_protocol_enter_")
+	close(writeEntry.release)
+	require.NoError(t, bindingStageFullTraceEngine(t, r, writeEntry).SweepBinding(r.ctx, selector))
+	require.NotZero(t, writeEntry.pid.Load(), "a selector change requires signed writer admission")
+	require.Equal(t, 1, stageCount(t, r, selector))
+
+	beforeSweep := sevenCRUDCommandSnapshot(t, r)
+	stableEntry := stageBarrier(t, "SELECT kaname.authority_protocol_enter_")
+	close(stableEntry.release)
+	engine := bindingStageFullTraceEngine(t, r, stableEntry)
+	require.NoError(t, engine.SweepBinding(r.ctx, selector))
+	require.EqualValues(t, 1, stableEntry.captures.Load(), "the sweep must verify the full snapshot in PostgreSQL")
+	require.Zero(t, stableEntry.pid.Load(), "a stable global selector needs no signed writer admission")
+	require.Equal(t, beforeSweep, sevenCRUDCommandSnapshot(t, r))
+	require.NoError(t, engine.ReconcileBinding(r.ctx, selector))
+	require.NotZero(t, stableEntry.pid.Load(), "event reconciliation keeps signed writer admission")
+	require.Equal(t, beforeSweep, sevenCRUDCommandSnapshot(t, r))
 }
 
 func bindingStageFullTraceEngine(t *testing.T, r protocolRig, barrier *stageQueryBarrier) *reconcile.Reconciler {

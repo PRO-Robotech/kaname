@@ -71,7 +71,28 @@ func (p *GroupMembershipParticipant) NewBindingStageParticipant(ctx context.Cont
 	return &BindingStageParticipant{owner: p, facts: facts, engine: reconcile.New(nil, logger, catalog.Fixed{F: facts})}, nil
 }
 
+type bindingStageMode uint8
+
+const (
+	bindingStageReconcile bindingStageMode = iota
+	bindingStageConverge
+	bindingStageSweep
+)
+
 func (p *BindingStageParticipant) ReconcileStagedBinding(ctx context.Context, id domain.AccessBindingID, converge bool, recorder reconcile.SizeRecorder) error {
+	mode := bindingStageReconcile
+	if converge {
+		mode = bindingStageConverge
+	}
+	return p.reconcileStagedBinding(ctx, id, mode, recorder)
+}
+
+// SweepStagedBinding checks the current selector membership using a bound snapshot.
+func (p *BindingStageParticipant) SweepStagedBinding(ctx context.Context, id domain.AccessBindingID, recorder reconcile.SizeRecorder) error {
+	return p.reconcileStagedBinding(ctx, id, bindingStageSweep, recorder)
+}
+
+func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder) error {
 	if p == nil || p.owner == nil || id == "" {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
@@ -80,7 +101,7 @@ func (p *BindingStageParticipant) ReconcileStagedBinding(ctx context.Context, id
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		last = p.once(ctx, id, converge, recorder)
+		last = p.once(ctx, id, mode, recorder)
 		if last == nil {
 			return nil
 		}
@@ -93,14 +114,15 @@ func (p *BindingStageParticipant) ReconcileStagedBinding(ctx context.Context, id
 }
 
 type bindingStage struct {
-	conn     *pgxpool.Conn
-	binding  domain.AccessBinding
-	epochs   map[string]json.RawMessage
-	accounts map[string]bool
-	global   bool
-	objects  int
-	tuples   int
-	sequence *bindingSequenceCapture
+	conn        *pgxpool.Conn
+	binding     domain.AccessBinding
+	epochs      map[string]json.RawMessage
+	accounts    map[string]bool
+	global      bool
+	hasCommands bool
+	objects     int
+	tuples      int
+	sequence    *bindingSequenceCapture
 }
 
 func (s *bindingStage) ObserveBindingMaterialization(objects, tuples int) {
@@ -120,13 +142,25 @@ func (s *bindingStage) close() {
 	_ = c.Close(ctx)
 }
 
-func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, converge bool, recorder reconcile.SizeRecorder) error {
-	stage, err := p.stage(ctx, id, converge)
+func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder) error {
+	stage, err := p.stage(ctx, id, mode == bindingStageConverge)
 	if err != nil {
 		return err
 	}
 	defer stage.close()
 	if stage.binding.ID == "" || stage.binding.Status != domain.AccessBindingStatusActive {
+		return nil
+	}
+	// The completed snapshot includes the SQL owner's verification of the full
+	// program. A global sweep with an empty program has no rows to apply. Local
+	// mirror programs can still initialize policy epochs during writer admission.
+	if mode == bindingStageSweep && stage.global && stage.sequence != nil && !stage.hasCommands {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if recorder != nil {
+			recorder.ObserveBindingMaterialization(stage.objects, stage.tuples)
+		}
 		return nil
 	}
 	in := kaname.AuthorityWriteIntent{Kind: kaname.AuthorityBinding, Bundle: p.owner.bundle, Plan: kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceGlobal}}
@@ -388,6 +422,7 @@ func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBin
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		stage.hasCommands = true
 		data, e := json.Marshal(command)
 		if e != nil {
 			return e
@@ -788,6 +823,9 @@ func applyBindingCommand(ctx context.Context, store *preparedBindingStageStore, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if command.Kind == "audit" {
+		return applyBindingAuditCommand(ctx, store, command)
+	}
 	if tracer := store.tx.Conn().Config().Tracer; tracer != nil {
 		if _, supported := tracer.(pgx.BatchTracer); !supported {
 			return command.Apply(ctx, store)
@@ -827,8 +865,38 @@ func applyBindingCommand(ctx context.Context, store *preparedBindingStageStore, 
 	return nil
 }
 
-// SQL дословно повторяет исходные stores. За пределами одного bounded body
-// остаётся literal Apply: в частности FGA, audit и chunked members не меняются.
+func applyBindingAuditCommand(ctx context.Context, store *preparedBindingStageStore, command reconcile.BindingCommand) error {
+	encoded, err := json.Marshal(command)
+	if err != nil {
+		return err
+	}
+	var active, auditAllowed bool
+	if err = store.tx.QueryRow(ctx, `SELECT kaname.authority_binding_command_begin_v3($1::jsonb),
+        coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('kaname.authority_binding_command_audit_v3(jsonb)'), 'EXECUTE'), false)`,
+		encoded).Scan(&active, &auditAllowed); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	member := command.Member
+	if !active && auditAllowed {
+		// Begin checked the owner snapshot's identity and established that no
+		// mirror program is present. Use the same fallback audit body without
+		// serializing the entire snapshot again for this coordinate.
+		return store.reconcileStore.EmitContainmentAudit(ctx, command.Binding, member.ObjectType, member.ObjectID, command.Scope)
+	}
+	if err = store.EmitContainmentAudit(ctx, command.Binding, member.ObjectType, member.ObjectID, command.Scope); err != nil {
+		return err
+	}
+	if active {
+		return store.EndBindingCommand(ctx, command)
+	}
+	return nil
+}
+
+// SQL дословно повторяет исходные stores. FGA и chunked members остаются
+// в обычном Apply, а audit проверяет EXECUTE вместе с Begin отдельно выше.
 func bindingCommandBatchBody(command reconcile.BindingCommand) (string, []any, string, bool, error) {
 	switch command.Kind {
 	case "members":
