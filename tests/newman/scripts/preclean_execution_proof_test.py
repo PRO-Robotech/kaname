@@ -19,6 +19,7 @@ spec = importlib.util.spec_from_file_location('preclean_execution_proof', HELPER
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
 CANARY = 'fixture-only-sensitive-value-never-public-7Q2x'
+LANE = 'identity'
 
 
 def write_json(path, value):
@@ -33,19 +34,19 @@ def read_json(path):
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     root = tmp_path / 'repo'; root.mkdir()
-    original = tmp_path / 'original'; original.mkdir()
-    cleaned = tmp_path / 'cleaned'; cleaned.mkdir()
     private = tmp_path / 'private'
-    for name in (helper.SELF, helper.VERIFIER):
+    for name in (helper.SELF, helper.VERIFIER, helper.WORKFLOW):
         target = root / name; target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, target)
-    command = './scripts/run.sh --remint-bootstrap ' + ' '.join('--service ' + stem for stem in helper.STEMS)
-    write_json(root / helper.WORKFLOW, {'jobs': {'stand-ceremony': {'steps': [{'name': helper.STEP, 'run': command}]}}})
+    lanes = helper.declared_lanes(root)
+    lane_of = {stem: lane for lane, stems in lanes.items() for stem in stems}
     # Контрпример158/167: запросы и scripts одинаковы, различаются только исходные имена.
     names = ['IAM-GDU-EXPAND-ROLE-ALLOWED-PATCH-S-B0-effective',
              'IAM-GDU-EXPAND-ROLE-ALLOWED-B0-still-allowed']
     leaves = [{'name': name, 'request': {'method': 'GET', 'url': 'https://fixture.invalid/'}} for name in names]
     for stem in helper.STEMS:
+        original = tmp_path / 'original' / lane_of[stem]
+        cleaned = tmp_path / 'cleaned' / f'{helper.REPORT}-{lane_of[stem]}'
         collection = {'info': {'name': stem}, 'item': [{'name': 'fixture-folder', 'item': copy.deepcopy(leaves)}]}
         write_json(root / f'tests/newman/collections/{stem}.postman_collection.json', collection)
         embedded = copy.deepcopy(collection)
@@ -73,6 +74,8 @@ def world(tmp_path, monkeypatch):
         for execution in public['run']['executions']:
             execution['item']['name'] = 'REDACTED-IDENTITY'
         write_json(cleaned / (stem + '.json'), public)
+        (cleaned / (stem + '.cli')).write_text('REDACTED CLI\n')
+        (cleaned / (stem + '.rc')).write_text('0\n')
     git_env = os.environ.copy()
     git_env.update(GIT_AUTHOR_NAME='fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
                    GIT_COMMITTER_NAME='fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
@@ -96,19 +99,20 @@ def world(tmp_path, monkeypatch):
     write_json(event_path, {'number': 1119, 'pull_request': {'head': {'sha': head}, 'base': {'sha': base}}})
     for key, value in {'GITHUB_EVENT_PATH': str(event_path), 'GITHUB_REPOSITORY': 'PRO-Robotech/kaname',
                        'GITHUB_SHA': checkout, 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '2',
-                       'GITHUB_JOB': 'stand-ceremony'}.items():
+                       'GITHUB_JOB': helper.SHARD_JOB}.items():
         monkeypatch.setenv(key, value)
-    return root, original, private, cleaned
+    return root, tmp_path / 'original' / LANE, private, tmp_path / 'cleaned' / f'{helper.REPORT}-{LANE}'
 
 
 def test_original_names_proved_before_lossy_cleaning(world):
     root, original, private, cleaned = world
-    assert helper.prove(root, original, private)
+    stems = helper.declared_lanes(root)[LANE]
+    assert helper.prove(root, original, private, LANE)
     state = read_json(private / 'state.json')
-    assert state['verifierActualRC'] == 0 and state['census']['judged'] == 19
-    receipt = helper.seal(root, original, private, cleaned)
-    helper.validate_receipt(receipt, cleaned)
-    assert receipt['census']['declared'] == receipt['census']['executed'] == 38
+    assert state['verifierActualRC'] == 0 and state['census']['judged'] == len(stems)
+    receipt = helper.seal(root, original, private, cleaned, LANE)
+    helper.validate_receipt(receipt, cleaned, LANE, stems)
+    assert receipt['census']['declared'] == receipt['census']['executed'] == 2 * len(stems)
     assert all(row['sourceFingerprint'] == row['reportFingerprint'] for row in receipt['collections'])
     assert CANARY not in json.dumps(receipt)
 
@@ -120,10 +124,10 @@ def test_alias_swap_same_request_and_scripts_is_unjudged(world):
     assert first['request'] == second['request'] and first.get('event') == second.get('event')
     first['name'], second['name'] = second['name'], first['name']
     write_json(path, doc)
-    assert not helper.prove(root, original, private)
+    assert not helper.prove(root, original, private, LANE)
     assert read_json(private / 'state.json')['verifierActualRC'] == 3
     with pytest.raises(ValueError):
-        helper.seal(root, original, private, cleaned)
+        helper.seal(root, original, private, cleaned, LANE)
     assert not (cleaned / 'preclean-execution-proof.json').exists()
 
 
@@ -141,9 +145,9 @@ def test_missing_wrong_or_unjudged_input_is_rejected(world, kind):
         path = original / (helper.STEMS[0] + '.json'); doc = read_json(path)
         doc['run']['executions'][0]['cursor']['length'] = 999
         write_json(path, doc)
-    assert not helper.prove(root, original, private)
+    assert not helper.prove(root, original, private, LANE)
     with pytest.raises(ValueError):
-        helper.seal(root, original, private, cleaned)
+        helper.seal(root, original, private, cleaned, LANE)
 
 
 @pytest.mark.parametrize('kind', ['failed', 'skipped', 'nonzero-newman'])
@@ -157,35 +161,35 @@ def test_numeric_green_cannot_hide_failed_or_skipped_assertions(world, kind):
     else:
         (original / (stem + '.rc')).write_text('1\n')
     write_json(path, doc)
-    assert not helper.prove(root, original, private)
+    assert not helper.prove(root, original, private, LANE)
 
 
 @pytest.mark.parametrize('kind', ['source', 'verifier', 'original', 'stdout'])
 def test_preclean_bytes_must_remain_stable_until_seal(world, kind):
     root, original, private, cleaned = world
-    assert helper.prove(root, original, private)
+    assert helper.prove(root, original, private, LANE)
     path = {'source': root / f'tests/newman/collections/{helper.STEMS[0]}.postman_collection.json',
             'verifier': root / helper.VERIFIER, 'original': original / (helper.STEMS[0] + '.json'),
             'stdout': private / 'verifier.stdout'}[kind]
     path.write_bytes(path.read_bytes() + b'\n')
     with pytest.raises(ValueError):
-        helper.seal(root, original, private, cleaned)
+        helper.seal(root, original, private, cleaned, LANE)
     assert not (cleaned / 'preclean-execution-proof.json').exists()
 
 
 def test_postclean_hash_binding_detects_later_mutation(world):
     root, original, private, cleaned = world
-    assert helper.prove(root, original, private)
-    receipt = helper.seal(root, original, private, cleaned)
+    assert helper.prove(root, original, private, LANE)
+    receipt = helper.seal(root, original, private, cleaned, LANE)
     path = cleaned / (helper.STEMS[0] + '.json'); path.write_bytes(path.read_bytes() + b'\n')
     with pytest.raises(ValueError):
-        helper.validate_receipt(receipt, cleaned)
+        helper.validate_receipt(receipt, cleaned, LANE, helper.declared_lanes(root)[LANE])
 
 
 def test_public_schema_has_no_free_text_or_secret_slots(world):
     root, original, private, cleaned = world
-    assert helper.prove(root, original, private)
-    receipt = helper.seal(root, original, private, cleaned)
+    assert helper.prove(root, original, private, LANE)
+    receipt = helper.seal(root, original, private, cleaned, LANE)
     mutations = []
     bad = copy.deepcopy(receipt); bad['token'] = CANARY; mutations.append(bad)
     bad = copy.deepcopy(receipt); bad['collections'][0]['request'] = CANARY; mutations.append(bad)
@@ -194,21 +198,97 @@ def test_public_schema_has_no_free_text_or_secret_slots(world):
     bad = copy.deepcopy(receipt); bad['census']['judged'] = True; mutations.append(bad)
     for bad in mutations:
         with pytest.raises(ValueError):
-            helper.validate_receipt(bad, cleaned)
+            helper.validate_receipt(bad, cleaned, LANE, helper.declared_lanes(root)[LANE])
 
 
 def test_current_workflow_proves_then_redacts_then_seals():
     workflow = yaml.safe_load((ROOT / helper.WORKFLOW).read_text())
-    steps = workflow['jobs']['stand-ceremony']['steps']
+    producer = workflow['jobs'][helper.SHARD_JOB]
+    steps = producer['steps']
     proof = [i for i, step in enumerate(steps) if 'preclean-execution-proof.py prove' in step.get('run', '')]
     clean = [i for i, step in enumerate(steps) if 'preclean-execution-proof.py seal' in step.get('run', '')]
     assert len(proof) == len(clean) == 1 and proof[0] < clean[0]
     run = steps[clean[0]]['run']
     assert run.index('redact-newman-report.py --in') < run.index('preclean-execution-proof.py seal')
     assert steps[proof[0]]['if'] == 'always()'
-    assert helper.declared_stems(ROOT) == list(helper.STEMS)
-    checkouts = [step for step in steps if step.get('uses', '').startswith('actions/checkout@')]
-    assert len(checkouts) == 1 and checkouts[0]['with']['fetch-depth'] == 2
+    lanes = helper.declared_lanes(ROOT)
+    assert sorted(stem for stems in lanes.values() for stem in stems) == sorted(helper.STEMS)
+    assert producer['timeout-minutes'] == 40
+    assert [step['timeout-minutes'] for step in steps if step.get('name', '').startswith(helper.STEP)] == [15] * len(lanes)
+    public = [step['with'] for step in steps if step.get('uses', '').startswith('actions/upload-artifact@')]
+    assert {'name': helper.REPORT + '-${{ matrix.lane }}', 'path': 'tests/newman/out-public',
+            'if-no-files-found': 'error', 'overwrite': True} in public
+    aggregate = workflow['jobs'][helper.AGGREGATE_JOB]
+    assert helper.SHARD_JOB in aggregate['needs']
+    aggregate_step = next(step for step in aggregate['steps'] if 'preclean-execution-proof.py aggregate' in step.get('run', ''))
+    assert aggregate_step['env']['CEREMONY_SHARDS_RESULT'] == '${{ needs.stand-ceremony-shards.result }}'
+    assert aggregate_step['run'].startswith('test "$CEREMONY_SHARDS_RESULT" = success\n')
+    assert '"$proof_python" -m pip install --quiet pyyaml==6.0.3' in aggregate_step['run']
+    for role in (producer, aggregate):
+        checkouts = [step for step in role['steps'] if step.get('uses', '').startswith('actions/checkout@')]
+        assert len(checkouts) == 1 and checkouts[0]['with']['fetch-depth'] == 2
+
+
+@pytest.mark.parametrize('kind', ['missing-artifact', 'wrong-lane', 'duplicate-stem', 'wrong-run',
+                                  'future-attempt', 'wrong-source', 'changed-cli', 'changed-rc',
+                                  'changed-json', 'complete', 'complete-rerun'])
+def test_aggregate_requires_every_matching_redacted_lane(world, tmp_path, monkeypatch, kind):
+    root, original, private, cleaned = world
+    lanes = helper.declared_lanes(root)
+    for lane in lanes:
+        reused = kind == 'complete-rerun' and lane == LANE
+        monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '1' if reused else '2')
+        raw_lane = original.parent / lane
+        cleaned_lane = cleaned.parent / f'{helper.REPORT}-{lane}'
+        state = private.with_name(f'private-{lane}')
+        assert helper.prove(root, raw_lane, state, lane)
+        helper.seal(root, raw_lane, state, cleaned_lane, lane)
+    monkeypatch.setenv('GITHUB_RUN_ATTEMPT', '2')
+
+    complete = kind in ('complete', 'complete-rerun')
+    if kind == 'missing-artifact':
+        cleaned.rename(tmp_path / 'lost-artifact')
+    elif kind.startswith('changed-'):
+        suffix = kind.removeprefix('changed-')
+        (cleaned / (helper.STEMS[0] + '.' + suffix)).write_text('changed')
+    elif not complete:
+        path = cleaned / helper.RECEIPT
+        receipt = read_json(path)
+        if kind == 'wrong-lane':
+            receipt['lane'] = 'subjects'
+        elif kind == 'duplicate-stem':
+            receipt['collections'][1] = receipt['collections'][0]
+        elif kind == 'wrong-run':
+            receipt['provenance']['runID'] += 1
+        elif kind == 'future-attempt':
+            receipt['provenance']['runAttempt'] += 1
+        else:
+            receipt['collections'][0]['sourceSHA256'] = '0' * 64
+        write_json(path, receipt)
+
+    monkeypatch.setenv('GITHUB_JOB', helper.AGGREGATE_JOB)
+    output = tmp_path / 'aggregate'
+    if not complete:
+        with pytest.raises(ValueError):
+            helper.aggregate(root, cleaned.parent, output)
+        assert not output.exists()
+        return
+
+    receipt = helper.aggregate(root, cleaned.parent, output)
+    assert receipt == read_json(output / helper.RECEIPT)
+    assert receipt['census']['judged'] == receipt['census']['matched'] == 19
+    assert receipt['census']['declared'] == receipt['census']['executed'] == 38
+    assert [row['stem'] for row in receipt['collections']] == list(helper.STEMS)
+    assert [record['lane'] for record in receipt['shards']] == list(lanes)
+    for record in receipt['shards']:
+        path = output / 'shard-proof' / (record['lane'] + '.json')
+        assert record['receiptSHA256'] == helper.file_sha(path)
+        expected_attempt = 1 if kind == 'complete-rerun' and record['lane'] == LANE else 2
+        assert read_json(path)['provenance']['runAttempt'] == expected_attempt
+    for stem in helper.STEMS:
+        assert (output / (stem + '.rc')).read_text() == '0\n'
+        assert (output / (stem + '.cli')).read_text() == 'REDACTED CLI\n'
+        assert CANARY not in (output / (stem + '.json')).read_text()
 
 
 def test_real_shallow_merge_depth1_refused_depth2_proved(world, tmp_path):
@@ -227,14 +307,14 @@ def test_real_shallow_merge_depth1_refused_depth2_proved(world, tmp_path):
     parents1 = subprocess.check_output(['git', '-C', str(clones[1]), 'rev-list', '--parents', '-n', '1', 'HEAD'], text=True).split()
     assert parents1 == [checkout]
     rejected = tmp_path / 'private-depth1'
-    assert not helper.prove(clones[1], original, rejected)
+    assert not helper.prove(clones[1], original, rejected, LANE)
     assert read_json(rejected / 'state.json')['accepted'] is False
     parents2 = subprocess.check_output(['git', '-C', str(clones[2]), 'rev-list', '--parents', '-n', '1', 'HEAD'], text=True).split()
     assert parents2 == [checkout, base, head]
     subprocess.run(['git', '-C', str(clones[2]), 'cat-file', '-e', head + '^{commit}'], check=True, capture_output=True)
     accepted = tmp_path / 'private-depth2'
-    assert helper.prove(clones[2], original, accepted)
-    receipt = helper.seal(clones[2], original, accepted, cleaned)
+    assert helper.prove(clones[2], original, accepted, LANE)
+    receipt = helper.seal(clones[2], original, accepted, cleaned, LANE)
     assert receipt['provenance']['checkoutKind'] == 'pr-merge'
     assert receipt['provenance']['checkoutParents'] == [base, head]
     assert receipt['provenance']['headSHA'] == head and receipt['provenance']['checkoutSHA'] == checkout
@@ -274,12 +354,12 @@ def test_terminal_integrity_rejects_even_if_canonical_coverage_is_zero(world, ki
     else:
         execution['assertions'][0]['error'] = False
     write_json(path, doc)
-    assert not helper.prove(root, original, private)
+    assert not helper.prove(root, original, private, LANE)
     state = read_json(private / 'state.json')
     assert state['verifierActualRC'] == 0
     assert state['accepted'] is False
     with pytest.raises(ValueError):
-        helper.seal(root, original, private, cleaned)
+        helper.seal(root, original, private, cleaned, LANE)
     assert not (cleaned / 'preclean-execution-proof.json').exists()
 
 
@@ -294,7 +374,7 @@ def test_repeated_poll_position_is_legal_without_script_total_equality(world):
     run['stats']['prerequestScripts']['total'] = run['stats']['testScripts']['total'] = 6
     write_json(path, doc)
     # Чистка в этой синтетической оси не исполняется; очищенные bytes связываются как данные.
-    assert helper.prove(root, original, private)
-    receipt = helper.seal(root, original, private, cleaned)
+    assert helper.prove(root, original, private, LANE)
+    receipt = helper.seal(root, original, private, cleaned, LANE)
     row = receipt['collections'][0]
     assert row['requests'] == row['assertions'] == 3 and row['leaves'] == row['executed'] == 2

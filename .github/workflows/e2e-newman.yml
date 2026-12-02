@@ -1044,24 +1044,25 @@ jobs:
   # (код авторизации → обмен), а повышенный уровень — вторым фактором. Уровень
   # каждого токена утверждается по его составу.
   #
-  # ПОЧЕМУ ОТДЕЛЬНОЕ ЗАДАНИЕ, А НЕ ШАГ В `stand`. Прогонщик начинает с чистого
-  # `out/`, и второй вызов в том же задании стёр бы отчёт первого до выкладывания;
-  # а сложенные в один вызов, два перечня не уложились бы в срок предъявителей
-  # посева. Бутстрап (`jwtBootstrap`, 15 минут — `MaxTTL` службы) этот бюджет не
-  # держит: прогонщик переиздаёт его перед каждой коллекцией (`--remint-bootstrap`,
-  # kaname#868). Срок токена стенда — 25 минут (`stand-own.sh`,
-  # `KANAME_AUTHN__CLIENT_TOKEN__TOKEN_TTL`), и он обязан пережить остаток обоих
-  # посевов и прогон: 5 + 5 + 15 = 25 (`timeout-minutes` трёх шагов ниже). Замер на
-  # автономном стенде 2026-09-30: машинный посев 64 с, посев церемонии 14 с, прогон
-  # четырнадцати коллекций — 8 мин 50 с.
-  stand-ceremony:
-    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'stand-ceremony') }}
+  # Каждый шард снова поднимает стенд, выпускает своих предъявителей и запускает
+  # один прогонщик: следующий вызов на том же стенде стёр бы предыдущее `out/`.
+  # В прогоне 2026-12-02 девять коллекций заняли 661 с чистого Newman; лимит
+  # 15 минут покрывал лишь часть волны. Три независимых перечня сохраняют предел
+  # шага и сроки предъявителей. Bootstrap по-прежнему переиздаётся перед каждой
+  # коллекцией. Общий вердикт проверяет все 19 отчётов после доказательств шардов.
+  stand-ceremony-shards:
+    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'stand-ceremony-shards') }}
     needs: [changes]
-    name: автономный стенд — волна церемонии и распорядители аккаунта (второй шард)
+    name: автономный стенд — волна церемонии (${{ matrix.lane }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [identity, subjects, delegation]
     env:
       KANAME_STAND_REGISTRY_WORLD: '1'
+      CEREMONY_LANE: ${{ matrix.lane }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -1247,14 +1248,10 @@ jobs:
           fi
           exit "$rc"
 
-      # ЧИСЛОВОЙ ВЕРДИКТ даёт прогонщик набора — строка на коллекцию и итог
-      # «N/M коллекций отчиталось». Коллекции ОДНИМ вызовом, по той же причине,
-      # что у задания `stand`. Коллекции волны прогонщик делегирует своей волне и
-      # в общем прогоне не гоняет; здесь они названы явно, и условие их волны
-      # создано шагом выше. Перечень здесь рукописный, и он обязан быть не уже
-      # перечня волны: коллекцию, которую не гоняет ни один шаг, перепись долга
-      # назовёт по имени и потребует у неё держателя.
-      - name: коллекции волны церемонии гоняются (числовой вердикт)
+      # Явные аргументы читает перепись долга. Доказательство исполнения
+      # сверяет привязку каждого шага к шарду и непересекающийся полный набор.
+      - name: коллекции волны церемонии гоняются (числовой вердикт) — identity
+        if: ${{ matrix.lane == 'identity' }}
         timeout-minutes: 15
         run: |
           cd tests/newman
@@ -1265,15 +1262,26 @@ jobs:
             --service iam-membership-mine \
             --service iam-membership-read \
             --service iam-read-authz-vget \
-            --service iam-user \
             --service iam-whoami \
-            --service rbac-subject-channel-equivalence \
-            --service rbac-visibility-set \
             --service iam-access-binding-account-scope \
             --service iam-access-binding-include-revoked \
             --service iam-access-binding-revocation-reason \
             --service iam-role-rights-stay-named \
-            --service iam-grant-delegation \
+            --ssl-client-cert ../../.stand/pki/srv.crt \
+            --ssl-client-key ../../.stand/pki/srv.key \
+            --internal-front-client-cert ../../.stand/pki/edge.crt \
+            --internal-front-client-key ../../.stand/pki/edge.key \
+            --ssl-extra-ca-certs ../../.stand/pki/ca.crt
+
+      - name: коллекции волны церемонии гоняются (числовой вердикт) — subjects
+        if: ${{ matrix.lane == 'subjects' }}
+        timeout-minutes: 15
+        run: |
+          cd tests/newman
+          ./scripts/run.sh --remint-bootstrap \
+            --service iam-user \
+            --service rbac-subject-channel-equivalence \
+            --service rbac-visibility-set \
             --service iam-authz-grant-check-propagation \
             --service iam-service-account \
             --service iam-service-account-creator \
@@ -1284,12 +1292,26 @@ jobs:
             --internal-front-client-key ../../.stand/pki/edge.key \
             --ssl-extra-ca-certs ../../.stand/pki/ca.crt
 
-      # Исходные имена ещё целы: неизменный verifier судит ровно19 объявленных коллекций.
+      - name: коллекции волны церемонии гоняются (числовой вердикт) — delegation
+        if: ${{ matrix.lane == 'delegation' }}
+        timeout-minutes: 15
+        run: |
+          cd tests/newman
+          ./scripts/run.sh --remint-bootstrap \
+            --service iam-grant-delegation \
+            --ssl-client-cert ../../.stand/pki/srv.crt \
+            --ssl-client-key ../../.stand/pki/srv.key \
+            --internal-front-client-cert ../../.stand/pki/edge.crt \
+            --internal-front-client-key ../../.stand/pki/edge.key \
+            --ssl-extra-ca-certs ../../.stand/pki/ca.crt
+
+      # Исходные имена ещё целы. Verifier судит все коллекции этого шарда.
       - name: исполнение волны доказано до очистки отчёта
         if: always()
         timeout-minutes: 5
         run: |
           python3 .github/scripts/preclean-execution-proof.py prove \
+            --lane "$CEREMONY_LANE" \
             --root "$GITHUB_WORKSPACE" --original "$GITHUB_WORKSPACE/tests/newman/out" \
             --private "$RUNNER_TEMP/preclean-ceremony-execution"
 
@@ -1318,6 +1340,7 @@ jobs:
           fi
           # В receipt идут только разрешённые hashes/числа; private оригиналы остаются вне артефакта.
           python3 .github/scripts/preclean-execution-proof.py seal \
+            --lane "$CEREMONY_LANE" \
             --root "$GITHUB_WORKSPACE" --original "$GITHUB_WORKSPACE/tests/newman/out" \
             --private "$RUNNER_TEMP/preclean-ceremony-execution" \
             --cleaned "$GITHUB_WORKSPACE/tests/newman/out-public"
@@ -1330,9 +1353,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
-          name: ceremony-wave-newman-report
+          name: ceremony-wave-newman-report-${{ matrix.lane }}
           path: tests/newman/out-public
           if-no-files-found: error
+          overwrite: true
 
       # Журнал — той же чисткой и одним файлом: рядом с ним в `.stand/run/` лежит
       # ключевой материал стенда (разбор — у задания `stand`).
@@ -1363,13 +1387,56 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
-          name: stand-ceremony-logs
+          name: stand-ceremony-logs-${{ matrix.lane }}
           path: .stand/log-public
           if-no-files-found: error
+          overwrite: true
 
       - name: снос стенда
         if: always()
-        run: .github/scripts/stand-own.sh down
+        run: |
+          rc=0
+          .github/scripts/stand-own.sh down || rc=$?
+          rm -rf tests/newman/out "$RUNNER_TEMP/preclean-ceremony-execution"
+          rm -f tests/newman/environments/local.postman_environment.json
+          if [ "$rc" -eq 0 ]; then rm -rf .stand; fi
+          exit "$rc"
+
+  stand-ceremony:
+    if: ${{ !cancelled() && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'stand-ceremony')) }}
+    needs: [changes, stand-ceremony-shards]
+    name: автономный стенд — полный вердикт волны церемонии
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: свести все 19 проверенных отчётов волны
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CEREMONY_SHARDS_RESULT: ${{ needs.stand-ceremony-shards.result }}
+        run: |
+          test "$CEREMONY_SHARDS_RESULT" = success
+          python3 -m venv "$RUNNER_TEMP/ceremony-proof-venv"
+          proof_python="$RUNNER_TEMP/ceremony-proof-venv/bin/python"
+          "$proof_python" -m pip install --quiet pyyaml==6.0.3
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'ceremony-wave-newman-report-*' --dir "$RUNNER_TEMP/ceremony-shards"
+          "$proof_python" .github/scripts/preclean-execution-proof.py aggregate \
+            --root "$GITHUB_WORKSPACE" --input "$RUNNER_TEMP/ceremony-shards" \
+            --cleaned "$RUNNER_TEMP/ceremony-wave-newman-report"
+      - name: полный отчёт волны церемонии
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: ceremony-wave-newman-report
+          path: ${{ runner.temp }}/ceremony-wave-newman-report
+          if-no-files-found: error
+          overwrite: true
 
   # ── САМОПРОВЕРКИ ПРОТИВ ПОДСТАВНОГО КРАЯ: СТЕНДА НЕ НУЖНО ───────────────────
   #
@@ -2809,7 +2876,7 @@ jobs:
   prverdict:
     name: сводный вердикт запроса (e2e-newman)
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, stand, stand-ceremony, suite]
+    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, stand, stand-ceremony-shards, stand-ceremony, suite]
     runs-on: ubuntu-24.04
     # Полный поставщик сохранён: до 420 с на индекс снимка и конечный общий бюджет остальных стадий.
     timeout-minutes: 15

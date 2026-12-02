@@ -391,6 +391,7 @@
    "why": "бинарь службы, посев, стенд и общие входы нативных RID: автономный стенд, волна церемонии, посадка own, образ",
    "jobs": [
     "e2e-newman.yml:stand",
+    "e2e-newman.yml:stand-ceremony-shards",
     "e2e-newman.yml:stand-ceremony",
     "e2e-newman.yml:chart-own",
     "e2e-newman.yml:rid01",
