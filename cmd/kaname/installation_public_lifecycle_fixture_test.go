@@ -200,9 +200,9 @@ func (f *installationNativeWorld) ridSA(t *testing.T, account, name string) stri
 	return ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/serviceAccounts", f.operator.Bearer(), map[string]any{"accountId": account, "name": name}, 0))
 }
 
-func (f *installationNativeWorld) rid03Grantee(t *testing.T, account, name string) string {
+func (f *installationNativeWorld) prepareRIDGrantee(t *testing.T, account, name string) string {
 	t.Helper()
-	op, err := f.wire.PrepareRID03Grantee(f.given.ctx, f.operator, account, name)
+	op, err := f.wire.PrepareLifecycleGrantee(f.given.ctx, f.operator, account, name)
 	if op.Error != nil {
 		f.requireLifecycleOperationSucceeded(t, http.MethodPost, "/iam/v1/serviceAccounts", op)
 	}

@@ -19,16 +19,16 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
-// PrepareRID03Grantee creates a setup recipient before the delegated grant's
+// PrepareLifecycleGrantee creates a setup recipient before the delegated grant's
 // Operation census. A rolled-back first Operation stays in that full baseline.
-func (w *Wire) PrepareRID03Grantee(ctx context.Context, operator *VerifiedOperator, accountID, name string) (Operation, error) {
+func (w *Wire) PrepareLifecycleGrantee(ctx context.Context, operator *VerifiedOperator, accountID, name string) (Operation, error) {
 	if operator == nil || operator.Bearer() == "" {
 		return Operation{}, errors.New("delegated grantee setup requires a verified operator")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	body := map[string]string{"accountId": accountID, "name": name}
-	first, firstRecipient, err := w.createRID03Grantee(ctx, operator.Bearer(), body, "", "")
+	first, firstRecipient, err := w.createLifecycleGrantee(ctx, operator.Bearer(), body, "", "")
 	var terminal *terminalOperationError
 	if !errors.As(err, &terminal) || !terminal.polled || !first.Done ||
 		first.Error == nil || first.Error.Code != int(codes.Aborted) || len(first.Response) != 0 ||
@@ -38,11 +38,11 @@ func (w *Wire) PrepareRID03Grantee(ctx context.Context, operator *VerifiedOperat
 	if err := ctx.Err(); err != nil {
 		return Operation{}, err
 	}
-	second, _, err := w.createRID03Grantee(ctx, operator.Bearer(), body, first.ID, firstRecipient)
+	second, _, err := w.createLifecycleGrantee(ctx, operator.Bearer(), body, first.ID, firstRecipient)
 	return second, err
 }
 
-func (w *Wire) createRID03Grantee(ctx context.Context, bearer string, body map[string]string, previousOperation, previousRecipient string) (Operation, string, error) {
+func (w *Wire) createLifecycleGrantee(ctx context.Context, bearer string, body map[string]string, previousOperation, previousRecipient string) (Operation, string, error) {
 	var pending Operation
 	code, err := w.JSON(ctx, http.MethodPost, "/iam/v1/serviceAccounts", bearer, body, &pending)
 	if err != nil {
@@ -55,7 +55,7 @@ func (w *Wire) createRID03Grantee(ctx context.Context, bearer string, body map[s
 		return Operation{}, "", errors.New("delegated grantee creation did not return a pending Operation")
 	}
 	accountID := body["accountId"]
-	id, err := rid03GranteeMetadata(pending, accountID)
+	id, err := lifecycleGranteeMetadata(pending, accountID)
 	if err != nil {
 		return Operation{}, "", err
 	}
@@ -69,7 +69,7 @@ func (w *Wire) createRID03Grantee(ctx context.Context, bearer string, body map[s
 	if !op.Done {
 		return Operation{}, "", err
 	}
-	if idAtCompletion, metaErr := rid03GranteeMetadata(op, accountID); metaErr != nil || idAtCompletion != id {
+	if idAtCompletion, metaErr := lifecycleGranteeMetadata(op, accountID); metaErr != nil || idAtCompletion != id {
 		return Operation{}, "", errors.New("delegated grantee Operation metadata changed")
 	}
 	if err == nil {
@@ -83,7 +83,7 @@ func (w *Wire) createRID03Grantee(ctx context.Context, bearer string, body map[s
 	return op, id, err
 }
 
-func rid03GranteeMetadata(op Operation, accountID string) (string, error) {
+func lifecycleGranteeMetadata(op Operation, accountID string) (string, error) {
 	var payload anypb.Any
 	var metadata iamv1.CreateServiceAccountMetadata
 	if protojson.Unmarshal(op.Metadata, &payload) != nil || payload.UnmarshalTo(&metadata) != nil ||

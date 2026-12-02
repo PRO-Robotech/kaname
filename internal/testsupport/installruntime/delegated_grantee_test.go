@@ -22,7 +22,7 @@ func (f granteeTestTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return f(req)
 }
 
-func TestPrepareRID03GranteeReplaysOnlyVerifiedTerminalRollback(t *testing.T) {
+func TestPrepareLifecycleGranteeReplaysOnlyVerifiedTerminalRollback(t *testing.T) {
 	const (
 		account  = "acc00000000000000001"
 		name     = "grantee"
@@ -111,7 +111,7 @@ func TestPrepareRID03GranteeReplaysOnlyVerifiedTerminalRollback(t *testing.T) {
 			})
 			wire := &Wire{PublicURL: server.URL, http: client}
 			started := time.Now()
-			op, err := wire.PrepareRID03Grantee(t.Context(), &VerifiedOperator{token: name}, account, name)
+			op, err := wire.PrepareLifecycleGrantee(t.Context(), &VerifiedOperator{token: name}, account, name)
 			if tc.wantError == "" {
 				require.NoError(t, err)
 				require.Equal(t, tc.wantID, op.ID)
