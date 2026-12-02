@@ -378,27 +378,32 @@ def test_system_class_binding_create_retries_only_pre_operation_serialization_ab
                                    before=gen._reset_step_name_counters)
     case = next(c for c in module.CASES if c.id == "SC06-SECOND-ACTIVE-ALREADY-EXISTS")
     first = case.steps[0]
-    script = {"pre": first.pre_script, "test": first.test_script}
+    negative = next(step for c in module.CASES for step in c.steps if step.name == "sc19-project")
+    script = {step.name: [step.pre_script, step.test_script] for step in (first, negative)}
     driver = r"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const aborted = {code: 10, message: 'binding decision retry exhausted: aborted\nERROR: full policy population changed (SQLSTATE 40001)'};
 const env = new Map([['ownRestBaseUrl', 'https://own.invalid']]);
-function send(code, body) {
+function send(code, body, requestName = 'sc06-first') {
   let time = 0;
   const result = {retry: false, asserted: []};
   const pm = {
-    info: {requestName: 'sc06-first'},
+    info: {requestName},
     environment: {get: k => env.get(k), set: (k, v) => env.set(k, v), unset: k => env.delete(k)},
     variables: {replaceIn: value => value},
     request: {},
     response: {code, text: () => body, json: () => JSON.parse(body)},
-    execution: {setNextRequest(name) {assert.equal(name, 'sc06-first'); result.retry = true;}},
+    execution: {setNextRequest(name) {assert.equal(name, requestName); result.retry = true;}},
     test(name, fn) {try {fn(); result.asserted.push(true);} catch {result.asserted.push(false);}},
-    expect: actual => ({to: {eql: wanted => assert.equal(actual, wanted)}}),
+    expect: actual => ({to: {
+      eql: wanted => assert.equal(actual, wanted),
+      include: wanted => assert(actual.includes(wanted)),
+      not: {get exist() {assert.equal(actual, undefined);}},
+    }}),
   };
-  for (const script of [scripts.pre, scripts.test])
+  for (const script of scripts[requestName])
     vm.runInNewContext(`(function(){\n${script.join('\n')}\n})()`, {pm, Date: {now: () => time += 500}});
   return result;
 }
@@ -417,6 +422,14 @@ for (const [status, body] of [
   [409, 'non-json response'],
   [403, JSON.stringify(aborted)],
 ]) assert.deepEqual(send(status, body), {retry: false, asserted: [false]});
+assert.deepEqual(send(409, JSON.stringify(aborted), 'sc19-project'), {retry: true, asserted: []});
+const refusal = {
+  code: 3,
+  message: 'Illegal argument target: a grant to system class authenticated outside the cluster names its objects (allInScope is not accepted)',
+  details: [{fieldViolations: [{field: 'target'}]}],
+};
+assert.deepEqual(send(400, JSON.stringify(refusal), 'sc19-project'),
+  {retry: false, asserted: [true, true, true, true, true]});
 """
     proc = subprocess.run(["node", "-e", driver], input=json.dumps(script),
                           capture_output=True, text=True, timeout=15)
