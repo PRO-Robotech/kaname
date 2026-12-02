@@ -1255,12 +1255,15 @@ jobs:
 
       # Явные аргументы читает перепись долга. Доказательство исполнения
       # сверяет привязку каждого шага к шарду и непересекающийся полный набор.
+      # ESC создаёт собственные роли на исходном стенде. Ставим его перед
+      # коллекциями отзыва, чьи события проекции ролей догоняет reconciler.
       - name: коллекции волны церемонии гоняются (числовой вердикт) — identity
         if: ${{ matrix.lane == 'identity' }}
         timeout-minutes: 15
         run: |
           cd tests/newman
           ./scripts/run.sh --remint-bootstrap \
+            --service iam-role-rights-stay-named \
             --service authz-deny \
             --service iam-account \
             --service iam-account-redesign \
@@ -1271,7 +1274,6 @@ jobs:
             --service iam-access-binding-account-scope \
             --service iam-access-binding-include-revoked \
             --service iam-access-binding-revocation-reason \
-            --service iam-role-rights-stay-named \
             --ssl-client-cert ../../.stand/pki/srv.crt \
             --ssl-client-key ../../.stand/pki/srv.key \
             --internal-front-client-cert ../../.stand/pki/edge.crt \
