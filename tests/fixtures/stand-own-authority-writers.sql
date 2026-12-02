@@ -6,6 +6,8 @@ SELECT kaname.authority_protocol_drain();
 SELECT kaname.authority_group_create_install_v1(:'runtime_role'::regrole, :'executor_role'::regrole);
 -- Service-account invitations use the account-creation seat to record their origin.
 SELECT kaname.authority_account_create_install_v1(:'runtime_role'::regrole, :'executor_role'::regrole);
--- The signed User.Update path uses this seat for ordinary and protected labels.
-SELECT kaname.authority_metadata_user_install_v1(:'runtime_role'::regrole, :'executor_role'::regrole, true);
 COMMIT;
+
+-- The signed User.Update path uses this seat for ordinary and protected labels.
+-- Its installer takes the drain at the start of its own transaction.
+SELECT kaname.authority_metadata_user_install_v1(:'runtime_role'::regrole, :'executor_role'::regrole, true);
