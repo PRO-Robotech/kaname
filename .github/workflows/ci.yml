@@ -536,9 +536,8 @@ jobs:
   # предпосылку обязана создать job, иначе гейт назовёт находкой о продукте
   # отсутствие инструмента на ранере.
   #
-  # helm здесь НЕ ставится, и это тоже решение: `deploy/render-guard.sh` без
-  # ручки полосы считает отсутствие helm третьим исходом и выходит нулём —
-  # то есть предпосылку он назначает сам, и подменять её установкой не надо.
+  # Самостоятельный клон исполняет и `helm-render-guard`. Для него задание
+  # ставит ту же версию Helm, что и отдельная полоса рендера в `chart.yml`.
   standalone:
     if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'standalone') }}
     needs: [changes]
@@ -559,6 +558,9 @@ jobs:
         with:
           version: 1.72.0
           github_token: ${{ github.token }}
+      - uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112  # v4.3.0
+        with:
+          version: v3.22.1
 
       - run: go mod download
 
