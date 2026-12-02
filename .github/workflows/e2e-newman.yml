@@ -2760,6 +2760,7 @@ jobs:
     needs:
       - suite
       - stand
+      - stand-ceremony-shards
       - stand-ceremony
       - edgeselftests
       - chart-own
@@ -2838,11 +2839,12 @@ jobs:
           TRUNK_VERDICT_PROCESS: ${{ github.workflow }}
           TRUNK_VERDICT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          # На main RID-01–12 обязательны. Пропуск передаём держателю как исход без вердикта.
+          # На main группы церемонии и RID-01–12 обязательны. Пропуск передаём как исход без вердикта.
           rc=0
           .github/scripts/trunk-verdict-holder.sh \
             "${{ needs.suite.result }}" \
             "${{ needs.stand.result }}" \
+            "${{ needs.stand-ceremony-shards.result == 'skipped' && 'stand-ceremony-shards-not-run' || needs.stand-ceremony-shards.result }}" \
             "${{ needs.stand-ceremony.result }}" \
             "${{ needs.edgeselftests.result }}" \
             "${{ needs.changes.result }}" \
