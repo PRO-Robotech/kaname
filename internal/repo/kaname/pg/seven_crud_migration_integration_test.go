@@ -6,13 +6,10 @@ package pg_test
 import (
 	"context"
 	"database/sql"
-	"io/fs"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -21,53 +18,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Номер выводится из фактической embedded цепи, без арифметики timestamp и
-// предположения о непрерывной нумерации исторических миграций.
+// Other round trips use this prerequisite with fixtures already installed at
+// the current schema. They retain the full downgrade of that fixture.
 func sevenCRUDMigrationDB(t *testing.T, r *protocolRig) (*sql.DB, int64, int64) {
 	t.Helper()
-	entries, err := fs.ReadDir(migrations.FS, ".")
-	require.NoError(t, err)
-	var own, previous int64
-	var versions []int64
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".sql") {
-			continue
-		}
-		head, _, ok := strings.Cut(entry.Name(), "_")
-		require.True(t, ok)
-		version, err := strconv.ParseInt(head, 10, 64)
-		require.NoError(t, err)
-		versions = append(versions, version)
-		if strings.HasSuffix(entry.Name(), "_full_crud_commands_compile_before_clock.sql") {
-			require.Zero(t, own, "должен быть ровно один файл предмета")
-			own = version
-		}
-	}
-	require.NotZero(t, own)
-	for _, version := range versions {
-		if version < own && version > previous {
-			previous = version
-		}
-	}
-	require.NotZero(t, previous)
+	stage, previous := historicalMigrationStage(t, "_full_crud_commands_compile_before_clock.sql")
 	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	goose.SetBaseFS(migrations.FS)
+	goose.SetBaseFS(stage.source)
 	require.NoError(t, goose.SetDialect("postgres"))
-	// Сцена использует отдельную БД. Возвращаемся к проверяемой версии
-	// настоящим Goose, а после проверки БД удаляет её фикстура.
 	setup, stopSetup := context.WithTimeout(t.Context(), 90*time.Second)
 	defer stopSetup()
-	require.NoError(t, goose.DownToContext(setup, db, ".", own))
+	require.NoError(t, goose.DownToContext(setup, db, ".", stage.version))
 	version, err := goose.GetDBVersionContext(setup, db)
 	require.NoError(t, err)
-	require.Equal(t, own, version)
+	require.Equal(t, stage.version, version)
 
-	// Подготовка исторической версии не расходует время самих проверок.
 	assertions, stopAssertions := context.WithTimeout(t.Context(), 30*time.Second)
 	r.ctx = assertions
 	t.Cleanup(stopAssertions)
-	return db, own, previous
+	return db, stage.version, previous
 }
 
 func sevenCRUDFunctionState(t *testing.T, r protocolRig) string {
@@ -97,22 +67,19 @@ func sevenCRUDMigrationPrivateACL(t *testing.T, r protocolRig) {
 }
 
 func TestSevenCRUDMigrationGooseRoundTripRestoresExactPreviousContract(t *testing.T) {
-	r := writerProtocolRig(t)
-	db, own, previous := sevenCRUDMigrationDB(t, &r)
+	stage, previous := historicalMigrationStage(t, "_full_crud_commands_compile_before_clock.sql")
+	r := writerProtocolRig(t, stage)
+	provider := historicalMigrationProvider(t, r, stage)
 	before := sevenCRUDFunctionState(t, r)
 	var mirrorBefore, mirrorAfter, mirrorBody string
 	const mirrorStateSQL = `SELECT jsonb_build_object('owner',proowner,'acl',proacl,'definer',prosecdef,'volatility',provolatile,'config',proconfig)::text,encode(sha256(convert_to(prosrc,'UTF8')),'hex') FROM pg_proc WHERE oid='kaname.membership_mirror_from_user()'::regprocedure`
 	require.NoError(t, r.admin.QueryRow(r.ctx, mirrorStateSQL).Scan(&mirrorBefore, &mirrorBody))
 	require.Equal(t, "d763127654c0d5852aee7f86d8c5f5ea4fa89464c7f1e3c7df9efbace4e6c405", mirrorBody)
 	sevenCRUDMigrationPrivateACL(t, r)
-	// На случай раннего выхода восстанавливаем проверяемую версию.
-	t.Cleanup(func() {
-		restore, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
-		defer cancel()
-		require.NoError(t, goose.UpToContext(restore, db, ".", own))
-	})
-	require.NoError(t, goose.DownContext(r.ctx, db, "."), "настоящий Goose Down, не ручное исполнение его SQL")
-	version, err := goose.GetDBVersionContext(r.ctx, db)
+	restoreStagedMigrationAtCleanup(t, provider, stage.version)
+	_, err := provider.Down(r.ctx)
+	require.NoError(t, err, "настоящий Goose Down, не ручное исполнение его SQL")
+	version, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
 	require.Equal(t, previous, version)
 	require.NoError(t, r.admin.QueryRow(r.ctx, mirrorStateSQL).Scan(&mirrorAfter, &mirrorBody))
@@ -138,10 +105,11 @@ func TestSevenCRUDMigrationGooseRoundTripRestoresExactPreviousContract(t *testin
 	var ready bool
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_full_contract_storage_v3()`).Scan(&ready))
 	require.True(t, ready, "предыдущая цепь 28 pins действительно работоспособна")
-	require.NoError(t, goose.UpToContext(r.ctx, db, ".", own))
-	version, err = goose.GetDBVersionContext(r.ctx, db)
+	_, err = provider.UpTo(r.ctx, stage.version)
 	require.NoError(t, err)
-	require.Equal(t, own, version)
+	version, err = provider.GetDBVersion(r.ctx)
+	require.NoError(t, err)
+	require.Equal(t, stage.version, version)
 	require.NoError(t, r.admin.QueryRow(r.ctx, mirrorStateSQL).Scan(&mirrorAfter, &mirrorBody))
 	require.Equal(t, mirrorBefore, mirrorAfter)
 	require.Equal(t, "d763127654c0d5852aee7f86d8c5f5ea4fa89464c7f1e3c7df9efbace4e6c405", mirrorBody, "Up возвращает исправленное тело")
@@ -162,8 +130,9 @@ func TestSevenCRUDMigrationGooseRoundTripRestoresExactPreviousContract(t *testin
 }
 
 func TestSevenCRUDMigrationGooseDownRefusesActiveFullWithoutChanges(t *testing.T) {
-	r := writerProtocolRig(t)
-	db, own, _ := sevenCRUDMigrationDB(t, &r)
+	stage, _ := historicalMigrationStage(t, "_full_crud_commands_compile_before_clock.sql")
+	r := writerProtocolRig(t, stage)
+	provider := historicalMigrationProvider(t, r, stage)
 	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
@@ -172,13 +141,13 @@ func TestSevenCRUDMigrationGooseDownRefusesActiveFullWithoutChanges(t *testing.T
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT required_contract FROM kaname.authority_writer_contract WHERE singleton`).Scan(&contract))
 	require.Equal(t, 2, contract)
 	before := rolePrelockMigrationSnapshot(t, r)
-	err := goose.DownContext(r.ctx, db, ".")
+	_, err := provider.Down(r.ctx)
 	var pe *pgconn.PgError
 	require.ErrorAs(t, err, &pe)
 	require.Equal(t, "P1036", pe.Code)
-	version, err := goose.GetDBVersionContext(r.ctx, db)
+	version, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
-	require.Equal(t, own, version)
+	require.Equal(t, stage.version, version)
 	require.Equal(t, before, rolePrelockMigrationSnapshot(t, r), "отказ не изменяет ledger, schema, ACL, function bodies и authority state")
 	sevenCRUDMigrationPrivateACL(t, r)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))

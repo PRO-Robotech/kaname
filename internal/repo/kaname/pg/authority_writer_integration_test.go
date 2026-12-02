@@ -8,15 +8,18 @@ import (
 	"database/sql"
 	"fmt"
 	"io/fs"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 )
@@ -36,6 +39,44 @@ func authorityAccounts(ids ...string) kaname.AuthorityFencePlan {
 type migrationStage struct {
 	source  fs.FS
 	version int64 // Zero applies all migrations in source.
+}
+
+// Start an isolated migration proof at its shipped source boundary, before
+// the standard 30-second proof deadline begins.
+func historicalMigrationStage(t *testing.T, suffix string) (migrationStage, int64) {
+	t.Helper()
+	files, err := fs.Glob(migrations.FS, "*.sql")
+	require.NoError(t, err)
+	var own, previous int64
+	var versions []int64
+	for _, file := range files {
+		version, err := goose.NumericComponent(file)
+		require.NoError(t, err)
+		versions = append(versions, version)
+		if strings.HasSuffix(file, suffix) {
+			require.Zero(t, own, "only one source migration may match %s", suffix)
+			own = version
+		}
+	}
+	require.NotZero(t, own, "source migration %s", suffix)
+	for _, version := range versions {
+		if version < own {
+			previous = max(previous, version)
+		}
+	}
+	require.NotZero(t, previous)
+	return migrationStage{source: migrations.FS, version: own}, previous
+}
+
+func historicalMigrationProvider(t *testing.T, r protocolRig, stage migrationStage) *goose.Provider {
+	t.Helper()
+	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	provider := stagedMigrationProvider(t, db, stage.source)
+	version, err := provider.GetDBVersion(r.ctx)
+	require.NoError(t, err)
+	require.Equal(t, stage.version, version)
+	return provider
 }
 
 func authorityTestDB(t *testing.T, stage ...migrationStage) (context.Context, *pgxpool.Pool, *kanamepg.Repository) {
