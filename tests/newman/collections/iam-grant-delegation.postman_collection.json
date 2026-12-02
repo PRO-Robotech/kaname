@@ -16431,7 +16431,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -17759,7 +17769,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -18695,7 +18715,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -22001,7 +22031,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -23329,7 +23369,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -24265,7 +24315,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -27671,7 +27731,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -28999,7 +29069,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -29935,7 +30015,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -33341,7 +33431,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -34475,7 +34575,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -35114,7 +35224,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -36220,7 +36340,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -39712,7 +39842,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -40462,7 +40602,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -41568,7 +41718,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -45060,7 +45220,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -45728,7 +45898,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -46834,7 +47014,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -51115,7 +51305,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -52249,7 +52449,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -53355,7 +53565,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -54461,7 +54681,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -57947,7 +58177,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -59081,7 +59321,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -60187,7 +60437,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -64565,7 +64825,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -65112,7 +65382,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -66218,7 +66498,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -69710,7 +70000,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -70249,7 +70549,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -71355,7 +71665,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -74847,7 +75167,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -75395,7 +75725,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -76501,7 +76841,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -79993,7 +80343,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -80623,7 +80983,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -81729,7 +82099,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -85221,7 +85601,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -86355,7 +86745,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -87581,7 +87981,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -91193,7 +91603,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -92327,7 +92747,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }
@@ -93727,7 +94157,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.set('gduB0Before', pm.response.text());"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
                 ]
               }
             }
@@ -94255,7 +94695,17 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get('gduB0Before')));"
+                  "const snapshot = pm.response.json();",
+                  "const at = snapshot.materializedAt;",
+                  "pm.test('время материализации корректно, если оно уже известно', () => {",
+                  "  if (at === undefined || at === null) return;",
+                  "  const iso = typeof at === 'string' && /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z$/.test(at);",
+                  "  const milliseconds = iso ? Date.parse(at) : NaN;",
+                  "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+                  "  pm.expect(valid).to.eql(true);",
+                  "});",
+                  "delete snapshot.materializedAt;",
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
                 ]
               }
             }

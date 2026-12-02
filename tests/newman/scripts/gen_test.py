@@ -549,17 +549,20 @@ def _esc_fixture():
         before=gen._reset_step_name_counters)
 
 
-def test_esc_witnessed_role_setups_retry_the_terminal_rollback():
+def test_esc_witnessed_setups_retry_the_terminal_rollback():
     fixture = _esc_fixture()
-    targets = {"IAM-ESC-E2": "create-escDelete", "IAM-ESC-E3": "create-escRole"}
+    expected = [("IAM-ESC-E2", "create-escDelete"), ("IAM-ESC-E2", "grant-escTwinHold"),
+                ("IAM-ESC-E3", "create-escRole")]
     redirects = []
     for case in fixture.CASES:
         for item in _items(case).values():
             script = _script(item, "test")
             if "the operation was not applied; submit a new request" in script:
-                target = gen.js_str(f"{case.id} :: {targets[case.id]}")
-                redirects.append((case.id, f"setNextRequest({target})" in script))
-    assert redirects == [("IAM-ESC-E2", True), ("IAM-ESC-E3", True)]
+                target = [name for case_id, name in expected if case_id == case.id
+                          and f"setNextRequest({gen.js_str(f'{case_id} :: {name}')})" in script]
+                assert len(target) == 1
+                redirects.append((case.id, target[0]))
+    assert redirects == expected
     case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E3")
     refusal = _script(_items(case)["rules-refusal"], "test")
     assert "status 403" in refusal and "refusal bytes equal same-method door refusal" in refusal
@@ -598,6 +601,62 @@ def test_gdu_first_role_expansion_revoke_retries_the_terminal_rollback():
                 target = gen.js_str(case.id + " :: " + case.id + "-Revoke")
                 redirects.append((case.id, f"setNextRequest({target})" in script))
     assert redirects == [("IAM-GDU-EXPAND-ROLE-ALLOWED", True)]
+
+
+def test_gdu_b0_checks_each_field_and_validates_the_projection_timestamp_separately():
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    case = next(case for case in module.CASES if case.id == "IAM-GDU-EXPAND-ROLE-ALLOWED")
+    scripts = {suffix: "\n".join(next(step.test_script for step in case.steps
+                                    if step.name == f"{case.id}-{suffix}"))
+               for suffix in ("B0-save", "PATCH-B0", "B0-after-grant", "B0-still-allowed")}
+    assert "собственный точный effective verdict" in scripts["B0-still-allowed"]
+    driver = r"""
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const env = new Map();
+const binding = {id: 'acbB0', status: 'ACTIVE', expiresAt: null, revokedAt: null,
+  roleId: 'rol1', delegationId: 'gdl1', deletionProtection: true,
+  target: {resources: {resources: [{type: 'registry.registries', id: 'reg1'}]}},
+  materializedAt: null};
+function call(step, payload) {
+  const checks = [];
+  const raw = JSON.stringify(payload);
+  const pm = {
+    response: {code: 200, json: () => JSON.parse(raw), text: () => raw},
+    environment: {get: k => env.get(k), set: (k, val) => env.set(k, val)},
+    test(name, fn) {try {fn(); checks.push(true);} catch {checks.push(false);}},
+    expect(actual) {
+      const eql = expected => assert.deepEqual(JSON.parse(JSON.stringify(actual)),
+                                               JSON.parse(JSON.stringify(expected)));
+      return {to: {eql, deep: {eql}}};
+    }
+  };
+  vm.runInNewContext(scripts[step], {pm});
+  return checks;
+}
+assert.deepEqual(call('B0-save', binding), [true, true]);
+const {materializedAt, ...fields} = binding;
+assert.deepEqual(JSON.parse(env.get('gduB0Before')), fields);
+const converged = {...binding, materializedAt: '2026-12-02T04:48:38Z'};
+assert.deepEqual(call('PATCH-B0', converged), [true, true, true]);
+assert.deepEqual(call('B0-after-grant', {...converged, materializedAt: '2026-12-02T04:48:39.123456Z'}),
+  [true, true, true]);
+assert.deepEqual(call('B0-after-grant', {...converged, materializedAt: 'not a timestamp'}),
+  [true, false, true]);
+assert.deepEqual(call('B0-after-grant', {...converged, materializedAt: '2026-02-31T12:00:00Z'}),
+  [true, false, true]);
+for (const changed of [{target: {allInScope: {}}}, {status: 'REVOKED'},
+                       {expiresAt: '2026-12-03T00:00:00Z'}, {delegationId: 'gdl2'}]) {
+  assert.deepEqual(call('PATCH-B0', {...converged, ...changed}), [true, true, false]);
+}
+"""
+    proc = subprocess.run(["node", "-e", driver], input=json.dumps(scripts),
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_esc_fixture_nine_role_names_obey_the_custom_role_contract():

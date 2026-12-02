@@ -561,11 +561,30 @@ def _gdu_grant(name, axis="old", denied=False, compare=False):
 
 def _gdu_snapshot(name, capture=False, delegation=False):
     tests = [*assert_status(200)]
-    slot = "gduBefore" if delegation else "gduB0Before"
+    slot = js_str("gduBefore" if delegation else "gduB0Before")
+    value = "pm.response.text()"
+    assertion = f"pm.test('полный прежний ресурс без изменений', () => pm.expect({value}).to.eql(pm.environment.get({slot})));"
+    if not delegation:
+        # Отдельный реконсайлер заполняет отметку доставки после выдачи B0.
+        # Снимок сохраняет каждое поле самой привязки, включая её сроки.
+        tests.extend([
+            "const snapshot = pm.response.json();",
+            "const at = snapshot.materializedAt;",
+            "pm.test('время материализации корректно, если оно уже известно', () => {",
+            "  if (at === undefined || at === null) return;",
+            r"  const iso = typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(at);",
+            "  const milliseconds = iso ? Date.parse(at) : NaN;",
+            "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+            "  pm.expect(valid).to.eql(true);",
+            "});",
+            "delete snapshot.materializedAt;",
+        ])
+        value = "JSON.stringify(snapshot)"
+        assertion = f"pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get({slot}))));"
     if capture:
-        tests.append("pm.environment.set(" + js_str(slot) + ", pm.response.text());")
+        tests.append(f"pm.environment.set({slot}, {value});")
     else:
-        tests.append("pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get(" + js_str(slot) + ")));")
+        tests.append(assertion)
     return Step(name=name, method="GET",
         path="/iam/v1/grantDelegations/{{gduId}}" if delegation else "/iam/v1/accessBindings/{{gduB0}}",
         auth=_GDU_U, test_script=tests)

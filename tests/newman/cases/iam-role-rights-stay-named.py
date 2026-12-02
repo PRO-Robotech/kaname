@@ -56,12 +56,14 @@ def role(key, module, resource, verbs, *, retry_unapplied=False):
         capture=key, retry_unapplied=retry_unapplied)
 
 
-def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False, *, retry_binding=False):
+def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False, *,
+          retry_binding=False, retry_unapplied=False):
     return mutation("grant-" + key, "/iam/v1/accessBindings", {
         "subjects": [{"type": "SUBJECT_TYPE_" + kind, "id": var(subject)}],
         "roleId": var(role_id), "scopeType": "iam.account" if account else "iam.project",
         "scopeId": var("accountAId" if account else "gdRegistryProjectId"),
-        "target": {"allInScope": {}}}, capture=key, retry_binding=retry_binding)
+        "target": {"allInScope": {}}}, capture=key,
+        retry_binding=retry_binding, retry_unapplied=retry_unapplied)
 
 
 def remove(path, key):
@@ -146,7 +148,8 @@ case(2, "delete-only and update/delete twin", [
     check("delete", True, "delete-binding-is-visible"),
     check("update", False, "delete-does-not-update"), check("delete", True, "delete-is-allowed"),
     *remove("/iam/v1/accessBindings", "escHold"),
-    *role("escBoth", "registry", "registries", ["update", "delete"]), *grant("escTwinHold", "escBoth"),
+    *role("escBoth", "registry", "registries", ["update", "delete"]),
+    *grant("escTwinHold", "escBoth", retry_unapplied=True),
     check("update", True, "twin-can-update"),
     *remove("/iam/v1/accessBindings", "escTwinHold"),
     *remove("/iam/v1/roles", "escBoth"), *remove("/iam/v1/roles", "escDelete"),
