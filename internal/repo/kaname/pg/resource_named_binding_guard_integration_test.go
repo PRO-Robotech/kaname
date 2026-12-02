@@ -90,21 +90,16 @@ func TestNamedBindingCoordinateGuard(t *testing.T) {
 }
 
 func TestNamedBindingCoordinateGuardMigrationRoundTrip(t *testing.T) {
+	const version int64 = 20261130005000
 	source := migrationsteps.FS(t)
-	ctx, pool, _ := authorityTestDB(t, migrationStage{source: source})
+	ctx, pool, _ := authorityTestDB(t, migrationStage{source: source, version: version})
 	db := stdlib.OpenDB(*pool.Config().ConnConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	provider := stagedMigrationProvider(t, db, source)
-	const version int64 = 20261130005000
-	latest, err := provider.GetDBVersion(ctx)
+	start, err := provider.GetDBVersion(ctx)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, int64(latest), version)
-	t.Cleanup(func() {
-		_, err := provider.UpTo(ctx, latest)
-		require.NoError(t, err)
-	})
-	_, err = provider.DownTo(ctx, version)
-	require.NoError(t, err)
+	require.Equal(t, version, start)
+	restoreStagedMigrationAtCleanup(t, provider, version)
 	var ready bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT kaname._authority_full_contract_storage_v3()
 	 AND kaname.authority_access_label_storage_valid_v1()
