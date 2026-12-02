@@ -18,6 +18,13 @@ WITH root AS (
     FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid
     WHERE n.nspname='kaname' AND c.relname='authority_writer_protocol'
       AND c.relowner=n.nspowner AND c.relkind='r' AND c.relpersistence='p'
+), fact_point_lock(installed) AS (
+    SELECT CASE pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')
+        WHEN '604d827358eab2f756c0c53d9a65cfbaf31b3f5d19ff8adc6e3dab944e8fa70a' THEN false
+        WHEN '9d2507fc09f5c826b56bc9a1cc4f653f0c48a98a2b8a03ae3f5ce142ebec73bd' THEN true
+    END
+    FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
+    WHERE p.oid=pg_catalog.to_regprocedure('kaname.relation_fact_from_journal()')
 ), expected(signature,digest,result,argnames,definer,volatility) AS (
     VALUES
         ('kaname.authority_metadata_user_access_label_ready_v1()',
@@ -25,7 +32,9 @@ WITH root AS (
          'pg_catalog.bool', NULL::text[], true, 's'),
         ('kaname._authority_metadata_user_exports_v1(oid,boolean)',
          CASE (` + inviteServiceOriginSchemaSQL + `)
-           WHEN true THEN '81d48cff30ff4843f6865d12bf9335794b7d75fa3357328245aec803f5751baa'
+           WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
+               WHEN true THEN 'b1f2b5b2f2a2915ebe3c1e30544d5ca6151f26d336bf6ff23c7fe5ccc40a2a0d'
+               WHEN false THEN '81d48cff30ff4843f6865d12bf9335794b7d75fa3357328245aec803f5751baa' END
            WHEN false THEN CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
                THEN '2b35d95648cba83180ca794303de9709df1854062cdcc8941862dfab6a0896b6'
                ELSE '19089fced93b000a8278d495781781b94b9e6acb247a7ae1a99c19bd9323abf2' END
@@ -33,7 +42,9 @@ WITH root AS (
          'pg_catalog.regprocedure[]', ARRAY['p_executor','p_installed'], false, 's'),
         ('kaname.authority_metadata_user_install_v1(regrole,regrole,boolean)',
          CASE (` + inviteServiceOriginSchemaSQL + `)
-           WHEN true THEN '8a0e4e691063501602a69338a7081777ab551cbd1155e1eefc5a5a89223ea017'
+           WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
+               WHEN true THEN '71605dc97b426f23b5c57ac521bf2bf3e8729d8636edfd2efc22e0a479b8c83c'
+               WHEN false THEN '8a0e4e691063501602a69338a7081777ab551cbd1155e1eefc5a5a89223ea017' END
            WHEN false THEN CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
                THEN 'ebcc0a59e5c89a8981d14c63f13b4d99c024c123b2272025a3c1a9de920887d8'
                ELSE '504cb6824586153178d995b7b362c52ee3097e59c47db37f92547d76351740aa' END
