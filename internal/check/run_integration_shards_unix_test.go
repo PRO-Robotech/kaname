@@ -516,16 +516,16 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			if fields[0] == "2" || fields[0] == "12" || fields[0] == "16" || fields[1] == shardMigrations {
 				require.Equal(t, shardMigrations, fields[1])
 				want, ok := map[string]struct{ mode, hash string }{
+					"1":  {"run", "bbd6247977a194da9236bd2f79ae18dfd2737253342d9e6a77777f33ea5cfd8d"},
 					"2":  {"run", "49c8e5d712fbbd635ccf63f240da4f8b6d7b3b65f66748636cedea20c0457ff3"},
 					"12": {"skip", "4b7584cd5f35911fc3c981eb2349b44467413d83bba6931c5df5bc909c82332b"},
-					"15": {"run", "bbd6247977a194da9236bd2f79ae18dfd2737253342d9e6a77777f33ea5cfd8d"},
 					"16": {"run", "f9a4af9b6089dbe6263b12448aaa7adbbc8eff98d6d58fadb9069014c6acd083"},
 				}[fields[0]]
-				require.True(t, ok, "миграции исполняются в шардах 2, 12, 15 и 16")
+				require.True(t, ok, "миграции исполняются в шардах 1, 2, 12 и 16")
 				require.Equal(t, want.mode, fields[2])
 				require.Equal(t, want.hash, fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный выбор проб миграций")
 			}
-			if fields[0] == "15" && fields[1] != shardMigrations {
+			if fields[0] == "15" {
 				require.Equal(t, []string{"15", shardPG, "run"}, fields[:3])
 				require.Len(t, strings.Split(fields[3][2:len(fields[3])-2], "|"), 111)
 				require.Equal(t, "f7edc2e56f822397bd854043d9360a1e12952cdd1f731ed577fb1dd93bb040a0",
@@ -583,13 +583,18 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Len(t, o.calls, 1, "в отдельном шарде истории cmd/migrator один вызов")
 				require.Contains(t, raw, migratorRoundTrip)
 			}
-			if shard == 15 {
-				require.Len(t, o.calls, 2, "PG и миграции имеют отдельные вызовы")
-				require.Equal(t, shardPG, o.calls[0][len(o.calls[0])-1])
+			if shard == 1 {
+				require.Len(t, o.calls, 2, "AccessBinding и история миграций имеют отдельные вызовы")
+				require.Equal(t, shardAccessBinding, o.calls[0][len(o.calls[0])-1])
 				require.Equal(t, shardMigrations, o.calls[1][len(o.calls[1])-1])
 				require.NotContains(t, raw, migrationLineages)
-				require.Contains(t, shardEvidence(t, o, "go-test-partition-15-migrations.json"), migrationLineages)
-				require.Equal(t, "0\n", shardEvidence(t, o, "go-test-partition-15-migrations-exit-code.txt"))
+				require.Contains(t, shardEvidence(t, o, "go-test-partition-1-migrations.json"), migrationLineages)
+				require.Equal(t, "0\n", shardEvidence(t, o, "go-test-partition-1-migrations-exit-code.txt"))
+			}
+			if shard == 15 {
+				require.Len(t, o.calls, 1, "в дополнительном шарде PG один вызов")
+				require.Equal(t, shardPG, o.calls[0][len(o.calls[0])-1])
+				require.NotContains(t, raw, migrationLineages)
 			}
 			if shard == 11 {
 				require.Contains(t, raw, "TestFullServiceAccountStateWholeAttemptInjectedBodyOutcomes")

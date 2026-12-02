@@ -255,11 +255,12 @@ migration = "github.com/PRO-Robotech/kaname/internal/migrations"
 migrator_cli = "github.com/PRO-Robotech/kaname/cmd/migrator"
 shards = range(18)
 migration_shards = (2, 12, 16)
+ab_named_rights_shard = 1
 ab_clock_plans_and_creator_shard = 13
 migrator_cli_tail_shard, migrator_cli_history_shard = 10, 14
 pg_additional_shard = 15
 ab_fb21_shard = 17
-dedicated_shards = (*migration_shards, ab_clock_plans_and_creator_shard,
+dedicated_shards = (*migration_shards, ab_named_rights_shard, ab_clock_plans_and_creator_shard,
                     migrator_cli_history_shard, pg_additional_shard, ab_fb21_shard)
 if len(selected) != len(set(selected)) or not {ab, pg, migration, migrator_cli} <= set(selected):
     raise SystemExit("матрица требует неповторный отбор с AB, PG, migrations и cmd/migrator")
@@ -314,7 +315,6 @@ ab_core = [
     "TestGrantDelegation_GDU08_ActorAuthorityFirst"
 ]
 pg_heavy = [
-    "TestNativeDeleteExpiry10000_OriginalPrimaryConverges",
     "TestBindingWithdrawalLastPageRollbackAndHeldFold",
     "TestInviteDecisionWaitsBeforeFinalClock",
     "TestBindingExpiryChildPreflightLastPageCancellation",
@@ -509,6 +509,8 @@ pg_expiry = [
 # запускается в этой же отдельной части, чтобы получить собственный исход.
 # Новые и остальные имена по-прежнему исполняются в дополнении PG.
 pg_long_tail = [
+    # В CI 46836316185 проба занимала 118,64 с в шарде 6. Часть PG в шарде 12 прошла за 986,03 с.
+    "TestNativeDeleteExpiry10000_OriginalPrimaryConverges",
     # CI 46811263718: эти две пробы прошли за 254,85 с в шарде 6, где
     # весь пакет исчерпал 25 минут. Часть PG в шарде 12 прошла за 733,91 с.
     "TestFullProtocolReconcileDeltaMeasurements",
@@ -933,6 +935,7 @@ for groups in (
     if len(union) != len(set(union)):
         raise SystemExit("части пересекаются по TOP")
 ab_union = pattern(ab_core + ab_named_rights + ab_fb21 + ab_delegations + ab_clock_plans_and_creator)
+ab_named_rights_filter = pattern(ab_named_rights)
 ab_fb21_filter = pattern(ab_fb21)
 ab_clock_plans_and_creator_filter = pattern(ab_clock_plans_and_creator)
 pg_additional_filter = pattern(pg_additional)
@@ -962,7 +965,7 @@ migrator_cli_history_filter = pattern(migrator_cli_history)
 # Из 21 выбранной пробы AB успели пройти 15 до отмены задания на отметке 30 мин.
 parts = {
     0: (ab, "run", pattern(ab_core), 1200),
-    1: (ab, "run", pattern(ab_named_rights), 950),
+    ab_named_rights_shard: (ab, "run", ab_named_rights_filter, 950),
     2: (migration, "run", migration_filter, 1220),
     3: (ab, "run", pattern(ab_delegations), 1300),
     4: (ab, "skip", ab_union, 1150),
@@ -981,7 +984,9 @@ parts = {
 loads = {index: 0 for index in shards}
 for index, (_, _, _, reserve) in parts.items():
     loads[index] = reserve
-loads[pg_additional_shard] += 450  # Плановый резерв отдельного вызова migrations.
+# CI 46836316185: PG прошёл за 1131 с, история миграций оборвалась на 30-й минуте.
+# В шарде именованных прав весь шаг занял 1009 с; успешная история ранее прошла за 404 с.
+loads[ab_named_rights_shard] += 450
 # Ведомость владельцев сохраняет исторический вес пакета; для специальных
 # частей LPT использует только резервы выше, а не повторно этот полный вес.
 owners = [
@@ -1000,7 +1005,7 @@ for package in sorted(set(selected) - partitioned, key=lambda p: (-weights.get(p
     loads[index] += weight
 rows = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 rows += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
-migration_history_unit = (pg_additional_shard, migration, "run", migration_history_filter)
+migration_history_unit = (ab_named_rights_shard, migration, "run", migration_history_filter)
 rows.append(migration_history_unit)
 # Независимая проверка матрицы: владельцы и единицы исполнения различаются.
 if collections.Counter(package for _, _, package in owners) != collections.Counter(selected):
@@ -1027,9 +1032,13 @@ if collections.Counter(migration_units) != collections.Counter([
     raise SystemExit("migrations требует три точные части и их дополнение")
 if [row for row in rows if row[0] == pg_additional_shard] != [
     (pg_additional_shard, pg, "run", pg_additional_filter),
+]:
+    raise SystemExit("дополнительный шард PG требует точную часть PG")
+if [row for row in rows if row[0] == ab_named_rights_shard] != [
+    (ab_named_rights_shard, ab, "run", ab_named_rights_filter),
     migration_history_unit,
 ]:
-    raise SystemExit("дополнительный шард PG требует точные части PG и migrations")
+    raise SystemExit("шард именованных прав требует точные части AccessBinding и истории миграций")
 if [row for row in rows if row[0] == ab_clock_plans_and_creator_shard] != [
     (ab_clock_plans_and_creator_shard, ab, "run", ab_clock_plans_and_creator_filter),
 ]:
