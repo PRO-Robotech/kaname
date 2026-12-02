@@ -1,6 +1,7 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Preserves the expiry contract in docs/engineering/acceptance/grant-authority-matches-the-whole-effect.md (§8.3).
 -- Use one btree point over the full relation_fact primary key in the native
 -- DELETE fold. The exact tuple columns are non-null, and the same lower and
 -- upper bounds describe one possible key. ORDER BY and LIMIT allow the
