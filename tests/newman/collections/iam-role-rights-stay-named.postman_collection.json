@@ -623,6 +623,490 @@
           ]
         },
         {
+          "name": "IAM-ESC-E1 :: create-escGroup",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/groups",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "groups"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"accountId\": \"{{accountAId}}\", \"name\": \"escgroup-{{runId}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminAStepUp'",
+                  "const __t = pm.environment.get('jwtAccountAdminAStepUp') || pm.variables.get('jwtAccountAdminAStepUp') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminAStepUp is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminAStepUp is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/groups');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (pm.environment.get('escGroupCreateOpIdUnappliedPending') !== '1') pm.environment.unset('escGroupCreateOpIdUnapplied');",
+                  "pm.environment.unset('escGroupCreateOpIdUnappliedPending');",
+                  "pm.environment.unset('escGroupCreateOpId');",
+                  "pm.environment.unset('escGroup');",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
+                  "pm.test('Operation envelope returned', () => {",
+                  "  const j = pm.response.json();",
+                  "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
+                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+                  "});",
+                  "pm.environment.unset('escGroupCreateOpId');",
+                  "try {",
+                  "  const j = pm.response.json();",
+                  "  const v = (typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && j.metadata && typeof j.metadata === 'object' && !Array.isArray(j.metadata) ? j.id : undefined);",
+                  "  if (v !== undefined && v !== null) pm.environment.set('escGroupCreateOpId', String(v));",
+                  "} catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ESC-E1 :: assert-op-success #3",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/operations/{{escGroupCreateOpId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "operations",
+                "{{escGroupCreateOpId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminAStepUp'",
+                  "const __t = pm.environment.get('jwtAccountAdminAStepUp') || pm.variables.get('jwtAccountAdminAStepUp') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminAStepUp is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminAStepUp is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{escGroupCreateOpId}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('escGroupCreateOpId')) {",
+                  "  pm.environment.unset('escGroupCreateOpIdUnapplied');",
+                  "  pm.environment.unset('escGroupCreateOpIdUnappliedPending');",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "}",
+                  "// OPERATION GUARD — 'escGroupCreateOpId' is captured by the mutation this poll follows.",
+                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
+                  "// leaves no trace at all) and skip, rather than polling a literal template.",
+                  "if (!pm.environment.get('escGroupCreateOpId')) {",
+                  "  pm.test('operation id escGroupCreateOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('escGroupCreateOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
+                  "const retired = pm.environment.get('escGroupCreateOpIdUnapplied');",
+                  "const expected = pm.environment.get('escGroupCreateOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.environment.unset('escGroupCreateOpIdUnapplied');",
+                  "  pm.environment.unset('escGroupCreateOpIdUnappliedPending');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
+                  "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
+                  "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
+                  "if (!j.done && pc < 50) {",
+                  "  pm.environment.set('_opOkCount', String(pc + 1));",
+                  "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 50 x 500ms ~= 25s budget (testing.md) */",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('escGroupCreateOpIdUnapplied', j.id);",
+                  "  pm.environment.set('escGroupCreateOpIdUnappliedPending', '1');",
+                  "  pm.execution.setNextRequest('IAM-ESC-E1 :: create-escGroup');",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('escGroupCreateOpIdUnapplied');",
+                  "pm.environment.unset('escGroupCreateOpIdUnappliedPending');",
+                  "pm.environment.unset('_opOkCount');",
+                  "pm.environment.unset('_opOkStarted');",
+                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committedId = j.metadata && j.metadata['groupId'];",
+                  "const prefix = 'grp';",
+                  "const committed = typeof committedId === 'string' && committedId.startsWith(prefix) &&",
+                  "  /^[a-z0-9]+$/.test(committedId.slice(prefix.length)) && j.response.id === committedId;",
+                  "pm.test('created group matches the Operation metadata', () => pm.expect(committed).to.eql(true));",
+                  "if (committed) pm.environment.set('escGroup', committedId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ESC-E1 :: create-escEmptyGroup",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/groups",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "groups"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"accountId\": \"{{accountAId}}\", \"name\": \"escemptygroup-{{runId}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminAStepUp'",
+                  "const __t = pm.environment.get('jwtAccountAdminAStepUp') || pm.variables.get('jwtAccountAdminAStepUp') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminAStepUp is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminAStepUp is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/groups');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (pm.environment.get('escEmptyGroupCreateOpIdUnappliedPending') !== '1') pm.environment.unset('escEmptyGroupCreateOpIdUnapplied');",
+                  "pm.environment.unset('escEmptyGroupCreateOpIdUnappliedPending');",
+                  "pm.environment.unset('escEmptyGroupCreateOpId');",
+                  "pm.environment.unset('escEmptyGroup');",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
+                  "pm.test('Operation envelope returned', () => {",
+                  "  const j = pm.response.json();",
+                  "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
+                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+                  "});",
+                  "pm.environment.unset('escEmptyGroupCreateOpId');",
+                  "try {",
+                  "  const j = pm.response.json();",
+                  "  const v = (typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && j.metadata && typeof j.metadata === 'object' && !Array.isArray(j.metadata) ? j.id : undefined);",
+                  "  if (v !== undefined && v !== null) pm.environment.set('escEmptyGroupCreateOpId', String(v));",
+                  "} catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ESC-E1 :: assert-op-success #4",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/operations/{{escEmptyGroupCreateOpId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "operations",
+                "{{escEmptyGroupCreateOpId}}"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminAStepUp'",
+                  "const __t = pm.environment.get('jwtAccountAdminAStepUp') || pm.variables.get('jwtAccountAdminAStepUp') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminAStepUp is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminAStepUp is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{escEmptyGroupCreateOpId}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('escEmptyGroupCreateOpId')) {",
+                  "  pm.environment.unset('escEmptyGroupCreateOpIdUnapplied');",
+                  "  pm.environment.unset('escEmptyGroupCreateOpIdUnappliedPending');",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "}",
+                  "// OPERATION GUARD — 'escEmptyGroupCreateOpId' is captured by the mutation this poll follows.",
+                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
+                  "// leaves no trace at all) and skip, rather than polling a literal template.",
+                  "if (!pm.environment.get('escEmptyGroupCreateOpId')) {",
+                  "  pm.test('operation id escEmptyGroupCreateOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('escEmptyGroupCreateOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
+                  "const retired = pm.environment.get('escEmptyGroupCreateOpIdUnapplied');",
+                  "const expected = pm.environment.get('escEmptyGroupCreateOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.environment.unset('escEmptyGroupCreateOpIdUnapplied');",
+                  "  pm.environment.unset('escEmptyGroupCreateOpIdUnappliedPending');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
+                  "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
+                  "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
+                  "if (!j.done && pc < 50) {",
+                  "  pm.environment.set('_opOkCount', String(pc + 1));",
+                  "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 50 x 500ms ~= 25s budget (testing.md) */",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('escEmptyGroupCreateOpIdUnapplied', j.id);",
+                  "  pm.environment.set('escEmptyGroupCreateOpIdUnappliedPending', '1');",
+                  "  pm.execution.setNextRequest('IAM-ESC-E1 :: create-escEmptyGroup');",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('escEmptyGroupCreateOpIdUnapplied');",
+                  "pm.environment.unset('escEmptyGroupCreateOpIdUnappliedPending');",
+                  "pm.environment.unset('_opOkCount');",
+                  "pm.environment.unset('_opOkStarted');",
+                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committedId = j.metadata && j.metadata['groupId'];",
+                  "const prefix = 'grp';",
+                  "const committed = typeof committedId === 'string' && committedId.startsWith(prefix) &&",
+                  "  /^[a-z0-9]+$/.test(committedId.slice(prefix.length)) && j.response.id === committedId;",
+                  "pm.test('created group matches the Operation metadata', () => pm.expect(committed).to.eql(true));",
+                  "if (committed) pm.environment.set('escEmptyGroup', committedId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "IAM-ESC-E1 :: create-escSa",
           "request": {
             "method": "POST",
@@ -730,7 +1214,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #3",
+          "name": "IAM-ESC-E1 :: assert-op-success #5",
           "request": {
             "method": "GET",
             "header": [
@@ -972,7 +1456,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #4",
+          "name": "IAM-ESC-E1 :: assert-op-success #6",
           "request": {
             "method": "GET",
             "header": [
@@ -1214,7 +1698,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #5",
+          "name": "IAM-ESC-E1 :: assert-op-success #7",
           "request": {
             "method": "GET",
             "header": [
@@ -1471,7 +1955,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #6",
+          "name": "IAM-ESC-E1 :: assert-op-success #8",
           "request": {
             "method": "GET",
             "header": [
@@ -1929,7 +2413,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #7",
+          "name": "IAM-ESC-E1 :: assert-op-success #9",
           "request": {
             "method": "GET",
             "header": [
@@ -2164,7 +2648,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #8",
+          "name": "IAM-ESC-E1 :: assert-op-success #10",
           "request": {
             "method": "GET",
             "header": [
@@ -2421,7 +2905,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #9",
+          "name": "IAM-ESC-E1 :: assert-op-success #11",
           "request": {
             "method": "GET",
             "header": [
@@ -2807,7 +3291,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #10",
+          "name": "IAM-ESC-E1 :: assert-op-success #12",
           "request": {
             "method": "GET",
             "header": [
@@ -3043,7 +3527,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #11",
+          "name": "IAM-ESC-E1 :: assert-op-success #13",
           "request": {
             "method": "GET",
             "header": [
@@ -3300,7 +3784,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #12",
+          "name": "IAM-ESC-E1 :: assert-op-success #14",
           "request": {
             "method": "GET",
             "header": [
@@ -3557,7 +4041,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #13",
+          "name": "IAM-ESC-E1 :: assert-op-success #15",
           "request": {
             "method": "GET",
             "header": [
@@ -3814,7 +4298,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #14",
+          "name": "IAM-ESC-E1 :: assert-op-success #16",
           "request": {
             "method": "GET",
             "header": [
@@ -4071,7 +4555,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #15",
+          "name": "IAM-ESC-E1 :: assert-op-success #17",
           "request": {
             "method": "GET",
             "header": [
@@ -4328,7 +4812,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E1 :: assert-op-success #16",
+          "name": "IAM-ESC-E1 :: assert-op-success #18",
           "request": {
             "method": "GET",
             "header": [
@@ -13384,490 +13868,6 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: create-escGroup",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/iam/v1/groups",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "iam",
-                "v1",
-                "groups"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"accountId\": \"{{accountAId}}\", \"name\": \"escgroup-{{runId}}\"}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminAStepUp'",
-                  "const __t = pm.environment.get('jwtAccountAdminAStepUp') || pm.variables.get('jwtAccountAdminAStepUp') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminAStepUp is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminAStepUp is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/groups');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "if (pm.environment.get('escGroupCreateOpIdUnappliedPending') !== '1') pm.environment.unset('escGroupCreateOpIdUnapplied');",
-                  "pm.environment.unset('escGroupCreateOpIdUnappliedPending');",
-                  "pm.environment.unset('escGroupCreateOpId');",
-                  "pm.environment.unset('escGroup');",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "if (pm.response.code !== 200) return;",
-                  "pm.test('Operation envelope returned', () => {",
-                  "  const j = pm.response.json();",
-                  "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
-                  "});",
-                  "pm.environment.unset('escGroupCreateOpId');",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && j.metadata && typeof j.metadata === 'object' && !Array.isArray(j.metadata) ? j.id : undefined);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('escGroupCreateOpId', String(v));",
-                  "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-ESC-E4 :: assert-op-success",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{escGroupCreateOpId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{escGroupCreateOpId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminAStepUp'",
-                  "const __t = pm.environment.get('jwtAccountAdminAStepUp') || pm.variables.get('jwtAccountAdminAStepUp') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminAStepUp is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminAStepUp is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{escGroupCreateOpId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "if (!pm.environment.get('escGroupCreateOpId')) {",
-                  "  pm.environment.unset('escGroupCreateOpIdUnapplied');",
-                  "  pm.environment.unset('escGroupCreateOpIdUnappliedPending');",
-                  "  pm.environment.unset('_opOkCount');",
-                  "  pm.environment.unset('_opOkStarted');",
-                  "}",
-                  "// OPERATION GUARD — 'escGroupCreateOpId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('escGroupCreateOpId')) {",
-                  "  pm.test('operation id escGroupCreateOpId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('escGroupCreateOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
-                  "const retired = pm.environment.get('escGroupCreateOpIdUnapplied');",
-                  "const expected = pm.environment.get('escGroupCreateOpId');",
-                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
-                  "if (!matches) {",
-                  "  pm.environment.unset('_opOkCount');",
-                  "  pm.environment.unset('_opOkStarted');",
-                  "  pm.environment.unset('escGroupCreateOpIdUnapplied');",
-                  "  pm.environment.unset('escGroupCreateOpIdUnappliedPending');",
-                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
-                  "  return;",
-                  "}",
-                  "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
-                  "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_opOkCount', String(pc + 1));",
-                  "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 50 x 500ms ~= 25s budget (testing.md) */",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
-                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
-                  "  pm.environment.set('escGroupCreateOpIdUnapplied', j.id);",
-                  "  pm.environment.set('escGroupCreateOpIdUnappliedPending', '1');",
-                  "  pm.execution.setNextRequest('IAM-ESC-E4 :: create-escGroup');",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('escGroupCreateOpIdUnapplied');",
-                  "pm.environment.unset('escGroupCreateOpIdUnappliedPending');",
-                  "pm.environment.unset('_opOkCount');",
-                  "pm.environment.unset('_opOkStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "if (!(j.done === true && j.response && !j.error)) return;",
-                  "const committedId = j.metadata && j.metadata['groupId'];",
-                  "const prefix = 'grp';",
-                  "const committed = typeof committedId === 'string' && committedId.startsWith(prefix) &&",
-                  "  /^[a-z0-9]+$/.test(committedId.slice(prefix.length)) && j.response.id === committedId;",
-                  "pm.test('created group matches the Operation metadata', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('escGroup', committedId);"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-ESC-E4 :: create-escEmptyGroup",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/iam/v1/groups",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "iam",
-                "v1",
-                "groups"
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\"accountId\": \"{{accountAId}}\", \"name\": \"escemptygroup-{{runId}}\"}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminAStepUp'",
-                  "const __t = pm.environment.get('jwtAccountAdminAStepUp') || pm.variables.get('jwtAccountAdminAStepUp') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminAStepUp is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminAStepUp is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/groups');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "if (pm.environment.get('escEmptyGroupCreateOpIdUnappliedPending') !== '1') pm.environment.unset('escEmptyGroupCreateOpIdUnapplied');",
-                  "pm.environment.unset('escEmptyGroupCreateOpIdUnappliedPending');",
-                  "pm.environment.unset('escEmptyGroupCreateOpId');",
-                  "pm.environment.unset('escEmptyGroup');",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "if (pm.response.code !== 200) return;",
-                  "pm.test('Operation envelope returned', () => {",
-                  "  const j = pm.response.json();",
-                  "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
-                  "});",
-                  "pm.environment.unset('escEmptyGroupCreateOpId');",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && j.metadata && typeof j.metadata === 'object' && !Array.isArray(j.metadata) ? j.id : undefined);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('escEmptyGroupCreateOpId', String(v));",
-                  "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-ESC-E4 :: assert-op-success #2",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{escEmptyGroupCreateOpId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{escEmptyGroupCreateOpId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminAStepUp'",
-                  "const __t = pm.environment.get('jwtAccountAdminAStepUp') || pm.variables.get('jwtAccountAdminAStepUp') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminAStepUp is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminAStepUp is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{escEmptyGroupCreateOpId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "if (!pm.environment.get('escEmptyGroupCreateOpId')) {",
-                  "  pm.environment.unset('escEmptyGroupCreateOpIdUnapplied');",
-                  "  pm.environment.unset('escEmptyGroupCreateOpIdUnappliedPending');",
-                  "  pm.environment.unset('_opOkCount');",
-                  "  pm.environment.unset('_opOkStarted');",
-                  "}",
-                  "// OPERATION GUARD — 'escEmptyGroupCreateOpId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('escEmptyGroupCreateOpId')) {",
-                  "  pm.test('operation id escEmptyGroupCreateOpId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('escEmptyGroupCreateOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
-                  "const retired = pm.environment.get('escEmptyGroupCreateOpIdUnapplied');",
-                  "const expected = pm.environment.get('escEmptyGroupCreateOpId');",
-                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
-                  "if (!matches) {",
-                  "  pm.environment.unset('_opOkCount');",
-                  "  pm.environment.unset('_opOkStarted');",
-                  "  pm.environment.unset('escEmptyGroupCreateOpIdUnapplied');",
-                  "  pm.environment.unset('escEmptyGroupCreateOpIdUnappliedPending');",
-                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
-                  "  return;",
-                  "}",
-                  "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
-                  "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_opOkCount', String(pc + 1));",
-                  "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 50 x 500ms ~= 25s budget (testing.md) */",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
-                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
-                  "  pm.environment.set('escEmptyGroupCreateOpIdUnapplied', j.id);",
-                  "  pm.environment.set('escEmptyGroupCreateOpIdUnappliedPending', '1');",
-                  "  pm.execution.setNextRequest('IAM-ESC-E4 :: create-escEmptyGroup');",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('escEmptyGroupCreateOpIdUnapplied');",
-                  "pm.environment.unset('escEmptyGroupCreateOpIdUnappliedPending');",
-                  "pm.environment.unset('_opOkCount');",
-                  "pm.environment.unset('_opOkStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "if (!(j.done === true && j.response && !j.error)) return;",
-                  "const committedId = j.metadata && j.metadata['groupId'];",
-                  "const prefix = 'grp';",
-                  "const committed = typeof committedId === 'string' && committedId.startsWith(prefix) &&",
-                  "  /^[a-z0-9]+$/.test(committedId.slice(prefix.length)) && j.response.id === committedId;",
-                  "pm.test('created group matches the Operation metadata', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('escEmptyGroup', committedId);"
-                ]
-              }
-            }
-          ]
-        },
-        {
           "name": "IAM-ESC-E4 :: create-escSa",
           "request": {
             "method": "POST",
@@ -13975,7 +13975,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #3",
+          "name": "IAM-ESC-E4 :: assert-op-success",
           "request": {
             "method": "GET",
             "header": [
@@ -14217,7 +14217,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #4",
+          "name": "IAM-ESC-E4 :: assert-op-success #2",
           "request": {
             "method": "GET",
             "header": [
@@ -14459,7 +14459,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #5",
+          "name": "IAM-ESC-E4 :: assert-op-success #3",
           "request": {
             "method": "GET",
             "header": [
@@ -14716,7 +14716,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #6",
+          "name": "IAM-ESC-E4 :: assert-op-success #4",
           "request": {
             "method": "GET",
             "header": [
@@ -15069,7 +15069,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #7",
+          "name": "IAM-ESC-E4 :: assert-op-success #5",
           "request": {
             "method": "GET",
             "header": [
@@ -15467,7 +15467,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #8",
+          "name": "IAM-ESC-E4 :: assert-op-success #6",
           "request": {
             "method": "GET",
             "header": [
@@ -15919,7 +15919,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #9",
+          "name": "IAM-ESC-E4 :: assert-op-success #7",
           "request": {
             "method": "GET",
             "header": [
@@ -16583,42 +16583,6 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "// bounded read-your-writes retry over the owner-tuple materialization window",
-                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
-                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
-                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
-                  "",
-                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
-                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
-                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
-                  "  return String(s && s.value !== undefined ? s.value : s);",
-                  "});",
-                  "const _rblank = _rpath.some(function (v) {",
-                  "  if (v === '') { return true; }",
-                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
-                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
-                  "});",
-                  "if (_rblank) {",
-                  "  pm.environment.unset('_authRetryCount');",
-                  "  pm.environment.unset('_authRetryStarted');",
-                  "  pm.test('step addresses a captured variable', function () {",
-                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
-                  "      '): предыдущий шаг не захватил её, повторять нечего');",
-                  "  });",
-                  "}",
-                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_authRetryCount', '0');",
-                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
-                  "}",
-                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
-                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
-                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
-                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_authRetryCount');",
-                  "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "pm.environment.unset('opId');",
                   "try {",
@@ -17104,7 +17068,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #10",
+          "name": "IAM-ESC-E4 :: assert-op-success #8",
           "request": {
             "method": "GET",
             "header": [
@@ -17361,7 +17325,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #11",
+          "name": "IAM-ESC-E4 :: assert-op-success #9",
           "request": {
             "method": "GET",
             "header": [
@@ -17568,42 +17532,6 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "// bounded read-your-writes retry over the owner-tuple materialization window",
-                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
-                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
-                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
-                  "",
-                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
-                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
-                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
-                  "  return String(s && s.value !== undefined ? s.value : s);",
-                  "});",
-                  "const _rblank = _rpath.some(function (v) {",
-                  "  if (v === '') { return true; }",
-                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
-                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
-                  "});",
-                  "if (_rblank) {",
-                  "  pm.environment.unset('_authRetryCount');",
-                  "  pm.environment.unset('_authRetryStarted');",
-                  "  pm.test('step addresses a captured variable', function () {",
-                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
-                  "      '): предыдущий шаг не захватил её, повторять нечего');",
-                  "  });",
-                  "}",
-                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_authRetryCount', '0');",
-                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
-                  "}",
-                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
-                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
-                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
-                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_authRetryCount');",
-                  "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "if (pm.response.code !== 200) return;",
                   "pm.environment.unset('delete_escGroupOpId');",
@@ -17618,7 +17546,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #12",
+          "name": "IAM-ESC-E4 :: assert-op-success #10",
           "request": {
             "method": "GET",
             "header": [
@@ -17825,42 +17753,6 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "// bounded read-your-writes retry over the owner-tuple materialization window",
-                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
-                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
-                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
-                  "",
-                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
-                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
-                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
-                  "  return String(s && s.value !== undefined ? s.value : s);",
-                  "});",
-                  "const _rblank = _rpath.some(function (v) {",
-                  "  if (v === '') { return true; }",
-                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
-                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
-                  "});",
-                  "if (_rblank) {",
-                  "  pm.environment.unset('_authRetryCount');",
-                  "  pm.environment.unset('_authRetryStarted');",
-                  "  pm.test('step addresses a captured variable', function () {",
-                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
-                  "      '): предыдущий шаг не захватил её, повторять нечего');",
-                  "  });",
-                  "}",
-                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_authRetryCount', '0');",
-                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
-                  "}",
-                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
-                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
-                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
-                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_authRetryCount');",
-                  "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "if (pm.response.code !== 200) return;",
                   "pm.environment.unset('delete_escEmptyGroupOpId');",
@@ -17875,7 +17767,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #13",
+          "name": "IAM-ESC-E4 :: assert-op-success #11",
           "request": {
             "method": "GET",
             "header": [
@@ -18132,7 +18024,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #14",
+          "name": "IAM-ESC-E4 :: assert-op-success #12",
           "request": {
             "method": "GET",
             "header": [
@@ -18389,7 +18281,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #15",
+          "name": "IAM-ESC-E4 :: assert-op-success #13",
           "request": {
             "method": "GET",
             "header": [
@@ -18761,7 +18653,7 @@
           ]
         },
         {
-          "name": "IAM-ESC-E4 :: assert-op-success #16",
+          "name": "IAM-ESC-E4 :: assert-op-success #14",
           "request": {
             "method": "GET",
             "header": [

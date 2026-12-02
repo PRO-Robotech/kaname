@@ -157,6 +157,12 @@ def sa(key, account="A"):
     }, "jwtAccountAdmin" + account, id_field="serviceAccountId", id_prefix="sva", resource="service account")
 
 
+def group(key):
+    return _create_fixture(key, "/iam/v1/groups", {
+        "accountId": var("accountAId"), "name": key.lower() + "-{{runId}}",
+    }, OWNER, id_field="groupId", id_prefix="grp", resource="group")
+
+
 def denied(saved=None, same=None):
     lines = [*assert_status(403), *assert_grpc_code(7, "PERMISSION_DENIED")]
     if saved:
@@ -202,6 +208,9 @@ case(1, "delete cannot grant; wildcard twin can", [
     # revokes bindings on this account. Each case still creates its own binding.
     *role("escRole", "registry", "registries", ["get"]),
     *role("escBoth", "registry", "registries", ["update", "delete"]),
+    # E4 starts with two unbound groups. Create them before this suite changes
+    # bindings, so their signed preparation runs apart from E3's cleanup.
+    *group("escGroup"), *group("escEmptyGroup"),
     *sa("escSa"), *role("escGrantRole", "registry", "registries", ["get"]),
     *role("escDelete", "iam", "project", ["delete"]), *grant("escHold", "escDelete"),
     check("delete", True, "delete-binding-is-visible", "iam", "project", "gdRegistryProjectId", "project"),
@@ -280,12 +289,6 @@ case(3, "role editing has no grant authority; refusal privacy", [
     *remove("/iam/v1/roles", "escRole")])
 
 
-def group(key):
-    return _create_fixture(key, "/iam/v1/groups", {
-        "accountId": var("accountAId"), "name": key.lower() + "-{{runId}}",
-    }, OWNER, id_field="groupId", id_prefix="grp", resource="group")
-
-
 def am(group_id, member_id):
     return "/iam/v1/groups/" + var(group_id) + ":addMember", {
         "memberType": "service_account", "memberId": var(member_id)}
@@ -315,7 +318,7 @@ for label, member in [("foreign", var("escSb")), ("missing", "sva0000000000000gh
     ])
 
 case(4, "group grant authority and foreign-member privacy", [
-    *empty(), *group("escGroup"), *group("escEmptyGroup"), *sa("escSa"), *sa("escSb", "B"),
+    *empty(), *sa("escSa"), *sa("escSb", "B"),
     *role("escRole", "registry", "registries", ["get"]),
     *grant("escHold", "escRole", "escGroup", "GROUP"),
     Step(name="door-refusal", method="POST", path=am_path, body=am_body,

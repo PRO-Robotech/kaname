@@ -582,6 +582,7 @@ def _esc_fixture():
 def test_esc_fixture_setups_retry_the_terminal_rollback():
     fixture = _esc_fixture()
     expected = [("IAM-ESC-E1", "create-escRole"), ("IAM-ESC-E1", "create-escBoth"),
+                ("IAM-ESC-E1", "create-escGroup"), ("IAM-ESC-E1", "create-escEmptyGroup"),
                 ("IAM-ESC-E1", "create-escSa"), ("IAM-ESC-E1", "create-escGrantRole"),
                 ("IAM-ESC-E1", "create-escDelete"),
                 ("IAM-ESC-E1", "create-escWildcard"),
@@ -589,7 +590,6 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                 ("IAM-ESC-E2", "create-escMutationTarget"),
                 ("IAM-ESC-E2", "create-escSaDelete"), ("IAM-ESC-E2", "create-escSaBoth"),
                 ("IAM-ESC-E3", "description-control-rya2"),
-                ("IAM-ESC-E4", "create-escGroup"), ("IAM-ESC-E4", "create-escEmptyGroup"),
                 ("IAM-ESC-E4", "create-escSa"), ("IAM-ESC-E4", "create-escSb"),
                 ("IAM-ESC-E4", "create-escRole")]
     cleanups = {
@@ -616,8 +616,8 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
     fixtures = {
         ("IAM-ESC-E1", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
         ("IAM-ESC-E2", "create-escMutationTarget"): ("escMutationTarget", "jwtAccountAdminA", "serviceAccountId"),
-        ("IAM-ESC-E4", "create-escGroup"): ("escGroup", "jwtAccountAdminAStepUp", "groupId"),
-        ("IAM-ESC-E4", "create-escEmptyGroup"): ("escEmptyGroup", "jwtAccountAdminAStepUp", "groupId"),
+        ("IAM-ESC-E1", "create-escGroup"): ("escGroup", "jwtAccountAdminAStepUp", "groupId"),
+        ("IAM-ESC-E1", "create-escEmptyGroup"): ("escEmptyGroup", "jwtAccountAdminAStepUp", "groupId"),
         ("IAM-ESC-E4", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
         ("IAM-ESC-E4", "create-escSb"): ("escSb", "jwtAccountAdminB", "serviceAccountId"),
     }
@@ -686,7 +686,8 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
     assert redirects == expected
     case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E1")
     first_writes = [item["name"] for item in _items(case).values() if item["request"]["method"] != "GET"]
-    assert first_writes[:2] == ["IAM-ESC-E1 :: create-escRole", "IAM-ESC-E1 :: create-escBoth"]
+    assert first_writes[:4] == ["IAM-ESC-E1 :: " + step for step in (
+        "create-escRole", "create-escBoth", "create-escGroup", "create-escEmptyGroup")]
     cases = {case.id: _items(case) for case in fixture.CASES}
     assert [case_id for case_id, items in cases.items() if "create-escBoth" in items] == ["IAM-ESC-E1"]
     twin = cases["IAM-ESC-E2"]
