@@ -13,8 +13,9 @@ import (
 
 // Инъекции меняют настоящий production corpus, не ответ решателя.
 func TestChildRegistrationQuestionRequiresBoundServingPath(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
-	evidence, err := check.CensusChildRegistrationQuestionProof(corpus)
+	evidence, err := census.ChildRegistration(corpus)
 	require.NoError(t, err)
 	require.NotEmpty(t, evidence, "законный FULL путь обязан разрешиться")
 	const app = "internal/apps/kaname/api/"
@@ -61,7 +62,7 @@ func TestChildRegistrationQuestionRequiresBoundServingPath(t *testing.T) {
 				changed[name] = source
 			}
 			changed[tc.file] = []byte(strings.Replace(body, tc.before, tc.after, 1))
-			got, err := check.CensusChildRegistrationQuestionProof(changed)
+			got, err := census.ChildRegistration(changed)
 			require.NoError(t, err)
 			require.Empty(t, got, "нарушенная цепочка не даёт права освобождённому RPC")
 		})

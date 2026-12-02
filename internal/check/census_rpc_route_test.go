@@ -19,6 +19,7 @@ import (
 )
 
 func TestCensusRPCProducerRouteControls(t *testing.T) {
+	var census check.ProducerSourceCache
 	root, prefix := platformtree.RequireCorpus(t)
 	root = filepath.Join(root, filepath.FromSlash(prefix))
 	paths, err := treecorpus.UnderWithSuffix(root, ".go")
@@ -31,7 +32,7 @@ func TestCensusRPCProducerRouteControls(t *testing.T) {
 		require.NoError(t, err)
 		corpus[filepath.ToSlash(rel)] = src
 	}
-	_, baselineCount, err := check.CensusRPCProducers(corpus)
+	_, baselineCount, err := census.RPC(corpus)
 	require.NoError(t, err)
 	require.Positive(t, baselineCount)
 	for _, tc := range []struct{ name, file, old, replacement string }{
@@ -49,7 +50,7 @@ func TestCensusRPCProducerRouteControls(t *testing.T) {
 			}
 			require.Contains(t, string(copy[tc.file]), tc.old)
 			copy[tc.file] = []byte(strings.ReplaceAll(string(copy[tc.file]), tc.old, tc.replacement))
-			_, count, err := check.CensusRPCProducers(copy)
+			_, count, err := census.RPC(copy)
 			require.NoError(t, err)
 			require.Zero(t, count)
 		})
@@ -76,7 +77,7 @@ func TestCensusRPCProducerRouteControls(t *testing.T) {
 import api "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 import realapi "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 func probe(){ ` + tc.body + ` }`)
-			_, count, err := check.CensusRPCProducers(copy)
+			_, count, err := census.RPC(copy)
 			require.NoError(t, err)
 			if tc.red {
 				require.Zero(t, count)
@@ -108,7 +109,7 @@ func probe(){ ` + tc.body + ` }`)
 					copy[p] = b
 				}
 			}
-			_, count, err := check.CensusRPCProducers(copy)
+			_, count, err := census.RPC(copy)
 			require.NoError(t, err)
 			require.Less(t, count, baselineCount)
 		})
@@ -118,6 +119,7 @@ func probe(){ ` + tc.body + ` }`)
 // Все новые production counterexamples опираются на тот же настоящий source
 // route; отдельный client fixture исключает случайное доказательство соседним RPC.
 func TestCensusRPCProductionBindingCounterexamples(t *testing.T) {
+	var census check.ProducerSourceCache
 	root, prefix := platformtree.RequireCorpus(t)
 	root = filepath.Join(root, filepath.FromSlash(prefix))
 	paths, err := treecorpus.UnderWithSuffix(root, ".go")
@@ -136,7 +138,7 @@ func TestCensusRPCProductionBindingCounterexamples(t *testing.T) {
 	corpus["fixture/route_test.go"] = []byte(`package fixture
 import rpc "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterResource(ctx,&rpc.RegisterResourceRequest{})}`)
-	_, count, err := check.CensusRPCProducers(corpus)
+	_, count, err := census.RPC(corpus)
 	require.NoError(t, err)
 	require.Equal(t, 1, count, "реальная registration/wiring, включая WithMetrics, обязана оставаться доказанной")
 	const app = "internal/apps/kaname/api/internal_iam/"
@@ -202,7 +204,7 @@ func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterReso
 				return declaration
 			})
 			copy[tc.path] = []byte(src + "\n" + tc.appendSource + "\n")
-			_, count, err := check.CensusRPCProducers(copy)
+			_, count, err := census.RPC(copy)
 			require.NoError(t, err)
 			require.Zero(t, count, "неподдержанная форма не является доказательством production route")
 			negativeCasesExecuted++
@@ -221,7 +223,7 @@ func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterReso
 				return strings.ReplaceAll(declaration, change.old+".", change.new+".")
 			}))
 		}
-		_, count, err := check.CensusRPCProducers(copy)
+		_, count, err := census.RPC(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, count)
 	})
@@ -233,7 +235,7 @@ func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterReso
 		s := string(copy[uc])
 		require.Contains(t, s, "uc.mirror.UpsertTx(ctx,")
 		copy[uc] = []byte(strings.ReplaceAll(s, "uc.mirror.UpsertTx(ctx,", "uc.other.UpsertTx(ctx,"))
-		_, count, err := check.CensusRPCProducers(copy)
+		_, count, err := census.RPC(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, count)
 	})
@@ -253,7 +255,7 @@ func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterReso
 			src = strings.ReplaceAll(src, change.old+".", change.new+".")
 			copy[change.file] = []byte(src)
 		}
-		_, count, err := check.CensusRPCProducers(copy)
+		_, count, err := census.RPC(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, count)
 	})
@@ -305,6 +307,7 @@ func replaceRouteBody(t *testing.T, declaration, body string) string {
 // R2: результат доказанного nested observer отделён от самого receiver;
 // binding observer и скобки проверяются тем же production predicate.
 func TestCensusRPCObserverAndParenthesesControls(t *testing.T) {
+	var census check.ProducerSourceCache
 	root, prefix := platformtree.RequireCorpus(t)
 	root = filepath.Join(root, filepath.FromSlash(prefix))
 	paths, err := treecorpus.UnderWithSuffix(root, ".go")
@@ -323,7 +326,7 @@ func TestCensusRPCObserverAndParenthesesControls(t *testing.T) {
 	corpus["fixture/route_test.go"] = []byte(`package fixture
 import rpc "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterResource(ctx,&rpc.RegisterResourceRequest{})}`)
-	_, count, err := check.CensusRPCProducers(corpus)
+	_, count, err := census.RPC(corpus)
 	require.NoError(t, err)
 	require.Equal(t, 1, count, "полный production source с реальным nested observer — обязательная premise")
 	const wire = "cmd/kaname/wiring.go"
@@ -369,7 +372,7 @@ func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterReso
 				}
 				return declaration
 			}) + "\n" + tc.appendSource + "\n")
-			_, count, err := check.CensusRPCProducers(copy)
+			_, count, err := census.RPC(copy)
 			require.NoError(t, err)
 			if tc.green {
 				require.Equal(t, 1, count)

@@ -79,15 +79,16 @@ func referenceFirst(t *testing.T) (*testing.T,error) { return t,nil }
 }
 
 func TestCensusDirectProducerRouteControls(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
-	producers, count, err := check.CensusDirectProducers(corpus)
+	producers, count, err := census.Direct(corpus)
 	require.NoError(t, err)
 	require.Positive(t, count)
 	require.True(t, producers[directParticipantPackage], "реальная фикстура создаёт объект через установленный подписанный runner")
 	require.False(t, producers[unsignedDirectPackage], "newP2 использует отдельный неподписанный путь отката")
 	// RPC остаётся отдельным доказательством: direct path не зависит от регистрации сервера.
 	fixture := directRouteFixture(corpus)
-	producers, count, err = check.CensusDirectProducers(fixture)
+	producers, count, err = census.Direct(fixture)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 	require.Equal(t, map[string]bool{"fixture/fixture": true}, producers)
@@ -144,7 +145,7 @@ func TestCensusDirectProducerRouteControls(t *testing.T) {
 			source := string(copy["fixture/world_test.go"])
 			require.Equal(t, 1, strings.Count(source, tc.old), "одно место мутации")
 			copy["fixture/world_test.go"] = []byte(strings.Replace(source, tc.old, tc.replacement, 1))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			require.Zero(t, n)
 			require.Empty(t, got)
@@ -156,13 +157,13 @@ func TestCensusDirectProducerRouteControls(t *testing.T) {
 		source = strings.Replace(source, "func TestWorld(t *testing.T) { w := newWorld(t); _ = w }", "", 1)
 		copy["fixture/world_test.go"] = []byte(source)
 		copy["other/world_test.go"] = []byte(`package fixture; import "testing"; func TestWorld(t *testing.T){w:=newWorld(t);_=w}`)
-		got, n, err := check.CensusDirectProducers(copy)
+		got, n, err := census.Direct(copy)
 		require.NoError(t, err)
 		require.Zero(t, n)
 		require.Empty(t, got)
 	})
 	t.Run("пустой корпус", func(t *testing.T) {
-		got, n, err := check.CensusDirectProducers(map[string][]byte{})
+		got, n, err := census.Direct(map[string][]byte{})
 		require.Error(t, err)
 		require.Zero(t, n)
 		require.Empty(t, got)
@@ -170,7 +171,7 @@ func TestCensusDirectProducerRouteControls(t *testing.T) {
 	t.Run("RPC registration не prerequisite direct пути", func(t *testing.T) {
 		copy := directRouteFixture(corpus)
 		delete(copy, "cmd/kaname/grpc_register.go")
-		got, n, err := check.CensusDirectProducers(copy)
+		got, n, err := census.Direct(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, n)
 		require.True(t, got["fixture/fixture"])
@@ -178,6 +179,7 @@ func TestCensusDirectProducerRouteControls(t *testing.T) {
 }
 
 func TestCensusDirectParticipantFixture(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
 	const file = "internal/repo/kaname/pg/resource_object_participant_integration_test.go"
 	// Keep the actual PG witness and its constructor. Other tests in that
@@ -188,7 +190,7 @@ func TestCensusDirectParticipantFixture(t *testing.T) {
 	const wiring = "internal/repo/kaname/pg/reconcile_rules_t31_iam_integration_test.go"
 	const pools = "internal/repo/kaname/pg/writer_protocol_integration_test.go"
 	fixture[wiring], fixture[pools] = corpus[wiring], corpus[pools]
-	producers, count, err := check.CensusDirectProducers(fixture)
+	producers, count, err := census.Direct(fixture)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 	require.Equal(t, map[string]bool{directParticipantPackage: true}, producers)
@@ -219,7 +221,7 @@ func TestCensusDirectParticipantFixture(t *testing.T) {
 				require.Contains(t, declaration, tc.old)
 				return strings.Replace(declaration, tc.old, tc.replacement, 1)
 			}))
-			got, count, err := check.CensusDirectProducers(fixture)
+			got, count, err := census.Direct(fixture)
 			require.NoError(t, err)
 			require.Zero(t, count)
 			require.Empty(t, got)
@@ -228,6 +230,7 @@ func TestCensusDirectParticipantFixture(t *testing.T) {
 }
 
 func TestCensusDirectParticipantOrdinarySQL(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
 	fixture := directRouteFixture(corpus)
 	delete(fixture, "fixture/world_test.go")
@@ -239,7 +242,7 @@ func TestCensusDirectParticipantOrdinarySQL(t *testing.T) {
 	const entry = "20261130090200_ordinary_registration_admission.sql"
 	const custody = "20261130152100_cross_project_resource_reregistration.sql"
 	const runtimeOID = "20261130152200_ordinary_registration_runtime_oid.sql"
-	producers, count, err := check.CensusDirectProducers(fixture)
+	producers, count, err := census.Direct(fixture)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 	require.True(t, producers[directParticipantPackage])
@@ -270,7 +273,7 @@ func TestCensusDirectParticipantOrdinarySQL(t *testing.T) {
 			start := bytes.Index(original, section)
 			mutated := bytes.Replace(section, []byte(tc.old), []byte(tc.replacement), 1)
 			copy[rel] = bytes.Join([][]byte{original[:start], mutated, original[start+len(section):]}, nil)
-			producers, count, err := check.CensusDirectProducers(copy)
+			producers, count, err := census.Direct(copy)
 			require.NoError(t, err)
 			require.Zero(t, count)
 			require.Empty(t, producers)
@@ -279,6 +282,7 @@ func TestCensusDirectParticipantOrdinarySQL(t *testing.T) {
 }
 
 func TestCensusDirectProducerPreparedRowReferences(t *testing.T) {
+	var census check.ProducerSourceCache
 	const prepare = "internal/repo/kaname/pg/resource_registration_prepare.go"
 	fixture := directRouteFixture(directRouteCorpus(t))
 	requireDirectFixture(t, fixture)
@@ -307,7 +311,7 @@ func TestCensusDirectProducerPreparedRowReferences(t *testing.T) {
 				source = strings.Replace(source, "import (", "import (\n\t\"maps\"", 1)
 			}
 			copy[prepare] = []byte(source)
-			producers, count, err := check.CensusDirectProducers(copy)
+			producers, count, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, count)
@@ -321,6 +325,7 @@ func TestCensusDirectProducerPreparedRowReferences(t *testing.T) {
 }
 
 func TestCensusDirectProducerProductionEdges(t *testing.T) {
+	var census check.ProducerSourceCache
 	fixture := directRouteFixture(directRouteCorpus(t))
 	requireDirectFixture(t, fixture)
 	for _, tc := range []struct{ name, path, old, replacement string }{
@@ -342,7 +347,7 @@ func TestCensusDirectProducerProductionEdges(t *testing.T) {
 			body := string(copy[tc.path])
 			require.Contains(t, body, tc.old)
 			copy[tc.path] = []byte(strings.ReplaceAll(body, tc.old, tc.replacement))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			require.Zero(t, n)
 			require.Empty(t, got)
@@ -355,19 +360,19 @@ func TestCensusDirectProducerProductionEdges(t *testing.T) {
 			"app ", "iamapp ", "app.", "iamapp.", "world", "scene", "newWorld", "buildScene",
 			" reg ", " registrar ", ".reg ", ".registrar ", ".reg.", ".registrar.",
 		).Replace(string(copy["fixture/world_test.go"])))
-		got, n, err := check.CensusDirectProducers(copy)
+		got, n, err := census.Direct(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, n)
 		require.True(t, got["fixture/fixture"])
 	})
 	t.Run("RPC не получает разрешение от direct", func(t *testing.T) {
 		copy := maps.Clone(fixture)
-		direct, n, err := check.CensusDirectProducers(copy)
+		direct, n, err := census.Direct(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, n)
 		require.True(t, direct["fixture/fixture"])
 		delete(copy, check.CensusDirectProducerMigrationPath)
-		rpc, n, err := check.CensusRPCProducers(copy)
+		rpc, n, err := census.RPC(copy)
 		require.NoError(t, err)
 		require.Zero(t, n)
 		require.Empty(t, rpc)
@@ -385,6 +390,7 @@ func requireDirectFixture(t *testing.T, corpus map[string][]byte) {
 }
 
 func TestCensusDirectProducerDecisionConfiguration(t *testing.T) {
+	var census check.ProducerSourceCache
 	const uc = "internal/apps/kaname/api/internal_iam/register_resource.go"
 	const decisions = "internal/apps/kaname/api/internal_iam/resource_decision.go"
 	fixture := directRouteFixture(directRouteCorpus(t))
@@ -408,7 +414,7 @@ func TestCensusDirectProducerDecisionConfiguration(t *testing.T) {
 				require.Equal(t, 1, strings.Count(declaration, tc.old))
 				return strings.Replace(declaration, tc.old, tc.replacement, 1)
 			}))
-			got, count, err := check.CensusDirectProducers(copy)
+			got, count, err := census.Direct(copy)
 			require.NoError(t, err)
 			require.Zero(t, count)
 			require.Empty(t, got)
@@ -417,6 +423,7 @@ func TestCensusDirectProducerDecisionConfiguration(t *testing.T) {
 }
 
 func TestCensusDirectProducerTerminalBranches(t *testing.T) {
+	var census check.ProducerSourceCache
 	fixture := directRouteFixture(directRouteCorpus(t))
 	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
@@ -453,7 +460,7 @@ func TestCensusDirectProducerTerminalBranches(t *testing.T) {
 			source := string(copy["fixture/world_test.go"])
 			require.Equal(t, 1, strings.Count(source, tc.old))
 			copy["fixture/world_test.go"] = []byte(strings.Replace(source, tc.old, tc.replacement, 1))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, n)
@@ -467,6 +474,7 @@ func TestCensusDirectProducerTerminalBranches(t *testing.T) {
 }
 
 func TestCensusDirectProducerWriteIntent(t *testing.T) {
+	var census check.ProducerSourceCache
 	const uc = "internal/apps/kaname/api/internal_iam/register_resource.go"
 	const executor = "internal/repo/kaname/pg/resource_registration_executor.go"
 	const mirror = "internal/repo/kaname/pg/resource_mirror_emitter.go"
@@ -510,7 +518,7 @@ func TestCensusDirectProducerWriteIntent(t *testing.T) {
 				require.Equal(t, 1, strings.Count(declaration, tc.old), "одна целевая позиция production source")
 				return strings.Replace(declaration, tc.old, tc.replacement, 1)
 			}))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, n)
@@ -526,8 +534,9 @@ func TestCensusDirectProducerWriteIntent(t *testing.T) {
 // R3 проверяет не имя err, а свежий результат прямого вызова и его guard.
 // Все новые snippets используют допустимые Go bindings и типы.
 func TestCensusDirectProducerErrorBinding(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
-	actual, count, err := check.CensusDirectProducers(corpus)
+	actual, count, err := census.Direct(corpus)
 	require.NoError(t, err)
 	require.Positive(t, count)
 	require.True(t, actual[directParticipantPackage])
@@ -569,7 +578,7 @@ func TestCensusDirectProducerErrorBinding(t *testing.T) {
 			source := string(copy["fixture/world_test.go"])
 			require.Equal(t, 1, strings.Count(source, tc.old))
 			copy["fixture/world_test.go"] = []byte(strings.Replace(source, tc.old, tc.replacement, 1))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, n)
@@ -584,8 +593,9 @@ func TestCensusDirectProducerErrorBinding(t *testing.T) {
 
 // R3: comparison/continuation proof при единственном поддержанном write=true.
 func TestCensusDirectProducerBooleanContinuation(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
-	actual, count, err := check.CensusDirectProducers(corpus)
+	actual, count, err := census.Direct(corpus)
 	require.NoError(t, err)
 	require.Positive(t, count)
 	require.True(t, actual[directParticipantPackage])
@@ -630,7 +640,7 @@ func TestCensusDirectProducerBooleanContinuation(t *testing.T) {
 				require.Equal(t, 1, strings.Count(declaration, target))
 				return strings.Replace(declaration, target, strings.ReplaceAll(tc.prefix, "{return}", "{return \"\", false, false, nil}")+target, 1)
 			}))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, n)
@@ -646,8 +656,9 @@ func TestCensusDirectProducerBooleanContinuation(t *testing.T) {
 // Безопасность вычисления условия проверяется раньше bool folding. Closure
 // здесь намеренно не поддержана даже на short-circuited стороне выражения.
 func TestCensusDirectProducerConditionEvaluation(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
-	actual, count, err := check.CensusDirectProducers(corpus)
+	actual, count, err := census.Direct(corpus)
 	require.NoError(t, err)
 	require.Positive(t, count)
 	require.True(t, actual[directParticipantPackage])
@@ -696,7 +707,7 @@ func TestCensusDirectProducerConditionEvaluation(t *testing.T) {
 				// Тело не останавливает путь: отрицание относится именно к Cond.
 				return strings.Replace(declaration, target, "if "+tc.condition+" {_ = 0};"+target, 1)
 			}))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, n)

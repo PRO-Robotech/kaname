@@ -6,7 +6,6 @@ package check
 import (
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"path"
 	"strconv"
@@ -18,9 +17,17 @@ import (
 // Имена ниже — координаты проверяемого протокола, а не разрешение пакету:
 // каждый переход требует import identity, receiver и связанную переменную/поле.
 func CensusRPCProducers(corpus map[string][]byte) (map[string]bool, int, error) {
+	return censusRPCProducers(corpus, parseProducerSource)
+}
+
+func (c *ProducerSourceCache) RPC(corpus map[string][]byte) (map[string]bool, int, error) {
+	return censusRPCProducers(corpus, c.parse)
+}
+
+func censusRPCProducers(corpus map[string][]byte, parse func(string, []byte) (*ast.File, error)) (map[string]bool, int, error) {
 	files := map[string]*ast.File{}
 	for rel, src := range corpus {
-		file, err := parser.ParseFile(token.NewFileSet(), rel, src, parser.SkipObjectResolution)
+		file, err := parse(rel, src)
 		if err != nil {
 			return nil, 0, fmt.Errorf("разбор %s: %w", rel, err)
 		}
@@ -56,8 +63,32 @@ func CensusRPCProducers(corpus map[string][]byte) (map[string]bool, int, error) 
 			// Узкий admission: constructor обязан быть верхним оператором
 			// функции; имя имеет единственное объявление/запись во всём теле,
 			// включая вложенные блоки и closures. Неоднозначность краснит.
-			bindings := map[string]token.Pos{}
-			writes := routeLocalBindings(fn)
+			var bindings map[string]token.Pos
+			var writes map[string]int
+			for _, stmt := range fn.Body.List {
+				a, ok := stmt.(*ast.AssignStmt)
+				if !ok || a.Tok != token.DEFINE || len(a.Lhs) != 1 || len(a.Rhs) != 1 {
+					continue
+				}
+				id, ok := routeUnparen(a.Lhs[0]).(*ast.Ident)
+				if !ok {
+					continue
+				}
+				call, ok := routeUnparen(a.Rhs[0]).(*ast.CallExpr)
+				if !ok || !routeImportedCall(file, call, api, "NewInternalIAMServiceClient") {
+					continue
+				}
+				if writes == nil {
+					writes = routeLocalBindings(fn)
+					bindings = map[string]token.Pos{}
+				}
+				if writes[id.Name] == 1 {
+					bindings[id.Name] = a.End()
+				}
+			}
+			if len(bindings) == 0 {
+				continue
+			}
 			visitBody := func(visit func(ast.Node)) {
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
 					if _, closure := n.(*ast.FuncLit); closure {
@@ -68,20 +99,6 @@ func CensusRPCProducers(corpus map[string][]byte) (map[string]bool, int, error) 
 					}
 					return true
 				})
-			}
-			for _, stmt := range fn.Body.List {
-				a, ok := stmt.(*ast.AssignStmt)
-				if !ok || a.Tok != token.DEFINE || len(a.Lhs) != 1 || len(a.Rhs) != 1 {
-					continue
-				}
-				id, ok := routeUnparen(a.Lhs[0]).(*ast.Ident)
-				if !ok || writes[id.Name] != 1 {
-					continue
-				}
-				call, ok := routeUnparen(a.Rhs[0]).(*ast.CallExpr)
-				if ok && routeImportedCall(file, call, api, "NewInternalIAMServiceClient") {
-					bindings[id.Name] = a.End()
-				}
 			}
 
 			visitBody(func(n ast.Node) {

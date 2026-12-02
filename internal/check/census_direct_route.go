@@ -4,6 +4,7 @@
 package check
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"go/ast"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/PRO-Robotech/kaname/internal/migrations"
@@ -38,13 +40,52 @@ const CensusDirectProducerMigrationPath = "internal/migrations/" + migrations.Re
 // world/поля, неоднозначное имя и перезапись снимают доказательство. Это не
 // общий анализ потока и не замена независимого доказательства RPC-пути.
 func CensusDirectProducers(corpus map[string][]byte) (map[string]bool, int, error) {
+	return censusDirectProducers(corpus, parseProducerSource)
+}
+
+// ProducerSourceCache reuses immutable syntax trees across variants of a
+// corpus. Each call rebuilds the package index from the supplied file names
+// and evaluates the proof again. Its zero value is ready for one caller.
+type ProducerSourceCache struct {
+	files map[string]producerSource
+}
+
+type producerSource struct {
+	body []byte
+	file *ast.File
+}
+
+func (c *ProducerSourceCache) Direct(corpus map[string][]byte) (map[string]bool, int, error) {
+	return censusDirectProducers(corpus, c.parse)
+}
+
+func (c *ProducerSourceCache) parse(name string, body []byte) (*ast.File, error) {
+	if source, ok := c.files[name]; ok && bytes.Equal(source.body, body) {
+		return source.file, nil
+	}
+	file, err := parseProducerSource(name, body)
+	if err != nil {
+		return nil, err
+	}
+	if c.files == nil {
+		c.files = make(map[string]producerSource)
+	}
+	c.files[name] = producerSource{body: bytes.Clone(body), file: file}
+	return file, nil
+}
+
+func parseProducerSource(name string, body []byte) (*ast.File, error) {
+	return parser.ParseFile(token.NewFileSet(), name, body, parser.SkipObjectResolution)
+}
+
+func censusDirectProducers(corpus map[string][]byte, parse func(string, []byte) (*ast.File, error)) (map[string]bool, int, error) {
 	files := map[string]*ast.File{}
 	packages := map[string]map[string]*ast.File{}
 	for rel, body := range corpus {
 		if rel == CensusDirectProducerMigrationPath {
 			continue
 		}
-		f, err := parser.ParseFile(token.NewFileSet(), rel, body, parser.SkipObjectResolution)
+		f, err := parse(rel, body)
 		if err != nil {
 			return nil, 0, fmt.Errorf("разбор direct producer %s: %w", rel, err)
 		}
@@ -66,7 +107,9 @@ func CensusDirectProducers(corpus map[string][]byte) (map[string]bool, int, erro
 	if !directProductionProof(files, uc, adapter) {
 		return result, 0, nil
 	}
-	ordinary := directOrdinaryRegistrationProof(files, corpus[CensusDirectProducerMigrationPath])
+	ordinary := sync.OnceValue(func() bool {
+		return directOrdinaryRegistrationProof(files, corpus[CensusDirectProducerMigrationPath])
+	})
 	count := 0
 	for key, pkg := range packages {
 		booleanBindingsSafe := true
@@ -76,7 +119,7 @@ func CensusDirectProducers(corpus map[string][]byte) (map[string]bool, int, erro
 		if !booleanBindingsSafe {
 			continue
 		}
-		if ordinary && directParticipantFixtureProof(files, pkg) {
+		if directParticipantFixtureProof(files, pkg) && ordinary() {
 			result[key] = true
 			count++
 		}
@@ -1346,7 +1389,7 @@ func directSetupDeclaration(files, pkg map[string]*ast.File, file *ast.File, cal
 	if id, ok := routeUnparen(call.Fun).(*ast.Ident); ok {
 		var found *ast.FuncDecl
 		for _, f := range pkg {
-			if !directPredeclaredNameUnshadowed(f, "error") {
+			if !directPredeclaredNamesUnshadowed(f, "error") {
 				return nil, false
 			}
 			if fn := routeFunction(f, id.Name); fn != nil {
@@ -1374,7 +1417,7 @@ func directSetupDeclaration(files, pkg map[string]*ast.File, file *ast.File, cal
 		var found *ast.FuncDecl
 		for rel, f := range files {
 			if path.Dir(rel) == strings.TrimPrefix(imported, module) && !strings.HasSuffix(rel, "_test.go") {
-				if !directPredeclaredNameUnshadowed(f, "error") {
+				if !directPredeclaredNamesUnshadowed(f, "error") {
 					return nil, false
 				}
 				if fn := routeFunction(f, sel.Sel.Name); fn != nil {
@@ -1607,30 +1650,33 @@ func directProductionPrefix(stmt ast.Stmt, truth string) bool {
 // true/false обозначают предобъявленные константы только при отсутствии
 // локальной или пакетной подмены. Неизвестное связывание не вычисляем.
 func directBooleanLiteralsUnshadowed(file *ast.File) bool {
-	return directPredeclaredNameUnshadowed(file, "true") && directPredeclaredNameUnshadowed(file, "false") && directPredeclaredNameUnshadowed(file, "nil")
+	return directPredeclaredNamesUnshadowed(file, "true", "false", "nil")
 }
 
-func directPredeclaredNameUnshadowed(file *ast.File, name string) bool {
-	if !routeAliasUnshadowed(file, name) {
-		return false
-	}
+func directPredeclaredNamesUnshadowed(file *ast.File, names ...string) bool {
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
-			if d.Recv == nil && d.Name.Name == name {
+			if d.Recv == nil && slices.Contains(names, d.Name.Name) {
 				return false
+			}
+			bindings := routeLocalBindings(d)
+			for _, name := range names {
+				if bindings[name] != 0 {
+					return false
+				}
 			}
 		case *ast.GenDecl:
 			for _, spec := range d.Specs {
 				switch s := spec.(type) {
 				case *ast.ValueSpec:
 					for _, id := range s.Names {
-						if id.Name == name {
+						if slices.Contains(names, id.Name) {
 							return false
 						}
 					}
 				case *ast.TypeSpec:
-					if s.Name.Name == name {
+					if slices.Contains(names, s.Name.Name) {
 						return false
 					}
 				}

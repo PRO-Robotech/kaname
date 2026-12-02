@@ -83,13 +83,21 @@ var childAuthorityOwnerDirs = []string{"cmd/kaname", "internal/apps/kaname/api/c
 // сами по себе не дают свидетельства. Проверяются сохранённые аргументы
 // конструкторов, конкретный FULL binding и обязательный вопрос до capture.
 func CensusChildRegistrationQuestionProof(corpus map[string][]byte) (string, error) {
+	return censusChildRegistrationQuestionProof(corpus, parseProducerSource)
+}
+
+func (c *ProducerSourceCache) ChildRegistration(corpus map[string][]byte) (string, error) {
+	return censusChildRegistrationQuestionProof(corpus, c.parse)
+}
+
+func censusChildRegistrationQuestionProof(corpus map[string][]byte, parse func(string, []byte) (*ast.File, error)) (string, error) {
 	files := make(map[string]*ast.File, len(childAuthorityFiles))
 	for _, name := range childAuthorityFiles {
 		body, ok := corpus[name]
 		if !ok {
 			return "", fmt.Errorf("нет исходника child authority: %s", name)
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), name, body, parser.SkipObjectResolution)
+		file, err := parse(name, body)
 		if err != nil {
 			return "", fmt.Errorf("разбор child authority %s: %w", name, err)
 		}
@@ -100,7 +108,7 @@ func CensusChildRegistrationQuestionProof(corpus map[string][]byte) (string, err
 			if filepath.ToSlash(filepath.Dir(name)) != dir || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || files[name] != nil {
 				continue
 			}
-			f, err := parser.ParseFile(token.NewFileSet(), name, body, parser.SkipObjectResolution)
+			f, err := parse(name, body)
 			if err != nil {
 				return "", err
 			}
