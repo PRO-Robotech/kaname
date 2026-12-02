@@ -118,9 +118,8 @@ type CreateAccessBindingUseCase struct {
 	// requireGrantAuthority
 	// resolves delegated-admin grant-authority (Path 2 — FGA `admin`/
 	// `system_admin` on the scope object) through this client. Do not drop it.
-	relations                  clients.RelationStore
-	reconciler                 SelectorReconciler // γ — optional, nil-safe
-	bindingMembershipViaOutbox bool
+	relations  clients.RelationStore
+	reconciler SelectorReconciler // γ — optional, nil-safe
 	// keys — какие объекты цели зарегистрированы на приёме (kaname#963, Р8).
 	keys shared.RegisteredKeys
 	// delegated — делегированный путь права выдавать (kaname#986, Р2); nil —
@@ -619,11 +618,10 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 }
 
 func (u *CreateAccessBindingUseCase) afterCreatedBinding(ctx context.Context, created domain.AccessBinding, role domain.Role) {
-	// Legacy routing has an additive forward path. Under signed routing both
-	// forward and ordinary membership passes compute the same staged diff, so
-	// the worker processes it from the outbox event committed with the binding.
-	// The detached object pass still shortens the visibility window for Get.
-	needsForward := !u.bindingMembershipViaOutbox && len(role.Rules.MaterializingSelectors()) > 0
+	// Start the new grant's materialization promptly even while the worker is
+	// draining older events. The co-committed event gives the worker a durable
+	// retry and both passes remain detached from Operation.done.
+	needsForward := len(role.Rules.MaterializingSelectors()) > 0
 	bindingID := created.ID
 	shared.GoPostCommit(ctx, u.logger, "access_binding create materialization", func(ctx context.Context) {
 		if needsForward && u.reconciler != nil {
@@ -634,7 +632,6 @@ func (u *CreateAccessBindingUseCase) afterCreatedBinding(ctx context.Context, cr
 		}
 		u.reconcileNewBindingObject(ctx, bindingID)
 	})
-
 }
 
 // reconcileNewBindingObject is the create-path's SECOND post-commit materialization

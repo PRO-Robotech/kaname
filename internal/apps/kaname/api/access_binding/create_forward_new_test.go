@@ -155,24 +155,24 @@ func TestCreateAccessBinding_ObjectPass_UsesProvenNewEntryPoint(t *testing.T) {
 			"— it is the async at-least-once backstop")
 }
 
-func TestCreatedBindingMembershipForwardOnlyForLegacy(t *testing.T) {
+func TestCreatedBindingMembershipForward(t *testing.T) {
 	const id = domain.AccessBindingID("acb-new-binding")
 	const objectForward = "object_forward_new:iam.accessBinding:" + string(id)
-	role := domain.Role{Rules: domain.Rules{{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"get"}}}}
-	require.NotEmpty(t, role.Rules.MaterializingSelectors())
+	const bindingForward = "binding_forward:" + string(id)
 
-	t.Run("legacy forward and object", func(t *testing.T) {
-		rec := &recordingReconciler{}
-		create := (&CreateAccessBindingUseCase{}).WithReconciler(rec)
-		create.afterCreatedBinding(t.Context(), domain.AccessBinding{ID: id}, role)
-		require.Equal(t, []string{"binding_forward:" + string(id), objectForward}, rec.awaitTrace(objectForward, 2*time.Second))
-	})
-	t.Run("signed worker owns membership", func(t *testing.T) {
-		rec := &recordingReconciler{}
-		create := (&CreateAccessBindingUseCase{}).WithReconciler(rec)
-		h := NewHandler(create, nil, nil, nil, nil, nil, nil)
-		h.ReconcileCreatedBindingMembershipViaOutbox()
-		create.afterCreatedBinding(t.Context(), domain.AccessBinding{ID: id}, role)
-		require.Equal(t, []string{objectForward}, rec.awaitTrace(objectForward, 2*time.Second))
-	})
+	for _, tc := range []struct {
+		name string
+		role domain.Role
+		want []string
+	}{
+		{"materializing rule", domain.Role{Rules: domain.Rules{{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"get"}}}}, []string{bindingForward, objectForward}},
+		{"permissions only", domain.Role{Permissions: domain.Permissions{"iam.access_bindings.get"}}, []string{objectForward}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recordingReconciler{}
+			create := NewCreateAccessBindingUseCase(nil, nil, catalogfixture.Source()).WithReconciler(rec)
+			create.afterCreatedBinding(t.Context(), domain.AccessBinding{ID: id}, tc.role)
+			require.Equal(t, tc.want, rec.awaitTrace(objectForward, 2*time.Second))
+		})
+	}
 }

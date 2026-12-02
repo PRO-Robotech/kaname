@@ -2440,7 +2440,6 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if err := wireBackgroundAuthorityParticipants(reconcileEngine, bindingStageParticipant, resourceObjectParticipant, groupObjectParticipant); err != nil {
 			return startupFailureAt(err)
 		}
-		svcs.accessBindingHandler.ReconcileCreatedBindingMembershipViaOutbox()
 	}
 	if resourceParticipant != nil {
 		if err := svcs.wireGen1RoleOrBindingGenerationWorker(reconcileEngine); err != nil {
