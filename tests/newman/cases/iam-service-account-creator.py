@@ -7,14 +7,17 @@ Source: docs/engineering/acceptance/service-account-creation-is-its-own-right.md
 Techniques: decision table, positive controls, one-fact scope/target twins.
 Ordered world: E1 grants; E2 lifecycle; E3 admin controls; E4/E5 denies.
 Seed: saCreatorId/jwtSaCreator (client_credentials, separate account, no grant),
-accountAId/accountBId, jwtAccountAdminA, svaAId. Scenario cleanup is in this
-collection; namespace teardown covers interrupted runs and seed resources.
+ceremonyAccountId/jwtHumanCeremonyStepUp (a personal account and its owner),
+and accountBId. The foreign service account is created in the personal account,
+so the key refusal varies the creator while holding the account fixed.
+Scenario cleanup is in this collection; namespace teardown covers interruption.
 Live response probe and RED/GREEN evidence require an assigned own stand.
 """
 HOME = "kaname"
 CASES = []
 CREATOR = "jwtSaCreator"
-ADMIN = "jwtAccountAdminA"
+ADMIN = "jwtHumanCeremonyStepUp"
+TARGET_ACCOUNT = "{{ceremonyAccountId}}"
 KEY_BODY = {"credentialKind": "CREDENTIAL_KIND_SECRET", "ttlSeconds": 3600}
 
 
@@ -60,16 +63,20 @@ CASES.append(Case(
                           "pm.test('one built-in creator role', () => pm.expect(roles.length).to.eql(1));",
                           "pm.environment.unset('sacRoleId');",
                           "if (roles.length === 1) pm.environment.set('sacRoleId', roles[0].id);"]),
+        # A foreign account in the same scope makes E4 differ only in creator.
+        *mutation("seed-foreign-sa", "POST", "/iam/v1/serviceAccounts",
+                  {"accountId": TARGET_ACCOUNT, "name": "foreign-{{runId}}"},
+                  capture=("id", "sacForeignId")),
         *mutation("grant-creator", "POST", "/iam/v1/accessBindings", {
             "subjectType": "service_account", "subjectId": "{{saCreatorId}}",
-            "roleId": "{{sacRoleId}}", "scopeType": "iam.account", "scopeId": "{{accountAId}}",
+            "roleId": "{{sacRoleId}}", "scopeType": "iam.account", "scopeId": TARGET_ACCOUNT,
             "target": {"allInScope": {}}}, capture=("id", "sacBindingId")),
     ]))
 CASES.append(Case(
     id="IAM-SAC-CR-CRUD-E2", title="SAC-E2: creator creates SA, issues/revokes key, deletes own SA",
     classes=["CRUD", "AUTHZ"], priority="P0", steps=[
         *mutation("create-own-sa", "POST", "/iam/v1/serviceAccounts",
-                  {"accountId": "{{accountAId}}", "name": "cr-{{runId}}"}, CREATOR,
+                  {"accountId": TARGET_ACCOUNT, "name": "cr-{{runId}}"}, CREATOR,
                   ("id", "sacOwnId"), first=True),
         *mutation("issue-own-key", "POST", "/iam/v1/serviceAccounts/{{sacOwnId}}/keys",
                   KEY_BODY, CREATOR, ("keyId", "sacKeyId"), first=True),
@@ -82,7 +89,7 @@ for resource, prefix, var, extra in (
     ("groups", "g", "sacGroupId", {}),
     ("roles", "r", "sacCustomRoleId", {"rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}]}),
 ):
-    body = {"accountId": "{{accountAId}}",
+    body = {"accountId": TARGET_ACCOUNT,
             "name": prefix + ("" if resource == "roles" else "-") + "{{runId}}", **extra}
     path = "/iam/v1/" + resource
     _controls.extend([
@@ -96,7 +103,7 @@ CASES.append(Case(
 CASES.append(Case(
     id="IAM-SAC-KEY-AUTHZ-E4", title="SAC-E4: foreign SA key denied (positive twin E2)",
     classes=["AUTHZ", "NEG"], priority="P0", steps=[
-        denied("foreign-sa-key-denied", "/iam/v1/serviceAccounts/{{svaAId}}/keys", KEY_BODY),
+        denied("foreign-sa-key-denied", "/iam/v1/serviceAccounts/{{sacForeignId}}/keys", KEY_BODY),
     ]))
 CASES.append(Case(
     id="IAM-SAC-CR-AUTHZ-E5", title="SAC-E5: foreign account create denied (positive twin E2)",
@@ -104,5 +111,6 @@ CASES.append(Case(
         denied("foreign-account-denied", "/iam/v1/serviceAccounts",
                {"accountId": "{{accountBId}}", "name": "cr-{{runId}}"}),
         *mutation("cleanup-creator-binding", "DELETE", "/iam/v1/accessBindings/{{sacBindingId}}"),
+        *mutation("cleanup-foreign-sa", "DELETE", "/iam/v1/serviceAccounts/{{sacForeignId}}"),
     ]))
 CASES = address_own_front(CASES, "SAC-E1…E5 assert the service's own public REST front")
