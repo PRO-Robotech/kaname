@@ -784,10 +784,6 @@ listeners_report() {
 }
 
 down() {
-  if [ -f "$RUNDIR/kaname.pid" ]; then
-    kill "$(cat "$RUNDIR/kaname.pid")" 2>/dev/null
-    rm -f "$RUNDIR/kaname.pid"
-  fi
   if [ -f "$RUNDIR/mailbox.pid" ]; then
     kill "$(cat "$RUNDIR/mailbox.pid")" 2>/dev/null
     rm -f "$RUNDIR/mailbox.pid"
@@ -795,6 +791,8 @@ down() {
   # `-v` снимает анонимные тома контейнеров вместе с ними: без него каждый
   # подъём-снос оставлял том базы сиротой (kaname#710, ось 8 самопроверки).
   # Снимаем только доказанные контейнеры этой посадки, по неизменяемому ID.
+  # PID службы хранит клиента docker run --rm. Сигнал клиенту запускает
+  # автоудаление наперегонки с проверенным rm. Клиент завершится сам после rm.
   # Ошибка клиента или неизвестный остаток — не доказательство чистоты.
   python3 - "$SERVICE_NAME" "$PG_NAME" "$PKI" "$BIN" "$RUNDIR" <<'PY_CLEAN'
 import json, pathlib, re, subprocess, sys
@@ -844,6 +842,7 @@ except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError)
 PY_CLEAN
   local rc=$?
   [ "$rc" -eq 0 ] || return "$rc"
+  rm -f -- "$RUNDIR/kaname.pid" || return $?
   say "стенд снесён"
 }
 
@@ -2785,6 +2784,7 @@ EOF
 import hashlib, json, os, pathlib, sys, time
 root = pathlib.Path(os.environ['SELFTEST_VOL_DIR']); live = root / 'live'; live.mkdir(exist_ok=True)
 args = sys.argv[1:]; cmd = args.pop(0); mode = os.environ.get('SELFTEST_CLEAN_MODE', '')
+attached = os.environ.get('SELFTEST_ATTACHED_NAME')
 cid = lambda name: hashlib.sha256(name.encode()).hexdigest()
 if cmd == 'run':
     if '--rm' not in args and '--name' in args:
@@ -2804,6 +2804,9 @@ elif cmd == 'inspect':
         pki = os.environ['SELFTEST_PKI']
         mounts = [{'Type': 'bind', 'Source': pki + '/pg.' + ext,
                    'Destination': '/tls/server.' + ext} for ext in ('crt', 'key')]
+        if p.name == attached:
+            mounts = [{'Type': 'bind', 'Source': path, 'Destination': path}
+                      for path in (pki, os.environ['SELFTEST_BIN'])]
         if mode == 'foreign': mounts = []
         rows.append({'Id': cid(p.name), 'Name': '/' + p.name,
                      'Mounts': mounts + [{'Type': 'volume', 'Name': p.read_text()}]})
@@ -2813,6 +2816,11 @@ elif cmd == 'rm':
     for p in list(live.iterdir()):
         if p.name not in args and cid(p.name) not in args: continue
         if mode == 'container-left': continue
+        if p.name == attached and (root / 'attach-signalled').exists():
+            # The daemon wins the auto-remove race after inventory but before rm.
+            (root / p.read_text()).unlink(missing_ok=True)
+            p.unlink()
+            sys.exit(1)
         if any(a.startswith('-') and 'v' in a for a in args):
             (root / p.read_text()).unlink(missing_ok=True)
         p.unlink()
@@ -2956,15 +2964,37 @@ EOF
           PKI="$TMP/cleanup-pki"; RUNDIR="$TMP/cleanup-run"; mkdir -p "$PKI" "$RUNDIR"
           export SELFTEST_PKI="$PKI"
           start_pg >/dev/null 2>&1 || return $?
+          if [ "$1" = attached-race ]; then
+              BIN="$TMP/cleanup-bin"; mkdir -p "$BIN"
+              export SELFTEST_BIN="$BIN" SELFTEST_ATTACHED_NAME="$SERVICE_NAME"
+              touch "$SELFTEST_VOL_DIR/vol-attached"
+              printf '%s' vol-attached > "$SELFTEST_VOL_DIR/live/$SERVICE_NAME"
+              "$PY" -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' \
+                  "$SERVICE_NAME" > "$RUNDIR/kaname.cid"
+              local attach_pid=70001
+              printf '%s\n' "$attach_pid" > "$RUNDIR/kaname.pid"
+              kill() {
+                  if [ "$1" = "$attach_pid" ]; then
+                      touch "$SELFTEST_VOL_DIR/attach-signalled"
+                  else
+                      builtin kill "$@"
+                  fi
+              }
+          fi
           local down_rc=0
           SELFTEST_CLEAN_MODE="$1" down >"$SELFTEST_VOL_DIR/cleanup-output" 2>&1 || down_rc=$?
           cat "$SELFTEST_VOL_DIR/cleanup-output"
           echo "down actual RC: $down_rc"
+          if [ "$1" = attached-race ]; then
+              [ ! -e "$RUNDIR/kaname.pid" ] && echo "Docker client PID file discarded"
+              [ ! -e "$SELFTEST_VOL_DIR/attach-signalled" ] || echo "Docker client received early signal"
+          fi
           n=$(find "$SELFTEST_VOL_DIR" -maxdepth 1 -name 'vol-*' -type f | wc -l)
           echo "томов-сирот после сноса: $n"
           return "$down_rc" )
     }
     world_cleanup_success() { cleanup_world ''; }
+    world_cleanup_attached_client() { cleanup_world attached-race; }
     world_cleanup_rm_error() { cleanup_world rm-error; }
     world_cleanup_container_left() { cleanup_world container-left; }
     world_cleanup_census_error() { cleanup_world census-error; }
@@ -3462,6 +3492,7 @@ EOF
     assert 0  "(−) up → up → down: томов-сирот 0"                      world_vol_reup_down "томов-сирот после сноса: 0" "-" "томов-сирот после сноса: 1"
 
     assert 0 "(−) cleanup: lawful success" world_cleanup_success "down actual RC: 0" "стенд снесён" "снос не подтверждён"
+    assert 0 "(−) cleanup: attached Docker client exits after rm" world_cleanup_attached_client "Docker client PID file discarded" "томов-сирот после сноса: 0" "Docker client received early signal"
     assert 1 "(+) cleanup: docker rm отказал" world_cleanup_rm_error "down actual RC: 1" "томов-сирот после сноса: 1" "стенд снесён"
     assert 1 "(+) cleanup: rm сообщил успех, контейнер остался" world_cleanup_container_left "down actual RC: 1" "томов-сирот после сноса: 1" "стенд снесён"
     assert 1 "(+) cleanup: начальная перепись недоступна" world_cleanup_census_error "down actual RC: 1" "томов-сирот после сноса: 1" "стенд снесён"
