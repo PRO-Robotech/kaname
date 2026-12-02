@@ -258,6 +258,7 @@ migration_shards = (2, 12, 16)
 ab_named_rights_shard = 1
 ab_clock_plans_and_creator_shard = 13
 migrator_cli_tail_shard, migrator_cli_history_shard = 10, 14
+pg_remainder_shard = 7
 pg_long_tail_shard = 11
 pg_additional_shard = 15
 ab_fb21_shard = 17
@@ -975,7 +976,7 @@ parts = {
     4: (ab, "skip", ab_union, 1150),
     5: (pg, "run", pattern(pg_heavy), 1300),
     6: (pg, "run", pattern(pg_expiry), 1250),
-    7: (pg, "skip", pg_union, 1200),
+    pg_remainder_shard: (pg, "skip", pg_union, 1200),
     migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, 300),
     pg_long_tail_shard: (pg, "run", pattern(pg_long_tail), 1205),
     12: (migration, "skip", migration_union, 900),
@@ -1007,6 +1008,17 @@ for package in sorted(set(selected) - partitioned, key=lambda p: (-weights.get(p
     weight = weights.get(package, default_weight)
     owners.append((index, weight, package))
     loads[index] += weight
+# CI 46947665044: обычные пакеты заняли 254 с до дополнения PG. Оно
+# прошло 1958 TOP без отказов, пока задание не прервал общий предел.
+# Шарды 1 и 12 уже запускают обычные пакеты. Переносим только соседей
+# дополнения после LPT, сохраняя владельцев остальных пакетов.
+for position, (index, weight, package) in enumerate(owners):
+    if index != pg_remainder_shard:
+        continue
+    recipient = min((0, pg_long_tail_shard), key=lambda i: (loads[i], i))
+    owners[position] = (recipient, weight, package)
+    loads[index] -= weight
+    loads[recipient] += weight
 rows = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 rows += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
 migration_history_unit = (ab_named_rights_shard, migration, "run", migration_history_filter)
@@ -1045,6 +1057,10 @@ if [row for row in rows if row[0] == pg_additional_shard] != [
     (pg_additional_shard, pg, "run", pg_additional_filter),
 ]:
     raise SystemExit("дополнительный шард PG требует точную часть PG")
+if [row for row in rows if row[0] == pg_remainder_shard] != [
+    (pg_remainder_shard, pg, "skip", pg_union),
+]:
+    raise SystemExit("шард дополнения PG выполняет только полный хвост PG")
 if [row for row in rows if row[0] == ab_named_rights_shard] != [
     (ab_named_rights_shard, ab, "run", ab_named_rights_filter),
     migration_history_unit,

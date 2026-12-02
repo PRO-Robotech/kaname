@@ -473,6 +473,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			fields := strings.Split(row, "\t")
 			require.Len(t, fields, 3)
 			require.NotEqual(t, strconv.Itoa(shardFB21Index), fields[0], "шард FB21 не получает владельцев пакетов")
+			require.NotEqual(t, "7", fields[0], "дополнение PG не получает соседние пакеты")
 			owners[fields[2]]++
 		}
 		require.Len(t, owners, 14)
@@ -573,6 +574,10 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 		}
 		if shard < 8 || shard >= 10 {
 			raw := shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d.json", shard))
+			if shard == 7 {
+				require.Len(t, o.calls, 1, "дополнение PG исполняется одним вызовом")
+				require.Equal(t, shardPG, o.calls[0][len(o.calls[0])-1])
+			}
 			if shard == shardFB21Index {
 				require.Len(t, o.calls, 2, "FB21 и план фильтра PG исполняются отдельно")
 				require.Contains(t, raw, fb21)
@@ -713,6 +718,7 @@ func TestRunIntegrationShardsMatrixPlanRejectsLostDuplicateAndForeignUnits(t *te
 		"rows[0] = (rows[0][0], rows[0][1], 'skip', '^(TestFutureAfterSplit)$')",
 		"parts[12] = (migration, 'skip', '^(TestFutureAfterSplit)$', 900)\nrows = [(s, p, m, parts[12][2] if s == 12 else r) for s, p, m, r in rows]",
 		"owners = [(12 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(12 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
+		"owners = [(7 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(7 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(13 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(13 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(14 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(14 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(15 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(15 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
