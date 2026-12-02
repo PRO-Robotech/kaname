@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -125,10 +127,10 @@ func rid09PrimaryValue[T any](t *testing.T, r rid09PrimaryRow, key string) T {
 }
 func rid09PrimaryRows(t *testing.T, ctx context.Context, tx pgx.Tx, table string) []rid09PrimaryRow {
 	t.Helper()
-	return rid09PrimaryJSONRows(t, ctx, tx, "SELECT to_jsonb(r) FROM "+pgx.Identifier{"kaname", table}.Sanitize()+" r ORDER BY to_jsonb(r)::text")
+	return rid09PrimaryJSONRows(t, ctx, tx, table, "SELECT to_jsonb(r) FROM "+pgx.Identifier{"kaname", table}.Sanitize()+" r ORDER BY to_jsonb(r)::text")
 }
 
-func rid09PrimaryJSONRows(t *testing.T, ctx context.Context, tx pgx.Tx, query string) []rid09PrimaryRow {
+func rid09PrimaryJSONRows(t *testing.T, ctx context.Context, tx pgx.Tx, table, query string) []rid09PrimaryRow {
 	t.Helper()
 	rows, err := tx.Query(ctx, query)
 	require.NoError(t, err)
@@ -141,8 +143,55 @@ func rid09PrimaryJSONRows(t *testing.T, ctx context.Context, tx pgx.Tx, query st
 		require.NoError(t, json.Unmarshal(raw, &r))
 		out = append(out, r)
 	}
-	require.NoError(t, rows.Err())
+	rid09RequirePrimaryRowsComplete(t, table, rows)
 	return out
+}
+
+func rid09RequirePrimaryRowsComplete(t *testing.T, table string, rows pgx.Rows) {
+	t.Helper()
+	rowsErr := rows.Err()
+	if rowsErr != nil {
+		rid09LogPrimaryRowsFailure(t, table, rowsErr)
+	}
+	require.NoError(t, rowsErr, "primary row iteration")
+}
+
+// Keep the source of the bounded diagnostic at this Logf, including in helper callers.
+func rid09LogPrimaryRowsFailure(t *testing.T, table string, err error) {
+	switch table {
+	case "access_binding_emitted_tuples", "access_binding_subjects", "access_binding_target_members",
+		"access_bindings", "account_admission_rate_limits", "accounts", "catalog_module",
+		"catalog_resource", "catalog_verb", "cluster_admin_grants", "fga_outbox", "grant_delegations",
+		"group_members", "groups", "memberships", "operations", "public_read_publication",
+		"relation_fact", "resource_journal", "resource_mirror", "resource_parent_edge",
+		"resource_reconcile_outbox", "role_grant_orphan", "role_rule_ref", "role_rule_selectors",
+		"role_selector_prune", "role_selector_verbs_pending", "role_verb", "roles",
+		"service_account_oauth_clients", "service_accounts", "subject_change_outbox", "users":
+	default:
+		table = "other"
+	}
+	t.Logf("RID05_PRIMARY_ROWS_FAILURE relation=%s class=%s", table, rid09PrimaryRowsFailureClass(err))
+}
+
+func rid09PrimaryRowsFailureClass(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case pgconn.Timeout(err):
+		return "timeout"
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "40001", "40P01", "55P03", "57014":
+			return pgErr.Code
+		default:
+			return "database"
+		}
+	}
+	return "other"
 }
 func rid09PrimaryJSON(t *testing.T, m proto.Message) map[string]any {
 	t.Helper()

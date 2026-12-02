@@ -777,6 +777,63 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                 self.assertEqual(result["firstFailureSite"]["test"], sibling)
                 self.assertNotIn("operationFailure", result)
 
+    def test_rid05_primary_rows_failure_is_bounded_to_the_first_matching_failed_leaf(self):
+        h = self.hosted
+        marker, source = h.RID05_PRIMARY_ROWS_MARKER, h.RID05_PRIMARY_ROWS_SOURCE
+        lines = (h.ROOT / source).read_text().splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip().startswith(f't.Logf("{marker} '))
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if line.strip() == 'require.NoError(t, rowsErr, "primary row iteration")')
+        suite = "registry-installation-rid05"
+        case = "active_delegate_reference_blocks_Delete;_revoke-only_twin_permits_Delete/S2"
+
+        def line(relation, category):
+            return f"    {Path(source).name}:{producer}: {marker} relation={relation} class={category}\n"
+
+        def diagnose(output, **changes):
+            return self.diagnose_role_markers(
+                suite, output, **{"trace": source, "trace_line": assertion, "case": case, **changes})
+
+        good = line("role_verb", "57014")
+        self.assertEqual(diagnose([good])["primaryRowsFailure"],
+                         {"relation": "role_verb", "stage": "rows", "class": "database", "sqlstate": "57014"})
+        self.assertEqual(diagnose([line("access_binding_target_members", "deadline")])["primaryRowsFailure"],
+                         {"relation": "access_binding_target_members", "stage": "rows", "class": "deadline"})
+        for output, changes in (
+                ([good, good], {}),
+                ([good.replace(Path(source).name, "untrusted.go")], {}),
+                ([good.replace(f":{producer}:", f":{producer + 1}:")], {}),
+                ([good], {"trace_line": assertion + 1}),
+                ([good], {"case": case + "/unit-secret"}),
+                ([good], {"selected_predicates": frozenset()}),
+                ([good], {"end": "pass"}),
+                ([good], {"active": False}),
+                ([good], {"suffix": "invalid-json"}),
+                ([good.rstrip() + " id=unit-secret\n"], {}),
+                ([line("unit-secret", "57014")], {}),
+                ([line("role_verb", "23505")], {}),
+                ([line("role_verb", "unit-secret")], {})):
+            with self.subTest(output=output, changes=changes):
+                result = diagnose(output, **changes)
+                self.assertNotIn("primaryRowsFailure", result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
+        root, predicates, _ = h.CASES[suite]
+        first = root + "/" + case.removesuffix("S2") + "S1"
+        second = root + "/" + case
+        rows = [{"Action": "run", "Test": root}, {"Action": "run", "Test": first},
+                {"Action": "fail", "Test": first}, {"Action": "run", "Test": second},
+                {"Action": "output", "Test": second, "Output": good},
+                {"Action": "output", "Test": second, "Output": f"    Error Trace: {h.ROOT / source}:{assertion}\n"},
+                {"Action": "fail", "Test": second}]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows))
+            result = h.test_diagnostics(path, root, predicates)
+            self.assertEqual(result["firstFailureSite"]["test"], first)
+            self.assertNotIn("primaryRowsFailure", result)
+
     def test_non_red_or_inactive_or_unrecognized_markers_are_omitted(self):
         variants = ({"end": "pass"}, {"end": "skip"}, {"before_run": True},
                     {"after_end": True}, {"root_run": False}, {"assertion": False},

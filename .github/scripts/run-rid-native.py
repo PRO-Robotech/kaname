@@ -47,6 +47,19 @@ RID03_ANONYMOUS_REGISTRATION_MARKER = "RID03_ANONYMOUS_REGISTRATION"
 RID_LIFECYCLE_OPERATION_FAILURE_MARKER = "RID_LIFECYCLE_OPERATION_FAILURE"
 RID_LIFECYCLE_OPERATION_FAILURE_SOURCE = "cmd/kaname/installation_public_lifecycle_fixture_test.go"
 RID05_OPERATION_DELETE_FAMILIES = ("service-account-delete", "service-account-key-revoke")
+RID05_PRIMARY_ROWS_MARKER = "RID05_PRIMARY_ROWS_FAILURE"
+RID05_PRIMARY_ROWS_SOURCE = "cmd/kaname/installation_newman_whole_projection_test.go"
+RID05_PRIMARY_ROWS_RELATIONS = (
+    "access_binding_emitted_tuples", "access_binding_subjects", "access_binding_target_members",
+    "access_bindings", "account_admission_rate_limits", "accounts", "catalog_module",
+    "catalog_resource", "catalog_verb", "cluster_admin_grants", "fga_outbox", "grant_delegations",
+    "group_members", "groups", "memberships", "operations", "public_read_publication",
+    "relation_fact", "resource_journal", "resource_mirror", "resource_parent_edge",
+    "resource_reconcile_outbox", "role_grant_orphan", "role_rule_ref", "role_rule_selectors",
+    "role_selector_prune", "role_selector_verbs_pending", "role_verb", "roles",
+    "service_account_oauth_clients", "service_accounts", "subject_change_outbox", "users", "other",
+)
+RID05_PRIMARY_ROWS_SQLSTATES = ("40001", "40P01", "55P03", "57014")
 RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
 RID_BINDING_CONVERGENCE_MARKER = "RID_BINDING_CONVERGENCE"
 RID_BINDING_CONVERGENCE_SOURCE = "cmd/kaname/installation_newman_install_test.go"
@@ -897,6 +910,7 @@ def bounded_rid_marker(output, marker, bounds):
         RID_STANDING_CREATOR_MARKER: RID_STANDING_CREATOR_SOURCE,
         RID03_ANONYMOUS_REGISTRATION_MARKER: RID03_ANONYMOUS_SOURCE,
         RID_LIFECYCLE_OPERATION_FAILURE_MARKER: RID_LIFECYCLE_OPERATION_FAILURE_SOURCE,
+        RID05_PRIMARY_ROWS_MARKER: RID05_PRIMARY_ROWS_SOURCE,
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
         RID12_NEWMAN_PHASE_MARKER: RID12_NEWMAN_SOURCE,
@@ -964,6 +978,17 @@ def bounded_rid_marker(output, marker, bounds):
         if failure is None or (failure[3] == "true" and failure[2] != "10"):
             return None
         return int(match[1]), {"family": failure[1], "grpcCode": int(failure[2]), "rollback": failure[3] == "true"}
+    if marker == RID05_PRIMARY_ROWS_MARKER:
+        failure = re.fullmatch(
+            r"relation=(" + "|".join(RID05_PRIMARY_ROWS_RELATIONS) + r") "
+            r"class=(deadline|canceled|timeout|database|other|" + "|".join(RID05_PRIMARY_ROWS_SQLSTATES) + r")", match[2])
+        if failure is None:
+            return None
+        relation, category = failure.groups()
+        value = {"relation": relation, "stage": "rows", "class": category}
+        if category in RID05_PRIMARY_ROWS_SQLSTATES:
+            value.update({"class": "database", "sqlstate": category})
+        return int(match[1]), value
     if marker == RID07_NEWMAN_PHASE_MARKER:
         phase = re.fullmatch(r"phase=(before|after)", match[2])
         return (int(match[1]), phase[1]) if phase else None
@@ -1090,7 +1115,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     watch_role_readiness = (root_test == CASES["registry-installation-rid07"][0]
                             or (markers is not None and root_test == CASES["registry-installation-rid11"][0]))
     watch_rid03 = root_test == CASES["registry-installation-rid03"][0]
-    watch_lifecycle_operation = watch_rid03 or root_test == CASES["registry-installation-rid05"][0]
+    watch_rid05 = root_test == CASES["registry-installation-rid05"][0]
+    watch_lifecycle_operation = watch_rid03 or watch_rid05
     rid03_anonymous_leaves = tuple(f"{root_test}/{RID03_ANONYMOUS_CASE}/{mode}"
                                   for mode in ("S1", "S2") if watch_rid03)
     watch_rid08 = root_test == CASES["registry-installation-rid08"][0]
@@ -1104,6 +1130,10 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     watch_rid11 = root_test == CASES["registry-installation-rid11"][0]
     watch_rid09 = root_test == CASES["registry-installation-rid09"][0]
     watch_rid12 = root_test == CASES["registry-installation-rid12"][0]
+    fixture_failures = RID_FIXTURE_FAILURES if watch_rid09 or watch_rid11 else {}
+    if watch_rid05:
+        fixture_failures = {RID05_PRIMARY_ROWS_MARKER: (
+            RID05_PRIMARY_ROWS_SOURCE, 'require.NoError(t, rowsErr, "primary row iteration")', "primaryRowsFailure", 1)}
     rid11_phases = ("fixture-prepared", "before-public-completed", "process-started",
                     "process-result-confirmed", "final-checks-completed")
     rid11_creator_sequences = {f"{root_test}/{leaf}": RID11_CREATOR_PREPARATION_PHASES + rid11_phases
@@ -1129,15 +1159,14 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         try:
             lines = (ROOT / relative).read_text(encoding="utf-8").splitlines()
             bounds[relative] = len(lines)
-            if watch_rid09 or watch_rid11:
-                for kind, (source, assertion, _, producer_count) in RID_FIXTURE_FAILURES.items():
-                    if relative != source:
-                        continue
-                    markers_found = {i for i, line in enumerate(lines, 1)
-                                     if line.strip().startswith(f't.Logf("{kind} ')}
-                    assertions_found = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
-                    if len(markers_found) == producer_count and len(assertions_found) == 1:
-                        rid_fixture_sites[kind] = markers_found, assertions_found[0]
+            for kind, (source, assertion, _, producer_count) in fixture_failures.items():
+                if relative != source:
+                    continue
+                markers_found = {i for i, line in enumerate(lines, 1)
+                                 if line.strip().startswith(f't.Logf("{kind} ')}
+                assertions_found = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(markers_found) == producer_count and len(assertions_found) == 1:
+                    rid_fixture_sites[kind] = markers_found, assertions_found[0]
             if watch_rid11 and relative == RID11_PHASE_SOURCE:
                 for phase in RID11_CREATOR_PREPARATION_PHASES:
                     producer = f't.Log("RID11_PHASE {phase}")'
@@ -1261,7 +1290,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         bounded_kinds = ("RID02_OPERATION_CENSUS", "RID02_STANDING_CREATOR")
     elif watch_lifecycle_operation:
         bounded_leaves = set(rid03_anonymous_leaves) | lifecycle_operation_leaves
-        bounded_kinds = (RID03_ANONYMOUS_REGISTRATION_MARKER, RID_LIFECYCLE_OPERATION_FAILURE_MARKER)
+        bounded_kinds = (RID03_ANONYMOUS_REGISTRATION_MARKER, RID_LIFECYCLE_OPERATION_FAILURE_MARKER, *fixture_failures)
     elif root_test == CASES["registry-installation-rid04"][0]:
         rid04_boundary_phases_by_leaf = {
             root_test + "/" + name + "/" + mode: phases
@@ -1285,7 +1314,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         bounded_kinds = (RID07_NEWMAN_PHASE_MARKER,)
     elif watch_rid09 or watch_rid11:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
-        bounded_kinds = tuple(RID_FIXTURE_FAILURES)
+        bounded_kinds = tuple(fixture_failures)
     elif root_test == CASES["registry-installation-rid10"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID10_NESTED
                           if not name.endswith("-independent-twin")}
@@ -1527,7 +1556,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 if (lifecycle_operation_failure_sites == (producer, site.get("line"))
                         and not (watch_rid03 and value["family"] in RID05_OPERATION_DELETE_FAMILIES)):
                     result["operationFailure"] = value
-            for kind, (source, _, field, _) in RID_FIXTURE_FAILURES.items():
+            for kind, (source, _, field, _) in fixture_failures.items():
                 key = (first, kind)
                 if (kind not in rid_fixture_sites or site.get("file") != source
                         or key not in bounded_markers or key in invalid_bounded_markers):

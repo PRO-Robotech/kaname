@@ -39,6 +39,15 @@ func rid09PrimaryRole(t *testing.T, r rid09PrimaryRow) domain.Role {
 	}
 }
 
+type rid09PrimaryRoleVerbs map[domain.RoleSegment]struct{}
+
+func (verbs rid09PrimaryRoleVerbs) add(seg domain.RoleSegment) {
+	verbs[seg] = struct{}{}
+	// An anchored rule accepts any verb for exactly this role and object type.
+	seg.Verb = ""
+	verbs[seg] = struct{}{}
+}
+
 // Независимо восстанавливаем обогащение чтения из сохранённых строк в ТОЙ ЖЕ транзакции
 // RR. Публичный сценарий/обработчик роли, снимок сервера или DTO REST не читаются.
 func rid09PrimaryRoles(t *testing.T, ctx context.Context, tx pgx.Tx, facts *catalog.Facts) []map[string]any {
@@ -98,8 +107,19 @@ func rid09PrimaryRoles(t *testing.T, ctx context.Context, tx pgx.Tx, facts *cata
 	}
 	require.NoError(t, rows.Err())
 	rows.Close()
+	available := rid09PrimaryRoleVerbs{}
+	rows, err = tx.Query(ctx, `SELECT role_id, object_type, verb FROM kaname.role_verb`)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var seg domain.RoleSegment
+		require.NoError(t, rows.Scan(&seg.RoleID, &seg.ObjectType, &seg.Verb))
+		available.add(seg)
+	}
+	rid09RequirePrimaryRowsComplete(t, "role_verb", rows)
+	rows.Close()
 	// Capture the concurrency token and row image from the same primary tuple.
-	for _, r := range rid09PrimaryJSONRows(t, ctx, tx, `
+	for _, r := range rid09PrimaryJSONRows(t, ctx, tx, "roles", `
 		SELECT to_jsonb(r) || jsonb_build_object('resource_version', r.xmin::text)
 		FROM kaname.roles r ORDER BY to_jsonb(r)::text`) {
 		d := rid09PrimaryRole(t, r)
@@ -112,9 +132,7 @@ func rid09PrimaryRoles(t *testing.T, ctx context.Context, tx pgx.Tx, facts *cata
 			if _, container := facts.ContainerVerb(seg.ObjectType, seg.Verb); container {
 				continue
 			}
-			var present bool
-			require.NoError(t, tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM kaname.role_verb WHERE role_id=$1 AND object_type=$2 AND ($3='' OR verb=$3))`, string(d.ID), seg.ObjectType, seg.Verb).Scan(&present))
-			if !present {
+			if _, present := available[seg]; !present {
 				unresolved = append(unresolved, seg)
 			}
 		}
@@ -156,4 +174,26 @@ func TestRIDPrimaryRoleKeepsAccessLabelsAndSelectors(t *testing.T) {
 	require.Equal(t, map[string]any{"team": "parent"}, rule["matchAccessLabels"])
 	child := rule["children"].([]any)[0].(map[string]any)
 	require.Equal(t, map[string]any{"team": "child"}, child["matchAccessLabels"])
+}
+
+func TestRIDPrimaryRoleVerbCensusKeepsExactAndAnchoredSegments(t *testing.T) {
+	original := domain.RoleSegment{RoleID: "one", ObjectType: "iam.account", Verb: "get"}
+	replacement := domain.RoleSegment{RoleID: "one", ObjectType: "iam.account", Verb: "update"}
+	otherRole := domain.RoleSegment{RoleID: "two", ObjectType: "iam.account", Verb: "get"}
+	otherType := domain.RoleSegment{RoleID: "one", ObjectType: "iam.group", Verb: "get"}
+	anchor := domain.RoleSegment{RoleID: "one", ObjectType: "iam.account"}
+
+	before, after := rid09PrimaryRoleVerbs{}, rid09PrimaryRoleVerbs{}
+	before.add(original)
+	after.add(replacement)
+	after.add(otherRole)
+	after.add(otherType)
+	require.Contains(t, before, original)
+	require.Contains(t, before, anchor)
+	require.NotContains(t, before, replacement)
+	require.NotContains(t, before, otherRole)
+	require.NotContains(t, before, otherType)
+	require.Contains(t, after, anchor)
+	require.Contains(t, after, replacement)
+	require.NotContains(t, after, original)
 }
