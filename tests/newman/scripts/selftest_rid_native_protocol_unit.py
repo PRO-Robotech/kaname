@@ -881,6 +881,56 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                 self.assertNotIn(field, result)
                 self.assertNotIn("unit-secret", json.dumps(result))
 
+    def test_rid05_recovery_verify_diff_requires_its_exact_phase_and_assertion(self):
+        h = self.hosted
+        marker, source = h.RID05_RECOVERY_VERIFY_MARKER, h.RID05_RECOVERY_READ_ONLY_SOURCE
+        lines = (h.ROOT / source).read_text().splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip().startswith(f't.Logf("{marker} '))
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if line.strip() == 'require.True(t, equal, "full VERIFY primary ledger changed")')
+        reapply_assertion = next(i for i, line in enumerate(lines, 1)
+                                 if line.strip() == 'require.True(t, equal, "full primary/read/credential/business history changed within public phase")')
+        suite = "registry-installation-rid05"
+        case = h.RID05_RECOVERY_CASE + "/S2"
+
+        def line(phase, fields="delivery,raw", tables="access_binding_target_members,relation_fact"):
+            return f"    {Path(source).name}:{producer}: {marker} phase={phase} fields={fields} tables={tables}\n"
+
+        def diagnose(output, **changes):
+            return self.diagnose_role_markers(
+                suite, output, **{"trace": source, "trace_line": assertion, "case": case, **changes})
+
+        denied, positive = h.RID05_RECOVERY_VERIFY_PHASES
+        field = "recoveryVerifyDiff"
+        for mode, phase in (("S1", denied), ("S2", positive)):
+            self.assertEqual(diagnose([line(phase)], case=h.RID05_RECOVERY_CASE + "/" + mode)[field],
+                             {"phase": phase, "fields": ["delivery", "raw"],
+                              "tables": ["access_binding_target_members", "relation_fact"]})
+        fields, tables = sorted(h.RID05_RECOVERY_FIELDS), sorted(h.RID05_RECOVERY_RELATIONS)
+        self.assertEqual(diagnose([line(positive, ",".join(fields), ",".join(tables))])[field]["tables"], tables)
+        good = line(positive)
+        for output, changes in (
+                ([good, good], {}),
+                ([good.replace(Path(source).name, "untrusted.go")], {}),
+                ([good.replace(f":{producer}:", f":{producer + 1}:")], {}),
+                ([good], {"trace_line": reapply_assertion}),
+                ([good], {"trace_line": assertion + 1}),
+                ([good], {"case": "active_delegate_reference_blocks_Delete;_revoke-only_twin_permits_Delete/S2"}),
+                ([good], {"end": "pass"}),
+                ([good], {"active": False}),
+                ([good], {"suffix": "invalid-json"}),
+                ([line("RECOVERY-REAPPLY")], {}),
+                ([line("EXPLICIT-C2-RECOVERY-ACT")], {}),
+                ([line("unit-secret")], {}),
+                ([line(positive, tables="unit-secret")], {}),
+                ([line(positive, fields="raw,raw")], {})):
+            with self.subTest(output=output, changes=changes):
+                result = diagnose(output, **changes)
+                self.assertNotIn(field, result)
+                self.assertNotIn("recoveryReadOnlyDiff", result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
     def test_non_red_or_inactive_or_unrecognized_markers_are_omitted(self):
         variants = ({"end": "pass"}, {"end": "skip"}, {"before_run": True},
                     {"after_end": True}, {"root_run": False}, {"assertion": False},

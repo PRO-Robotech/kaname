@@ -290,7 +290,7 @@ func (p *rid05PublicContext) read(t *testing.T, w *ridLifecycleWorld, suffix str
 			end := rid05SnapshotRead(t, w, false)
 			equal := rid05Equal(s, end)
 			if !equal && suffix == "RECOVERY-REAPPLY" {
-				rid05LogRecoveryReadOnlyDiff(t, s, end)
+				rid05LogRecoveryReadOnlyDiff(t, suffix, s, end)
 			}
 			require.True(t, equal, "full primary/read/credential/business history changed within public phase")
 			proof, ok := rid05BuildTechnicalReceipt(&e.rid03NewmanExpectation, s.Core, end.Core, nil)
@@ -305,7 +305,12 @@ func (p *rid05PublicContext) read(t *testing.T, w *ridLifecycleWorld, suffix str
 }
 
 // Keep this failure diagnostic at its exact source line for the private-log collector.
-func rid05LogRecoveryReadOnlyDiff(t *testing.T, a, b rid05Snapshot) {
+func rid05LogRecoveryReadOnlyDiff(t *testing.T, phase string, a, b rid05Snapshot) {
+	switch phase {
+	case "RECOVERY-REAPPLY", "C2-NO-REVIVAL-VERIFY", "EXPLICIT-C2-RECOVERY-VERIFY":
+	default:
+		return
+	}
 	fields := rid03SnapshotChangedFields(a.Core, b.Core)
 	if !reflect.DeepEqual(a.DeletedAudit, b.DeletedAudit) {
 		fields = append(fields, "deleted_audit")
@@ -318,7 +323,11 @@ func rid05LogRecoveryReadOnlyDiff(t *testing.T, a, b rid05Snapshot) {
 	if changed == "" {
 		changed = "-"
 	}
-	t.Logf("RID05_RECOVERY_READ_ONLY phase=RECOVERY-REAPPLY fields=%s tables=%s", strings.Join(fields, ","), changed)
+	if phase == "RECOVERY-REAPPLY" {
+		t.Logf("RID05_RECOVERY_READ_ONLY phase=RECOVERY-REAPPLY fields=%s tables=%s", strings.Join(fields, ","), changed)
+		return
+	}
+	t.Logf("RID05_RECOVERY_VERIFY_DIFF phase=%s fields=%s tables=%s", phase, strings.Join(fields, ","), changed)
 }
 
 func rid05NoteChangedRecoveryTables[T any](changed map[string]bool, before, after map[string]T) {
@@ -511,7 +520,11 @@ func (p *rid05PublicContext) actionPair(t *testing.T, w *ridLifecycleWorld, scen
 	func() {
 		defer func() {
 			end := rid05SnapshotRead(t, w, false)
-			require.True(t, rid05Equal(b, end), "full VERIFY primary ledger changed")
+			equal := rid05Equal(b, end)
+			if !equal && p.owner == "recovery" {
+				rid05LogRecoveryReadOnlyDiff(t, scenario+"-VERIFY", b, end)
+			}
+			require.True(t, equal, "full VERIFY primary ledger changed")
 			proof, ok := rid05BuildTechnicalReceipt(&e.rid03NewmanExpectation, b.Core, end.Core, nil)
 			require.True(t, ok)
 			require.True(t, verify.OK)
