@@ -586,21 +586,21 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                 ("IAM-ESC-E1", "create-escSa"), ("IAM-ESC-E1", "create-escGrantRole"),
                 ("IAM-ESC-E1", "create-escDelete"),
                 ("IAM-ESC-E1", "create-escWildcard"),
-                ("IAM-ESC-E2", "create-escDelete"),
-                ("IAM-ESC-E2", "create-escMutationTarget"),
-                ("IAM-ESC-E2", "create-escSaDelete"), ("IAM-ESC-E2", "create-escSaBoth"),
-                ("IAM-ESC-E3", "description-control-rya2"),
-                ("IAM-ESC-E4", "create-escSa"), ("IAM-ESC-E4", "create-escSb"),
-                ("IAM-ESC-E4", "create-escRole")]
+                ("IAM-ESC-E1", "create-escRegistryDelete"),
+                ("IAM-ESC-E1", "create-escMutationTarget"),
+                ("IAM-ESC-E1", "create-escSaDelete"), ("IAM-ESC-E1", "create-escSaBoth"),
+                ("IAM-ESC-E1", "create-escMemberA"), ("IAM-ESC-E1", "create-escMemberB"),
+                ("IAM-ESC-E1", "create-escGroupRole"),
+                ("IAM-ESC-E3", "description-control-rya2")]
     cleanups = {
         "IAM-ESC-E1": ["delete-escHold", "delete-escGranted", "delete-escTwinHold", "delete-escWildcard",
                        "delete-escDelete", "delete-escGrantRole", "delete-escSa"],
-        "IAM-ESC-E2": ["delete-escHold", "delete-escTwinHold", "delete-escBoth", "delete-escDelete",
+        "IAM-ESC-E2": ["delete-escHold", "delete-escTwinHold", "delete-escBoth", "delete-escRegistryDelete",
                        "delete-escSaHold", "delete-escSaTwinHold", "delete-restored-escSaHold",
                        "delete-escSaBoth", "delete-escSaDelete"],
         "IAM-ESC-E3": ["delete-escEditHold", "delete-escHold", "delete-escRole"],
         "IAM-ESC-E4": ["delete-escEditHold", "delete-escHold", "delete-escGroup", "delete-escEmptyGroup",
-                       "delete-escRole", "delete-escSa"],
+                       "delete-escGroupRole", "delete-escMemberA"],
     }
     role_inputs = {
         ("IAM-ESC-E1", "create-escRole"): ("registry", "registries", ["get"]),
@@ -608,18 +608,18 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
         ("IAM-ESC-E1", "create-escGrantRole"): ("registry", "registries", ["get"]),
         ("IAM-ESC-E1", "create-escDelete"): ("iam", "project", ["delete"]),
         ("IAM-ESC-E1", "create-escWildcard"): ("iam", "project", ["*"]),
-        ("IAM-ESC-E2", "create-escDelete"): ("registry", "registries", ["delete"]),
-        ("IAM-ESC-E2", "create-escSaDelete"): ("iam", "serviceAccount", ["delete"]),
-        ("IAM-ESC-E2", "create-escSaBoth"): ("iam", "serviceAccount", ["update", "delete"]),
-        ("IAM-ESC-E4", "create-escRole"): ("registry", "registries", ["get"]),
+        ("IAM-ESC-E1", "create-escRegistryDelete"): ("registry", "registries", ["delete"]),
+        ("IAM-ESC-E1", "create-escSaDelete"): ("iam", "serviceAccount", ["delete"]),
+        ("IAM-ESC-E1", "create-escSaBoth"): ("iam", "serviceAccount", ["update", "delete"]),
+        ("IAM-ESC-E1", "create-escGroupRole"): ("registry", "registries", ["get"]),
     }
     fixtures = {
         ("IAM-ESC-E1", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
-        ("IAM-ESC-E2", "create-escMutationTarget"): ("escMutationTarget", "jwtAccountAdminA", "serviceAccountId"),
+        ("IAM-ESC-E1", "create-escMutationTarget"): ("escMutationTarget", "jwtAccountAdminA", "serviceAccountId"),
         ("IAM-ESC-E1", "create-escGroup"): ("escGroup", "jwtAccountAdminAStepUp", "groupId"),
         ("IAM-ESC-E1", "create-escEmptyGroup"): ("escEmptyGroup", "jwtAccountAdminAStepUp", "groupId"),
-        ("IAM-ESC-E4", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
-        ("IAM-ESC-E4", "create-escSb"): ("escSb", "jwtAccountAdminB", "serviceAccountId"),
+        ("IAM-ESC-E1", "create-escMemberA"): ("escMemberA", "jwtAccountAdminA", "serviceAccountId"),
+        ("IAM-ESC-E1", "create-escMemberB"): ("escMemberB", "jwtAccountAdminB", "serviceAccountId"),
     }
     fixtures.update({key: (key[1].removeprefix("create-"), "jwtAccountAdminAStepUp", "roleId")
                      for key in role_inputs})
@@ -686,14 +686,17 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
     assert redirects == expected
     case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E1")
     first_writes = [item["name"] for item in _items(case).values() if item["request"]["method"] != "GET"]
-    assert first_writes[:4] == ["IAM-ESC-E1 :: " + step for step in (
-        "create-escRole", "create-escBoth", "create-escGroup", "create-escEmptyGroup")]
+    preparation = [f"{case_id} :: {step}" for case_id, step in expected if case_id == "IAM-ESC-E1"]
+    assert first_writes[:len(preparation) + 1] == [*preparation, "IAM-ESC-E1 :: grant-escHold"]
     cases = {case.id: _items(case) for case in fixture.CASES}
     assert [case_id for case_id, items in cases.items() if "create-escBoth" in items] == ["IAM-ESC-E1"]
     twin = cases["IAM-ESC-E2"]
     assert json.loads(twin["grant-escTwinHold"]["request"]["body"]["raw"])["roleId"] == "{{escBoth}}"
     assert twin["delete-escBoth"]["request"]["url"]["raw"].endswith("/iam/v1/roles/{{escBoth}}")
     assert "[403,404].includes(pm.response.code) && _arc < 15" in _script(twin["delete-escBoth"], "test")
+    for case_id, names in fixture.prepared_targets.items():
+        for name in names:
+            assert "[403,404].includes(pm.response.code) && _arc < 15" in _script(cases[case_id][name], "test")
     assert twin["grant-restored-escSaHold"]["request"] == twin["grant-escSaHold"]["request"]
     assert twin["delete-restored-escSaHold"]["request"] == twin["delete-escSaHold"]["request"]
     case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E3")
@@ -878,7 +881,7 @@ def test_esc_fixture_nine_role_names_obey_the_custom_role_contract():
     fixture = _esc_fixture()
     names = [step.body["name"] for case in fixture.CASES for step in case.steps
              if step.method == "POST" and step.path == "/iam/v1/roles"]
-    assert len(names) == 9
+    assert len(names) == len(set(names)) == 9
     for name in names:
         assert re.fullmatch(r"[a-z][a-z0-9_]{0,40}",
                             name.replace("{{runId}}", "r0123456789")), name

@@ -204,44 +204,46 @@ ve = {"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": var("escSa")}]
       "scopeId": var("gdRegistryProjectId"), "target": {"allInScope": {}}}
 case(1, "delete cannot grant; wildcard twin can", [
     *empty(),
-    # Prepare the unbound roles for E2 and E3 before the fixture grants and
-    # revokes bindings on this account. Each case still creates its own binding.
+    # Commit the independent fixtures before grants and revocations begin.
+    # Each case owns its roles and service accounts and creates its own bindings.
     *role("escRole", "registry", "registries", ["get"]),
     *role("escBoth", "registry", "registries", ["update", "delete"]),
-    # E4 starts with two unbound groups. Create them before this suite changes
-    # bindings, so their signed preparation runs apart from E3's cleanup.
     *group("escGroup"), *group("escEmptyGroup"),
     *sa("escSa"), *role("escGrantRole", "registry", "registries", ["get"]),
-    *role("escDelete", "iam", "project", ["delete"]), *grant("escHold", "escDelete"),
+    *role("escDelete", "iam", "project", ["delete"]),
+    *role("escWildcard", "iam", "project", ["*"]),
+    *role("escRegistryDelete", "registry", "registries", ["delete"]),
+    *sa("escMutationTarget"),
+    *role("escSaDelete", "iam", "serviceAccount", ["delete"]),
+    *role("escSaBoth", "iam", "serviceAccount", ["update", "delete"]),
+    *sa("escMemberA"), *sa("escMemberB", "B"),
+    *role("escGroupRole", "registry", "registries", ["get"]),
+    *grant("escHold", "escDelete"),
     check("delete", True, "delete-binding-is-visible", "iam", "project", "gdRegistryProjectId", "project"),
     Step(name="delete-holder-cannot-grant", method="POST", path="/iam/v1/accessBindings",
          body=ve, auth=HUMAN, test_script=denied()),
     *remove("/iam/v1/accessBindings", "escHold"),
-    *role("escWildcard", "iam", "project", ["*"]), *grant("escTwinHold", "escWildcard"),
+    *grant("escTwinHold", "escWildcard"),
     *mutation("wildcard-holder-grants", "/iam/v1/accessBindings", ve, HUMAN, "escGranted"),
     *remove("/iam/v1/accessBindings", "escGranted"), *remove("/iam/v1/accessBindings", "escTwinHold"),
     *remove("/iam/v1/roles", "escWildcard"), *remove("/iam/v1/roles", "escDelete"),
     *remove("/iam/v1/roles", "escGrantRole"), *remove("/iam/v1/serviceAccounts", "escSa")])
 
-esc_both_cleanup = remove("/iam/v1/roles", "escBoth")
 case(2, "delete-only and update/delete twin", [
-    *empty(), *role("escDelete", "registry", "registries", ["delete"]),
-    *grant("escHold", "escDelete"),
+    *empty(), *grant("escHold", "escRegistryDelete"),
     check("delete", True, "delete-binding-is-visible"),
     check("update", False, "delete-does-not-update"), check("delete", True, "delete-is-allowed"),
     *remove("/iam/v1/accessBindings", "escHold"),
     *grant("escTwinHold", "escBoth"),
     check("update", True, "twin-can-update"),
     *remove("/iam/v1/accessBindings", "escTwinHold"),
-    *esc_both_cleanup, *remove("/iam/v1/roles", "escDelete"),
+    *remove("/iam/v1/roles", "escBoth"), *remove("/iam/v1/roles", "escRegistryDelete"),
     # kaname#1039: решения выше сопровождаются настоящими изменениями через собственный API.
     # Те же человек, область, тип объекта и цель; двойник меняет только глаголы роли.
-    *sa("escMutationTarget"),
     Step(name="snapshot-before-delete-only-update", method="GET",
          path="/iam/v1/serviceAccounts/{{escMutationTarget}}", auth=OWNER,
          test_script=[*assert_status(200),
              "pm.environment.set('escBeforeDeniedUpdate', pm.response.text());"]),
-    *role("escSaDelete", "iam", "serviceAccount", ["delete"]),
     *grant("escSaHold", "escSaDelete", account=True),
     check("delete", True, "sa-delete-policy-visible", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
     Step(name="delete-only-real-update-denied", method="PATCH",
@@ -253,7 +255,6 @@ case(2, "delete-only and update/delete twin", [
          test_script=[*assert_status(200),
              "pm.test('denied mutation leaves the full resource unchanged', () => pm.expect(pm.response.json()).to.eql(JSON.parse(pm.environment.get('escBeforeDeniedUpdate'))));"]),
     *remove("/iam/v1/accessBindings", "escSaHold"),
-    *role("escSaBoth", "iam", "serviceAccount", ["update", "delete"]),
     *grant("escSaTwinHold", "escSaBoth", account=True),
     check("update", True, "sa-twin-update-policy-visible", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
     *mutation("lawful-twin-real-update", "/iam/v1/serviceAccounts/{{escMutationTarget}}",
@@ -294,11 +295,11 @@ def am(group_id, member_id):
         "memberType": "service_account", "memberId": var(member_id)}
 
 
-am_path, am_body = am("escGroup", "escSa")
-control_path, control_body = am("escEmptyGroup", "escSa")
+am_path, am_body = am("escGroup", "escMemberA")
+control_path, control_body = am("escEmptyGroup", "escMemberA")
 missing_message = "referenced resource does not exist; create it or correct the reference before retrying"
 foreign_steps = []
-for label, member in [("foreign", var("escSb")), ("missing", "sva0000000000000ghst")]:
+for label, member in [("foreign", var("escMemberB")), ("missing", "sva0000000000000ghst")]:
     foreign_steps.extend([
         Step(name=label + "-member", method="POST", path=am_path,
              body={"memberType": "service_account", "memberId": member}, auth=OWNER,
@@ -318,9 +319,7 @@ for label, member in [("foreign", var("escSb")), ("missing", "sva0000000000000gh
     ])
 
 case(4, "group grant authority and foreign-member privacy", [
-    *empty(), *sa("escSa"), *sa("escSb", "B"),
-    *role("escRole", "registry", "registries", ["get"]),
-    *grant("escHold", "escRole", "escGroup", "GROUP"),
+    *empty(), *grant("escHold", "escGroupRole", "escGroup", "GROUP"),
     Step(name="door-refusal", method="POST", path=am_path, body=am_body,
          auth=HUMAN, test_script=denied(saved="escT1")),
     *grant("escEditHold", "escGroupEdit", account=True),
@@ -330,10 +329,24 @@ case(4, "group grant authority and foreign-member privacy", [
     *mutation("admin-group-twin", am_path, am_body), *foreign_steps,
     *remove("/iam/v1/accessBindings", "escEditHold"), *remove("/iam/v1/accessBindings", "escHold"),
     *remove("/iam/v1/groups", "escGroup"), *remove("/iam/v1/groups", "escEmptyGroup"),
-    *remove("/iam/v1/roles", "escRole"), *remove("/iam/v1/serviceAccounts", "escSa"),
-    *mutation("delete-escSb", "/iam/v1/serviceAccounts/{{escSb}}", None,
+    *remove("/iam/v1/roles", "escGroupRole"), *remove("/iam/v1/serviceAccounts", "escMemberA"),
+    *mutation("delete-escMemberB", "/iam/v1/serviceAccounts/{{escMemberB}}", None,
               "jwtAccountAdminB", method="DELETE")])
 
-# Keep the owner's cleanup wait when the role was created in another case.
-esc_both_cleanup[0].test_script = retry_until_authorized(esc_both_cleanup[0]).test_script
+# The generator infers the existing owner-tuple wait only inside a single case.
+# These steps now use fixtures prepared in E1 and still need that same wait.
+prepared_targets = {
+    "IAM-ESC-E2": {
+        "delete-escBoth", "delete-escRegistryDelete", "delete-escSaBoth", "delete-escSaDelete",
+        "delete-only-real-delete", "denied-update-left-object-unchanged", "lawful-twin-real-update",
+        "restored-delete-only-cannot-update", "snapshot-before-delete-only-update", "twin-update-is-observable",
+    },
+    "IAM-ESC-E4": {
+        "admin-group-twin", "delete-escGroupRole", "delete-escMemberA", "delete-escMemberB", "foreign-member",
+    },
+}
+for suite_case in CASES:
+    for step in suite_case.steps:
+        if step.name in prepared_targets.get(suite_case.id, ()):
+            step.test_script = retry_until_authorized(step).test_script
 CASES = address_own_front(CASES, "S2 r4: own public REST front of kaname")
