@@ -5,6 +5,7 @@ package pg_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	accountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -20,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestSevenCRUDAccountCreateBothIDOriginsHaveCompleteOwnerImage(t *testing.T) {
@@ -60,12 +63,21 @@ func TestSevenCRUDAccountCreateBothIDOriginsHaveCompleteOwnerImage(t *testing.T)
 }
 
 func TestSevenCRUDAccountDeleteGroupChildRefusalIsAtomic(t *testing.T) {
+	require.NoError(t, refusaldomain.Declare(refusaldomain.ProductSuffix))
 	var child string
 	w := sevenCRUDPublicFixture(t, "account.delete", "", func(w *sevenCRUDPublicWorld) { child = stageSeedGroups(t, w.r, w.r.a, 1, "child")[0] })
 	before := sevenCRUDSnapshot(t, w)
-	op, err := accountapp.NewDeleteAccountUseCase(w.full, w.ops).WithAccountDeleteWriter(w.factory).Execute(declarerCtx(w.ctx, w.actor), w.account.ID)
-	sevenCRUDResult(t, w, op, err, codes.FailedPrecondition)
-	require.Equal(t, before, sevenCRUDSnapshot(t, w), "child refusal откатывает owner binding, журнал, ledger и membership эффекты")
+	uc := accountapp.NewDeleteAccountUseCase(w.full, w.ops).WithAccountDeleteWriter(w.factory)
+	op, err := uc.Execute(declarerCtx(w.ctx, w.outsider), w.account.ID)
+	denied := sevenCRUDResult(t, w, op, err, codes.PermissionDenied)
+	require.NotContains(t, denied.Error.GetMessage(), child, "native authorization must precede the child refusal")
+	op, err = uc.Execute(declarerCtx(w.ctx, w.actor), w.account.ID)
+	done := sevenCRUDResult(t, w, op, err, codes.FailedPrecondition)
+	refusal, metadata := mappedRefusal(t, status.ErrorProto(done.Error))
+	require.Equal(t, fmt.Sprintf("Account %s contains groups and cannot be deleted: delete Group %s first (groups: 1)", w.account.ID, child), refusal.Message())
+	require.Equal(t, map[string]string{"resource_type": "group", "resource_id": child, "remaining": "1"}, metadata)
+	require.Zero(t, w.observer.crudClaims.Load(), "refused deletes do not claim any binding, journal or account mutations")
+	require.Equal(t, before, sevenCRUDSnapshot(t, w), "child refusal leaves owner binding, journal, ledger and membership intact")
 	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.groups WHERE id=$1 AND account_id=$2`, child, w.r.a))
 }
 

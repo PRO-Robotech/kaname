@@ -577,6 +577,7 @@ func TestFullSevenCRUDAccountDeletePublic(t *testing.T) {
 	require.NoError(t, w.r.admin.QueryRow(w.ctx, `SELECT jsonb_agg(to_jsonb(u)||jsonb_build_object('account_id',NULL) ORDER BY id)::text FROM kaname.users u WHERE account_id=$1`, w.r.a).Scan(&expectedUsers))
 	op, err := call(declarerCtx(w.ctx, w.actor), w.factory)
 	sevenCRUDResult(t, w, op, err, codes.OK)
+	require.Positive(t, w.observer.crudClaims.Load(), "lawful deletion uses the signed CRUD mutations")
 	require.Zero(t, sevenCRUDCount(t, w, `SELECT (SELECT count(*) FROM kaname.accounts WHERE id=$1)+(SELECT count(*) FROM kaname.memberships WHERE account_id=$1)+(SELECT count(*) FROM kaname.access_bindings WHERE resource_type='account' AND resource_id=$1)+(SELECT count(*) FROM kaname.access_binding_subjects WHERE binding_id=$2)+(SELECT count(*) FROM kaname.access_binding_emitted_tuples WHERE binding_id=$2)`, w.r.a, string(w.binding)))
 	require.Equal(t, 3, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.users WHERE id=ANY($1::text[]) AND account_id IS NULL`, []string{w.owner, w.member, w.unverified}))
 	// Полный stored NEW, включая expected_login_kind, обязан совпасть после FK SET NULL.

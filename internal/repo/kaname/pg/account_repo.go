@@ -368,6 +368,14 @@ func (w *accountWriter) Update(ctx context.Context, a domain.Account, updateMask
 	return out, nil
 }
 
+const accountDeletionHoldSQL = `CASE
+  WHEN EXISTS (SELECT 1 FROM projects         WHERE account_id = $1) THEN '` + string(iamerr.HoldProjects) + `'
+  WHEN EXISTS (SELECT 1 FROM service_accounts WHERE account_id = $1) THEN '` + string(iamerr.HoldServiceAccounts) + `'
+  WHEN EXISTS (SELECT 1 FROM groups           WHERE account_id = $1) THEN '` + string(iamerr.HoldGroups) + `'
+  WHEN EXISTS (SELECT 1 FROM roles            WHERE account_id = $1) THEN '` + string(iamerr.HoldCustomRoles) + `'
+  ELSE ''
+END`
+
 // Delete — атомарный DELETE-WHERE-NOT-EXISTS (запрет #10 — within-service refs
 // обязаны держаться на DB-уровне).
 //
@@ -400,22 +408,20 @@ func (w *accountWriter) Delete(ctx context.Context, id domain.AccountID) error {
 		)
 		SELECT
 		  (SELECT count(*) FROM del)::int AS deleted,
-		  EXISTS(SELECT 1 FROM accounts        WHERE id = $1)        AS account_exists,
-		  EXISTS(SELECT 1 FROM projects        WHERE account_id = $1) AS has_projects,
-		  EXISTS(SELECT 1 FROM service_accounts WHERE account_id = $1) AS has_sas,
-		  EXISTS(SELECT 1 FROM groups          WHERE account_id = $1)  AS has_groups,
-		  EXISTS(SELECT 1 FROM roles           WHERE account_id = $1)  AS has_roles
+		  EXISTS(SELECT 1 FROM accounts WHERE id = $1) AS account_exists,
+		  ` + accountDeletionHoldSQL + ` AS holds
 	`
 	var (
-		deleted                                                 int
-		accountExists, hasProjects, hasSAs, hasGroups, hasRoles bool
+		deleted       int
+		accountExists bool
+		hold          iamerr.HoldKind
 	)
 	// Оператор — под точкой сохранения: отказ ключа `*_account_fk` (держащий
 	// зафиксирован после снимка охраны) отменяется до точки, и остаток
 	// дочитывается той же формой, что у охраны (kaname#725, Р2).
 	return deleteUnderSavepoint(ctx, w.tx, "Account.Delete", string(id), func(sp pgx.Tx) error {
 		err := sp.QueryRow(ctx, q, string(id)).
-			Scan(&deleted, &accountExists, &hasProjects, &hasSAs, &hasGroups, &hasRoles)
+			Scan(&deleted, &accountExists, &hold)
 		if err != nil {
 			return mapErr(err, "Account.Delete", string(id))
 		}
@@ -429,15 +435,8 @@ func (w *accountWriter) Delete(ctx context.Context, id domain.AccountID) error {
 		// Полоса — «ещё ссылаются» с видом держащего, как у ветвей ключей в
 		// `fkText`: признак `REFERENCE_IN_USE` у отказа охраны и у отказа гонки
 		// один (kaname#725, Р3). Порядок видов — прежний.
-		switch {
-		case hasProjects:
-			return heldRefusal(iamerr.HoldProjects, string(id))
-		case hasSAs:
-			return heldRefusal(iamerr.HoldServiceAccounts, string(id))
-		case hasGroups:
-			return heldRefusal(iamerr.HoldGroups, string(id))
-		case hasRoles:
-			return heldRefusal(iamerr.HoldCustomRoles, string(id))
+		if hold != "" {
+			return heldRefusal(hold, string(id))
 		}
 		// Race: row исчез между DELETE-step и probe-SELECT (другой коммит). NotFound.
 		return iamerr.Wrapf(iamerr.ErrNotFound, "Account %s not found", id)
@@ -460,6 +459,16 @@ func (w *accountWriter) LockForRemoval(ctx context.Context, id domain.AccountID)
 	}
 	if err != nil {
 		return nil, mapErr(err, "Account.Delete", string(id))
+	}
+	// The new statement sees children committed before the account lock was
+	// acquired. Refuse before draining the account's bindings and tuple ledger.
+	// The final DELETE still checks the children and retains its FK backstop.
+	var hold iamerr.HoldKind
+	if err = w.tx.QueryRow(ctx, `SELECT `+accountDeletionHoldSQL, string(id)).Scan(&hold); err != nil {
+		return nil, mapErr(err, "Account.Delete", string(id))
+	}
+	if hold != "" {
+		return nil, nameHold(ctx, w.tx, heldRefusal(hold, string(id)), string(id))
 	}
 	rows, err := w.tx.Query(ctx,
 		`SELECT user_id FROM memberships WHERE account_id = $1 ORDER BY user_id`, string(id))
