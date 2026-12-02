@@ -20,9 +20,9 @@ REVOCATION_REASON_REVOKE` в `GET` и в `List` с `includeRevoked=true`. E2 —
 незаданные поля печатает (EmitUnpopulated). Без близнеца E1 зеленел бы на реализации,
 которая пишет причину всем строкам подряд.
 
-Дисциплина (testing.md): чтение своей свежей строки — `retry_until_present`;
-каждый кейс сеет роль и выдачу сам и за собой убирает; имена run-unique через
-{{runId}}.
+Каждый GET читает выдачу после успешного завершения операции записи. Каждый
+кейс создаёт роль и выдачу сам и за собой убирает. Имена уникальны для прогона
+благодаря {{runId}}.
 """
 
 # ДОМ МОДУЛЯ — репозиторий его ПРЕДМЕТА (e2e-flow.md §7а).
@@ -100,7 +100,7 @@ CASES.append(Case(
                           *save_from_response("j.id", "opId")]),
         poll_operation_until_done(auth="jwtAccountAdminAStepUp"),
         assert_op_success(auth="jwtAccountAdminAStepUp"),
-        retry_until_present(Step(
+        Step(
             name="urge1-get",
             method="GET",
             path="/iam/v1/accessBindings/{{urgE1Acb}}",
@@ -112,7 +112,7 @@ CASES.append(Case(
                 "pm.test('URG-E1: revocationReason = REVOCATION_REASON_REVOKE', () =>",
                 "  pm.expect(pm.response.json().revocationReason, pm.response.text()).to.eql('REVOCATION_REASON_REVOKE'));",
             ],
-        ), "urgE1Acb"),
+        ),
         Step(
             name="urge1-list-include-revoked",
             method="GET",
@@ -143,7 +143,7 @@ CASES.append(Case(
     priority="P1",
     steps=[
         *_seed("urgeb", "urgE2Role", "urgE2Acb"),
-        retry_until_present(Step(
+        Step(
             name="urge2-get",
             method="GET",
             path="/iam/v1/accessBindings/{{urgE2Acb}}",
@@ -155,7 +155,7 @@ CASES.append(Case(
                 "pm.test('URG-E2: ключа revocationReason нет', () =>",
                 "  pm.expect(pm.response.json(), pm.response.text()).to.not.have.property('revocationReason'));",
             ],
-        ), "urgE2Acb"),
+        ),
         *_cleanup("urge2", "urgE2Role", "urgE2Acb"),
     ],
 ))

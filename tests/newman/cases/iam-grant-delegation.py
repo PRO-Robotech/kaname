@@ -196,7 +196,7 @@ CASES.append(Case(
     priority="P1",
     steps=[
         *_create_d1("gde1", "gdE1Id"),
-        retry_until_present(Step(
+        Step(
             name="gde1-get", method="GET", path="/iam/v1/grantDelegations/{{gdE1Id}}", auth=OWNER,
             test_script=[
                 *assert_status(200),
@@ -218,7 +218,7 @@ CASES.append(Case(
                 "pm.test('GD-E1: status ACTIVE', () => pm.expect(j.status).to.eql('ACTIVE'));",
                 "pm.test('GD-E1: createdAt усечён до секунды', () => pm.expect(j.createdAt).to.match(/T\\d{2}:\\d{2}:\\d{2}Z$/));",
             ],
-        ), "gdE1Id"),
+        ),
         *_revoke_delegation("gde1", "gdE1Id"),
         Step(name="gde1-get-revoked", method="GET", path="/iam/v1/grantDelegations/{{gdE1Id}}", auth=OWNER,
              test_script=[
@@ -260,7 +260,7 @@ CASES.append(Case(
         *_create_d1("gde3", "gdE3Id"),
         *_subject_sa("gde3s", "gdE3Sa"),
         *_grant("gde3", "gdE3Sa", "gdE3Acb"),
-        retry_until_present(Step(
+        retry_until_authorized(Step(
             name="gde3-get-binding", method="GET", path="/iam/v1/accessBindings/{{gdE3Acb}}", auth=OWNER,
             test_script=[
                 *assert_status(200),
@@ -268,7 +268,7 @@ CASES.append(Case(
                 "  pm.expect(pm.response.json().delegationId, pm.response.text()).to.eql(pm.environment.get('gdE3Id')));",
                 "pm.test('GD-E3: status ACTIVE', () => pm.expect(pm.response.json().status).to.eql('ACTIVE'));",
             ],
-        ), "gdE3Acb"),
+        )),
         *_revoke_delegation("gde3-cleanup", "gdE3Id", required=False),
         *_cleanup_sa("gde3s", "gdE3Sa"),
     ],
