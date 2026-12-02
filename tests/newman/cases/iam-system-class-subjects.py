@@ -428,8 +428,13 @@ _case("SC22-BOUND-ROLE-REFUSES-WRITE-VERB", "SC-22: роль, выданная �
          test_script=[*assert_status(200), *save_from_response("j.id", "sc22RoleOpId")]),
     _poll("sc22RoleOpId", "jwtAccountAdminA", "sc22-role-poll", capture="sc22RoleId", extra=_done_ok()),
     *create_ok("sc22-given", _body([_klass("authenticated")], role="{{sc22RoleId}}"), "sc22AcbId"),
-    Step(name="sc22-refused", method="PATCH", path="/iam/v1/roles/{{sc22RoleId}}", auth="jwtAccountAdminA",
+    poll_request_until_status(name="sc22-refused", method="PATCH", path="/iam/v1/roles/{{sc22RoleId}}", auth="jwtAccountAdminA",
          body={"updateMask": "rules", "rules": [{"module": "vpc", "resources": ["network"], "verbs": ["get", "list", "update"]}]},
+         expect_code=400, retry_on=(409,), retry_cap=1,
+         retry_guard=("(() => { try { const j = pm.response.json(); return j.code === 10"
+                      " && j.id === undefined && j.done === undefined"
+                      " && j.message === 'conflicting concurrent change, retry the request';"
+                      " } catch { return false; } })()"),
          test_script=[*assert_status(400), "const j = pm.response.json();",
                       "pm.test('code 9', () => pm.expect(j.code).to.eql(9));",
                       "pm.test('текст дословно', () => pm.expect(j.message).to.eql('Role ' + pm.environment.get('sc22RoleId') + ' is bound to a system class subject; it accepts read verbs only'));"]),

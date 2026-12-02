@@ -355,7 +355,7 @@ CASES.append(Case(
     classes=["CRUD", "CONF"],
     priority="P1",
     steps=[
-        *_seed_role("lc", "rdRoleLc", rules=_POOL_RULES),
+        *_seed_role("lc", "rdRoleLc", rules=_POOL_RULES, retry_unapplied=True),
         *_create_binding(
             "cr-live-catalog",
             _acb_body("rdRoleLc", {"resources": {"resources": [dict(_TGT_ADDRESS_POOL)]}}),
