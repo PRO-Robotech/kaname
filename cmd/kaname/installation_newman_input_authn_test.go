@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
 )
@@ -98,11 +99,24 @@ func rid11StockIDs(w *ridLifecycleWorld) []string {
 	sort.Strings(ids)
 	return ids
 }
-func (p *rid11PublicContext) before(t *testing.T, w *ridLifecycleWorld) {
+func rid11StableNewmanSnapshot(t *testing.T, w *ridLifecycleWorld, process *installruntime.Process) rid03NewmanSnapshot {
+	t.Helper()
+	if process == nil {
+		return rid03StableNewmanSnapshot(t, w)
+	}
+	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
+	defer cancel()
+	require.NoError(t, process.AwaitReady(ctx, func(ctx context.Context) error {
+		return rid01BindingConvergenceReady(ctx, process.StdoutPath)
+	}), "fixture NOT_ACCEPTED: RID11 public observation requires binding convergence from the current serve")
+	return rid03StableNewmanSnapshotWithin(t, ctx, w)
+}
+
+func (p *rid11PublicContext) before(t *testing.T, w *ridLifecycleWorld, process *installruntime.Process) {
 	if p == nil {
 		return
 	}
-	s := rid03StableNewmanSnapshot(t, w)
+	s := rid11StableNewmanSnapshot(t, w, process)
 	var ok bool
 	p.creator, ok = rid11ServiceAccount(s.Projection, w.f.creator.ID)
 	require.True(t, ok && p.creator != nil)
@@ -235,12 +249,12 @@ func (p *rid11PublicContext) beforeRestore(t *testing.T, w *ridLifecycleWorld, r
 	p.refusalProved = true
 	rid08Write(t, w.f.session.Root, "rid11-failed-start-before-any-restore", map[string]any{"integrationOnly": true, "actualNewmanExecuted": false, "variant": p.input.Variant, "code": result.Code, "stage": p.input.expected().Stage, "beforeWhole": p.beforeRun.Whole, "afterWhole": s.Whole, "beforeRawSHA256": rid03EvidenceHash(p.beforeRun.Raw), "afterRawSHA256": rid03EvidenceHash(s.Raw), "businessHistorySHA256": rid03EvidenceHash(s.BusinessAudit), "censusNormalDeliveryAllowed": p.input.Variant == "census", "wholeDoDAccepted": false})
 }
-func (p *rid11PublicContext) afterNegative(t *testing.T, w *ridLifecycleWorld) {
+func (p *rid11PublicContext) afterNegative(t *testing.T, w *ridLifecycleWorld, process *installruntime.Process) {
 	if p == nil {
 		return
 	}
 	require.True(t, p.refusalProved && p.preRestore != nil, "failed-start proof before ANY restoration mandatory")
-	s := rid03StableNewmanSnapshot(t, w)
+	s := rid11StableNewmanSnapshot(t, w, process)
 	if p.input.Variant == "census" {
 		rid11RequireCensusRestoration(t, w, *p.preRestore, s)
 	} else {

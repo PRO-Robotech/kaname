@@ -2393,7 +2393,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [registration, delegation-bounds, issuers]
+        partition: [registration, delegation-role, delegation-target, delegation-subject, issuers]
     # Три сборки имеют предел по 15 минут, внешний дедлайн нативного шарда — 22 минуты.
     timeout-minutes: 75
     permissions:

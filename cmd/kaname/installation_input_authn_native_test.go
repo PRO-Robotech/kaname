@@ -621,6 +621,15 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 		ownerBefore = f.protectedAuthority.ownerCommandSequence
 	}
 	public := rid11PublicConsumer(t, w, c)
+	// Census reaches catalog installation even when the delegation step fails.
+	waitForBindings := c.Active || c.usesStockFull() || c.Variant == "census"
+	// On a stock prewrite refusal, compare the ordinary base and its restoration
+	// after each has finished converging preexisting bindings.
+	observeStockConvergence := public != nil && !c.Twin && !waitForBindings
+	var observationProcess *installruntime.Process
+	if observeStockConvergence {
+		observationProcess = f.base
+	}
 	p := rid11Proof{Case: c, Accounts: w.accounts, CanonicalSystem: f.baseline.SystemID, NamedSystem: named, Creator: f.creator.ID, ManifestSHA256: ridWholeDigest(t, string(w.delivery.Manifests.First)), Expected: c.expected(), NewmanExecuted: consumer != nil}
 	p.CreatorBefore = rid11ReadIdentity(t, f, f.creator.ID)
 	require.Equal(t, f.baseline.SystemID, p.CreatorBefore.Public.AccountId)
@@ -634,7 +643,7 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	if consumer != nil {
 		consumer(t, f, c, "before")
 	}
-	public.before(t, w)
+	public.before(t, w, observationProcess)
 	if c.Active {
 		p.HistoryBeforeMutation = w.snapshot(t)
 	}
@@ -683,9 +692,6 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	spawned := time.Now().UTC()
 	child := rid11Start(t, w, c, credential, mount)
 	t.Log("RID11_PHASE process-started")
-	// Census reaches catalog installation even when the delegation step fails.
-	// Take its public snapshot after the binding convergence pass.
-	waitForBindings := c.Active || c.usesStockFull() || c.Variant == "census"
 	if c.Twin {
 		if c.usesStockFull() {
 			rid11CompleteStockHandoff(t, w, child, mount, ownerBefore)
@@ -832,7 +838,10 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 		if consumer != nil {
 			consumer(t, f, c, "after-negative")
 		}
-		public.afterNegative(t, w)
+		if observeStockConvergence {
+			observationProcess = restored
+		}
+		public.afterNegative(t, w, observationProcess)
 	} else {
 		require.Positive(t, p.Returned.ProofObservations)
 		require.True(t, p.Returned.ActualCreator && p.Returned.ActualQuestion && p.Returned.ForwardAllowed)

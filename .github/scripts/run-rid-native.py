@@ -39,6 +39,9 @@ RID04_NATIVE_BOUNDARY_PHASES = {
     RID04_RECOVERY_CASE: ("POST-REFUSAL-RESTORE", "RESTORED-REAPPLY"),
 }
 RID03_ANONYMOUS_CASE = "allowed_anonymous_system-class_succeeds;_authenticated_refused"
+RID03_ROLE_CASE = "out-of-axis_role_denial_and_same-subject_legal_role_twin"
+RID03_TARGET_CASE = "out-of-axis_target_denial_and_same-subject_legal_target_twin"
+RID03_SUBJECT_CASE = "out-of-axis_subject_type_denial_and_same-target_legal_subject_twin"
 RID03_ANONYMOUS_SOURCE = "cmd/kaname/installation_newman_delegated_grant_test.go"
 RID03_ANONYMOUS_REGISTRATION_MARKER = "RID03_ANONYMOUS_REGISTRATION"
 RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
@@ -72,7 +75,9 @@ CASES = {
     'registry-installation-rid03': ('TestRID_03_DelegatedGrantAndIssuerBounds', frozenset({
         'explicit_account_registration_writer_authority,_missing/revoked/wildcard_refusals_and_lawful_twins',
         'real_production_listener_grant_Operation_Get_ACTIVE_with_installation_delegationId',
-        'out-of-axis_role_denial_and_same-subject_legal_role_twin',
+        RID03_ROLE_CASE,
+        RID03_TARGET_CASE,
+        RID03_SUBJECT_CASE,
         'I_Create_denied_without_Operation;_caller-only_C_twin_succeeds',
         RID03_ANONYMOUS_CASE,
     }), 44),
@@ -254,8 +259,12 @@ RID_MATRIX_NESTED = {
     'TestRID_03_DelegatedGrantAndIssuerBounds': frozenset({
         'real_production_listener_grant_Operation_Get_ACTIVE_with_installation_delegationId/S1',
         'real_production_listener_grant_Operation_Get_ACTIVE_with_installation_delegationId/S2',
-        'out-of-axis_role_denial_and_same-subject_legal_role_twin/S1',
-        'out-of-axis_role_denial_and_same-subject_legal_role_twin/S2',
+        f'{RID03_ROLE_CASE}/S1',
+        f'{RID03_ROLE_CASE}/S2',
+        f'{RID03_TARGET_CASE}/S1',
+        f'{RID03_TARGET_CASE}/S2',
+        f'{RID03_SUBJECT_CASE}/S1',
+        f'{RID03_SUBJECT_CASE}/S2',
         'I_Create_denied_without_Operation;_caller-only_C_twin_succeeds/S1',
         'I_Create_denied_without_Operation;_caller-only_C_twin_succeeds/S2',
         f'{RID03_ANONYMOUS_CASE}/S1',
@@ -342,8 +351,9 @@ NATIVE_PARTITIONS = {
             "explicit_account_registration_writer_authority,_missing/revoked/wildcard_refusals_and_lawful_twins",
             "real_production_listener_grant_Operation_Get_ACTIVE_with_installation_delegationId",
         ), r"S[12]-GRANT-(?:ACT|VERIFY)", 4),
-        "delegation-bounds": (("out-of-axis_role_denial_and_same-subject_legal_role_twin",),
-                              r"S[12]-(?:ROLE|TARGET|SUBJECT)-(?:DENIED|TWIN)-(?:ACT|VERIFY)", 24),
+        "delegation-role": ((RID03_ROLE_CASE,), r"S[12]-ROLE-(?:DENIED|TWIN)-(?:ACT|VERIFY)", 8),
+        "delegation-target": ((RID03_TARGET_CASE,), r"S[12]-TARGET-(?:DENIED|TWIN)-(?:ACT|VERIFY)", 8),
+        "delegation-subject": ((RID03_SUBJECT_CASE,), r"S[12]-SUBJECT-(?:DENIED|TWIN)-(?:ACT|VERIFY)", 8),
         "issuers": (("I_Create_denied_without_Operation;_caller-only_C_twin_succeeds", RID03_ANONYMOUS_CASE),
                     r"S[12]-(?:ISSUER-GD-DENIED|CREATOR-GD-TWIN|AUTHENTICATED-DENIED|ANONYMOUS-TWIN)-(?:ACT|VERIFY)", 16),
     },

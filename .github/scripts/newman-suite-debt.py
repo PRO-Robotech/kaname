@@ -732,7 +732,7 @@ def _step_shell(step: dict, job: dict, doc: dict) -> str:
 
 def _partitioned_native_route(job_id, job, step, doc, argv):
     groups = {
-        "rid03": ["registration", "delegation-bounds", "issuers"],
+        "rid03": ["registration", "delegation-role", "delegation-target", "delegation-subject", "issuers"],
         "rid05": ["retirement", "recovery"],
         "rid07": ["conflict", "exact"],
     }.get(job_id)

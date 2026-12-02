@@ -105,6 +105,11 @@ func rid03StableNewmanSnapshot(t *testing.T, w *ridLifecycleWorld) rid03NewmanSn
 	t.Helper()
 	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
 	defer cancel()
+	return rid03StableNewmanSnapshotWithin(t, ctx, w)
+}
+
+func rid03StableNewmanSnapshotWithin(t *testing.T, ctx context.Context, w *ridLifecycleWorld) rid03NewmanSnapshot {
+	t.Helper()
 	var previous *rid03NewmanSnapshot
 	for {
 		require.NoError(t, ctx.Err(), "RID03 aggregate primary readiness deadline")
@@ -238,34 +243,28 @@ func rid03PublicDelegatedGrant(t *testing.T, w *ridLifecycleWorld) {
 	u := w.f.ridSA(t, w.f.tenantID, "rid03-newman-grantee")
 	rid03PublicActionPair(t, w, "GRANT", w.bindingInput("service_account", u, w.pull, "registry.registries", w.object), false)
 }
-func rid03PublicDelegatedAxes(t *testing.T, w *ridLifecycleWorld) {
-	if !rid03PublicEnabled(t, w, "ROLE-DENIED", "ROLE-TWIN", "TARGET-DENIED", "TARGET-TWIN", "SUBJECT-DENIED", "SUBJECT-TWIN") {
+func rid03PublicDelegatedAxis(t *testing.T, w *ridLifecycleWorld, axis string) {
+	t.Helper()
+	if !rid03PublicEnabled(t, w, axis+"-DENIED", axis+"-TWIN") {
 		return
 	}
-	for _, axis := range []string{"ROLE", "TARGET", "SUBJECT"} {
-		u := w.f.ridSA(t, w.f.tenantID, "rid03-newman-"+strings.ToLower(axis))
-		body := w.bindingInput("service_account", u, w.pull, "registry.registries", w.object)
-		switch axis {
-		case "ROLE":
-			body["roleId"] = w.push
-		case "TARGET":
-			body["target"] = w.bindingInput("service_account", u, w.pull, "registry.repositories", w.repository)["target"]
-		case "SUBJECT":
-			body["subjectType"] = "user"
-			body["subjectId"] = w.f.operator.UserID()
-		}
-		rid03PublicActionPair(t, w, axis+"-DENIED", body, true)
-		switch axis {
-		case "ROLE":
-			body["roleId"] = w.pull
-		case "TARGET":
-			body["target"] = w.bindingInput("service_account", u, w.pull, "registry.registries", w.object)["target"]
-		case "SUBJECT":
-			body["subjectType"] = "service_account"
-			body["subjectId"] = u
-		}
-		rid03PublicActionPair(t, w, axis+"-TWIN", body, false)
+	u := w.f.ridSA(t, w.f.tenantID, "rid03-newman-"+strings.ToLower(axis))
+	rid03PublicActionPair(t, w, axis+"-DENIED", rid03OutsideAxisRequest(t, w, axis, u), true)
+	rid03PublicActionPair(t, w, axis+"-TWIN", w.bindingInput("service_account", u, w.pull, "registry.registries", w.object), false)
+}
+
+func rid03OutsideAxisRequest(t *testing.T, w *ridLifecycleWorld, axis, recipient string) map[string]any {
+	t.Helper()
+	switch axis {
+	case "ROLE":
+		return w.bindingInput("service_account", recipient, w.push, "registry.registries", w.object)
+	case "TARGET":
+		return w.bindingInput("service_account", recipient, w.pull, "registry.repositories", w.repository)
+	case "SUBJECT":
+		return w.bindingInput("user", w.f.operator.UserID(), w.pull, "registry.registries", w.object)
 	}
+	t.Fatalf("unknown RID03 delegation axis %q", axis)
+	return nil
 }
 func rid03PublicIssuerCannotDelegate(t *testing.T, w *ridLifecycleWorld, other string) {
 	if !rid03PublicEnabled(t, w, "ISSUER-GD-DENIED", "CREATOR-GD-TWIN") {
@@ -394,7 +393,21 @@ func rid03RequirePremise(t *testing.T, w *ridLifecycleWorld, s rid03NewmanSnapsh
 		accountCount++
 	}
 	require.Len(t, s.Projection.Accounts, accountCount)
-	expectedSAs := map[string]int{"GRANT": 7, "ROLE-DENIED": 9, "ROLE-TWIN": 9, "TARGET-DENIED": 10, "TARGET-TWIN": 10, "SUBJECT-DENIED": 11, "SUBJECT-TWIN": 11, "ISSUER-GD-DENIED": 7, "CREATOR-GD-TWIN": 7, "AUTHENTICATED-DENIED": 5, "ANONYMOUS-TWIN": 5}
+	// Each delegation-axis world has the stock identities, creator, issuer,
+	// and one recipient each for the native and Newman twins.
+	expectedSAs := map[string]int{
+		"GRANT":                7,
+		"ROLE-DENIED":          7,
+		"ROLE-TWIN":            7,
+		"TARGET-DENIED":        7,
+		"TARGET-TWIN":          7,
+		"SUBJECT-DENIED":       7,
+		"SUBJECT-TWIN":         7,
+		"ISSUER-GD-DENIED":     7,
+		"CREATOR-GD-TWIN":      7,
+		"AUTHENTICATED-DENIED": 5,
+		"ANONYMOUS-TWIN":       5,
+	}
 	require.Contains(t, expectedSAs, scenario)
 	require.Len(t, s.Projection.ServiceAccounts, expectedSAs[scenario])
 	for id := range w.f.baseline.ServiceAccounts {
