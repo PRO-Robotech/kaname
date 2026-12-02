@@ -834,6 +834,53 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             self.assertEqual(result["firstFailureSite"]["test"], first)
             self.assertNotIn("primaryRowsFailure", result)
 
+    def test_rid05_recovery_read_only_diff_is_bounded_to_its_exact_failed_phase(self):
+        h = self.hosted
+        marker, source = h.RID05_RECOVERY_READ_ONLY_MARKER, h.RID05_RECOVERY_READ_ONLY_SOURCE
+        lines = (h.ROOT / source).read_text().splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip().startswith(f't.Logf("{marker} '))
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if line.strip() == 'require.True(t, equal, "full primary/read/credential/business history changed within public phase")')
+        suite = "registry-installation-rid05"
+        case = h.RID05_RECOVERY_CASE + "/S1"
+
+        def line(fields, tables, phase="RECOVERY-REAPPLY"):
+            return f"    {Path(source).name}:{producer}: {marker} phase={phase} fields={fields} tables={tables}\n"
+
+        def diagnose(output, **changes):
+            return self.diagnose_role_markers(
+                suite, output, **{"trace": source, "trace_line": assertion, "case": case, **changes})
+
+        field = "recoveryReadOnlyDiff"
+        good = line("delivery,raw", "access_bindings,resource_reconcile_outbox")
+        for mode in ("S1", "S2"):
+            self.assertEqual(diagnose([good], case=h.RID05_RECOVERY_CASE + "/" + mode)[field],
+                             {"phase": "RECOVERY-REAPPLY", "fields": ["delivery", "raw"],
+                              "tables": ["access_bindings", "resource_reconcile_outbox"]})
+        self.assertEqual(diagnose([line("deleted_audit", "-")])[field]["tables"], [])
+        fields, tables = sorted(h.RID05_RECOVERY_FIELDS), sorted(h.RID05_RECOVERY_RELATIONS)
+        self.assertEqual(diagnose([line(",".join(fields), ",".join(tables))])[field]["tables"], tables)
+        for output, changes in (
+                ([good, good], {}),
+                ([good.replace(Path(source).name, "untrusted.go")], {}),
+                ([good.replace(f":{producer}:", f":{producer + 1}:")], {}),
+                ([good], {"trace_line": assertion + 1}),
+                ([good], {"case": "active_delegate_reference_blocks_Delete;_revoke-only_twin_permits_Delete/S1"}),
+                ([good], {"end": "pass"}),
+                ([good], {"active": False}),
+                ([good], {"suffix": "invalid-json"}),
+                ([line("delivery,unit-secret", "-")], {}),
+                ([line("raw", "unit-secret")], {}),
+                ([line("raw", "roles,roles")], {}),
+                ([line("raw,delivery", "roles")], {}),
+                ([line("raw", "roles,operations")], {}),
+                ([line("raw", "roles", "EXPLICIT-C2-RECOVERY-ACT")], {})):
+            with self.subTest(output=output, changes=changes):
+                result = diagnose(output, **changes)
+                self.assertNotIn(field, result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
     def test_non_red_or_inactive_or_unrecognized_markers_are_omitted(self):
         variants = ({"end": "pass"}, {"end": "skip"}, {"before_run": True},
                     {"after_end": True}, {"root_run": False}, {"assertion": False},

@@ -60,6 +60,17 @@ RID05_PRIMARY_ROWS_RELATIONS = (
     "service_account_oauth_clients", "service_accounts", "subject_change_outbox", "users", "other",
 )
 RID05_PRIMARY_ROWS_SQLSTATES = ("40001", "40P01", "55P03", "57014")
+RID05_RECOVERY_READ_ONLY_MARKER = "RID05_RECOVERY_READ_ONLY"
+RID05_RECOVERY_READ_ONLY_SOURCE = "cmd/kaname/installation_newman_deletion_test.go"
+RID05_RECOVERY_CASE = "O_explicitly_grants_C2;_old_GD_revoked;_explicit_new_Create_restores_issuance"
+RID05_RECOVERY_FIELDS = frozenset({
+    "business_audit", "deleted_audit", "delivery", "operations", "own_ceilings", "projection", "raw",
+})
+RID05_RECOVERY_RELATIONS = frozenset({
+    "access_binding_emitted_tuples", "access_binding_target_members", "access_bindings",
+    "authority_binding_epoch", "authority_policy_epoch", "fga_outbox", "operations", "other",
+    "relation_fact", "resource_mirror", "resource_reconcile_outbox", "role_verb", "roles",
+})
 RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
 RID_BINDING_CONVERGENCE_MARKER = "RID_BINDING_CONVERGENCE"
 RID_BINDING_CONVERGENCE_SOURCE = "cmd/kaname/installation_newman_install_test.go"
@@ -911,6 +922,7 @@ def bounded_rid_marker(output, marker, bounds):
         RID03_ANONYMOUS_REGISTRATION_MARKER: RID03_ANONYMOUS_SOURCE,
         RID_LIFECYCLE_OPERATION_FAILURE_MARKER: RID_LIFECYCLE_OPERATION_FAILURE_SOURCE,
         RID05_PRIMARY_ROWS_MARKER: RID05_PRIMARY_ROWS_SOURCE,
+        RID05_RECOVERY_READ_ONLY_MARKER: RID05_RECOVERY_READ_ONLY_SOURCE,
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
         RID12_NEWMAN_PHASE_MARKER: RID12_NEWMAN_SOURCE,
@@ -989,6 +1001,17 @@ def bounded_rid_marker(output, marker, bounds):
         if category in RID05_PRIMARY_ROWS_SQLSTATES:
             value.update({"class": "database", "sqlstate": category})
         return int(match[1]), value
+    if marker == RID05_RECOVERY_READ_ONLY_MARKER:
+        diff = re.fullmatch(r"phase=RECOVERY-REAPPLY fields=([a-z_,]+) tables=(-|[a-z_,]+)", match[2])
+        if diff is None:
+            return None
+        fields = diff[1].split(",")
+        tables = [] if diff[2] == "-" else diff[2].split(",")
+        if fields != sorted(set(fields)) or not set(fields) <= RID05_RECOVERY_FIELDS:
+            return None
+        if tables != sorted(set(tables)) or not set(tables) <= RID05_RECOVERY_RELATIONS:
+            return None
+        return int(match[1]), {"phase": "RECOVERY-REAPPLY", "fields": fields, "tables": tables}
     if marker == RID07_NEWMAN_PHASE_MARKER:
         phase = re.fullmatch(r"phase=(before|after)", match[2])
         return (int(match[1]), phase[1]) if phase else None
@@ -1132,8 +1155,15 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     watch_rid12 = root_test == CASES["registry-installation-rid12"][0]
     fixture_failures = RID_FIXTURE_FAILURES if watch_rid09 or watch_rid11 else {}
     if watch_rid05:
-        fixture_failures = {RID05_PRIMARY_ROWS_MARKER: (
-            RID05_PRIMARY_ROWS_SOURCE, 'require.NoError(t, rowsErr, "primary row iteration")', "primaryRowsFailure", 1)}
+        fixture_failures = {
+            RID05_PRIMARY_ROWS_MARKER: (
+                RID05_PRIMARY_ROWS_SOURCE, 'require.NoError(t, rowsErr, "primary row iteration")',
+                "primaryRowsFailure", 1),
+            RID05_RECOVERY_READ_ONLY_MARKER: (
+                RID05_RECOVERY_READ_ONLY_SOURCE,
+                'require.True(t, equal, "full primary/read/credential/business history changed within public phase")',
+                "recoveryReadOnlyDiff", 1),
+        }
     rid11_phases = ("fixture-prepared", "before-public-completed", "process-started",
                     "process-result-confirmed", "final-checks-completed")
     rid11_creator_sequences = {f"{root_test}/{leaf}": RID11_CREATOR_PREPARATION_PHASES + rid11_phases
@@ -1568,6 +1598,9 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 if kind == RID_BINDING_CONVERGENCE_MARKER and value["phase"] != "before-fixture":
                     if not value["phase"].startswith("rid09-" if watch_rid09 else "rid11-"):
                         continue
+                if kind == RID05_RECOVERY_READ_ONLY_MARKER and first not in (
+                        f"{root_test}/{RID05_RECOVERY_CASE}/S1", f"{root_test}/{RID05_RECOVERY_CASE}/S2"):
+                    continue
                 result[field] = value
             boundary_key = (first, RID04_NATIVE_BOUNDARY_MARKER)
             projection_key = (first, "RID_PROJECTION")

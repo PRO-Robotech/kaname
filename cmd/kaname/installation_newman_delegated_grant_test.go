@@ -68,25 +68,31 @@ func rid03CaptureNewmanSnapshot(t *testing.T, ctx context.Context, f *installati
 func rid03CaptureNewmanSnapshotWithCensus(t *testing.T, ctx context.Context, f *installationNativeWorld, census func(context.Context, pgx.Tx)) (rid03NewmanSnapshot, bool) {
 	t.Helper()
 	require.NoError(t, ctx.Err())
-	s := rid03NewmanSnapshot{Projection: rid09ReadNewmanProjectionContext(t, ctx, f), Raw: map[string][]rid09PrimaryRow{}}
-	view, given := *f, *f.given
-	given.ctx = ctx
-	view.given = &given
-	s.Whole = ridReadWholeDelivery(t, &view)
-	tx, err := f.given.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	s := rid03NewmanSnapshot{Raw: map[string][]rid09PrimaryRow{}}
+	wholeCtx, cancelWhole := context.WithTimeout(ctx, ridWholeDeliverySnapshotBudget)
+	defer cancelWhole()
+	tx, err := f.given.pool.BeginTx(wholeCtx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	require.NoError(t, err)
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = tx.Rollback(cctx)
 	}()
-	var recovery bool
-	require.NoError(t, tx.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&recovery))
-	require.False(t, recovery)
+	// Whole's first PRIMARY statement establishes the shared MVCC snapshot and the
+	// original clock boundary. The fresh projection after commit still detects movement.
+	rawDelivery := map[string][][]byte{}
+	s.Whole = ridReadWholeDeliveryWithRawTx(t, wholeCtx, tx, rawDelivery)
+	require.NoError(t, wholeCtx.Err())
+	cancelWhole()
+	s.Projection = rid09ReadNewmanProjectionTx(t, ctx, tx)
 	var catalogProjection rid09NewmanProjection
 	s.Facts = rid09PrimaryCatalog(t, ctx, tx, &catalogProjection)
-	for table := range s.Whole.Delivery {
-		s.Raw[table] = rid09PrimaryRows(t, ctx, tx, table)
+	for table, rawRows := range rawDelivery {
+		rows := make([]rid09PrimaryRow, 0, len(rawRows))
+		for _, raw := range rawRows {
+			rows = append(rows, rid09DecodePrimaryRow(t, raw))
+		}
+		s.Raw[table] = rows
 	}
 	s.Raw["operations"] = rid09PrimaryRows(t, ctx, tx, "operations")
 	s.BusinessAudit = rid03ReadBusinessAudit(t, ctx, tx)

@@ -236,7 +236,8 @@ func ridNativeCreatorExplicitReplacement(t *testing.T) {
 		history := w.snapshot(t)
 		public.beforeReapply(t, w, c2)
 		w.delivery.CredentialFile = key.CredentialFile
-		requireNativeOK(t, w.f.apply(t, w.delivery), len(w.accounts))
+		process := w.f.apply(t, w.delivery)
+		requireNativeOK(t, process, len(w.accounts))
 		w.f.renewOperator(t, w.f.given.ctx)
 		require.Equal(t, history, w.snapshot(t))
 		for _, account := range w.accounts {
@@ -258,7 +259,7 @@ func ridNativeCreatorExplicitReplacement(t *testing.T) {
 				}
 			}
 		}
-		public.recoveryReady(t, w, c2)
+		public.recoveryReady(t, w, c2, process)
 		w.issuerToken = w.f.ridToken(t, w.issuer)
 		public.recoveredGrant(t, w, c2)
 		w.grant(t, body)

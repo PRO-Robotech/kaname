@@ -139,12 +139,17 @@ func rid09PrimaryJSONRows(t *testing.T, ctx context.Context, tx pgx.Tx, table, q
 	for rows.Next() {
 		var raw []byte
 		require.NoError(t, rows.Scan(&raw))
-		var r rid09PrimaryRow
-		require.NoError(t, json.Unmarshal(raw, &r))
-		out = append(out, r)
+		out = append(out, rid09DecodePrimaryRow(t, raw))
 	}
 	rid09RequirePrimaryRowsComplete(t, table, rows)
 	return out
+}
+
+func rid09DecodePrimaryRow(t *testing.T, raw []byte) rid09PrimaryRow {
+	t.Helper()
+	var row rid09PrimaryRow
+	require.NoError(t, json.Unmarshal(raw, &row))
+	return row
 }
 
 func rid09RequirePrimaryRowsComplete(t *testing.T, table string, rows pgx.Rows) {

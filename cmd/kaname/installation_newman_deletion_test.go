@@ -6,14 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/operations/operationspb"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -110,6 +113,11 @@ func rid05SnapshotRead(t *testing.T, w *ridLifecycleWorld, stable bool) rid05Sna
 	t.Helper()
 	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
 	defer cancel()
+	return rid05SnapshotReadWithin(t, ctx, w, stable)
+}
+
+func rid05SnapshotReadWithin(t *testing.T, ctx context.Context, w *ridLifecycleWorld, stable bool) rid05Snapshot {
+	t.Helper()
 	if !stable {
 		s, ok := rid05Capture(t, ctx, w)
 		require.True(t, ok, "primary moved within phase capture")
@@ -280,7 +288,11 @@ func (p *rid05PublicContext) read(t *testing.T, w *ridLifecycleWorld, suffix str
 	func() {
 		defer func() {
 			end := rid05SnapshotRead(t, w, false)
-			require.True(t, rid05Equal(s, end), "full primary/read/credential/business history changed within public phase")
+			equal := rid05Equal(s, end)
+			if !equal && suffix == "RECOVERY-REAPPLY" {
+				rid05LogRecoveryReadOnlyDiff(t, s, end)
+			}
+			require.True(t, equal, "full primary/read/credential/business history changed within public phase")
 			proof, ok := rid05BuildTechnicalReceipt(&e.rid03NewmanExpectation, s.Core, end.Core, nil)
 			require.True(t, ok)
 			require.True(t, receipt.OK)
@@ -290,6 +302,47 @@ func (p *rid05PublicContext) read(t *testing.T, w *ridLifecycleWorld, suffix str
 		receipt = ridRunNewmanPhase(t, w.f, "registry-installation-rid05", e.CaseID, strings.ToLower(e.CaseID), vars)
 		require.True(t, receipt.OK)
 	}()
+}
+
+// Keep this failure diagnostic at its exact source line for the private-log collector.
+func rid05LogRecoveryReadOnlyDiff(t *testing.T, a, b rid05Snapshot) {
+	fields := rid03SnapshotChangedFields(a.Core, b.Core)
+	if !reflect.DeepEqual(a.DeletedAudit, b.DeletedAudit) {
+		fields = append(fields, "deleted_audit")
+	}
+	slices.Sort(fields)
+	tables := map[string]bool{}
+	rid05NoteChangedRecoveryTables(tables, a.Core.Whole.Delivery, b.Core.Whole.Delivery)
+	rid05NoteChangedRecoveryTables(tables, a.Core.Raw, b.Core.Raw)
+	changed := strings.Join(slices.Sorted(maps.Keys(tables)), ",")
+	if changed == "" {
+		changed = "-"
+	}
+	t.Logf("RID05_RECOVERY_READ_ONLY phase=RECOVERY-REAPPLY fields=%s tables=%s", strings.Join(fields, ","), changed)
+}
+
+func rid05NoteChangedRecoveryTables[T any](changed map[string]bool, before, after map[string]T) {
+	for table, old := range before {
+		if current, ok := after[table]; !ok || !reflect.DeepEqual(old, current) {
+			changed[rid05RecoveryRelation(table)] = true
+		}
+	}
+	for table := range after {
+		if _, ok := before[table]; !ok {
+			changed[rid05RecoveryRelation(table)] = true
+		}
+	}
+}
+
+func rid05RecoveryRelation(table string) string {
+	switch table {
+	case "access_binding_emitted_tuples", "access_binding_target_members", "access_bindings",
+		"authority_binding_epoch", "authority_policy_epoch", "fga_outbox", "operations",
+		"relation_fact", "resource_mirror", "resource_reconcile_outbox", "role_verb", "roles":
+		return table
+	default:
+		return "other"
+	}
 }
 func (p *rid05PublicContext) keysClean(t *testing.T, w *ridLifecycleWorld) {
 	if p != nil && p.owner == "deleted" {
@@ -374,13 +427,16 @@ func (p *rid05PublicContext) beforeReapply(t *testing.T, w *ridLifecycleWorld, c
 	s := rid05SnapshotRead(t, w, true)
 	p.beforeApply = &s
 }
-func (p *rid05PublicContext) recoveryReady(t *testing.T, w *ridLifecycleWorld, c2 string) {
+func (p *rid05PublicContext) recoveryReady(t *testing.T, w *ridLifecycleWorld, c2 string, process *installruntime.Process) {
 	if p == nil {
 		return
 	}
 	require.NotNil(t, p.beforeApply)
 	require.Equal(t, p.c2, c2)
-	after := rid05SnapshotRead(t, w, true)
+	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
+	defer cancel()
+	ridAwaitReapplyConvergenceWithin(t, ctx, process, "after replacing the creator and reapplying")
+	after := rid05SnapshotReadWithin(t, ctx, w, true)
 	require.Equal(t, p.beforeApply.Core.Projection, after.Core.Projection)
 	rid04RequireGDGUnchanged(t, p.beforeApply.Core, after.Core)
 	require.True(t, reflect.DeepEqual(p.beforeApply.Core.BusinessAudit, after.Core.BusinessAudit))

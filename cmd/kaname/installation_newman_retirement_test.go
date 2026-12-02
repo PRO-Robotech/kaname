@@ -215,12 +215,17 @@ func rid04AwaitReapplyConvergence(t *testing.T, ctx context.Context, process *in
 	t.Helper()
 	ready, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	require.NoError(t, process.AwaitReady(ready, func(ctx context.Context) error {
+	ridAwaitReapplyConvergenceWithin(t, ready, process, phase)
+}
+
+func ridAwaitReapplyConvergenceWithin(t *testing.T, ctx context.Context, process *installruntime.Process, phase string) {
+	t.Helper()
+	require.NoError(t, process.AwaitReady(ctx, func(ctx context.Context) error {
 		if err := ridCatalogRoleProjectionsReady(process.StdoutPath); err != nil {
 			return err
 		}
 		return rid01BindingConvergenceReady(ctx, process.StdoutPath)
-	}), "RID04 must observe the current serve complete its role projections and binding convergence %s", phase)
+	}), "must observe the current serve complete its role projections and binding convergence %s", phase)
 }
 
 // Create can return while its detached pass still materializes owner access

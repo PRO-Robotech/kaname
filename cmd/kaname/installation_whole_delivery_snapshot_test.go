@@ -82,6 +82,11 @@ func ridReadWholeDelivery(t *testing.T, f *installationNativeWorld) ridWholeDeli
 
 func ridReadWholeDeliveryTx(t *testing.T, ctx context.Context, tx pgx.Tx) ridWholeDeliverySnapshot {
 	t.Helper()
+	return ridReadWholeDeliveryWithRawTx(t, ctx, tx, nil)
+}
+
+func ridReadWholeDeliveryWithRawTx(t *testing.T, ctx context.Context, tx pgx.Tx, rawDelivery map[string][][]byte) ridWholeDeliverySnapshot {
+	t.Helper()
 	var recovery bool
 	var started time.Time
 	require.NoError(t, tx.QueryRow(ctx, "SELECT pg_is_in_recovery(),clock_timestamp()").Scan(&recovery, &started))
@@ -108,6 +113,11 @@ func ridReadWholeDeliveryTx(t *testing.T, ctx context.Context, tx pgx.Tx) ridWho
 	for _, metadata := range tables {
 		table := metadata.name
 		entry := ridWholeTable{Columns: append([]string{}, metadata.columns...), Rows: []string{}}
+		reason, bookkeeping := ridWholeBookkeeping[table]
+		retainRaw := rawDelivery != nil && table != "own_ceilings" && !bookkeeping
+		if retainRaw {
+			rawDelivery[table] = [][]byte{}
+		}
 		// Замок популяции — таблица без пользовательских столбцов. Саму
 		// таблицу и все её строки включаем в снимок на общих основаниях.
 		if table == "authority_producer_population_latch" {
@@ -128,6 +138,9 @@ func ridReadWholeDeliveryTx(t *testing.T, ctx context.Context, tx pgx.Tx) ridWho
 		for rows.Next() {
 			var raw []byte
 			require.NoError(t, rows.Scan(&raw))
+			if retainRaw {
+				rawDelivery[table] = append(rawDelivery[table], raw)
+			}
 			// Сохраняем именно уже прочитанный SQL text, а не повторную JSON-сериализацию.
 			// Закрытый список не включает auth, operations или outbox payload.
 			if rid11RetiredPrivateTable(table) {
@@ -168,12 +181,16 @@ func ridReadWholeDeliveryTx(t *testing.T, ctx context.Context, tx pgx.Tx) ridWho
 				out.OwnCeilings.Semantic[*kind] = hex.EncodeToString(digest[:])
 			}
 		}
-		require.NoError(t, rows.Err())
+		if retainRaw {
+			rid09RequirePrimaryRowsComplete(t, table, rows)
+		} else {
+			require.NoError(t, rows.Err())
+		}
 		rows.Close()
 		sort.Strings(entry.Rows)
 		if table == "own_ceilings" {
 			out.OwnCeilings.Raw = entry
-		} else if reason, ok := ridWholeBookkeeping[table]; ok {
+		} else if bookkeeping {
 			out.Bookkeeping[table] = entry
 			out.Separation[table] = reason
 		} else {
