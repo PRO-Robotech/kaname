@@ -66,6 +66,12 @@ func NewHandler(c *CreateAccessBindingUseCase, d *DeleteAccessBindingUseCase, g 
 	}
 }
 
+// ReconcileCreatedBindingMembershipViaOutbox hands the signed membership pass
+// to the worker that serves the event committed with Create.
+func (h *Handler) ReconcileCreatedBindingMembershipViaOutbox() {
+	h.create.bindingMembershipViaOutbox = true
+}
+
 // WithUpdate wires the P6 deletion_protection Update use-case (C-03).
 func (h *Handler) WithUpdate(uc *UpdateAccessBindingUseCase) *Handler {
 	h.update = uc

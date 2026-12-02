@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
@@ -251,6 +252,20 @@ func TestInviteDecisionUnknownCommitIsNotRetried(t *testing.T) {
 	err := runInviteAttempts(context.Background(), func() error { calls++; return unknown })
 	require.ErrorIs(t, err, unknown)
 	require.Equal(t, 1, calls)
+}
+
+func TestInviteDecisionDeadlineDuringSerializationBackoffStopsRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
+		calls := 0
+		err := runInviteAttempts(ctx, func() error {
+			calls++
+			return &pgconn.PgError{Code: "40001"}
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 1, calls)
+	})
 }
 
 type inviteSourceRow func(...any) error

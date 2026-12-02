@@ -56,11 +56,9 @@ import (
 // by name rather than issued as a grant that cannot be delivered.
 const MinExpiresIn = 5 * time.Minute
 
-// SelectorReconciler — narrow port (γ): materialize a selector binding's
-// membership right after Create commits, so the membership + per-object FGA
-// tuples are observable when the Operation reports done (γ-01). Implemented by
-// the reconcile.Reconciler. Optional — nil-safe: when unwired the periodic sweep
-// (D12) still materializes it, just not synchronously.
+// SelectorReconciler materializes selector membership and access to a binding
+// after Create commits. The reconcile worker serves the durable outbox, and
+// the create path can take detached forward paths to shorten visibility lag.
 //
 // rbac-contract-a-fix (C-01b): the port ALSO exposes ReconcileObject — the
 // freshly-created access_binding is itself an iam-native OBJECT (iam.accessBinding)
@@ -68,8 +66,7 @@ const MinExpiresIn = 5 * time.Minute
 // under the flat model (the `from <scope>` ACCESS cascade on iam_access_binding is
 // gone). ReconcileBinding materializes THIS binding's own grant membership;
 // ReconcileObject materializes every OTHER binding's per-object access ON this new
-// binding-object. Both run synchronously post-commit so a GET right after the
-// Operation reports done does not race the async drain.
+// binding-object.
 type SelectorReconciler interface {
 	// ReconcileBindingForward is the ADDITIVE create-path fast-path (sub-phase IAM-FMB):
 	// it materializes THIS freshly-created binding's per-object membership additively while
@@ -121,8 +118,9 @@ type CreateAccessBindingUseCase struct {
 	// requireGrantAuthority
 	// resolves delegated-admin grant-authority (Path 2 — FGA `admin`/
 	// `system_admin` on the scope object) through this client. Do not drop it.
-	relations  clients.RelationStore
-	reconciler SelectorReconciler // γ — optional, nil-safe
+	relations                  clients.RelationStore
+	reconciler                 SelectorReconciler // γ — optional, nil-safe
+	bindingMembershipViaOutbox bool
 	// keys — какие объекты цели зарегистрированы на приёме (kaname#963, Р8).
 	keys shared.RegisteredKeys
 	// delegated — делегированный путь права выдавать (kaname#986, Р2); nil —
@@ -621,38 +619,14 @@ func (u *CreateAccessBindingUseCase) writeCreatedBinding(ctx context.Context, w 
 }
 
 func (u *CreateAccessBindingUseCase) afterCreatedBinding(ctx context.Context, created domain.AccessBinding, role domain.Role) {
-	// RBAC explicit-model 2026 P4 (КФ-3): a binding whose ROLE carries ANY
-	// materializing rule (ARM_ANCHOR(all) / ARM_NAMES / ARM_LABELS) needs a
-	// post-commit reconcile to materialize the per-object membership — the reconciler
-	// is the SINGLE materialization path now (binding-time scope_grant emission is
-	// removed, D-4). The reconcile runs in its OWN writer-tx (it reads the
-	// just-committed binding). The co-committed event drives a retry independently
-	// of this pass. Non-fatal to Create — the binding is durably created; log + proceed.
-	//
-	// IAM-FMB throughput fix: the create-path takes the ADDITIVE forward
-	// (ReconcileBindingForward, NO advisory lock at all, no delete-stale) instead of the FULL
-	// EXCLUSIVE ReconcileBinding — a create is purely additive (the binding is brand-new →
-	// nothing stale to delete), so a mass-binding-create burst no longer serializes on the
-	// per-binding EXCLUSIVE lock / O(scope) delete-stale recompute (which lagged grant
-	// materialization past the client read-your-writes retry budget). The forward
-	// transparently delegates to the FULL path if the binding already has members
-	// (delete-stale guard). The FULL EXCLUSIVE ReconcileBinding REMAINS for the Role.Update
-	// fan-out + periodic sweep backstop (delete-stale needs EXCLUSIVE there).
-	//
-	// OFF THE done-PATH (ban #9). Both passes below are O(objects-in-scope ×
-	// verbs-per-object): a broad role at account scope walks the whole account. Run
-	// inline in this worker-fn they gated `Operation.done` on the visibility of the
-	// very side-effect `done` is forbidden to describe — measured on the stand, an
-	// `admin` (verbs `*`) account-scoped binding reported done after 29.06s while its
-	// `view` sibling on the same scope, created 0.4s earlier, took 4.3s. They now run
-	// detached (shared.GoPostCommit): the binding row is durable at Commit above, the
-	// fga_outbox rows and the reconcile event are co-committed with it, and the async
-	// drainer + reconciler-worker + periodic sweep remain the at-least-once backstop —
-	// so detaching changes WHEN materialization is observed, never WHETHER it happens.
-	needsReconcile := len(role.Rules.MaterializingSelectors()) > 0
+	// Legacy routing has an additive forward path. Under signed routing both
+	// forward and ordinary membership passes compute the same staged diff, so
+	// the worker processes it from the outbox event committed with the binding.
+	// The detached object pass still shortens the visibility window for Get.
+	needsForward := !u.bindingMembershipViaOutbox && len(role.Rules.MaterializingSelectors()) > 0
 	bindingID := created.ID
 	shared.GoPostCommit(ctx, u.logger, "access_binding create materialization", func(ctx context.Context) {
-		if needsReconcile && u.reconciler != nil {
+		if needsForward && u.reconciler != nil {
 			if rerr := u.reconciler.ReconcileBindingForward(ctx, bindingID); rerr != nil && u.logger != nil {
 				u.logger.Error("access_binding create: rules forward reconcile failed (fga_outbox drainer + sweep will retry)",
 					"binding_id", string(bindingID), "err", rerr)

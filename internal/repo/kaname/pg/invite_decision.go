@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -100,6 +101,11 @@ func runInviteAttempts(ctx context.Context, once func() error) error {
 		var cleanup *inviteCleanupError
 		if errors.As(last, &cleanup) || (!policyRetry(last) && !errors.Is(last, iamerr.ErrAborted)) {
 			return last
+		}
+		if attempt+1 < authorityEntryAttempts {
+			if err := shared.WaitSerializationRetry(ctx, last, attempt+1); err != nil {
+				return err
+			}
 		}
 	}
 	return errors.Join(iamerr.ErrAborted, last)

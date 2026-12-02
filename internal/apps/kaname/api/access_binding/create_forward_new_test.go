@@ -154,3 +154,25 @@ func TestCreateAccessBinding_ObjectPass_UsesProvenNewEntryPoint(t *testing.T) {
 		"the create hot-path must never call the FULL EXCLUSIVE object recompute synchronously "+
 			"— it is the async at-least-once backstop")
 }
+
+func TestCreatedBindingMembershipForwardOnlyForLegacy(t *testing.T) {
+	const id = domain.AccessBindingID("acb-new-binding")
+	const objectForward = "object_forward_new:iam.accessBinding:" + string(id)
+	role := domain.Role{Rules: domain.Rules{{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"get"}}}}
+	require.NotEmpty(t, role.Rules.MaterializingSelectors())
+
+	t.Run("legacy forward and object", func(t *testing.T) {
+		rec := &recordingReconciler{}
+		create := (&CreateAccessBindingUseCase{}).WithReconciler(rec)
+		create.afterCreatedBinding(t.Context(), domain.AccessBinding{ID: id}, role)
+		require.Equal(t, []string{"binding_forward:" + string(id), objectForward}, rec.awaitTrace(objectForward, 2*time.Second))
+	})
+	t.Run("signed worker owns membership", func(t *testing.T) {
+		rec := &recordingReconciler{}
+		create := (&CreateAccessBindingUseCase{}).WithReconciler(rec)
+		h := NewHandler(create, nil, nil, nil, nil, nil, nil)
+		h.ReconcileCreatedBindingMembershipViaOutbox()
+		create.afterCreatedBinding(t.Context(), domain.AccessBinding{ID: id}, role)
+		require.Equal(t, []string{objectForward}, rec.awaitTrace(objectForward, 2*time.Second))
+	})
+}
