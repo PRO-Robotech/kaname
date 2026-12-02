@@ -20,9 +20,9 @@ REVOCATION_REASON_REVOKE` в `GET` и в `List` с `includeRevoked=true`. E2 —
 незаданные поля печатает (EmitUnpopulated). Без близнеца E1 зеленел бы на реализации,
 которая пишет причину всем строкам подряд.
 
-Каждый GET читает выдачу после успешного завершения операции записи. Каждый
-кейс создаёт роль и выдачу сам и за собой убирает. Имена уникальны для прогона
-благодаря {{runId}}.
+Каждый GET читает выдачу после успешного завершения операции записи. У кейсов
+свои роли и выдачи. Готовим обе пары до отзыва и удаления, каждый кейс убирает
+свою пару. Имена уникальны для прогона благодаря {{runId}}.
 """
 
 # ДОМ МОДУЛЯ — репозиторий его ПРЕДМЕТА (e2e-flow.md §7а).
@@ -41,8 +41,8 @@ def _assert_iam_op():
     ]
 
 
-def _seed(prefix, role_var, binding_var):
-    """Роль аккаунта и выдача её субъекту {{userNOBId}} на аккаунте, цель — вся область."""
+def _prepare_role(prefix, role_var):
+    """Роль аккаунта с тем же правилом для обеих выдач."""
     role_request = f"{prefix}-role"
     role_operation = role_var + "OpId"
     role_done = assert_op_success(op_var=role_operation, retry_unapplied_to=role_request)
@@ -53,6 +53,22 @@ def _seed(prefix, role_var, binding_var):
         "pm.test('created role matches the Operation metadata', () => pm.expect(committed).to.eql(true));",
         f"if (committed) pm.environment.set({js_str(role_var)}, roleId);",
     ]
+    return [
+        Step(name=role_request, method="POST", path="/iam/v1/roles",
+             body={"name": prefix + "{{runId}}", "accountId": "{{accountAId}}",
+                   "description": "URG-E: причина отзыва на крае",
+                   "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}]},
+             auth="jwtAccountAdminA",
+             pre_script=[f"pm.environment.unset({js_str(role_operation)});",
+                         f"pm.environment.unset({js_str(role_var)});"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          *_assert_iam_op(), *save_from_response("j.id", role_operation)]),
+        role_done,
+    ]
+
+
+def _prepare_grant(prefix, role_var, binding_var):
+    """Выдача роли субъекту {{userNOBId}} на весь аккаунт."""
     grant_name = f"{prefix}-grant"
     grant_body = {"subjectType": "user", "subjectId": "{{userNOBId}}",
                   "roleId": "{{" + role_var + "}}", "scopeType": "iam.account", "scopeId": "{{accountAId}}",
@@ -66,16 +82,6 @@ def _seed(prefix, role_var, binding_var):
         retry_cap=1, reject_operation_metadata=True,
     )
     return [
-        Step(name=role_request, method="POST", path="/iam/v1/roles",
-             body={"name": prefix + "{{runId}}", "accountId": "{{accountAId}}",
-                   "description": "URG-E: причина отзыва на крае",
-                   "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}]},
-             auth="jwtAccountAdminA",
-             pre_script=[f"pm.environment.unset({js_str(role_operation)});",
-                         f"pm.environment.unset({js_str(role_var)});"],
-             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
-                          *_assert_iam_op(), *save_from_response("j.id", role_operation)]),
-        role_done,
         grant,
         poll_operation_until_done(),
         assert_op_success(),
@@ -107,7 +113,11 @@ CASES.append(Case(
     classes=["CONF"],
     priority="P1",
     steps=[
-        *_seed("urgea", "urgE1Role", "urgE1Acb"),
+        *_prepare_role("urgea", "urgE1Role"),
+        *_prepare_role("urgeb", "urgE2Role"),
+        # Подготовка близнеца перед отзывом и удалением выдачи E1.
+        *_prepare_grant("urgeb", "urgE2Role", "urgE2Acb"),
+        *_prepare_grant("urgea", "urgE1Role", "urgE1Acb"),
         Step(name="urge1-revoke", method="POST",
              path="/iam/v1/accessBindings/{{urgE1Acb}}:revoke", body={},
              auth="jwtAccountAdminAStepUp",
@@ -150,29 +160,34 @@ CASES.append(Case(
 # URG-E2 — близнец E1: у действующей выдачи причины нет
 # ===========================================================================
 
+active_twin = Step(
+    name="urge2-get",
+    method="GET",
+    path="/iam/v1/accessBindings/{{urgE2Acb}}",
+    auth="jwtAccountAdminA",
+    # При отсутствующей выдаче уборка E2 пропустит DELETE до захвата Operation.
+    # Её опрос не должен взять оставшийся id удаления роли E1.
+    pre_script=["pm.environment.unset('opId');"],
+    test_script=[
+        *assert_status(200),
+        "pm.test('URG-E2: статус ACTIVE', () =>",
+        "  pm.expect(pm.response.json().status, pm.response.text()).to.eql('ACTIVE'));",
+        "pm.test('URG-E2: ключа revocationReason нет', () =>",
+        "  pm.expect(pm.response.json(), pm.response.text()).to.not.have.property('revocationReason'));",
+    ],
+)
+active_twin_cleanup = _cleanup("urge2", "urgE2Role", "urgE2Acb")
+# Фикстура теперь создана в первой папке. Окно видимости владельца остаётся тем же.
+for step in [active_twin, active_twin_cleanup[0], active_twin_cleanup[2]]:
+    step.test_script = retry_until_authorized(step).test_script
+
 CASES.append(Case(
     id="IAM-AB-URG-E2-ACTIVE-HAS-NO-REASON-OK",
     title="URG-E2 (близнец E1, отзыва не было): действующая выдача — status ACTIVE, "
           "ключа revocationReason в теле нет",
     classes=["CONF"],
     priority="P1",
-    steps=[
-        *_seed("urgeb", "urgE2Role", "urgE2Acb"),
-        Step(
-            name="urge2-get",
-            method="GET",
-            path="/iam/v1/accessBindings/{{urgE2Acb}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                "pm.test('URG-E2: статус ACTIVE', () =>",
-                "  pm.expect(pm.response.json().status, pm.response.text()).to.eql('ACTIVE'));",
-                "pm.test('URG-E2: ключа revocationReason нет', () =>",
-                "  pm.expect(pm.response.json(), pm.response.text()).to.not.have.property('revocationReason'));",
-            ],
-        ),
-        *_cleanup("urge2", "urgE2Role", "urgE2Acb"),
-    ],
+    steps=[active_twin, *active_twin_cleanup],
 ))
 
 
