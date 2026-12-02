@@ -16440,8 +16440,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -17778,8 +17777,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -18724,8 +18725,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -22040,8 +22043,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -23378,8 +23380,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -24324,8 +24328,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -27740,8 +27746,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -29078,8 +29083,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -30024,8 +30031,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -33440,8 +33449,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -34584,8 +34592,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -35233,8 +35243,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -36349,8 +36361,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -39851,8 +39865,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -40611,8 +40624,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -41727,8 +41742,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -45229,8 +45246,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -45907,8 +45923,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -47023,8 +47041,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -51314,8 +51334,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -52458,8 +52477,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -53574,8 +53595,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -54690,8 +54713,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -58186,8 +58211,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -59330,8 +59354,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -60446,8 +60472,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -64834,8 +64862,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -65391,8 +65418,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -66507,8 +66536,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -70009,8 +70040,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -70558,8 +70588,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -71674,8 +71706,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -75176,8 +75210,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -75734,8 +75767,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -76850,8 +76885,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -80352,8 +80389,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -80992,8 +81028,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -82108,8 +82146,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -85610,8 +85650,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -86754,8 +86793,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -87990,8 +88031,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -91612,8 +91655,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -92756,8 +92798,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }
@@ -94166,8 +94210,7 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
-                  "delete snapshot.materializedAt;",
-                  "pm.environment.set('gduB0Before', JSON.stringify(snapshot));"
+                  "pm.environment.set('gduB0Before', pm.response.text());"
                 ]
               }
             }
@@ -94704,8 +94747,10 @@
                   "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
                   "  pm.expect(valid).to.eql(true);",
                   "});",
+                  "const before = JSON.parse(pm.environment.get('gduB0Before'));",
+                  "delete before.materializedAt;",
                   "delete snapshot.materializedAt;",
-                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(JSON.parse(pm.environment.get('gduB0Before'))));"
+                  "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));"
                 ]
               }
             }

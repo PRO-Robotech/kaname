@@ -426,12 +426,17 @@ def emit(case_id_prefix, title, scope, method, path, body, subject, empty_list_k
     if decision == "DENY":      cls.append("NEG")
     elif decision == "ALLOW":   cls.append("POS")
     elif decision == "EMPTY":   cls.append("SCOPE")
+    if case_id == "AUTHZ-ESC-SELF-ADMIN-B-AAB":
+        # Подтверждённый конфликт до выдачи Operation. Предмет остаётся ALLOW.
+        step = retry_binding_create_before_operation("post", body, auth, asserts, population_only=True)
+    else:
+        step = Step(name=method.lower(), method=method, path=path, body=body, auth=auth, test_script=asserts)
     CASES.append(Case(
         id=case_id,
         title=f"[{decision}] {title} as {label} ({scope})",
         classes=cls,
         priority="P1",
-        steps=[Step(name=method.lower(), method=method, path=path, body=body, auth=auth, test_script=asserts)],
+        steps=[step],
     ))
 
 

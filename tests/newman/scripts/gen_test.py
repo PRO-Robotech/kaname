@@ -622,9 +622,8 @@ const binding = {id: 'acbB0', status: 'ACTIVE', expiresAt: null, revokedAt: null
   roleId: 'rol1', delegationId: 'gdl1', deletionProtection: true,
   target: {resources: {resources: [{type: 'registry.registries', id: 'reg1'}]}},
   materializedAt: null};
-function call(step, payload) {
+function call(step, payload, raw = JSON.stringify(payload)) {
   const checks = [];
-  const raw = JSON.stringify(payload);
   const pm = {
     response: {code: 200, json: () => JSON.parse(raw), text: () => raw},
     environment: {get: k => env.get(k), set: (k, val) => env.set(k, val)},
@@ -638,9 +637,9 @@ function call(step, payload) {
   vm.runInNewContext(scripts[step], {pm});
   return checks;
 }
-assert.deepEqual(call('B0-save', binding), [true, true]);
-const {materializedAt, ...fields} = binding;
-assert.deepEqual(JSON.parse(env.get('gduB0Before')), fields);
+const before = '\n' + JSON.stringify(binding, null, 2);
+assert.deepEqual(call('B0-save', binding, before), [true, true]);
+assert.equal(env.get('gduB0Before'), before);
 const converged = {...binding, materializedAt: '2026-12-02T04:48:38Z'};
 assert.deepEqual(call('PATCH-B0', converged), [true, true, true]);
 assert.deepEqual(call('B0-after-grant', {...converged, materializedAt: '2026-12-02T04:48:39.123456Z'}),
