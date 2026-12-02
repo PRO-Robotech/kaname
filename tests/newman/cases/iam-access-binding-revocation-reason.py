@@ -43,17 +43,27 @@ def _assert_iam_op():
 
 def _seed(prefix, role_var, binding_var):
     """Роль аккаунта и выдача её субъекту {{userNOBId}} на аккаунте, цель — вся область."""
+    role_request = f"{prefix}-role"
+    role_operation = role_var + "OpId"
+    role_done = assert_op_success(op_var=role_operation, retry_unapplied_to=role_request)
+    role_done.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        "const roleId = j.metadata && j.metadata.roleId;",
+        "const committed = typeof roleId === 'string' && /^rol[a-z0-9]+$/.test(roleId) && j.response.id === roleId;",
+        "pm.test('created role matches the Operation metadata', () => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(role_var)}, roleId);",
+    ]
     return [
-        Step(name=f"{prefix}-role", method="POST", path="/iam/v1/roles",
+        Step(name=role_request, method="POST", path="/iam/v1/roles",
              body={"name": prefix + "{{runId}}", "accountId": "{{accountAId}}",
                    "description": "URG-E: причина отзыва на крае",
                    "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}]},
              auth="jwtAccountAdminA",
-             test_script=[*assert_status(200), *_assert_iam_op(),
-                          *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.roleId", role_var)]),
-        poll_operation_until_done(),
-        assert_op_success(),
+             pre_script=[f"pm.environment.unset({js_str(role_operation)});",
+                         f"pm.environment.unset({js_str(role_var)});"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          *_assert_iam_op(), *save_from_response("j.id", role_operation)]),
+        role_done,
         Step(name=f"{prefix}-grant", method="POST", path="/iam/v1/accessBindings",
              body={"subjectType": "user", "subjectId": "{{userNOBId}}",
                    "roleId": "{{" + role_var + "}}", "scopeType": "iam.account", "scopeId": "{{accountAId}}",

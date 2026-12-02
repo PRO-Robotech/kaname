@@ -71,26 +71,22 @@ def assert_iam_op():
     ]
 
 
-def _seed_role(suffix, save_var, tier_type="iam.account", tier_id="{{accountAId}}",
-               rules=None, *, retry_unapplied=False):
-    """Self-seed a custom Role (run-unique name) at the given definitionTier; saves its
-    id into save_var. Default rules cover compute.instance (assignable+covers for target
-    positives). Returns [create, poll, assert_op_success]."""
+def _seed_role(suffix, save_var, tier_type="iam.account", tier_id="{{accountAId}}", rules=None):
+    """Create a fixture role and capture its committed id after at most one confirmed rollback."""
     if rules is None:
         rules = [{"module": "compute", "resources": ["instance"], "verbs": ["get", "list", "update"]}]
     create_name = f"seed-role-{suffix}"
+    op_var = save_var + "OpId"
     create = Step(name=create_name, method="POST", path="/iam/v1/roles",
              body={"name": f"rdacbr{suffix}{{{{runId}}}}",
                    "definitionTier": {"tierType": tier_type, "tierId": tier_id},
                    "rules": rules},
              auth="jwtAccountAdminA",
-             test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId")])
-    if not retry_unapplied:
-        create.test_script += save_from_response("j.metadata && j.metadata.roleId", save_var)
-        return [create, poll_operation_until_done(), assert_op_success()]
-    create.pre_script = [f"pm.environment.unset({js_str(save_var)});"]
-    create.test_script.insert(1, "if (pm.response.code !== 200) { pm.environment.unset('opId'); return; }")
-    completion = assert_op_success(retry_unapplied_to=create_name)
+             pre_script=[f"pm.environment.unset({js_str(op_var)});",
+                         f"pm.environment.unset({js_str(save_var)});"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          *assert_iam_op(), *save_from_response("j.id", op_var)])
+    completion = assert_op_success(op_var=op_var, retry_unapplied_to=create_name)
     completion.test_script += [
         "if (!(j.done === true && j.response && !j.error)) return;",
         *save_from_response("j.response.id", save_var),
@@ -355,7 +351,7 @@ CASES.append(Case(
     classes=["CRUD", "CONF"],
     priority="P1",
     steps=[
-        *_seed_role("lc", "rdRoleLc", rules=_POOL_RULES, retry_unapplied=True),
+        *_seed_role("lc", "rdRoleLc", rules=_POOL_RULES),
         *_create_binding(
             "cr-live-catalog",
             _acb_body("rdRoleLc", {"resources": {"resources": [dict(_TGT_ADDRESS_POOL)]}}),
@@ -389,7 +385,7 @@ CASES.append(Case(
     classes=["NEG"],
     priority="P1",
     steps=[
-        *_seed_role("lm", "rdRoleLm", rules=_POOL_RULES, retry_unapplied=True),
+        *_seed_role("lm", "rdRoleLm", rules=_POOL_RULES),
         Step(
             name="cr-misspelled-type",
             method="POST",

@@ -29,14 +29,30 @@ def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
              retry_unapplied=False, retry_binding=False):
     tests = [*assert_status(200), *save_from_response("j.id", "opId")]
     pre = ["pm.environment.unset('opId');"]
-    if retry_unapplied:
+    if retry_unapplied or name == "empty-group-control":
         tests.insert(1, "if (pm.response.code !== 200) return;")
+    if name == "empty-group-control":
+        tests.insert(0, "pm.environment.unset('escEmptyGroupControlResubmitted');")
     if capture and (retry_unapplied or retry_binding):
         pre.append(f"pm.environment.unset({js_str(capture)});")
     request = Step(name=name, method=method, path=path, body=body, auth=auth,
                    pre_script=pre, test_script=tests)
     if name in ("description-control", "empty-group-control", "wildcard-holder-grants"):
         request = retry_until_authorized(request)
+    if name == "empty-group-control":
+        # A confirmed rollback spends its own allowance before the authorization
+        # window processes the response, so it leaves that window's budget intact.
+        request.test_script[:0] = [
+            "if (pm.response.code === 409 && !pm.environment.get('escEmptyGroupControlResubmitted')) {",
+            "  const conflict = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
+            "  if (conflict && conflict.code === 10 && conflict.id === undefined && conflict.done === undefined &&",
+            "      conflict.response === undefined && conflict.message === 'conflicting concurrent change, retry the request') {",
+            "    pm.environment.set('escEmptyGroupControlResubmitted', '1');",
+            "    pm.execution.setNextRequest(pm.info.requestName);",
+            "    return;",
+            "  }",
+            "}",
+        ]
     if retry_binding:
         request = retry_binding_create_before_operation(name, body, auth, tests, pre)
     followup = [assert_op_success(retry_unapplied_to=name)] if retry_unapplied else done()
