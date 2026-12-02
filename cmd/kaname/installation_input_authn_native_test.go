@@ -172,6 +172,7 @@ func rid11Prepare(t *testing.T, c rid11Case) (*ridLifecycleWorld, string) {
 		// ролей. Наблюдение завершается до изменения проверяемого факта сценария.
 		group := os.Getenv("KANAME_RID11_CASE_GROUP")
 		w = newRIDLifecycleWorldConfigured(t, c.Mode, false, setup, nativeWorldOptions{
+			settleBaseBindings:  c.Variant == "backend",
 			watchRID11Admission: group == "availability" || group == "identity" || group == "proof-authority",
 		})
 		// Исходный снимок ACTIVE требует тех же завершённых проекций ролей, что восстановление.
