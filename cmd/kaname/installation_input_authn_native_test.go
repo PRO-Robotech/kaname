@@ -182,14 +182,9 @@ func rid11Prepare(t *testing.T, c rid11Case) (*ridLifecycleWorld, string) {
 		require.Equal(t, w.gd.Id, g.DelegationId)
 		require.Equal(t, iamv1.AccessBinding_ACTIVE, g.Status)
 	} else {
-		// These negative cases and their lawful twins share a suspended-delivery base.
-		// Settle its initial sweep before setting up either scenario's subjects or N3.
-		var options nativeWorldOptions
-		switch c.Variant {
-		case "backend", "account", "authority", "census":
-			options.settleBaseBindings = true
-		}
-		f := newInstallationNativeWorldConfigured(t, 7200, "", true, true, options)
+		// Absent-pair cases and their lawful twins share a suspended-delivery base.
+		// Finish its initial sweep before creating the standing credential or N3 accounts.
+		f := newInstallationNativeWorldConfigured(t, 7200, "", true, true, nativeWorldOptions{settleBaseBindings: true})
 		ids := []string{f.tenantID}
 		if c.Mode == "S2" {
 			ids = setup(t, f)
