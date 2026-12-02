@@ -324,11 +324,14 @@ CASES.append(Case(
         # a — своя выдача: отзыв.
         Step(name="gde5-a-revoke-own", method="POST", path="/iam/v1/accessBindings/{{gdE5Bd}}:revoke",
              body={}, auth=DELEGATE,
-             test_script=[*assert_status(200), *save_from_response("j.id", "opId")]),
-        poll_operation_until_done(),
-        assert_op_success(),
+             pre_script=["pm.environment.unset('gdE5OwnRevokeOpId');"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          *save_from_response("j.id", "gdE5OwnRevokeOpId")]),
+        assert_op_success(auth=DELEGATE, op_var="gdE5OwnRevokeOpId", retry_unapplied_to="gde5-a-revoke-own"),
         Step(name="gde5-a-get", method="GET", path="/iam/v1/accessBindings/{{gdE5Bd}}", auth=OWNER,
              test_script=[*assert_status(200),
+                          "pm.test('GD-E5 a: Get вернул ту же выдачу', () =>",
+                          "  pm.expect(pm.response.json().id).to.eql(pm.environment.get('gdE5Bd')));",
                           "pm.test('GD-E5 a: status REVOKED', () =>",
                           "  pm.expect(pm.response.json().status, pm.response.text()).to.eql('REVOKED'));"]),
         # b — чужая выдача (владельца, без делегирования).
