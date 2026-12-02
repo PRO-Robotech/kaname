@@ -254,6 +254,39 @@ func TestInviteDecisionUnknownCommitIsNotRetried(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
+func TestInviteDecisionReportsConfirmedSerializationRollback(t *testing.T) {
+	conflict := &pgconn.PgError{Code: "40001", Message: "full policy population changed"}
+	for _, tc := range []struct {
+		name      string
+		first     error
+		canonical bool
+	}{
+		{"all rolled back", conflict, true},
+		{"mixed outcomes", kaname.ErrAuthorityClassificationChanged, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				err := runInviteAttempts(t.Context(), func() error {
+					attempts++
+					if attempts == 1 {
+						return tc.first
+					}
+					return conflict
+				})
+				require.Equal(t, authorityEntryAttempts, attempts)
+				require.ErrorIs(t, err, iamerr.ErrAborted)
+				require.ErrorIs(t, err, conflict)
+				var proved preparedAttemptsExhausted
+				require.Equal(t, tc.canonical, errors.As(err, &proved))
+				if tc.canonical {
+					require.Equal(t, iamerr.SerializationConflictSyncText, proved.Error())
+				}
+			})
+		})
+	}
+}
+
 func TestInviteDecisionDeadlineDuringSerializationBackoffStopsRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)

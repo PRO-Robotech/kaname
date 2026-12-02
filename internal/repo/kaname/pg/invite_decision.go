@@ -84,6 +84,7 @@ func (p *InviteDecisions) RunInviteDecision(ctx context.Context, in kaname.Invit
 
 // Каждая повторная попытка заново получает RR, RC и закрытый prepared результат.
 func runInviteAttempts(ctx context.Context, once func() error) error {
+	allSerializationConflicts := true
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -104,11 +105,15 @@ func runInviteAttempts(ctx context.Context, once func() error) error {
 		if errors.As(last, &cleanup) || (!policyRetry(last) && !errors.Is(last, iamerr.ErrAborted)) {
 			return last
 		}
+		allSerializationConflicts = allSerializationConflicts && rawSerializationFailure(last)
 		if attempt+1 < authorityEntryAttempts {
 			if err := shared.WaitSerializationRetry(ctx, last, attempt+1); err != nil {
 				return err
 			}
 		}
+	}
+	if allSerializationConflicts && ctx.Err() == nil {
+		return iamerr.Wrapf(iamerr.ErrAborted, "%w", preparedAttemptsExhausted{preparedConflict{cause: last}})
 	}
 	return errors.Join(iamerr.ErrAborted, last)
 }

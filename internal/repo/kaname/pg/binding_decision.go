@@ -95,8 +95,7 @@ func runBindingDecisionAttempts(ctx context.Context, confirmCreateRollback bool,
 		}
 		// Only actual create operations with a database-confirmed abort on
 		// every attempt may invite the caller to submit a new request.
-		raw, ok := last.(*pgconn.PgError)
-		allSerializationConflicts = allSerializationConflicts && ok && raw.Code == "40001"
+		allSerializationConflicts = allSerializationConflicts && rawSerializationFailure(last)
 		var pe *pgconn.PgError
 		if !errors.Is(last, kaname.ErrAuthorityClassificationChanged) && !errors.Is(last, iamerr.ErrAborted) && status.Code(last) != codes.Aborted && (!errors.As(last, &pe) || (pe.Code != "40001" && pe.Code != "40P01")) {
 			return last

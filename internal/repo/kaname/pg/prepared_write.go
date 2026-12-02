@@ -57,6 +57,11 @@ func preparedCleanupFailed(err error) bool {
 	return errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed()
 }
 
+func rawSerializationFailure(err error) bool {
+	failed, ok := err.(*pgconn.PgError)
+	return ok && failed.Code == "40001"
+}
+
 func preparedRetryable(err error, commitStarted bool) bool {
 	if preparedCleanupFailed(err) {
 		return false

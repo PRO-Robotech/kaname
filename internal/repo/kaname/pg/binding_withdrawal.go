@@ -47,8 +47,7 @@ func runBindingWithdrawalAttempts(ctx context.Context, kind kaname.BindingWithdr
 			return domain.AccessBinding{}, err
 		}
 		// The public retry marker requires a raw PostgreSQL serialization failure on every attempt.
-		raw, ok := err.(*pgconn.PgError)
-		allSerializationConflicts = allSerializationConflicts && ok && raw.Code == "40001"
+		allSerializationConflicts = allSerializationConflicts && rawSerializationFailure(err)
 		last = err
 		var pe *pgconn.PgError
 		if !errors.Is(err, kaname.ErrAuthorityClassificationChanged) && !errors.Is(err, iamerr.ErrAborted) && status.Code(err) != codes.Aborted && (!errors.As(err, &pe) || (pe.Code != "40001" && pe.Code != "40P01")) {
