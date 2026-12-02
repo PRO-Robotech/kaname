@@ -41,7 +41,7 @@ def _assert_iam_op():
     ]
 
 
-def _seed(prefix, role_var, binding_var, *, retry_grant_before_operation=False):
+def _seed(prefix, role_var, binding_var):
     """Роль аккаунта и выдача её субъекту {{userNOBId}} на аккаунте, цель — вся область."""
     role_request = f"{prefix}-role"
     role_operation = role_var + "OpId"
@@ -59,16 +59,12 @@ def _seed(prefix, role_var, binding_var, *, retry_grant_before_operation=False):
                   "target": {"allInScope": {}}}
     grant_operation = [*_assert_iam_op(), *save_from_response("j.id", "opId"),
                        *save_from_response("j.metadata && j.metadata.accessBindingId", binding_var)]
-    if retry_grant_before_operation:
-        grant = retry_binding_create_before_operation(
-            grant_name, grant_body, "jwtAccountAdminA",
-            [*assert_status(200), "if (pm.response.code !== 200) return;", *grant_operation],
-            ["pm.environment.unset('opId');", f"pm.environment.unset({js_str(binding_var)});"],
-            retry_cap=1,
-        )
-    else:
-        grant = Step(name=grant_name, method="POST", path="/iam/v1/accessBindings",
-                     body=grant_body, auth="jwtAccountAdminA", test_script=[*assert_status(200), *grant_operation])
+    grant = retry_binding_create_before_operation(
+        grant_name, grant_body, "jwtAccountAdminA",
+        [*assert_status(200), "if (pm.response.code !== 200) return;", *grant_operation],
+        pre_script=["pm.environment.unset('opId');", f"pm.environment.unset({js_str(binding_var)});"],
+        retry_cap=1, reject_operation_metadata=True,
+    )
     return [
         Step(name=role_request, method="POST", path="/iam/v1/roles",
              body={"name": prefix + "{{runId}}", "accountId": "{{accountAId}}",
@@ -111,7 +107,7 @@ CASES.append(Case(
     classes=["CONF"],
     priority="P1",
     steps=[
-        *_seed("urgea", "urgE1Role", "urgE1Acb", retry_grant_before_operation=True),
+        *_seed("urgea", "urgE1Role", "urgE1Acb"),
         Step(name="urge1-revoke", method="POST",
              path="/iam/v1/accessBindings/{{urgE1Acb}}:revoke", body={},
              auth="jwtAccountAdminAStepUp",
