@@ -119,12 +119,7 @@ func renderChartAt2(t *testing.T, dir string, valueFiles []string, sets ...strin
 // пробу: есть оси, на которых отказ установки и ЕСТЬ проверяемое свойство.
 func renderChartAtAllowingFailure(t *testing.T, dir string, valueFiles []string, sets ...string) (string, error) {
 	t.Helper()
-	if _, err := exec.LookPath("helm"); err != nil {
-		if os.Getenv(renderGuardLaneEnv) != "" {
-			t.Fatalf("helm не в PATH, а полоса рендера объявлена (%s задан): гейт обещал вердикт и дать его не может", renderGuardLaneEnv)
-		}
-		t.Skipf("helm не в PATH — вердикта НЕТ: третья категория, не зелёное и не красное (полоса %s)", renderGuardLaneEnv)
-	}
+	requireChartHelm(t)
 	args := []string{"template", "kaname", dir, "--namespace", "kaname"}
 	for _, f := range valueFiles {
 		args = append(args, "-f", filepath.Join(dir, f))
@@ -134,6 +129,16 @@ func renderChartAtAllowingFailure(t *testing.T, dir string, valueFiles []string,
 	}
 	out, err := exec.Command("helm", args...).CombinedOutput() // #nosec G204 -- фиксированный бинарь, путь из дерева/t.TempDir
 	return string(out), err
+}
+
+func requireChartHelm(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("helm"); err != nil {
+		if os.Getenv(renderGuardLaneEnv) != "" {
+			t.Fatalf("helm не в PATH, а полоса рендера объявлена (%s задан): гейт обещал вердикт и дать его не может", renderGuardLaneEnv)
+		}
+		t.Skipf("helm не в PATH — вердикта НЕТ: третья категория, не зелёное и не красное (полоса %s)", renderGuardLaneEnv)
+	}
 }
 
 // dropLineInCopy убирает из файла копии строку, начинающуюся с данной приставки.

@@ -84,6 +84,7 @@ func TestInjection_LimitBelowTheBudgetIsFound(t *testing.T) {
 // бюджету байт в байт. Величина ВЫЧИСЛЯЕТСЯ из рендера, а не выписывается:
 // выписанная разошлась бы с бюджетом на первой смене ёмкости.
 func TestInjection_LimitEqualToTheBudgetIsLegal(t *testing.T) {
+	requireChartHelm(t)
 	dir := chartCopy(t)
 	// Бюджет читается ПОДПРОБОЙ: загрузчик настроек привязывает окружение
 	// прогона, и второе чтение в той же пробе застало бы его занятым.
