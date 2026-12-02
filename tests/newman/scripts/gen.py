@@ -1274,10 +1274,11 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
     )
 
 
-def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test_script: List[str],
-                                          pre_script: Optional[List[str]] = None, *, retry_cap: int = 2,
-                                          retry_once_var: Optional[str] = None,
-                                          reject_operation_metadata: bool = False) -> Step:
+def retry_post_before_operation(name: str, path: str, body: Dict, auth: str, test_script: List[str],
+                                pre_script: Optional[List[str]] = None, *, retry_cap: int = 1,
+                                retry_once_var: Optional[str] = None,
+                                reject_operation_metadata: bool = False,
+                                wait_for_fresh_target: bool = False) -> Step:
     """Retry only the public KN-RTX-02 sync conflict before an Operation exists."""
     if retry_once_var:
         # A retry dispatch is consumed once. An independent submission starts fresh.
@@ -1293,10 +1294,34 @@ def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test
         guard += " && j.metadata === undefined"
     guard += (" && j.message === 'conflicting concurrent change, retry the request'; "
               "} catch { return false; } })()")
-    return poll_request_until_status(name, "POST", "/iam/v1/accessBindings", test_script,
-                                     auth=auth, body=body, pre_script=pre_script,
-                                     retry_on=(409,), retry_guard=guard, retry_cap=retry_cap,
-                                     retry_once_var=retry_once_var)
+    step = poll_request_until_status(name, "POST", path, test_script,
+                                       auth=auth, body=body, pre_script=pre_script,
+                                       retry_on=(409,), retry_guard=guard, retry_cap=retry_cap,
+                                       retry_once_var=retry_once_var)
+    if wait_for_fresh_target:
+        # A self-loop opts out of the automatic fresh-target wrapper. Run both
+        # retry conditions before either counter is cleared, so an interleaved
+        # 403/404 and 409 cannot refill the other condition's allowance.
+        readiness = _rya(step, retry_on=(403, 404))
+        readiness_prefix = readiness.test_script[:len(readiness.test_script) - len(step.test_script)]
+        readiness_checks, cleanup = readiness_prefix[:-2], readiness_prefix[-2:]
+        assert cleanup == ["pm.environment.unset('_authRetryCount');",
+                           "pm.environment.unset('_authRetryStarted');"]
+        conflict_checks = step.test_script[:len(step.test_script) - len(test_script)]
+        step.test_script = [*readiness_checks, *conflict_checks, *cleanup, *test_script]
+    return step
+
+
+def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test_script: List[str],
+                                          pre_script: Optional[List[str]] = None, *, retry_cap: int = 2,
+                                          retry_once_var: Optional[str] = None,
+                                          reject_operation_metadata: bool = False) -> Step:
+    """Apply the pre-Operation conflict contract to AccessBinding.Create."""
+    return retry_post_before_operation(
+        name, "/iam/v1/accessBindings", body, auth, test_script, pre_script,
+        retry_cap=retry_cap, retry_once_var=retry_once_var,
+        reject_operation_metadata=reject_operation_metadata,
+    )
 
 
 def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
@@ -2184,6 +2209,7 @@ _INJECTED = {
     "retry_until_present": _rup,
     "get_until_gone": get_until_gone,
     "poll_request_until_status": poll_request_until_status,
+    "retry_post_before_operation": retry_post_before_operation,
     "retry_binding_create_before_operation": retry_binding_create_before_operation,
     "reliable_delete": reliable_delete,
     "POLL_CAP": POLL_CAP,
