@@ -723,6 +723,22 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         assert f"setNextRequest({gen.js_str(steps[0]['name'])})" in matching[0][1]
 
 
+def test_visibility_role_fixtures_finish_before_the_parity_bindings():
+    fixture = gen.load_cases_module(gen.CASES_DIR / "rbac-visibility-set.py", gen._INJECTED,
+                                    before=gen._reset_step_name_counters)
+    for kind, prefix in (("GRP", "setGrp"), ("SVA", "setSva")):
+        case = next(case for case in fixture.CASES if case.id == f"IAM-SET-{kind}-LIST-READ-PARITY")
+        items = _items(case)
+        order = list(items)
+        for arm in ("Vl", "Vc"):
+            role = f"{prefix}{arm}Role"
+            create, poll = items[f"create-{role}"], items[f"poll-{role}Op"]
+            assert order.index(f"create-{role}") < order.index(f"poll-{role}Op") < order.index("grant-bylabel")
+            assert "_provisionalIds" not in _script(create, "test")
+            assert f"setNextRequest({gen.js_str(create['name'])})" in _script(poll, "test")
+            assert "j.response.id === id" in _script(poll, "test")
+
+
 def test_gdu_positive_bindings_share_one_resubmission_each_and_denials_stay_single():
     module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
                                    before=gen._reset_step_name_counters)
