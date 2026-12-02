@@ -764,7 +764,12 @@ def _rid_grouped_route(jobs: dict, doc: dict, rid: str) -> int | None:
     producer_env = {group_env: "${{ matrix.group }}"}
     matrix = {"group": ["shape", "bounds", "enum-catalog"]}
     extra_args = [f"--{rid}-group", f"${group_env}"]
-    if rid == "rid11":
+    if rid == "rid09":
+        matrix = {"partition": ["negative", "lawful"]}
+        extra_args = ["--partition", "$RID_PARTITION"]
+        producer_env = {"RID_PARTITION": "${{ matrix.partition }}"}
+        upload_name = stem + "-${{ matrix.partition }}"
+    elif rid == "rid11":
         matrix = {"group": ["input", "identity", "proof-authority", "availability"], "mode": ["s1", "s2"]}
         extra_args += ["--rid11-mode", "$RID11_MODE"]
         producer_env["RID11_MODE"] = "${{ matrix.mode }}"
@@ -854,7 +859,7 @@ def _pipeline_routes(workflows: pathlib.Path) -> dict[str, list[tuple[str, str]]
         jobs = doc.get("jobs")
         if not isinstance(jobs, dict):
             continue
-        aggregate_steps = {rid: _rid_grouped_route(jobs, doc, rid) for rid in ("rid11", "rid12")}
+        aggregate_steps = {rid: _rid_grouped_route(jobs, doc, rid) for rid in ("rid09", "rid11", "rid12")}
         for job_id, job in jobs.items():
             if not isinstance(job, dict):
                 continue
@@ -1321,7 +1326,7 @@ PRODUCER_LEDGER: dict[str, tuple[str, str, str]] = {
     "registry-installation-rid10": ("A", "Нативная фикстура Kaname выдаёт окружение и шесть публичных фаз сбоя и восстановления посреди установки. Их выполняет задание rid10 с проверкой уборки ресурсов своего запуска; реальный потребитель Registry не подставляется", ""),
     'registry-installation-rid11': ("A", "Нативная фикстура Kaname выдаёт окружение и 128 публичных фаз. Их выполняет задание rid11 с проверкой всех именованных узлов и уборки ресурсов своего запуска; реальный потребитель Registry не подставляется", ""),
     'registry-installation-rid12': ("A", "Нативная фикстура Kaname выдаёт окружение и 65 публичных фаз. Их выполняет задание rid12 с проверкой всех именованных узлов и уборки ресурсов своего запуска; реальный потребитель Registry не подставляется", ""),
-    "iam-service-account-creator": ("A", "SAC-E1…E5: собственный публичный REST; машинный creator из seed_own_stand, client_credentials; kaname#1003", ""),
+    "iam-service-account-creator": ("B", "SAC-E1…E5: собственный публичный REST; машинный creator из seed_own_stand, client_credentials; личный аккаунт ceremonyAccountId и его владелец jwtHumanCeremonyStepUp из seed_ceremony.py --wave; kaname#1003", ""),
     "authz-deny": ("B", "матрица отказов по 6 классам субъектов; `jwtHumanCeremonyNoBindings` — человек без выдач, его куёт волна церемонии автономного стенда (`seed_ceremony.py --wave`); цели привязки `userPA1Id`/`userPureNoBindingsId` — строки людей машинного посева; гоняет задание `stand-ceremony` (kaname#398)", ""),
     "authz-failclosed": ("A", "отказ без вердикта на собственном фронте автономного стенда: при свёрнутой базе удостоверение со свежим вердиктом об отзыве получает 503/14 фиксированным текстом рубежа, которому нужна база, на чтении объекта и на семи списках — никогда 200 с пустой страницей; близнец с чужим `kid` — 401 рубежа предъявителя; производитель всех утверждений — служба; гоняет шаг волны свёртки базы задания `stand` (kaname#415)", ""),
     "basic-access-token": ("A", "выдача и отзыв — ручки iam. ПОЛОВИНА ПРЕДМЕТА ПРОИЗВОДИТСЯ КРАЕМ и потому здесь НЕ гоняется: предъявление непрозрачного секрета ресурсному эндпоинту делает край, а служба лишь АВТОРИТЕТ о нём (`InternalIAMService/ResolveBasicCredential`, чья шапка говорит «Край зовёт этот глагол»); рубеж собственного фронта проверяет подпись и непрозрачную строку не разбирает by construction. Исход выбирается задачей kaname#155", _HOLDER_EDGE_HALF),
@@ -2648,7 +2653,15 @@ def _rid_grouped_census_self_test(tmp: pathlib.Path, rid: str) -> None:
     producer = (f"bash .github/scripts/run-rid-native-hosted.sh --suite {stem} "
                 f'--private-dir "$RUNNER_TEMP/{rid}-private" --out "$RUNNER_TEMP/{rid}-summary.json" '
                 f'--{rid}-group "${group_env}"')
-    if rid == "rid11":
+    axis = "group"
+    if rid == "rid09":
+        axis = "partition"
+        matrix = {axis: ["negative", "lawful"]}
+        group_env = "RID_PARTITION"
+        producer_env = {group_env: "${{ matrix.partition }}"}
+        upload_name = stem + "-${{ matrix.partition }}"
+        producer = producer.replace('--rid09-group "$RID09_GROUP"', '--partition "$RID_PARTITION"')
+    elif rid == "rid11":
         matrix = {"group": ["input", "identity", "proof-authority", "availability"], "mode": ["s1", "s2"]}
         producer_env["RID11_MODE"] = "${{ matrix.mode }}"
         upload_name += "-${{ matrix.mode }}"
@@ -2673,11 +2686,11 @@ def _rid_grouped_census_self_test(tmp: pathlib.Path, rid: str) -> None:
         return _pipeline_routes(wf).get(stem, [])
     _c(f"{rid} grouped: complete aggregate is native", routes(doc) == [(f"proof.yml:{rid}/шаг 1", "native")])
     mutations = [
-        ("subset", lambda d: d["jobs"][producer_id]["strategy"]["matrix"]["group"].pop()),
-        ("duplicate", lambda d: d["jobs"][producer_id]["strategy"]["matrix"]["group"].append(matrix["group"][0])),
-        ("matrix include", lambda d: d["jobs"][producer_id]["strategy"]["matrix"].update(include=[{"group": matrix["group"][0]}])),
+        ("subset", lambda d: d["jobs"][producer_id]["strategy"]["matrix"][axis].pop()),
+        ("duplicate", lambda d: d["jobs"][producer_id]["strategy"]["matrix"][axis].append(matrix[axis][0])),
+        ("matrix include", lambda d: d["jobs"][producer_id]["strategy"]["matrix"].update(include=[{axis: matrix[axis][0]}])),
         ("fail fast", lambda d: d["jobs"][producer_id]["strategy"].update({"fail-fast": True})),
-        ("literal group", lambda d: d["jobs"][producer_id]["steps"][0]["env"].update({group_env: matrix["group"][0]})),
+        ("literal group", lambda d: d["jobs"][producer_id]["steps"][0]["env"].update({group_env: matrix[axis][0]})),
         ("direct group", lambda d: d["jobs"][producer_id]["steps"][0].update(run=producer.replace("bash .github/scripts/run-rid-native-hosted.sh", "python3 .github/scripts/run-rid-native.py"))),
         ("wrong upload", lambda d: d["jobs"][producer_id]["steps"][1]["with"].update(name="other")),
         ("missing dependency", lambda d: d["jobs"][rid].update(needs=["changes"])),
@@ -3018,7 +3031,7 @@ def self_test() -> int:
 
         _native_census_self_test(tmp, _wf_body)
         _partitioned_native_census_self_test()
-        for rid in ("rid11", "rid12"):
+        for rid in ("rid09", "rid11", "rid12"):
             _rid_grouped_census_self_test(tmp, rid)
 
         # Ось 6д: тело шага с ИНОЙ оболочкой — не программа bash, и её строка,

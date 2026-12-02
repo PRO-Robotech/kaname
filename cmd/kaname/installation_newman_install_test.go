@@ -153,16 +153,26 @@ func rid01LogSnapshotDelta(t *testing.T, before, after rid01NewmanSnapshot, comp
 }
 
 func rid01BindingConvergenceReady(ctx context.Context, path string) error {
+	_, err := rid01ReadBindingConvergence(ctx, path)
+	return err
+}
+
+type ridBindingConvergenceCensus struct {
+	Examined, Reconciled, Failed int
+}
+
+func rid01ReadBindingConvergence(ctx context.Context, path string) (*ridBindingConvergenceCensus, error) {
 	stream, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer stream.Close()
 	lines := bufio.NewScanner(stream)
 	lines.Buffer(make([]byte, 4096), 1024*1024)
+	var latest *ridBindingConvergenceCensus
 	for lines.Scan() {
 		if err := ctx.Err(); err != nil {
-			return err
+			return latest, err
 		}
 		var record struct {
 			Component  string `json:"component"`
@@ -171,19 +181,53 @@ func rid01BindingConvergenceReady(ctx context.Context, path string) error {
 			Reconciled *int   `json:"bindings_reconciled"`
 			Failed     *int   `json:"bindings_failed"`
 		}
-		if json.Unmarshal(lines.Bytes(), &record) != nil ||
-			record.Component != "p8_backfill" || record.Message != "перепись сводящего прохода по выдачам" {
+		if json.Unmarshal(lines.Bytes(), &record) != nil || record.Component != "p8_backfill" ||
+			record.Examined == nil || record.Reconciled == nil || record.Failed == nil {
 			continue
 		}
-		if record.Examined != nil && record.Reconciled != nil && record.Failed != nil &&
-			*record.Examined > 0 && *record.Reconciled == *record.Examined && *record.Failed == 0 {
-			return ctx.Err()
+		switch record.Message {
+		case "перепись сводящего прохода по выдачам", "перепись сводящего прохода по выдачам: свёл не все — отказавшие повторит следующий такт":
+			latest = &ridBindingConvergenceCensus{Examined: *record.Examined, Reconciled: *record.Reconciled, Failed: *record.Failed}
+		default:
+			continue
+		}
+		if record.Message == "перепись сводящего прохода по выдачам" &&
+			latest.Examined > 0 && latest.Reconciled == latest.Examined && latest.Failed == 0 {
+			return latest, ctx.Err()
 		}
 	}
 	if err := lines.Err(); err != nil {
-		return err
+		return latest, err
 	}
-	return errors.New("сводящий проход по выдачам текущего serve ещё не подтверждён")
+	return latest, errors.New("сводящий проход по выдачам текущего serve ещё не подтверждён")
+}
+
+func requireRIDBindingConvergence(t *testing.T, ctx context.Context, process *installruntime.Process, phase string) {
+	var last *ridBindingConvergenceCensus
+	err := process.AwaitReady(ctx, func(ctx context.Context) error {
+		census, err := rid01ReadBindingConvergence(ctx, process.StdoutPath)
+		if census != nil {
+			last = census
+		}
+		return err
+	})
+	if err == nil {
+		return
+	}
+	reason := "process-exited"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "deadline"
+	case errors.Is(err, context.Canceled):
+		reason = "canceled"
+	}
+	if last == nil {
+		t.Logf("RID_BINDING_CONVERGENCE phase=%s reason=%s census=unseen", phase, reason)
+	} else {
+		t.Logf("RID_BINDING_CONVERGENCE phase=%s reason=%s census=observed examined=%d reconciled=%d failed=%d",
+			phase, reason, last.Examined, last.Reconciled, last.Failed)
+	}
+	require.FailNow(t, "native binding convergence was not confirmed")
 }
 
 // До стабилизации наблюдается только база готовности. Единственный контекст вызывающего

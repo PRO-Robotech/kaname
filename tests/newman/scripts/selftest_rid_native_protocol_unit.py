@@ -255,6 +255,44 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows) + suffix)
             return h.test_diagnostics(path, root, predicates, timeout_seconds=1200)
 
+    def test_native_fixture_failure_markers_bind_to_source_and_drop_untrusted_fields(self):
+        h = self.hosted
+        examples = (
+            (h.RID_BINDING_CONVERGENCE_MARKER, "phase=rid11-before reason=deadline census=observed "
+             "examined=5 reconciled=4 failed=1",
+             {"phase": "rid11-before", "reason": "deadline", "census": "observed",
+              "examined": 5, "reconciled": 4, "failed": 1}),
+            (h.RID_STANDING_CREATOR_MARKER, "stage=sa-key-issue class=operation code=10",
+             {"stage": "sa-key-issue", "class": "operation", "code": 10}),
+        )
+        for kind, form, expected in examples:
+            source, assertion, field, _ = h.RID_FIXTURE_FAILURES[kind]
+            lines = (h.ROOT / source).read_text().splitlines()
+            producer_line = next(i for i, line in enumerate(lines, 1)
+                                 if line.strip().startswith(f't.Logf("{kind} ')
+                                 and (kind != h.RID_BINDING_CONVERGENCE_MARKER or "census=observed" in line))
+            assertion_line = next(i for i, line in enumerate(lines, 1) if line.strip() == assertion)
+            good = f"    {Path(source).name}:{producer_line}: {kind} {form}\n"
+            cases = (
+                ("registry-installation-rid11", [good], source, assertion_line, expected),
+                ("registry-installation-rid11", [good, good], source, assertion_line, None),
+                ("registry-installation-rid11", [good], source, assertion_line + 1, None),
+                ("registry-installation-rid11", [good.rstrip() + " private=unit-secret\n"],
+                 source, assertion_line, None),
+                ("registry-installation-rid11", [good.replace("sa-key-issue", "unit-secret")
+                                                 .replace("failed=1", "failed=2")],
+                 source, assertion_line, None),
+            )
+            if kind == h.RID_BINDING_CONVERGENCE_MARKER:
+                cases += (("registry-installation-rid09", [good], source, assertion_line, None),
+                          ("registry-installation-rid09", [good.replace("rid11-before", "rid09-before")],
+                           source, assertion_line, dict(expected, phase="rid09-before")))
+            for suite, outputs, trace, line, verdict in cases:
+                with self.subTest(kind=kind, suite=suite, outputs=outputs):
+                    result = self.diagnose_role_markers(suite, outputs, trace=trace, trace_line=line)
+                    self.assertEqual(result.get(field), verdict)
+                    self.assertNotIn("unit-secret", json.dumps(result))
+
     def check_role_readiness_marker(self, suite):
         source = "cmd/kaname/installation_whole_delivery_native_test.go"
         good = "    installation_whole_delivery_native_test.go:1: RID_ROLE_READINESS reason=deadline verbs=ready refs=failed\n"

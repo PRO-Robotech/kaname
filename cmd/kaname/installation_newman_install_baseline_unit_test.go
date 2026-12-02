@@ -39,4 +39,11 @@ func TestRID01BindingConvergenceReady(t *testing.T) {
 			}
 		})
 	}
+	t.Run("unfinished census is diagnostic only", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "stdout.log")
+		require.NoError(t, os.WriteFile(path, []byte(failed+"\n"), 0600))
+		last, err := rid01ReadBindingConvergence(t.Context(), path)
+		require.Error(t, err)
+		require.Equal(t, &ridBindingConvergenceCensus{Examined: 3, Reconciled: 2, Failed: 1}, last)
+	})
 }

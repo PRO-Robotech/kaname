@@ -59,9 +59,7 @@ func rid09ReadNewmanBaseline(t *testing.T, f *installationNativeWorld, phase str
 		require.NotEmpty(t, history, "RID09 baseline requires an owned base serve")
 		process := history[len(history)-1]
 		require.NotNil(t, process)
-		require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
-			return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
-		}), "fixture NOT_ACCEPTED: RID09 baseline requires current serve binding convergence")
+		requireRIDBindingConvergence(t, ctx, process, "rid09-"+phase)
 	}
 	// Пустая очередь не учитывает отдельный проход, уже начатый после коммита.
 	// Допускаем одну фазу Newman после двух одинаковых полных снимков.

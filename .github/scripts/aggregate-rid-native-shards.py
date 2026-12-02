@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Проверка полных сводок нативных групп RID11 и RID12 по текущему дереву."""
+"""Проверка полных сводок нативных групп RID09, RID11 и RID12 по текущему дереву."""
 import argparse
 import hashlib
 import importlib.util
@@ -14,8 +14,10 @@ import sys
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
+RID09 = "registry-installation-rid09"
 RID11 = "registry-installation-rid11"
 RID12 = "registry-installation-rid12"
+RID09_WORLDS = {"negative": 8, "lawful": 8}
 RID11_WORLDS = {"input-s1": 8, "input-s2": 8, "identity-s1": 8, "identity-s2": 8,
                 "proof-authority-s1": 8, "proof-authority-s2": 8, "availability-s1": 6, "availability-s2": 8}
 RID12_WORLDS = {"shape": 14, "bounds": 8, "enum-catalog": 10}
@@ -93,7 +95,7 @@ def read_regular(path, maximum=MAX_INPUT_BYTES):
 
 def load_contract(root, collection_path):
     suite = collection_path.name.removesuffix(".postman_collection.json")
-    need(suite in (RID11, RID12))
+    need(suite in (RID09, RID11, RID12))
     canonical = root / "tests/newman/collections" / f"{suite}.postman_collection.json"
     need(collection_path.resolve(strict=True) == canonical.resolve(strict=True))
     raw = read_regular(canonical, 16 * 1024 * 1024)
@@ -102,7 +104,18 @@ def load_contract(root, collection_path):
     spec = importlib.util.spec_from_file_location("rid11_aggregate_collector", collector)
     impl = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(impl)
-    if suite == RID11:
+    producer = root / ".github/scripts/run-rid-native.py"
+    if suite == RID09:
+        native_spec = importlib.util.spec_from_file_location("rid09_aggregate_producer", producer)
+        native = importlib.util.module_from_spec(native_spec)
+        native_spec.loader.exec_module(native)
+        worlds, deadlines, phase_count = RID09_WORLDS, (1200, 1320), 32
+        need(set(native.NATIVE_PARTITIONS[suite]) == set(worlds))
+        partitions = {group: native.native_partition(suite, group, collection) for group in worlds}
+        predicates = {group: part[0] for group, part in partitions.items()}
+        groups = {group: part[1] for group, part in partitions.items()}
+        selectors = {group: {"partition": group} for group in worlds}
+    elif suite == RID11:
         groups = impl.rid11_mode_phase_groups(collection)
         worlds, deadlines, phase_count = RID11_WORLDS, (1200, 1320), 128
         selectors = {group: dict(zip(("rid11Group", "rid11Mode"), group.rsplit("-", 1))) for group in worlds}
@@ -132,7 +145,7 @@ def load_contract(root, collection_path):
         "collectionSHA256": digest(raw),
         "runnerSHA256": digest(read_regular(root / "tests/newman/scripts/run-rid-native.cjs")),
         "collectorSHA256": digest(read_regular(collector)),
-        "producerSHA256": digest(read_regular(root / ".github/scripts/run-rid-native.py")),
+        "producerSHA256": digest(read_regular(producer)),
     }
 
 

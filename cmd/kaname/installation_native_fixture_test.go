@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -25,6 +26,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/status"
 )
 
 // installationNativeWorld — настоящий путь F0→O→C→полная поставка. Его единственный
@@ -95,6 +97,7 @@ func newInstallationNativeWorldAccountCapacity(t *testing.T, keyTTL int64, acces
 type nativeWorldOptions struct {
 	accountCapacity     int64
 	settleIssuedKeys    bool
+	settleBaseBindings  bool
 	boundedPostgres     bool
 	operatorOnly        bool
 	watchRID11Admission bool
@@ -284,6 +287,13 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 		// The publication scenario uses the operator bootstrapped by native serve.
 		return f
 	}
+	if options.settleBaseBindings {
+		// In a fresh world the first sweep starts with the bootstrap and Given owner
+		// bindings. Finish it before fixture mutations add new identities or accounts.
+		convergence, cancelConvergence := context.WithTimeout(ctx, 30*time.Second)
+		defer cancelConvergence()
+		requireRIDBindingConvergence(t, convergence, base, "before-fixture")
+	}
 	if options.accessLabelGiven != nil {
 		// The signed writer verifies these structural account inputs before it can
 		// provision the standing service account on the native base.
@@ -306,6 +316,11 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	if options.rid02Diagnostics && err != nil {
 		reportRID02StandingCreatorFailure(t, f, err)
 		require.FailNow(t, "RID02 standing creator provisioning failed")
+	}
+	if options.settleBaseBindings && err != nil {
+		stage, kind, code := nativeStandingCreatorFailure(err)
+		t.Logf("RID_STANDING_CREATOR stage=%s class=%s code=%d", stage, kind, code)
+		require.FailNow(t, "native standing creator provisioning failed")
 	}
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT expires_at FROM kaname.service_account_oauth_clients WHERE id=$1 AND sva_id=$2`, f.creator.KeyID, f.creator.ID).Scan(&f.creator.ExpiresAt))
@@ -343,6 +358,42 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 		f.requireRIDBasePremise(t, "base-after-C", 1, givenWriters)
 	}
 	return f
+}
+
+func nativeStandingCreatorFailure(err error) (string, string, int) {
+	stage := "other"
+	cause := err.Error()
+	switch {
+	case strings.HasPrefix(cause, "standing creator ServiceAccount.Create: "):
+		stage = "service-account-create"
+	case strings.HasPrefix(cause, "normal gateway GrantAdmin failed: "),
+		strings.HasPrefix(cause, "standing creator Cluster.GrantAdmin: "):
+		stage = "grant-admin"
+	case strings.HasPrefix(cause, "standing creator SAKey.Issue: "):
+		stage = "sa-key-issue"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return stage, "deadline", 0
+	}
+	if errors.Is(err, context.Canceled) {
+		return stage, "canceled", 0
+	}
+	if _, rest, wrapped := strings.Cut(cause, ": "); wrapped && stage != "other" {
+		if value, ok := strings.CutPrefix(rest, "ordinary creation API returned HTTP "); ok {
+			if code, err := strconv.Atoi(value); err == nil && code >= 100 && code <= 599 {
+				return stage, "http", code
+			}
+		}
+		if value, ok := strings.CutPrefix(rest, "normal Operation completed with code "); ok {
+			if code, err := strconv.Atoi(value); err == nil && code >= 1 && code <= 16 {
+				return stage, "operation", code
+			}
+		}
+	}
+	if st, ok := status.FromError(err); ok && stage == "grant-admin" && st.Code() > 0 && st.Code() <= 16 {
+		return stage, "grpc", int(st.Code())
+	}
+	return stage, "other", 0
 }
 
 // The collector uses the source of the log record. Keep this function visible

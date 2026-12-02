@@ -45,6 +45,18 @@ RID03_SUBJECT_CASE = "out-of-axis_subject_type_denial_and_same-target_legal_subj
 RID03_ANONYMOUS_SOURCE = "cmd/kaname/installation_newman_delegated_grant_test.go"
 RID03_ANONYMOUS_REGISTRATION_MARKER = "RID03_ANONYMOUS_REGISTRATION"
 RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
+RID_BINDING_CONVERGENCE_MARKER = "RID_BINDING_CONVERGENCE"
+RID_BINDING_CONVERGENCE_SOURCE = "cmd/kaname/installation_newman_install_test.go"
+RID_STANDING_CREATOR_MARKER = "RID_STANDING_CREATOR"
+RID_STANDING_CREATOR_SOURCE = "cmd/kaname/installation_native_fixture_test.go"
+RID_FIXTURE_FAILURES = {
+    RID_BINDING_CONVERGENCE_MARKER: (
+        RID_BINDING_CONVERGENCE_SOURCE, 'require.FailNow(t, "native binding convergence was not confirmed")',
+        "bindingConvergence", 2),
+    RID_STANDING_CREATOR_MARKER: (
+        RID_STANDING_CREATOR_SOURCE, 'require.FailNow(t, "native standing creator provisioning failed")',
+        "standingCreator", 1),
+}
 RID11_CREATOR_DELETION_LEAVES = frozenset(
     "every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair"
     f"/deleted-creator/{mode}/ACTIVE/negative" for mode in ("S1", "S2")
@@ -341,7 +353,7 @@ NATIVE_EXTRA_SECONDS = {
     # Исходный предел RID-12 остаётся общим для полной проверки и каждой группы.
     "registry-installation-rid12": 900,
 }
-TIMED_NATIVE_DIAGNOSTICS = ("registry-installation-rid05", "registry-installation-rid11", "registry-installation-rid12")
+TIMED_NATIVE_DIAGNOSTICS = ("registry-installation-rid05", "registry-installation-rid09", "registry-installation-rid11", "registry-installation-rid12")
 
 # Each entry owns complete Go predicates and all of their public phases.
 # Each matrix job verifies the partition against the complete source collection.
@@ -376,6 +388,14 @@ NATIVE_PARTITIONS = {
         ), r"(?:ROLEIDS|TARGETTYPES|SUBJECTTYPES|DELEGATEDBY)-S[12]-NEGATIVE-(?:BEFORE|AFTER)", 16),
         "exact": (("one-axis-only_twin_for_each_conflict_is_idempotent_exact_match",),
                   r"(?:ROLEIDS|TARGETTYPES|SUBJECTTYPES|DELEGATEDBY)-S[12]-TWIN-(?:BEFORE|AFTER)", 16),
+    },
+    "registry-installation-rid09": {
+        "negative": ((
+            "complete_M1_M2_fresh_worlds_both_orders_for_foreign_role_target_subject_delegate",
+            "every_invalid_axis_preserves_catalog_roles_own_seed_SA_groups_joins_grants_GD_snapshots",
+        ), r"(?:ROLEIDS|TARGETTYPES|SUBJECTTYPES|DELEGATE)-(?:M1-M2|M2-M1)-NEGATIVE-(?:BEFORE|AFTER)", 16),
+        "lawful": (("single-field_legal_twin_writes_both_full_manifests_and_every_N_pair",),
+                   r"(?:ROLEIDS|TARGETTYPES|SUBJECTTYPES|DELEGATE)-(?:M1-M2|M2-M1)-TWIN-(?:BEFORE|AFTER)", 16),
     },
 }
 
@@ -870,6 +890,8 @@ def bounded_rid_marker(output, marker, bounds):
     sources = {
         "RID02_OPERATION_CENSUS": "cmd/kaname/installation_native_concurrency_test.go",
         "RID02_STANDING_CREATOR": "cmd/kaname/installation_native_fixture_test.go",
+        RID_BINDING_CONVERGENCE_MARKER: RID_BINDING_CONVERGENCE_SOURCE,
+        RID_STANDING_CREATOR_MARKER: RID_STANDING_CREATOR_SOURCE,
         RID03_ANONYMOUS_REGISTRATION_MARKER: RID03_ANONYMOUS_SOURCE,
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
@@ -891,6 +913,40 @@ def bounded_rid_marker(output, marker, bounds):
         r"([^\r\n]{1,350})\n", output)
     if match is None or int(match[1]) > bounds.get(source, 0):
         return None
+    if marker == RID_BINDING_CONVERGENCE_MARKER:
+        number = r"(0|[1-9][0-9]{0,5})"
+        census = re.fullmatch(
+            r"phase=(before-fixture|rid(?:09|11)-(?:before|after-negative)) "
+            r"reason=(deadline|canceled|process-exited) census=(unseen|observed)"
+            r"(?: examined=" + number + r" reconciled=" + number + r" failed=" + number + r")?", match[2])
+        if census is None or (census[3] == "observed") != (census[4] is not None):
+            return None
+        value = {"phase": census[1], "reason": census[2], "census": census[3]}
+        if census[3] == "observed":
+            examined, reconciled, failed = map(int, census.group(4, 5, 6))
+            if reconciled + failed > examined:
+                return None
+            value.update(examined=examined, reconciled=reconciled, failed=failed)
+        return int(match[1]), value
+    if marker == RID_STANDING_CREATOR_MARKER:
+        failure = re.fullmatch(
+            r"stage=(service-account-create|grant-admin|sa-key-issue|other) "
+            r"class=(deadline|canceled|http|operation|grpc|other) code=(0|[1-9][0-9]{0,2})", match[2])
+        if failure is None:
+            return None
+        stage, kind, code = failure[1], failure[2], int(failure[3])
+        if kind == "http" and (stage == "other" or not 100 <= code <= 599):
+            return None
+        if kind == "operation" and (stage == "other" or not 1 <= code <= 16):
+            return None
+        if kind == "grpc" and (stage != "grant-admin" or not 1 <= code <= 16):
+            return None
+        if kind in ("deadline", "canceled", "other") and code != 0:
+            return None
+        value = {"stage": stage, "class": kind}
+        if code:
+            value["code"] = code
+        return int(match[1]), value
     if marker == RID03_ANONYMOUS_REGISTRATION_MARKER:
         registration = re.fullmatch(r"relation=(project|owner) code=([1-9]|1[0-6])", match[2])
         if registration is None:
@@ -1033,6 +1089,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     rid08_phase_marker = re.compile(
         r"[ \t]*installation_snapshot_native_test\.go:([1-9][0-9]{0,5}): RID08_PHASE ([a-z-]+)\n")
     watch_rid11 = root_test == CASES["registry-installation-rid11"][0]
+    watch_rid09 = root_test == CASES["registry-installation-rid09"][0]
     watch_rid12 = root_test == CASES["registry-installation-rid12"][0]
     rid11_phases = ("fixture-prepared", "before-public-completed", "process-started",
                     "process-result-confirmed", "final-checks-completed")
@@ -1045,6 +1102,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     seen, fragmented, sites = set(), set(), {}
     bounds = {}
     rid02_creator_site = None
+    rid_fixture_sites = {}
     rid03_anonymous_registration_sites = None
     rid04_boundary_sites = None
     rid06_failed_startup_sites = None
@@ -1057,6 +1115,15 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         try:
             lines = (ROOT / relative).read_text(encoding="utf-8").splitlines()
             bounds[relative] = len(lines)
+            if watch_rid09 or watch_rid11:
+                for kind, (source, assertion, _, producer_count) in RID_FIXTURE_FAILURES.items():
+                    if relative != source:
+                        continue
+                    markers_found = {i for i, line in enumerate(lines, 1)
+                                     if line.strip().startswith(f't.Logf("{kind} ')}
+                    assertions_found = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                    if len(markers_found) == producer_count and len(assertions_found) == 1:
+                        rid_fixture_sites[kind] = markers_found, assertions_found[0]
             if watch_rid11 and relative == RID11_PHASE_SOURCE:
                 for phase in RID11_CREATOR_PREPARATION_PHASES:
                     producer = f't.Log("RID11_PHASE {phase}")'
@@ -1190,6 +1257,9 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     elif root_test == CASES["registry-installation-rid07"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
         bounded_kinds = (RID07_NEWMAN_PHASE_MARKER,)
+    elif watch_rid09 or watch_rid11:
+        bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
+        bounded_kinds = tuple(RID_FIXTURE_FAILURES)
     elif root_test == CASES["registry-installation-rid10"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID10_NESTED
                           if not name.endswith("-independent-twin")}
@@ -1420,6 +1490,19 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     value = bounded_markers[key]
                     result[field] = ([name for name, changed in value.items() if changed]
                                      if kind == "RID_PROJECTION" else value)
+            for kind, (source, _, field, _) in RID_FIXTURE_FAILURES.items():
+                key = (first, kind)
+                if (kind not in rid_fixture_sites or site.get("file") != source
+                        or key not in bounded_markers or key in invalid_bounded_markers):
+                    continue
+                producer, value = bounded_markers[key]
+                producers, assertion = rid_fixture_sites[kind]
+                if producer not in producers or site.get("line") != assertion:
+                    continue
+                if kind == RID_BINDING_CONVERGENCE_MARKER and value["phase"] != "before-fixture":
+                    if not value["phase"].startswith("rid09-" if watch_rid09 else "rid11-"):
+                        continue
+                result[field] = value
             boundary_key = (first, RID04_NATIVE_BOUNDARY_MARKER)
             projection_key = (first, "RID_PROJECTION")
             if (first in rid04_boundary_phases_by_leaf and site.get("file") == RID04_NATIVE_BOUNDARY_SOURCE
@@ -2005,6 +2088,8 @@ def main():
             prefixes = [re.escape(name.split("/", 1)[0]) for name in sorted(predicates)]
             go_test_filter += "/^(" + "|".join(prefixes) + ")$"
             summary["partition"] = partition
+            if args.suite == "registry-installation-rid09":
+                summary["producerSHA256"] = sha(Path(__file__).resolve())
         identity_file = private / "expected-identities.json"
         write_json(identity_file, expected)
         run_id = args.suite.removeprefix("registry-installation-") + "-ci-" + uuid.uuid4().hex

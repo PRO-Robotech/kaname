@@ -229,7 +229,7 @@ func rid09ReturnReceipt(t *testing.T, c *rid02OwnedChild, want codes.Code) ridWh
 }
 func rid09World(t *testing.T, in rid09Input, consumer rid09LivePublicConsumer) rid09Observation {
 	t.Helper()
-	f := newInstallationNativeWorldLifecycle(t, 7200, "", false, true)
+	f := newInstallationNativeWorldConfigured(t, 7200, "", false, true, nativeWorldOptions{settleBaseBindings: true})
 	if consumer == nil {
 		consumer = rid09DefaultNewmanConsumer(t, f, in)
 	}

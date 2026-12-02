@@ -2333,13 +2333,16 @@ jobs:
           path: ${{ runner.temp }}/rid08-summary.json
           if-no-files-found: error
 
-  # RID-09 поднимает собственную нативную фикстуру установки Kaname.
-  # В артефакт попадает только сводка проверенного запуска.
-  rid09:
-    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid09') }}
+  # Отрицательные миры и их законные близнецы используют независимые базы.
+  rid09-shards:
+    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid09-shards') }}
     needs: [changes]
-    name: установка Kaname — RID-09, полная матрица допуска полной поставки
+    name: установка Kaname — RID-09, группа ${{ matrix.partition }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [negative, lawful]
     # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
     timeout-minutes: 75
     permissions:
@@ -2364,24 +2367,61 @@ jobs:
           runner_bootstrap "$PWD" "$RUNNER_TEMP/kaname-runner"
           npm install -g newman@6.2.2
           go mod download
-      - name: 32 публичные фазы и уборка
+      - name: 16 публичных фаз и уборка группы
         id: rid09-native
         env:
           PYTHONDONTWRITEBYTECODE: '1'
+          RID_PARTITION: ${{ matrix.partition }}
         run: |
           export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
           export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
           bash .github/scripts/run-rid-native-hosted.sh \
             --suite registry-installation-rid09 \
             --private-dir "$RUNNER_TEMP/rid09-private" \
-            --out "$RUNNER_TEMP/rid09-summary.json"
-      - name: подтверждённая сводка RID-09
+            --out "$RUNNER_TEMP/rid09-summary.json" \
+            --partition "$RID_PARTITION"
+      - name: сводка группы RID-09
         if: ${{ !cancelled() && steps.rid09-native.outcome != 'skipped' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: registry-installation-rid09-${{ matrix.partition }}
+          path: ${{ runner.temp }}/rid09-summary.json
+          if-no-files-found: error
+          overwrite: true
+
+  rid09:
+    if: ${{ !cancelled() && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid09')) }}
+    needs: [changes, rid09-shards]
+    name: установка Kaname — RID-09, полная матрица допуска полной поставки
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: свести обе группы и все 32 публичные фазы RID-09
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RID09_SHARDS_RESULT: ${{ needs.rid09-shards.result }}
+        run: |
+          test "$RID09_SHARDS_RESULT" = success
+          tree="$(git rev-parse HEAD^{tree})"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'registry-installation-rid09-*' --dir "$RUNNER_TEMP/rid09-shards"
+          python3 .github/scripts/aggregate-rid-native-shards.py \
+            --source-revision "$GITHUB_SHA" --source-tree "$tree" \
+            --collection "$GITHUB_WORKSPACE/tests/newman/collections/registry-installation-rid09.postman_collection.json" \
+            --input-dir "$RUNNER_TEMP/rid09-shards" --out "$RUNNER_TEMP/rid09-summary.json"
+      - name: подтверждённая сводка RID-09
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
           name: registry-installation-rid09
           path: ${{ runner.temp }}/rid09-summary.json
           if-no-files-found: error
+          overwrite: true
 
   # RID-03 поднимает собственную нативную фикстуру установки Kaname.
   # В артефакт попадает только сводка проверенного запуска.

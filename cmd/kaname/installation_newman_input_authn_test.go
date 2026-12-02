@@ -99,16 +99,14 @@ func rid11StockIDs(w *ridLifecycleWorld) []string {
 	sort.Strings(ids)
 	return ids
 }
-func rid11StableNewmanSnapshot(t *testing.T, w *ridLifecycleWorld, process *installruntime.Process) rid03NewmanSnapshot {
+func rid11StableNewmanSnapshot(t *testing.T, w *ridLifecycleWorld, process *installruntime.Process, phase string) rid03NewmanSnapshot {
 	t.Helper()
 	if process == nil {
 		return rid03StableNewmanSnapshot(t, w)
 	}
 	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
 	defer cancel()
-	require.NoError(t, process.AwaitReady(ctx, func(ctx context.Context) error {
-		return rid01BindingConvergenceReady(ctx, process.StdoutPath)
-	}), "fixture NOT_ACCEPTED: RID11 public observation requires binding convergence from the current serve")
+	requireRIDBindingConvergence(t, ctx, process, phase)
 	return rid03StableNewmanSnapshotWithin(t, ctx, w)
 }
 
@@ -116,7 +114,7 @@ func (p *rid11PublicContext) before(t *testing.T, w *ridLifecycleWorld, process 
 	if p == nil {
 		return
 	}
-	s := rid11StableNewmanSnapshot(t, w, process)
+	s := rid11StableNewmanSnapshot(t, w, process, "rid11-before")
 	var ok bool
 	p.creator, ok = rid11ServiceAccount(s.Projection, w.f.creator.ID)
 	require.True(t, ok && p.creator != nil)
@@ -254,7 +252,7 @@ func (p *rid11PublicContext) afterNegative(t *testing.T, w *ridLifecycleWorld, p
 		return
 	}
 	require.True(t, p.refusalProved && p.preRestore != nil, "failed-start proof before ANY restoration mandatory")
-	s := rid11StableNewmanSnapshot(t, w, process)
+	s := rid11StableNewmanSnapshot(t, w, process, "rid11-after-negative")
 	if p.input.Variant == "census" {
 		rid11RequireCensusRestoration(t, w, *p.preRestore, s)
 	} else {
