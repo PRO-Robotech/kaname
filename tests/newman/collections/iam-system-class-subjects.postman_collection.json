@@ -140,7 +140,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc01_twin_user') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -352,7 +352,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc01_class') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -1156,7 +1156,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc02_unknown_class_name_twin') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -1368,7 +1368,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc02_unknown_class_name_refused') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -1718,7 +1718,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc03_empty_class_name_twin') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -1930,7 +1930,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc03_empty_class_name_refused') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -2280,7 +2280,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc04_create') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -2850,7 +2850,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc05_twin') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -3062,7 +3062,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc05_refused') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -3412,7 +3412,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc06_first') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -3624,7 +3624,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc06_second') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -4069,7 +4069,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc07_legacy') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -6022,7 +6022,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc17_auth') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -6234,7 +6234,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc17_anon') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -7377,7 +7377,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc19_twin') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -7589,7 +7589,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc19_project') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -7706,7 +7706,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc19_account') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -8253,7 +8253,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc21_twin') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -8465,7 +8465,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc21_refused') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -9009,7 +9009,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc22_given') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -9690,7 +9690,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc24_twin') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -9902,7 +9902,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc24_refused') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -10350,7 +10350,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc27_given_admin') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -10670,7 +10670,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc27_class_by_sva') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -11566,7 +11566,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc28_cluster_admin_refused') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -11679,7 +11679,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc28_user_same_rule') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",
@@ -11792,7 +11792,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_sc28_path_alive') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
                   "  // the response confirms the request is safe to repeat.",

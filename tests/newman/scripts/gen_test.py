@@ -389,7 +389,9 @@ def test_system_class_binding_create_retries_only_pre_operation_serialization_ab
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-const aborted = {code: 10, message: 'binding decision retry exhausted: aborted\nERROR: full policy population changed (SQLSTATE 40001)'};
+const aborted = {code: 10, message: 'conflicting concurrent change, retry the request'};
+const rawAborts = ['full policy population changed', 'policy source footprint changed'].map(
+  reason => ({code: 10, message: 'binding decision retry exhausted: aborted\nERROR: ' + reason + ' (SQLSTATE 40001)'}));
 const env = new Map([['ownRestBaseUrl', 'https://own.invalid']]);
 function send(code, body, requestName = 'sc06-first') {
   let time = 0;
@@ -423,7 +425,11 @@ assert.equal(env.has('sc06AcbIdOpId'), false);
 for (const [status, body] of [
   [409, '{"code":6,"message":"already exists"}'],
   [409, '{"code":10,"message":"another abort"}'],
-  [409, JSON.stringify({...aborted, id: 'iop123', done: true})],
+  [409, JSON.stringify({...aborted, id: 'iop123'})],
+  [409, JSON.stringify({...aborted, done: false})],
+  [409, JSON.stringify({...aborted, response: null})],
+  [409, JSON.stringify({...aborted, message: 'conflicting concurrent change, the operation was not applied; submit a new request'})],
+  ...rawAborts.map(body => [409, JSON.stringify(body)]),
   [409, 'non-json response'],
   [403, JSON.stringify(aborted)],
 ]) assert.deepEqual(send(status, body), {retry: false, asserted: [false]});
@@ -441,7 +447,9 @@ for (const twin of ['grant-escSaTwinHold', 'grant-escEditHold']) {
   assert.equal(env.get('opId'), 'ioptwin');
   assert.deepEqual(send(409, JSON.stringify({...aborted, id: 'iopprior'}), twin), {retry: false, asserted: [false]});
   assert.deepEqual(send(409, JSON.stringify({...aborted, done: true}), twin), {retry: false, asserted: [false]});
-  assert.deepEqual(send(409, JSON.stringify({...aborted, message: aborted.message.replace('full policy population', 'policy source footprint')}), twin), {retry: false, asserted: [false]});
+  assert.deepEqual(send(409, JSON.stringify({...aborted, response: {}}), twin), {retry: false, asserted: [false]});
+  for (const raw of rawAborts)
+    assert.deepEqual(send(409, JSON.stringify(raw), twin), {retry: false, asserted: [false]});
   assert.deepEqual(send(403, '{"code":7,"message":"permission denied"}', twin), {retry: false, asserted: [false]});
 }
 """
@@ -603,7 +611,9 @@ def test_gdu_first_role_expansion_only_retries_the_observed_grant_and_revoke_rol
             submit = _script(items[f"{role_case}-same-grant"], "test")
             assert f"pm.environment.get({retry_var})" in submit
             assert f"pm.environment.set({retry_var}, '1')" in submit
-            assert "policy source footprint changed (SQLSTATE 40001)" in submit
+            assert "'conflicting concurrent change, retry the request'" in submit
+            assert "j.response === undefined" in submit
+            assert "SQLSTATE" not in submit
         for item in items.values():
             script = _script(item, "test")
             if "the operation was not applied; submit a new request" in script:

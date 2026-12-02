@@ -556,20 +556,13 @@ def _gdu_grant(name, axis="old", denied=False, compare=False, *, retry_once_var=
     key = "gduB0" if axis == "old" else "gduNewBinding"
     if retry_once_var:
         op_var = "gduRoleExpandGrantOpId"
-        message = js_str("binding decision retry exhausted: aborted\n"
-                         "ERROR: policy source footprint changed (SQLSTATE 40001)")
-        request = poll_request_until_status(
-            name, "POST", "/iam/v1/accessBindings",
+        request = retry_binding_create_before_operation(
+            name, body, _GDU_D,
             [*assert_status(200), "if (pm.response.code !== 200) return;",
              *save_from_response("j.id", op_var)],
-            auth=_GDU_D, body=body,
             pre_script=[*before, f"pm.environment.unset({js_str(op_var)});",
                         f"pm.environment.unset({js_str(key)});"],
-            retry_on=(409,), retry_cap=1, retry_once_var=retry_once_var,
-            retry_guard=("(() => { try { const j = pm.response.json(); return j.code === 10"
-                         " && j.id === undefined && j.done === undefined && j.response === undefined"
-                         f" && j.message === {message};"
-                         " } catch { return false; } })()"),
+            retry_cap=1, retry_once_var=retry_once_var,
         )
         completion = assert_op_success(auth=_GDU_D, op_var=op_var, retry_unapplied_to=name,
                                        retry_once_var=retry_once_var)

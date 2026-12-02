@@ -18091,7 +18091,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_IAM_GDU_EXPAND_ROLE_ALLOWED_same_grant') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'binding decision retry exhausted: aborted\\nERROR: policy source footprint changed (SQLSTATE 40001)'; } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
                   "if ((_p200retryCode || _p200retryPred) && _p200c < 1 && !pm.environment.get('gduRoleExpandGrantResubmitted')) {",
                   "  // the response confirms the request is safe to repeat.",

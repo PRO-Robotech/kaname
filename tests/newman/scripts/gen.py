@@ -1272,18 +1272,17 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
 
 
 def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test_script: List[str],
-                                          pre_script: Optional[List[str]] = None, *, population_only: bool = False) -> Step:
-    """The signed preflight aborted before AccessBinding.Create could mint an Operation."""
-    message = ("j.message === " + js_str("binding decision retry exhausted: aborted\n"
-                                          "ERROR: full policy population changed (SQLSTATE 40001)")
-               if population_only else "typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && "
-               "j.message.includes('(SQLSTATE 40001)')")
+                                          pre_script: Optional[List[str]] = None, *, retry_cap: int = 2,
+                                          retry_once_var: Optional[str] = None) -> Step:
+    """Retry only the public KN-RTX-01 sync conflict before an Operation exists."""
     guard = ("(() => { try { const j = pm.response.json(); "
-             f"return j.code === 10 && j.id === undefined && j.done === undefined && {message}; "
+             "return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined"
+             " && j.message === 'conflicting concurrent change, retry the request'; "
              "} catch { return false; } })()")
     return poll_request_until_status(name, "POST", "/iam/v1/accessBindings", test_script,
                                      auth=auth, body=body, pre_script=pre_script,
-                                     retry_on=(409,), retry_guard=guard, retry_cap=2)
+                                     retry_on=(409,), retry_guard=guard, retry_cap=retry_cap,
+                                     retry_once_var=retry_once_var)
 
 
 def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,

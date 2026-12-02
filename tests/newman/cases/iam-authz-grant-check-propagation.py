@@ -1123,7 +1123,6 @@ CASES.append(Case(
                 "target": {"allInScope": {}},
             },
             auth="jwtAccountAdminA",
-            population_only=True,
             test_script=[
                 *assert_status(200),
                 *save_from_response("j.id", "_abDeleteChk_opId"),

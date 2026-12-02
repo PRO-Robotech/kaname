@@ -74,7 +74,7 @@ func (p *GrantPolicyWriters) runBindingDecision(ctx context.Context, actor domai
 		copy.Labels, copy.AccessLabels = maps.Clone(copy.Labels), maps.Clone(copy.AccessLabels)
 		metadata = &copy
 	}
-	return runBindingDecisionAttempts(ctx, create && !checkOnly, func() error {
+	return runBindingDecisionAttempts(ctx, create, func() error {
 		return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
 	})
 }
@@ -93,8 +93,9 @@ func runBindingDecisionAttempts(ctx context.Context, confirmCreateRollback bool,
 		if preparedCleanupFailed(last) {
 			return last
 		}
-		// Only actual create operations with a database-confirmed abort on
-		// every attempt may invite the caller to submit a new request.
+		// Both create admission and the worker report the public conflict only
+		// after a database-confirmed abort on every attempt. The operations
+		// repository gives the worker's stored result its terminal wording.
 		allSerializationConflicts = allSerializationConflicts && rawSerializationFailure(last)
 		var pe *pgconn.PgError
 		if !errors.Is(last, kaname.ErrAuthorityClassificationChanged) && !errors.Is(last, iamerr.ErrAborted) && status.Code(last) != codes.Aborted && (!errors.As(last, &pe) || (pe.Code != "40001" && pe.Code != "40P01")) {

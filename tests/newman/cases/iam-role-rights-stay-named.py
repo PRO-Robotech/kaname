@@ -38,7 +38,7 @@ def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
     if name in ("description-control", "empty-group-control", "wildcard-holder-grants"):
         request = retry_until_authorized(request)
     if retry_binding:
-        request = retry_binding_create_before_operation(name, body, auth, tests, pre, population_only=True)
+        request = retry_binding_create_before_operation(name, body, auth, tests, pre)
     followup = [assert_op_success(retry_unapplied_to=name)] if retry_unapplied else done()
     steps = [request, *followup]
     if capture:

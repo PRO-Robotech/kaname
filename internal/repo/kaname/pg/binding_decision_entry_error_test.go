@@ -27,20 +27,20 @@ func TestBindingCreateRetryRequiresConfirmedRollback(t *testing.T) {
 	conflict := &pgconn.PgError{Code: "40001", Message: "full policy population changed"}
 	for _, tc := range []struct {
 		name         string
-		createWorker bool
+		create       bool
 		first        error
 		wantAttempts int
 		canonical    bool
 	}{
-		{"create worker", true, conflict, 3, true},
-		{"synchronous admission", false, conflict, 3, false},
+		{"create decision", true, conflict, 3, true},
+		{"metadata decision", false, conflict, 3, false},
 		{"mixed outcomes", true, kaname.ErrAuthorityClassificationChanged, 3, false},
 		{"failed cleanup", true, preparedEntryFailure(conflict, context.DeadlineExceeded), 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				attempts := 0
-				err := runBindingDecisionAttempts(t.Context(), tc.createWorker, func() error {
+				err := runBindingDecisionAttempts(t.Context(), tc.create, func() error {
 					attempts++
 					if attempts == 1 {
 						return tc.first
