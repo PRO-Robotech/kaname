@@ -305,11 +305,11 @@ func wireFullStartupServices(ctx context.Context, profile *fullStartupProfile, r
 	svcs.roleDelete.WithRoleDeleteWriter(crud)
 	svcs.accessBindingHandler.WithBindingDecisions(writers).WithBindingWithdrawal(stages)
 	if roleWriters == nil {
-		svcs.roleHandler.WithRoleAuthorityWriter(writers)
+		svcs.roleHandler.WithRoleAuthorityWriter(writers).WithRoleUpdateAuthorityAdmission(writers)
 	} else {
-		svcs.roleHandler.WithRoleAuthorityWriter(roleWriters)
+		svcs.roleHandler.WithRoleAuthorityWriter(roleWriters).WithRoleUpdateAuthorityAdmission(roleWriters)
 	}
-	svcs.groupHandler.WithGroupAdditionAuthorityWriter(writers)
+	svcs.groupHandler.WithGroupAdditionAuthorityWriter(writers).WithGroupAdditionAuthorityAdmission(writers)
 	svcs.grantDelegationCreate.WithAuthorityWriter(delegated)
 	svcs.grantDelegationUpdate.WithAuthorityWriter(delegated)
 	svcs.grantDelegationRevoke.WithRevokeAuthorityWriter(withdrawal)
@@ -346,7 +346,8 @@ func wirePublishedFullStartupServices(ctx context.Context, publication *publishe
 	svcs.internalClusterHandler.WithAdminTxBeginner(writers)
 	svcs.userHandler.WithIdentityLifecycleWriter(writers)
 	svcs.userInvite.WithInviteDecisions(writers)
-	svcs.groupHandler.WithMembershipWriter(writers).WithLifecycleWriter(writers).WithGroupAdditionAuthorityWriter(writers)
+	svcs.groupHandler.WithMembershipWriter(writers).WithLifecycleWriter(writers).
+		WithGroupAdditionAuthorityWriter(writers).WithGroupAdditionAuthorityAdmission(writers)
 	_, generation, err := writers.resolve(ctx)
 	if err != nil {
 		return nil, err
@@ -375,7 +376,7 @@ func wirePublishedFullStartupServices(ctx context.Context, publication *publishe
 	svcs.serviceAccountDelete.WithServiceAccountDeleteWriter(writers)
 	svcs.roleDelete.WithRoleDeleteWriter(writers)
 	svcs.accessBindingHandler.WithBindingDecisions(writers).WithBindingWithdrawal(writers)
-	svcs.roleHandler.WithRoleAuthorityWriter(writers)
+	svcs.roleHandler.WithRoleAuthorityWriter(writers).WithRoleUpdateAuthorityAdmission(writers)
 	svcs.grantDelegationCreate.WithAuthorityWriter(writers)
 	svcs.grantDelegationUpdate.WithAuthorityWriter(writers)
 	svcs.grantDelegationRevoke.WithRevokeAuthorityWriter(writers)

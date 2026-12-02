@@ -25,6 +25,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -73,6 +74,7 @@ var roleImmutableFields = map[string]string{
 
 type UpdateRoleUseCase struct {
 	policy         rolePolicySelection
+	admission      kaname.RoleUpdateAuthorityAdmission
 	referencePlans *authzmodel.Plans
 	repo           Repo
 	opsRepo        operations.Repo
@@ -303,8 +305,8 @@ func (u *UpdateRoleUseCase) Execute(ctx context.Context, in UpdateRoleInput) (*o
 	// форма, существование, системность и правила уже проверены — отказ в праве не
 	// говорит ни о чём, кроме права. Отказ синхронный, операции нет. Правка, не
 	// называющая правил (имя, описание, метки), права выдавать не требует (Д-5).
-	if slices.Contains(changed, "rules") && !u.policy.configured {
-		if err := u.requireRulesGrantAuthority(ctx, in.ID); err != nil {
+	if slices.Contains(changed, "rules") {
+		if err := u.requireRulesUpdateAuthority(ctx, target, in.UpdateMask, version, moves); err != nil {
 			return nil, err
 		}
 	}

@@ -103,6 +103,20 @@ func preparedNil[T preparedTransaction](tx T) bool {
 // Один budget включает open/stage, body и Commit. Неизвестный исход Commit не
 // становится abort только потому, что следующая Rollback вернула ErrTxClosed.
 func executePreparedAttempts[T preparedTransaction](ctx context.Context, open func(context.Context) (T, error), action func(context.Context, T) error) error {
+	return runPreparedAttempts(ctx, open, action, true)
+}
+
+// checkPolicyAuthority always rolls back the held decision. A cleanup error
+// leaves the check incomplete even if the decision itself was a refusal.
+func checkPolicyAuthority[T preparedTransaction](ctx context.Context, open func(context.Context) (T, error), check func(context.Context, T) error) error {
+	err := runPreparedAttempts(ctx, open, check, false)
+	if preparedCleanupFailed(err) {
+		return iamerr.Wrapf(iamerr.ErrUnavailable, "%s", err)
+	}
+	return err
+}
+
+func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(context.Context) (T, error), action func(context.Context, T) error, commit bool) error {
 	if open == nil || action == nil || preparedSingleEntry(ctx) {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
@@ -146,6 +160,9 @@ func executePreparedAttempts[T preparedTransaction](ctx context.Context, open fu
 			}
 			if err = ctx.Err(); err != nil {
 				return err
+			}
+			if !commit {
+				return nil
 			}
 			commitStarted = true
 			if err = tx.Commit(attemptCtx); err != nil {

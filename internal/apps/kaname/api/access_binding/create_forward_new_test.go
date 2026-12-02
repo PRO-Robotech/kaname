@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -156,9 +157,9 @@ func TestCreateAccessBinding_ObjectPass_UsesProvenNewEntryPoint(t *testing.T) {
 }
 
 func TestCreatedBindingMembershipForward(t *testing.T) {
-	const id = domain.AccessBindingID("acb-new-binding")
-	const objectForward = "object_forward_new:iam.accessBinding:" + string(id)
-	const bindingForward = "binding_forward:" + string(id)
+	id := domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding))
+	objectForward := "object_forward_new:iam.accessBinding:" + string(id)
+	bindingForward := "binding_forward:" + string(id)
 
 	for _, tc := range []struct {
 		name string

@@ -61,7 +61,7 @@ func (p *GrantDelegationRevokeParticipant) GrantDelegationRevokeWriter(ctx conte
 		}
 		if w != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = w.Rollback(cleanup)
+			err = preparedEntryFailure(err, w.Rollback(cleanup))
 			cancel()
 		}
 		stage.close()
@@ -95,6 +95,10 @@ func (p *GrantDelegationRevokeParticipant) GrantDelegationRevokeWriter(ctx conte
 		return nil, err
 	}
 	return candidate, nil
+}
+
+func (p *GrantDelegationRevokeParticipant) ExecutePreparedWrite(ctx context.Context, open func(context.Context) (kaname.Writer, error), action func(context.Context, kaname.Writer) error) error {
+	return executePreparedAttempts(ctx, open, action)
 }
 
 func delegationRevokeStageError(err error) error {

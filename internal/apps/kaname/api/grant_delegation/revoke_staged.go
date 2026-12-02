@@ -22,11 +22,7 @@ func (u *RevokeGrantDelegationUseCase) WithRevokeAuthorityWriter(f kaname.GrantD
 }
 
 func (u *RevokeGrantDelegationUseCase) stagedRevokeOnce(ctx context.Context, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string) (domain.GrantDelegation, error) {
-	f := u.revokeAuthorityWriter
-	if f == nil || (reflect.ValueOf(f).Kind() == reflect.Pointer && reflect.ValueOf(f).IsNil()) {
-		return domain.GrantDelegation{}, authzguard.AuthzBackendUnavailable()
-	}
-	w, err := f.GrantDelegationRevokeWriter(ctx, id)
+	w, err := u.openStagedRevoke(ctx, id)
 	if err != nil {
 		return domain.GrantDelegation{}, err
 	}
@@ -35,6 +31,41 @@ func (u *RevokeGrantDelegationUseCase) stagedRevokeOnce(ctx context.Context, id 
 		defer cancel()
 		_ = w.Rollback(cleanup)
 	}()
+	d, err := applyStagedRevoke(ctx, w, id, by, actor)
+	if err != nil {
+		return domain.GrantDelegation{}, err
+	}
+	if err = w.Commit(ctx); err != nil {
+		return domain.GrantDelegation{}, err
+	}
+	return d, nil
+}
+
+func (u *RevokeGrantDelegationUseCase) stagedRevoke(ctx context.Context, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string, executor kaname.PreparedWriteExecutor) (domain.GrantDelegation, error) {
+	var d domain.GrantDelegation
+	err := executor.ExecutePreparedWrite(ctx, func(ctx context.Context) (kaname.Writer, error) {
+		return u.openStagedRevoke(ctx, id)
+	}, func(ctx context.Context, w kaname.Writer) error {
+		prepared, ok := w.(kaname.GrantDelegationRevokeWriter)
+		if !ok {
+			return kaname.ErrInvalidAuthorityFencePlan
+		}
+		var err error
+		d, err = applyStagedRevoke(ctx, prepared, id, by, actor)
+		return err
+	})
+	return d, err
+}
+
+func (u *RevokeGrantDelegationUseCase) openStagedRevoke(ctx context.Context, id domain.GrantDelegationID) (kaname.GrantDelegationRevokeWriter, error) {
+	f := u.revokeAuthorityWriter
+	if f == nil || (reflect.ValueOf(f).Kind() == reflect.Pointer && reflect.ValueOf(f).IsNil()) {
+		return nil, authzguard.AuthzBackendUnavailable()
+	}
+	return f.GrantDelegationRevokeWriter(ctx, id)
+}
+
+func applyStagedRevoke(ctx context.Context, w kaname.GrantDelegationRevokeWriter, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string) (domain.GrantDelegation, error) {
 	current := w.LockedGrantDelegation()
 	checker, err := w.TransactionRelationChecker(nil)
 	if err != nil {
@@ -55,9 +86,6 @@ func (u *RevokeGrantDelegationUseCase) stagedRevokeOnce(ctx context.Context, id 
 		return domain.GrantDelegation{}, err
 	}
 	if err = emitDelegationRevoked(ctx, w, d, actor, count); err != nil {
-		return domain.GrantDelegation{}, err
-	}
-	if err = w.Commit(ctx); err != nil {
 		return domain.GrantDelegation{}, err
 	}
 	return d, nil

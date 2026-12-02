@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -66,6 +70,16 @@ func (u *UpdateRoleUseCase) WithRoleAuthorityWriter(f kaname.RoleAuthorityWriter
 func (h *Handler) WithRoleAuthorityWriter(f kaname.RoleAuthorityWriterFactory) *Handler {
 	h.create.WithRoleAuthorityWriter(f)
 	h.update.WithRoleAuthorityWriter(f)
+	return h
+}
+
+func (u *UpdateRoleUseCase) WithRoleUpdateAuthorityAdmission(a kaname.RoleUpdateAuthorityAdmission) *UpdateRoleUseCase {
+	u.admission = a
+	return u
+}
+
+func (h *Handler) WithRoleUpdateAuthorityAdmission(a kaname.RoleUpdateAuthorityAdmission) *Handler {
+	h.update.WithRoleUpdateAuthorityAdmission(a)
 	return h
 }
 
@@ -153,6 +167,61 @@ func (s rolePolicySelection) runUpdate(ctx context.Context, repo Repo, r domain.
 	exactMask := append([]string{}, mask...)
 	return s.runPrepared(ctx, repo, r, false, rules, &exactMask, version, moves, body, reconcilers...)
 }
+
+func (u *UpdateRoleUseCase) requireRulesUpdateAuthority(ctx context.Context, r domain.Role, mask []string, version string, moves []domain.AccessLabelSelectorMove) error {
+	if !u.policy.configured {
+		return u.requireRulesGrantAuthority(ctx, r.ID)
+	}
+	// The protected commands bind their decision to a mutation program that
+	// reserves journal IDs. Keep those commands on their dedicated worker path.
+	if u.admission == nil || len(moves) != 0 || slices.Contains(mask, "access_labels") {
+		return nil
+	}
+	apply, err := roleRulesHaveExplicitApply(r.Rules)
+	if err != nil {
+		return shared.MapValidationErr(err)
+	}
+	if apply {
+		return nil
+	}
+	request, err := roleMutationRequest(r, false, true, &mask, version, moves, u.reconciler)
+	if err == nil {
+		err = u.admission.CheckRoleUpdateAuthority(ctx, request, grantpolicy.Actor(ctx))
+	}
+	err = mapRolePolicyError(ctx, err)
+	if status.Code(err) == codes.PermissionDenied {
+		return authzguard.PermissionDenied()
+	}
+	return err
+}
+
+func roleMutationRequest(r domain.Role, create, rules bool, mask *[]string, version string, moves []domain.AccessLabelSelectorMove, reconcilers ...TupleReconciler) (kaname.RoleMutationRequest, error) {
+	request := kaname.RoleMutationRequest{Role: r, Create: create, Rules: rules, SelectorMoves: moves}
+	if !create {
+		if mask == nil {
+			return request, iamerr.Wrapf(iamerr.ErrUnavailable, "Role update preparation unavailable")
+		}
+		request.Update = true
+		request.UpdateMask = append([]string{}, (*mask)...)
+		request.ExpectedVersion = version
+	}
+	if !create && rules && len(reconcilers) != 0 && reconcilers[0] != nil {
+		var ok bool
+		request.Tuples, ok = reconcilers[0].(kaname.RoleTupleBuilder)
+		if !ok {
+			return request, iamerr.Wrapf(iamerr.ErrUnavailable, "Role tuple preparation unavailable")
+		}
+	}
+	return request, nil
+}
+
+func mapRolePolicyError(ctx context.Context, err error) error {
+	if errors.Is(err, kaname.ErrSourceReadLimit) {
+		err = iamerr.Wrapf(iamerr.ErrUnavailable, "Authority evaluation incomplete")
+	}
+	return shared.MapRepoErrAt(ctx, err)
+}
+
 func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domain.Role, create, rules bool,
 	mask *[]string, version string, moves []domain.AccessLabelSelectorMove, body func(context.Context, Writer) (domain.Role, error),
 	reconcilers ...TupleReconciler) (out domain.Role, result error) {
@@ -172,29 +241,10 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 		}
 		return shared.DoWithWriteTx(ctx, repo, body)
 	}
-	defer func() {
-		if result != nil {
-			if errors.Is(result, kaname.ErrSourceReadLimit) {
-				result = iamerr.Wrapf(iamerr.ErrUnavailable, "Authority evaluation incomplete")
-			}
-			result = shared.MapRepoErrAt(ctx, result)
-		}
-	}()
-	request := kaname.RoleMutationRequest{Role: r, Create: create, Rules: rules, SelectorMoves: moves}
-	if !create {
-		if mask == nil {
-			return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role update preparation unavailable")
-		}
-		request.Update = true
-		request.UpdateMask = append([]string{}, (*mask)...)
-		request.ExpectedVersion = version
-	}
-	if !create && rules && len(reconcilers) != 0 && reconcilers[0] != nil {
-		var ok bool
-		request.Tuples, ok = reconcilers[0].(kaname.RoleTupleBuilder)
-		if !ok {
-			return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role tuple preparation unavailable")
-		}
+	defer func() { result = mapRolePolicyError(ctx, result) }()
+	request, err := roleMutationRequest(r, create, rules, mask, version, moves, reconcilers...)
+	if err != nil {
+		return out, err
 	}
 	if s.command != nil {
 		return s.command.ApplyRoleMutation(ctx, request)

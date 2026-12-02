@@ -114,10 +114,9 @@ func (u *AddMemberUseCase) Execute(ctx context.Context, in AddMemberInput) (*ope
 	// правом выдавать на каждой их области. Порядок несущий (Д-4): форма,
 	// существование группы и вид участника уже проверены, об участнике отказ не
 	// говорит ничего. Отказ синхронный, операции нет.
-	if !u.policy.configured {
-		if err := u.requireMembersGrantAuthority(ctx, in.GroupID); err != nil {
-			return nil, err
-		}
+	member := domain.GroupMember{GroupID: in.GroupID, MemberType: in.MemberType, MemberID: in.MemberID}
+	if err := u.checkAdditionAuthority(ctx, member); err != nil {
+		return nil, err
 	}
 
 	op, err := operations.NewFromContext(ctx,

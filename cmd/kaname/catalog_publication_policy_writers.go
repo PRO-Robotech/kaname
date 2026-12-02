@@ -22,6 +22,7 @@ import (
 type publishedRoleWriters interface {
 	kaname.RoleAuthorityWriterFactory
 	kaname.RoleMutationWriterFactory
+	kaname.RoleUpdateAuthorityAdmission
 }
 
 type publishedPolicyParticipants struct {
@@ -72,6 +73,14 @@ func (r *publishedWriterGenerations) RoleMutationWriter(ctx context.Context, req
 	return generation.roles.RoleMutationWriter(pinned, request, actor)
 }
 
+func (r *publishedWriterGenerations) CheckRoleUpdateAuthority(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) error {
+	pinned, generation, err := r.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	return generation.roles.CheckRoleUpdateAuthority(pinned, request, actor)
+}
+
 func (r *publishedWriterGenerations) SupportsRoleAccessLabels() bool {
 	return r != nil && r.rolePool != nil
 }
@@ -82,6 +91,14 @@ func (r *publishedWriterGenerations) GroupAdditionAuthorityWriter(ctx context.Co
 		return nil, err
 	}
 	return generation.policy.writers.GroupAdditionAuthorityWriter(pinned, member, actor)
+}
+
+func (r *publishedWriterGenerations) CheckGroupAdditionAuthority(ctx context.Context, member domain.GroupMember, actor domain.Subject) error {
+	pinned, generation, err := r.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	return generation.policy.writers.CheckGroupAdditionAuthority(pinned, member, actor)
 }
 
 func (r *publishedWriterGenerations) GroupMembershipWriter(ctx context.Context, member domain.GroupMember) (kaname.Writer, error) {

@@ -127,6 +127,13 @@ const revokeRetryBackoff = 50 * time.Millisecond
 // doRevoke — делегирование и его выдачи одной транзакцией писателя, аудит в ней
 // же (Р4, Р5); жертва взаимной блокировки исполняется заново.
 func (u *RevokeGrantDelegationUseCase) doRevoke(ctx context.Context, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string) (*anypb.Any, error) {
+	if executor, ok := u.revokeAuthorityWriter.(kaname.PreparedWriteExecutor); u.revokeAuthorityConfigured && ok {
+		revoked, err := u.stagedRevoke(ctx, id, by, actor, executor)
+		if err != nil {
+			return nil, shared.MapRepoErrAt(ctx, err)
+		}
+		return marshalGD(revoked)
+	}
 	for attempt := 1; ; attempt++ {
 		revoked, err := u.revokeOnce(ctx, id, by, actor)
 		if err == nil {
