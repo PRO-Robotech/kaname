@@ -25,21 +25,18 @@
 // Живой прогон и проба предпосылки — здесь. Падучесть доказывается
 // инъекциями настоящим входом (копия живого корня с одной правкой) в
 // `ceremony_surface_injection_test.go`.
-package check_test
+package ceremonysurface_test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/servicecontract"
-	"golang.org/x/mod/modfile"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/check/internal/testtree"
 	"github.com/PRO-Robotech/kaname/internal/handler/ceremonyhttp"
 	"github.com/PRO-Robotech/kaname/internal/handler/clienttokenhttp"
-	"github.com/PRO-Robotech/kaname/internal/treeroot"
 	"github.com/PRO-Robotech/kaname/tools/surfaceroster"
 )
 
@@ -98,30 +95,6 @@ func liveUnresolvedLedger() []check.UnresolvedPathEntry {
 	}}
 }
 
-// ceremonyModuleRoot — корень модуля по маркеру go.mod.
-func ceremonyModuleRoot(t *testing.T) string {
-	t.Helper()
-	root, err := treeroot.ModuleRootFrom(".")
-	if err != nil {
-		t.Fatalf("корень модуля: %v", err)
-	}
-	return root
-}
-
-// ceremonyModulePath — путь модуля из go.mod.
-func ceremonyModulePath(t *testing.T, root string) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err != nil {
-		t.Fatalf("go.mod: %v", err)
-	}
-	path := modfile.ModulePath(data)
-	if path == "" {
-		t.Fatalf("go.mod %s не называет модуль", root)
-	}
-	return path
-}
-
 // judgeLiveCeremony — прогон гейта по живому дереву.
 func judgeLiveCeremony(t *testing.T) check.CeremonySurfaceReport {
 	t.Helper()
@@ -131,10 +104,10 @@ func judgeLiveCeremony(t *testing.T) check.CeremonySurfaceReport {
 // judgeLiveCeremonyWith — прогон по живому дереву с данной ведомостью листов.
 func judgeLiveCeremonyWith(t *testing.T, ledger []check.UnresolvedPathEntry) check.CeremonySurfaceReport {
 	t.Helper()
-	root := ceremonyModuleRoot(t)
+	root := testtree.ModuleRoot(t)
 	report, err := check.JudgeCeremonySurfaces(t.Context(), check.CeremonySurfaceSpec{
 		ModuleRoot:  root,
-		RootPackage: ceremonyModulePath(t, root) + "/" + ceremonyRootDir,
+		RootPackage: testtree.ModulePath(t, root) + "/" + ceremonyRootDir,
 		Unresolved:  ledger,
 	}, liveCeremonyCoordinates())
 	if err != nil {
@@ -199,7 +172,7 @@ func TestCeremonySurfaceGatePremiseHolds(t *testing.T) {
 	// Два производителя одного перечня сверяются МЕЖДУ СОБОЙ: перечень
 	// поверхностей для чарта и документа установки (tools/surfaceroster)
 	// выводится своим разбором. Разошлись — один из двух ослеп, и молча.
-	roster, err := surfaceroster.Read(ceremonyModuleRoot(t))
+	roster, err := surfaceroster.Read(testtree.ModuleRoot(t))
 	if err != nil {
 		t.Fatalf("перечень поверхностей tools/surfaceroster: %v", err)
 	}

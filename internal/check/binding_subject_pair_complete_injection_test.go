@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/check/internal/testtree"
 )
 
 const bindingPairCompletePkg = "internal/repo/kaname/pg"
@@ -124,7 +125,7 @@ func bindingPairCompleteMutate(t *testing.T, source, before, after string) strin
 }
 
 func TestBindingSubjectPairCompleteSameCountInjections(t *testing.T) {
-	root := ceremonyModuleRoot(t)
+	root := testtree.ModuleRoot(t)
 	dir := t.TempDir()
 	if err := bindingPairCopy(root, bindingPairCompletePkg, dir); err != nil {
 		t.Fatal(err)
@@ -386,7 +387,7 @@ import (
 	if err := os.WriteFile(path, []byte(fixture.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	census, err := check.CollectBindingSubjectPair(t.Context(), check.BindingPairSpec{ModuleRoot: root, Overlay: map[string]string{ceremonyModulePath(t, root) + "/" + bindingPairCompletePkg: dir}})
+	census, err := check.CollectBindingSubjectPair(t.Context(), check.BindingPairSpec{ModuleRoot: root, Overlay: map[string]string{testtree.ModulePath(t, root) + "/" + bindingPairCompletePkg: dir}})
 	if err != nil {
 		t.Fatalf("гейт НЕ ИСПОЛНИЛСЯ на typed injection: %v", err)
 	}

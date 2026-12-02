@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/check/internal/testtree"
 )
 
 // Эти функции добавляются в уже существующую типизированную overlay-пробу.
@@ -123,7 +124,7 @@ func TestBindingSubjectPairCanonicalRealSourcesRejectDroppedSet(t *testing.T) {
 	const rel = "internal/repo/kaname/pg"
 	const before = "domain.NormalizeSubjects(b.Subjects, b.SubjectType, b.SubjectID)"
 	const after = "domain.NormalizeSubjects(nil, b.SubjectType, b.SubjectID)"
-	root := ceremonyModuleRoot(t)
+	root := testtree.ModuleRoot(t)
 	dir := t.TempDir()
 	if err := bindingPairCopy(root, rel, dir); err != nil {
 		t.Fatalf("условие не создано: копия pg: %v", err)
@@ -159,7 +160,7 @@ func TestBindingSubjectPairCanonicalRealSourcesRejectDroppedSet(t *testing.T) {
 	}
 	injected, err := check.CollectBindingSubjectPair(t.Context(), check.BindingPairSpec{
 		ModuleRoot: root,
-		Overlay:    map[string]string{ceremonyModulePath(t, root) + "/" + rel: dir},
+		Overlay:    map[string]string{testtree.ModulePath(t, root) + "/" + rel: dir},
 	})
 	if err != nil {
 		t.Fatalf("гейт НЕ ИСПОЛНИЛСЯ на мутации: %v", err)

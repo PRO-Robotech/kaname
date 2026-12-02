@@ -329,7 +329,7 @@
       "-count=1",
       "-short",
       "./tools/...",
-      "./internal/check/",
+      "./internal/check/...",
       "./internal/restfront/"
      ]
     }

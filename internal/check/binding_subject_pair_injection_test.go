@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/check/internal/testtree"
 )
 
 // bindingPairProbePkg — пакет, в копию которого вносится инъекция.
@@ -449,8 +450,8 @@ func bindingPairCopy(root, rel, dir string) error {
 func bindingPairCensuses(t *testing.T) (control, injected check.BindingPairCensus) {
 	t.Helper()
 	bindingPairOverlayOnce.Do(func() {
-		root := ceremonyModuleRoot(t)
-		modPath := ceremonyModulePath(t, root)
+		root := testtree.ModuleRoot(t)
+		modPath := testtree.ModulePath(t, root)
 		// Каталоги — свои на процесс, не t.TempDir(): перепись кэшируется для
 		// всех подпроб, а каталог подпробы снимается с её концом.
 		base, err := os.MkdirTemp("", "binding-pair-probe-")
@@ -700,7 +701,7 @@ func TestBindingSubjectPairLedgerAxes(t *testing.T) {
 // одного файла, — «не выполнилось», а не зелёное; файл радиуса вне бинаря
 // печатается неосмотренным.
 func TestBindingSubjectPairEmptyWalkIsNotAVerdict(t *testing.T) {
-	root := ceremonyModuleRoot(t)
+	root := testtree.ModuleRoot(t)
 	_, err := check.CollectBindingSubjectPair(t.Context(), check.BindingPairSpec{
 		ModuleRoot: root,
 		Dirs:       []string{"internal/no/such/dir"},

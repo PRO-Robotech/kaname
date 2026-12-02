@@ -32,7 +32,7 @@
 // новая инъекция — каждый подслучай TestCeremonySurfaceInjections; старая
 // инъекция — I16: вторая регистрация ЖИВОЙ координаты, которую ловила и
 // прежняя текстовая проба.
-package check_test
+package ceremonysurface_test
 
 import (
 	"bytes"
@@ -47,6 +47,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/check/internal/testtree"
 	"github.com/PRO-Robotech/kaname/internal/handler/clienttokenhttp"
 )
 
@@ -131,8 +132,8 @@ type ceremonyFixture struct {
 // newRootCopyFixture — копия живого корня без правок.
 func newRootCopyFixture(t *testing.T) *ceremonyFixture {
 	t.Helper()
-	root := ceremonyModuleRoot(t)
-	f := &ceremonyFixture{t: t, root: root, modulePath: ceremonyModulePath(t, root), pkgs: map[string]*fixturePkg{}}
+	root := testtree.ModuleRoot(t)
+	f := &ceremonyFixture{t: t, root: root, modulePath: testtree.ModulePath(t, root), pkgs: map[string]*fixturePkg{}}
 	f.copy(ceremonyRootDir)
 	return f
 }
@@ -1436,7 +1437,7 @@ func TestCeremonySurfacePremiseRedsOnAForeignRoot(t *testing.T) {
 		t.Helper()
 		_, err := check.JudgeCeremonySurfaces(t.Context(), check.CeremonySurfaceSpec{
 			ModuleRoot:  root,
-			RootPackage: ceremonyModulePath(t, ceremonyModuleRoot(t)) + "/" + ceremonyRootDir,
+			RootPackage: testtree.ModulePath(t, testtree.ModuleRoot(t)) + "/" + ceremonyRootDir,
 		}, liveCeremonyCoordinates())
 		return err
 	}
@@ -1453,7 +1454,7 @@ func TestCeremonySurfacePremiseRedsOnAForeignRoot(t *testing.T) {
 		}
 	})
 	t.Run("subdirectory_of_the_module", func(t *testing.T) {
-		err := judge(t, filepath.Join(ceremonyModuleRoot(t), "internal"))
+		err := judge(t, filepath.Join(testtree.ModuleRoot(t), "internal"))
 		if err == nil {
 			t.Fatalf("гейт на подкаталоге модуля вернул вердикт — судился бы модуль, а не названный корень")
 		}

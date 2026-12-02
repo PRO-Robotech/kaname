@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/check/internal/testtree"
 )
 
 // bindingPairOnDisk — непроверочные файлы Go радиуса по индексу git.
@@ -37,7 +38,7 @@ func bindingPairOnDisk(t *testing.T, root string) []string {
 // collectLiveBindingPair — перепись по живому дереву.
 func collectLiveBindingPair(t *testing.T) check.BindingPairCensus {
 	t.Helper()
-	root := ceremonyModuleRoot(t)
+	root := testtree.ModuleRoot(t)
 	census, err := check.CollectBindingSubjectPair(t.Context(), check.BindingPairSpec{
 		ModuleRoot: root,
 		OnDisk:     bindingPairOnDisk(t, root),
