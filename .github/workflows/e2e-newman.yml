@@ -2813,6 +2813,7 @@ jobs:
       - rid10
       - rid07
       - rid08
+      - rid09-shards
       - rid09
       - rid11-shards
       - rid11

@@ -30,10 +30,13 @@ func ModulePath(t *testing.T, root string) string {
 	if err != nil {
 		t.Fatalf("корень модуля: %v", err)
 	}
-	defer module.Close()
 	data, err := module.ReadFile("go.mod")
+	closeErr := module.Close()
 	if err != nil {
 		t.Fatalf("go.mod: %v", err)
+	}
+	if closeErr != nil {
+		t.Fatalf("закрытие корня модуля: %v", closeErr)
 	}
 	path := modfile.ModulePath(data)
 	if path == "" {
