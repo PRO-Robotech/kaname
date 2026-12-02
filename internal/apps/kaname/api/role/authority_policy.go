@@ -137,6 +137,11 @@ func roleMutationAttempts(ctx context.Context, attempt func() (domain.Role, erro
 		}
 	}
 	slog.WarnContext(ctx, "role mutation retry budget exhausted", "retry_classes", retryClasses)
+	if retryClasses == [3]string{"40001", "40001", "40001"} {
+		// PostgreSQL rolled back each attempt. Use the shared serialization
+		// refusal so the terminal Operation can safely direct a new request.
+		return domain.Role{}, iamerr.Wrapf(iamerr.ErrAborted, "%s", iamerr.SerializationConflictSyncText)
+	}
 	return domain.Role{}, iamerr.Wrapf(iamerr.ErrAborted, "Authority changed, retry")
 }
 

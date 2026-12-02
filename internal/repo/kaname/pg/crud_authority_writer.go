@@ -129,7 +129,7 @@ func (stage *crudStage) envelope() ([]byte, error) {
 	}{2, stage.encodedIntent, stage.capture, stage.epochs})
 }
 
-func (p *CRUDWriters) stageCRUD(ctx context.Context, tx pgx.Tx, in crudIntent, budget *relverdict.AdministrativeReadBudget, lifetime *resourceAttemptLifetime) (*crudStage, error) {
+func (p *CRUDWriters) captureCRUDCommand(ctx context.Context, tx pgx.Tx, in crudIntent, budget *relverdict.AdministrativeReadBudget) (*crudStage, error) {
 	encoded, err := json.Marshal(in)
 	if err != nil {
 		return nil, err
@@ -155,6 +155,14 @@ func (p *CRUDWriters) stageCRUD(ctx context.Context, tx pgx.Tx, in crudIntent, b
 	}
 	authority := kaname.AuthorityWriteIntent{Kind: kaname.AuthorityResource, Plan: stage.capture.Plan, Owners: stage.capture.Owners, Bundle: p.runner.bundle}
 	if err = validateAuthorityIntent(authority); err != nil {
+		return nil, err
+	}
+	return stage, nil
+}
+
+func (p *CRUDWriters) stageCRUD(ctx context.Context, tx pgx.Tx, in crudIntent, budget *relverdict.AdministrativeReadBudget, lifetime *resourceAttemptLifetime) (*crudStage, error) {
+	stage, err := p.captureCRUDCommand(ctx, tx, in, budget)
+	if err != nil {
 		return nil, err
 	}
 	var actor domain.Subject

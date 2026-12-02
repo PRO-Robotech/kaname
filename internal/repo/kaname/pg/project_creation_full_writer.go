@@ -123,13 +123,18 @@ func (p *CRUDWriters) openFullProjectCreationAttempt(ctx context.Context, target
 func (p *CRUDWriters) stageFullProjectCreation(ctx context.Context, tx pgx.Tx, life *resourceAttemptLifetime, intent crudIntent,
 	target domain.Project, actor domain.Subject, budget *relverdict.AdministrativeReadBudget,
 ) (*crudStage, *projectCreationGrant, error) {
-	stage, err := p.stageCRUD(ctx, tx, intent, budget, life)
+	stage, err := p.captureCRUDCommand(ctx, tx, intent, budget)
 	if err != nil {
 		return nil, nil, fmt.Errorf("capture FULL Project.Create command: %w", err)
 	}
 	if stage.capture.Plan.Mode != kaname.AuthorityFenceGlobal || stage.capture.NativeType != "account" ||
 		stage.capture.NativeID != string(target.AccountID) {
 		return nil, nil, fmt.Errorf("FULL Project.Create capture scope differs: %w", kaname.ErrSourceUnconfirmed)
+	}
+	// The grant plan authorizes the method as well as the inherited grants.
+	// Capture the editor question there with the other OLD policy sources.
+	if err := stage.questions.add(actor, "editor", stage.capture.NativeType, stage.capture.NativeID); err != nil {
+		return nil, nil, err
 	}
 	grants, err := captureProjectCreationGrant(ctx, p.runner.repo, tx, life, target, actor, budget, stage.questions)
 	if err != nil {

@@ -57,6 +57,7 @@ func TestRoleMutationAttemptsBoundedAndPreservesTerminalFailure(t *testing.T) {
 			require.Equal(t, tc.calls, calls)
 			if tc.name == "exhausted" {
 				require.ErrorIs(t, err, iamerr.ErrAborted)
+				require.Equal(t, iamerr.SerializationConflictSyncText, iamerr.StripSentinel(err))
 				require.NotContains(t, err.Error(), "private SQL diagnostic")
 			} else {
 				require.ErrorIs(t, err, tc.failure)
