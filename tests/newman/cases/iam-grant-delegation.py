@@ -165,16 +165,32 @@ def _v_body(subject_var, role_var="gdRolePusherId", protection=False):
     return body
 
 
-def _grant(prefix, subject_var, out_var, auth=DELEGATE, protection=False, role_var="gdRolePusherId"):
-    return [
-        Step(name=f"{prefix}-grant", method="POST", path="/iam/v1/accessBindings",
-             body=_v_body(subject_var, role_var, protection), auth=auth,
-             test_script=[*assert_status(200),
-                          *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", out_var)]),
-        poll_operation_until_done(),
-        assert_op_success(),
+def _create_binding(name, body, auth, out_var, before=()):
+    """Положительная выдача с одним повтором после подтверждённого отката."""
+    op_var = name.replace("-", "_") + "OpId"
+    retry_var = op_var + "Resubmitted"
+    request = retry_binding_create_before_operation(
+        name, body, auth,
+        [*assert_status(200), "if (pm.response.code !== 200) return;",
+         *save_from_response("j.id", op_var)],
+        pre_script=[*before, f"pm.environment.unset({js_str(op_var)});",
+                    f"pm.environment.unset({js_str(out_var)});"],
+        retry_cap=1, retry_once_var=retry_var,
+    )
+    completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=name,
+                                   retry_once_var=retry_var)
+    completion.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        "const bindingId = j.metadata && j.metadata.accessBindingId;",
+        "const committed = typeof bindingId === 'string' && /^acb[a-z0-9]+$/.test(bindingId) && j.response.id === bindingId;",
+        "pm.test('идентификатор записанной выдачи совпадает с metadata', () => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(out_var)}, j.response.id);",
     ]
+    return [request, completion]
+
+
+def _grant(prefix, subject_var, out_var, auth=DELEGATE, protection=False, role_var="gdRolePusherId"):
+    return _create_binding(f"{prefix}-grant", _v_body(subject_var, role_var, protection), auth, out_var)
 
 
 def _denied(case):
@@ -420,11 +436,7 @@ def _group_self_grant_twin(contains_delegate):
                        test_script=[*_denied("kaname#1011 group contains delegate"),
                                     "pm.test('synchronous refusal is not an operation', () => pm.expect(pm.response.json()).not.to.have.property('id'));"])]
     else:
-        steps += [Step(name=prefix + "-grant-group", method="POST", path="/iam/v1/accessBindings",
-                       body=grant_body, auth="jwtGDGroupDelegate",
-                       test_script=[*assert_status(200), *save_from_response("j.id", "opId"),
-                                    *save_from_response("j.metadata && j.metadata.accessBindingId", binding_var)]),
-                  poll_operation_until_done(), assert_op_success(),
+        steps += [*_create_binding(prefix + "-grant-group", grant_body, "jwtGDGroupDelegate", binding_var),
                   Step(name=prefix + "-verify-delegated-binding", method="GET",
                        path="/iam/v1/accessBindings/{{" + binding_var + "}}", auth=OWNER,
                        test_script=[*assert_status(200),
@@ -541,43 +553,18 @@ def _gdu_binding(axis="old"):
     return body
 
 
-def _gdu_grant(name, axis="old", denied=False, compare=False, *, retry_once_var=None):
+def _gdu_grant(name, axis="old", denied=False, compare=False):
     body = _gdu_binding(axis)
     before = ["const bytes = pm.variables.replaceIn(pm.request.body.raw);",
         "pm.environment.set('gduExactGrant', bytes);"] if denied else []
     if compare:
         before = ["pm.test('та же выдача побайтово', () => pm.expect(pm.variables.replaceIn(pm.request.body.raw)).to.eql(pm.environment.get('gduExactGrant')));"]
     if denied:
-        if retry_once_var:
-            before.append(f"pm.environment.unset({js_str(retry_once_var)});")
         return [Step(name=name, method="POST", path="/iam/v1/accessBindings", auth=_GDU_D, body=body,
                      pre_script=before, test_script=[*_denied(name),
                          "pm.test('отказ синхронный без операции', () => pm.expect(pm.response.json().id).to.eql(undefined));"])]
     key = "gduB0" if axis == "old" else "gduNewBinding"
-    if retry_once_var:
-        op_var = "gduRoleExpandGrantOpId"
-        request = retry_binding_create_before_operation(
-            name, body, _GDU_D,
-            [*assert_status(200), "if (pm.response.code !== 200) return;",
-             *save_from_response("j.id", op_var)],
-            pre_script=[*before, f"pm.environment.unset({js_str(op_var)});",
-                        f"pm.environment.unset({js_str(key)});"],
-            retry_cap=1, retry_once_var=retry_once_var,
-        )
-        completion = assert_op_success(auth=_GDU_D, op_var=op_var, retry_unapplied_to=name,
-                                       retry_once_var=retry_once_var)
-        completion.test_script += [
-            "if (!(j.done === true && j.response && !j.error)) return;",
-            "const bindingId = j.metadata && j.metadata.accessBindingId;",
-            "const committed = typeof bindingId === 'string' && /^acb[a-z0-9]+$/.test(bindingId) && j.response.id === bindingId;",
-            "pm.test('идентификатор записанной выдачи совпадает с metadata', () => pm.expect(committed).to.eql(true));",
-            f"if (committed) pm.environment.set({js_str(key)}, j.response.id);",
-        ]
-        result = [request, completion]
-    else:
-        result = _gdu_mutate(name, "/iam/v1/accessBindings", body,
-                            capture=("accessBindingId", key), auth=_GDU_D)
-        result[0].pre_script.extend(before)
+    result = _create_binding(name, body, _GDU_D, key, before)
     result.append(Step(name=name + "-attribution", method="GET", path="/iam/v1/accessBindings/" + _gdu_var(key), auth=_GDU_U,
         test_script=[*assert_status(200),
             "pm.test('выдача принадлежит тому же d', () => pm.expect(pm.response.json().delegationId).to.eql(pm.environment.get('gduId')));",
@@ -720,13 +707,12 @@ def _gdu_distinct(name, axis, allowed=False, wait=False):
 
 
 def _gdu_expand(axis, case_id):
-    retry_once_var = "gduRoleExpandGrantResubmitted" if axis == "role" else None
     return Case(id=case_id, title="kaname#1032: расширение " + axis + ", та же выдача и собственный effective false/false/true", classes=["CRUD", "CONF", "NEG"], priority="P1",
         steps=[*_gdu_given(case_id), _gdu_distinct(case_id + "-before", axis),
-            *_gdu_grant(case_id + "-grant-denied", axis, denied=True, retry_once_var=retry_once_var),
+            *_gdu_grant(case_id + "-grant-denied", axis, denied=True),
             *_gdu_patch(case_id + "-PATCH", _gdu_axes(axis)),
             _gdu_distinct(case_id + "-after-PATCH-before-grant", axis),
-            *_gdu_grant(case_id + "-same-grant", axis, compare=True, retry_once_var=retry_once_var),
+            *_gdu_grant(case_id + "-same-grant", axis, compare=True),
             _gdu_distinct(case_id + "-after-grant", axis, allowed=True, wait=True),
             _gdu_snapshot(case_id + "-B0-after-grant"), _gdu_check(case_id + "-B0-still-allowed", allowed=True),
             *_gdu_cleanup(case_id, retry_unapplied=axis == "role")])
@@ -814,9 +800,9 @@ _owner_steps = [Step(name=_owner_id + "-E-identity", method="GET", path="/iam/v1
         test_script=[*assert_status(200), "pm.test('C настоящий cloud-admin', () => { const j=pm.response.json(); pm.expect(j.subject).to.eql('user:' + pm.environment.get('humanAidAdmSharedUserId')); pm.expect(j.systemAdmin).to.eql(true); });"]),
     _gdu_e_snapshot(_owner_id + "-E-initial-bindings", capture=True),
     _gdu_e_authority(_owner_id + "-E-initially-denied", False),
-    *_gdu_mutate(_owner_id + "-grant-E-admin", "/iam/v1/accessBindings",
+    *_create_binding(_owner_id + "-grant-E-admin",
         {"subjects": [{"type": "SUBJECT_TYPE_USER", "id": "{{humanEscUserId}}"}], "roleId": "{{gduAccountAdminRoleId}}",
-         "scopeType": "iam.account", "scopeId": "{{gduAccountId}}", "target": {"allInScope": {}}}, capture=("accessBindingId", "gduEAdminBinding")),
+         "scopeType": "iam.account", "scopeId": "{{gduAccountId}}", "target": {"allInScope": {}}}, _GDU_U, "gduEAdminBinding"),
     _gdu_e_authority(_owner_id + "-E-admin-ready", True),
     *_gdu_given(_owner_id),
     *_gdu_patch(_owner_id + "-U", _gdu_axes("role")),

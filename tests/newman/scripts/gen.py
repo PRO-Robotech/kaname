@@ -1226,7 +1226,10 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
     if retry_guard is not None:
         retry_code += f" && ({retry_guard})"
     once_guard = f" && !pm.environment.get({js_str(retry_once_var)})" if retry_once_var else ""
-    once_mark = [f"  pm.environment.set({js_str(retry_once_var)}, '1');"] if retry_once_var else []
+    once_mark = [
+        f"  pm.environment.set({js_str(retry_once_var)}, '1');",
+        f"  pm.environment.set({js_str(retry_once_var + 'Pending')}, '1');",
+    ] if retry_once_var else []
     return Step(
         name=name,
         method=method,
@@ -1275,6 +1278,14 @@ def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test
                                           pre_script: Optional[List[str]] = None, *, retry_cap: int = 2,
                                           retry_once_var: Optional[str] = None) -> Step:
     """Retry only the public KN-RTX-01 sync conflict before an Operation exists."""
+    if retry_once_var:
+        # A retry dispatch is consumed once. An independent submission starts fresh.
+        pending = js_str(retry_once_var + "Pending")
+        pre_script = [
+            f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retry_once_var)});",
+            f"pm.environment.unset({pending});",
+            *(pre_script or []),
+        ]
     guard = ("(() => { try { const j = pm.response.json(); "
              "return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined"
              " && j.message === 'conflicting concurrent change, retry the request'; "
@@ -1385,13 +1396,26 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
 
     KN-RTX-01 permits a new request only after the exact terminal refusal of
     this operation. An opted-in step keeps its polling budget across both IDs.
-    retry_once_var lets the same request consume that allowance at preflight.
-    The case initializes the shared marker before its first submission.
+    retry_once_var shares the same allowance and dispatch with the create request.
     """
-    identity, retry = [], []
+    identity, retry, before_poll = [], [], []
+    read_response = "const j = pm.response.json();"
     if retry_unapplied_to is not None:
         retired = js_str(retry_once_var or f"_{op_var}Unapplied")
-        clear_retired = [] if retry_once_var else [f"pm.environment.unset({retired});"]
+        clear_retired = [f"pm.environment.unset({retired});"]
+        dispatch = []
+        if retry_once_var:
+            pending = js_str(retry_once_var + "Pending")
+            dispatch = [f"  pm.environment.set({pending}, '1');"]
+            clear_retired.append(f"pm.environment.unset({pending});")
+            before_poll = [
+                f"if (!pm.environment.get({js_str(op_var)})) {{",
+                *("  " + line for line in clear_retired),
+                "  pm.environment.unset('_opOkCount');",
+                "  pm.environment.unset('_opOkStarted');",
+                "}",
+            ]
+            read_response = "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();"
         identity = [
             f"const retired = pm.environment.get({retired});",
             f"const expected = pm.environment.get({js_str(op_var)});",
@@ -1409,15 +1433,16 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
             "    j.error.code === 10 && j.error.message === "
             "'conflicting concurrent change, the operation was not applied; submit a new request') {",
             f"  pm.environment.set({retired}, j.id);",
+            *dispatch,
             f"  pm.execution.setNextRequest({js_str(retry_unapplied_to)});",
             "  return;",
             "}",
             *clear_retired,
         ]
     return Step(name="assert-op-success", method="GET", path="/operations/{{" + op_var + "}}",
-                auth=auth, op_var=op_var, pre_script=_op_id_guard(op_var, True),
+                auth=auth, op_var=op_var, pre_script=[*before_poll, *_op_id_guard(op_var, True)],
                 test_script=[
-                    "const j = pm.response.json();",
+                    read_response,
                     *identity,
                     "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                     "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",

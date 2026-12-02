@@ -597,33 +597,59 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         assert f"setNextRequest({gen.js_str(steps[0]['name'])})" in matching[0][1]
 
 
-def test_gdu_first_role_expansion_only_retries_the_observed_grant_and_revoke_rollbacks():
+def test_gdu_positive_bindings_share_one_resubmission_each_and_denials_stay_single():
     module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
                                    before=gen._reset_step_name_counters)
-    cases = [case for case in module.CASES if case.id.startswith("IAM-GDU-")]
-    role_case = "IAM-GDU-EXPAND-ROLE-ALLOWED"
-    targets = [f"{role_case} :: {role_case}-same-grant", f"{role_case} :: {role_case}-Revoke"]
-    retry_var = gen.js_str("gduRoleExpandGrantResubmitted")
-    redirects = []
-    for case in cases:
+    expected = {
+        "gde3-grant", "gde5-bd-grant", "gde5-bd2-grant", "gde5-bp-grant", "gde5-bo-grant",
+        "gdgroupallow-grant-group", "IAM-GDU-OWNER-UPDATE-ALLOWED-grant-E-admin",
+        *(f"IAM-GDU-{name}-B0" for name in (
+            "EXPAND-ROLE-ALLOWED", "EXPAND-TARGET-ALLOWED", "EXPAND-SUBJECT-ALLOWED",
+            "NARROW-ROLE-DENIED", "CROSS-MODULE-TARGET-DENIED", "EMPTY-SUBJECT-DENIED",
+            "OWNER-UPDATE-ALLOWED", "OWNER-UPDATE-ALLOWED-creator-E", "DELEGATE-UPDATE-DENIED",
+            "ANONYMOUS-DENIED", "ACR1-DENIED", "MACHINE-AUTHORITY-DENIED", "REPEAT-UNCHANGED",
+            "REVOKED-UPDATE-DENIED",
+        )),
+        *(f"IAM-GDU-EXPAND-{axis}-ALLOWED-same-grant" for axis in ("ROLE", "TARGET", "SUBJECT")),
+    }
+    expected_denials = {"gde4-grant-admin", "gdgroupdeny-grant-group",
+                        *(f"IAM-GDU-EXPAND-{axis}-ALLOWED-grant-denied" for axis in ("ROLE", "TARGET", "SUBJECT"))}
+    positive, denials, retry_vars = set(), set(), set()
+    for case in module.CASES:
         items = _items(case)
-        if case.id == role_case:
-            submit = _script(items[f"{role_case}-same-grant"], "test")
+        for name, item in items.items():
+            if item["request"]["method"] != "POST" or not gen._url_raw(item).endswith("/iam/v1/accessBindings"):
+                continue
+            submit = _script(item, "test")
+            jump = f"setNextRequest({gen.js_str(item['name'])})"
+            completions = [_script(other, "test") for other in items.values() if jump in _script(other, "test")]
+            if name in expected_denials:
+                denials.add(name)
+                assert "status 403" in submit and "setNextRequest" not in submit and not completions
+                continue
+            assert name in expected and name not in positive
+            positive.add(name)
+            retry_key = name.replace("-", "_") + "OpIdResubmitted"
+            assert retry_key not in retry_vars
+            retry_vars.add(retry_key)
+            retry_var, pending = gen.js_str(retry_key), gen.js_str(retry_key + "Pending")
             assert f"pm.environment.get({retry_var})" in submit
             assert f"pm.environment.set({retry_var}, '1')" in submit
+            assert f"pm.environment.unset({pending})" in _script(item, "prerequest")
             assert "'conflicting concurrent change, retry the request'" in submit
-            assert "j.response === undefined" in submit
-            assert "SQLSTATE" not in submit
-        for item in items.values():
-            script = _script(item, "test")
-            if "the operation was not applied; submit a new request" in script:
-                matching = [target for target in targets if f"setNextRequest({gen.js_str(target)})" in script]
-                assert case.id == role_case and len(matching) == 1
-                if matching[0] == targets[0]:
-                    assert f"const retired = pm.environment.get({retry_var})" in script
-                    assert f"pm.environment.set({retry_var}, j.id)" in script
-                redirects.extend(matching)
-    assert redirects == targets
+            assert "j.response === undefined" in submit and "SQLSTATE" not in submit
+            assert len(completions) == 1
+            terminal = completions[0]
+            assert "the operation was not applied; submit a new request" in terminal
+            assert f"const retired = pm.environment.get({retry_var})" in terminal
+            assert f"pm.environment.set({retry_var}, j.id)" in terminal
+            assert f"pm.environment.unset({retry_var})" in terminal
+            assert "j.response.id === bindingId" in terminal
+    assert positive == expected and denials == expected_denials
+    role_case = next(case for case in module.CASES if case.id == "IAM-GDU-EXPAND-ROLE-ALLOWED")
+    assert any("IAM-GDU-EXPAND-ROLE-ALLOWED-Revoke" in _script(item, "test")
+               and "the operation was not applied; submit a new request" in _script(item, "test")
+               for item in _items(role_case).values())
 
 
 def test_gdu_b0_checks_each_field_and_validates_the_projection_timestamp_separately():
