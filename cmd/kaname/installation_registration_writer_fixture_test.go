@@ -146,15 +146,19 @@ func ridRegistrationWriterAuthorityTwins(t *testing.T) {
 	require.Error(t, f.session.Stop(clearRefused), "retain actual rejected process status")
 	cancelClear()
 	require.JSONEq(t, beforeWildcard, writerSnapshot(), "invalid whole plan grants no partial authority")
+	awaitRegistrationReady := func(process *installruntime.Process, phase string) {
+		t.Helper()
+		ridAwaitRoleProjectionsAt(t, f.given.ctx, process, phase)
+		convergence, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
+		defer cancel()
+		require.NoError(t, process.AwaitReady(convergence, func(ctx context.Context) error {
+			return rid01BindingConvergenceReady(ctx, process.StdoutPath)
+		}), "delivery must settle existing bindings before registration")
+		ridAwaitNewmanMaterialization(t, convergence, f, phase)
+	}
 	restored := f.apply(t, w.delivery)
 	require.Equal(t, originalID, f.writerPlan.Assignments[0].AssignmentID)
-	ridAwaitRoleProjectionsAt(t, f.given.ctx, restored, "rid03-restored-delivery")
-	convergence, cancelConvergence := context.WithTimeout(f.given.ctx, 30*time.Second)
-	defer cancelConvergence()
-	require.NoError(t, restored.AwaitReady(convergence, func(ctx context.Context) error {
-		return rid01BindingConvergenceReady(ctx, restored.StdoutPath)
-	}), "restored delivery must settle existing bindings before registration")
-	ridAwaitNewmanMaterialization(t, convergence, f, "RID03 restored delivery")
+	awaitRegistrationReady(restored, "rid03-restored-delivery")
 	f.renewOperator(t, f.given.ctx)
 	authority, cancelAuthority := context.WithTimeout(f.given.ctx, 60*time.Second)
 	err = f.wire.AwaitOperatorAdmin(authority, f.operator)
@@ -192,7 +196,7 @@ func ridRegistrationWriterAuthorityTwins(t *testing.T) {
 	// Удаление из настоящего явного плана отзывает назначение навсегда.
 	revoked := w.delivery
 	revoked.RegistrationWriters = installruntime.EmptyRegistrationWriterPlan()
-	f.apply(t, revoked)
+	awaitRegistrationReady(f.apply(t, revoked), "rid03-removed-assignment")
 	check(f.tenantID, w.project, "rid-writer-no-assignment-denied", false)
 	replayed := w.delivery
 	replayed.RegistrationWriters = plan
@@ -205,6 +209,7 @@ func ridRegistrationWriterAuthorityTwins(t *testing.T) {
 	ready, cancelReady := context.WithTimeout(f.given.ctx, 90*time.Second)
 	require.NoError(t, p.AwaitReady(ready, f.wire.ProductionReady))
 	cancelReady()
+	awaitRegistrationReady(p, "rid03-replayed-assignment")
 	check(f.tenantID, w.project, "rid-writer-revoked-id-denied", false)
 	var removed bool
 	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT removed_at IS NOT NULL FROM kaname.registration_account_writer_assignment WHERE assignment_id=$1`, originalID).Scan(&removed))
@@ -213,7 +218,7 @@ func ridRegistrationWriterAuthorityTwins(t *testing.T) {
 	replacement := installruntime.CloneRegistrationWriterPlan(plan)
 	replacement.Assignments[0].AssignmentID = originalID + "-explicit-replacement"
 	replayed.RegistrationWriters = replacement
-	f.apply(t, replayed)
+	awaitRegistrationReady(f.apply(t, replayed), "rid03-replacement-assignment")
 	check(f.tenantID, w.project, "rid-writer-explicit-replacement-twin", true)
 	var before, after []byte
 	before, err = json.Marshal(replacement)
