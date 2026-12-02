@@ -352,11 +352,12 @@ NATIVE_PARTITIONS = {
             "normal_full_key_revoke_and_reference_census;_Delete_and_Get_NOT_FOUND",
             "old_creator_credentials_unauthenticated;_new_same-name_C2_does_not_resurrect_GD",
         ), r"S[12]-(?:KEYS-AND-REFERENCES-CLEAN|DELETED-C-SNAPSHOT|OLD-C-TOKEN-REFUSED|"
-           r"DELETED-C-GRANT-(?:ACT|VERIFY)|SAME-NAME-C2-SNAPSHOT|C2-NO-REVIVAL-(?:ACT|VERIFY))", 16),
+           r"DELETED-C-GRANT-(?:ACT|VERIFY)|SAME-NAME-C2-SNAPSHOT)", 12),
         "recovery": ((
             "active_delegate_reference_blocks_Delete;_revoke-only_twin_permits_Delete",
             "O_explicitly_grants_C2;_old_GD_revoked;_explicit_new_Create_restores_issuance",
-        ), r"S[12]-(?:(?:ACTIVE-DELEGATE-DELETE|REVOKE-ONLY-DELETE-TWIN|EXPLICIT-C2-RECOVERY)-(?:ACT|VERIFY)|RECOVERY-REAPPLY)", 14),
+        ), r"S[12]-(?:(?:ACTIVE-DELEGATE-DELETE|REVOKE-ONLY-DELETE-TWIN|C2-NO-REVIVAL|"
+           r"EXPLICIT-C2-RECOVERY)-(?:ACT|VERIFY)|RECOVERY-REAPPLY)", 18),
     },
     "registry-installation-rid07": {
         "conflict": ((

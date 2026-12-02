@@ -758,6 +758,26 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                 with self.assertRaises(h.Rejected):
                     h.native_partition(suite, next(iter(groups)), {"item": collection["item"][1:]})
 
+    def test_rid05_partitions_match_their_go_phase_owners(self):
+        h = self.hosted
+        suite = "registry-installation-rid05"
+        path = h.ROOT / "tests/newman/collections" / (suite + ".postman_collection.json")
+        collection = json.loads(path.read_bytes())
+        producer = (h.ROOT / "cmd/kaname/installation_newman_deletion_test.go").read_text()
+        owner_function = producer.split("func rid05OwnedSuffixes(", 1)[1].split("\nfunc ", 1)[0]
+        suffixes = {
+            owner: json.loads("[" + literals + "]")
+            for owner, literals in re.findall(r'case "([a-z-]+)":\s+return \[\]string\{([^{}]+)\}', owner_function)
+        }
+        owners = {"retirement": ("deleted", "same-name"), "recovery": ("delete-guard", "recovery")}
+        self.assertEqual(set(suffixes), {owner for group in owners.values() for owner in group})
+        for partition, group in owners.items():
+            with self.subTest(partition=partition):
+                _, phases = h.native_partition(suite, partition, collection)
+                expected = {f"{suite}-{mode}-{suffix}" for owner in group for suffix in suffixes[owner]
+                            for mode in ("S1", "S2")}
+                self.assertEqual(phases, expected)
+
     def test_original_rid03_old_operation_parser_is_preserved(self):
         h = self.hosted
         value = self.payload("05")
