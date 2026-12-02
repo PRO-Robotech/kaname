@@ -794,6 +794,29 @@ def test_gdu_positive_bindings_share_one_resubmission_each_and_denials_stay_sing
                for item in _items(role_case).values())
 
 
+def test_group_delegation_twins_create_the_group_before_delegation():
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    twins = {"gdgroupdeny": "IAM-GD-1011-GROUP-CONTAINS-DELEGATE-DENIED",
+             "gdgroupallow": "IAM-GD-1011-GROUP-WITHOUT-DELEGATE-ALLOWED"}
+    for prefix, case_id in twins.items():
+        case = next(case for case in module.CASES if case.id == case_id)
+        items = _items(case)
+        create = f"{prefix}-create-group"
+        poll = f"{prefix}-poll-group"
+        delegation = f"{prefix}-create-delegation"
+        assert list(items)[:3] == [create, poll, delegation]
+        assert "group fixture committed" in _script(items[delegation], "prerequest")
+        completion = _script(items[poll], "test")
+        assert f"setNextRequest({gen.js_str(items[create]['name'])})" in completion
+        assert "const retired = pm.environment.get(" in completion
+        assert "j.response.id === j.metadata.groupId" in completion
+        assert "j.response.accountId === j.metadata.accountId" in completion
+        if prefix == "gdgroupdeny":
+            denial = _script(items[f"{prefix}-grant-group"], "test")
+            assert "status 403" in denial and "setNextRequest" not in denial
+
+
 def test_gdu_b0_checks_each_field_and_validates_the_projection_timestamp_separately():
     import subprocess
 

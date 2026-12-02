@@ -391,6 +391,56 @@ CASES.append(Case(
 # GD-E1..E5 не меняются. Оба двойника используют одинаковые роль/цель/область и вызывающего;
 # различается только состав группы. Делегат принадлежит A, поскольку
 # публичный контракт AddMember требует одного аккаунта у участника и группы.
+def _prepare_membership_group(prefix, group_var, before):
+    """Use a committed Group.Create receipt for both membership twins."""
+    name = prefix + "-create-group"
+    operation = group_var + "CreateOpId"
+    accepted = group_var + "AcceptedId"
+    retired = operation + "Unapplied"
+    pending = js_str(retired + "Pending")
+    metadata_type = js_str("type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata")
+    completion = assert_op_success(auth=OWNER, op_var=operation, retry_unapplied_to=name,
+                                   retry_once_var=retired)
+    completion.name = prefix + "-poll-group"
+    parse_operation, *terminal_checks = completion.test_script
+    assert parse_operation.startswith("const j = ")
+    completion.test_script = [
+        "const j = (() => { try { const candidate = pm.response.json(); "
+        f"const matches = candidate?.metadata?.['@type'] === {metadata_type} && "
+        f"candidate.metadata.groupId === pm.environment.get({js_str(accepted)}) && "
+        "candidate.metadata.accountId === pm.environment.get('accountAId'); "
+        "return matches ? candidate : undefined; } catch { return undefined; } })();",
+        *terminal_checks,
+        f"pm.environment.unset({js_str(accepted)});",
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Group' &&",
+        "  j.response.id === j.metadata.groupId && j.response.accountId === j.metadata.accountId;",
+        "pm.test('committed Group matches the Create Operation metadata', () => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(group_var)}, j.response.id);",
+    ]
+    return [
+        Step(name=name, method="POST", path="/iam/v1/groups",
+             body={"accountId": "{{accountAId}}", "name": prefix + "-{{runId}}",
+                   "description": "Independent delegation membership twin"}, auth=OWNER,
+             pre_script=[*before,
+                         f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
+                         f"pm.environment.unset({pending});", f"pm.environment.unset({js_str(operation)});",
+                         f"pm.environment.unset({js_str(accepted)});", f"pm.environment.unset({js_str(group_var)});"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          "const j = pm.response.json();",
+                          f"const typed = j?.metadata?.['@type'] === {metadata_type} &&",
+                          "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                          "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId) &&",
+                          "  j.metadata.accountId === pm.environment.get('accountAId');",
+                          "pm.test('response is a typed CreateGroup Operation', () => pm.expect(typed).to.eql(true));",
+                          "if (typed) {",
+                          f"  pm.environment.set({js_str(operation)}, j.id);",
+                          f"  pm.environment.set({js_str(accepted)}, j.metadata.groupId);",
+                          "}"]),
+        completion,
+    ]
+
+
 def _group_self_grant_twin(contains_delegate):
     prefix = "gdgroupdeny" if contains_delegate else "gdgroupallow"
     delegation_var, group_var, binding_var = prefix + "Delegation", prefix + "Group", prefix + "Binding"
@@ -399,25 +449,27 @@ def _group_self_grant_twin(contains_delegate):
              "if (!pm.environment.get('gdGroupDelegateSaId') || !pm.environment.get('jwtGDGroupDelegate')) {",
              *precondition_not_met("group delegation fixture", "normal group-test delegate and credential missing", indent="  "),
              "}"]
+    # Group creation is independent of the delegation. Let it commit before
+    # introducing the delegation writer into the membership fixture.
     steps = [
+        *_prepare_membership_group(prefix, group_var, first),
         Step(name=prefix + "-create-delegation", method="POST", path="/iam/v1/grantDelegations",
              body={"accountId": "{{accountAId}}",
                    "delegate": {"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": "{{gdGroupDelegateSaId}}"},
                    "roleIds": ["{{gdRolePusherId}}"], "targetTypes": ["registry.registries"],
-                   "subjectTypes": ["SUBJECT_TYPE_GROUP"]}, auth=OWNER_STEP_UP, pre_script=first,
+                   "subjectTypes": ["SUBJECT_TYPE_GROUP"]}, auth=OWNER_STEP_UP,
+             pre_script=["pm.environment.unset('opId');", f"pm.environment.unset({js_str(delegation_var)});",
+                         f"if (!pm.environment.get({js_str(group_var)})) {{",
+                         *report_then_skip("group fixture committed", "the membership Group was not created", indent="  "),
+                         "}"],
              test_script=[*assert_status(200), *save_from_response("j.id", "opId"),
                           *save_from_response("j.metadata && j.metadata.grantDelegationId", delegation_var)]),
-        poll_operation_until_done(), assert_op_success(),
-        Step(name=prefix + "-create-group", method="POST", path="/iam/v1/groups",
-             body={"accountId": "{{accountAId}}", "name": prefix + "-{{runId}}",
-                   "description": "Independent delegation membership twin"}, auth=OWNER,
-             test_script=[*assert_status(200), *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.groupId", group_var)]),
         poll_operation_until_done(), assert_op_success(),
     ]
     if contains_delegate:
         steps += [Step(name=prefix + "-add-delegate", method="POST",
                        path="/iam/v1/groups/{{" + group_var + "}}:addMember", body=member, auth=OWNER_STEP_UP,
+                       pre_script=["pm.environment.unset('opId');"],
                        test_script=[*assert_status(200), *save_from_response("j.id", "opId")]),
                   poll_operation_until_done(), assert_op_success()]
     expected_members = ("[{memberType:'service_account',memberId:pm.environment.get('gdGroupDelegateSaId')}]"
