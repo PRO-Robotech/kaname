@@ -1277,7 +1277,7 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
 def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test_script: List[str],
                                           pre_script: Optional[List[str]] = None, *, retry_cap: int = 2,
                                           retry_once_var: Optional[str] = None) -> Step:
-    """Retry only the public KN-RTX-01 sync conflict before an Operation exists."""
+    """Retry only the public KN-RTX-02 sync conflict before an Operation exists."""
     if retry_once_var:
         # A retry dispatch is consumed once. An independent submission starts fresh.
         pending = js_str(retry_once_var + "Pending")

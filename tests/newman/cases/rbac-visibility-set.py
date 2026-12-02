@@ -428,6 +428,30 @@ def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jw
     ]
 
 
+def _grant_bylabel_binding(role_var, acb_var, bind_op, acct_var, auth):
+    # jwtInvitee is the service account, so the grant must name svaInviteeId.
+    return retry_binding_create_before_operation(
+        "grant-bylabel",
+        body={"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": "{{svaInviteeId}}"}],
+              "roleId": "{{" + role_var + "}}",
+              "scopeType": "iam.account",
+              "scopeId": "{{" + acct_var + "}}",
+              "target": {"allInScope": {}}},
+        auth=auth,
+        pre_script=[f"pm.environment.unset({js_str(bind_op)});",
+                    f"pm.environment.unset({js_str(acb_var)});"],
+        test_script=[
+            "pm.test('grant accepted (200 Operation)', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
+            "if (pm.response.code !== 200) return;",
+            "const j = pm.response.json();",
+            "pm.test('IAM Operation envelope (iop)', () => pm.expect(j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
+            *save_from_response("j.id", bind_op),
+            *save_from_response("j.metadata && j.metadata.accessBindingId", acb_var),
+        ],
+        retry_cap=1,
+    )
+
+
 def grant_bylabel_role(role_var, acb_var, role_op, bind_op, verbs, role_name, acct_var="accountAId",
                        auth="jwtAccountAdminA", auth_stepup=None, match_key="foo"):
     """RoleService.Create(rule {iam.project verbs matchLabels:{<match_key>:runId}}) + AccessBinding
@@ -472,36 +496,7 @@ def grant_bylabel_role(role_var, acb_var, role_op, bind_op, verbs, role_name, ac
             ],
         ),
         poll_op(role_op, out_id_var=role_var, auth=auth),
-        Step(
-            name="grant-bylabel",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                # СУБЪЕКТ ВЫДАЧИ ОБЯЗАН БЫТЬ ТЕМ, ЧЕМ АУТЕНТИФИЦИРУЕТСЯ ЧИТАТЕЛЬ.
-                # Читает этот набор `jwtInvitee`, а это предъявитель СЛУЖЕБНОЙ УЧЁТКИ
-                # (`svaInviteeId` — объявленная пара, tests/authz-fixtures/principal_pairings.py).
-                # Прежняя выдача называла субъектом `userINVId` — ряд пользователя, которым
-                # НИ ОДИН запрос не аутентифицируется, поэтому отношение не резолвилось ни при
-                # каком бюджете. Изнутри кейса это неотличимо от «материализация не доехала»:
-                # предъявлялось как истечение ожидания на шаге чтения, а не как ошибка выдачи.
-                # Замер на стенде (2026-08-04): выдача на служебную учётку → чтение видит
-                # объект за 2 с; та же выдача на `userINVId` → 404 и через 26 с (50 попыток).
-                "subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": "{{svaInviteeId}}"}],
-                "roleId": "{{" + role_var + "}}",
-                "scopeType": "iam.account",
-                "scopeId": "{{" + acct_var + "}}",
-                "target": {"allInScope": {}},
-            },
-            # Выдача прав — чувствительная ручка (acr≥2): нужен поднятый вход.
-            auth=auth_stepup,
-            test_script=[
-                "const j = pm.response.json();",
-                "pm.test('grant accepted (200 Operation)', () => pm.expect(pm.response.code, JSON.stringify(j)).to.eql(200));",
-                "pm.test('IAM Operation envelope (iop)', () => pm.expect(j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
-                *save_from_response("j.id", bind_op),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", acb_var),
-            ],
-        ),
+        _grant_bylabel_binding(role_var, acb_var, bind_op, acct_var, auth_stepup),
         poll_op(bind_op, auth=auth),
     ]
 
@@ -860,19 +855,7 @@ def grant_bylabel_generic(spec, role_var, acb_var, role_op, bind_op, verbs, role
                           *save_from_response("j.metadata && j.metadata.roleId", role_var),
                           *save_from_response("j.id", role_op)]),
         poll_op(role_op, out_id_var=role_var),
-        Step(name="grant-bylabel", method="POST", path="/iam/v1/accessBindings",
-             body={"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT",
-                                 "id": "{{svaInviteeId}}"}],
-                   "roleId": "{{" + role_var + "}}",
-                   "scopeType": "iam.account",
-                   "scopeId": "{{accountAId}}",
-                   "target": {"allInScope": {}}},
-             auth="jwtAccountAdminA",
-             test_script=["const j = pm.response.json();",
-                          "pm.test('grant accepted (200 Operation)', () => pm.expect(pm.response.code, JSON.stringify(j)).to.eql(200));",
-                          "pm.test('IAM Operation envelope (iop)', () => pm.expect(j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
-                          *save_from_response("j.id", bind_op),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", acb_var)]),
+        _grant_bylabel_binding(role_var, acb_var, bind_op, "accountAId", "jwtAccountAdminA"),
         poll_op(bind_op),
     ]
 
