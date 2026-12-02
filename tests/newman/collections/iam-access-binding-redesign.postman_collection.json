@@ -13221,6 +13221,15 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rdAcbRg1OpId');",
+                  "pm.environment.unset('rdAcbRg1Candidate');",
+                  "pm.environment.unset('rdAcbRg1');",
+                  "// poll-for-propagation counter reset on first entry (request-name-scoped);",
+                  "// re-invocations via setNextRequest skip the reset.",
+                  "if (pm.environment.get('_poll200_started_rg_cr1') !== pm.info.requestName) {",
+                  "  pm.environment.set('_poll200_rg_cr1', '0');",
+                  "  pm.environment.set('_poll200_started_rg_cr1', pm.info.requestName);",
+                  "}",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -13248,62 +13257,39 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "// bounded read-your-writes retry over the owner-tuple materialization window",
-                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
-                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
-                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
-                  "",
-                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
-                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
-                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
-                  "  return String(s && s.value !== undefined ? s.value : s);",
-                  "});",
-                  "const _rblank = _rpath.some(function (v) {",
-                  "  if (v === '') { return true; }",
-                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
-                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
-                  "});",
-                  "if (_rblank) {",
-                  "  pm.environment.unset('_authRetryCount');",
-                  "  pm.environment.unset('_authRetryStarted');",
-                  "  pm.test('step addresses a captured variable', function () {",
-                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
-                  "      '): предыдущий шаг не захватил её, повторять нечего');",
-                  "  });",
-                  "}",
-                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_authRetryCount', '0');",
-                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
-                  "}",
-                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
-                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
-                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
-                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "const _p200c = parseInt(pm.environment.get('_poll200_rg_cr1') || '0', 10);",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.metadata === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
+                  "const _p200retryPred = false;",
+                  "if ((_p200retryCode || _p200retryPred) && _p200c < 1) {",
+                  "  // the response confirms the request is safe to repeat.",
+                  "  pm.environment.set('_poll200_rg_cr1', String(_p200c + 1));",
+                  "  const _p200d = Date.now(); while (Date.now() - _p200d < 500) { /* inter-poll delay ~500ms (Koren #1) */ }",
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
-                  "pm.environment.unset('_authRetryCount');",
-                  "pm.environment.unset('_authRetryStarted');",
+                  "pm.environment.unset('_poll200_rg_cr1');",
+                  "pm.environment.unset('_poll200_started_rg_cr1');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
                   "pm.test('IAM Operation envelope (iop)', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id must start with iop').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('rdAcbRg1OpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('rdAcbRg1OpId', String(v));",
                   "} catch (e) {}",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.metadata && j.metadata.accessBindingId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('rdAcbRg1', String(v));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('rdAcbRg1Candidate', String(v));",
                   "} catch (e) {}",
                   "try {",
                   "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('rdAcbRg1') === -1) _pv.push('rdAcbRg1');",
+                  "  if (_pv.indexOf('rdAcbRg1Candidate') === -1) _pv.push('rdAcbRg1Candidate');",
                   "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
                   "} catch (e) {}"
                 ]
@@ -13322,13 +13308,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{rdAcbRg1OpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{rdAcbRg1OpId}}"
               ]
             }
           },
@@ -13352,19 +13338,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{rdAcbRg1OpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'rdAcbRg1OpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('rdAcbRg1OpId')) {",
+                  "  pm.test('operation id rdAcbRg1OpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('rdAcbRg1OpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -13401,7 +13387,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (!pm.environment.get('opId')) {",
+                  "if (!pm.environment.get('rdAcbRg1OpId')) {",
                   "  pm.environment.unset('_pollCount');",
                   "  return;",
                   "}",
@@ -13440,13 +13426,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{rdAcbRg1OpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{rdAcbRg1OpId}}"
               ]
             }
           },
@@ -13470,19 +13456,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{rdAcbRg1OpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'rdAcbRg1OpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('rdAcbRg1OpId')) {",
+                  "  pm.test('operation id rdAcbRg1OpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('rdAcbRg1OpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -13525,7 +13511,17 @@
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const expected = pm.environment.get('rdAcbRg1Candidate');",
+                  "const committed = pm.response.code === 200 &&",
+                  "  j.id === pm.environment.get('rdAcbRg1OpId') && /^acb[a-z0-9]+$/.test(expected || '') &&",
+                  "  j.metadata && j.metadata['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata' &&",
+                  "  j.metadata.accessBindingId === expected &&",
+                  "  j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
+                  "  j.response.id === expected && j.response.status === 'ACTIVE';",
+                  "pm.test('RG: matching committed binding is ACTIVE', () => pm.expect(Boolean(committed)).to.eql(true));",
+                  "if (committed) pm.environment.set('rdAcbRg1', expected);"
                 ]
               }
             }
@@ -13590,6 +13586,8 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rdAcbRgRevokeOpId');",
+                  "pm.environment.unset('rdAcbRgRevoked');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -13654,11 +13652,11 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('rdAcbRgRevokeOpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('rdAcbRgRevokeOpId', String(v));",
                   "} catch (e) {}"
                 ]
               }
@@ -13676,13 +13674,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{rdAcbRgRevokeOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{rdAcbRgRevokeOpId}}"
               ]
             }
           },
@@ -13706,19 +13704,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{rdAcbRgRevokeOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'rdAcbRgRevokeOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('rdAcbRgRevokeOpId')) {",
+                  "  pm.test('operation id rdAcbRgRevokeOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('rdAcbRgRevokeOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -13755,7 +13753,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (!pm.environment.get('opId')) {",
+                  "if (!pm.environment.get('rdAcbRgRevokeOpId')) {",
                   "  pm.environment.unset('_pollCount');",
                   "  return;",
                   "}",
@@ -13794,13 +13792,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{rdAcbRgRevokeOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{rdAcbRgRevokeOpId}}"
               ]
             }
           },
@@ -13824,19 +13822,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{rdAcbRgRevokeOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'rdAcbRgRevokeOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('rdAcbRgRevokeOpId')) {",
+                  "  pm.test('operation id rdAcbRgRevokeOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('rdAcbRgRevokeOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -13879,7 +13877,17 @@
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const expected = pm.environment.get('rdAcbRg1');",
+                  "const committed = pm.response.code === 200 &&",
+                  "  j.id === pm.environment.get('rdAcbRgRevokeOpId') && /^acb[a-z0-9]+$/.test(expected || '') &&",
+                  "  j.metadata && j.metadata['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.RevokeAccessBindingMetadata' &&",
+                  "  j.metadata.accessBindingId === expected &&",
+                  "  j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
+                  "  j.response.id === expected && j.response.status === 'REVOKED';",
+                  "pm.test('RG: matching committed binding is REVOKED', () => pm.expect(Boolean(committed)).to.eql(true));",
+                  "if (committed) pm.environment.set('rdAcbRgRevoked', expected);"
                 ]
               }
             }
@@ -13943,6 +13951,16 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rdAcbRg2OpId');",
+                  "pm.environment.unset('rdAcbRg2Candidate');",
+                  "pm.environment.unset('rdAcbRg2');",
+                  "const first = pm.environment.get('rdAcbRg1');",
+                  "if (!first || first !== pm.environment.get('rdAcbRgRevoked')) {",
+                  "  pm.test('re-grant follows the committed revoke of the first binding', () => {",
+                  "    pm.expect.fail('RG must revoke its original binding before submitting the same tuple again.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -14007,25 +14025,26 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
                   "pm.test('IAM Operation envelope (iop)', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id must start with iop').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('rdAcbRg2OpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('rdAcbRg2OpId', String(v));",
                   "} catch (e) {}",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.metadata && j.metadata.accessBindingId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('rdAcbRg2', String(v));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('rdAcbRg2Candidate', String(v));",
                   "} catch (e) {}",
                   "try {",
                   "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('rdAcbRg2') === -1) _pv.push('rdAcbRg2');",
+                  "  if (_pv.indexOf('rdAcbRg2Candidate') === -1) _pv.push('rdAcbRg2Candidate');",
                   "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
                   "} catch (e) {}"
                 ]
@@ -14044,13 +14063,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{rdAcbRg2OpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{rdAcbRg2OpId}}"
               ]
             }
           },
@@ -14074,19 +14093,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{rdAcbRg2OpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'rdAcbRg2OpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('rdAcbRg2OpId')) {",
+                  "  pm.test('operation id rdAcbRg2OpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('rdAcbRg2OpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -14123,7 +14142,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "if (!pm.environment.get('opId')) {",
+                  "if (!pm.environment.get('rdAcbRg2OpId')) {",
                   "  pm.environment.unset('_pollCount');",
                   "  return;",
                   "}",
@@ -14162,13 +14181,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{rdAcbRg2OpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{rdAcbRg2OpId}}"
               ]
             }
           },
@@ -14192,19 +14211,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{rdAcbRg2OpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'rdAcbRg2OpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('rdAcbRg2OpId')) {",
+                  "  pm.test('operation id rdAcbRg2OpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('rdAcbRg2OpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -14247,7 +14266,17 @@
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const expected = pm.environment.get('rdAcbRg2Candidate');",
+                  "const committed = pm.response.code === 200 &&",
+                  "  j.id === pm.environment.get('rdAcbRg2OpId') && /^acb[a-z0-9]+$/.test(expected || '') &&",
+                  "  j.metadata && j.metadata['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata' &&",
+                  "  j.metadata.accessBindingId === expected &&",
+                  "  j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
+                  "  j.response.id === expected && j.response.status === 'ACTIVE';",
+                  "pm.test('RG: matching committed binding is ACTIVE', () => pm.expect(Boolean(committed)).to.eql(true));",
+                  "if (committed) pm.environment.set('rdAcbRg2', expected);"
                 ]
               }
             }
@@ -14401,6 +14430,15 @@
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "pm.environment.unset('opId');",
+                  "const first = pm.environment.get('rdAcbRg1');",
+                  "const second = pm.environment.get('rdAcbRg2');",
+                  "if (!first || !second || second === first) {",
+                  "  pm.test('duplicate follows a committed distinct re-grant', () => {",
+                  "    pm.expect.fail('RG must commit a new active binding before testing the duplicate request.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -14636,6 +14674,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('opId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -14880,6 +14919,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('opId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
