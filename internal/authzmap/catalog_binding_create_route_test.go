@@ -279,8 +279,9 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 }
 
 func bindingCreateFullRetryDispatch(body []ast.Stmt) bool {
+	// Подтверждённый откат создания обрабатывается и при приёме запроса.
 	return bindingCreateOrdered(`
-		return runBindingDecisionAttempts(ctx, create && !checkOnly, func() error {
+		return runBindingDecisionAttempts(ctx, create, func() error {
 			return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
 		})
 	`)(body)

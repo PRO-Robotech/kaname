@@ -124,13 +124,15 @@ func TestCatalogBindingCreateFullWriteSource(t *testing.T) {
 
 func TestCatalogBindingCreateFullRetrySource(t *testing.T) {
 	const dispatch = `
-		return runBindingDecisionAttempts(ctx, create && !checkOnly, func() error {
+		return runBindingDecisionAttempts(ctx, create, func() error {
 			return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
 		})
 	`
 	require.True(t, bindingCreateFullRetryDispatch(parseBindingCreateRouteFixture(t, dispatch)))
 	require.False(t, bindingCreateFullRetryDispatch(replaceBindingCreateRouteFixture(t, dispatch, "tuples, apply, nil", "tuples, otherApply, nil")))
 	require.False(t, bindingCreateFullRetryDispatch(replaceBindingCreateRouteFixture(t, dispatch, "return p.bindingDecisionOnce", "return otherWriter.bindingDecisionOnce")))
+	require.False(t, bindingCreateFullRetryDispatch(replaceBindingCreateRouteFixture(t, dispatch, "ctx, create, func", "ctx, create && !checkOnly, func")))
+	require.False(t, bindingCreateFullRetryDispatch(replaceBindingCreateRouteFixture(t, dispatch, "ctx, create, func", "ctx, true, func")))
 
 	const retry = `
 		var last error
