@@ -116,15 +116,21 @@ def _acb_body(role_var, target, scope_type="iam.account", scope_id="{{accountAId
     return b
 
 
-def _create_binding(name, body, save_var):
-    return [
-        Step(name=name, method="POST", path="/iam/v1/accessBindings", body=body,
-             auth="jwtAccountAdminA",
-             test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)]),
-        poll_operation_until_done(),
-        assert_op_success(),
-    ]
+def _create_binding(name, body, save_var, *, retry_before_operation=False):
+    assertions = [*assert_iam_op(), *save_from_response("j.id", "opId"),
+                  *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)]
+    if retry_before_operation:
+        # A fixture for a later operation may replay KN-RTX-02 before acceptance.
+        create = retry_binding_create_before_operation(
+            name, body, "jwtAccountAdminA",
+            [*assert_status(200), "if (pm.response.code !== 200) return;", *assertions],
+            pre_script=["pm.environment.unset('opId');", f"pm.environment.unset({js_str(save_var)});"],
+            retry_cap=1,
+        )
+    else:
+        create = Step(name=name, method="POST", path="/iam/v1/accessBindings", body=body,
+                      auth="jwtAccountAdminA", test_script=[*assert_status(200), *assertions])
+    return [create, poll_operation_until_done(), assert_op_success()]
 
 
 def _cleanup_binding(save_var, name="cleanup-binding"):
@@ -460,7 +466,8 @@ CASES.append(Case(
     priority="P1",
     steps=[
         *_seed_role("im", "rdRoleIm"),
-        *_create_binding("cr-for-immutable", _acb_body("rdRoleIm", {"allInScope": {}}), "rdAcbIm"),
+        *_create_binding("cr-for-immutable", _acb_body("rdRoleIm", {"allInScope": {}}), "rdAcbIm",
+                         retry_before_operation=True),
         # ОКНО ПРАВ НА СВЕЖЕЙ ВЫДАЧЕ ЗАКРЫВАЕТ ЧТЕНИЕ, А НЕ ПОВТОР ОТРИЦАНИЯ
         # (kaname#393): у правки цель проверки прав — сама выдача, и до
         # материализации её прав владельца шлюз ответил бы 403 вместо 400
@@ -621,7 +628,8 @@ CASES.append(Case(
     priority="P0",
     steps=[
         *_seed_role("dh", "rdRoleDh"),
-        *_create_binding("cr-for-delete", _acb_body("rdRoleDh", {"allInScope": {}}), "rdAcbDh"),
+        *_create_binding("cr-for-delete", _acb_body("rdRoleDh", {"allInScope": {}}), "rdAcbDh",
+                         retry_before_operation=True),
         retry_until_authorized(Step(
             name="delete-hard",
             method="DELETE",
@@ -656,7 +664,8 @@ CASES.append(Case(
     priority="P0",
     steps=[
         *_seed_role("rv", "rdRoleRv"),
-        *_create_binding("cr-for-revoke", _acb_body("rdRoleRv", {"allInScope": {}}), "rdAcbRv"),
+        *_create_binding("cr-for-revoke", _acb_body("rdRoleRv", {"allInScope": {}}), "rdAcbRv",
+                         retry_before_operation=True),
         _soft_revoke,
         assert_op_success(auth="jwtAccountAdminA", op_var="rdSoftRevokeOpId",
             retry_unapplied_to=f"IAM-ACB-RD-REVOKE-SOFT-OK :: {_soft_revoke.name}"),
@@ -867,7 +876,8 @@ CASES.append(Case(
     priority="P1",
     steps=[
         *_seed_role("lf", "rdRoleLf"),
-        *_create_binding("cr-for-list", _acb_body("rdRoleLf", {"allInScope": {}}), "rdAcbLf"),
+        *_create_binding("cr-for-list", _acb_body("rdRoleLf", {"allInScope": {}}), "rdAcbLf",
+                         retry_before_operation=True),
         poll_request_until_status(
             name="ls-filter-scopeid",
             method="GET",
