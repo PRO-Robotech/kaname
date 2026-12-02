@@ -193,9 +193,11 @@ ve = {"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": var("escSa")}]
       "scopeId": var("gdRegistryProjectId"), "target": {"allInScope": {}}}
 case(1, "delete cannot grant; wildcard twin can", [
     *empty(),
-    # E3 tests editing an existing role. Prepare its unbound role before E1/E2
-    # make grants and retire their own roles on this account.
+    # Prepare the unbound roles for E2 and E3 before the fixture grants and
+    # revokes bindings on this account. Each case still creates its own binding.
     *_create_fixture("escRole", "/iam/v1/roles", role_input("escRole", "registry", "registries", ["get"]),
+                     OWNER, id_field="roleId", id_prefix="rol", resource="role"),
+    *_create_fixture("escBoth", "/iam/v1/roles", role_input("escBoth", "registry", "registries", ["update", "delete"]),
                      OWNER, id_field="roleId", id_prefix="rol", resource="role"),
     *sa("escSa"), *role("escGrantRole", "registry", "registries", ["get"]),
     *role("escDelete", "iam", "project", ["delete"]), *grant("escHold", "escDelete"),
@@ -209,17 +211,17 @@ case(1, "delete cannot grant; wildcard twin can", [
     *remove("/iam/v1/roles", "escWildcard"), *remove("/iam/v1/roles", "escDelete"),
     *remove("/iam/v1/roles", "escGrantRole"), *remove("/iam/v1/serviceAccounts", "escSa")])
 
+esc_both_cleanup = remove("/iam/v1/roles", "escBoth")
 case(2, "delete-only and update/delete twin", [
     *empty(), *role("escDelete", "registry", "registries", ["delete"], retry_unapplied=True),
     *grant("escHold", "escDelete"),
     check("delete", True, "delete-binding-is-visible"),
     check("update", False, "delete-does-not-update"), check("delete", True, "delete-is-allowed"),
     *remove("/iam/v1/accessBindings", "escHold"),
-    *role("escBoth", "registry", "registries", ["update", "delete"]),
     *grant("escTwinHold", "escBoth", retry_binding=True, retry_unapplied=True),
     check("update", True, "twin-can-update"),
     *remove("/iam/v1/accessBindings", "escTwinHold"),
-    *remove("/iam/v1/roles", "escBoth"), *remove("/iam/v1/roles", "escDelete"),
+    *esc_both_cleanup, *remove("/iam/v1/roles", "escDelete"),
     # kaname#1039: решения выше сопровождаются настоящими изменениями через собственный API.
     # Те же человек, область, тип объекта и цель; двойник меняет только глаголы роли.
     *sa("escMutationTarget"),
@@ -326,4 +328,6 @@ case(4, "group grant authority and foreign-member privacy", [
     *mutation("delete-escSb", "/iam/v1/serviceAccounts/{{escSb}}", None,
               "jwtAccountAdminB", method="DELETE")])
 
+# Keep the owner's cleanup wait when the role was created in another case.
+esc_both_cleanup[0].test_script = retry_until_authorized(esc_both_cleanup[0]).test_script
 CASES = address_own_front(CASES, "S2 r4: own public REST front of kaname")

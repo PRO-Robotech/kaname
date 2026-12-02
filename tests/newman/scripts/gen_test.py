@@ -559,7 +559,8 @@ def _esc_fixture():
 
 def test_esc_fixture_setups_retry_the_terminal_rollback():
     fixture = _esc_fixture()
-    expected = [("IAM-ESC-E1", "create-escRole"), ("IAM-ESC-E1", "create-escSa"),
+    expected = [("IAM-ESC-E1", "create-escRole"), ("IAM-ESC-E1", "create-escBoth"),
+                ("IAM-ESC-E1", "create-escSa"),
                 ("IAM-ESC-E1", "delete-escHold"),
                 ("IAM-ESC-E2", "create-escDelete"), ("IAM-ESC-E2", "grant-escTwinHold"),
                 ("IAM-ESC-E2", "create-escMutationTarget"),
@@ -568,6 +569,7 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                 ("IAM-ESC-E4", "create-escSa"), ("IAM-ESC-E4", "create-escSb")]
     fixtures = {
         ("IAM-ESC-E1", "create-escRole"): ("escRole", "jwtAccountAdminAStepUp", "roleId"),
+        ("IAM-ESC-E1", "create-escBoth"): ("escBoth", "jwtAccountAdminAStepUp", "roleId"),
         ("IAM-ESC-E1", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
         ("IAM-ESC-E2", "create-escMutationTarget"): ("escMutationTarget", "jwtAccountAdminA", "serviceAccountId"),
         ("IAM-ESC-E4", "create-escGroup"): ("escGroup", "jwtAccountAdminAStepUp", "groupId"),
@@ -613,8 +615,14 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                     assert "/operations/{{description_controlOpId}}" in item["request"]["url"]["raw"]
     assert redirects == expected
     case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E1")
-    first_write = next(item for item in _items(case).values() if item["request"]["method"] != "GET")
-    assert first_write["name"] == "IAM-ESC-E1 :: create-escRole"
+    first_writes = [item["name"] for item in _items(case).values() if item["request"]["method"] != "GET"]
+    assert first_writes[:2] == ["IAM-ESC-E1 :: create-escRole", "IAM-ESC-E1 :: create-escBoth"]
+    cases = {case.id: _items(case) for case in fixture.CASES}
+    assert [case_id for case_id, items in cases.items() if "create-escBoth" in items] == ["IAM-ESC-E1"]
+    twin = cases["IAM-ESC-E2"]
+    assert json.loads(twin["grant-escTwinHold"]["request"]["body"]["raw"])["roleId"] == "{{escBoth}}"
+    assert twin["delete-escBoth"]["request"]["url"]["raw"].endswith("/iam/v1/roles/{{escBoth}}")
+    assert "[403,404].includes(pm.response.code) && _arc < 15" in _script(twin["delete-escBoth"], "test")
     case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E3")
     refusal = _script(_items(case)["rules-refusal"], "test")
     assert "status 403" in refusal and "refusal bytes equal same-method door refusal" in refusal
