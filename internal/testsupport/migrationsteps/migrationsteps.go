@@ -30,6 +30,8 @@ const (
 // source boundaries for fixtures. Bootstrap a fixture with this FS, or start it
 // on a database whose migration version is at or before MainTip. An existing
 // RegistryTip record from the shipped migrations represents the atomic delivery.
+// The reconstructed history ends at RegistryTip. Later migrations depend on
+// the schema produced by the shipped atomic delivery.
 func FS(t testing.TB) fs.FS {
 	t.Helper()
 	delivery, err := goose.NumericComponent(migrations.RegistryDeliveryFile)
@@ -49,9 +51,10 @@ func FS(t testing.TB) fs.FS {
 		version, err := goose.NumericComponent(name)
 		require.NoError(t, err, "migration %s", name)
 		require.NotEqual(t, RegistryTip, version, "duplicate Registry delivery version in %s", name)
-		if version < RegistryTip {
-			before = max(before, version)
+		if version > RegistryTip {
+			continue
 		}
+		before = max(before, version)
 		body, err := migrations.FS.ReadFile(name)
 		require.NoError(t, err)
 		result[name] = &fstest.MapFile{Data: body}
