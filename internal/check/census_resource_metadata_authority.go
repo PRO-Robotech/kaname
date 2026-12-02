@@ -554,8 +554,13 @@ SELECT obj->>'object_type',obj->>'object_id',obj->'labels',obj->'access_labels'
 
 // Проверяем исполнение обоих callback и фиксацию той же транзакции до успеха.
 func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
-	execute := routeFunction(prepared, "executePreparedAttempts")
+	write := routeFunction(prepared, "executePreparedAttempts")
+	execute := routeFunction(prepared, "runPreparedAttempts")
+	const signature = "func[T preparedTransaction](ctx context.Context, open func(context.Context) (T, error), action func(context.Context, T) error"
 	if protocol == nil || execute == nil || execute.Body == nil ||
+		!metadataWholeBody(write, "return runPreparedAttempts(ctx, open, action, true)") ||
+		childAuthorityText(write.Type) != signature+") error" ||
+		childAuthorityText(execute.Type) != signature+", commit bool) error" ||
 		!metadataPGXImport(prepared) ||
 		!metadataWholeBody(routeFunction(prepared, "preparedEntryFailure"),
 			"if cleanup == nil || cleanup == pgx.ErrTxClosed { return cause }",
@@ -564,7 +569,15 @@ func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
 		return false
 	}
 	bindings := routeLocalBindings(execute)
-	if bindings["open"] != 1 || bindings["action"] != 1 || bindings["attemptCtx"] != 2 || bindings["last"] != 2 {
+	if bindings["open"] != 1 || bindings["action"] != 1 || bindings["attemptCtx"] != 2 || bindings["last"] != 2 || bindings["commit"] != 1 {
+		return false
+	}
+	// Замыкание может прочитать флаг. Передача адреса сделала бы его изменяемым
+	// даже при отсутствии прямого присваивания в этом теле.
+	if routeAny(execute.Body, func(n ast.Node) bool {
+		ref, ok := n.(*ast.UnaryExpr)
+		return ok && ref.Op == token.AND && routeAddressOfBinding(ref.X, "commit")
+	}) {
 		return false
 	}
 	for _, stmt := range execute.Body.List {
@@ -614,17 +627,20 @@ func metadataPreparedAttempt(attempt *ast.FuncLit) bool {
  defer cancel()
  err = preparedEntryFailure(err, tx.Rollback(cleanup))
 }()`, "if err = ctx.Err(); err != nil { return err }")
-	commit := childAuthorityStatementIndex(fn, "if err = action(attemptCtx, tx); err != nil { return err }",
-		"if err = ctx.Err(); err != nil { return err }", "commitStarted = true",
+	commitAt := childAuthorityStatementIndex(fn, "if err = action(attemptCtx, tx); err != nil { return err }",
+		"if err = ctx.Err(); err != nil { return err }", "if !commit { return nil }", "commitStarted = true",
 		"if err = tx.Commit(attemptCtx); err != nil { return err }", "committed = true", "return nil")
 	// Смежные блоки исчерпывают тело: один defer владеет откатом и
 	// сохраняет ошибку попытки в именованном результате.
-	if begin != 0 || commit != 6 || commit+6 != len(body.List) || routeLocalBindings(body)["tx"] != 1 {
+	if begin != 0 || commitAt != 6 || commitAt+7 != len(body.List) || routeLocalBindings(body)["tx"] != 1 {
 		return false
 	}
+	// Вход записи передаёт неизменяемый true. Этот выход доступен только
+	// вызывающему, который запросил откат общей попытки.
+	rollbackOnly := body.List[commitAt+2].(*ast.IfStmt).Body.List[0]
 	last := body.List[len(body.List)-1]
 	return censusReturns(body, func(ret *ast.ReturnStmt) bool {
-		return ret == last || len(ret.Results) == 1 && !routeIdent(ret.Results[0], "nil")
+		return ret == last || ret == rollbackOnly || len(ret.Results) == 1 && !routeIdent(ret.Results[0], "nil")
 	})
 }
 

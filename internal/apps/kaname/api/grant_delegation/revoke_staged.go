@@ -16,6 +16,9 @@ import (
 // WithRevokeAuthorityWriter включает staged каскад. Явно настроенный nil
 // закрывает путь; отсутствие настройки сохраняет прежний legacy режим.
 func (u *RevokeGrantDelegationUseCase) WithRevokeAuthorityWriter(f kaname.GrantDelegationRevokeWriterFactory) *RevokeGrantDelegationUseCase {
+	if value := reflect.ValueOf(f); value.Kind() == reflect.Pointer && value.IsNil() {
+		f = nil
+	}
 	u.revokeAuthorityWriter = f
 	u.revokeAuthorityConfigured = true
 	return u
@@ -59,7 +62,7 @@ func (u *RevokeGrantDelegationUseCase) stagedRevoke(ctx context.Context, id doma
 
 func (u *RevokeGrantDelegationUseCase) openStagedRevoke(ctx context.Context, id domain.GrantDelegationID) (kaname.GrantDelegationRevokeWriter, error) {
 	f := u.revokeAuthorityWriter
-	if f == nil || (reflect.ValueOf(f).Kind() == reflect.Pointer && reflect.ValueOf(f).IsNil()) {
+	if f == nil {
 		return nil, authzguard.AuthzBackendUnavailable()
 	}
 	return f.GrantDelegationRevokeWriter(ctx, id)

@@ -138,7 +138,7 @@ func TestBoundedRetryGateOnRealStagedOperationSources(t *testing.T) {
 		dir, file, callee, cap, success string
 	}{
 		{"access_binding", "delete.go", "deleteOnce", "deleteAttempts", "return anypb.New(&emptypb.Empty{})"},
-		{"grant_delegation", "revoke.go", "revokeOnce", "revokeAttempts", "return marshalGD(revoked)"},
+		{"grant_delegation", "revoke.go", "revokeOnce", "revokeAttempts", "return revoked, nil"},
 	} {
 		t.Run(site.dir, func(t *testing.T) {
 			root := filepath.Join(useCaseTreeRoot, site.dir)

@@ -122,6 +122,30 @@ func TestCatalogBindingCreateFullWriteSource(t *testing.T) {
 	}
 }
 
+func TestCatalogBindingCreateFullRetrySource(t *testing.T) {
+	const dispatch = `
+		return runBindingDecisionAttempts(ctx, create && !checkOnly, func() error {
+			return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
+		})
+	`
+	require.True(t, bindingCreateFullRetryDispatch(parseBindingCreateRouteFixture(t, dispatch)))
+	require.False(t, bindingCreateFullRetryDispatch(replaceBindingCreateRouteFixture(t, dispatch, "tuples, apply, nil", "tuples, otherApply, nil")))
+	require.False(t, bindingCreateFullRetryDispatch(replaceBindingCreateRouteFixture(t, dispatch, "return p.bindingDecisionOnce", "return otherWriter.bindingDecisionOnce")))
+
+	const retry = `
+		var last error
+		for i := 0; i < authorityEntryAttempts; i++ {
+			last = once()
+			if last == nil { return nil }
+		}
+		return last
+	`
+	require.True(t, bindingCreateFullRetryAttempt(parseBindingCreateRouteFixture(t, retry)))
+	require.False(t, bindingCreateFullRetryAttempt(replaceBindingCreateRouteFixture(t, retry, "last = once()", "last = nil")))
+	require.False(t, bindingCreateFullRetryAttempt(replaceBindingCreateRouteFixture(t, retry, "last = once()", "once := otherAttempt\nlast = once()")))
+	require.False(t, bindingCreateFullRetryAttempt(replaceBindingCreateRouteFixture(t, retry, "last = once()", "return nil\nlast = once()")))
+}
+
 func TestCatalogBindingCreateSignedApplySource(t *testing.T) {
 	const sql = `created, err := scanAB(tx.QueryRow(ctx, "SELECT " + abCols + " FROM kaname.authority_binding_gen1_create_apply_v1($1::timestamptz)", at))`
 	const apply = `

@@ -184,12 +184,8 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 			captured := proposed.DelegationID
 			return p.runBindingDecision(ctx, actor, proposed, true, &captured, nil, false, tuples, apply)
 		`)},
-		{bindingCreateRepo + "binding_decision.go", bindingCreateRunners, "runBindingDecision", "FULL callback passed to the fenced runner", func(body []ast.Stmt) bool {
-			return bindingCreateInLoop(body, bindingCreateOrdered(`
-				last = p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
-				if last == nil { return nil }
-			`))
-		}},
+		{bindingCreateRepo + "binding_decision.go", bindingCreateRunners, "runBindingDecision", "FULL callback passed to the fenced runner", bindingCreateFullRetryDispatch},
+		{bindingCreateRepo + "binding_decision.go", "", "runBindingDecisionAttempts", "FULL retry runs the same fenced callback", bindingCreateFullRetryAttempt},
 		{bindingCreateRepo + "binding_decision.go", bindingCreateRunners, "bindingDecisionOnce", "fenced Grant dispatch and commit ordering", bindingCreateOrdered(`
 			callback, err := newBindingCallbackWriter(semantic, plan, b, role, create, !checkOnly)
 			if err != nil { return err }
@@ -259,6 +255,9 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 		if check.file == bindingCreateApp+"create_grant_policy.go" && check.name == "CreateGrantDeclaration" {
 			valid = valid && bindingCreatePackagePolicy(body, "createGrantPolicy", file.Scope.Lookup("createGrantPolicy"))
 		}
+		if check.file == bindingCreateRepo+"binding_decision.go" && check.name == "runBindingDecision" {
+			valid = valid && bindingCreatePackagePolicy(body, "runBindingDecisionAttempts", file.Scope.Lookup("runBindingDecisionAttempts"))
+		}
 		if !valid {
 			name := check.name
 			if check.receiver != "" {
@@ -277,6 +276,28 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 		}
 	}
 	return findings
+}
+
+func bindingCreateFullRetryDispatch(body []ast.Stmt) bool {
+	return bindingCreateOrdered(`
+		return runBindingDecisionAttempts(ctx, create && !checkOnly, func() error {
+			return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
+		})
+	`)(body)
+}
+
+func bindingCreateFullRetryAttempt(body []ast.Stmt) bool {
+	callbackUses := 0
+	ast.Inspect(&ast.BlockStmt{List: body}, func(node ast.Node) bool {
+		if id, ok := node.(*ast.Ident); ok && id.Name == "once" {
+			callbackUses++
+		}
+		return true
+	})
+	return callbackUses == 1 && bindingCreateInLoop(body, bindingCreateOrdered(`
+		last = once()
+		if last == nil { return nil }
+	`))
 }
 
 func bindingCreateAdmissionRoute(body []ast.Stmt) bool {
