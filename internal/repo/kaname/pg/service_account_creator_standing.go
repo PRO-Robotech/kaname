@@ -22,7 +22,8 @@ const serviceAccountCreatorRoleName domain.RoleName = "iam.service_account.creat
 // and projections and verified the method under the held writer.
 func (r *serviceAccountCreationGrantReview) creatorGrantResidual(bundle *granteffect.Bundle, at time.Time, sources []grantpolicy.NativeCreationSource) ([]grantpolicy.NativeCreationSource, error) {
 	c := r.census
-	if c.actor.Type != domain.SubjectTypeServiceAccount || c.target.CreatedBy != c.actor || r.method != "service_account_creator" {
+	if c.actor.Type != domain.SubjectTypeServiceAccount || c.target.CreatedBy != c.actor || r.method != "service_account_creator" ||
+		len(c.target.AccessLabels) != 0 {
 		return sources, nil
 	}
 	if !r.work.Charge(len(c.held.ledgerHolders) + len(r.effects.bindings) + len(sources)) {
