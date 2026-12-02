@@ -1108,10 +1108,8 @@ CASES.append(Case(
     priority="P0",
     steps=[
         # Pre-step: ensure a binding exists (same as the create case).
-        Step(
+        retry_binding_create_before_operation(
             name="seed-binding",
-            method="POST",
-            path="/iam/v1/accessBindings",
             body={
                 "subjectType": "user",
                 "subjectId": "{{userNOBId}}",
@@ -1125,6 +1123,7 @@ CASES.append(Case(
                 "target": {"allInScope": {}},
             },
             auth="jwtAccountAdminA",
+            population_only=True,
             test_script=[
                 *assert_status(200),
                 *save_from_response("j.id", "_abDeleteChk_opId"),

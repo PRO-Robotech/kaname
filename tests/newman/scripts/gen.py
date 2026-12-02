@@ -1265,6 +1265,21 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
     )
 
 
+def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test_script: List[str],
+                                          pre_script: Optional[List[str]] = None, *, population_only: bool = False) -> Step:
+    """The signed preflight aborted before AccessBinding.Create could mint an Operation."""
+    message = ("j.message === " + js_str("binding decision retry exhausted: aborted\n"
+                                          "ERROR: full policy population changed (SQLSTATE 40001)")
+               if population_only else "typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && "
+               "j.message.includes('(SQLSTATE 40001)')")
+    guard = ("(() => { try { const j = pm.response.json(); "
+             f"return j.code === 10 && j.id === undefined && j.done === undefined && {message}; "
+             "} catch { return false; } })()")
+    return poll_request_until_status(name, "POST", "/iam/v1/accessBindings", test_script,
+                                     auth=auth, body=body, pre_script=pre_script,
+                                     retry_on=(409,), retry_guard=guard, retry_cap=2)
+
+
 def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
                     msg_regex: Optional[str] = None, auth: str = AUTH_INHERIT_OP,
                     op_var: str = "opId", reason: Optional[str] = None,
@@ -1345,7 +1360,8 @@ def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
 
 
 def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
-                      retry_unapplied_to: Optional[str] = None) -> Step:
+                      retry_unapplied_to: Optional[str] = None, *, poll_cap: int = POLL_CAP,
+                      poll_delay_ms: int = 500) -> Step:
     """Опрашивает /operations/{op_var} до done и утверждает успех: response есть, error нет.
 
     The auth parameter ensures the step carries a valid Bearer token; by default
@@ -1381,7 +1397,7 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
             "}",
         ]
         retry = [
-            f"if (!retired && pc < {POLL_CAP} && j.done === true && j.response === undefined && j.error &&",
+            f"if (!retired && pc < {poll_cap} && j.done === true && j.response === undefined && j.error &&",
             "    j.error.code === 10 && j.error.message === "
             "'conflicting concurrent change, the operation was not applied; submit a new request') {",
             f"  pm.environment.set({retired}, j.id);",
@@ -1397,9 +1413,10 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
                     *identity,
                     "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                     "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
-                    f"if (!j.done && pc < {POLL_CAP}) {{",
+                    f"if (!j.done && pc < {poll_cap}) {{",
                     "  pm.environment.set('_opOkCount', String(pc + 1));",
-                    "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 50 x 500ms ~= 25s budget (testing.md) */",
+                    f"  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < {poll_delay_ms}) void 0; "
+                    f"/* real inter-poll delay: cap {poll_cap} x {poll_delay_ms}ms ~= {poll_cap * poll_delay_ms // 1000}s budget (testing.md) */",
                     "  pm.execution.setNextRequest(pm.info.requestName);",
                     "  return;",
                     "}",
@@ -2131,6 +2148,7 @@ _INJECTED = {
     "retry_until_present": _rup,
     "get_until_gone": get_until_gone,
     "poll_request_until_status": poll_request_until_status,
+    "retry_binding_create_before_operation": retry_binding_create_before_operation,
     "reliable_delete": reliable_delete,
     "POLL_CAP": POLL_CAP,
     "assert_op_error": assert_op_error,

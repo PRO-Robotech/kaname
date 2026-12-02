@@ -380,7 +380,8 @@ def create_suite_account(acc_var, op_var, auth=_HUMAN, def_prj_var=None):
     ]
 
 
-def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jwtAccountAdminA"):
+def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jwtAccountAdminA", *,
+               retry_unapplied=False):
     """ProjectService.Create (+ op-poll) capturing the new project id. label_key None → no
     labels (M−); 'foo'/'baz' → labels={key: <runId>} (per-run unique value). acct_var selects the
     parent account (default shared accountAId; the exact-set case passes a fresh suite-private
@@ -393,20 +394,37 @@ def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jw
     body = {"accountId": "{{" + acct_var + "}}", "name": short + "-{{runId}}", "description": "newman exact-set project"}
     if label_key:
         body["labels"] = {label_key: "{{runId}}"}
+    create_name = "create-" + short
+    pre = []
+    checks = assert_status(200)
+    if retry_unapplied:
+        # A terminal rollback leaves a provisional resource ID in metadata.
+        # Capture the project only from the successful operation's response.
+        pre = [f"pm.environment.unset({js_str(id_var)});"]
+        checks.append(f"if (pm.response.code !== 200) {{ pm.environment.unset({js_str(op_var)}); return; }}")
+        completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=create_name)
+        completion.name = f"poll-{op_var}"
+        completion.test_script += [
+            "if (!(j.done === true && j.response && !j.error)) return;",
+            "const projectId = j.response.id;",
+            "const validProject = typeof projectId === 'string' && projectId.startsWith('prj');",
+            "pm.test('successful creation identifies the project', () => pm.expect(validProject).to.eql(true));",
+            f"if (validProject) pm.environment.set({js_str(id_var)}, projectId);",
+        ]
+    else:
+        checks += save_from_response("j.metadata && j.metadata.projectId", id_var)
+        completion = poll_op(op_var, out_id_var=id_var, auth=auth)
     return [
         Step(
-            name="create-" + short,
+            name=create_name,
             method="POST",
             path="/iam/v1/projects",
             body=body,
             auth=auth,
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.metadata && j.metadata.projectId", id_var),
-                *save_from_response("j.id", op_var),
-            ],
+            pre_script=pre,
+            test_script=[*checks, *save_from_response("j.id", op_var)],
         ),
-        poll_op(op_var, out_id_var=id_var, auth=auth),
+        completion,
     ]
 
 
@@ -666,7 +684,7 @@ CASES.append(Case(
         # `pageRelations`), то есть ровно то отношение, которым гейтится одиночный Get;
         # принятое следствие «роль с одним лишь `list` больше не показывает объект»
         # записано в решении. Разбор — в докстроке `list_read_parity_case_steps`.
-        *mk_project("setvl", "foo", "visVlProj", "visVlProjOp"),
+        *mk_project("setvl", "foo", "visVlProj", "visVlProjOp", retry_unapplied=True),
         *mk_project("setvc", "ctl", "visVcProj", "visVcProjOp"),
         *preclean_account_loop("visVl", "create-role"),
         # отрицательное плечо — только `list`

@@ -379,7 +379,10 @@ def test_system_class_binding_create_retries_only_pre_operation_serialization_ab
     case = next(c for c in module.CASES if c.id == "SC06-SECOND-ACTIVE-ALREADY-EXISTS")
     first = case.steps[0]
     negative = next(step for c in module.CASES for step in c.steps if step.name == "sc19-project")
-    script = {step.name: [step.pre_script, step.test_script] for step in (first, negative)}
+    esc = gen.load_cases_module(gen.CASES_DIR / "iam-role-rights-stay-named.py", gen._INJECTED,
+                                before=gen._reset_step_name_counters)
+    twin = next(step for case in esc.CASES for step in case.steps if step.name == "grant-escSaTwinHold")
+    script = {step.name: [step.pre_script, step.test_script] for step in (first, negative, twin)}
     driver = r"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -430,6 +433,13 @@ const refusal = {
 };
 assert.deepEqual(send(400, JSON.stringify(refusal), 'sc19-project'),
   {retry: false, asserted: [true, true, true, true, true]});
+const twin = 'grant-escSaTwinHold';
+assert.deepEqual(send(409, JSON.stringify(aborted), twin), {retry: true, asserted: []});
+assert.deepEqual(send(200, '{"id":"ioptwin"}', twin), {retry: false, asserted: [true]});
+assert.equal(env.get('opId'), 'ioptwin');
+assert.deepEqual(send(409, JSON.stringify({...aborted, id: 'iopprior'}), twin), {retry: false, asserted: [false]});
+assert.deepEqual(send(409, JSON.stringify({...aborted, message: aborted.message.replace('full policy population', 'policy source footprint')}), twin), {retry: false, asserted: [false]});
+assert.deepEqual(send(403, '{"code":7,"message":"permission denied"}', twin), {retry: false, asserted: [false]});
 """
     proc = subprocess.run(["node", "-e", driver], input=json.dumps(script),
                           capture_output=True, text=True, timeout=15)

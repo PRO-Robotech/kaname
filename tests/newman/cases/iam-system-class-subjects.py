@@ -114,21 +114,8 @@ def _done_ok():
     ]
 
 
-def _create_binding(name, body, auth, script):
-    # Create checks grant authority before opsRepo.Create. A synchronous
-    # serialization abort in that check leaves no Operation to wait for.
-    return poll_request_until_status(
-        name, "POST", "/iam/v1/accessBindings", script,
-        auth=auth, body=body, retry_on=(409,), retry_cap=2,
-        retry_guard=("(() => { try { const j = pm.response.json(); "
-                     "return j.code === 10 && j.id === undefined && j.done === undefined && "
-                     "typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && "
-                     "j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })()"),
-    )
-
-
 def _create_operation(name, body, op_var, auth):
-    return _create_binding(name, body, auth, [*assert_status(200), *save_from_response("j.id", op_var)])
+    return retry_binding_create_before_operation(name, body, auth, [*assert_status(200), *save_from_response("j.id", op_var)])
 
 
 def create_ok(name, body, id_var, auth="jwtAccountAdminA"):
@@ -157,7 +144,7 @@ def create_refused(name, body, status, code, text, auth="jwtAccountAdminA", fiel
             f"  pm.expect(f, JSON.stringify(j)).to.include({js_str(field)});",
             "});",
         ]
-    return _create_binding(name, body, auth, script)
+    return retry_binding_create_before_operation(name, body, auth, script)
 
 
 def revoke(id_var, auth="jwtAccountAdminA"):

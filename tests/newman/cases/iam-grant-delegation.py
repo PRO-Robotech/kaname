@@ -116,12 +116,24 @@ def _revoke_delegation(prefix, var, required=True):
     ]
 
 
-def _subject_sa(prefix, var):
+def _subject_sa(prefix, var, *, retry_unapplied=False):
     """Учётка-субъект выдачи в аккаунте A, заведённая кейсом."""
+    name = f"{prefix}-subject"
+    body = {"accountId": "{{accountAId}}", "name": prefix + "-{{runId}}", "description": "GD-E: субъект выдачи"}
+    if retry_unapplied:
+        op_var = var + "OpId"
+        done = assert_op_success(op_var=op_var, retry_unapplied_to=name)
+        done.test_script.extend(save_from_response("j.done === true && !j.error && j.response && j.response.id", var))
+        return [
+            Step(name=name, method="POST", path="/iam/v1/serviceAccounts", body=body, auth=OWNER,
+                 pre_script=[f"pm.environment.unset({js_str(var)});"],
+                 test_script=[*assert_status(200),
+                              f"if (pm.response.code !== 200) {{ pm.environment.unset({js_str(op_var)}); return; }}",
+                              *save_from_response("j.id", op_var)]),
+            done,
+        ]
     return [
-        Step(name=f"{prefix}-subject", method="POST", path="/iam/v1/serviceAccounts",
-             body={"accountId": "{{accountAId}}", "name": prefix + "-{{runId}}", "description": "GD-E: субъект выдачи"},
-             auth=OWNER,
+        Step(name=name, method="POST", path="/iam/v1/serviceAccounts", body=body, auth=OWNER,
              test_script=[*assert_status(200),
                           *save_from_response("j.id", "opId"),
                           *save_from_response("j.metadata && j.metadata.serviceAccountId", var)]),
@@ -303,8 +315,8 @@ CASES.append(Case(
         *_create_d1("gde5", "gdE5Id"),
         *_subject_sa("gde5s1", "gdE5Sa1"),
         *_subject_sa("gde5s2", "gdE5Sa2"),
-        *_subject_sa("gde5s3", "gdE5Sa3"),
-        *_subject_sa("gde5s4", "gdE5Sa4"),
+        *_subject_sa("gde5s3", "gdE5Sa3", retry_unapplied=True),
+        *_subject_sa("gde5s4", "gdE5Sa4", retry_unapplied=True),
         *_grant("gde5-bd", "gdE5Sa1", "gdE5Bd"),
         *_grant("gde5-bd2", "gdE5Sa2", "gdE5Bd2"),
         *_grant("gde5-bp", "gdE5Sa3", "gdE5Bp", protection=True),

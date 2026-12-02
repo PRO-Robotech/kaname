@@ -72,23 +72,30 @@ def assert_iam_op():
 
 
 def _seed_role(suffix, save_var, tier_type="iam.account", tier_id="{{accountAId}}",
-               rules=None):
+               rules=None, *, retry_unapplied=False):
     """Self-seed a custom Role (run-unique name) at the given definitionTier; saves its
     id into save_var. Default rules cover compute.instance (assignable+covers for target
     positives). Returns [create, poll, assert_op_success]."""
     if rules is None:
         rules = [{"module": "compute", "resources": ["instance"], "verbs": ["get", "list", "update"]}]
-    return [
-        Step(name=f"seed-role-{suffix}", method="POST", path="/iam/v1/roles",
+    create_name = f"seed-role-{suffix}"
+    create = Step(name=create_name, method="POST", path="/iam/v1/roles",
              body={"name": f"rdacbr{suffix}{{{{runId}}}}",
                    "definitionTier": {"tierType": tier_type, "tierId": tier_id},
                    "rules": rules},
              auth="jwtAccountAdminA",
-             test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.roleId", save_var)]),
-        poll_operation_until_done(),
-        assert_op_success(),
+             test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId")])
+    if not retry_unapplied:
+        create.test_script += save_from_response("j.metadata && j.metadata.roleId", save_var)
+        return [create, poll_operation_until_done(), assert_op_success()]
+    create.pre_script = [f"pm.environment.unset({js_str(save_var)});"]
+    create.test_script.insert(1, "if (pm.response.code !== 200) { pm.environment.unset('opId'); return; }")
+    completion = assert_op_success(retry_unapplied_to=create_name)
+    completion.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        *save_from_response("j.response.id", save_var),
     ]
+    return [create, completion]
 
 
 def _cleanup_role(save_var, name="cleanup-role"):
@@ -382,7 +389,7 @@ CASES.append(Case(
     classes=["NEG"],
     priority="P1",
     steps=[
-        *_seed_role("lm", "rdRoleLm", rules=_POOL_RULES),
+        *_seed_role("lm", "rdRoleLm", rules=_POOL_RULES, retry_unapplied=True),
         Step(
             name="cr-misspelled-type",
             method="POST",

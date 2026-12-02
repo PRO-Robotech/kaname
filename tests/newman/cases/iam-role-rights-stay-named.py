@@ -31,6 +31,8 @@ def mutation(name, path, body, auth=OWNER, capture=None, method="POST"):
                    pre_script=["pm.environment.unset('opId');"], test_script=tests)
     if name in ("description-control", "empty-group-control", "wildcard-holder-grants"):
         request = retry_until_authorized(request)
+    if name == "grant-escSaTwinHold":
+        request = retry_binding_create_before_operation(name, body, auth, tests, request.pre_script, population_only=True)
     steps = [request, *done()]
     if capture:
         # Фиксируем только после успешного завершения, из завершённой операции.
