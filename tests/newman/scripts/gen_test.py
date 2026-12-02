@@ -589,18 +589,31 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         assert f"setNextRequest({gen.js_str(steps[0]['name'])})" in matching[0][1]
 
 
-def test_gdu_first_role_expansion_revoke_retries_the_terminal_rollback():
+def test_gdu_first_role_expansion_only_retries_the_observed_grant_and_revoke_rollbacks():
     module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
                                    before=gen._reset_step_name_counters)
     cases = [case for case in module.CASES if case.id.startswith("IAM-GDU-")]
+    role_case = "IAM-GDU-EXPAND-ROLE-ALLOWED"
+    targets = [f"{role_case} :: {role_case}-same-grant", f"{role_case} :: {role_case}-Revoke"]
+    retry_var = gen.js_str("gduRoleExpandGrantResubmitted")
     redirects = []
     for case in cases:
-        for item in _items(case).values():
+        items = _items(case)
+        if case.id == role_case:
+            submit = _script(items[f"{role_case}-same-grant"], "test")
+            assert f"pm.environment.get({retry_var})" in submit
+            assert f"pm.environment.set({retry_var}, '1')" in submit
+            assert "policy source footprint changed (SQLSTATE 40001)" in submit
+        for item in items.values():
             script = _script(item, "test")
             if "the operation was not applied; submit a new request" in script:
-                target = gen.js_str(case.id + " :: " + case.id + "-Revoke")
-                redirects.append((case.id, f"setNextRequest({target})" in script))
-    assert redirects == [("IAM-GDU-EXPAND-ROLE-ALLOWED", True)]
+                matching = [target for target in targets if f"setNextRequest({gen.js_str(target)})" in script]
+                assert case.id == role_case and len(matching) == 1
+                if matching[0] == targets[0]:
+                    assert f"const retired = pm.environment.get({retry_var})" in script
+                    assert f"pm.environment.set({retry_var}, j.id)" in script
+                redirects.extend(matching)
+    assert redirects == targets
 
 
 def test_gdu_b0_checks_each_field_and_validates_the_projection_timestamp_separately():

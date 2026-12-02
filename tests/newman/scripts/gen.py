@@ -1164,7 +1164,8 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
                               body: Optional[Dict] = None,
                               pre_script: Optional[List[str]] = None,
                               retry_guard: Optional[str] = None,
-                              retry_cap: int = POLL_CAP) -> Step:
+                              retry_cap: int = POLL_CAP, *,
+                              retry_once_var: Optional[str] = None) -> Step:
     """Reusable poll-for-propagation step for read-after-WRITE on a fresh resource.
 
     flat-RBAC is eventually-consistent on grant→access: an
@@ -1202,6 +1203,8 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
     retry_guard narrows retry_on to responses satisfying a JS expression. For
     mutations, use it only for a documented abort before the server creates an
     Operation or changes state. retry_cap bounds repeats for that endpoint.
+    retry_once_var shares one resubmission with assert_op_success when both
+    the pre-Operation and terminal response can confirm rollback.
 
     A per-step counter (`_poll200_<name>`) + first-entry flag (request-name-scoped)
     isolate this loop from the Operation-poll / gone-poll loops and from other
@@ -1222,6 +1225,8 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
     retry_code = f"[{retry_set}].includes(pm.response.code)"
     if retry_guard is not None:
         retry_code += f" && ({retry_guard})"
+    once_guard = f" && !pm.environment.get({js_str(retry_once_var)})" if retry_once_var else ""
+    once_mark = [f"  pm.environment.set({js_str(retry_once_var)}, '1');"] if retry_once_var else []
     return Step(
         name=name,
         method=method,
@@ -1242,11 +1247,12 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
             f"const _p200retryCode = {retry_code};",
             (f"const _p200retryPred = (pm.response.code === {expect_code}) && ({retry_predicate});"
              if retry_predicate is not None else "const _p200retryPred = false;"),
-            f"if ((_p200retryCode || _p200retryPred) && _p200c < {retry_cap}) {{",
+            f"if ((_p200retryCode || _p200retryPred) && _p200c < {retry_cap}{once_guard}) {{",
             ("  // the response confirms the request is safe to repeat."
              if retry_guard is not None
              else "  // access not yet visible at the authz gate (grant→FGA propagation window) — retry."),
             f"  pm.environment.set({js_str(counter_var)}, String(_p200c + 1));",
+            *once_mark,
             # Real inter-poll delay (~500ms) between retries (Koren #1). newman fires
             # setNextRequest before any setTimeout, so a busy-wait is the only way to
             # actually space out the retries; without it POLL_CAP retries fire
@@ -1361,7 +1367,7 @@ def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
 
 def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
                       retry_unapplied_to: Optional[str] = None, *, poll_cap: int = POLL_CAP,
-                      poll_delay_ms: int = 500) -> Step:
+                      poll_delay_ms: int = 500, retry_once_var: Optional[str] = None) -> Step:
     """Опрашивает /operations/{op_var} до done и утверждает успех: response есть, error нет.
 
     The auth parameter ensures the step carries a valid Bearer token; by default
@@ -1380,10 +1386,13 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
 
     KN-RTX-01 permits a new request only after the exact terminal refusal of
     this operation. An opted-in step keeps its polling budget across both IDs.
+    retry_once_var lets the same request consume that allowance at preflight.
+    The case initializes the shared marker before its first submission.
     """
     identity, retry = [], []
     if retry_unapplied_to is not None:
-        retired = js_str(f"_{op_var}Unapplied")
+        retired = js_str(retry_once_var or f"_{op_var}Unapplied")
+        clear_retired = [] if retry_once_var else [f"pm.environment.unset({retired});"]
         identity = [
             f"const retired = pm.environment.get({retired});",
             f"const expected = pm.environment.get({js_str(op_var)});",
@@ -1391,7 +1400,7 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
             "if (!matches) {",
             "  pm.environment.unset('_opOkCount');",
             "  pm.environment.unset('_opOkStarted');",
-            f"  pm.environment.unset({retired});",
+            *("  " + line for line in clear_retired),
             "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
             "  return;",
             "}",
@@ -1404,7 +1413,7 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
             f"  pm.execution.setNextRequest({js_str(retry_unapplied_to)});",
             "  return;",
             "}",
-            f"pm.environment.unset({retired});",
+            *clear_retired,
         ]
     return Step(name="assert-op-success", method="GET", path="/operations/{{" + op_var + "}}",
                 auth=auth, op_var=op_var, pre_script=_op_id_guard(op_var, True),

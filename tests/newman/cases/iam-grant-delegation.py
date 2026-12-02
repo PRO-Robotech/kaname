@@ -538,35 +538,50 @@ def _gdu_binding(axis="old"):
     return body
 
 
-def _gdu_grant(name, axis="old", denied=False, compare=False, *, retry_source_footprint=False):
+def _gdu_grant(name, axis="old", denied=False, compare=False, *, retry_once_var=None):
     body = _gdu_binding(axis)
     before = ["const bytes = pm.variables.replaceIn(pm.request.body.raw);",
         "pm.environment.set('gduExactGrant', bytes);"] if denied else []
     if compare:
         before = ["pm.test('та же выдача побайтово', () => pm.expect(pm.variables.replaceIn(pm.request.body.raw)).to.eql(pm.environment.get('gduExactGrant')));"]
     if denied:
+        if retry_once_var:
+            before.append(f"pm.environment.unset({js_str(retry_once_var)});")
         return [Step(name=name, method="POST", path="/iam/v1/accessBindings", auth=_GDU_D, body=body,
                      pre_script=before, test_script=[*_denied(name),
                          "pm.test('отказ синхронный без операции', () => pm.expect(pm.response.json().id).to.eql(undefined));"])]
-    result = _gdu_mutate(name, "/iam/v1/accessBindings", body,
-        capture=("accessBindingId", "gduB0" if axis == "old" else "gduNewBinding"), auth=_GDU_D)
-    result[0].pre_script.extend(before)
-    if retry_source_footprint:
-        # Подтверждённый конфликт до выдачи Operation. Сравнение тела действует и на повторе.
-        request = result[0]
-        request.test_script.insert(1, "if (pm.response.code !== 200) return;")
+    key = "gduB0" if axis == "old" else "gduNewBinding"
+    if retry_once_var:
+        op_var = "gduRoleExpandGrantOpId"
         message = js_str("binding decision retry exhausted: aborted\n"
                          "ERROR: policy source footprint changed (SQLSTATE 40001)")
-        result[0] = poll_request_until_status(
-            name, "POST", request.path, request.test_script, auth=request.auth, body=body,
-            pre_script=[*request.pre_script, "pm.environment.unset('opId');",
-                        "pm.environment.unset('gduNewBinding');"],
-            retry_on=(409,), retry_cap=1,
+        request = poll_request_until_status(
+            name, "POST", "/iam/v1/accessBindings",
+            [*assert_status(200), "if (pm.response.code !== 200) return;",
+             *save_from_response("j.id", op_var)],
+            auth=_GDU_D, body=body,
+            pre_script=[*before, f"pm.environment.unset({js_str(op_var)});",
+                        f"pm.environment.unset({js_str(key)});"],
+            retry_on=(409,), retry_cap=1, retry_once_var=retry_once_var,
             retry_guard=("(() => { try { const j = pm.response.json(); return j.code === 10"
-                         f" && j.id === undefined && j.done === undefined && j.message === {message};"
+                         " && j.id === undefined && j.done === undefined && j.response === undefined"
+                         f" && j.message === {message};"
                          " } catch { return false; } })()"),
         )
-    key = "gduB0" if axis == "old" else "gduNewBinding"
+        completion = assert_op_success(auth=_GDU_D, op_var=op_var, retry_unapplied_to=name,
+                                       retry_once_var=retry_once_var)
+        completion.test_script += [
+            "if (!(j.done === true && j.response && !j.error)) return;",
+            "const bindingId = j.metadata && j.metadata.accessBindingId;",
+            "const committed = typeof bindingId === 'string' && /^acb[a-z0-9]+$/.test(bindingId) && j.response.id === bindingId;",
+            "pm.test('идентификатор записанной выдачи совпадает с metadata', () => pm.expect(committed).to.eql(true));",
+            f"if (committed) pm.environment.set({js_str(key)}, j.response.id);",
+        ]
+        result = [request, completion]
+    else:
+        result = _gdu_mutate(name, "/iam/v1/accessBindings", body,
+                            capture=("accessBindingId", key), auth=_GDU_D)
+        result[0].pre_script.extend(before)
     result.append(Step(name=name + "-attribution", method="GET", path="/iam/v1/accessBindings/" + _gdu_var(key), auth=_GDU_U,
         test_script=[*assert_status(200),
             "pm.test('выдача принадлежит тому же d', () => pm.expect(pm.response.json().delegationId).to.eql(pm.environment.get('gduId')));",
@@ -709,12 +724,13 @@ def _gdu_distinct(name, axis, allowed=False, wait=False):
 
 
 def _gdu_expand(axis, case_id):
+    retry_once_var = "gduRoleExpandGrantResubmitted" if axis == "role" else None
     return Case(id=case_id, title="kaname#1032: расширение " + axis + ", та же выдача и собственный effective false/false/true", classes=["CRUD", "CONF", "NEG"], priority="P1",
         steps=[*_gdu_given(case_id), _gdu_distinct(case_id + "-before", axis),
-            *_gdu_grant(case_id + "-grant-denied", axis, denied=True),
+            *_gdu_grant(case_id + "-grant-denied", axis, denied=True, retry_once_var=retry_once_var),
             *_gdu_patch(case_id + "-PATCH", _gdu_axes(axis)),
             _gdu_distinct(case_id + "-after-PATCH-before-grant", axis),
-            *_gdu_grant(case_id + "-same-grant", axis, compare=True, retry_source_footprint=axis == "role"),
+            *_gdu_grant(case_id + "-same-grant", axis, compare=True, retry_once_var=retry_once_var),
             _gdu_distinct(case_id + "-after-grant", axis, allowed=True, wait=True),
             _gdu_snapshot(case_id + "-B0-after-grant"), _gdu_check(case_id + "-B0-still-allowed", allowed=True),
             *_gdu_cleanup(case_id, retry_unapplied=axis == "role")])

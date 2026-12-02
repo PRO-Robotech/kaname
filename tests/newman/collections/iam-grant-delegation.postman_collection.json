@@ -16840,6 +16840,7 @@
                   "}",
                   "const bytes = pm.variables.replaceIn(pm.request.body.raw);",
                   "pm.environment.set('gduExactGrant', bytes);",
+                  "pm.environment.unset('gduRoleExpandGrantResubmitted');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -18151,7 +18152,7 @@
                   "  pm.execution.skipRequest();",
                   "}",
                   "pm.test('та же выдача побайтово', () => pm.expect(pm.variables.replaceIn(pm.request.body.raw)).to.eql(pm.environment.get('gduExactGrant')));",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('gduRoleExpandGrantOpId');",
                   "pm.environment.unset('gduNewBinding');",
                   "// poll-for-propagation counter reset on first entry (request-name-scoped);",
                   "// re-invocations via setNextRequest skip the reset.",
@@ -18187,11 +18188,12 @@
                 "type": "text/javascript",
                 "exec": [
                   "const _p200c = parseInt(pm.environment.get('_poll200_IAM_GDU_EXPAND_ROLE_ALLOWED_same_grant') || '0', 10);",
-                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.message === 'binding decision retry exhausted: aborted\\nERROR: policy source footprint changed (SQLSTATE 40001)'; } catch { return false; } })());",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'binding decision retry exhausted: aborted\\nERROR: policy source footprint changed (SQLSTATE 40001)'; } catch { return false; } })());",
                   "const _p200retryPred = false;",
-                  "if ((_p200retryCode || _p200retryPred) && _p200c < 1) {",
+                  "if ((_p200retryCode || _p200retryPred) && _p200c < 1 && !pm.environment.get('gduRoleExpandGrantResubmitted')) {",
                   "  // the response confirms the request is safe to repeat.",
                   "  pm.environment.set('_poll200_IAM_GDU_EXPAND_ROLE_ALLOWED_same_grant', String(_p200c + 1));",
+                  "  pm.environment.set('gduRoleExpandGrantResubmitted', '1');",
                   "  const _p200d = Date.now(); while (Date.now() - _p200d < 500) { /* inter-poll delay ~500ms (Koren #1) */ }",
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
@@ -18200,140 +18202,12 @@
                   "pm.environment.unset('_poll200_started_IAM_GDU_EXPAND_ROLE_ALLOWED_same_grant');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "if (pm.response.code !== 200) return;",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('gduRoleExpandGrantOpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.accessBindingId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('gduNewBinding', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('gduNewBinding') === -1) _pv.push('gduNewBinding');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('gduRoleExpandGrantOpId', String(v));",
                   "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-GDU-EXPAND-ROLE-ALLOWED :: poll-op #4",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{opId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtGDDelegate'",
-                  "const __t = pm.environment.get('jwtGDDelegate') || pm.variables.get('jwtGDDelegate') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtGDDelegate is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtGDDelegate is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы — единственная поверхность, на которой делегат вызывает службу (Р-В5 приёмки)', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// poll-counter reset on first entry (request-name-scoped flag);",
-                  "// re-invocations via setNextRequest skip the reset.",
-                  "if (pm.environment.get('_pollStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_pollCount', '0');",
-                  "  pm.environment.set('_pollStarted', pm.info.requestName);",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "pm.test('poll status 200', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
-                  "if (pm.response.code !== 200) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "const j = pm.response.json();",
-                  "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_pollCount', String(pc + 1));",
-                  "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_pollCount');",
-                  "pm.environment.unset('_pollStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "if (j.error) pm.environment.set('lastOpError', JSON.stringify(j.error));",
-                  "else pm.environment.unset('lastOpError');",
-                  "if (j.response) pm.environment.set('lastOpResponse', JSON.stringify(j.response));"
                 ]
               }
             }
@@ -18350,13 +18224,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{gduRoleExpandGrantOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{gduRoleExpandGrantOpId}}"
               ]
             }
           },
@@ -18380,19 +18254,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{gduRoleExpandGrantOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы — единственная поверхность, на которой делегат вызывает службу (Р-В5 приёмки)', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'gduRoleExpandGrantOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('gduRoleExpandGrantOpId')) {",
+                  "  pm.test('operation id gduRoleExpandGrantOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('gduRoleExpandGrantOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -18424,6 +18298,15 @@
                 "type": "text/javascript",
                 "exec": [
                   "const j = pm.response.json();",
+                  "const retired = pm.environment.get('gduRoleExpandGrantResubmitted');",
+                  "const expected = pm.environment.get('gduRoleExpandGrantOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
                   "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                   "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
                   "if (!j.done && pc < 50) {",
@@ -18432,10 +18315,21 @@
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('gduRoleExpandGrantResubmitted', j.id);",
+                  "  pm.execution.setNextRequest('IAM-GDU-EXPAND-ROLE-ALLOWED :: IAM-GDU-EXPAND-ROLE-ALLOWED-same-grant');",
+                  "  return;",
+                  "}",
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const bindingId = j.metadata && j.metadata.accessBindingId;",
+                  "const committed = typeof bindingId === 'string' && /^acb[a-z0-9]+$/.test(bindingId) && j.response.id === bindingId;",
+                  "pm.test('идентификатор записанной выдачи совпадает с metadata', () => pm.expect(committed).to.eql(true));",
+                  "if (committed) pm.environment.set('gduNewBinding', j.response.id);"
                 ]
               }
             }
