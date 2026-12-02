@@ -258,6 +258,7 @@ migration_shards = (2, 12, 16)
 ab_named_rights_shard = 1
 ab_clock_plans_and_creator_shard = 13
 migrator_cli_tail_shard, migrator_cli_history_shard = 10, 14
+pg_long_tail_shard = 11
 pg_additional_shard = 15
 ab_fb21_shard = 17
 dedicated_shards = (*migration_shards, ab_named_rights_shard, ab_clock_plans_and_creator_shard,
@@ -511,10 +512,6 @@ pg_expiry = [
 pg_long_tail = [
     # В CI 46836316185 проба занимала 118,64 с в шарде 6. Часть PG в шарде 12 прошла за 986,03 с.
     "TestNativeDeleteExpiry10000_OriginalPrimaryConverges",
-    # CI 46811263718: эти две пробы прошли за 254,85 с в шарде 6, где
-    # весь пакет исчерпал 25 минут. Часть PG в шарде 12 прошла за 733,91 с.
-    "TestFullProtocolReconcileDeltaMeasurements",
-    "TestSubjectFilterPlan",
     "TestFullServiceAccountStateExpiryAfterRealRowAndCutoffWaits",
     "TestFullServiceAccountStateWholeAttemptInjectedBodyOutcomes",
     "TestLoginVerifierContainmentGateInjection",
@@ -526,7 +523,6 @@ pg_long_tail = [
     "TestClusterFullPreparedSequenceWaitPrecedesFinalClockForLiveAndExpiredActor",
     "TestEnrolledPersonalBootstrapGrantThroughInviteActivation",
     "TestEnrolledPersonalBootstrapGrantThroughRegistration",
-    "TestExternalMetadataRuntimeExecuteBackfillAndRollback",
     "TestFullMetadataLabelChangeRequiresGrantForNewHolders",
     "TestFullProjectCreatePublicInitialAccessLabels",
     "TestGroupMetadataReadinessRejectsChangedRoutinesAndPartialFacades",
@@ -544,6 +540,13 @@ pg_long_tail = [
     "TestResourceCaptureIndexMaterializationMatchesFrozenReference",
     "TestStagedMetadataLabelChangeRequiresGrantForNewHolders",
 ]
+# CI 46885152292: отдельные PG-пробы заняли 287,65 с и 172,89 с.
+# Шарды 2 и 18 оставляли запас в четырёх прогонах, в отличие от шарда 12.
+pg_rebalanced_to_named_rights = [
+    "TestExternalMetadataRuntimeExecuteBackfillAndRollback",
+    "TestFullProtocolReconcileDeltaMeasurements",
+]
+pg_rebalanced_to_fb21 = ["TestSubjectFilterPlan"]
 # CI 46407945865, шард 8: 100 TOP PASS за 1017.97 с из 1500.15 с до таймаута.
 pg_additional = [
     "TestAccessKeyRegistrationSignedEnrollmentProfiles",
@@ -926,9 +929,10 @@ def pattern(names):
     if not names or len(names) != len(set(names)) or any(re.fullmatch(r"Test[A-Za-z0-9_]+", n) is None for n in names):
         raise SystemExit("непустые точные имена TOP обязательны")
     return "^(" + "|".join(sorted(names)) + ")$"
+pg_parts = (pg_heavy, pg_expiry, pg_long_tail, pg_additional, pg_rebalanced_to_named_rights, pg_rebalanced_to_fb21)
 for groups in (
     (ab_core, ab_named_rights, ab_fb21, ab_delegations, ab_clock_plans_and_creator),
-    (pg_heavy, pg_expiry, pg_long_tail, pg_additional),
+    pg_parts,
     (migration_heavy, migration_additional, migration_history),
 ):
     union = [name for group in groups for name in group]
@@ -939,7 +943,7 @@ ab_named_rights_filter = pattern(ab_named_rights)
 ab_fb21_filter = pattern(ab_fb21)
 ab_clock_plans_and_creator_filter = pattern(ab_clock_plans_and_creator)
 pg_additional_filter = pattern(pg_additional)
-pg_union = pattern(pg_heavy + pg_expiry + pg_long_tail + pg_additional)
+pg_union = pattern([name for group in pg_parts for name in group])
 migration_filter = pattern(migration_heavy)
 migration_additional_filter = pattern(migration_additional)
 migration_history_filter = pattern(migration_history)
@@ -973,7 +977,7 @@ parts = {
     6: (pg, "run", pattern(pg_expiry), 1250),
     7: (pg, "skip", pg_union, 1200),
     migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, 300),
-    11: (pg, "run", pattern(pg_long_tail), 1205),
+    pg_long_tail_shard: (pg, "run", pattern(pg_long_tail), 1205),
     12: (migration, "skip", migration_union, 900),
     ab_clock_plans_and_creator_shard: (ab, "run", ab_clock_plans_and_creator_filter, 1300),
     migrator_cli_history_shard: (migrator_cli, "run", migrator_cli_history_filter, 1200),
@@ -1006,7 +1010,14 @@ for package in sorted(set(selected) - partitioned, key=lambda p: (-weights.get(p
 rows = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 rows += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
 migration_history_unit = (ab_named_rights_shard, migration, "run", migration_history_filter)
-rows.append(migration_history_unit)
+pg_named_rights_unit = (ab_named_rights_shard, pg, "run", pattern(pg_rebalanced_to_named_rights))
+pg_fb21_unit = (ab_fb21_shard, pg, "run", pattern(pg_rebalanced_to_fb21))
+rows.extend((migration_history_unit, pg_named_rights_unit, pg_fb21_unit))
+# Переносим измеренный вес PG после раскладки, чтобы сохранить владельцев
+# обычных пакетов.
+for index, weight in ((ab_named_rights_shard, 288), (ab_fb21_shard, 173)):
+    loads[index] += weight
+    loads[pg_long_tail_shard] -= weight
 # Независимая проверка матрицы: владельцы и единицы исполнения различаются.
 if collections.Counter(package for _, _, package in owners) != collections.Counter(selected):
     raise SystemExit("потерян или повторён владелец пакета")
@@ -1019,8 +1030,8 @@ if any(index not in shards for index, _, _ in owners):
     raise SystemExit("неизвестный шард владельца")
 expected = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 expected += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
-expected.append(migration_history_unit)
-if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 13:
+expected.extend((migration_history_unit, pg_named_rights_unit, pg_fb21_unit))
+if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 15:
     raise SystemExit("потеря, повтор или чужой фильтр единицы исполнения")
 migration_units = [row for row in rows if row[0] in migration_shards or row[1] == migration]
 if collections.Counter(migration_units) != collections.Counter([
@@ -1037,14 +1048,18 @@ if [row for row in rows if row[0] == pg_additional_shard] != [
 if [row for row in rows if row[0] == ab_named_rights_shard] != [
     (ab_named_rights_shard, ab, "run", ab_named_rights_filter),
     migration_history_unit,
+    pg_named_rights_unit,
 ]:
-    raise SystemExit("шард именованных прав требует точные части AccessBinding и истории миграций")
+    raise SystemExit("шард именованных прав требует точные части AccessBinding, миграций и PG")
 if [row for row in rows if row[0] == ab_clock_plans_and_creator_shard] != [
     (ab_clock_plans_and_creator_shard, ab, "run", ab_clock_plans_and_creator_filter),
 ]:
     raise SystemExit("FB31, S1P8 и пробы ServiceAccountCreator требуют отдельный шард с точным выбором")
-if [row for row in rows if row[0] == ab_fb21_shard] != [(ab_fb21_shard, ab, "run", ab_fb21_filter)]:
-    raise SystemExit("FB21 требует отдельный шард с точным выбором")
+if [row for row in rows if row[0] == ab_fb21_shard] != [
+    (ab_fb21_shard, ab, "run", ab_fb21_filter),
+    pg_fb21_unit,
+]:
+    raise SystemExit("шард FB21 требует точные части AccessBinding и PG")
 migrator_cli_units = [row for row in rows if row[0] == migrator_cli_history_shard or row[1] == migrator_cli]
 if collections.Counter(migrator_cli_units) != collections.Counter([
     (migrator_cli_tail_shard, migrator_cli, "skip", migrator_cli_history_filter),

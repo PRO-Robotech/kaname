@@ -452,6 +452,10 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	const unregistrationIndex = "TestUnregistrationLookupUsesIndexes"
 	const migratorRoundTrip = "TestRegistrationMigrator_OriginalLineageDownUpRoundTrips"
 	const migrationLineages = "TestRegistrationLineages_ProductMigratorReconcilesBothHistories"
+	const metadataBackfill = "TestExternalMetadataRuntimeExecuteBackfillAndRollback"
+	const reconcileMeasurements = "TestFullProtocolReconcileDeltaMeasurements"
+	const subjectFilter = "TestSubjectFilterPlan"
+	const originalDeleteExpiry = "TestNativeDeleteExpiry10000_OriginalPrimaryConverges"
 	seen := make(map[string]int)
 	var execution string
 	for shard := 0; shard < shardMatrixSize; shard++ {
@@ -463,7 +467,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 		}
 		require.Equal(t, execution, plan, "все задания строят один полный план")
 		rows := strings.Split(strings.TrimSpace(plan), "\n")
-		require.Len(t, rows, 27, "14 владельцев и 13 дополнительных единиц")
+		require.Len(t, rows, 29, "14 владельцев и 15 дополнительных единиц")
 		owners := make(map[string]int)
 		for _, row := range strings.Split(strings.TrimSpace(shardEvidence(t, o, "shard-plan.tsv")), "\n") {
 			fields := strings.Split(row, "\t")
@@ -510,8 +514,24 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Equal(t, "067085bac9331fd6625ce6295e6a670374ac00e40e39cc63b2918426740b955a",
 					fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный набор FB31, S1P8 и 23 проб создателя")
 			}
-			if fields[0] == strconv.Itoa(shardFB21Index) {
+			if fields[0] == strconv.Itoa(shardFB21Index) && fields[1] != shardPG {
 				require.Equal(t, []string{strconv.Itoa(shardFB21Index), shardAccessBinding, "run", "^(" + fb21 + ")$"}, fields)
+			}
+			if fields[1] == shardPG {
+				switch fields[0] {
+				case "1":
+					require.Equal(t, []string{"1", shardPG, "run", "^(" + metadataBackfill + "|" + reconcileMeasurements + ")$"}, fields)
+				case "7":
+					require.Equal(t, "skip", fields[2])
+					require.Equal(t, "d996682067ed93db135bca93d99cbecb28a988fac9aa5f06edbeaea89b7efe8a",
+						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "перенос не меняет дополнение PG")
+				case "11":
+					require.Equal(t, "run", fields[2])
+					require.Equal(t, "5ee63576acaa54333af71cc46c7c755b2b6e477488fc485b2582b7a10bd529c6",
+						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный оставшийся хвост PG")
+				case strconv.Itoa(shardFB21Index):
+					require.Equal(t, []string{strconv.Itoa(shardFB21Index), shardPG, "run", "^(" + subjectFilter + ")$"}, fields)
+				}
 			}
 			if fields[0] == "2" || fields[0] == "12" || fields[0] == "16" || fields[1] == shardMigrations {
 				require.Equal(t, shardMigrations, fields[1])
@@ -554,9 +574,12 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 		if shard < 8 || shard >= 10 {
 			raw := shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d.json", shard))
 			if shard == shardFB21Index {
-				require.Len(t, o.calls, 1, "в отдельном шарде FB21 один вызов")
+				require.Len(t, o.calls, 2, "FB21 и план фильтра PG исполняются отдельно")
 				require.Contains(t, raw, fb21)
 				require.Equal(t, "0\n", shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d-exit-code.txt", shard)))
+				require.Equal(t, shardPG, o.calls[1][len(o.calls[1])-1])
+				require.Contains(t, shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d-pg.json", shard)), subjectFilter)
+				require.Equal(t, "0\n", shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d-pg-exit-code.txt", shard)))
 			} else {
 				require.NotContains(t, raw, fb21)
 			}
@@ -584,12 +607,17 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Contains(t, raw, migratorRoundTrip)
 			}
 			if shard == 1 {
-				require.Len(t, o.calls, 2, "AccessBinding и история миграций имеют отдельные вызовы")
+				require.Len(t, o.calls, 3, "AccessBinding, история миграций и пробы PG имеют отдельные вызовы")
 				require.Equal(t, shardAccessBinding, o.calls[0][len(o.calls[0])-1])
 				require.Equal(t, shardMigrations, o.calls[1][len(o.calls[1])-1])
+				require.Equal(t, shardPG, o.calls[2][len(o.calls[2])-1])
 				require.NotContains(t, raw, migrationLineages)
 				require.Contains(t, shardEvidence(t, o, "go-test-partition-1-migrations.json"), migrationLineages)
 				require.Equal(t, "0\n", shardEvidence(t, o, "go-test-partition-1-migrations-exit-code.txt"))
+				pgRaw := shardEvidence(t, o, "go-test-partition-1-pg.json")
+				require.Contains(t, pgRaw, metadataBackfill)
+				require.Contains(t, pgRaw, reconcileMeasurements)
+				require.Equal(t, "0\n", shardEvidence(t, o, "go-test-partition-1-pg-exit-code.txt"))
 			}
 			if shard == 15 {
 				require.Len(t, o.calls, 1, "в дополнительном шарде PG один вызов")
@@ -599,6 +627,10 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			if shard == 11 {
 				require.Contains(t, raw, "TestFullServiceAccountStateWholeAttemptInjectedBodyOutcomes")
 				require.Contains(t, raw, "TestRoleActualUpdateFinalDecisionAfterLegacyWait")
+				require.Contains(t, raw, originalDeleteExpiry)
+				for _, moved := range []string{metadataBackfill, reconcileMeasurements, subjectFilter} {
+					require.NotContains(t, raw, moved)
+				}
 			}
 			for _, future := range []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"} {
 				if shard == 4 || shard == 7 || shard == 10 || shard == 12 {
@@ -609,7 +641,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			}
 		}
 	}
-	want := map[string]int{shardAccessBinding: 6, shardPG: 5, shardMigrations: 4, shardMigratorCLI: 2}
+	want := map[string]int{shardAccessBinding: 6, shardPG: 7, shardMigrations: 4, shardMigratorCLI: 2}
 	for i := 0; i < 10; i++ {
 		want[fmt.Sprintf("example.test/p%d", i)] = 1
 	}
