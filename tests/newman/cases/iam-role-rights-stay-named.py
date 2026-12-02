@@ -29,9 +29,14 @@ def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
              retry_unapplied=False, retry_binding=False):
     shared_retry = retry_unapplied and retry_binding
     operation = f"{capture or name.replace('-', '_')}OpId" if retry_unapplied else "opId"
-    retry_var = operation + "Unapplied" if shared_retry else None
+    cleanup_retry = retry_unapplied and method == "DELETE"
+    retry_var = operation + "Unapplied" if shared_retry or cleanup_retry else None
     tests = [*assert_status(200), *save_from_response("j.id", operation)]
     pre = [f"pm.environment.unset({js_str(operation)});"]
+    if cleanup_retry:
+        pending = js_str(retry_var + "Pending")
+        pre[:0] = [f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retry_var)});",
+                   f"pm.environment.unset({pending});"]
     if retry_unapplied or name == "empty-group-control":
         tests.insert(1, "if (pm.response.code !== 200) return;")
     if name == "empty-group-control":
@@ -85,20 +90,19 @@ def role(key, module, resource, verbs):
                            OWNER, id_field="roleId", id_prefix="rol", resource="role")
 
 
-def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False, *,
-          retry_unapplied=False):
-    # Apply the same pre-Operation rollback guard to every authorized setup grant.
-    return mutation("grant-" + key, "/iam/v1/accessBindings", {
+def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False, *, name=None):
+    # Authorized setup grants share one resubmission across both rollback forms.
+    return mutation(name or "grant-" + key, "/iam/v1/accessBindings", {
         "subjects": [{"type": "SUBJECT_TYPE_" + kind, "id": var(subject)}],
         "roleId": var(role_id), "scopeType": "iam.account" if account else "iam.project",
         "scopeId": var("accountAId" if account else "gdRegistryProjectId"),
         "target": {"allInScope": {}}}, capture=key,
-        retry_binding=True, retry_unapplied=retry_unapplied)
+        retry_binding=True, retry_unapplied=True)
 
 
-def remove(path, key, *, retry_unapplied=False):
-    return mutation("delete-" + key, path + "/" + var(key), None, method="DELETE",
-                    retry_unapplied=retry_unapplied)
+def remove(path, key, *, name=None):
+    return mutation(name or "delete-" + key, path + "/" + var(key), None, method="DELETE",
+                    retry_unapplied=True)
 
 
 def empty():
@@ -203,7 +207,7 @@ case(1, "delete cannot grant; wildcard twin can", [
     check("delete", True, "delete-binding-is-visible", "iam", "project", "gdRegistryProjectId", "project"),
     Step(name="delete-holder-cannot-grant", method="POST", path="/iam/v1/accessBindings",
          body=ve, auth=HUMAN, test_script=denied()),
-    *remove("/iam/v1/accessBindings", "escHold", retry_unapplied=True),
+    *remove("/iam/v1/accessBindings", "escHold"),
     *role("escWildcard", "iam", "project", ["*"]), *grant("escTwinHold", "escWildcard"),
     *mutation("wildcard-holder-grants", "/iam/v1/accessBindings", ve, HUMAN, "escGranted"),
     *remove("/iam/v1/accessBindings", "escGranted"), *remove("/iam/v1/accessBindings", "escTwinHold"),
@@ -217,7 +221,7 @@ case(2, "delete-only and update/delete twin", [
     check("delete", True, "delete-binding-is-visible"),
     check("update", False, "delete-does-not-update"), check("delete", True, "delete-is-allowed"),
     *remove("/iam/v1/accessBindings", "escHold"),
-    *grant("escTwinHold", "escBoth", retry_unapplied=True),
+    *grant("escTwinHold", "escBoth"),
     check("update", True, "twin-can-update"),
     *remove("/iam/v1/accessBindings", "escTwinHold"),
     *esc_both_cleanup, *remove("/iam/v1/roles", "escDelete"),
@@ -250,14 +254,14 @@ case(2, "delete-only and update/delete twin", [
          test_script=[*assert_status(200),
              "pm.test('lawful twin changed the persisted target description', () => pm.expect(pm.response.json().description).to.eql(pm.environment.replaceIn('esc-allowed-{{runId}}')));"] ),
     *remove("/iam/v1/accessBindings", "escSaTwinHold"),
-    *grant("escSaHold", "escSaDelete", account=True),
+    *grant("escSaHold", "escSaDelete", account=True, name="grant-restored-escSaHold"),
     check("delete", True, "restored-sa-delete-policy-visible", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
     check("update", False, "restored-delete-only-cannot-update", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
     *mutation("delete-only-real-delete", "/iam/v1/serviceAccounts/{{escMutationTarget}}", None, HUMAN, method="DELETE"),
     Step(name="delete-only-delete-is-observable", method="GET",
          path="/iam/v1/serviceAccounts/{{escMutationTarget}}", auth=OWNER,
          test_script=[*assert_status(404), *assert_grpc_code(5, "NOT_FOUND")]),
-    *remove("/iam/v1/accessBindings", "escSaHold"),
+    *remove("/iam/v1/accessBindings", "escSaHold", name="delete-restored-escSaHold"),
     *remove("/iam/v1/roles", "escSaBoth"), *remove("/iam/v1/roles", "escSaDelete")])
 
 ur = {"updateMask": "rules", "rules": [{"module": "registry", "resources": ["registries"], "verbs": ["*"]}]}
