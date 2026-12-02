@@ -315,7 +315,7 @@ case(4, "group grant authority and foreign-member privacy", [
     *grant("escHold", "escRole", "escGroup", "GROUP"),
     Step(name="door-refusal", method="POST", path=am_path, body=am_body,
          auth=HUMAN, test_script=denied(saved="escT1")),
-    *grant("escEditHold", "escGroupEdit", account=True),
+    *grant("escEditHold", "escGroupEdit", account=True, retry_binding=True),
     *mutation("empty-group-control", control_path, control_body, HUMAN),
     Step(name="grant-authority-refusal", method="POST", path=am_path, body=am_body,
          auth=HUMAN, test_script=denied(same="escT1")),
