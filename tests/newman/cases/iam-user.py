@@ -2017,7 +2017,7 @@ CASES.append(Case(
     classes=["NEG", "VAL"],
     priority="P0",
     steps=[
-        *_invite_probe("blkPendingId", "blockprobe"),
+        *_invite_probe("blkPendingId", "blockprobe", retry_unapplied=True),
         # ОКНО ПРАВ НА СВЕЖЕМ ПРИГЛАШЕНИИ ЗАКРЫВАЕТ ЧТЕНИЕ, а не повтор отрицания
         # (kaname#393): цель проверки прав — сам человек, и до материализации его
         # связи с аккаунтом шлюз ответил бы 403 вместо отказа состоянием. Отказ

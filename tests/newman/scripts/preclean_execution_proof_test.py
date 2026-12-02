@@ -201,6 +201,21 @@ def test_public_schema_has_no_free_text_or_secret_slots(world):
             helper.validate_receipt(bad, cleaned, LANE, helper.declared_lanes(root)[LANE])
 
 
+def test_registry_and_delegation_fixtures_are_isolated_from_subjects():
+    workflow = yaml.safe_load((ROOT / helper.WORKFLOW).read_text())
+    steps = workflow['jobs'][helper.SHARD_JOB]['steps']
+    registry_and_delegation = (
+        'stand-own.sh registration-writer-plan',
+        'seed_registry_resource.py --prepare-full-stand',
+        'seed_registry_resource.py || rc=$?',
+        'seed_delegation.py || rc=$?',
+    )
+    for command in registry_and_delegation:
+        matches = [step for step in steps if command in step.get('run', '')]
+        assert len(matches) == 1, command
+        assert matches[0].get('if') == "${{ matrix.lane != 'subjects' }}", command
+
+
 def test_current_workflow_proves_then_redacts_then_seals():
     workflow = yaml.safe_load((ROOT / helper.WORKFLOW).read_text())
     producer = workflow['jobs'][helper.SHARD_JOB]

@@ -1215,17 +1215,22 @@ jobs:
               exit "$rc" ;;
           esac
 
+      # Registry и GDU нужны identity и delegation. В subjects их выдача
+      # меняет полномочия в личном аккаунте, где SAC проверяет роль создателя.
       - name: конечный account-scoped план registry после машинного посева и ceremony
+        if: ${{ matrix.lane != 'subjects' }}
         timeout-minutes: 5
         env:
           KANAME_STAND_SIGNED_AUTHORITY: '1'
         run: .github/scripts/stand-own.sh registration-writer-plan tests/newman/environments/local.postman_environment.json
 
       - name: точная выдача Grant владельцу registry после перезапуска FULL
+        if: ${{ matrix.lane != 'subjects' }}
         timeout-minutes: 5
         run: python3 tests/authz-fixtures/seed_registry_resource.py --prepare-full-stand .stand/run/kaname.log
 
       - name: условие registry создано владельцем модуля
+        if: ${{ matrix.lane != 'subjects' }}
         timeout-minutes: 5
         run: |
           rc=0
@@ -1237,6 +1242,7 @@ jobs:
           exit "$rc"
 
       - name: условие делегирования — обычные test SA и предъявители
+        if: ${{ matrix.lane != 'subjects' }}
         timeout-minutes: 5
         run: |
           rc=0
