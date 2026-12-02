@@ -20,6 +20,8 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/reconcile_outbox"
 	person "github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Конструктор связывает ровно один runtime repo с immutable bundle. Режим
@@ -188,8 +190,18 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 		reads += renewalProbes
 		rows += renewalProbes + 1
 	}
-	req.consumedReads = reads
 	binding := inviteBinding(in, identity.recipient)
+	checkDuplicateProject := checkRenewal && !ordinaryRenewal && identity.homeAccount == in.AccountID && in.ProjectID != ""
+	var duplicateProject bool
+	if checkDuplicateProject {
+		duplicateProject, err = readInviteDuplicateProjectGrant(ctx, snapshot, binding)
+		if err != nil {
+			return err
+		}
+		reads++
+		rows++
+	}
+	req.consumedReads = reads
 	if identity.membership == "" || in.ProjectID != "" {
 		budget := preparedAdministrativeReadBudget(ctx)
 		if err = chargeNativePolicyBudget(budget, rows, 0); err != nil {
@@ -342,6 +354,18 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 			return kaname.ErrAuthorityClassificationChanged
 		}
 	}
+	if checkDuplicateProject {
+		if err = chargeNativePolicyBudget(plan.nativeBudget, 1, 1); err != nil {
+			return err
+		}
+		heldDuplicate, err := readInviteDuplicateProjectGrant(ctx, w.tx, binding)
+		if err != nil {
+			return err
+		}
+		if heldDuplicate != duplicateProject {
+			return kaname.ErrAuthorityClassificationChanged
+		}
+	}
 	var hierarchyProjections, bindingProjections map[domain.RoleID]bool
 	if err = p.policy.protectPolicyPlan(ctx, w, plan); err != nil {
 		return err
@@ -398,7 +422,9 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	// The held account decision covers the one existing membership when the
 	// recipient has no additional recorded sources. A broader extension needs
 	// a separate Grant proof for the newly available effects.
-	if current.extendsFiniteDeadline(issuedExpiry) && !ordinaryRenewal {
+	renewalDenied := current.extendsFiniteDeadline(issuedExpiry) && !ordinaryRenewal
+	projectRenewalDenied := renewalDenied && checkDuplicateProject
+	if renewalDenied && !projectRenewalDenied {
 		// A restaged or repeated invite to a secondary account can observe the
 		// PENDING pair already inserted. Its home account must still be known.
 		secondaryAccount := current.homeAccount != "" && current.homeAccount != in.AccountID
@@ -427,7 +453,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 			if errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
 				return iamerr.ErrPermissionDenied
 			}
-			return err
+			return normalizeInviteProjectRenewalDenial(err, projectRenewalDenied)
 		}
 	}
 	if in.ProjectID != "" {
@@ -436,8 +462,17 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 			return err
 		}
 		if err = grantpolicy.RequireBinding(ctx, semantic, in.Actor, granteffect.Binding{SourceID: string(binding.ID), Role: role, Scope: domain.ScopeAnchor{Type: "project", ID: string(in.ProjectID)}, Target: binding.Target, Subjects: binding.Subjects, CapabilityVersion: 1}); err != nil {
-			return err
+			return normalizeInviteProjectRenewalDenial(err, projectRenewalDenied)
 		}
+	}
+	if projectRenewalDenied {
+		// Reaching the duplicate requires the same OLD authorization as issuing
+		// it. Report the strict grant conflict before any invitation writes.
+		if !duplicateProject {
+			return iamerr.ErrPermissionDenied
+		}
+		scope := string(binding.ResourceType) + ":" + binding.ResourceID
+		return iamerr.Wrapf(iamerr.ErrAlreadyExists, "%s", duplicateBindingGrantText(string(binding.SubjectID), scope))
 	}
 	if origin != nil {
 		if err = chargeNativePolicyBudget(plan.nativeBudget, inviteServiceOriginWriteProbes, inviteServiceOriginWriteProbes); err != nil {
@@ -479,6 +514,13 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 		return err
 	}
 	return w.Commit(ctx)
+}
+
+func normalizeInviteProjectRenewalDenial(err error, renewalDenied bool) error {
+	if renewalDenied && (errors.Is(err, iamerr.ErrPermissionDenied) || status.Code(err) == codes.PermissionDenied) {
+		return iamerr.ErrPermissionDenied
+	}
+	return err
 }
 
 // Embedded порт намеренно узкий: lifecycle owner не становится частью callback.

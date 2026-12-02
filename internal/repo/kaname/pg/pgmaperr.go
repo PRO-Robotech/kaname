@@ -495,7 +495,7 @@ func uniqueText(pgErr *pgconn.PgError, kindHint, idHint string) string {
 		// СВОЁ поле: одна подсказка, три потребителя, каждый со своим слотом.
 		if idHint != "" {
 			if subj, scope, _ := splitBindingHint(idHint); scope != "" {
-				return fmt.Sprintf("these permissions are already granted to %s on %s", subj, scope)
+				return duplicateBindingGrantText(subj, scope)
 			}
 			return fmt.Sprintf("these permissions are already granted to %s", idHint)
 		}
@@ -507,6 +507,10 @@ func uniqueText(pgErr *pgconn.PgError, kindHint, idHint string) string {
 	// Unmapped UNIQUE constraint — generic text; never leak pgErr.Message
 	// (it embeds the constraint name → schema reconnaissance).
 	return "resource with these attributes already exists"
+}
+
+func duplicateBindingGrantText(subject, scope string) string {
+	return fmt.Sprintf("these permissions are already granted to %s on %s", subject, scope)
 }
 
 // fkText — текст И ПРИЗНАК ПОЛОСЫ нарушения внешнего ключа.

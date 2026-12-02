@@ -49,3 +49,16 @@ func readOrdinaryInviteRenewal(ctx context.Context, tx pgx.Tx, user domain.UserI
 	err := tx.QueryRow(ctx, query, string(user), string(account), domain.ClusterSingletonID).Scan(&ordinary)
 	return ordinary, err
 }
+
+// Match the exact access_bindings_active_grant_uniq key. The caller rechecks
+// this read under invite preflight and may report it only after authorizing
+// the proposed grant against OLD state.
+func readInviteDuplicateProjectGrant(ctx context.Context, tx pgx.Tx, binding domain.AccessBinding) (bool, error) {
+	var duplicate bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ONLY kaname.access_bindings
+        WHERE subject_id=$1 AND subject_type=$2 AND role_id=$3 AND resource_type=$4 AND resource_id=$5
+        AND target_digest=$6 AND revoked_at IS NULL AND narrowed_at IS NULL)`,
+		string(binding.SubjectID), string(binding.SubjectType), string(binding.RoleID),
+		string(binding.ResourceType), binding.ResourceID, binding.Target.Digest()).Scan(&duplicate)
+	return duplicate, err
+}
