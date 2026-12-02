@@ -371,6 +371,58 @@ def test_address_own_front_refuses_a_readdress_without_a_reason():
         raise AssertionError("пустая причина принята — отказ «адреса нет» не назвал бы, что потеряно")
 
 
+def test_system_class_binding_create_retries_only_pre_operation_serialization_abort():
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-system-class-subjects.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    case = next(c for c in module.CASES if c.id == "SC06-SECOND-ACTIVE-ALREADY-EXISTS")
+    first = case.steps[0]
+    script = {"pre": first.pre_script, "test": first.test_script}
+    driver = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const aborted = {code: 10, message: 'binding decision retry exhausted: aborted\nERROR: full policy population changed (SQLSTATE 40001)'};
+const env = new Map([['ownRestBaseUrl', 'https://own.invalid']]);
+function send(code, body) {
+  let time = 0;
+  const result = {retry: false, asserted: []};
+  const pm = {
+    info: {requestName: 'sc06-first'},
+    environment: {get: k => env.get(k), set: (k, v) => env.set(k, v), unset: k => env.delete(k)},
+    variables: {replaceIn: value => value},
+    request: {},
+    response: {code, text: () => body, json: () => JSON.parse(body)},
+    execution: {setNextRequest(name) {assert.equal(name, 'sc06-first'); result.retry = true;}},
+    test(name, fn) {try {fn(); result.asserted.push(true);} catch {result.asserted.push(false);}},
+    expect: actual => ({to: {eql: wanted => assert.equal(actual, wanted)}}),
+  };
+  for (const script of [scripts.pre, scripts.test])
+    vm.runInNewContext(`(function(){\n${script.join('\n')}\n})()`, {pm, Date: {now: () => time += 500}});
+  return result;
+}
+const sendAbort = () => send(409, JSON.stringify(aborted));
+assert.deepEqual(sendAbort(), {retry: true, asserted: []});
+assert.deepEqual(send(200, '{"id":"iop123"}'), {retry: false, asserted: [true]});
+assert.equal(env.get('sc06AcbIdOpId'), 'iop123');
+assert.equal(sendAbort().retry, true);
+assert.equal(sendAbort().retry, true);
+assert.deepEqual(sendAbort(), {retry: false, asserted: [false]});
+assert.equal(env.has('sc06AcbIdOpId'), false);
+for (const [status, body] of [
+  [409, '{"code":6,"message":"already exists"}'],
+  [409, '{"code":10,"message":"another abort"}'],
+  [409, JSON.stringify({...aborted, id: 'iop123', done: true})],
+  [409, 'non-json response'],
+  [403, JSON.stringify(aborted)],
+]) assert.deepEqual(send(status, body), {retry: false, asserted: [false]});
+"""
+    proc = subprocess.run(["node", "-e", driver], input=json.dumps(script),
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
+
+
 # ESC: пропущенная мутация не должна подтверждать чужую завершённую операцию.
 def _esc_fixture():
     return gen.load_cases_module(

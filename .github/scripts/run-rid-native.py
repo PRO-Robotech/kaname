@@ -327,19 +327,46 @@ RID_MATRIX_NESTED = {
 TEST_SECONDS = 1200
 OUTER_SECONDS = 1320
 NATIVE_EXTRA_SECONDS = {
-    # RID-03 и RID-07 в прогоне 46659710566 не дошли до конца матриц.
-    "registry-installation-rid03": 600,
-    # В прогоне 46659710566 RID-05 дошёл до последнего из восьми миров за 20 минут.
-    "registry-installation-rid05": 600,
-    "registry-installation-rid07": 600,
     # RID-08 подтверждает час допуска по реальным часам.
     "registry-installation-rid08": 3600,
-    # Группы input, identity и availability исчерпали 20 минут на законных близнецах.
-    "registry-installation-rid11": 600,
-    # В прогоне 46659710566 RID-12 завершил 24 из 32 миров за 35 минут.
-    "registry-installation-rid12": 2100,
+    # Исходный предел RID-12 остаётся общим для полной проверки и каждой группы.
+    "registry-installation-rid12": 900,
 }
 TIMED_NATIVE_DIAGNOSTICS = ("registry-installation-rid05", "registry-installation-rid11", "registry-installation-rid12")
+
+# Each entry owns complete Go predicates and all of their public phases.
+# Each matrix job verifies the partition against the complete source collection.
+NATIVE_PARTITIONS = {
+    "registry-installation-rid03": {
+        "registration": ((
+            "explicit_account_registration_writer_authority,_missing/revoked/wildcard_refusals_and_lawful_twins",
+            "real_production_listener_grant_Operation_Get_ACTIVE_with_installation_delegationId",
+        ), r"S[12]-GRANT-(?:ACT|VERIFY)", 4),
+        "delegation-bounds": (("out-of-axis_role_denial_and_same-subject_legal_role_twin",),
+                              r"S[12]-(?:ROLE|TARGET|SUBJECT)-(?:DENIED|TWIN)-(?:ACT|VERIFY)", 24),
+        "issuers": (("I_Create_denied_without_Operation;_caller-only_C_twin_succeeds", RID03_ANONYMOUS_CASE),
+                    r"S[12]-(?:ISSUER-GD-DENIED|CREATOR-GD-TWIN|AUTHENTICATED-DENIED|ANONYMOUS-TWIN)-(?:ACT|VERIFY)", 16),
+    },
+    "registry-installation-rid05": {
+        "retirement": ((
+            "normal_full_key_revoke_and_reference_census;_Delete_and_Get_NOT_FOUND",
+            "old_creator_credentials_unauthenticated;_new_same-name_C2_does_not_resurrect_GD",
+        ), r"S[12]-(?:KEYS-AND-REFERENCES-CLEAN|DELETED-C-SNAPSHOT|OLD-C-TOKEN-REFUSED|"
+           r"DELETED-C-GRANT-(?:ACT|VERIFY)|SAME-NAME-C2-SNAPSHOT|C2-NO-REVIVAL-(?:ACT|VERIFY))", 16),
+        "recovery": ((
+            "active_delegate_reference_blocks_Delete;_revoke-only_twin_permits_Delete",
+            "O_explicitly_grants_C2;_old_GD_revoked;_explicit_new_Create_restores_issuance",
+        ), r"S[12]-(?:(?:ACTIVE-DELEGATE-DELETE|REVOKE-ONLY-DELETE-TWIN|EXPLICIT-C2-RECOVERY)-(?:ACT|VERIFY)|RECOVERY-REAPPLY)", 14),
+    },
+    "registry-installation-rid07": {
+        "conflict": ((
+            "independent_lawful_role_target_subject_creator_conflicts_each_FAILED_PRECONDITION",
+            "each_failure_preserves_complete_pair_and_grants_without_update_or_revoke",
+        ), r"(?:ROLEIDS|TARGETTYPES|SUBJECTTYPES|DELEGATEDBY)-S[12]-NEGATIVE-(?:BEFORE|AFTER)", 16),
+        "exact": (("one-axis-only_twin_for_each_conflict_is_idempotent_exact_match",),
+                  r"(?:ROLEIDS|TARGETTYPES|SUBJECTTYPES|DELEGATEDBY)-S[12]-TWIN-(?:BEFORE|AFTER)", 16),
+    },
+}
 
 
 class Rejected(Exception):
@@ -1672,8 +1699,32 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
         return {"status": "invalid-or-unavailable"}
 
 
-def judge_test(path, root_test, predicates, *, rid11_nested=None):
-    need(rid11_nested is None or root_test == CASES["registry-installation-rid11"][0])
+def native_partition(suite, partition, collection):
+    groups = NATIVE_PARTITIONS[suite]
+    need(partition in groups)
+    _, all_predicates, all_phase_count = CASES[suite]
+    phase_ids = [folder["name"].split(" — ", 1)[0] for folder in collection["item"]]
+    prefix = suite + "-"
+    need(len(phase_ids) == len(set(phase_ids)) == all_phase_count)
+    need(all(phase.startswith(prefix) for phase in phase_ids))
+    covered_predicates, covered_phases = set(), set()
+    selections = {}
+    for group, (predicates, phase_pattern, phase_count) in groups.items():
+        phases = {phase for phase in phase_ids if re.fullmatch(phase_pattern, phase.removeprefix(prefix))}
+        need(len(phases) == phase_count and not covered_phases.intersection(phases))
+        need(len(predicates) == len(set(predicates)) and not covered_predicates.intersection(predicates))
+        covered_predicates.update(predicates)
+        covered_phases.update(phases)
+        selections[group] = frozenset(predicates), frozenset(phases)
+    need(covered_predicates == all_predicates and covered_phases == set(phase_ids))
+    # Go matches each slash-delimited component independently, including names with a literal slash.
+    prefixes = {predicate.split("/", 1)[0] for predicate in all_predicates}
+    need(len(prefixes) == len(all_predicates))
+    return selections[partition]
+
+
+def judge_test(path, root_test, predicates, *, nested_selection=None):
+    need(nested_selection is None or root_test in RID_MATRIX_NESTED and nested_selection <= RID_MATRIX_NESTED[root_test])
     running, passed, terminal = set(), set(), []
     with path.open() as stream:
         for line in stream:
@@ -1695,7 +1746,8 @@ def judge_test(path, root_test, predicates, *, rid11_nested=None):
     if root_test in RID_MATRIX_NESTED:
         # Литеральный slash внутри имени t.Run не создаёт промежуточного узла.
         # Засчитываем предикаты только после равенства полного множества узлов.
-        nested = RID_MATRIX_NESTED[root_test] if rid11_nested is None else rid11_nested
+        nested = RID_MATRIX_NESTED[root_test] if nested_selection is None else nested_selection
+        nested = {name for name in nested if any(name.startswith(predicate + "/") for predicate in predicates)}
         expected = {root_test, *(root_test + "/" + name for name in predicates | nested)}
         need(running == expected)
         direct = set(predicates)
@@ -1806,12 +1858,23 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--require-hosted-memory-scope", action="store_true")
     parser.add_argument("--rid11-group", choices=("input", "identity", "proof-authority", "availability"))
+    parser.add_argument("--rid11-mode", choices=("s1", "s2"))
+    parser.add_argument("--rid12-group", choices=("shape", "bounds", "enum-catalog"))
+    parser.add_argument("--partition")
     args = parser.parse_args()
     os.umask(0o077)
     root_test, predicates, phase_count = CASES[args.suite]
     publication_suite = args.suite == CATALOG_PUBLICATION_SUITE
     group = args.rid11_group
     need(group is None or args.suite == "registry-installation-rid11")
+    mode = args.rid11_mode
+    need(mode is None or group is not None)
+    rid12_group = args.rid12_group
+    need(rid12_group is None or args.suite == "registry-installation-rid12")
+    partition = args.partition
+    need(partition is None or partition in NATIVE_PARTITIONS.get(args.suite, {}))
+    go_test_filter = "^" + root_test + "$"
+    selected_phases = None
     extra = NATIVE_EXTRA_SECONDS.get(args.suite, 0)
     test_seconds = TEST_SECONDS + extra
     outer_seconds = OUTER_SECONDS + extra
@@ -1886,21 +1949,51 @@ def main():
             impl = importlib.util.module_from_spec(spec)
             sys.dont_write_bytecode = True
             spec.loader.exec_module(impl)
-        rid11_nested = None
+        nested_selection = None
         if group is not None:
-            groups = impl.rid11_phase_groups(json.loads(collection.read_bytes()))
-            need(group in groups and sha(collection) == expected["collectionSHA256"])
-            phase_count = len(groups[group])
+            source_collection = json.loads(collection.read_bytes())
+            need(sha(collection) == expected["collectionSHA256"])
+            if mode is None:
+                phase_count = len(impl.rid11_phase_groups(source_collection)[group])
+            else:
+                selected_phases = impl.rid11_mode_phase_groups(source_collection)[f"{group}-{mode}"]
+                phase_count = len(selected_phases)
+                env["KANAME_RID11_MODE"] = mode.upper()
+                summary["rid11Mode"] = mode
             variants = frozenset(variant.lower() for variant in impl.RID11_GROUP_VARIANTS[group])
-            rid11_nested = frozenset(
-                name for name in RID_MATRIX_NESTED[root_test] if name.split("/")[1] in variants
+            nested_selection = frozenset(
+                name for name in RID_MATRIX_NESTED[root_test]
+                if name.split("/")[1] in variants and (mode is None or name.split("/")[2].lower() == mode)
             )
-            # Два публичных этапа на мир и ещё четыре после отзыва ключа
-            # перед удалением создателя в отрицательных сценариях.
-            need(2 * len(rid11_nested) + (4 if "deleted-creator" in variants else 0) == phase_count)
+            # У отрицательных сценариев удаления создателя есть третий этап после отзыва ключа.
+            extra_phases = sum(name.split("/")[1] == "deleted-creator" and name.endswith("/negative")
+                               for name in nested_selection)
+            need(2 * len(nested_selection) + extra_phases == phase_count)
             env["KANAME_RID11_CASE_GROUP"] = group
             summary["rid11Group"] = group
             summary["producerSHA256"] = sha(Path(__file__).resolve())
+        elif rid12_group is not None:
+            need(sha(collection) == expected["collectionSHA256"])
+            selected_phases = impl.rid12_phase_groups(json.loads(collection.read_bytes()))[rid12_group]
+            phase_count = len(selected_phases)
+            names = {name.lower() for name in impl.RID12_GROUP_CASES[rid12_group]}
+            nested_selection = frozenset(name for name in RID_MATRIX_NESTED[root_test]
+                                         if name.rsplit("/", 2)[1].lower() in names)
+            need(2 * len(nested_selection) + (rid12_group == "bounds") == phase_count)
+            group_predicates = {
+                "absent_and_empty_GD_field_normal_full_seed_success_zero_GD": "bounds",
+                "UNSPECIFIED_unknown_enum_iam_module_role_type_rejected_exact_fields": "enum-catalog",
+            }
+            predicates = frozenset(name for name in predicates if group_predicates.get(name, rid12_group) == rid12_group)
+            env["KANAME_RID12_CASE_GROUP"] = rid12_group
+            summary["rid12Group"] = rid12_group
+            summary["producerSHA256"] = sha(Path(__file__).resolve())
+        elif partition is not None:
+            predicates, selected_phases = native_partition(args.suite, partition, json.loads(collection.read_bytes()))
+            phase_count = len(selected_phases)
+            prefixes = [re.escape(name.split("/", 1)[0]) for name in sorted(predicates)]
+            go_test_filter += "/^(" + "|".join(prefixes) + ")$"
+            summary["partition"] = partition
         identity_file = private / "expected-identities.json"
         write_json(identity_file, expected)
         run_id = args.suite.removeprefix("registry-installation-") + "-ci-" + uuid.uuid4().hex
@@ -1924,7 +2017,7 @@ def main():
         test_started = time.monotonic_ns()
         try:
             rc = command(["go", "tool", "test2json", "-t", "-p", PACKAGE, str(bins / "rid-tests"),
-                          "-test.v=test2json", "-test.parallel=1", "-test.run=^" + root_test + "$",
+                          "-test.v=test2json", "-test.parallel=1", "-test.run=" + go_test_filter,
                           "-test.count=1", f"-test.timeout={test_seconds}s"], env, private / "test.jsonl",
                          cwd=ROOT / "cmd/kaname", timeout=outer_seconds)
         finally:
@@ -1941,7 +2034,7 @@ def main():
         need(rc == 0)
         summary["status"] = "native-test-verdict-failed"
         try:
-            summary["test"] = judge_test(private / "test.jsonl", root_test, predicates, rid11_nested=rid11_nested)
+            summary["test"] = judge_test(private / "test.jsonl", root_test, predicates, nested_selection=nested_selection)
         except (Rejected, ValueError, OSError, TypeError, RecursionError):
             summary["testDiagnostics"] = test_diagnostics(
                 private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
@@ -1953,11 +2046,12 @@ def main():
         else:
             need(sha(node) == expected["nodeSHA256"] and tree_sha(module) == expected["toolTreeSHA256"])
             need(sha(runner) == expected["runnerSHA256"] and sha(collector) == collector_sha)
-            if group is not None:
+            if "producerSHA256" in summary:
                 need(sha(Path(__file__).resolve()) == summary["producerSHA256"])
             reports = sorted(evidence.glob("**/newman/stdout"))
             need(len(reports) == phase_count)
-            merged = impl.combine(collection, reports, run_id, expected["testExecutableSHA256"], expected, rid11_group=group)
+            merged = impl.combine(collection, reports, run_id, expected["testExecutableSHA256"], expected,
+                                  rid11_group=group if mode is None else None, selected_phases=selected_phases)
             need(len(merged["sources"]) == phase_count)
             write_json(private / "combined.json", merged)
             # Проецируются только проверенные числовые поля и хеши, ни один HTTP-запрос/ответ.

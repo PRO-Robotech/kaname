@@ -84,7 +84,48 @@ def rid11_phase_groups(collection):
     return groups
 
 
-def combine(collection_path, reports, run_id, executable_sha, expected, *, rid11_group=None):
+def rid11_mode_phase_groups(collection):
+    groups = rid11_phase_groups(collection)
+    modes = ("s1", "s2")
+    shards = {f"{group}-{mode}": frozenset(phase for phase in phases if f"-{mode.upper()}-" in phase)
+              for group, phases in groups.items() for mode in modes}
+    need(all(shards.values()) and sum(map(len, shards.values())) == 128
+         and set().union(*shards.values()) == set().union(*groups.values()),
+         "RID11 mode shards do not partition all canonical phases")
+    return shards
+
+
+RID12_GROUP_CASES = {
+    "shape": ("UNKNOWN-FIELD", "EMPTY-ROLEIDS", "DUPLICATE-ROLEIDS", "EMPTY-TARGETTYPES",
+              "DUPLICATE-TARGETTYPES", "EMPTY-SUBJECTTYPES", "DUPLICATE-SUBJECTTYPES"),
+    "bounds": ("ROLES17", "TYPES17", "SUBJECTS5", "ABSENT", "EMPTY"),
+    "enum-catalog": ("SUBJECT-UNSPECIFIED", "SUBJECT-UNKNOWN", "IAM-ROLE", "IAM-TYPE", "IAM-MODULE"),
+}
+RID12_GROUP_PHASE_COUNTS = {"shape": 28, "bounds": 17, "enum-catalog": 20}
+
+
+def rid12_phase_groups(collection):
+    groups = {}
+    for group, cases in RID12_GROUP_CASES.items():
+        phases = set()
+        for case in cases:
+            kinds = ("NO-GD",) if case in ("ABSENT", "EMPTY") else ("NEGATIVE", "TWIN")
+            for kind in kinds:
+                stages = ("BEFORE", "AFTER", "AFTER-REORDER") if (case, kind) == ("ROLES17", "TWIN") else ("BEFORE", "AFTER")
+                phases.update(f"registry-installation-rid12-{case}-{kind}-{stage}" for stage in stages)
+        need(len(phases) == RID12_GROUP_PHASE_COUNTS[group], "invalid canonical RID12 group census")
+        groups[group] = frozenset(phases)
+    expected = set().union(*groups.values())
+    actual = []
+    for folder in collection.get("item", []):
+        need("request" not in folder and " — " in folder.get("name", ""), "unnamed RID12 source phase")
+        actual.append(folder["name"].split(" — ", 1)[0])
+    need(len(expected) == len(actual) == sum(map(len, groups.values())) == 65 and set(actual) == expected,
+         "RID12 groups do not partition all 65 canonical phases")
+    return groups
+
+
+def combine(collection_path, reports, run_id, executable_sha, expected, *, rid11_group=None, selected_phases=None):
     required = {"nodeSHA256", "runnerSHA256", "toolTreeSHA256", "collectionSHA256", "testExecutableSHA256"}
     need(isinstance(expected, dict) and set(expected) == required and
          all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v) for v in expected.values()),
@@ -110,12 +151,15 @@ def combine(collection_path, reports, run_id, executable_sha, expected, *, rid11
         phases[case_id] = phase_names
     need(set().union(*phases.values()) == set(names), "incomplete source phase membership")
     required_phases = set(phases)
-    required_names = set(names)
     if rid11_group is not None:
-        need(stem == "registry-installation-rid11" and isinstance(rid11_group, str) and
+        need(selected_phases is None and stem == "registry-installation-rid11" and isinstance(rid11_group, str) and
              rid11_group in RID11_GROUP_VARIANTS, "invalid closed RID11 group selection")
         required_phases = rid11_phase_groups(collection)[rid11_group]
-        required_names = set().union(*(phases[case_id] for case_id in required_phases))
+    elif selected_phases is not None:
+        need(type(selected_phases) is frozenset and selected_phases and selected_phases <= phases.keys(),
+             "selected phases must be a nonempty subset of the canonical phase IDs")
+        required_phases = selected_phases
+    required_names = set().union(*(phases[case_id] for case_id in required_phases))
     seen_phases = set()
     executions, sources = [], []
     assertions = 0

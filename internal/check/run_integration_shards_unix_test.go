@@ -527,8 +527,8 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			}
 			if fields[0] == "15" && fields[1] != shardMigrations {
 				require.Equal(t, []string{"15", shardPG, "run"}, fields[:3])
-				require.Len(t, strings.Split(fields[3][2:len(fields[3])-2], "|"), 100)
-				require.Equal(t, "124155610548b96b1accd2306d8f54b5b4d04f4de1f8ad6e0abb6cdf45354935",
+				require.Len(t, strings.Split(fields[3][2:len(fields[3])-2], "|"), 111)
+				require.Equal(t, "f7edc2e56f822397bd854043d9360a1e12952cdd1f731ed577fb1dd93bb040a0",
 					fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный выбор дополнительной части PG")
 			}
 			if fields[0] == "14" || fields[1] == shardMigratorCLI {

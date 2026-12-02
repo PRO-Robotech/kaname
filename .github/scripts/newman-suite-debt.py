@@ -730,27 +730,60 @@ def _step_shell(step: dict, job: dict, doc: dict) -> str:
     return "bash"
 
 
-def _rid11_grouped_route(jobs: dict, doc: dict) -> int | None:
-    """Замкнутые четыре группы и успешное сведение дают полный нативный маршрут.
+def _partitioned_native_route(job_id, job, step, doc, argv):
+    groups = {
+        "rid03": ["registration", "delegation-bounds", "issuers"],
+        "rid05": ["retirement", "recovery"],
+        "rid07": ["conflict", "exact"],
+    }.get(job_id)
+    if groups is None or job.get("continue-on-error") or step.get("continue-on-error") or step.get("if"):
+        return None
+    if job.get("strategy") != {"fail-fast": False, "matrix": {"partition": groups}}:
+        return None
+    stem = "registry-installation-" + job_id
+    native = ["bash", ".github/scripts/run-rid-native-hosted.sh", "--suite", stem,
+              "--private-dir", f"$RUNNER_TEMP/{job_id}-private", "--out", f"$RUNNER_TEMP/{job_id}-summary.json",
+              "--partition", "$RID_PARTITION"]
+    env = {**(doc.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+    if argv != native or env.get("RID_PARTITION") != "${{ matrix.partition }}":
+        return None
+    body = step.get("run", "")
+    commands = shell_commands(body)
+    if commands[-1:] != [native] or re.search(r"[;|]|&&|\bset\s+\+e\b|(?:^|\n)\s*(?:if|exit)\s", body):
+        return None
+    return stem
 
-    Одна группа не доказывает исполнение 128 фаз. Проверяем связь заданий
-    целиком, чтобы --rid11-group не разрешал произвольное сужение набора.
-    """
-    shards, aggregate = jobs.get("rid11-shards"), jobs.get("rid11")
+
+def _rid_grouped_route(jobs: dict, doc: dict, rid: str) -> int | None:
+    """Нативный маршрут требует точной матрицы и общего вердикта по всем сводкам."""
+    producer_id = f"{rid}-shards"
+    stem = f"registry-installation-{rid}"
+    group_env = f"{rid.upper()}_GROUP"
+    result_env = f"{rid.upper()}_SHARDS_RESULT"
+    upload_name = stem + "-${{ matrix.group }}"
+    producer_env = {group_env: "${{ matrix.group }}"}
+    matrix = {"group": ["shape", "bounds", "enum-catalog"]}
+    extra_args = [f"--{rid}-group", f"${group_env}"]
+    if rid == "rid11":
+        matrix = {"group": ["input", "identity", "proof-authority", "availability"], "mode": ["s1", "s2"]}
+        extra_args += ["--rid11-mode", "$RID11_MODE"]
+        producer_env["RID11_MODE"] = "${{ matrix.mode }}"
+        upload_name += "-${{ matrix.mode }}"
+    shards, aggregate = jobs.get(producer_id), jobs.get(rid)
     if not isinstance(shards, dict) or not isinstance(aggregate, dict):
         return None
     strategy = shards.get("strategy")
-    if strategy != {"fail-fast": False, "matrix": {"group": ["input", "identity", "proof-authority", "availability"]}}:
+    if strategy != {"fail-fast": False, "matrix": matrix}:
         return None
-    if aggregate.get("needs") != ["changes", "rid11-shards"]:
+    if aggregate.get("needs") != ["changes", producer_id]:
         return None
-    native = ["bash", ".github/scripts/run-rid-native-hosted.sh", "--suite", "registry-installation-rid11",
-              "--private-dir", "$RUNNER_TEMP/rid11-private", "--out", "$RUNNER_TEMP/rid11-summary.json",
-              "--rid11-group", "$RID11_GROUP"]
-    aggregate_command = ["python3", ".github/scripts/aggregate-rid11-native.py", "--source-revision", "$GITHUB_SHA",
+    native = ["bash", ".github/scripts/run-rid-native-hosted.sh", "--suite", stem,
+              "--private-dir", f"$RUNNER_TEMP/{rid}-private", "--out", f"$RUNNER_TEMP/{rid}-summary.json",
+              *extra_args]
+    aggregate_command = ["python3", ".github/scripts/aggregate-rid-native-shards.py", "--source-revision", "$GITHUB_SHA",
                          "--source-tree", "$tree", "--collection",
-                         "$GITHUB_WORKSPACE/tests/newman/collections/registry-installation-rid11.postman_collection.json",
-                         "--input-dir", "$RUNNER_TEMP/rid11-shards", "--out", "$RUNNER_TEMP/rid11-summary.json"]
+                         f"$GITHUB_WORKSPACE/tests/newman/collections/{stem}.postman_collection.json",
+                         "--input-dir", f"$RUNNER_TEMP/{producer_id}", "--out", f"$RUNNER_TEMP/{rid}-summary.json"]
     def steps(job):
         return [step for step in job.get("steps", []) if isinstance(step, dict)]
     def commands(step, job):
@@ -761,16 +794,16 @@ def _rid11_grouped_route(jobs: dict, doc: dict) -> int | None:
     if len(producers) != 1 or producers[0].get("continue-on-error") or shards.get("continue-on-error"):
         return None
     env = {**(doc.get("env") or {}), **(shards.get("env") or {}), **(producers[0].get("env") or {})}
-    if env.get("RID11_GROUP") != "${{ matrix.group }}":
+    if any(env.get(key) != value for key, value in producer_env.items()):
         return None
     uploads = [step for step in steps(shards) if str(step.get("uses", "")).startswith("actions/upload-artifact@") and
-               step.get("with", {}).get("name") == "registry-installation-rid11-${{ matrix.group }}" and
-               step.get("with", {}).get("path") == "${{ runner.temp }}/rid11-summary.json"]
+               step.get("with", {}).get("name") == upload_name and
+               step.get("with", {}).get("path") == "${{ runner.temp }}/" + rid + "-summary.json"]
     if len(uploads) != 1:
         return None
     download = ["gh", "run", "download", "$GITHUB_RUN_ID", "--repo", "$GITHUB_REPOSITORY",
-                "--pattern", "registry-installation-rid11-*", "--dir", "$RUNNER_TEMP/rid11-shards"]
-    guarded_commands = [["test", "$RID11_SHARDS_RESULT", "=", "success"],
+                "--pattern", stem + "-*", "--dir", f"$RUNNER_TEMP/{producer_id}"]
+    guarded_commands = [["test", f"${result_env}", "=", "success"],
                         ["git", "rev-parse", "HEAD^{tree}"], ["tree=$(…)"], download, aggregate_command]
     consumers = []
     for i, step in enumerate(aggregate.get("steps", [])):
@@ -786,7 +819,7 @@ def _rid11_grouped_route(jobs: dict, doc: dict) -> int | None:
             continue
         if step.get("continue-on-error") or aggregate.get("continue-on-error"):
             continue
-        if env.get("RID11_SHARDS_RESULT") != "${{ needs.rid11-shards.result }}":
+        if env.get(result_env) != "${{ needs." + producer_id + ".result }}":
             continue
         if env.get("GH_TOKEN") != "${{ github.token }}":
             continue
@@ -821,7 +854,7 @@ def _pipeline_routes(workflows: pathlib.Path) -> dict[str, list[tuple[str, str]]
         jobs = doc.get("jobs")
         if not isinstance(jobs, dict):
             continue
-        rid11_aggregate_step = _rid11_grouped_route(jobs, doc)
+        aggregate_steps = {rid: _rid_grouped_route(jobs, doc, rid) for rid in ("rid11", "rid12")}
         for job_id, job in jobs.items():
             if not isinstance(job, dict):
                 continue
@@ -835,9 +868,12 @@ def _pipeline_routes(workflows: pathlib.Path) -> dict[str, list[tuple[str, str]]
                 if not shell or shell[0].rsplit("/", 1)[-1] not in _SHELLS:
                     continue
                 label = f"{f.name}:{job_id}/{stepv.get('name') or f'шаг {i + 1}'}"
-                if job_id == "rid11" and i == rid11_aggregate_step:
-                    out.setdefault("registry-installation-rid11", []).append((label, "native"))
+                if i == aggregate_steps.get(job_id):
+                    out.setdefault(f"registry-installation-{job_id}", []).append((label, "native"))
                 for argv in shell_commands(body):
+                    partitioned = _partitioned_native_route(job_id, job, stepv, doc, argv)
+                    if partitioned is not None:
+                        out.setdefault(partitioned, []).append((label, "native"))
                     for stem, route in _runner_routes(argv):
                         out.setdefault(stem, []).append((label, route))
     return out
@@ -2599,58 +2635,90 @@ def _native_census_self_test(tmp: pathlib.Path, make_workflow) -> None:
     _c("native census: пустое объявление не поддерживает suites", not _native_declared(root))
 
 
-def _rid11_grouped_census_self_test(tmp: pathlib.Path) -> None:
+def _rid_grouped_census_self_test(tmp: pathlib.Path, rid: str) -> None:
     """Синтетический разбор конвейера без нативных прогонов и внешних вызовов."""
     import copy
     import yaml
 
-    producer = ("bash .github/scripts/run-rid-native-hosted.sh --suite registry-installation-rid11 "
-                '--private-dir "$RUNNER_TEMP/rid11-private" --out "$RUNNER_TEMP/rid11-summary.json" '
-                '--rid11-group "$RID11_GROUP"')
-    consumer = ('test "$RID11_SHARDS_RESULT" = success\n'
+    stem, producer_id = f"registry-installation-{rid}", f"{rid}-shards"
+    group_env, result_env = f"{rid.upper()}_GROUP", f"{rid.upper()}_SHARDS_RESULT"
+    matrix = {"group": ["shape", "bounds", "enum-catalog"]}
+    producer_env = {group_env: "${{ matrix.group }}"}
+    upload_name = stem + "-${{ matrix.group }}"
+    producer = (f"bash .github/scripts/run-rid-native-hosted.sh --suite {stem} "
+                f'--private-dir "$RUNNER_TEMP/{rid}-private" --out "$RUNNER_TEMP/{rid}-summary.json" '
+                f'--{rid}-group "${group_env}"')
+    if rid == "rid11":
+        matrix = {"group": ["input", "identity", "proof-authority", "availability"], "mode": ["s1", "s2"]}
+        producer_env["RID11_MODE"] = "${{ matrix.mode }}"
+        upload_name += "-${{ matrix.mode }}"
+        producer += ' --rid11-mode "$RID11_MODE"'
+    consumer = (f'test "${result_env}" = success\n'
                 'tree="$(git rev-parse HEAD^{tree})"\n'
                 'gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" '
-                '--pattern registry-installation-rid11-* --dir "$RUNNER_TEMP/rid11-shards"\n'
-                'python3 .github/scripts/aggregate-rid11-native.py --source-revision "$GITHUB_SHA" '
-                '--source-tree "$tree" --collection "$GITHUB_WORKSPACE/tests/newman/collections/registry-installation-rid11.postman_collection.json" '
-                '--input-dir "$RUNNER_TEMP/rid11-shards" --out "$RUNNER_TEMP/rid11-summary.json"')
+                f'--pattern {stem}-* --dir "$RUNNER_TEMP/{producer_id}"\n'
+                'python3 .github/scripts/aggregate-rid-native-shards.py --source-revision "$GITHUB_SHA" '
+                f'--source-tree "$tree" --collection "$GITHUB_WORKSPACE/tests/newman/collections/{stem}.postman_collection.json" '
+                f'--input-dir "$RUNNER_TEMP/{producer_id}" --out "$RUNNER_TEMP/{rid}-summary.json"')
     doc = {"jobs": {
-        "rid11-shards": {"strategy": {"fail-fast": False, "matrix": {"group": ["input", "identity", "proof-authority", "availability"]}},
-                         "steps": [{"run": producer, "env": {"RID11_GROUP": "${{ matrix.group }}"}},
-                                   {"uses": "actions/upload-artifact@pin", "with": {"name": "registry-installation-rid11-${{ matrix.group }}", "path": "${{ runner.temp }}/rid11-summary.json"}}]},
-        "rid11": {"needs": ["changes", "rid11-shards"], "steps": [
-            {"run": consumer, "env": {"RID11_SHARDS_RESULT": "${{ needs.rid11-shards.result }}", "GH_TOKEN": "${{ github.token }}"}}]}}}
-    wf = tmp / "rid11-grouped-census"
+        producer_id: {"strategy": {"fail-fast": False, "matrix": matrix},
+                      "steps": [{"run": producer, "env": producer_env},
+                                {"uses": "actions/upload-artifact@pin", "with": {"name": upload_name, "path": "${{ runner.temp }}/" + rid + "-summary.json"}}]},
+        rid: {"needs": ["changes", producer_id], "steps": [
+            {"run": consumer, "env": {result_env: "${{ needs." + producer_id + ".result }}", "GH_TOKEN": "${{ github.token }}"}}]}}}
+    wf = tmp / f"{rid}-grouped-census"
     wf.mkdir()
     def routes(value):
         (wf / "proof.yml").write_text(yaml.safe_dump(value), encoding="utf-8")
-        return _pipeline_routes(wf).get("registry-installation-rid11", [])
-    _c("RID11 grouped: complete four-group aggregate is native", routes(doc) == [("proof.yml:rid11/шаг 1", "native")])
+        return _pipeline_routes(wf).get(stem, [])
+    _c(f"{rid} grouped: complete aggregate is native", routes(doc) == [(f"proof.yml:{rid}/шаг 1", "native")])
     mutations = [
-        ("subset", lambda d: d["jobs"]["rid11-shards"]["strategy"]["matrix"]["group"].pop()),
-        ("duplicate", lambda d: d["jobs"]["rid11-shards"]["strategy"]["matrix"]["group"].append("input")),
-        ("matrix include", lambda d: d["jobs"]["rid11-shards"]["strategy"]["matrix"].update(include=[{"group": "input"}])),
-        ("fail fast", lambda d: d["jobs"]["rid11-shards"]["strategy"].update({"fail-fast": True})),
-        ("literal group", lambda d: d["jobs"]["rid11-shards"]["steps"][0]["env"].update(RID11_GROUP="input")),
-        ("direct group", lambda d: d["jobs"]["rid11-shards"]["steps"][0].update(run=producer.replace("bash .github/scripts/run-rid-native-hosted.sh", "python3 .github/scripts/run-rid-native.py"))),
-        ("wrong upload", lambda d: d["jobs"]["rid11-shards"]["steps"][1]["with"].update(name="other")),
-        ("missing dependency", lambda d: d["jobs"]["rid11"].update(needs=["changes"])),
-        ("no aggregate", lambda d: d["jobs"].pop("rid11")),
-        ("relative collection", lambda d: d["jobs"]["rid11"]["steps"][0].update(
+        ("subset", lambda d: d["jobs"][producer_id]["strategy"]["matrix"]["group"].pop()),
+        ("duplicate", lambda d: d["jobs"][producer_id]["strategy"]["matrix"]["group"].append(matrix["group"][0])),
+        ("matrix include", lambda d: d["jobs"][producer_id]["strategy"]["matrix"].update(include=[{"group": matrix["group"][0]}])),
+        ("fail fast", lambda d: d["jobs"][producer_id]["strategy"].update({"fail-fast": True})),
+        ("literal group", lambda d: d["jobs"][producer_id]["steps"][0]["env"].update({group_env: matrix["group"][0]})),
+        ("direct group", lambda d: d["jobs"][producer_id]["steps"][0].update(run=producer.replace("bash .github/scripts/run-rid-native-hosted.sh", "python3 .github/scripts/run-rid-native.py"))),
+        ("wrong upload", lambda d: d["jobs"][producer_id]["steps"][1]["with"].update(name="other")),
+        ("missing dependency", lambda d: d["jobs"][rid].update(needs=["changes"])),
+        ("no aggregate", lambda d: d["jobs"].pop(rid)),
+        ("relative collection", lambda d: d["jobs"][rid]["steps"][0].update(
             run=consumer.replace("$GITHUB_WORKSPACE/", ""))),
-        ("no success guard", lambda d: d["jobs"]["rid11"]["steps"][0].update(run=consumer.split("\n", 1)[1])),
-        ("guard bypass", lambda d: d["jobs"]["rid11"]["steps"][0].update(run=consumer.replace("= success", "= success || true"))),
-        ("forged success", lambda d: d["jobs"]["rid11"]["steps"][0]["env"].update(RID11_SHARDS_RESULT="success")),
-        ("wrong download", lambda d: d["jobs"]["rid11"]["steps"][0].update(run=consumer.replace("registry-installation-rid11-*", "*"))),
-        ("wrong revision", lambda d: d["jobs"]["rid11"]["steps"][0].update(run=consumer.replace("$GITHUB_SHA", "stale"))),
-        ("continue error", lambda d: d["jobs"]["rid11"]["steps"][0].update({"continue-on-error": True})),
-        ("shell no errexit", lambda d: d["jobs"]["rid11"]["steps"][0].update(shell="bash {0}")),
+        ("no success guard", lambda d: d["jobs"][rid]["steps"][0].update(run=consumer.split("\n", 1)[1])),
+        ("guard bypass", lambda d: d["jobs"][rid]["steps"][0].update(run=consumer.replace("= success", "= success || true"))),
+        ("forged success", lambda d: d["jobs"][rid]["steps"][0]["env"].update({result_env: "success"})),
+        ("wrong download", lambda d: d["jobs"][rid]["steps"][0].update(run=consumer.replace(stem + "-*", "*"))),
+        ("wrong revision", lambda d: d["jobs"][rid]["steps"][0].update(run=consumer.replace("$GITHUB_SHA", "stale"))),
+        ("continue error", lambda d: d["jobs"][rid]["steps"][0].update({"continue-on-error": True})),
+        ("shell no errexit", lambda d: d["jobs"][rid]["steps"][0].update(shell="bash {0}")),
     ]
+    if rid == "rid11":
+        mutations.extend([
+            ("missing mode", lambda d: d["jobs"][producer_id]["strategy"]["matrix"]["mode"].pop()),
+            ("literal mode", lambda d: d["jobs"][producer_id]["steps"][0]["env"].update(RID11_MODE="s1")),
+        ])
     for label, mutate in mutations:
         changed = copy.deepcopy(doc)
         mutate(changed)
-        _c("RID11 grouped refuses " + label, not routes(changed))
-    _c("RID11 grouped invocation alone is not a full native route", not _runner_routes(shell_commands(producer)[0]))
+        _c(f"{rid} grouped refuses {label}", not routes(changed))
+    _c(f"{rid} grouped invocation alone is not a full native route", not _runner_routes(shell_commands(producer)[0]))
+
+
+def _partitioned_native_census_self_test() -> None:
+    stem = "registry-installation-rid07"
+    argv = ["bash", ".github/scripts/run-rid-native-hosted.sh", "--suite", stem,
+            "--private-dir", "$RUNNER_TEMP/rid07-private", "--out", "$RUNNER_TEMP/rid07-summary.json",
+            "--partition", "$RID_PARTITION"]
+    job = {"strategy": {"fail-fast": False, "matrix": {"partition": ["conflict", "exact"]}}}
+    step = {"env": {"RID_PARTITION": "${{ matrix.partition }}"}, "run": " ".join(argv)}
+    _c("RID matrix: exact union is a native route", _partitioned_native_route("rid07", job, step, {}, argv) == stem)
+    _c("RID matrix: a literal partition cannot cover the suite",
+       _partitioned_native_route("rid07", job, {**step, "env": {"RID_PARTITION": "conflict"}}, {}, argv) is None)
+    _c("RID matrix: masked shard exit leaves the suite uncovered",
+       _partitioned_native_route("rid07", job, {**step, "run": step["run"] + " || true"}, {}, argv) is None)
+    job["strategy"]["matrix"]["partition"].remove("exact")
+    _c("RID matrix: missing partition leaves the suite uncovered",
+       _partitioned_native_route("rid07", job, step, {}, argv) is None)
 
 
 def self_test() -> int:
@@ -2949,7 +3017,9 @@ def self_test() -> int:
                f"разборщик: {parsed}")
 
         _native_census_self_test(tmp, _wf_body)
-        _rid11_grouped_census_self_test(tmp)
+        _partitioned_native_census_self_test()
+        for rid in ("rid11", "rid12"):
+            _rid_grouped_census_self_test(tmp, rid)
 
         # Ось 6д: тело шага с ИНОЙ оболочкой — не программа bash, и её строка,
         # похожая на команду прогонщика, прогоном не засчитывается. Близнец —

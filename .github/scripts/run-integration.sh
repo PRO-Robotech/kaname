@@ -642,6 +642,18 @@ pg_additional = [
     "TestResourceObjectAbsentExternalGeneration",
     "TestSelectorMoveRulesSQLPreservesUnselectedPaths",
     "TestStagedAccountCreateProtectedApplyAndGrant",
+    # Эти пробы не успели начаться в CI 46659710437. Измерили их в отдельном прогоне хвоста PG.
+    "TestAuthorityLifecycleMigrationRollbackRequiresAbsentHandoff",
+    "TestBindingStageFullSharedProgramMatchesActualMultiEmitterAndTTL",
+    "TestSevenCRUDReadinessRejectsEveryRemovedTriggerAndPrivateGrant",
+    "TestUserMetadataGen1SignedOperations",
+    "TestUserMetadataSignedProtectedOperationCommit",
+    "TestUserTokenIssueRPCEnrolledFullWriterCommitsAndRefusesFallback",
+    "TestUserTokenIssueRPCEnrolledGen1",
+    "TestUserUnblockClosedEnrollment",
+    "TestUserUnblockFullSignedEffectSQL",
+    "TestUserUnblockGen1Preparation",
+    "TestUserUnblockOwnerApplySources",
 ]
 # Переносим только завершённые TOP из c39 part5 / artifact14396800440.
 # Первичный go-test-partition-4.json SHA256:
@@ -952,8 +964,8 @@ parts = {
     2: (migration, "run", migration_filter, 1220),
     3: (ab, "run", pattern(ab_delegations), 1300),
     4: (ab, "skip", ab_union, 1150),
-    5: (pg, "run", pattern(pg_heavy), 1420),
-    6: (pg, "run", pattern(pg_expiry), 1470),
+    5: (pg, "run", pattern(pg_heavy), 1300),
+    6: (pg, "run", pattern(pg_expiry), 1250),
     7: (pg, "skip", pg_union, 1200),
     migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, 300),
     11: (pg, "run", pattern(pg_long_tail), 950),

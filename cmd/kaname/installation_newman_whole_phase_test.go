@@ -52,9 +52,34 @@ func rid09ReadNewmanBaseline(t *testing.T, f *installationNativeWorld, phase str
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 	defer cancel()
-	// Подготовка аккаунтов и штатный запуск могут оставить очередь сведения выдач.
-	ridAwaitNewmanMaterialization(t, ctx, f, "RID09 "+phase)
-	return rid09ReadNewmanProjectionContext(t, ctx, f)
+	// Перед AFTER-Positive сведение уже подтверждено у полного процесса в rid09Ready.
+	// В остальных фазах проверяем живой базовый запуск этой сессии.
+	if phase != "after-positive" {
+		history := f.session.History
+		require.NotEmpty(t, history, "RID09 baseline requires an owned base serve")
+		process := history[len(history)-1]
+		require.NotNil(t, process)
+		require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
+			return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
+		}), "fixture NOT_ACCEPTED: RID09 baseline requires current serve binding convergence")
+	}
+	// Пустая очередь не учитывает отдельный проход, уже начатый после коммита.
+	// Допускаем одну фазу Newman после двух одинаковых полных снимков.
+	var previous *rid09NewmanProjection
+	for {
+		ridAwaitNewmanMaterialization(t, ctx, f, "RID09 "+phase)
+		current := rid09ReadNewmanProjectionContext(t, ctx, f)
+		if previous != nil && reflect.DeepEqual(*previous, current) {
+			require.NoError(t, ctx.Err(), "aggregate RID09 baseline budget expired before success return")
+			return current
+		}
+		previous = &current
+		select {
+		case <-ctx.Done():
+			t.Fatal("fixture NOT_ACCEPTED: RID09 primary materialization did not stabilize before the Newman phase")
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // Каждый вызов владеет ОДНИМ замыканием в ОДНОМ существующем нативном мире. Вызывающий сохраняет

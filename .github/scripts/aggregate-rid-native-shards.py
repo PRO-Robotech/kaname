@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Проверка четырёх сводок RID11 по текущему дереву исходников."""
+"""Проверка полных сводок нативных групп RID11 и RID12 по текущему дереву."""
 import argparse
 import hashlib
 import importlib.util
@@ -14,22 +14,31 @@ import sys
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
-SUITE = "registry-installation-rid11"
-GROUPS = ("input", "identity", "proof-authority", "availability")
-WORLDS = dict(zip(GROUPS, (16, 16, 16, 14)))
-TEST_SECONDS = 1800
-OUTER_SECONDS = 1920
-PREDICATES = frozenset({
+RID11 = "registry-installation-rid11"
+RID12 = "registry-installation-rid12"
+RID11_WORLDS = {"input-s1": 8, "input-s2": 8, "identity-s1": 8, "identity-s2": 8,
+                "proof-authority-s1": 8, "proof-authority-s2": 8, "availability-s1": 6, "availability-s2": 8}
+RID12_WORLDS = {"shape": 14, "bounds": 8, "enum-catalog": 10}
+RID11_PREDICATES = frozenset({
     "every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair",
     "exact_exit_stage_field_pair_completedPairs;_no_bootstrap_I_fallback_or_self-provision",
     "each_fact-only_legal_twin_succeeds_and_converges;_missing_S1_A_before_writes",
     "real_structured_stdout_stderr_and_absence_of_raw_or_JSON-escaped_credential_key_token_values",
 })
+RID12_COMMON_PREDICATES = frozenset({
+    "unknown_field_each_empty_or_duplicate_axis_and17roles17types5subjects_rejected_before_all_writes",
+    "all17_lawful_catalog_types_and_roles_retained;_legal16/16/4_N_pairs",
+    "single-bad-field-only_repair_twins;_array_reorder_idempotence",
+})
+RID12_EXTRA_PREDICATES = {
+    "bounds": "absent_and_empty_GD_field_normal_full_seed_success_zero_GD",
+    "enum-catalog": "UNSPECIFIED_unknown_enum_iam_module_role_type_rejected_exact_fields",
+}
 TOP_KEYS = frozenset({
     "schemaVersion", "ok", "suite", "status", "sourceRevision", "sourceTree",
     "expectedIdentities", "artifactSHA256", "collectorSHA256", "producerSHA256",
     "runIdSHA256", "testDeadlineSeconds", "outerDeadlineSeconds", "nativeProcessScope",
-    "testElapsedMilliseconds", "testExitCode", "test", "phases", "counts", "cleanup", "rid11Group",
+    "testElapsedMilliseconds", "testExitCode", "test", "phases", "counts", "cleanup",
 })
 IDENTITY_KEYS = frozenset({"nodeSHA256", "runnerSHA256", "toolTreeSHA256", "collectionSHA256", "testExecutableSHA256"})
 CLEANUP_ZERO = ("processesRemaining", "forcedProcesses", "containersRemaining", "volumesRemaining", "fallbackContainers")
@@ -83,7 +92,9 @@ def read_regular(path, maximum=MAX_INPUT_BYTES):
 
 
 def load_contract(root, collection_path):
-    canonical = root / "tests/newman/collections/registry-installation-rid11.postman_collection.json"
+    suite = collection_path.name.removesuffix(".postman_collection.json")
+    need(suite in (RID11, RID12))
+    canonical = root / "tests/newman/collections" / f"{suite}.postman_collection.json"
     need(collection_path.resolve(strict=True) == canonical.resolve(strict=True))
     raw = read_regular(canonical, 16 * 1024 * 1024)
     collection = json.loads(raw, object_pairs_hook=unique_pairs)
@@ -91,11 +102,21 @@ def load_contract(root, collection_path):
     spec = importlib.util.spec_from_file_location("rid11_aggregate_collector", collector)
     impl = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(impl)
-    groups = impl.rid11_phase_groups(collection)
-    need(set(groups) == set(GROUPS))
-    hashes = {group: frozenset(digest(phase.encode()) for phase in groups[group]) for group in GROUPS}
-    need([len(hashes[group]) for group in GROUPS] == [32, 36, 32, 28])
-    need(len(set().union(*hashes.values())) == sum(map(len, hashes.values())) == 128)
+    if suite == RID11:
+        groups = impl.rid11_mode_phase_groups(collection)
+        worlds, deadlines, phase_count = RID11_WORLDS, (1200, 1320), 128
+        selectors = {group: dict(zip(("rid11Group", "rid11Mode"), group.rsplit("-", 1))) for group in worlds}
+        predicates = dict.fromkeys(worlds, RID11_PREDICATES)
+    else:
+        groups = impl.rid12_phase_groups(collection)
+        worlds, deadlines, phase_count = RID12_WORLDS, (2100, 2220), 65
+        selectors = {group: {"rid12Group": group} for group in worlds}
+        predicates = {group: RID12_COMMON_PREDICATES | ({RID12_EXTRA_PREDICATES[group]} if group in RID12_EXTRA_PREDICATES else set())
+                      for group in worlds}
+    need(set(groups) == set(worlds))
+    hashes = {group: frozenset(digest(phase.encode()) for phase in group_phases)
+              for group, group_phases in groups.items()}
+    need(len(set().union(*hashes.values())) == sum(map(len, hashes.values())) == phase_count)
     unique_requests = {}
     for folder in collection["item"]:
         phase = folder["name"].split(" — ", 1)[0]
@@ -105,6 +126,8 @@ def load_contract(root, collection_path):
         unique_requests[digest(phase.encode())] = len(names)
     need(set(unique_requests) == set().union(*hashes.values()))
     return {
+        "suite": suite, "worlds": worlds, "deadlines": deadlines, "phaseCount": phase_count,
+        "selectors": selectors, "predicates": predicates,
         "phaseHashes": hashes, "uniqueRequests": unique_requests,
         "collectionSHA256": digest(raw),
         "runnerSHA256": digest(read_regular(root / "tests/newman/scripts/run-rid-native.cjs")),
@@ -115,19 +138,23 @@ def load_contract(root, collection_path):
 
 def aggregate(receipts, revision, tree, contract):
     need(hex_value(revision, 40) and hex_value(tree, 40))
-    exact_keys(receipts, GROUPS)
+    suite, worlds = contract["suite"], contract["worlds"]
+    test_seconds, outer_seconds = contract["deadlines"]
+    exact_keys(receipts, worlds)
     common = None
     run_ids, reports, phase_ids = set(), set(), set()
     totals = {"phases": 0, "requests": 0, "assertions": 0}
     groups = []
     merged_phases = []
-    for group in GROUPS:
+    for group, world_count in worlds.items():
         raw = receipts[group]
         doc = decode(raw)
-        exact_keys(doc, TOP_KEYS)
+        selector = contract["selectors"][group]
+        exact_keys(doc, TOP_KEYS | selector.keys())
+        need(all(doc[key] == expected for key, expected in selector.items()))
         need(type(doc["schemaVersion"]) is int and doc["schemaVersion"] == 1)
-        need(doc["ok"] is True and doc["suite"] == SUITE and doc["status"] == "passed")
-        need(doc["rid11Group"] == group and doc["sourceRevision"] == revision and doc["sourceTree"] == tree)
+        need(doc["ok"] is True and doc["suite"] == suite and doc["status"] == "passed")
+        need(doc["sourceRevision"] == revision and doc["sourceTree"] == tree)
         for name in ("collectorSHA256", "producerSHA256"):
             need(hex_value(doc[name]) and doc[name] == contract[name])
         identities = doc["expectedIdentities"]
@@ -146,9 +173,9 @@ def aggregate(receipts, revision, tree, contract):
         run_id = doc["runIdSHA256"]
         need(hex_value(run_id) and run_id not in run_ids)
         run_ids.add(run_id)
-        for name, expected in (("testDeadlineSeconds", TEST_SECONDS), ("outerDeadlineSeconds", OUTER_SECONDS), ("testExitCode", 0)):
+        for name, expected in (("testDeadlineSeconds", test_seconds), ("outerDeadlineSeconds", outer_seconds), ("testExitCode", 0)):
             need(type(doc[name]) is int and doc[name] == expected)
-        need(integer(doc["testElapsedMilliseconds"], 1, OUTER_SECONDS * 1000))
+        need(integer(doc["testElapsedMilliseconds"], 1, outer_seconds * 1000))
         scope = doc["nativeProcessScope"]
         exact_keys(scope, ("memoryMaxBytes", "memorySwapMaxBytes", "unprivileged"))
         need(type(scope["memoryMaxBytes"]) is int and scope["memoryMaxBytes"] == 4294967296)
@@ -156,17 +183,18 @@ def aggregate(receipts, revision, tree, contract):
         verdict = doc["test"]
         exact_keys(verdict, ("ok", "passedTests", "skippedTests", "failedTests", "directPredicates"))
         need(verdict["ok"] is True)
-        for name, expected in (("passedTests", WORLDS[group] + 5), ("skippedTests", 0), ("failedTests", 0)):
+        expected_predicates = contract["predicates"][group]
+        for name, expected in (("passedTests", world_count + len(expected_predicates) + 1), ("skippedTests", 0), ("failedTests", 0)):
             need(type(verdict[name]) is int and verdict[name] == expected)
         predicates = verdict["directPredicates"]
-        need(type(predicates) is list and len(predicates) == 4 and all(type(item) is str for item in predicates))
-        need(set(predicates) == PREDICATES)
+        need(type(predicates) is list and len(predicates) == len(expected_predicates) and all(type(item) is str for item in predicates))
+        need(set(predicates) == expected_predicates)
         cleanup = doc["cleanup"]
         exact_keys(cleanup, (*CLEANUP_ZERO, "ok", "containers", "volumes"))
         need(cleanup["ok"] is True)
         need(all(type(cleanup[name]) is int and cleanup[name] == 0 for name in CLEANUP_ZERO))
         for name in ("containers", "volumes"):
-            need(type(cleanup[name]) is int and cleanup[name] == WORLDS[group])
+            need(type(cleanup[name]) is int and cleanup[name] == world_count)
         counts = doc["counts"]
         exact_keys(counts, ("phases", "requests", "assertions"))
         need(all(integer(value, 1) for value in counts.values()))
@@ -192,21 +220,23 @@ def aggregate(receipts, revision, tree, contract):
         for name in totals:
             totals[name] += actual_counts[name]
         merged_phases.extend(dict(phase) for phase in phases)
-        groups.append({"rid11Group": group, "receiptSHA256": digest(raw), "runIdSHA256": run_id,
+        groups.append({**selector, "receiptSHA256": digest(raw), "runIdSHA256": run_id,
                        "artifactSHA256": dict(artifacts), "testExecutableSHA256": identities["testExecutableSHA256"],
-                       "counts": dict(counts), "worlds": WORLDS[group], "passedTests": verdict["passedTests"],
+                       "counts": dict(counts), "worlds": world_count, "passedTests": verdict["passedTests"],
                        "testElapsedMilliseconds": doc["testElapsedMilliseconds"]})
-    need(len(phase_ids) == totals["phases"] == 128 and len(reports) == 128 and len(run_ids) == 4)
-    return {"schemaVersion": 1, "ok": True, "status": "passed", "suite": SUITE,
-            "sourceRevision": revision, "sourceTree": tree, "counts": totals, "worlds": 62,
+    need(len(phase_ids) == totals["phases"] == len(reports) == contract["phaseCount"] and len(run_ids) == len(worlds))
+    world_count = sum(worlds.values())
+    return {"schemaVersion": 1, "ok": True, "status": "passed", "suite": suite,
+            "sourceRevision": revision, "sourceTree": tree, "counts": totals, "worlds": world_count,
             "sharedIdentities": common, "collectorSHA256": contract["collectorSHA256"],
             "producerSHA256": contract["producerSHA256"], "groups": groups,
             "phases": sorted(merged_phases, key=lambda phase: phase["phaseSHA256"]),
-            "test": {"ok": True, "passedTests": sum(WORLDS.values()) + 5 * len(GROUPS),
-                     "skippedTests": 0, "failedTests": 0, "directPredicates": sorted(PREDICATES)},
-            "perGroupDeadlines": {"testSeconds": TEST_SECONDS, "outerSeconds": OUTER_SECONDS},
+            "test": {"ok": True, "passedTests": sum(group["passedTests"] for group in groups),
+                     "skippedTests": 0, "failedTests": 0,
+                     "directPredicates": sorted(set().union(*contract["predicates"].values()))},
+            "perGroupDeadlines": {"testSeconds": test_seconds, "outerSeconds": outer_seconds},
             "perGroupNativeProcessScope": {"memoryMaxBytes": 4294967296, "memorySwapMaxBytes": 0, "unprivileged": True},
-            "cleanup": {"ok": True, "containers": 62, "volumes": 62, **dict.fromkeys(CLEANUP_ZERO, 0)}}
+            "cleanup": {"ok": True, "containers": world_count, "volumes": world_count, **dict.fromkeys(CLEANUP_ZERO, 0)}}
 
 
 def checkout_identity(root, revision, tree):
@@ -217,16 +247,18 @@ def checkout_identity(root, revision, tree):
     need(not git("status", "--porcelain", "--untracked-files=all"))
 
 
-def input_receipts(input_dir):
+def input_receipts(input_dir, contract):
     need(input_dir.is_dir() and not input_dir.is_symlink())
-    folders = {SUITE + "-" + group for group in GROUPS}
+    suite, worlds = contract["suite"], contract["worlds"]
+    summary_name = suite.removeprefix("registry-installation-") + "-summary.json"
+    folders = {suite + "-" + group for group in worlds}
     need({item.name for item in input_dir.iterdir()} == folders)
     receipts = {}
-    for group in GROUPS:
-        folder = input_dir / (SUITE + "-" + group)
+    for group in worlds:
+        folder = input_dir / (suite + "-" + group)
         need(folder.is_dir() and not folder.is_symlink())
-        need({item.name for item in folder.iterdir()} == {"rid11-summary.json"})
-        receipts[group] = read_regular(folder / "rid11-summary.json")
+        need({item.name for item in folder.iterdir()} == {summary_name})
+        receipts[group] = read_regular(folder / summary_name)
     return receipts
 
 
@@ -236,7 +268,7 @@ class SafeParser(argparse.ArgumentParser):
 
 
 def main():
-    failure = {"schemaVersion": 1, "ok": False, "suite": SUITE, "status": "aggregate-evidence-rejected"}
+    failure = {"schemaVersion": 1, "ok": False, "status": "aggregate-evidence-rejected"}
     result = failure
     output = None
     try:
@@ -255,7 +287,8 @@ def main():
         output = candidate
         checkout_identity(ROOT, args.source_revision, args.source_tree)
         contract = load_contract(ROOT, args.collection)
-        result = aggregate(input_receipts(args.input_dir), args.source_revision, args.source_tree, contract)
+        failure["suite"] = contract["suite"]
+        result = aggregate(input_receipts(args.input_dir, contract), args.source_revision, args.source_tree, contract)
         checkout_identity(ROOT, args.source_revision, args.source_tree)
         need(load_contract(ROOT, args.collection) == contract)
     except Exception:

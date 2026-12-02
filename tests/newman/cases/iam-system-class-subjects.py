@@ -114,12 +114,25 @@ def _done_ok():
     ]
 
 
+def _create_operation(name, body, op_var, auth):
+    # Create checks grant authority before opsRepo.Create. A synchronous
+    # serialization abort in that check leaves no Operation to wait for.
+    return poll_request_until_status(
+        name, "POST", "/iam/v1/accessBindings",
+        [*assert_status(200), *save_from_response("j.id", op_var)],
+        auth=auth, body=body, retry_on=(409,), retry_cap=2,
+        retry_guard=("(() => { try { const j = pm.response.json(); "
+                     "return j.code === 10 && j.id === undefined && j.done === undefined && "
+                     "typeof j.message === 'string' && j.message.startsWith('binding decision retry exhausted:') && "
+                     "j.message.includes('(SQLSTATE 40001)'); } catch { return false; } })()"),
+    )
+
+
 def create_ok(name, body, id_var, auth="jwtAccountAdminA"):
     """Выдача заводится: 200 + Operation, опрос до done без error, id выдачи."""
     op_var = js_name(f"{id_var}OpId", where=f"iam-system-class-subjects/create_ok/{id_var}")
     return [
-        Step(name=name, method="POST", path="/iam/v1/accessBindings", body=body, auth=auth,
-             test_script=[*assert_status(200), *save_from_response("j.id", op_var)]),
+        _create_operation(name, body, op_var, auth),
         _poll(op_var, auth, f"{name}-poll", capture=id_var, extra=_done_ok()),
     ]
 
@@ -237,8 +250,7 @@ _case("SC05-DUPLICATE-CLASS", "SC-05: повтор класса в одной в
 
 _case("SC06-SECOND-ACTIVE-ALREADY-EXISTS", "SC-06: вторая такая же активная выдача → done с ALREADY_EXISTS", ["IDM", "NEG"], [
     *create_ok("sc06-first", _body([_klass("authenticated")]), "sc06AcbId"),
-    Step(name="sc06-second", method="POST", path="/iam/v1/accessBindings", body=_body([_klass("authenticated")]),
-         auth="jwtAccountAdminA", test_script=[*assert_status(200), *save_from_response("j.id", "sc06DupOpId")]),
+    _create_operation("sc06-second", _body([_klass("authenticated")]), "sc06DupOpId", "jwtAccountAdminA"),
     _poll("sc06DupOpId", "jwtAccountAdminA", "sc06-second-poll", extra=[
         "pm.test('done с error ALREADY_EXISTS (6)', () => { pm.expect(j.done).to.eql(true); pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6); });",
     ]),

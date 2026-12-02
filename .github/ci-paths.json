@@ -405,6 +405,7 @@
     "e2e-newman.yml:rid06",
     "e2e-newman.yml:rid11-shards",
     "e2e-newman.yml:rid11",
+    "e2e-newman.yml:rid12-shards",
     "e2e-newman.yml:rid12"
    ],
    "paths": [
@@ -634,7 +635,7 @@
     ".github/scripts/run-rid-native.py",
     ".github/scripts/run-rid-native-hosted.sh",
     ".github/scripts/stand-runner-bootstrap.sh",
-    ".github/scripts/aggregate-rid11-native.py",
+    ".github/scripts/aggregate-rid-native-shards.py",
     "go.mod",
     "go.sum"
    ],
@@ -644,6 +645,7 @@
    "id": "rid12-native",
    "why": "нативная проверка RID-12 с 65 публичными фазами",
    "jobs": [
+    "e2e-newman.yml:rid12-shards",
     "e2e-newman.yml:rid12"
    ],
    "paths": [
@@ -658,6 +660,7 @@
     ".github/scripts/run-rid-native.py",
     ".github/scripts/run-rid-native-hosted.sh",
     ".github/scripts/stand-runner-bootstrap.sh",
+    ".github/scripts/aggregate-rid-native-shards.py",
     "go.mod",
     "go.sum"
    ],

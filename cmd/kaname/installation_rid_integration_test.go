@@ -5,6 +5,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -287,10 +288,17 @@ func TestRID_10_MidRunFaultAndRetirement(t *testing.T) {
 func TestRID_11_InputAuthnAuthorityBackend(t *testing.T) {
 	cases := rid11Cases(false)
 	require.Len(t, cases, 31, "complete RID11 case census changed")
-	if group, present := os.LookupEnv("KANAME_RID11_CASE_GROUP"); present {
+	group, grouped := os.LookupEnv("KANAME_RID11_CASE_GROUP")
+	if grouped {
 		var err error
 		cases, err = rid11CasesInGroup(false, group)
 		require.NoError(t, err, "RID11 case group must be a declared nonempty ID")
+	}
+	if mode, selected := os.LookupEnv("KANAME_RID11_MODE"); selected {
+		require.True(t, grouped, "RID11 mode partitions a declared group")
+		require.Contains(t, []string{"S1", "S2"}, mode)
+		cases = slices.DeleteFunc(cases, func(c rid11Case) bool { return c.Mode != mode })
+		require.NotEmpty(t, cases, "RID11 mode must select at least one negative/lawful pair")
 	}
 	keys := make(map[string]bool, len(cases))
 	for _, c := range cases {
@@ -448,35 +456,55 @@ func TestRID_11_InputAuthnAuthorityBackend(t *testing.T) {
 			}
 		}})
 }
+
+// В каждой группе отрицательный сценарий и законный близнец одного поля идут вместе.
+// Порядок и полные имена вложенных тестов сохраняются в общей квитанции.
+var rid12CaseGroups = map[string][]string{
+	"shape":        {"unknown-field", "empty-roleIds", "duplicate-roleIds", "empty-targetTypes", "duplicate-targetTypes", "empty-subjectTypes", "duplicate-subjectTypes"},
+	"bounds":       {"roles17", "types17", "subjects5", "absent", "empty"},
+	"enum-catalog": {"subject-unspecified", "subject-unknown", "iam-role", "iam-type", "iam-module"},
+}
+
 func TestRID_12_ClosedShapeAndBounds(t *testing.T) {
-	var noGD, negative, twins []*rid12Proof
+	if os.Getenv("KANAME_RID_ACCEPTANCE") != "1" {
+		runInstallationRID(t)
+		return
+	}
+	group, grouped := os.LookupEnv("KANAME_RID12_CASE_GROUP")
+	if grouped {
+		require.Contains(t, rid12CaseGroups, group)
+	}
+	inputsByKind := make(map[string][]rid12NativeInput)
+	for _, kind := range []string{"no-GD", "negative", "lawful-twin"} {
+		inputs := rid12NativeInputs(t, kind) // разбираем все точные входы до первого PG
+		if grouped {
+			inputs = slices.DeleteFunc(inputs, func(in rid12NativeInput) bool {
+				return !slices.Contains(rid12CaseGroups[group], in.Name)
+			})
+		}
+		inputsByKind[kind] = inputs
+	}
+	if grouped {
+		require.Equal(t, len(rid12CaseGroups[group]), len(inputsByKind["no-GD"])+len(inputsByKind["negative"]))
+	}
+	proofsByKind := make(map[string][]*rid12Proof)
 	attempted := map[string]bool{}
 	ensure := func(t *testing.T, kind string) []*rid12Proof {
 		t.Helper()
-		var target *[]*rid12Proof
-		switch kind {
-		case "no-GD":
-			target = &noGD
-		case "negative":
-			target = &negative
-		case "lawful-twin":
-			target = &twins
-		default:
-			t.Fatal("unknown RID12 matrix kind")
-		}
+		inputs := inputsByKind[kind]
+		require.NotEmpty(t, inputs)
 		if !attempted[kind] {
 			attempted[kind] = true // до любого t.Fatal; без слепых повторов последующими предикатами
-			*target = rid12Matrix(t, kind, nil)
+			proofsByKind[kind] = rid12Matrix(t, kind, inputs, nil)
 		}
-		want := 15
-		if kind == "no-GD" {
-			want = 2
-		}
-		require.Len(t, *target, want, "earlier matrix failed; evidence reuse cannot allocate replacement PG worlds")
-		return *target
+		proofs := proofsByKind[kind]
+		require.Len(t, proofs, len(inputs), "earlier matrix failed; evidence reuse cannot allocate replacement PG worlds")
+		return proofs
 	}
-	runInstallationRID(t,
-		ridPredicate{name: "absent and empty GD field normal full seed success zero GD", run: func(t *testing.T) {
+	var predicates []ridPredicate
+	if !grouped || group == "bounds" {
+		predicates = append(predicates, ridPredicate{name: "absent and empty GD field normal full seed success zero GD", run: func(t *testing.T) {
+			require.Len(t, inputsByKind["no-GD"], 2)
 			for _, p := range ensure(t, "no-GD") {
 				require.True(t, p.NoGD)
 				require.False(t, p.Invalid)
@@ -488,11 +516,13 @@ func TestRID_12_ClosedShapeAndBounds(t *testing.T) {
 				require.NotEmpty(t, p.Census.ServiceAccounts)
 				require.NotEqual(t, p.Before.Delivery, p.After.Delivery)
 			}
-		}},
-		ridPredicate{name: "unknown field each empty or duplicate axis and17roles17types5subjects rejected before all writes", run: func(t *testing.T) {
-			rid12RequireNegative(t, ensure(t, "negative"))
-		}},
-		ridPredicate{name: "UNSPECIFIED unknown enum iam module role type rejected exact fields", run: func(t *testing.T) {
+		}})
+	}
+	predicates = append(predicates, ridPredicate{name: "unknown field each empty or duplicate axis and17roles17types5subjects rejected before all writes", run: func(t *testing.T) {
+		rid12RequireNegative(t, ensure(t, "negative"))
+	}})
+	if !grouped || group == "enum-catalog" {
+		predicates = append(predicates, ridPredicate{name: "UNSPECIFIED unknown enum iam module role type rejected exact fields", run: func(t *testing.T) {
 			proofs := ensure(t, "negative")
 			rid12RequireNegative(t, proofs)
 			found := map[string]bool{}
@@ -507,7 +537,13 @@ func TestRID_12_ClosedShapeAndBounds(t *testing.T) {
 				}
 			}
 			require.Len(t, found, 5)
-		}},
+		}})
+	}
+	boundaryCount, repeatCount := 0, 0
+	if !grouped || group == "bounds" {
+		boundaryCount, repeatCount = 3, 1
+	}
+	predicates = append(predicates,
 		ridPredicate{name: "all17 lawful catalog types and roles retained; legal16/16/4 N pairs", run: func(t *testing.T) {
 			proofs := ensure(t, "lawful-twin")
 			boundary := 0
@@ -528,11 +564,10 @@ func TestRID_12_ClosedShapeAndBounds(t *testing.T) {
 					require.Len(t, m.Seed.GrantDelegations[0].SubjectTypes, 4)
 				}
 			}
-			require.Equal(t, 3, boundary)
+			require.Equal(t, boundaryCount, boundary)
 		}},
 		ridPredicate{name: "single-bad-field-only repair twins; array reorder idempotence", run: func(t *testing.T) {
 			proofs := ensure(t, "lawful-twin")
-			require.Len(t, proofs, 15)
 			repeated := 0
 			for _, p := range proofs {
 				require.Equal(t, p.Input.LegalM2Digest, p.Input.M2Digest)
@@ -545,6 +580,7 @@ func TestRID_12_ClosedShapeAndBounds(t *testing.T) {
 					require.False(t, p.RepeatReturn.ErrorPresent)
 				}
 			}
-			require.Equal(t, 1, repeated, "one second full startup in the same boundary lawful world")
+			require.Equal(t, repeatCount, repeated, "one second full startup in the same boundary lawful world")
 		}})
+	runInstallationRID(t, predicates...)
 }

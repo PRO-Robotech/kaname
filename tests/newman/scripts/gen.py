@@ -1162,7 +1162,9 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
                               retry_on=(403, 404),
                               retry_predicate: Optional[str] = None,
                               body: Optional[Dict] = None,
-                              pre_script: Optional[List[str]] = None) -> Step:
+                              pre_script: Optional[List[str]] = None,
+                              retry_guard: Optional[str] = None,
+                              retry_cap: int = POLL_CAP) -> Step:
     """Reusable poll-for-propagation step for read-after-WRITE on a fresh resource.
 
     flat-RBAC is eventually-consistent on grant→access: an
@@ -1197,6 +1199,10 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
     b.id === id); })()". It must converge (the row is guaranteed to appear), so a
     real never-appears bug still fails at the cap — it is NOT masked.
 
+    retry_guard narrows retry_on to responses satisfying a JS expression. For
+    mutations, use it only for a documented abort before the server creates an
+    Operation or changes state. retry_cap bounds repeats for that endpoint.
+
     A per-step counter (`_poll200_<name>`) + first-entry flag (request-name-scoped)
     isolate this loop from the Operation-poll / gone-poll loops and from other
     poll-200 steps (no cross-case / cross-step bleed; same per-case reset discipline).
@@ -1213,6 +1219,9 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
     counter_var = f"_poll200_{safe}"
     started_var = f"_poll200_started_{safe}"
     retry_set = ",".join(str(c) for c in retry_on)
+    retry_code = f"[{retry_set}].includes(pm.response.code)"
+    if retry_guard is not None:
+        retry_code += f" && ({retry_guard})"
     return Step(
         name=name,
         method=method,
@@ -1230,11 +1239,13 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
         ],
         test_script=[
             f"const _p200c = parseInt(pm.environment.get({js_str(counter_var)}) || '0', 10);",
-            f"const _p200retryCode = [{retry_set}].includes(pm.response.code);",
+            f"const _p200retryCode = {retry_code};",
             (f"const _p200retryPred = (pm.response.code === {expect_code}) && ({retry_predicate});"
              if retry_predicate is not None else "const _p200retryPred = false;"),
-            f"if ((_p200retryCode || _p200retryPred) && _p200c < {POLL_CAP}) {{",
-            "  // access not yet visible at the authz gate (grant→FGA propagation window) — retry.",
+            f"if ((_p200retryCode || _p200retryPred) && _p200c < {retry_cap}) {{",
+            ("  // the response confirms the request is safe to repeat."
+             if retry_guard is not None
+             else "  // access not yet visible at the authz gate (grant→FGA propagation window) — retry."),
             f"  pm.environment.set({js_str(counter_var)}, String(_p200c + 1));",
             # Real inter-poll delay (~500ms) between retries (Koren #1). newman fires
             # setNextRequest before any setTimeout, so a busy-wait is the only way to

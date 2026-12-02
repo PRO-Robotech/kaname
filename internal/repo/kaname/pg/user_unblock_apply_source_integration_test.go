@@ -4,6 +4,7 @@
 package pg_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -131,6 +132,10 @@ func TestUserUnblockOwnerApplySources(t *testing.T) {
 		check(t, true, 0, "")
 	})
 	t.Run("published-full", func(t *testing.T) {
+		// Earlier protocol profiles must not consume the published profile's budget.
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		r.ctx = ctx
 		published, err := owner.BootstrapCatalogPublication(r.ctx, r.bundle, nil)
 		require.NoError(t, err)
 		check(t, true, published.Revision, published.Digest)

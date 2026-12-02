@@ -722,13 +722,13 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
         leaf = root + "/O_explicitly_grants_C2;_old_GD_revoked;_explicit_new_Create_restores_issuance/S2"
         extra = h.NATIVE_EXTRA_SECONDS.get(suite, 0)
         timeout_seconds = h.TEST_SECONDS + extra
-        self.assertEqual((timeout_seconds, h.OUTER_SECONDS + extra), (1800, 1920))
-        header = "panic: test timed out after 30m0s\n"
+        self.assertEqual((timeout_seconds, h.OUTER_SECONDS + extra), (1200, 1320))
+        header = "panic: test timed out after 20m0s\n"
         alarm = "testing.(*M).startAlarm.func1()\n"
         variants = (
             (leaf, header, alarm, "go-timeout", "configured-deadline-and-alarm"),
             (leaf, header, "synthetic-private-frame\n", "unknown", "timeout-without-alarm"),
-            (leaf, "panic: test timed out after 29m59s\n", alarm, "unknown", "ambiguous-output"),
+            (leaf, "panic: test timed out after 19m59s\n", alarm, "unknown", "ambiguous-output"),
             (leaf + "/synthetic-private-leaf", header, alarm, "unknown", "no-recognized-marker"),
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -745,6 +745,18 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                     if name == leaf:
                         self.assertEqual(result["firstFailureSite"], {"test": leaf, "status": "not-observed"})
                     self.assertNotIn("synthetic-private", json.dumps(result))
+
+    def test_native_partitions_cover_every_predicate_and_phase_once(self):
+        h = self.hosted
+        for suite, groups in h.NATIVE_PARTITIONS.items():
+            with self.subTest(suite=suite):
+                path = h.ROOT / "tests/newman/collections" / (suite + ".postman_collection.json")
+                collection = json.loads(path.read_bytes())
+                observed = [h.native_partition(suite, group, collection) for group in groups]
+                self.assertEqual(sum(len(predicates) for predicates, _ in observed), len(h.CASES[suite][1]))
+                self.assertEqual(sum(len(phases) for _, phases in observed), h.CASES[suite][2])
+                with self.assertRaises(h.Rejected):
+                    h.native_partition(suite, next(iter(groups)), {"item": collection["item"][1:]})
 
     def test_original_rid03_old_operation_parser_is_preserved(self):
         h = self.hosted
