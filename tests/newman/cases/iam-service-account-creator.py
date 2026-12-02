@@ -20,7 +20,11 @@ KEY_BODY = {"credentialKind": "CREDENTIAL_KIND_SECRET", "ttlSeconds": 3600}
 
 def mutation(name, method, path, body=None, auth=ADMIN, capture=None, first=False):
     """Захват ресурса только после успешного исхода операции."""
+    reset = ["pm.environment.unset('opId');"]
+    if capture:
+        reset.append(f"pm.environment.unset({js_str(capture[1])});")
     request = Step(name=name, method=method, path=path, body=body, auth=auth,
+                   pre_script=reset,
                    test_script=[*assert_status(200),
                                 "pm.test('operation id', () => pm.expect(pm.response.json().id).to.match(/^iop[a-z0-9-]+$/));",
                                 *save_from_response("j.id", "opId")])
@@ -36,7 +40,7 @@ def mutation(name, method, path, body=None, auth=ADMIN, capture=None, first=Fals
             f"  const value = pm.response.json().response.{field};",
             "  pm.expect(value).to.be.a('string').and.not.empty;",
             "});",
-            *save_from_response(f"!j.error && j.done && j.response && j.response.{field}", var),
+            *save_from_response(f"!j.error && j.done === true && j.response ? j.response.{field} : undefined", var),
         ])
     return [request, result]
 
