@@ -562,12 +562,16 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
     expected = [("IAM-ESC-E1", "create-escSa"),
                 ("IAM-ESC-E2", "create-escDelete"), ("IAM-ESC-E2", "grant-escTwinHold"),
                 ("IAM-ESC-E2", "create-escMutationTarget"), ("IAM-ESC-E3", "create-escRole"),
+                ("IAM-ESC-E3", "description-control-rya2"),
+                ("IAM-ESC-E4", "create-escGroup"), ("IAM-ESC-E4", "create-escEmptyGroup"),
                 ("IAM-ESC-E4", "create-escSa"), ("IAM-ESC-E4", "create-escSb")]
-    service_accounts = {
-        ("IAM-ESC-E1", "create-escSa"): ("escSa", "jwtAccountAdminA"),
-        ("IAM-ESC-E2", "create-escMutationTarget"): ("escMutationTarget", "jwtAccountAdminA"),
-        ("IAM-ESC-E4", "create-escSa"): ("escSa", "jwtAccountAdminA"),
-        ("IAM-ESC-E4", "create-escSb"): ("escSb", "jwtAccountAdminB"),
+    fixtures = {
+        ("IAM-ESC-E1", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
+        ("IAM-ESC-E2", "create-escMutationTarget"): ("escMutationTarget", "jwtAccountAdminA", "serviceAccountId"),
+        ("IAM-ESC-E4", "create-escGroup"): ("escGroup", "jwtAccountAdminAStepUp", "groupId"),
+        ("IAM-ESC-E4", "create-escEmptyGroup"): ("escEmptyGroup", "jwtAccountAdminAStepUp", "groupId"),
+        ("IAM-ESC-E4", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
+        ("IAM-ESC-E4", "create-escSb"): ("escSb", "jwtAccountAdminB", "serviceAccountId"),
     }
     redirects = []
     for case in fixture.CASES:
@@ -580,14 +584,25 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                 assert len(target) == 1
                 redirect = (case.id, target[0])
                 redirects.append(redirect)
-                if redirect in service_accounts:
-                    resource, auth = service_accounts[redirect]
+                if redirect in fixtures:
+                    resource, auth, id_field = fixtures[redirect]
                     op_var = resource + "CreateOpId"
                     assert f"/operations/{{{{{op_var}}}}}" in item["request"]["url"]["raw"]
                     assert f"pm.environment.get({gen.js_str(auth)})" in _script(item, "prerequest")
                     create_pre = _script(items[target[0]], "prerequest")
                     assert f"pm.environment.unset({gen.js_str(resource)})" in create_pre
-                    assert "j.response.id === serviceAccountId" in script
+                    assert f"j.metadata[{gen.js_str(id_field)}]" in script
+                    assert "j.response.id === committedId" in script
+                if redirect == ("IAM-ESC-E2", "grant-escTwinHold"):
+                    submission = _script(items[target[0]], "test")
+                    assert "conflicting concurrent change, retry the request" in submission
+                    assert "_p200c < 1 && !pm.environment.get('escTwinHoldOpIdUnapplied')" in submission
+                    assert "const retired = pm.environment.get('escTwinHoldOpIdUnapplied');" in script
+                    assert "/operations/{{escTwinHoldOpId}}" in item["request"]["url"]["raw"]
+                if redirect == ("IAM-ESC-E3", "description-control-rya2"):
+                    submission = _script(items[target[0]], "test")
+                    assert "[403,404].includes(pm.response.code) && _arc < 15" in submission
+                    assert "/operations/{{description_controlOpId}}" in item["request"]["url"]["raw"]
     assert redirects == expected
     case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E3")
     refusal = _script(_items(case)["rules-refusal"], "test")

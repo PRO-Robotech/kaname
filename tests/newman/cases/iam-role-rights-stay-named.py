@@ -27,8 +27,11 @@ def done():
 
 def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
              retry_unapplied=False, retry_binding=False):
-    tests = [*assert_status(200), *save_from_response("j.id", "opId")]
-    pre = ["pm.environment.unset('opId');"]
+    shared_retry = retry_unapplied and retry_binding
+    operation = f"{capture or name.replace('-', '_')}OpId" if retry_unapplied else "opId"
+    retry_var = operation + "Unapplied" if shared_retry else None
+    tests = [*assert_status(200), *save_from_response("j.id", operation)]
+    pre = [f"pm.environment.unset({js_str(operation)});"]
     if retry_unapplied or name == "empty-group-control":
         tests.insert(1, "if (pm.response.code !== 200) return;")
     if name == "empty-group-control":
@@ -54,13 +57,18 @@ def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
             "}",
         ]
     if retry_binding:
-        request = retry_binding_create_before_operation(name, body, auth, tests, pre)
-    followup = [assert_op_success(retry_unapplied_to=name)] if retry_unapplied else done()
+        request = retry_binding_create_before_operation(
+            name, body, auth, tests, pre,
+            retry_cap=1 if shared_retry else 2, retry_once_var=retry_var,
+        )
+    followup = [assert_op_success(op_var=operation, retry_unapplied_to=request.name,
+                                  retry_once_var=retry_var)] if retry_unapplied else done()
     steps = [request, *followup]
     if capture:
         # Фиксируем только после успешного завершения, из завершённой операции.
-        steps[-1].test_script.extend(save_from_response(
-            "j.done === true && !j.error && j.response && j.response.id" if retry_unapplied else "j.response && j.response.id", capture))
+        if retry_unapplied:
+            steps[-1].test_script.append("if (!(j.done === true && j.response && !j.error)) return;")
+        steps[-1].test_script.extend(save_from_response("j.response && j.response.id", capture))
     return steps
 
 
@@ -100,8 +108,8 @@ def empty():
             "});"])]
 
 
-def sa(key, account="A"):
-    """Use a service account only after its own successful Create Operation."""
+def _create_fixture(key, path, body, auth, *, id_field, id_prefix, resource):
+    """Capture a fixture only from its own successful Create Operation."""
     create_name = "create-" + key
     operation = key + "CreateOpId"
     retired = operation + "Unapplied"
@@ -112,16 +120,16 @@ def sa(key, account="A"):
                                    retry_once_var=retired)
     completion.test_script += [
         "if (!(j.done === true && j.response && !j.error)) return;",
-        "const serviceAccountId = j.metadata && j.metadata.serviceAccountId;",
-        "const committed = typeof serviceAccountId === 'string' && /^sva[a-z0-9]+$/.test(serviceAccountId) &&",
-        "  j.response.id === serviceAccountId;",
-        "pm.test('created service account matches the Operation metadata', () => pm.expect(committed).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(key)}, serviceAccountId);",
+        f"const committedId = j.metadata && j.metadata[{js_str(id_field)}];",
+        f"const prefix = {js_str(id_prefix)};",
+        "const committed = typeof committedId === 'string' && committedId.startsWith(prefix) &&",
+        "  /^[a-z0-9]+$/.test(committedId.slice(prefix.length)) && j.response.id === committedId;",
+        f"pm.test({js_str(f'created {resource} matches the Operation metadata')}, "
+        "() => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(key)}, committedId);",
     ]
     return [
-        Step(name=create_name, method="POST", path="/iam/v1/serviceAccounts",
-             body={"name": key.lower() + "-{{runId}}", "accountId": var("account" + account + "Id")},
-             auth="jwtAccountAdmin" + account,
+        Step(name=create_name, method="POST", path=path, body=body, auth=auth,
              pre_script=[f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
                          f"pm.environment.unset({pending});",
                          f"pm.environment.unset({js_str(operation)});",
@@ -130,6 +138,12 @@ def sa(key, account="A"):
                           *assert_operation_envelope(), *save_from_response(operation_id, operation)]),
         completion,
     ]
+
+
+def sa(key, account="A"):
+    return _create_fixture(key, "/iam/v1/serviceAccounts", {
+        "name": key.lower() + "-{{runId}}", "accountId": var("account" + account + "Id"),
+    }, "jwtAccountAdmin" + account, id_field="serviceAccountId", id_prefix="sva", resource="service account")
 
 
 def denied(saved=None, same=None):
@@ -191,7 +205,7 @@ case(2, "delete-only and update/delete twin", [
     check("update", False, "delete-does-not-update"), check("delete", True, "delete-is-allowed"),
     *remove("/iam/v1/accessBindings", "escHold"),
     *role("escBoth", "registry", "registries", ["update", "delete"]),
-    *grant("escTwinHold", "escBoth", retry_unapplied=True),
+    *grant("escTwinHold", "escBoth", retry_binding=True, retry_unapplied=True),
     check("update", True, "twin-can-update"),
     *remove("/iam/v1/accessBindings", "escTwinHold"),
     *remove("/iam/v1/roles", "escBoth"), *remove("/iam/v1/roles", "escDelete"),
@@ -241,7 +255,8 @@ case(3, "role editing has no grant authority; refusal privacy", [
          auth=HUMAN, test_script=denied(saved="escT0")),
     *grant("escEditHold", "escRoleEdit", account=True, retry_binding=True),
     *mutation("description-control", "/iam/v1/roles/{{escRole}}",
-              {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN, method="PATCH"),
+              {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN,
+              method="PATCH", retry_unapplied=True),
     Step(name="rules-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(same="escT0")),
     *mutation("admin-rules-twin", "/iam/v1/roles/{{escRole}}", ur, method="PATCH"),
@@ -250,8 +265,9 @@ case(3, "role editing has no grant authority; refusal privacy", [
 
 
 def group(key):
-    return mutation("create-" + key, "/iam/v1/groups", {
-        "accountId": var("accountAId"), "name": key.lower() + "-{{runId}}"}, capture=key)
+    return _create_fixture(key, "/iam/v1/groups", {
+        "accountId": var("accountAId"), "name": key.lower() + "-{{runId}}",
+    }, OWNER, id_field="groupId", id_prefix="grp", resource="group")
 
 
 def am(group_id, member_id):
