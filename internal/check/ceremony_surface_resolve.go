@@ -30,6 +30,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"path"
 	"reflect"
 	"sort"
@@ -85,6 +86,19 @@ func newResolveIndex() *resolveIndex {
 		owners:      map[*types.Var]string{},
 		addrTaken:   map[*types.Var]bool{},
 	}
+}
+
+func (ix *resolveIndex) merge(src *resolveIndex) {
+	// Записи и вызовы могут приходить из разных пакетов. Сохраняем их
+	// в порядке обхода и не дописываем в переиспользуемые срезы пакетов.
+	mergeLookups(ix.varWrites, src.varWrites)
+	mergeLookups(ix.fieldWrites, src.fieldWrites)
+	mergeLookups(ix.calls, src.calls)
+	maps.Copy(ix.returns, src.returns)
+	maps.Copy(ix.params, src.params)
+	maps.Copy(ix.tags, src.tags)
+	maps.Copy(ix.owners, src.owners)
+	maps.Copy(ix.addrTaken, src.addrTaken)
 }
 
 func (ix *resolveIndex) write(sp *surfaceSrcPkg, lhs ast.Expr, src valueSrc) {
