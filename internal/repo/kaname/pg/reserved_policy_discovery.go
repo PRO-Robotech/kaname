@@ -20,6 +20,7 @@ type reservedPolicyDiscovery struct {
 }
 
 const reservedPolicyEnterSignature = "kaname.authority_policy_reserved_enter_v1(jsonb,text,text,text,text,jsonb)"
+const fullPolicyEnterSignature = "kaname.authority_protocol_enter_full_v3(text,text[],jsonb,text,text,text,text,text,jsonb)"
 
 func policyPopulationChanged(err error) bool {
 	return policyFenceSerializationSource(err) == "full-policy-population-changed"
@@ -47,7 +48,30 @@ func (p *GrantPolicyWriters) reservePolicyDiscovery(ctx context.Context, conn *p
 	if !available {
 		return nil, nil
 	}
+	return acquireReservedPolicyDiscovery(ctx, conn)
+}
 
+func (p *GrantPolicyWriters) reserveResourcePolicyDiscovery(ctx context.Context, conn *pgxpool.Conn) (*reservedPolicyDiscovery, error) {
+	if !p.repo.fullContractMatches(p.bundle) {
+		return nil, nil
+	}
+	// Resource writers already hold the public FULL entry grant. Require its
+	// resource-aware consumer before taking a session lock on that backend.
+	var available bool
+	const capability = `SELECT EXISTS (SELECT FROM pg_catalog.pg_proc p
+		WHERE p.oid=pg_catalog.to_regprocedure($1)::oid
+		AND pg_catalog.has_function_privilege(pg_catalog.to_regprocedure($2)::oid,'EXECUTE')
+		AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=$3)`
+	if err := conn.QueryRow(ctx, capability, resourcePolicyReservedConsumerSignature, fullPolicyEnterSignature, resourcePolicyReservedEnterDigest).Scan(&available); err != nil {
+		return nil, err
+	}
+	if !available {
+		return nil, nil
+	}
+	return acquireReservedPolicyDiscovery(ctx, conn)
+}
+
+func acquireReservedPolicyDiscovery(ctx context.Context, conn *pgxpool.Conn) (*reservedPolicyDiscovery, error) {
 	// Wait outside a transaction so RR takes the snapshot after the previous
 	// holder commits. Signed writers use this same root as their first lock.
 	reserved := &reservedPolicyDiscovery{conn: conn}
@@ -55,6 +79,14 @@ func (p *GrantPolicyWriters) reservePolicyDiscovery(ctx context.Context, conn *p
 		return reserved, fmt.Errorf("reserve policy discovery: %w", err)
 	}
 	return reserved, nil
+}
+
+func releasePolicyDiscoveryLease(ctx context.Context, conn *pgxpool.Conn, reserved *reservedPolicyDiscovery) {
+	if reserved != nil {
+		reserved.close(ctx)
+		return
+	}
+	conn.Release()
 }
 
 func (r *reservedPolicyDiscovery) close(ctx context.Context) {

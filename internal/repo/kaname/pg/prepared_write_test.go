@@ -65,21 +65,33 @@ func TestPreparedAttemptsRestageAfterKnownCommitAbort(t *testing.T) {
 }
 
 func TestPreparedWithdrawalSnapshotRetryUsesPreviousFailure(t *testing.T) {
-	previous := []error{
-		&pgconn.PgError{Code: "40001", Message: "binding stage changed"},
-		&pgconn.PgError{Code: "40001", Message: "other serialization failure"},
+	for _, tc := range []struct {
+		message    string
+		population bool
+	}{
+		{"binding stage changed", false},
+		{"full policy population changed", true},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			previous := []error{
+				&pgconn.PgError{Code: "40001", Message: tc.message},
+				&pgconn.PgError{Code: "40001", Message: "other serialization failure"},
+			}
+			var withdrawals, populations []bool
+			err := executePreparedAttempts(t.Context(), func(ctx context.Context) (*preparedControlTx, error) {
+				attempt := len(withdrawals)
+				withdrawals = append(withdrawals, preparedWithdrawalSnapshotRetry(ctx))
+				populations = append(populations, preparedPolicyPopulationRetry(ctx))
+				if attempt < len(previous) {
+					return nil, previous[attempt]
+				}
+				return &preparedControlTx{commit: func() error { return nil }}, nil
+			}, func(context.Context, *preparedControlTx) error { return nil })
+			require.NoError(t, err)
+			require.Equal(t, []bool{false, true, false}, withdrawals)
+			require.Equal(t, []bool{false, tc.population, false}, populations)
+		})
 	}
-	var reservations []bool
-	err := executePreparedAttempts(t.Context(), func(ctx context.Context) (*preparedControlTx, error) {
-		attempt := len(reservations)
-		reservations = append(reservations, preparedWithdrawalSnapshotRetry(ctx))
-		if attempt < len(previous) {
-			return nil, previous[attempt]
-		}
-		return &preparedControlTx{commit: func() error { return nil }}, nil
-	}, func(context.Context, *preparedControlTx) error { return nil })
-	require.NoError(t, err)
-	require.Equal(t, []bool{false, true, false}, reservations)
 }
 
 func TestPreparedAttemptsRejectUnknownCommitAndFailedCleanup(t *testing.T) {

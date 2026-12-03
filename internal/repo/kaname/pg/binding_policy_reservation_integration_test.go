@@ -50,6 +50,7 @@ type bindingReservationObservation struct {
 type bindingReservationTrace struct {
 	mu              sync.Mutex
 	observed        bindingReservationObservation
+	reservedEntry   string
 	commitSource    func(context.Context) error
 	reservationHeld func(context.Context, uint32) (bool, error)
 }
@@ -92,7 +93,7 @@ func (tr *bindingReservationTrace) TraceQueryEnd(ctx context.Context, c *pgx.Con
 	case strings.Contains(sql, "pg_catalog.pg_advisory_lock(1262569283,0)") && q.Err == nil:
 		o.reservationPID = pid
 		o.reservationOutsideTx = c.PgConn().TxStatus() == 'I'
-	case strings.Contains(sql, "kaname.authority_policy_reserved_enter_v1("):
+	case o.reservationPID != 0 && strings.Contains(sql, tr.reservedEntry):
 		o.err = q.Err
 		if q.Err == nil {
 			o.reservedEntryPID = pid
@@ -124,9 +125,15 @@ func observePolicyCensusRetry(t *testing.T, r protocolRig, otherOwner string, ot
 
 func observePolicyCensusRetryWithSource(t *testing.T, r protocolRig, commitSource func(context.Context) error) (*kanamepg.Repository, *bindingReservationTrace) {
 	t.Helper()
+	return observePolicyCensusRetryWithEntry(t, r, "kaname.authority_policy_reserved_enter_v1(", commitSource)
+}
+
+func observePolicyCensusRetryWithEntry(t *testing.T, r protocolRig, reservedEntry string, commitSource func(context.Context) error) (*kanamepg.Repository, *bindingReservationTrace) {
+	t.Helper()
 	ctx := r.ctx
 	tracer := &bindingReservationTrace{
-		commitSource: commitSource,
+		reservedEntry: reservedEntry,
+		commitSource:  commitSource,
 		reservationHeld: func(ctx context.Context, pid uint32) (bool, error) {
 			var held bool
 			err := r.admin.QueryRow(ctx, `SELECT EXISTS (

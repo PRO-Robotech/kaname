@@ -19,10 +19,15 @@ import (
 type preparedSingleEntryKey struct{}
 type preparedReadBudgetKey struct{}
 type preparedWithdrawalSnapshotRetryKey struct{}
+type preparedPolicyPopulationRetryKey struct{}
 
 func preparedWithdrawalSnapshotRetry(ctx context.Context) bool {
 	retry, _ := ctx.Value(preparedWithdrawalSnapshotRetryKey{}).(bool)
 	return retry
+}
+
+func preparedPolicyPopulationRetry(ctx context.Context) bool {
+	return ctx.Value(preparedPolicyPopulationRetryKey{}) == true
 }
 
 func preparedAdministrativeReadBudget(ctx context.Context) *relverdict.AdministrativeReadBudget {
@@ -139,6 +144,9 @@ func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(c
 			return err
 		}
 		attemptCtx := preparedCtx
+		if policyPopulationChanged(last) {
+			attemptCtx = context.WithValue(attemptCtx, preparedPolicyPopulationRetryKey{}, true)
+		}
 		if withdrawalSnapshotChanged(last) {
 			attemptCtx = context.WithValue(attemptCtx, preparedWithdrawalSnapshotRetryKey{}, true)
 		}

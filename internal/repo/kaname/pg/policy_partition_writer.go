@@ -20,17 +20,21 @@ import (
 // Внешний API writer владеет lease до Commit/Rollback, включая ошибки Commit.
 type policyLeaseTx struct {
 	pgx.Tx
-	conn *pgxpool.Conn
-	once sync.Once
+	conn     *pgxpool.Conn
+	reserved *reservedPolicyDiscovery
+	once     sync.Once
 }
 
 func (t *policyLeaseTx) Commit(ctx context.Context) error {
-	defer t.once.Do(t.conn.Release)
+	defer t.release(ctx)
 	return t.Tx.Commit(ctx)
 }
 func (t *policyLeaseTx) Rollback(ctx context.Context) error {
-	defer t.once.Do(t.conn.Release)
+	defer t.release(ctx)
 	return t.Tx.Rollback(ctx)
+}
+func (t *policyLeaseTx) release(ctx context.Context) {
+	t.once.Do(func() { releasePolicyDiscoveryLease(ctx, t.conn, t.reserved) })
 }
 func policyRollback(ctx context.Context, tx pgx.Tx) error {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

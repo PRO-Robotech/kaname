@@ -11,6 +11,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
@@ -18,7 +19,8 @@ import (
 )
 
 func TestFullPolicyDiscoveryReservationOrdersWaitingWriter(t *testing.T) {
-	stage, previous := historicalMigrationStage(t, "_authority_policy_discovery_reservation.sql")
+	stage, previous := historicalMigrationStage(t, "_authority_resource_policy_discovery_reservation.sql")
+	_, withoutReservation := historicalMigrationStage(t, "_authority_policy_discovery_reservation.sql")
 	r := writerProtocolRig(t, stage)
 	full, _ := fullContractActivate(t, r)
 	seat, name, _ := roleActorFiniteLogin(t, r)
@@ -29,32 +31,84 @@ func TestFullPolicyDiscoveryReservationOrdersWaitingWriter(t *testing.T) {
 	require.NoError(t, err)
 	_, err = r.admin.Exec(r.ctx, `SELECT kaname.authority_metadata_user_install_v1($1::regrole,$2::regrole,true)`, r.role, name)
 	require.NoError(t, err)
-	assertUserMetadataReady := func() {
+	err = pgx.BeginTxFunc(r.ctx, r.admin, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.ctx, `SELECT kaname.authority_protocol_drain()`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.ctx, `SELECT kaname.authority_sa_create_install_v1($1::regrole,$2::regrole)`, r.role, name)
+		return err
+	})
+	require.NoError(t, err)
+	assertWritersReady := func() {
 		t.Helper()
 		writer, err := roles.InstalledUserAccessLabels(r.ctx)
 		require.NoError(t, err)
 		require.NotNil(t, writer)
+		creation, err := roles.InstalledServiceAccountCreation(r.ctx)
+		require.NoError(t, err)
+		require.NotNil(t, creation)
 		var installer bool
 		require.NoError(t, seat.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,
 			'kaname.authority_metadata_user_install_v1(regrole,regrole,boolean)','EXECUTE')`).Scan(&installer))
 		require.False(t, installer)
 	}
-	assertUserMetadataReady()
+	assertWritersReady()
+	type reservationPort struct {
+		oid uint32
+		acl []string
+	}
+	ports := func() []reservationPort {
+		t.Helper()
+		signatures := []string{
+			"kaname.authority_policy_reserved_enter_v1(jsonb,text,text,text,text,jsonb)",
+			"kaname.authority_protocol_enter_full_v3(text,text[],jsonb,text,text,text,text,text,jsonb)",
+		}
+		current := make([]reservationPort, len(signatures))
+		for i, signature := range signatures {
+			require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT oid,proacl::text[] FROM pg_catalog.pg_proc
+				WHERE oid=pg_catalog.to_regprocedure($1)`, signature).Scan(&current[i].oid, &current[i].acl))
+		}
+		return current
+	}
+	fresh := ports()
 	provider := historicalMigrationProvider(t, r, stage)
 	_, err = provider.DownTo(r.ctx, previous)
 	require.NoError(t, err)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
-	assertUserMetadataReady()
+	assertWritersReady()
+	require.Equal(t, fresh, ports())
+	_, err = provider.DownTo(r.ctx, withoutReservation)
+	require.NoError(t, err)
+	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
+	assertWritersReady()
+	_, err = provider.UpTo(r.ctx, previous)
+	require.NoError(t, err)
+	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
+	assertWritersReady()
+	upgraded := ports()
 	_, err = provider.UpTo(r.ctx, stage.version)
 	require.NoError(t, err)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
-	assertUserMetadataReady()
+	assertWritersReady()
+	require.Equal(t, upgraded, ports())
 
-	for _, kind := range []string{"binding", "identity", "delegation"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, route := range []struct {
+		name, kind, account string
+	}{
+		{name: "binding", kind: "binding"},
+		{name: "identity", kind: "identity"},
+		{name: "delegation", kind: "delegation"},
+		{name: "resource-user", kind: "resource"},
+		{name: "resource-service-account", kind: "resource", account: r.a},
+	} {
+		t.Run(route.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 			defer cancel()
-			conn, err := r.runtime.Acquire(ctx)
+			pool := r.runtime
+			if route.kind == "resource" {
+				pool = seat
+			}
+			conn, err := pool.Acquire(ctx)
 			require.NoError(t, err)
 			reserved := true
 			defer func() {
@@ -70,7 +124,7 @@ func TestFullPolicyDiscoveryReservationOrdersWaitingWriter(t *testing.T) {
 			require.NoError(t, err)
 			holder := conn.Conn().PgConn().PID()
 
-			group := domain.Group{ID: domain.GroupID(ids.NewID(domain.PrefixGroup)), AccountID: domain.AccountID(r.b), Name: domain.GroupName("queued-" + kind)}
+			group := domain.Group{ID: domain.GroupID(ids.NewID(domain.PrefixGroup)), AccountID: domain.AccountID(r.b), Name: domain.GroupName("queued-" + route.name)}
 			written := make(chan error, 1)
 			go func() {
 				writer, err := full.ParticipantAuthorityWriter(ctx, r.intent(r.b))
@@ -108,9 +162,27 @@ func TestFullPolicyDiscoveryReservationOrdersWaitingWriter(t *testing.T) {
 			lifecycleRollback(t, writer)
 			identity := r.bundle.Identity()
 			var enteredAt time.Time
-			require.NoError(t, writer.QueryRow(ctx, `SELECT kaname.authority_policy_reserved_enter_v1(
-				'[]'::jsonb,$1::text,$2::text,$3::text,$4::text,$5::jsonb)`, kind,
-				identity.ModelID, identity.CatalogID, identity.ProjectorVersion, population).Scan(&enteredAt))
+			if route.kind == "resource" {
+				refs := []kaname.AuthorityOwnerRef{}
+				if route.account != "" {
+					refs = append(refs, kaname.AuthorityOwnerRef{Kind: "account", ID: route.account})
+				}
+				owners, err := json.Marshal(refs)
+				require.NoError(t, err)
+				require.NoError(t, writer.QueryRow(ctx, `SELECT kaname.authority_protocol_enter_full_v3(
+					'global',ARRAY[]::text[],$1::jsonb,'resource',$2,$3,$4,'decision',$5::jsonb)`,
+					owners, identity.ModelID, identity.CatalogID, identity.ProjectorVersion, population).Scan(&enteredAt))
+				var matches bool
+				require.NoError(t, writer.QueryRow(ctx, `WITH proof AS MATERIALIZED
+					(SELECT kaname.authority_protocol_attestation() AS j)
+					SELECT j @> '{"kind":"resource","purpose":"decision","mode":"global","writer_contract":2,
+						"consumer_profile":"full","consumer_abi":2}'::jsonb FROM proof`).Scan(&matches))
+				require.True(t, matches)
+			} else {
+				require.NoError(t, writer.QueryRow(ctx, `SELECT kaname.authority_policy_reserved_enter_v1(
+					'[]'::jsonb,$1::text,$2::text,$3::text,$4::text,$5::jsonb)`, route.kind,
+					identity.ModelID, identity.CatalogID, identity.ProjectorVersion, population).Scan(&enteredAt))
+			}
 			var released bool
 			require.NoError(t, writer.QueryRow(ctx, `SELECT pg_catalog.pg_advisory_unlock(1262569283,0)`).Scan(&released))
 			require.True(t, released)
