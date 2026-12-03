@@ -5,6 +5,7 @@ package pg
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,22 @@ import (
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
+
+func TestBindingCreateSerializationSourceIsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		stage, state, message, want string
+	}{
+		{"hold-authority", "40001", "policy source footprint changed", "policy-footprint-changed"},
+		{"recheck-authority", "40001", "full policy population changed", "full-policy-population-changed"},
+		{"hold-authority", "40001", "policy guard missing", "policy-guard-missing"},
+		{"hold-authority", "40001", "full policy population changed: private data", ""},
+		{"hold-authority", "40P01", "full policy population changed", ""},
+		{"preflight-write", "40001", "full policy population changed", ""},
+	} {
+		err := fmt.Errorf("driver context: %w", &pgconn.PgError{Code: tc.state, Message: tc.message, Detail: "private detail"})
+		require.Equal(t, tc.want, bindingCreateSerializationSource(tc.stage, err), "%s / %s / %q", tc.stage, tc.state, tc.message)
+	}
+}
 
 func TestBindingCreateRetryRequiresConfirmedRollback(t *testing.T) {
 	conflict := &pgconn.PgError{Code: "40001", Message: "full policy population changed"}

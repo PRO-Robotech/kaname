@@ -315,8 +315,20 @@ func bindingCreateAdmissionRoute(body []ast.Stmt) bool {
 	full, ok := gen1.Else.(*ast.IfStmt)
 	if !ok || !bindingCreateEqual(full.Cond, bindingCreateExpr("u.decisions != nil")) ||
 		!bindingCreateExact(full.Body.List, `
-			id, err := u.checkBindingDecision(ctx, b)
-			if err != nil { return nil, err }
+			admissionCtx := ctx
+			var failure *kanamerepo.BindingCreateFailure
+			if u.logger != nil && len(b.AccessLabels) == 0 {
+				admissionCtx, failure = kanamerepo.WithBindingCreateFailure(ctx)
+			}
+			id, err := u.checkBindingDecision(admissionCtx, b)
+			if err != nil {
+				if failure != nil && failure.Stage != "" && status.Code(err) == codes.Aborted {
+					u.logger.WarnContext(ctx, "access_binding create admission aborted",
+						"stage", failure.Stage, "class", failure.Class, "sqlstate", failure.SQLState,
+						"serialization_source", failure.SerializationSource)
+				}
+				return nil, err
+			}
 			b.DelegationID = id
 		`) {
 		return false

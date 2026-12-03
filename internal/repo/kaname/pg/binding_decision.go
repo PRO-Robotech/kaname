@@ -112,6 +112,29 @@ func runBindingDecisionAttempts(ctx context.Context, confirmCreateRollback bool,
 	}
 	return fmt.Errorf("binding decision retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
 }
+
+func bindingCreateSerializationSource(stage string, err error) string {
+	if stage != "hold-authority" && stage != "recheck-authority" {
+		return ""
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
+		return ""
+	}
+	// Match only the fixed errors raised by the policy fence. The diagnostic
+	// carries labels independent of PostgreSQL messages, detail and arguments.
+	switch pgErr.Message {
+	case "policy guard missing":
+		return "policy-guard-missing"
+	case "policy source footprint changed":
+		return "policy-footprint-changed"
+	case "full policy population changed":
+		return "full-policy-population-changed"
+	default:
+		return ""
+	}
+}
+
 func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor domain.Subject, proposed domain.AccessBinding, create bool,
 	captured *domain.GrantDelegationID, metadata *kaname.BindingMetadataDecision, checkOnly bool, tuples func(domain.AccessBinding, domain.Role) []ab.RelationTuple,
 	apply func(context.Context, kaname.SemanticAuthorityWriter, domain.AccessBinding, domain.Role) error,
@@ -124,6 +147,9 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 			// before converting the repository error to a public status.
 			if decisionErr != nil && failure.Stage == "" {
 				failure.Record(stage, decisionErr)
+				if checkOnly && create {
+					failure.SerializationSource = bindingCreateSerializationSource(stage, decisionErr)
+				}
 			}
 		}()
 	}
