@@ -456,6 +456,11 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	const reconcileMeasurements = "TestFullProtocolReconcileDeltaMeasurements"
 	const subjectFilter = "TestSubjectFilterPlan"
 	const originalDeleteExpiry = "TestNativeDeleteExpiry10000_OriginalPrimaryConverges"
+	resourceReservations := []string{
+		"TestFullPolicyDiscoveryReservationOrdersWaitingWriter",
+		"TestSignedOrdinaryUserLabelsRetryWithReservedFullPolicyCensus",
+		"TestServiceAccountCreationRetriesWithReservedFullPolicyCensus",
+	}
 	seen := make(map[string]int)
 	var execution string
 	for shard := 0; shard < shardMatrixSize; shard++ {
@@ -522,10 +527,15 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				switch fields[0] {
 				case "1":
 					require.Equal(t, []string{"1", shardPG, "run", "^(" + metadataBackfill + "|" + reconcileMeasurements + ")$"}, fields)
+				case "5":
+					require.Equal(t, "run", fields[2])
+					for _, name := range resourceReservations {
+						require.Regexp(t, fields[3], name)
+					}
 				case "7":
 					require.Equal(t, "skip", fields[2])
-					require.Equal(t, "d996682067ed93db135bca93d99cbecb28a988fac9aa5f06edbeaea89b7efe8a",
-						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "перенос не меняет дополнение PG")
+					require.Equal(t, "b56735b415e22d9cc5cf259792249f6747ba72250d8b94bd19233e11219e221b",
+						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "дополнение исключает все точные части PG")
 				case "11":
 					require.Equal(t, "run", fields[2])
 					require.Equal(t, "5ee63576acaa54333af71cc46c7c755b2b6e477488fc485b2582b7a10bd529c6",

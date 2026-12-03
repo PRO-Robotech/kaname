@@ -366,6 +366,11 @@ pg_heavy = [
     # Эти два прогона Goose не успели начаться в том же дополнении PG.
     "TestSevenCRUDMigrationGooseDownRefusesActiveFullWithoutChanges",
     "TestSevenCRUDMigrationGooseRoundTripRestoresExactPreviousContract",
+    # CI 47064292663: дополнение PG заняло 1413,721 с, включая 32,21 с
+    # на проверку резерва. Шард 6 прошёл за 959,776 с. Все три TOP идут в нём.
+    "TestFullPolicyDiscoveryReservationOrdersWaitingWriter",
+    "TestSignedOrdinaryUserLabelsRetryWithReservedFullPolicyCensus",
+    "TestServiceAccountCreationRetriesWithReservedFullPolicyCensus",
 ]
 pg_expiry = [
     "TestBindingMetadataMutationPreflightWait",
