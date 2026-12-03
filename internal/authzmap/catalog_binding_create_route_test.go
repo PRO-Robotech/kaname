@@ -148,7 +148,7 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 					return u.validateStructuralGatesIn(ctx, r, role, binding)
 				})
 			if err != nil { return nil, bindingDecisionError(err) }
-			u.afterCreatedBinding(ctx, created, role)
+			u.afterCreatedBinding(ctx, bindingCreationResult{binding: created, role: role})
 			return marshalAB(created)
 		`)},
 		{bindingCreateRepo + "binding_creation_gen1.go", "", "ProtectedBindingCreationGrantProof", "Gen1 catalogue gate identity", bindingCreateOrdered(`
@@ -416,7 +416,7 @@ func bindingCreateFullWrite(body []ast.Stmt) bool {
 		}
 	`) || !bindingCreateOrdered(`
 		if err := u.validateStructuralGatesIn(ctx, w, r, current); err != nil { return err }
-		created, role, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)
+		created, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)
 		return err
 	`)(apply.Body.List) {
 		return false
@@ -433,8 +433,8 @@ func bindingCreateFullWrite(body []ast.Stmt) bool {
 		}
 	`) && bindingCreateOrdered(`
 		if err != nil { return nil, bindingDecisionError(err) }
-		u.afterCreatedBinding(ctx, created, role)
-		return marshalAB(created)
+		u.afterCreatedBinding(ctx, created)
+		return marshalAB(created.binding)
 	`)(afterApply[1:])
 }
 

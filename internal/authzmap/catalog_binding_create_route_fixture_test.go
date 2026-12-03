@@ -89,7 +89,7 @@ func TestCatalogBindingCreateFullWriteSource(t *testing.T) {
 				if err := createGrantPolicy.Direct.Write.Require(ctx, w, actor, current, r); err != nil { return err }
 			}
 			if err := u.validateStructuralGatesIn(ctx, w, r, current); err != nil { return err }
-			created, role, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)
+			created, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)
 			return err
 		}
 		if b.DelegationID != "" {
@@ -100,8 +100,8 @@ func TestCatalogBindingCreateFullWriteSource(t *testing.T) {
 			err = u.decisions.RunBindingDecision(ctx, actor, b, true, buildSubjectsDecisionTuples, apply)
 		}
 		if err != nil { return nil, bindingDecisionError(err) }
-		u.afterCreatedBinding(ctx, created, role)
-		return marshalAB(created)
+		u.afterCreatedBinding(ctx, created)
+		return marshalAB(created.binding)
 	`
 	require.True(t, bindingCreateFullWrite(parseBindingCreateRouteFixture(t, write)))
 	for _, test := range []struct{ name, before, after string }{
@@ -109,7 +109,7 @@ func TestCatalogBindingCreateFullWriteSource(t *testing.T) {
 			"u.decisions.RunBindingDecision(ctx, actor, b, true, buildSubjectsDecisionTuples, otherCallback)"},
 		{"delegated receipt no longer checked", "current.DelegationID != b.DelegationID || ", ""},
 		{"delegated write uses admission gate", "createGrantPolicy.Delegated.Write", "createGrantPolicy.Delegated.Admission"},
-		{"write before gate", "if b.DelegationID", "created, role, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)\nif b.DelegationID"},
+		{"write before gate", "if b.DelegationID", "created, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)\nif b.DelegationID"},
 		{"callback rebound before dispatch", "\n\t\tif b.DelegationID", "\n\t\tapply = otherCallback\n\t\tif b.DelegationID"},
 		{"callback conditionally rebound before dispatch", "\n\t\tif b.DelegationID",
 			"\n\t\tif changeCallback { apply = otherCallback }\n\t\tif b.DelegationID"},

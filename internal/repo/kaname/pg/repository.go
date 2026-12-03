@@ -19,7 +19,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/reconcile_outbox"
 )
 
 // Repository — реализация kaname.Repository поверх pgxpool.
@@ -101,4 +103,15 @@ func (r *Repository) ReaderFromPrimary(ctx context.Context) (kaname.Reader, erro
 		return nil, mapErr(err, "", "")
 	}
 	return &readTx{tx: tx}, nil
+}
+
+// BindingCreationReconcileSent reads the exact co-committed event on the primary.
+func (r *Repository) BindingCreationReconcileSent(ctx context.Context, bindingID domain.AccessBindingID, eventID int64) (bool, error) {
+	var sent bool
+	err := r.master.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM kaname.resource_reconcile_outbox
+		WHERE id = $1 AND object_type = 'iam.accessBinding' AND object_id = $2
+		  AND event_type = $3 AND sent_at IS NOT NULL
+	)`, eventID, bindingID, reconcile_outbox.EventUpsert).Scan(&sent)
+	return sent, err
 }
