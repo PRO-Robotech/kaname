@@ -153,7 +153,43 @@ func (r *Repository) enterAuthority(ctx context.Context, tx pgx.Tx, in kaname.Au
 		if r.fullContract != nil {
 			query = `SELECT kaname.authority_protocol_enter_full_v3($1,$2::text[],$3::jsonb,$4,$5,$6,$7,$8,$9::jsonb)`
 		}
-		if err = tx.QueryRow(ctx, query, label, ids, owners, string(in.Kind), identity.ModelID, identity.CatalogID, identity.ProjectorVersion, purpose, encoded).Scan(&at); err != nil {
+		reservation := plan.reservedDiscovery
+		useFullEntry := in.Kind == kaname.AuthorityResource || in.Kind == kaname.AuthorityGroup
+		if reservation != nil {
+			if r.fullContract == nil || mode != kaname.AuthorityFenceGlobal || reservation.conn.Conn() != tx.Conn() {
+				return nil, kaname.ErrInvalidAuthorityFencePlan
+			}
+			switch {
+			case in.Kind == kaname.AuthorityResource && purpose == "decision":
+				// User labels carry no owner refs. ServiceAccount creation has
+				// already checked its single ref against the actual target account.
+				if len(accounts) != 0 || len(in.Owners) > 1 ||
+					(len(in.Owners) == 1 && (in.Owners[0].Kind != "account" || in.Owners[0].ID == "")) {
+					return nil, kaname.ErrInvalidAuthorityFencePlan
+				}
+			case in.Kind == kaname.AuthorityGroup && purpose == "decision":
+				if !plan.matchesReservedGroupOwners(in.Owners) {
+					return nil, kaname.ErrInvalidAuthorityFencePlan
+				}
+			case in.Kind == kaname.AuthorityBinding && purpose == "decision",
+				(in.Kind == kaname.AuthorityIdentity || in.Kind == kaname.AuthorityDelegation) && purpose == "participant":
+			default:
+				return nil, kaname.ErrInvalidAuthorityFencePlan
+			}
+			if useFullEntry {
+				expected, err := json.Marshal(append([]kaname.AuthorityOwnerRef{}, in.Owners...))
+				if err != nil || string(owners) != string(expected) {
+					return nil, kaname.ErrInvalidAuthorityFencePlan
+				}
+			}
+		}
+		if reservation != nil && !useFullEntry {
+			err = tx.QueryRow(ctx, `SELECT kaname.authority_policy_reserved_enter_v1($1::jsonb,$2::text,$3::text,$4::text,$5::text,$6::jsonb)`,
+				owners, string(in.Kind), identity.ModelID, identity.CatalogID, identity.ProjectorVersion, encoded).Scan(&at)
+		} else {
+			err = tx.QueryRow(ctx, query, label, ids, owners, string(in.Kind), identity.ModelID, identity.CatalogID, identity.ProjectorVersion, purpose, encoded).Scan(&at)
+		}
+		if err != nil {
 			return nil, err
 		}
 	} else {

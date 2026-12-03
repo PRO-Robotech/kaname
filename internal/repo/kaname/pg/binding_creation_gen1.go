@@ -102,7 +102,7 @@ func (e *EnrolledBindingCreation) run(ctx context.Context, actor domain.Subject,
 			return domain.AccessBinding{}, domain.Role{}, err
 		}
 		enrolled := &enrolledBindingCreateAttempt{seat: e.seat, validate: validate}
-		last = bindingGen1CreateError(e.seat.policy.bindingDecisionOnce(ctx, actor, b, true, nil, nil, checkOnly, tuples, nil, enrolled), b)
+		last = bindingGen1CreateError(e.seat.policy.bindingDecisionOnce(ctx, actor, b, true, nil, nil, checkOnly, tuples, nil, enrolled, nil), b)
 		if last == nil {
 			return enrolled.created, enrolled.role, nil
 		}

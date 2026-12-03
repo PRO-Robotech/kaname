@@ -76,7 +76,7 @@ func (u *CreateAccessBindingUseCase) doEnrolledCreate(ctx context.Context, b dom
 	if err != nil {
 		return nil, bindingDecisionError(err)
 	}
-	u.afterCreatedBinding(ctx, created, role)
+	u.afterCreatedBinding(ctx, bindingCreationResult{binding: created, role: role})
 	return marshalAB(created)
 }
 
@@ -155,8 +155,7 @@ func (u *CreateAccessBindingUseCase) doCreateDecision(ctx context.Context, b dom
 	if err != nil {
 		return nil, err
 	}
-	var created domain.AccessBinding
-	var role domain.Role
+	var created bindingCreationResult
 	apply := func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, r domain.Role) error {
 		if b.DelegationID != "" {
 			if current.DelegationID != b.DelegationID || u.delegated == nil {
@@ -181,7 +180,7 @@ func (u *CreateAccessBindingUseCase) doCreateDecision(ctx context.Context, b dom
 			return err
 		}
 		var err error
-		created, role, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)
+		created, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)
 		return err
 	}
 	if b.DelegationID != "" {
@@ -196,8 +195,8 @@ func (u *CreateAccessBindingUseCase) doCreateDecision(ctx context.Context, b dom
 	if err != nil {
 		return nil, bindingDecisionError(err)
 	}
-	u.afterCreatedBinding(ctx, created, role)
-	return marshalAB(created)
+	u.afterCreatedBinding(ctx, created)
+	return marshalAB(created.binding)
 }
 func (u *UpdateAccessBindingUseCase) checkUpdateDecision(ctx context.Context, b domain.AccessBinding) error {
 	actor, err := bindingDecisionActor(ctx)

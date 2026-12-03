@@ -13,11 +13,12 @@ import (
 )
 
 // BindingCreateFailure carries only fixed stages, closed classes and a validated SQLSTATE.
-// The async create worker owns it. Each synchronous writer attempt resets it.
+// The create admission or async worker owns it. Each synchronous writer attempt resets it.
 type BindingCreateFailure struct {
-	Stage    string
-	Class    string
-	SQLState string
+	Stage               string
+	Class               string
+	SQLState            string
+	SerializationSource string // Fixed adapter label for a known admission conflict.
 }
 
 type bindingCreateFailureKey struct{}

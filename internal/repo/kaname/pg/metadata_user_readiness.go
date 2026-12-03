@@ -11,6 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const (
+	policyReservedConsumerSignature   = "kaname._authority_consumer_enter_contract_v3(text,text[],jsonb,text,text,text,text,text,text,jsonb,integer)"
+	resourcePolicyReservedEnterDigest = "a49aef21b2828081c2953fbb2698e8444fe085d8be20add01eab3343033af5c6"
+	groupPolicyReservedEnterDigest    = "b730068ec62e2d5371bc79ac24d7aec12f876483395cc693258c2653b1c05fc8"
+)
+
 // Тела проверяются по pg_catalog до первого вызова функции готовности.
 const userReadinessCatalogSQL = `
 WITH root AS (
@@ -25,6 +31,25 @@ WITH root AS (
     END
     FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
     WHERE p.oid=pg_catalog.to_regprocedure('kaname.relation_fact_from_journal()')
+), policy_reservation(version) AS (
+    SELECT CASE
+        WHEN count(*)=0 THEN 0
+        WHEN count(*)=1 AND bool_and(
+            p.oid=pg_catalog.to_regprocedure('` + reservedPolicyEnterSignature + `') AND p.proowner=r.relowner
+            AND p.prokind='f' AND p.prosecdef
+            AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')
+                ='217051decdc4f1cebbbc005a54c064aca81bfd2bc3b74a275d1ced3fa7f6bcd9') THEN (
+            SELECT CASE pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(c.prosrc,'UTF8')),'hex')
+                WHEN '7109bc396aeecee56a015a868826ebcf88bc15a050fceacf033b73971ff50aca' THEN 1
+                WHEN '` + resourcePolicyReservedEnterDigest + `' THEN 2
+                WHEN '` + groupPolicyReservedEnterDigest + `' THEN 3
+            END
+            FROM pg_catalog.pg_proc c JOIN root o ON c.pronamespace=o.namespace AND c.proowner=o.relowner
+            WHERE c.oid=pg_catalog.to_regprocedure('` + policyReservedConsumerSignature + `')
+                AND c.prokind='f' AND c.prosecdef)
+    END
+    FROM root r JOIN pg_catalog.pg_proc p ON p.pronamespace=r.namespace
+    WHERE p.proname='authority_policy_reserved_enter_v1'
 ), expected(signature,digest,result,argnames,definer,volatility) AS (
     VALUES
         ('kaname.authority_metadata_user_access_label_ready_v1()',
@@ -33,7 +58,11 @@ WITH root AS (
         ('kaname._authority_metadata_user_exports_v1(oid,boolean)',
          CASE (` + inviteServiceOriginSchemaSQL + `)
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
-               WHEN true THEN 'b1f2b5b2f2a2915ebe3c1e30544d5ca6151f26d336bf6ff23c7fe5ccc40a2a0d'
+               WHEN true THEN CASE (SELECT version FROM policy_reservation)
+                   WHEN 3 THEN '2232a9561ce0b50424b42f591d0b6674c1cbdbe730a14dde61ec4d77c3725acb'
+                   WHEN 2 THEN '3c51143426d3627eb6ecfa9122d88432dbf904fb557a8493b8b33cad0fa6a9de'
+                   WHEN 1 THEN '7048e153f4a5df007c53886e5c4389ab679851be663b2d75fe4451465e4fbcce'
+                   WHEN 0 THEN 'b1f2b5b2f2a2915ebe3c1e30544d5ca6151f26d336bf6ff23c7fe5ccc40a2a0d' END
                WHEN false THEN '81d48cff30ff4843f6865d12bf9335794b7d75fa3357328245aec803f5751baa' END
            WHEN false THEN CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
                THEN '2b35d95648cba83180ca794303de9709df1854062cdcc8941862dfab6a0896b6'
@@ -43,7 +72,11 @@ WITH root AS (
         ('kaname.authority_metadata_user_install_v1(regrole,regrole,boolean)',
          CASE (` + inviteServiceOriginSchemaSQL + `)
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
-               WHEN true THEN '71605dc97b426f23b5c57ac521bf2bf3e8729d8636edfd2efc22e0a479b8c83c'
+               WHEN true THEN CASE (SELECT version FROM policy_reservation)
+                   WHEN 3 THEN '0bfd74c64703dbd515d153e7a57f54c6c42206e016ff4ee8283589177502475c'
+                   WHEN 2 THEN 'dd20c67e13aa76f3dfadc4b1259104c12d871dfda385a9d443d0da33fcffe029'
+                   WHEN 1 THEN '0dbb5a83230a1192206cda3662c8b6cbeb242237b7715262e96542fa0db562e9'
+                   WHEN 0 THEN '71605dc97b426f23b5c57ac521bf2bf3e8729d8636edfd2efc22e0a479b8c83c' END
                WHEN false THEN '8a0e4e691063501602a69338a7081777ab551cbd1155e1eefc5a5a89223ea017' END
            WHEN false THEN CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
                THEN 'ebcc0a59e5c89a8981d14c63f13b4d99c024c123b2272025a3c1a9de920887d8'

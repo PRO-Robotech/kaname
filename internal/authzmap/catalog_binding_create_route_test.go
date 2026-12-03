@@ -148,7 +148,7 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 					return u.validateStructuralGatesIn(ctx, r, role, binding)
 				})
 			if err != nil { return nil, bindingDecisionError(err) }
-			u.afterCreatedBinding(ctx, created, role)
+			u.afterCreatedBinding(ctx, bindingCreationResult{binding: created, role: role})
 			return marshalAB(created)
 		`)},
 		{bindingCreateRepo + "binding_creation_gen1.go", "", "ProtectedBindingCreationGrantProof", "Gen1 catalogue gate identity", bindingCreateOrdered(`
@@ -164,7 +164,7 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 		{bindingCreateRepo + "binding_creation_gen1.go", bindingCreateSeat, "run", "signed command passed to the fenced runner", func(body []ast.Stmt) bool {
 			return bindingCreateInLoop(body, bindingCreateOrdered(`
 					enrolled := &enrolledBindingCreateAttempt{seat: e.seat, validate: validate}
-					last = bindingGen1CreateError(e.seat.policy.bindingDecisionOnce(ctx, actor, b, true, nil, nil, checkOnly, tuples, nil, enrolled), b)
+					last = bindingGen1CreateError(e.seat.policy.bindingDecisionOnce(ctx, actor, b, true, nil, nil, checkOnly, tuples, nil, enrolled, nil), b)
 					if last == nil { return enrolled.created, enrolled.role, nil }
 			`))
 		}},
@@ -281,8 +281,8 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 func bindingCreateFullRetryDispatch(body []ast.Stmt) bool {
 	// Подтверждённый откат создания обрабатывается и при приёме запроса.
 	return bindingCreateOrdered(`
-		return runBindingDecisionAttempts(ctx, create, func() error {
-			return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
+		return runBindingDecisionAttempts(ctx, create, func(previous error) error {
+			return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil, previous)
 		})
 	`)(body)
 }
@@ -296,7 +296,7 @@ func bindingCreateFullRetryAttempt(body []ast.Stmt) bool {
 		return true
 	})
 	return callbackUses == 1 && bindingCreateInLoop(body, bindingCreateOrdered(`
-		last = once()
+		last = once(last)
 		if last == nil { return nil }
 	`))
 }
@@ -315,8 +315,20 @@ func bindingCreateAdmissionRoute(body []ast.Stmt) bool {
 	full, ok := gen1.Else.(*ast.IfStmt)
 	if !ok || !bindingCreateEqual(full.Cond, bindingCreateExpr("u.decisions != nil")) ||
 		!bindingCreateExact(full.Body.List, `
-			id, err := u.checkBindingDecision(ctx, b)
-			if err != nil { return nil, err }
+			admissionCtx := ctx
+			var failure *kanamerepo.BindingCreateFailure
+			if u.logger != nil && len(b.AccessLabels) == 0 {
+				admissionCtx, failure = kanamerepo.WithBindingCreateFailure(ctx)
+			}
+			id, err := u.checkBindingDecision(admissionCtx, b)
+			if err != nil {
+				if failure != nil && failure.Stage != "" && status.Code(err) == codes.Aborted {
+					u.logger.WarnContext(ctx, "access_binding create admission aborted",
+						"stage", failure.Stage, "class", failure.Class, "sqlstate", failure.SQLState,
+						"serialization_source", failure.SerializationSource)
+				}
+				return nil, err
+			}
 			b.DelegationID = id
 		`) {
 		return false
@@ -404,7 +416,7 @@ func bindingCreateFullWrite(body []ast.Stmt) bool {
 		}
 	`) || !bindingCreateOrdered(`
 		if err := u.validateStructuralGatesIn(ctx, w, r, current); err != nil { return err }
-		created, role, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)
+		created, err = u.writeCreatedBinding(ctx, w, current, auditActor, true)
 		return err
 	`)(apply.Body.List) {
 		return false
@@ -421,8 +433,8 @@ func bindingCreateFullWrite(body []ast.Stmt) bool {
 		}
 	`) && bindingCreateOrdered(`
 		if err != nil { return nil, bindingDecisionError(err) }
-		u.afterCreatedBinding(ctx, created, role)
-		return marshalAB(created)
+		u.afterCreatedBinding(ctx, created)
+		return marshalAB(created.binding)
 	`)(afterApply[1:])
 }
 

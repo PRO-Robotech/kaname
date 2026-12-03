@@ -6,6 +6,7 @@ package pg
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -15,6 +16,28 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRoleMutationSerializationSourceIsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		phase, state, message, want string
+	}{
+		{"hold-policy", "40001", "policy source footprint changed", "policy-footprint-changed"},
+		{"recheck-policy", "40001", "full policy population changed", "full-policy-population-changed"},
+		{"hold-policy", "40001", "policy guard missing", "policy-guard-missing"},
+		{"hold-binding-epoch", "40001", "binding stage changed", "role-binding-stage-changed"},
+		{"recheck-binding-epoch", "40001", "binding epoch disappeared", "role-binding-epoch-disappeared"},
+		{"hold-binding-epoch", "40001", "binding epochs are uninitialized", "role-binding-epoch-uninitialized"},
+		{"recheck-binding-epoch", "40001", "binding epoch snapshot is absent", "role-binding-epoch-snapshot-absent"},
+		{"recheck-policy", "40001", "binding stage changed", ""},
+		{"hold-binding-epoch", "40001", "full policy population changed", ""},
+		{"hold-binding-epoch", "40001", "binding stage changed: private text", ""},
+		{"hold-binding-epoch", "40P01", "binding stage changed", ""},
+		{"hold-role", "40001", "binding stage changed", ""},
+	} {
+		err := fmt.Errorf("private driver context: %w", &pgconn.PgError{Code: tc.state, Message: tc.message, Detail: "private driver detail"})
+		require.Equal(t, tc.want, roleMutationSerializationSource(tc.phase, err), "%s / %s / %q", tc.phase, tc.state, tc.message)
+	}
+}
 
 func TestPreparedRoleAuthoringAxesRequireExactCapability(t *testing.T) {
 	captured := domain.GrantCapabilityRule{

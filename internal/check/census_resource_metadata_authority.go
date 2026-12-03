@@ -561,6 +561,7 @@ func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
 		!metadataWholeBody(write, "return runPreparedAttempts(ctx, open, action, true)") ||
 		childAuthorityText(write.Type) != signature+") error" ||
 		childAuthorityText(execute.Type) != signature+", commit bool) error" ||
+		routeImport(prepared, "context") != "context" || !routeAliasUnshadowed(prepared, "context") ||
 		!metadataPGXImport(prepared) ||
 		!metadataWholeBody(routeFunction(prepared, "preparedEntryFailure"),
 			"if cleanup == nil || cleanup == pgx.ErrTxClosed { return cause }",
@@ -569,21 +570,37 @@ func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
 		return false
 	}
 	bindings := routeLocalBindings(execute)
-	if bindings["open"] != 1 || bindings["action"] != 1 || bindings["attemptCtx"] != 2 || bindings["last"] != 2 || bindings["commit"] != 1 {
+	if bindings["open"] != 1 || bindings["action"] != 1 || bindings["ctx"] != 1 || bindings["preparedCtx"] != 2 ||
+		bindings["attemptCtx"] != 3 || bindings["last"] != 2 || bindings["commit"] != 1 {
 		return false
 	}
-	// Замыкание может прочитать флаг. Передача адреса сделала бы его изменяемым
-	// даже при отсутствии прямого присваивания в этом теле.
+	// Передача адреса флага или контекста допускает изменение без прямого присваивания.
 	if routeAny(execute.Body, func(n ast.Node) bool {
 		ref, ok := n.(*ast.UnaryExpr)
-		return ok && ref.Op == token.AND && routeAddressOfBinding(ref.X, "commit")
+		return ok && ref.Op == token.AND && (routeAddressOfBinding(ref.X, "commit") || routeAddressOfBinding(ref.X, "ctx") ||
+			routeAddressOfBinding(ref.X, "preparedCtx") || routeAddressOfBinding(ref.X, "attemptCtx"))
 	}) {
 		return false
 	}
-	for _, stmt := range execute.Body.List {
+	preparedAt := childAuthorityStatementIndex(execute,
+		"preparedCtx := context.WithValue(ctx, preparedSingleEntryKey{}, true)",
+		"preparedCtx = context.WithValue(preparedCtx, preparedReadBudgetKey{}, &relverdict.AdministrativeReadBudget{})",
+		"var last error")
+	if preparedAt < 0 {
+		return false
+	}
+	for loopAt, stmt := range execute.Body.List {
 		loop, ok := stmt.(*ast.ForStmt)
-		if !ok || childAuthorityText(loop.Cond) != "attempt < authorityEntryAttempts" || !directPositiveLoop(protocol, execute, loop) {
+		if loopAt != preparedAt+3 || !ok || childAuthorityText(loop.Cond) != "attempt < authorityEntryAttempts" || !directPositiveLoop(protocol, execute, loop) {
 			continue
+		}
+		attemptAt := childAuthorityStatementIndex(&ast.FuncDecl{Body: loop.Body},
+			"attemptCtx := preparedCtx",
+			"if policyPopulationChanged(last) { attemptCtx = context.WithValue(attemptCtx, preparedPolicyPopulationRetryKey{}, true) }",
+			"if withdrawalSnapshotChanged(last) { attemptCtx = context.WithValue(attemptCtx, preparedWithdrawalSnapshotRetryKey{}, true) }",
+			"commitStarted := false")
+		if attemptAt < 0 {
+			return false
 		}
 		for i, stmt := range loop.Body.List {
 			assign, ok := stmt.(*ast.AssignStmt)
@@ -595,7 +612,7 @@ func metadataPreparedExecutor(protocol, prepared *ast.File) bool {
 				return false
 			}
 			attempt, ok := call.Fun.(*ast.FuncLit)
-			if !ok || i+1 >= len(loop.Body.List) ||
+			if !ok || i != attemptAt+4 || i+1 >= len(loop.Body.List) ||
 				!childAuthoritySame(loop.Body.List[i+1], "if last == nil { return nil }") || !metadataPreparedAttempt(attempt) {
 				return false
 			}

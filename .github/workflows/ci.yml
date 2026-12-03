@@ -432,8 +432,7 @@ jobs:
           # cache: false — ОСОЗНАННО. `go.mod` несёт директиву toolchain, поэтому
           # setup-go скачивает тулчейн, а восстановление кэша распаковывает его
           # же поверх — tar падает на существующих файлах, и джоба мигает так,
-          # будто «CI флакает». Терять тут нечего: вся сборка Go в этой джобе —
-          # три плагина генерации, которые объявление зовёт через `go run`.
+          # будто «CI флакает».
           cache: false
 
       # Пин buf влияет И на правила линта, И на состав дескрипторов, то есть на
@@ -441,16 +440,19 @@ jobs:
       # набор правил перенесён дословно: разъезд версий давал бы находки,
       # неотличимые от находок переезда.
       #
-      # github_token ОБЯЗАТЕЛЕН: без него действие берёт релиз buf
-      # неаутентифицированно, а квота такого запроса общая на IP ранера. При
-      # нескольких параллельных прогонах она исчерпывается, действие падает, и
-      # шаги ниже получают статус skipped — джоба красная по причине, к предмету
-      # проверок отношения не имеющей. Это третья категория исхода, поданная как
-      # вердикт.
-      - uses: bufbuild/buf-setup-action@3e33fea8596569a62fcaa33eb3880b6ac7098941  # v1.9.0
-        with:
-          version: 1.72.0
-          github_token: ${{ github.token }}
+      # Сборка закреплённого модуля через Go proxy с проверкой sum.golang.org
+      # устраняет зависимость от скачивания архива GitHub Releases (HTTP 403).
+      - name: установка Buf 1.72.0
+        env:
+          GOBIN: ${{ runner.temp }}/buf-bin
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.72.0
+          version="$("$GOBIN/buf" --version)"
+          echo "Buf $version"
+          test "$version" = 1.72.0
+          echo "$GOBIN" >> "$GITHUB_PATH"
 
       - name: buf lint
         working-directory: proto
@@ -551,13 +553,18 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # Пин тот же, что у задания контрактов: разъезд версий дал бы находки,
-      # неотличимые от находок посадки. github_token — по той же причине, что
-      # там: неаутентифицированная квота общая на IP ранера.
-      - uses: bufbuild/buf-setup-action@3e33fea8596569a62fcaa33eb3880b6ac7098941  # v1.9.0
-        with:
-          version: 1.72.0
-          github_token: ${{ github.token }}
+      # Та же закреплённая версия Buf, что у задания контрактов.
+      - name: установка Buf 1.72.0
+        env:
+          GOBIN: ${{ runner.temp }}/buf-bin
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.72.0
+          version="$("$GOBIN/buf" --version)"
+          echo "Buf $version"
+          test "$version" = 1.72.0
+          echo "$GOBIN" >> "$GITHUB_PATH"
       - uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112  # v4.3.0
         with:
           version: v3.22.1

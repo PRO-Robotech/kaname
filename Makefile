@@ -759,8 +759,8 @@ define require_buf
 	@command -v buf >/dev/null 2>&1 || { \
 	  echo "УСЛОВИЕ НЕ СОЗДАНО: цель $(1) зовёт buf, а его в PATH нет."; \
 	  echo "Это «условие не создано», а не находка: о контрактах вердикта нет"; \
-	  echo "ни зелёного, ни красного. Поставь buf (в конвейере это делает"; \
-	  echo "bufbuild/buf-setup-action с тем же пином) и повтори."; \
+	  echo "ни зелёного, ни красного. Поставь buf с версией из .github/workflows/ci.yml"; \
+	  echo "и повтори."; \
 	  exit 2; }
 endef
 

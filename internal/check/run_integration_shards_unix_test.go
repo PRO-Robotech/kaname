@@ -454,8 +454,14 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	const migrationLineages = "TestRegistrationLineages_ProductMigratorReconcilesBothHistories"
 	const metadataBackfill = "TestExternalMetadataRuntimeExecuteBackfillAndRollback"
 	const reconcileMeasurements = "TestFullProtocolReconcileDeltaMeasurements"
+	const groupReservation = "TestGroupAdditionRetriesWithReservedFullPolicyCensus"
 	const subjectFilter = "TestSubjectFilterPlan"
 	const originalDeleteExpiry = "TestNativeDeleteExpiry10000_OriginalPrimaryConverges"
+	resourceReservations := []string{
+		"TestFullPolicyDiscoveryReservationOrdersWaitingWriter",
+		"TestSignedOrdinaryUserLabelsRetryWithReservedFullPolicyCensus",
+		"TestServiceAccountCreationRetriesWithReservedFullPolicyCensus",
+	}
 	seen := make(map[string]int)
 	var execution string
 	for shard := 0; shard < shardMatrixSize; shard++ {
@@ -492,7 +498,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Equal(t, "run", fields[2])
 				wantCount, wantHash := 20, "93a97f5663c9340f106cd1ab3e546ff0ae457adf45cc4afbc6dce90dce096f61"
 				if fields[0] == "3" {
-					wantCount, wantHash = 66, "fffb0e4d5b2f7e0b43b2d20095f5845f0db888c3ce0f45456716e8bed8042115"
+					wantCount, wantHash = 68, "1f8ab33c56af7e39dada899b307cec36c9b90f9fb335a1e4e2fb2e9502f308db"
 				}
 				require.Len(t, strings.Split(fields[3][2:len(fields[3])-2], "|"), wantCount)
 				require.Equal(t, wantHash, fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный состав перенесённой части")
@@ -522,16 +528,21 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				switch fields[0] {
 				case "1":
 					require.Equal(t, []string{"1", shardPG, "run", "^(" + metadataBackfill + "|" + reconcileMeasurements + ")$"}, fields)
+				case "5":
+					require.Equal(t, "run", fields[2])
+					for _, name := range resourceReservations {
+						require.Regexp(t, fields[3], name)
+					}
 				case "7":
 					require.Equal(t, "skip", fields[2])
-					require.Equal(t, "d996682067ed93db135bca93d99cbecb28a988fac9aa5f06edbeaea89b7efe8a",
-						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "перенос не меняет дополнение PG")
+					require.Equal(t, "cf8c0091e512418d3ceb26f1cd48d72a45470a332adeb0a080e1b19e2823e9c0",
+						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "дополнение исключает все точные части PG")
 				case "11":
 					require.Equal(t, "run", fields[2])
 					require.Equal(t, "5ee63576acaa54333af71cc46c7c755b2b6e477488fc485b2582b7a10bd529c6",
 						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный оставшийся хвост PG")
 				case strconv.Itoa(shardFB21Index):
-					require.Equal(t, []string{strconv.Itoa(shardFB21Index), shardPG, "run", "^(" + subjectFilter + ")$"}, fields)
+					require.Equal(t, []string{strconv.Itoa(shardFB21Index), shardPG, "run", "^(" + groupReservation + "|" + subjectFilter + ")$"}, fields)
 				}
 			}
 			if fields[0] == "2" || fields[0] == "12" || fields[0] == "16" || fields[1] == shardMigrations {

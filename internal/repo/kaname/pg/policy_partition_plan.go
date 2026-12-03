@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
@@ -65,6 +66,8 @@ type policyPlan struct {
 	producers      *producerPopulationCapture
 	population     *policyPopulationToken
 	groupReference *groupAdditionReferenceWitness
+
+	reservedDiscovery *reservedPolicyDiscovery
 }
 
 func (p *policyPlan) add(account, guard string, global bool) {
@@ -490,6 +493,24 @@ const (
 	policyPlanBeforeMetadataFreeze
 	policyPlanBeforeMetadataWrite
 )
+
+// Only these fixed PostgreSQL errors have source labels in the policy fence.
+func policyFenceSerializationSource(err error) string {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
+		return ""
+	}
+	switch pgErr.Message {
+	case "policy guard missing":
+		return "policy-guard-missing"
+	case "policy source footprint changed":
+		return "policy-footprint-changed"
+	case "full policy population changed":
+		return "full-policy-population-changed"
+	default:
+		return ""
+	}
+}
 
 // protectPolicyPlan не обнаруживает inventory и не повышает режим. Его можно
 // повторить после legacy waits: тот же held guard set и новый decision_at.

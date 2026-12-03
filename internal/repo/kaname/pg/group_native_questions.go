@@ -15,8 +15,15 @@ import (
 // Полный вход добавления участника. CRUD/removal не имеют этого purpose и
 // сохраняют прежние participant ports, без заявления о закрытом native read.
 type groupAdditionNativeRequest struct {
-	member        domain.GroupMember
-	admissionOnly bool
+	member         domain.GroupMember
+	admissionOnly  bool
+	admissionStage *string // Closed log labels for synchronous admission only.
+}
+
+func (r *groupAdditionNativeRequest) recordAdmissionStage(stage string) {
+	if r != nil && r.admissionStage != nil {
+		*r.admissionStage = stage
+	}
 }
 
 // Два keyset scan соответствуют primary pair OR дополнительному subjects set.

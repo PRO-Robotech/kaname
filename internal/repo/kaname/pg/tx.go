@@ -176,6 +176,11 @@ func (w *writeTx) EmitReconcileEvent(ctx context.Context, eventType, objectType,
 	return reconcile_outbox.EmitTx(ctx, w.tx, eventType, objectType, objectID)
 }
 
+// EmitReconcileEventWithID identifies this insert for the create's detached pass.
+func (w *writeTx) EmitReconcileEventWithID(ctx context.Context, eventType, objectType, objectID string) (int64, error) {
+	return reconcile_outbox.EmitTxWithID(ctx, w.tx, eventType, objectType, objectID)
+}
+
 // EmitInviteMail ставит намерение отправить письмо приглашения на ЭТОЙ
 // writer-транзакции — атомарно со строкой приглашения (ban #10) — и ПРЕЖДЕ
 // списывает окно частоты адресата (приёмка ID-MAIL-1, MAIL-25). Откат
