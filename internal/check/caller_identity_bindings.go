@@ -848,6 +848,11 @@ func (g *callerGraph) callerMayReadRaw() {
 			g.analysisErr = err
 			return
 		}
+		// Вызов через косвенную ссылку может назвать сам источник личности.
+		// Его тело не обязано вызывать другой известный источник.
+		if callerProducer(node.fn) != "" {
+			g.may[node] = true
+		}
 		ast.Inspect(b.node, func(n ast.Node) bool {
 			if _, ok := n.(*ast.FuncLit); ok {
 				return false

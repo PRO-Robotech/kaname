@@ -109,3 +109,17 @@ func TestCallerIdentityMayDoesNotDispatchBuiltinsOrConversions(t *testing.T) {
 		}
 	}
 }
+
+func TestCallerIdentityMayMarksTheProducerNode(t *testing.T) {
+	program := callerSoundnessProgram(t, "", "", "&Handler{}")
+	g := newCallerGraph(program)
+	g.ctx = context.Background()
+	g.callerMayRead()
+
+	pkg := program.byPath["github.com/PRO-Robotech/corelib/operations"]
+	producer := pkg.types.Scope().Lookup("PrincipalFromContext").(*types.Func)
+	node := callerNode{fn: producer}
+	if _, exists := g.bodies[node]; !exists || !g.may[node] {
+		t.Fatal("сама функция-источник должна входить в MAY")
+	}
+}
