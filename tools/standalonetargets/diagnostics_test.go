@@ -28,6 +28,31 @@ import (
 
 const standaloneSeparateCallerProofEnv = "KANAME_STANDALONE_SEPARATE_CALLER_PROOF"
 
+func TestStandaloneCallerProofFlagBelongsToItsTarget(t *testing.T) {
+	dir := t.TempDir()
+	capture, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Setenv("STANDALONE_DIAGNOSTICS_DIR", capture)
+	t.Setenv(standaloneSeparateCallerProofEnv, "1")
+	const makefile = `test-standalone:
+	@test "$$KANAME_STANDALONE_SEPARATE_CALLER_PROOF" = 1
+helm-render-guard:
+	@! printenv KANAME_STANDALONE_SEPARATE_CALLER_PROOF
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0o600))
+
+	for _, target := range []string{"test-standalone", "helm-render-guard"} {
+		t.Run(target, func(t *testing.T) {
+			result, err := makeCaptureRunner(t)(dir, target)
+			require.NoError(t, err)
+			if result.Capture != nil {
+				defer result.Capture.Close()
+			}
+			require.Zero(t, result.Code, result.Output)
+		})
+	}
+}
+
 // Поток строится в форме настоящего go test -json; сам producer не подменяется.
 func diagnosticEvent(action, pkg, test, output string) string {
 	e := map[string]string{"Action": action, "Package": pkg}

@@ -314,9 +314,16 @@ func makeRunnerOwned(t *testing.T, captureRoot **os.Root, standaloneArgs ...stri
 		cmd.Dir = dir
 		env := nestedEnv(gitenv.Env())
 		for _, item := range env {
-			if !strings.HasPrefix(item, "STANDALONE_DIAGNOSTICS_DIR=") {
-				cmd.Env = append(cmd.Env, item)
+			key, _, _ := strings.Cut(item, "=")
+			if key == "STANDALONE_DIAGNOSTICS_DIR" {
+				continue
 			}
+			// Признак разнесения приборов читает только producer test-standalone.
+			// Другие цели получают штатное окружение, включая страж профиля.
+			if key == standaloneSeparateCallerProofEnv && target != "test-standalone" {
+				continue
+			}
+			cmd.Env = append(cmd.Env, item)
 		}
 		// Сверяем рецепты на зависимостях коммита. Вложенная команда не
 		// вправе менять go.mod между сборкой и проверкой отчётов.
