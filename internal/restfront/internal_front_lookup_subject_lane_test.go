@@ -292,7 +292,7 @@ func newCheckLaneWorld(t *testing.T) (*laneWorld, *checkLaneStore) {
 }
 
 // TestInternalFront_CheckExecutesRealHandler проходит тот самый обработчик,
-// в начало которого инъекция #1024 вставляет сертификатный reader. Ответ
+// в начало которого инъекция kaname#1024 вставляет сертификатный reader. Ответ
 // производит настоящий AuthorizeService после наблюдаемого нижнего порта.
 // Ошибка одного подслучая не мешает переписи двух остальных.
 func TestInternalFront_CheckExecutesRealHandler(t *testing.T) {

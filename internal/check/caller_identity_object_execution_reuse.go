@@ -39,7 +39,7 @@ type callerObjectExecutionScope struct {
 	references int // Живые tickets и ключи удерживаемых answers; metadata входит в единицу node.
 }
 
-// source — неизменяемое имя точного callerResolveKey внутри одного графа.
+// callerObjectExecutionKey — ключ ответа с неизменяемым именем точного callerResolveKey внутри одного графа.
 // Пространство answers принадлежит этому же графу; неизвестные ID сюда не входят.
 type callerObjectExecutionKey struct {
 	source callerObjectSourceID
