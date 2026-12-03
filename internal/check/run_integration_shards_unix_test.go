@@ -492,7 +492,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Equal(t, "run", fields[2])
 				wantCount, wantHash := 20, "93a97f5663c9340f106cd1ab3e546ff0ae457adf45cc4afbc6dce90dce096f61"
 				if fields[0] == "3" {
-					wantCount, wantHash = 66, "fffb0e4d5b2f7e0b43b2d20095f5845f0db888c3ce0f45456716e8bed8042115"
+					wantCount, wantHash = 68, "1f8ab33c56af7e39dada899b307cec36c9b90f9fb335a1e4e2fb2e9502f308db"
 				}
 				require.Len(t, strings.Split(fields[3][2:len(fields[3])-2], "|"), wantCount)
 				require.Equal(t, wantHash, fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный состав перенесённой части")

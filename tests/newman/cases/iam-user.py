@@ -1903,6 +1903,11 @@ CASES.append(Case(
 # verifies: labels set via update_mask round-trip through users.labels.
 # ---------------------------------------------------------------------------
 
+_labels_operation = assert_op_success(auth="jwtBootstrap")
+_labels_operation.test_script[:0] = [
+    *assert_status(200),
+    "if (pm.response.code !== 200) return;",
+]
 CASES.append(Case(
     id="IAM-USR-UP-CRUD-OK-LABELS",
     title="UpdateUser userAAAId labels (updateMask=labels) → Operation done, Get confirms labels",
@@ -1921,7 +1926,7 @@ CASES.append(Case(
                 *save_from_response("j.id", "opId"),
             ],
         ),
-        poll_operation_until_done(auth="jwtBootstrap"),
+        _labels_operation,
         Step(
             name="get-confirms-labels",
             method="GET",

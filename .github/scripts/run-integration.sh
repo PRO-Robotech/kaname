@@ -313,8 +313,6 @@ ab_core = [
     "TestFullBind_FB34_AllDirectSARecipientsAreAtomicAndCreatorSpecific",
     "TestFullBind_GroupAdditionPreparedCommandPreservesRepeatedEffects",
     "TestFullBind_GroupAdditionPreparedCommandRefusesForeignBeforeRowLockRelease",
-    "TestGrantDelegation_GDU07_MaskIdentityAndAliases",
-    "TestGrantDelegation_GDU08_ActorAuthorityFirst"
 ]
 pg_heavy = [
     "TestBindingWithdrawalLastPageRollbackAndHeldFold",
@@ -745,6 +743,11 @@ ab_delegations = [
     "TestGrantDelegation_GDU01_SingleAxisEffectiveAccess",
     "TestGrantDelegation_GDU02_AllAxesAtomic",
     "TestGrantDelegation_GDU05_SetsBoundsAndNoop",
+    # CI 47042098511 и 47053457148: шард 1 завершил GDU07 за 159,05/160,71 с
+    # и оборвался на GDU08. Прежняя часть шарда 4 прошла за 1194,737/737,122 с.
+    # В CI 46995335200 GDU08 прошёл за 45,91 с.
+    "TestGrantDelegation_GDU07_MaskIdentityAndAliases",
+    "TestGrantDelegation_GDU08_ActorAuthorityFirst",
     "TestGrantDelegation_GDU09_PublicDoorAndInvalidID",
     "TestGrantDelegation_GDU10_OriginalCreatorRechecked",
     "TestGrantDelegation_GDU11_RevokedAndExpiredBindings",
