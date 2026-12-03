@@ -189,7 +189,7 @@ func (r bindingCreationReceiptRepo) BindingCreationReconcileSent(ctx context.Con
 }
 
 func TestCreateBindingMaterializationUsesExactEventReceipt(t *testing.T) {
-	const bindingID = domain.AccessBindingID("acb_forward_receipt")
+	bindingID := domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding))
 	const receiptID = int64(42)
 	forward := []string{"binding_forward:" + string(bindingID), "object_forward_new:iam.accessBinding:" + string(bindingID)}
 	for _, tt := range []struct {
