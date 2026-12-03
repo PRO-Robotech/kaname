@@ -47,6 +47,7 @@ func CallerIdentityRegisteredInventoryForTest(ctx context.Context, root string, 
 }
 
 type CallerIdentityPartitionFactsForTest struct {
+	Reads      []CallerIdentityRead
 	ReadCounts map[string]int
 	Semantic   [4]uint64
 }
@@ -110,7 +111,7 @@ func CallerIdentityPartitionForTest(ctx context.Context, root string, registry, 
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	return CallerIdentityPartitionFactsForTest{ReadCounts: readCounts, Semantic: scope.semantic}, nil
+	return CallerIdentityPartitionFactsForTest{Reads: report.Reads, ReadCounts: readCounts, Semantic: scope.semantic}, nil
 }
 
 func callerPartitionDeclarationRoots(registry []string, declared []CallerReadDeclaration, narrow map[string]bool) error {

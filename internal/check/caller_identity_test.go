@@ -19,18 +19,22 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/check"
 )
 
-func TestCallerIdentityDeclarationsCoverTheTree(t *testing.T) {
-	r := callerUnmodifiedTreeReport(t, moduleRoot(t))
-	want := check.CallerIdentityRead{RPC: "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1/RoleService/Update", Producer: "github.com/PRO-Robotech/corelib/operations.PrincipalFromContext", Site: "(*github.com/PRO-Robotech/corelib/operations.pgRepo).Create"}
-	found := false
-	for _, read := range r.Reads {
-		if read.RPC == want.RPC && read.Producer == want.Producer && read.Site == want.Site {
-			found = true
+const callerRoleUpdateRPC = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1/RoleService/Update"
+
+func callerCheckRoleUpdateRead(t *testing.T, reads []check.CallerIdentityRead) {
+	t.Helper()
+	for _, read := range reads {
+		if read.RPC == callerRoleUpdateRPC && read.Producer == "github.com/PRO-Robotech/corelib/operations.PrincipalFromContext" &&
+			read.Site == "(*github.com/PRO-Robotech/corelib/operations.pgRepo).Create" {
+			return
 		}
 	}
-	if !found {
-		t.Error("не раскрыта реальная Role.Update → TerminalRefusalRepo.FullRepo → pgRepo.Create")
-	}
+	t.Error("не раскрыта реальная Role.Update → TerminalRefusalRepo.FullRepo → pgRepo.Create")
+}
+
+func TestCallerIdentityDeclarationsCoverTheTree(t *testing.T) {
+	r := callerUnmodifiedTreeReport(t, moduleRoot(t))
+	callerCheckRoleUpdateRead(t, r.Reads)
 	for _, rpc := range r.Roots {
 		t.Log("ROOT " + rpc)
 	}

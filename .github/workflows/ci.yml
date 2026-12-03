@@ -327,6 +327,8 @@ jobs:
     timeout-minutes: 90
     env:
       GOWORK: 'off'
+      GOENV: 'off'
+      GOFLAGS: ''
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:

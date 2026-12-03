@@ -59,6 +59,9 @@ func TestCallerIdentityRegisteredInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !slices.Contains(registry, callerRoleUpdateRPC) {
+		t.Fatalf("пропал зарегистрированный %s для контрольного чтения", callerRoleUpdateRPC)
+	}
 	callerPartitionOutput(t, "CALLER_IDENTITY_INVENTORY", struct {
 		Schema         int      `json:"schema"`
 		Registry       []string `json:"registry"`
@@ -82,6 +85,9 @@ func TestCallerIdentityRegisteredPartition(t *testing.T) {
 	}
 	if err := callerCheckPartitionSource(ctx, root, manifest); err != nil {
 		t.Fatal(err)
+	}
+	if slices.Contains(manifest.Selected, callerRoleUpdateRPC) {
+		callerCheckRoleUpdateRead(t, facts.Reads)
 	}
 	var reads int
 	for _, count := range facts.ReadCounts {

@@ -239,6 +239,7 @@ def run_partition(plan, index, directory):
     save(manifest, partition_manifest(plan, index))
     entry = parts(plan)[index]
     environment = os.environ.copy()
+    environment.update(GOENV="off", GOFLAGS="")
     if entry["kind"] == "rpc":
         selection = f"^{PARTITION_TEST}$"
         environment["KANAME_CALLER_IDENTITY_MANIFEST"] = str(manifest.resolve())
