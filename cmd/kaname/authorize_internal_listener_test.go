@@ -49,6 +49,7 @@ import (
 
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 )
 
 // authzStubAuthorizer — минимальный service.Authorizer для регистрационной пробы.
@@ -65,12 +66,14 @@ import (
 // api/authorize/caller_authority*_test.go и caller_policy_test.go.
 type authzStubAuthorizer struct{}
 
+const registrationSubject = "user:usr00000000000alice"
+
 func (authzStubAuthorizer) CheckWithContext(context.Context, string, string, string, map[string]any) (bool, error) {
 	return true, nil
 }
 
 func (authzStubAuthorizer) ListSubjects(context.Context, string, string, string, int, string) ([]string, string, error) {
-	return []string{"user:usr00000000000alice"}, "", nil
+	return []string{registrationSubject}, "", nil
 }
 
 // Sources / DirectRelations читает ТОЛЬКО сборка текста отказа, а этот дублёр не
@@ -89,6 +92,7 @@ func (authzStubAuthorizer) DirectRelations(context.Context, string, string, stri
 func newAuthorizeServicesForRegistration() *services {
 	svc := service.NewAuthorizeService(service.AuthorizeServiceConfig{
 		Relations: authzStubAuthorizer{},
+		Catalog:   catalogfixture.Source(),
 	})
 	// whoAmI обязателен сборщику обработчика; его зависимости здесь nil — WhoAmI
 	// эта проба не исполняет.
@@ -128,15 +132,16 @@ func TestAuthorizeService_D_ReachableOnInternalListener(t *testing.T) {
 	})
 	intClient := iamv1.NewAuthorizeServiceClient(intConn)
 
+	const action = "vpc.network.get" // ключ каталога ресурса и его пообъектный глагол.
 	batch := &iamv1.BatchAuthorizeCheckRequest{
 		Checks: []*iamv1.AuthorizeCheckRequest{{
-			Subject:  "user:usr00000000000alice",
+			Subject:  registrationSubject,
 			Resource: &iamv1.ResourceRef{Type: "vpc_network", Id: "vpcn_a"},
-			Action:   "vpc.networks.get",
+			Action:   action,
 		}, {
-			Subject:  "user:usr00000000000alice",
+			Subject:  registrationSubject,
 			Resource: &iamv1.ResourceRef{Type: "vpc_network", Id: "vpcn_b"},
-			Action:   "vpc.networks.get",
+			Action:   action,
 		}},
 	}
 
@@ -149,21 +154,26 @@ func TestAuthorizeService_D_ReachableOnInternalListener(t *testing.T) {
 	require.Len(t, resp.GetResponses(), len(batch.GetChecks()),
 		"D-1: ответ обязан быть той же длины, что и партия, — переставленный или укороченный "+
 			"вердикт отфильтровал бы страницу чужим ответом")
+	for _, answer := range resp.GetResponses() {
+		require.True(t, answer.GetAllowed(), "D-1: вердикт источника, причины отказа: %v", answer.GetDenyReasons())
+	}
 
 	// D-2 — Check: паритет с уже существующим ребром InternalIAMService.Check.
-	_, err = intClient.Check(ctx, batch.GetChecks()[0])
+	check, err := intClient.Check(ctx, batch.GetChecks()[0])
 	require.NotEqual(t, codes.Unimplemented, status.Code(err),
 		"D-2: Check ОБЯЗАН быть достижим на внутреннем слушателе (:9091)")
 	require.NoError(t, err, "D-2: маршрут дошёл до use-case")
+	require.True(t, check.GetAllowed(), "D-2: вердикт источника, причины отказа: %v", check.GetDenyReasons())
 
 	// D-3 — ListSubjects: обратный вопрос, страницей с курсором.
-	_, err = intClient.ListSubjects(ctx, &iamv1.ListSubjectsRequest{
-		Resource: &iamv1.ResourceRef{Type: "vpc_network", Id: "vpcn_a"},
-		Action:   "vpc.networks.get",
+	subjects, err := intClient.ListSubjects(ctx, &iamv1.ListSubjectsRequest{
+		Resource: batch.GetChecks()[0].GetResource(),
+		Action:   action,
 	})
 	require.NotEqual(t, codes.Unimplemented, status.Code(err),
 		"D-3: ListSubjects ОБЯЗАН быть достижим на внутреннем слушателе (:9091)")
 	require.NoError(t, err, "D-3: маршрут дошёл до use-case")
+	require.Equal(t, []string{registrationSubject}, subjects.GetSubjects(), "D-3: страница источника")
 
 	// D-0 (законный близнец): та же связка, но обработчик не собран — маршрут
 	// ОБЯЗАН отвечать Unimplemented.
@@ -186,11 +196,15 @@ func TestAuthorizeService_D_ReachableOnInternalListener(t *testing.T) {
 		registerPublicServices(s, svcs, nil)
 	})
 	pubClient := iamv1.NewAuthorizeServiceClient(pubConn)
-	_, err = pubClient.BatchCheck(ctx, batch)
+	resp, err = pubClient.BatchCheck(ctx, batch)
 	require.NotEqual(t, codes.Unimplemented, status.Code(err),
 		"D-4: AuthorizeService обязана оставаться достижимой и на публичном слушателе "+
 			"(регистрация аддитивна — публичная поверхность не сузилась)")
 	require.NoError(t, err, "D-4: публичный маршрут дошёл до use-case")
+	require.Len(t, resp.GetResponses(), len(batch.GetChecks()))
+	for _, answer := range resp.GetResponses() {
+		require.True(t, answer.GetAllowed(), "D-4: вердикт источника, причины отказа: %v", answer.GetDenyReasons())
+	}
 }
 
 // BatchCheckWithContext — пакетная дверь к ТОМУ ЖЕ оракулу, из которого отвечает

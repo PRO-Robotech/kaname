@@ -85,6 +85,13 @@ func NewHandler(d Deps, ops operations.Repo) (*Handler, error) {
 	}, nil
 }
 
+// RequireRegistrationWriter selects the signed finish contract. A nil
+// writer makes FinishRegistration unavailable until owner enrollment.
+func (h *Handler) RequireRegistrationWriter(w ProtectedRegistrationWriter) {
+	h.finishRegistration.writerRequired = true
+	h.finishRegistration.writer = w
+}
+
 // caller — принципал запроса; пусто — отказ той же формы, что у остальных
 // служб (анонимный вызов до сценария не доходит).
 func caller(ctx context.Context) (domain.UserID, error) {

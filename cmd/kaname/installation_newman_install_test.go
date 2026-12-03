@@ -3,13 +3,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,12 +130,121 @@ func rid01StableSnapshots(a, b rid01NewmanSnapshot) bool {
 	return reflect.DeepEqual(a.Projection, b.Projection) && reflect.DeepEqual(a.Whole.Delivery, b.Whole.Delivery) && reflect.DeepEqual(a.Whole.OwnCeilings, b.Whole.OwnCeilings) && reflect.DeepEqual(a.Operations, b.Operations) && reflect.DeepEqual(a.Whole.Bookkeeping["operations"], b.Whole.Bookkeeping["operations"])
 }
 
+func rid01LogSnapshotDelta(t *testing.T, before, after rid01NewmanSnapshot, composed bool) {
+	t.Helper()
+	rid09LogProjectionDelta(t, before.Projection, after.Projection)
+	t.Logf("RID01_PRIMARY_DELTA composed=%t delivery=%t own_ceilings=%t operations=%t operation_ledger=%t",
+		composed,
+		!reflect.DeepEqual(before.Whole.Delivery, after.Whole.Delivery),
+		!reflect.DeepEqual(before.Whole.OwnCeilings, after.Whole.OwnCeilings),
+		!reflect.DeepEqual(before.Operations, after.Operations),
+		!reflect.DeepEqual(before.Whole.Bookkeeping["operations"], after.Whole.Bookkeeping["operations"]))
+	tables := make(map[string]ridWholeTable, len(before.Whole.Delivery))
+	maps.Copy(tables, before.Whole.Delivery)
+	maps.Copy(tables, after.Whole.Delivery)
+	for _, name := range slices.Sorted(maps.Keys(tables)) {
+		old, had := before.Whole.Delivery[name]
+		current, has := after.Whole.Delivery[name]
+		if had != has || !reflect.DeepEqual(old, current) {
+			t.Logf("RID01_PRIMARY_TABLE table=%q before_present=%t after_present=%t before_rows=%d after_rows=%d columns_changed=%t",
+				name, had, has, len(old.Rows), len(current.Rows), !reflect.DeepEqual(old.Columns, current.Columns))
+		}
+	}
+}
+
+func rid01BindingConvergenceReady(ctx context.Context, path string) error {
+	_, err := rid01ReadBindingConvergence(ctx, path)
+	return err
+}
+
+type ridBindingConvergenceCensus struct {
+	Examined, Reconciled, Failed int
+}
+
+func rid01ReadBindingConvergence(ctx context.Context, path string) (*ridBindingConvergenceCensus, error) {
+	stream, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	lines := bufio.NewScanner(stream)
+	lines.Buffer(make([]byte, 4096), 1024*1024)
+	var latest *ridBindingConvergenceCensus
+	for lines.Scan() {
+		if err := ctx.Err(); err != nil {
+			return latest, err
+		}
+		var record struct {
+			Component  string `json:"component"`
+			Message    string `json:"msg"`
+			Examined   *int   `json:"bindings_examined"`
+			Reconciled *int   `json:"bindings_reconciled"`
+			Failed     *int   `json:"bindings_failed"`
+		}
+		if json.Unmarshal(lines.Bytes(), &record) != nil || record.Component != "p8_backfill" ||
+			record.Examined == nil || record.Reconciled == nil || record.Failed == nil {
+			continue
+		}
+		switch record.Message {
+		case "перепись сводящего прохода по выдачам", "перепись сводящего прохода по выдачам: свёл не все — отказавшие повторит следующий такт":
+			latest = &ridBindingConvergenceCensus{Examined: *record.Examined, Reconciled: *record.Reconciled, Failed: *record.Failed}
+		default:
+			continue
+		}
+		if record.Message == "перепись сводящего прохода по выдачам" &&
+			latest.Examined > 0 && latest.Reconciled == latest.Examined && latest.Failed == 0 {
+			return latest, ctx.Err()
+		}
+	}
+	if err := lines.Err(); err != nil {
+		return latest, err
+	}
+	return latest, errors.New("сводящий проход по выдачам текущего serve ещё не подтверждён")
+}
+
+func requireRIDBindingConvergence(t *testing.T, ctx context.Context, process *installruntime.Process, phase string) {
+	var last *ridBindingConvergenceCensus
+	err := process.AwaitReady(ctx, func(ctx context.Context) error {
+		census, err := rid01ReadBindingConvergence(ctx, process.StdoutPath)
+		if census != nil {
+			last = census
+		}
+		return err
+	})
+	if err == nil {
+		return
+	}
+	reason := "process-exited"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "deadline"
+	case errors.Is(err, context.Canceled):
+		reason = "canceled"
+	}
+	if last == nil {
+		t.Logf("RID_BINDING_CONVERGENCE phase=%s reason=%s census=unseen", phase, reason)
+	} else {
+		t.Logf("RID_BINDING_CONVERGENCE phase=%s reason=%s census=observed examined=%d reconciled=%d failed=%d",
+			phase, reason, last.Examined, last.Reconciled, last.Failed)
+	}
+	require.FailNow(t, "native binding convergence was not confirmed")
+}
+
 // До стабилизации наблюдается только база готовности. Единственный контекст вызывающего
 // ограничивает все чтения SQL/необработанных данных/проекций, ожидания и успешный возврат.
 func rid01Baseline(t *testing.T, f *installationNativeWorld) rid01NewmanSnapshot {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 	defer cancel()
+	// ProductionReady допускает фоновые стартовые проходы. Дожидаемся полной
+	// переписи сведения из собственного stdout последнего процесса этой сессии.
+	history := f.session.History
+	require.NotEmpty(t, history, "RID01 baseline requires an owned serve process")
+	process := history[len(history)-1]
+	require.NotNil(t, process)
+	require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
+		return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
+	}), "fixture NOT_ACCEPTED: RID01 baseline requires successful binding convergence from the current serve")
 	var previous *rid01NewmanSnapshot
 	for {
 		snapshot, composed := rid01CaptureSnapshot(t, ctx, f)
@@ -199,7 +312,11 @@ func rid01NewmanPhase(t *testing.T, h *rid01PublicContext, phase string, variabl
 	// публичное состояние и точные исторические строки GD/G; это не называется отсутствием записей.
 	switch phase {
 	case "CLEAN-BEFORE", "EXPIRED-ACCESS-TOKEN":
-		require.True(t, rid01StableSnapshots(previous, snapshot), "read-only boundary preserves all primary/raw/Operation state")
+		stable := rid01StableSnapshots(previous, snapshot)
+		if !stable {
+			rid01LogSnapshotDelta(t, previous, snapshot, true)
+		}
+		require.True(t, stable, "read-only boundary preserves all primary/raw/Operation state")
 	case "CLEAN-INSTALLED", "S1-EXACT-IDENTITIES", "RENEWAL-BEFORE", "VALID-KEY-TWIN":
 		// Новые поставленные ресурсы независимо проверяются литеральными количествами
 		// модулей и всеми заявленными идентичностями/посевами в rid01RequirePremise.
@@ -250,6 +367,9 @@ func rid01NewmanPhase(t *testing.T, h *rid01PublicContext, phase string, variabl
 			after, composed := rid01CaptureSnapshot(t, ctx, f)
 			stable := composed && rid01StableSnapshots(snapshot, after)
 			rid08Write(t, f.session.Root, "newman-"+strings.ToLower(id)+"-primary-bracket", map[string]any{"caseId": id, "fullPrimarySnapshotUnchangedDuringPhase": stable, "wholeDoDAccepted": false})
+			if !stable {
+				rid01LogSnapshotDelta(t, snapshot, after, composed)
+			}
 			require.True(t, stable, "fixture NOT_ACCEPTED: full primary/raw/materialization/Operation ledger moved during single actual Newman attempt; no retry")
 		}()
 		receipt := ridRunNewmanPhase(t, f, "registry-installation-rid01", id, strings.ToLower(id), variables)
@@ -551,7 +671,7 @@ func rid01RestorePublicListeners(t *testing.T, f *installationNativeWorld, in in
 	require.NoError(t, err)
 	in.Manifests.First = raw
 	rid01SealRestoreProfile(t, f, in, public)
-	process, err := f.session.StartDelivery(f.given.ctx, in)
+	process, err := f.startInitialDelivery(t, in)
 	require.NoError(t, err)
 	public.RestoreConfigSHA256 = process.ConfigSHA256
 	require.NotEmpty(t, public.RestoreConfigSHA256)

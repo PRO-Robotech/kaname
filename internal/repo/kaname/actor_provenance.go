@@ -17,6 +17,9 @@ import (
 var ErrSourceUnconfirmed = errors.New("actor source provenance unconfirmed")
 var ErrSourceReadLimit = errors.New("actor provenance read limit")
 
+// ErrSourceActorMissing marks an authoritative negative lookup by actor type.
+var ErrSourceActorMissing = fmt.Errorf("source actor missing: %w", ErrSourceUnconfirmed)
+
 // SourceReadCost учитывает прочитанные строки, metadata и чтения.
 // Для joins допустима консервативная верхняя граница, но не бесплатные строки.
 type SourceReadCost struct{ Rows, Reads int }
@@ -50,6 +53,12 @@ type CapturedProducerPopulation interface {
 }
 type CapturedProducerPopulationReader interface {
 	CapturedProducerPopulation(context.Context, domain.Subject) (CapturedProducerPopulation, error)
+}
+
+// RecheckedProducerPopulationReader verifies the same captured receipt against
+// a separately exhausted current cohort under the final writer fence.
+type RecheckedProducerPopulationReader interface {
+	CurrentProducerPopulation(context.Context, CapturedProducerPopulation, domain.Subject, time.Time) (bool, error)
 }
 
 // Недостаточные захваченные положительные свидетельства означают Unknown, а не отсутствие полномочий.

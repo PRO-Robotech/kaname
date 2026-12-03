@@ -132,6 +132,183 @@ func TestRID11BindingRestore_ThreeObjectsProductionShape(t *testing.T) {
 	require.Equal(t, 15, len(p.Policy.Ledger))
 	require.Equal(t, 3, len(p.Policy.DirectTuples))
 }
+
+func TestRID11BindingRestore_FirstOwnerMaterialization(t *testing.T) {
+	const account, binding, user = "acc00002", "acb00002", "usr00002"
+	const subject = "user:" + user
+	a, b, _ := rid11BindingFixture(t)
+	existingAt := a.Whole.PrimaryStartedAt.Add(-time.Hour)
+	reconciledAt := a.Whole.PrimaryFinishedAt.Add(time.Second)
+	rows := catalog.Rows{Modules: []string{"iam"}}
+	for _, resource := range []struct {
+		name, model string
+		verbs       []string
+	}{
+		{"account", "account", []string{"delete", "get", "list", "update"}},
+		{"accessBinding", "iam_access_binding", []string{"delete", "get", "list", "update"}},
+		{"user", "iam_user", []string{"get", "list"}},
+		{"serviceAccount", "iam_service_account", []string{"delete", "get", "list", "update"}},
+		{"group", "iam_group", []string{"delete", "get", "list", "update"}},
+	} {
+		rows.Resources = append(rows.Resources, catalog.ResourceRow{Module: "iam", Resource: resource.name, ObjectType: resource.model})
+		for _, verb := range resource.verbs {
+			rows.Verbs = append(rows.Verbs, catalog.VerbRow{Module: "iam", Resource: resource.name, Verb: verb, PerObject: true})
+		}
+	}
+	facts, err := catalog.NewFacts(catalog.Halves{Live: rows})
+	require.NoError(t, err)
+	rules := domain.Rules{{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}}
+	encoded, err := domain.EncodeRules(rules)
+	require.NoError(t, err)
+	selectors := rules.MaterializingSelectorsInScope(domain.ScopeAccount)
+	require.Len(t, selectors, 1)
+	fp := selectors[0].RuleFP
+	role := rid11RestoreRow(map[string]any{"id": domain.OwnerRoleID, "is_system": true, "owner_module": nil, "live": true, "account_id": nil, "project_id": nil})
+	role["rules"] = encoded
+	fact := func(subject, relation, model, id string, at time.Time) rid09PrimaryRow {
+		return rid11RestoreRow(map[string]any{"subject": subject, "relation": relation, "object_type": model, "object_id": id,
+			"source_version": at, "created_at": at, "condition_name": "", "condition_params": map[string]string{}})
+	}
+	for _, snapshot := range []*rid03NewmanSnapshot{&a, &b} {
+		snapshot.Facts = facts
+		for table, row := range map[string]rid09PrimaryRow{
+			"accounts":    rid11RestoreRow(map[string]any{"id": account, "owner_user_id": user}),
+			"users":       rid11RestoreRow(map[string]any{"id": user, "invite_status": "ACTIVE", "email_verified_at": existingAt}),
+			"memberships": rid11RestoreRow(map[string]any{"account_id": account, "user_id": user, "state": "ACTIVE"}),
+			"roles":       rid11RestoreClone(role),
+			"access_bindings": rid11RestoreRow(map[string]any{"id": binding, "role_id": domain.OwnerRoleID, "resource_type": "account",
+				"resource_id": account, "subject_type": "user", "subject_id": user, "scope": domain.ScopeAccount, "status": "ACTIVE",
+				"expires_at": nil, "revoked_at": nil, "narrowed_at": nil, "delegation_id": nil, "is_system": false,
+				"granted_by_user_id": "system", "deletion_protection": true, "target": map[string]any{"allInScope": true},
+				"target_digest": (domain.AccessTarget{AllInScope: true}).Digest()}),
+			"access_binding_subjects": rid11RestoreRow(map[string]any{"binding_id": binding, "subject_type": "user", "subject_id": user,
+				"resource_type": "account", "resource_id": account, "ordinal": 0}),
+		} {
+			snapshot.Raw[table] = append(snapshot.Raw[table], row)
+		}
+		snapshot.Raw["relation_fact"] = append(snapshot.Raw["relation_fact"],
+			fact(subject, "owner", "account", account, existingAt),
+			fact("account:"+account, "account", "iam_access_binding", binding, existingAt))
+	}
+	memberRow := func(m rid03Member, at time.Time) rid09PrimaryRow {
+		return rid11RestoreRow(map[string]any{"binding_id": m.Binding, "role_id": m.Role, "rule_fp": m.Rule,
+			"object_type": m.Type, "object_id": m.ID, "verification_status": "ACTIVE", "live": true, "created_at": at, "updated_at": at})
+	}
+	ledgerRow := func(m rid03Member, tuple rid03Tuple) rid09PrimaryRow {
+		return rid11RestoreRow(map[string]any{"binding_id": m.Binding, "source": "member", "member_object_type": m.Type,
+			"member_object_id": m.ID, "fga_user": tuple.Subject, "relation": tuple.Relation, "object": tuple.Type + ":" + tuple.ID})
+	}
+
+	// The account's two distinct members share one ledger and one producer.
+	// The three effect sets are specified independently of the restore plan.
+	admin := []string{"admin", "v_delete", "v_get", "v_list", "v_update"}
+	wantDesired := map[rid03Member][]rid03Tuple{}
+	wantLedger := map[rid03Ledger]bool{}
+	for _, target := range []struct {
+		memberType, model, id, tier string
+		relations                   []string
+	}{
+		{"iam.account", "account", account, "admin", admin},
+		{"iam.accessBinding", "iam_access_binding", binding, "admin", admin},
+		{"iam.user", "iam_user", user, "viewer", []string{"v_get", "v_list", "viewer"}},
+	} {
+		m := rid03Member{binding, domain.OwnerRoleID, fp, target.memberType, target.id}
+		tuples := make([]rid03Tuple, 0, len(target.relations))
+		for _, relation := range target.relations {
+			tuple := rid03Tuple{subject, relation, target.model, target.id}
+			tuples = append(tuples, tuple)
+			wantLedger[rid03Ledger{binding, "member", m.Type, m.ID, tuple}] = true
+			b.Raw["access_binding_emitted_tuples"] = append(b.Raw["access_binding_emitted_tuples"], ledgerRow(m, tuple))
+		}
+		wantDesired[m] = tuples
+		b.Raw["access_binding_target_members"] = append(b.Raw["access_binding_target_members"], memberRow(m, reconciledAt))
+		if m.Type == "iam.account" {
+			m.Rule = "scope_self"
+			wantDesired[m] = tuples
+			b.Raw["access_binding_target_members"] = append(b.Raw["access_binding_target_members"], memberRow(m, reconciledAt))
+		}
+		b.Raw["fga_outbox"] = append(b.Raw["fga_outbox"], rid11RestoreRow(map[string]any{
+			"id": len(b.Raw["fga_outbox"]) + 1, "event_type": "fga.tuple.write", "created_at": reconciledAt,
+			"payload": map[string]any{"user": subject, "object": target.model + ":" + target.id,
+				"relation": target.relations[0], "relations": target.relations},
+		}))
+		b.Raw["relation_fact"] = append(b.Raw["relation_fact"], fact(subject, target.tier, target.model, target.id, reconciledAt))
+	}
+	b.Raw["access_binding_target_members"] = rid11BindingSortMembers(b.Raw["access_binding_target_members"])
+	for _, side := range []struct {
+		snapshot *rid03NewmanSnapshot
+		at       time.Time
+	}{{&a, time.Time{}}, {&b, reconciledAt}} {
+		value, ok := rid05CanonicalMaterializedAt(side.at)
+		require.True(t, ok)
+		side.snapshot.Projection.Bindings = append(side.snapshot.Projection.Bindings, map[string]any{"id": binding, "materializedAt": value})
+		side.snapshot.Projection.Materialization = rid03EvidenceHash(side.snapshot.Raw["access_binding_target_members"])
+		rid11BindingUnitCounts(side.snapshot)
+	}
+
+	p, ok := rid11BuildBindingRestore(a, facts, b.Whole.PrimaryStartedAt)
+	require.True(t, ok, p.PremiseReason)
+	require.Equal(t, map[string]string{binding: account}, p.FirstOwnerScopes)
+	ownerMembers := 0
+	for member, tuples := range p.Desired {
+		if member.Binding != binding {
+			continue
+		}
+		ownerMembers++
+		require.Contains(t, wantDesired, member)
+		require.ElementsMatch(t, wantDesired[member], tuples)
+		require.True(t, p.Policy.Members[member])
+	}
+	require.Equal(t, len(wantDesired), ownerMembers)
+	gotLedger := map[rid03Ledger]bool{}
+	for ledger := range p.Policy.Ledger {
+		if ledger.Binding == binding {
+			gotLedger[ledger] = true
+		}
+	}
+	require.Equal(t, wantLedger, gotLedger)
+	require.True(t, rid11BindingUnitAccepted(a, b, facts))
+
+	userMember := rid03Member{binding, domain.OwnerRoleID, fp, "iam.user", user}
+	for _, tc := range []struct {
+		name   string
+		change func(map[string][]rid09PrimaryRow)
+	}{
+		{"conditional owner lineage", func(raw map[string][]rid09PrimaryRow) {
+			raw["relation_fact"][0]["condition_name"] = json.RawMessage(`"conditional"`)
+		}},
+		{"foreign binding lineage", func(raw map[string][]rid09PrimaryRow) {
+			raw["relation_fact"][1]["subject"] = json.RawMessage(`"account:acc00001"`)
+		}},
+		{"existing member", func(raw map[string][]rid09PrimaryRow) {
+			raw["access_binding_target_members"] = append(raw["access_binding_target_members"], memberRow(userMember, existingAt))
+		}},
+		{"existing member ledger", func(raw map[string][]rid09PrimaryRow) {
+			raw["access_binding_emitted_tuples"] = append(raw["access_binding_emitted_tuples"],
+				ledgerRow(userMember, rid03Tuple{subject, "viewer", "iam_user", user}))
+		}},
+		{"different account owner", func(raw map[string][]rid09PrimaryRow) {
+			raw["accounts"][len(raw["accounts"])-1]["owner_user_id"] = json.RawMessage(`"usr00001"`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := a
+			before.Raw = map[string][]rid09PrimaryRow{}
+			for table, rows := range a.Raw {
+				before.Raw[table] = []rid09PrimaryRow{}
+				for _, row := range rows {
+					before.Raw[table] = append(before.Raw[table], rid11RestoreClone(row))
+				}
+			}
+			tc.change(before.Raw)
+			refused, valid := rid11BuildBindingRestore(before, facts, b.Whole.PrimaryStartedAt)
+			require.False(t, valid)
+			require.Equal(t, "missing-object-type", refused.PremiseReason)
+			require.Empty(t, refused.FirstOwnerScopes)
+		})
+	}
+}
+
 func TestRID11BindingRestore_RepeatedConvergedState(t *testing.T) {
 	_, b, f := rid11BindingFixture(t)
 	a := b

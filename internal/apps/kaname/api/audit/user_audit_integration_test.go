@@ -30,15 +30,14 @@ func TestUserAudit_5_2_14_InviteActivationEmitsUpdated(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 
-	// Сеем строку приглашения PENDING с отметкой проверки нашей полосы:
+	// Сеем приглашение от владельца аккаунта с отметкой проверки нашей полосы:
 	// активация идёт только в исходе подтверждения адреса (kaname#456, Р11).
 	owner, accID := seedUserAccount(t, ctx, env.pool, "usr14upd")
-	_ = owner
 	pendingID := domain.UserID("usr0000000000005214pp")
 	_, err := env.pool.Exec(ctx, `
-		INSERT INTO kaname.users (id, account_id, external_id, email, display_name, invite_status, email_verified_at)
-		VALUES ($1, $2, '', $3, $4, 'PENDING', now())`,
-		string(pendingID), string(accID), "u-5214-activate@example.com", "Pending Invitee")
+		INSERT INTO kaname.users (id, account_id, external_id, email, display_name, invite_status, email_verified_at, invited_by)
+		VALUES ($1, $2, '', $3, $4, 'PENDING', now(), $5)`,
+		string(pendingID), string(accID), "u-5214-activate@example.com", "Pending Invitee", string(owner))
 	require.NoError(t, err)
 	// Пароль приглашённого — регистрацией раньше активации (kaname#456,
 	// Р11 п. 1): активация не производит ACTIVE без способа входа (kaname#608).

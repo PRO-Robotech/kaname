@@ -22,6 +22,7 @@ package check
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/PRO-Robotech/kaname/internal/migrations"
@@ -31,15 +32,17 @@ import (
 // строкой (дословно из монорепо).
 const moduleSAMarker = "Module SA:"
 
+const saLiteral = `'(?:[^']|'')*'`
+const saDeletePredicate = `\s*(?:=\s*(` + saLiteral + `)|IN\s*\(\s*(` + saLiteral + `(?:\s*,\s*` + saLiteral + `)*)\s*\))$`
+
 var (
 	reSAInsert = regexp.MustCompile(
 		`(?is)^INSERT\s+INTO\s+kaname\.service_accounts\s*\(([^)]*)\)\s*VALUES\s*\((.*)\)$`)
-	reSADeleteByID = regexp.MustCompile(
-		`(?is)^DELETE\s+FROM\s+kaname\.service_accounts\s+WHERE\s+id\s*(?:=|IN)\s*\(?\s*(.+?)\s*\)?$`)
-	reSADeleteByName = regexp.MustCompile(
-		`(?is)^DELETE\s+FROM\s+kaname\.service_accounts\s+WHERE\s+name\s*(?:=|IN)\s*\(?\s*(.+?)\s*\)?$`)
-	reSQLSpaceRun = regexp.MustCompile(`\s+`)
-	reSQLLiteral  = regexp.MustCompile(`'((?:[^']|'')*)'`)
+	reSADeleteByID   = regexp.MustCompile(`(?is)^DELETE\s+FROM\s+kaname\.service_accounts\s+WHERE\s+id` + saDeletePredicate)
+	reSADeleteByName = regexp.MustCompile(`(?is)^DELETE\s+FROM\s+kaname\.service_accounts\s+WHERE\s+name` + saDeletePredicate)
+	reSARename       = regexp.MustCompile(`(?is)^UPDATE\s+kaname\.service_accounts\s+SET\s+name\s*=\s*(` + saLiteral + `)\s+WHERE\s+id\s*=\s*(` + saLiteral + `)$`)
+	reSQLSpaceRun    = regexp.MustCompile(`\s+`)
+	reSQLLiteral     = regexp.MustCompile(`'((?:[^']|'')*)'`)
 )
 
 // SeededServiceAccount — посеянная служебная учётка.
@@ -60,16 +63,8 @@ func (s SeededServiceAccount) IsModule() bool {
 // которой разбор не знает, уводит предмет из-под наблюдения, ничего не
 // нарушив (§«Гейт на класс» п. 7).
 //
-// Разбор НЕ понимает PL/pgSQL-блоков `DO $$ ... $$` — наивное деление на
-// `;` внутри такого блока даёт много фрагментов, большинство отбрасываются
-// (не называют таблицу или несут не INSERT/UPDATE/DELETE), но статический
-// `DELETE FROM kaname.service_accounts WHERE name IN (...)` внутри такого
-// блока распознаётся корректно, потому что сам оператор синтаксически цел
-// между соседними `;`. Динамическое снятие через переменную
-// (`WHERE name = ANY(var)`) разбором НЕ узнаётся — это названо явно шапкой
-// такой миграции продукта (`20260909202745_module_identities_leave_the_baseline.sql`):
-// имена стоят литералами в статическом операторе именно для того, чтобы
-// этот разбор их видел.
+// Тела подпрограмм и блоков DO читаются лексером SQL. Объявление известного
+// подписанного писателя проверяется отдельно от применённого посева.
 func FoldSeededServiceAccounts(ordered []string, bodies map[string]string) (
 	alive map[string]SeededServiceAccount, unknownForms []string, stmtsTouched int,
 ) {
@@ -77,49 +72,104 @@ func FoldSeededServiceAccounts(ordered []string, bodies map[string]string) (
 	byName := map[string]string{} // имя → id, чтобы снятие по имени находило строку
 	for _, name := range ordered {
 		// Прямой ход и только он: обратный возвращает снятое, и строки, которых
-		// нет ни в одном развёрнутом дереве, посевом не являются. Разрез и снятие
-		// комментариев берутся у ЕДИНСТВЕННОГО владельца разбора
-		// (`migrations.MigrationUpSection`), а не переписываются здесь: шапка этого
-		// же файла требует переиспользовать общий помощник вместо копии, и копия
-		// разошлась бы с ним молча — на законном входе обе отвечают одинаково.
-		code := migrations.MigrationUpSection(bodies[name])
-		for _, raw := range strings.Split(code, ";") {
-			stmt := strings.TrimSpace(reSQLSpaceRun.ReplaceAllString(raw, " "))
-			if !seededServiceAccountWrite(stmt) {
-				continue
-			}
+		// нет ни в одном развёрнутом дереве, посевом не являются.
+		code := migrations.MigrationUpText(bodies[name])
+		toks := sqlTokens(code)
+		var runtime []int
+		if name == migrations.RegistryDeliveryFile {
+			runtime = registryDeliveryServiceAccountRuntime(code, toks)
+		}
+		walkSeededServiceAccountWrites(code, toks, 0, 0, runtime, true, func(raw string, executable bool) {
+			stmt := strings.TrimSpace(reSQLSpaceRun.ReplaceAllString(migrations.SQLBlankComments(raw), " "))
 			stmtsTouched++
+			if !executable {
+				unknownForms = append(unknownForms, fmt.Sprintf("%s: запись служебной учётки во вложенном SQL не доказана как посев: %s", name, headOf(stmt)))
+				return
+			}
 			if m := reSAInsert.FindStringSubmatch(stmt); m != nil {
 				if sa, ok := saOfInsert(m[1], m[2], name); ok {
 					alive[sa.ID] = sa
 					byName[sa.Name] = sa.ID
-					continue
+					return
 				}
 			}
 			if m := reSADeleteByID.FindStringSubmatch(stmt); m != nil {
-				for _, id := range sqlLiterals(m[1]) {
+				for _, id := range sqlLiterals(m[1] + m[2]) {
 					delete(alive, id)
 				}
-				continue
+				return
 			}
 			if m := reSADeleteByName.FindStringSubmatch(stmt); m != nil {
-				for _, n := range sqlLiterals(m[1]) {
+				for _, n := range sqlLiterals(m[1] + m[2]) {
 					delete(alive, byName[n])
 				}
-				continue
+				return
+			}
+			if m := reSARename.FindStringSubmatch(stmt); m != nil {
+				id, _ := sqlLiteralOf(m[2])
+				if sa, ok := alive[id]; ok {
+					delete(byName, sa.Name)
+					sa.Name, _ = sqlLiteralOf(m[1])
+					alive[id], byName[sa.Name] = sa, id
+					return
+				}
 			}
 			unknownForms = append(unknownForms, fmt.Sprintf(
 				"%s: оператор пишет служебные учётки формой, которой разбор не знает: %s",
 				name, headOf(stmt)))
-		}
+		})
 	}
 	return alive, unknownForms, stmtsTouched
+}
+
+func walkSeededServiceAccountWrites(src string, toks []sqlTok, offset, depth int, runtime []int, executable bool, visit func(string, bool)) {
+	for i, tok := range toks {
+		if tok.kind == sqlTokString {
+			for ri, text := range tok.readings {
+				if !sqlWordFold(text, "service_accounts") {
+					continue
+				}
+				if depth == sqlMaxNesting {
+					visit(text, false)
+					break
+				}
+				innerOffset := -1
+				if offset >= 0 && tok.verbatim && ri == 0 {
+					innerOffset = offset + tok.at + tok.bodyOff
+				}
+				// A top-level DO executes; strings assembling SQL and routine
+				// declarations require a different proof of execution.
+				doBody := depth == 0 && ri == 0 && isWordAt(toks, i-1, "do") && (i == 1 || isOp(toks[i-2], ';'))
+				walkSeededServiceAccountWrites(text, sqlTokens(text), innerOffset, depth+1, runtime, doBody, visit)
+			}
+			continue
+		}
+		if !isWordAt(toks, i, "insert") && !isWordAt(toks, i, "update") && !isWordAt(toks, i, "delete") {
+			continue
+		}
+		if i > 0 && !isOp(toks[i-1], ';') && !isWordAt(toks, i-1, "begin") &&
+			!isWordAt(toks, i-1, "then") && !isWordAt(toks, i-1, "else") && !isWordAt(toks, i-1, "loop") &&
+			(!isWordAt(toks, i, "insert") || !isWordAt(toks, i+1, "into")) &&
+			(!isWordAt(toks, i, "delete") || !isWordAt(toks, i+1, "from")) {
+			continue
+		}
+		end := len(src)
+		for j := i + 1; j < len(toks); j++ {
+			if isOp(toks[j], ';') {
+				end = toks[j].at
+				break
+			}
+		}
+		stmt := src[tok.at:end]
+		if (offset < 0 || !slices.Contains(runtime, offset+tok.at)) && seededServiceAccountWrite(stmt) {
+			visit(stmt, executable)
+		}
+	}
 }
 
 // Судится цель leading INSERT/UPDATE/DELETE, а не таблица в SELECT/FROM/USING
 // или строковом значении. Имена читает общий sqlTokens: регистр без кавычек,
 // кавычки и границы идентификаторов не получают второго распознавателя.
-// Это не полный SQL parser: прежний semicolon/PLpgSQL предел остаётся.
 // Неразобранный DML-префикс с именем SA передаётся как unknown в старый fold.
 func seededServiceAccountWrite(stmt string) bool {
 	tokens := sqlTokens(stmt)
@@ -209,7 +259,14 @@ func saOfInsert(colList, valList, where string) (SeededServiceAccount, bool) {
 	if !okID || !okName {
 		return SeededServiceAccount{}, false
 	}
-	desc, _ := sqlLiteralOf(byCol["description"])
+	var desc string
+	if value, present := byCol["description"]; present {
+		var ok bool
+		desc, ok = sqlLiteralOf(value)
+		if !ok {
+			return SeededServiceAccount{}, false
+		}
+	}
 	return SeededServiceAccount{ID: id, Name: name, Description: desc, Where: where}, true
 }
 
@@ -243,9 +300,5 @@ func splitSQLValueList(s string) []string {
 }
 
 func sqlLiteralOf(v string) (string, bool) {
-	v = strings.TrimSpace(v)
-	if len(v) < 2 || v[0] != '\'' || v[len(v)-1] != '\'' {
-		return "", false
-	}
-	return strings.ReplaceAll(v[1:len(v)-1], "''", "'"), true
+	return sqlStringLiteral(strings.TrimSpace(v))
 }

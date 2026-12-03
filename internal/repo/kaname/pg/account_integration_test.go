@@ -251,7 +251,7 @@ func TestAccount_04_Create_FKOwner_Missing(t *testing.T) {
 	defer pool.Close()
 	repo := kanamepg.New(pool, nil)
 
-	ghost := domain.UserID("usr00000000000000ghost") // не seed'им
+	ghost := domain.UserID("usr00000000000000gho") // не seed'им
 	a := newAccount("ghost-owner", ghost)
 	w, err := repo.Writer(ctx)
 	require.NoError(t, err)
@@ -402,7 +402,7 @@ func TestAccount_08_Delete_NotFound(t *testing.T) {
 
 	w, err := repo.Writer(ctx)
 	require.NoError(t, err)
-	err = w.AccountsW().Delete(ctx, "acc00000000000000ghst")
+	err = w.AccountsW().Delete(ctx, "acc00000000000000ghs")
 	_ = w.Rollback(ctx)
 	require.Error(t, err)
 	assert.True(t, stderrors.Is(err, iamerr.ErrNotFound))

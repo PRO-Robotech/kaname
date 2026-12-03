@@ -16,13 +16,16 @@ import (
 
 // Путь RID09 владения/FD5/предварительной аутентификации с отдельными каталогами входов/доказательств для фаз.
 // Отличаются только имена каталогов; общие помощники и производственные швы не меняются.
-func rid12Start(t *testing.T, f *installationNativeWorld, in rid09Input, phase string) *rid02OwnedChild {
+func rid12Start(t *testing.T, f *installationNativeWorld, in rid09Input, phase string, approved bool) *rid02OwnedChild {
 	t.Helper()
 	root := filepath.Join(f.session.Root, "rid12-input-"+phase)
 	require.NoError(t, os.Mkdir(root, 0700))
 	dir := filepath.Join(root, "delivery")
 	_, err := in.Delivery.Write(dir, in.Reverse)
 	require.NoError(t, err)
+	if approved {
+		f.prepareMountedDelivery(t, dir)
+	}
 	body, err := installruntime.FullStartupConfig(map[string]any{"manifests": map[string]any{"dir": dir, "required": true}, "moduleSeedInstaller": map[string]any{"credentialFile": f.creator.CredentialFile}}, f.writerPlan)
 	require.NoError(t, err)
 	config := filepath.Join(root, "config.yaml")

@@ -170,6 +170,8 @@ jobs:
           (work / "runtime-tools-public.json").write_text(text + "\n")
           print("RUNNER_PROVIDER_RECEIPT " + text)
           PY_RECEIPT
+      - name: сверить зависимости вердикта с картой
+        run: python3 .github/scripts/affected.py --check-wiring .github/workflows
       - name: выбор затронутого по карте путей
         id: pick
         env:
@@ -312,12 +314,9 @@ jobs:
       - name: прогонщик проб способен упасть (самопроба инъекцией)
         run: python3 .github/scripts/run-python-probes.py --self-test
 
-      # Выбор затронутого (kaname#707): пробы карты, детектора и сводного вердикта
-      # запроса, и сверка проводки процессов с картой в обе стороны.
-      - name: выбор затронутого — пробы и проводка
-        run: |
-          python3 .github/scripts/affected_test.py
-          python3 .github/scripts/affected.py --check-wiring .github/workflows
+      # Выбор затронутого (kaname#707): пробы карты, детектора и сводного вердикта запроса.
+      - name: выбор затронутого — самопроверка
+        run: python3 .github/scripts/affected_test.py
 
       # ── ВЕНДОРЕННЫЙ СЛОЙ, ПОЛОВИНА ПЕРВАЯ: КОПИЯ СХОДИТСЯ С ЗАПИСЬЮ ─────────
       #
@@ -629,6 +628,8 @@ jobs:
 
       - name: подъём стенда (своя база + свой УЦ, без платформы)
         timeout-minutes: 15
+        env:
+          KANAME_STAND_SIGNED_AUTHORITY: '1'
         run: |
           rc=0
           .github/scripts/stand-own.sh up || rc=$?
@@ -722,7 +723,7 @@ jobs:
         timeout-minutes: 10
         run: |
           rc=0
-          python3 tests/authz-fixtures/seed_own_stand.py || rc=$?
+          python3 tests/authz-fixtures/seed_own_stand.py --binding-convergence-log .stand/run/kaname.log || rc=$?
           case "$rc" in
             0) echo "посеяно" ;;
             75)
@@ -1042,24 +1043,25 @@ jobs:
   # (код авторизации → обмен), а повышенный уровень — вторым фактором. Уровень
   # каждого токена утверждается по его составу.
   #
-  # ПОЧЕМУ ОТДЕЛЬНОЕ ЗАДАНИЕ, А НЕ ШАГ В `stand`. Прогонщик начинает с чистого
-  # `out/`, и второй вызов в том же задании стёр бы отчёт первого до выкладывания;
-  # а сложенные в один вызов, два перечня не уложились бы в срок предъявителей
-  # посева. Бутстрап (`jwtBootstrap`, 15 минут — `MaxTTL` службы) этот бюджет не
-  # держит: прогонщик переиздаёт его перед каждой коллекцией (`--remint-bootstrap`,
-  # kaname#868). Срок токена стенда — 25 минут (`stand-own.sh`,
-  # `KANAME_AUTHN__CLIENT_TOKEN__TOKEN_TTL`), и он обязан пережить остаток обоих
-  # посевов и прогон: 5 + 5 + 15 = 25 (`timeout-minutes` трёх шагов ниже). Замер на
-  # автономном стенде 2026-09-30: машинный посев 64 с, посев церемонии 14 с, прогон
-  # четырнадцати коллекций — 8 мин 50 с.
-  stand-ceremony:
-    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'stand-ceremony') }}
+  # Каждый шард снова поднимает стенд, выпускает своих предъявителей и запускает
+  # один прогонщик: следующий вызов на том же стенде стёр бы предыдущее `out/`.
+  # В прогоне 2026-12-02 девять коллекций заняли 661 с чистого Newman; лимит
+  # 15 минут покрывал лишь часть волны. Три независимых перечня сохраняют предел
+  # шага и сроки предъявителей. Bootstrap по-прежнему переиздаётся перед каждой
+  # коллекцией. Общий вердикт проверяет все 19 отчётов после доказательств шардов.
+  stand-ceremony-shards:
+    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'stand-ceremony-shards') }}
     needs: [changes]
-    name: автономный стенд — волна церемонии и распорядители аккаунта (второй шард)
+    name: автономный стенд — волна церемонии (${{ matrix.lane }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [identity, subjects, delegation]
     env:
       KANAME_STAND_REGISTRY_WORLD: '1'
+      CEREMONY_LANE: ${{ matrix.lane }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -1112,6 +1114,8 @@ jobs:
 
       - name: подъём стенда (своя база + свой УЦ, без платформы)
         timeout-minutes: 15
+        env:
+          KANAME_STAND_SIGNED_AUTHORITY: '1'
         run: |
           rc=0
           .github/scripts/stand-own.sh up || rc=$?
@@ -1178,7 +1182,7 @@ jobs:
         timeout-minutes: 5
         run: |
           rc=0
-          python3 tests/authz-fixtures/seed_own_stand.py || rc=$?
+          python3 tests/authz-fixtures/seed_own_stand.py --binding-convergence-log .stand/run/kaname.log || rc=$?
           case "$rc" in
             0) echo "посеяно" ;;
             75)
@@ -1211,11 +1215,22 @@ jobs:
               exit "$rc" ;;
           esac
 
+      # Registry и GDU нужны identity и delegation. В subjects их выдача
+      # меняет полномочия в личном аккаунте, где SAC проверяет роль создателя.
       - name: конечный account-scoped план registry после машинного посева и ceremony
+        if: ${{ matrix.lane != 'subjects' }}
         timeout-minutes: 5
+        env:
+          KANAME_STAND_SIGNED_AUTHORITY: '1'
         run: .github/scripts/stand-own.sh registration-writer-plan tests/newman/environments/local.postman_environment.json
 
+      - name: точная выдача Grant владельцу registry после перезапуска FULL
+        if: ${{ matrix.lane != 'subjects' }}
+        timeout-minutes: 5
+        run: python3 tests/authz-fixtures/seed_registry_resource.py --prepare-full-stand .stand/run/kaname.log
+
       - name: условие registry создано владельцем модуля
+        if: ${{ matrix.lane != 'subjects' }}
         timeout-minutes: 5
         run: |
           rc=0
@@ -1227,6 +1242,7 @@ jobs:
           exit "$rc"
 
       - name: условие делегирования — обычные test SA и предъявители
+        if: ${{ matrix.lane != 'subjects' }}
         timeout-minutes: 5
         run: |
           rc=0
@@ -1237,33 +1253,42 @@ jobs:
           fi
           exit "$rc"
 
-      # ЧИСЛОВОЙ ВЕРДИКТ даёт прогонщик набора — строка на коллекцию и итог
-      # «N/M коллекций отчиталось». Коллекции ОДНИМ вызовом, по той же причине,
-      # что у задания `stand`. Коллекции волны прогонщик делегирует своей волне и
-      # в общем прогоне не гоняет; здесь они названы явно, и условие их волны
-      # создано шагом выше. Перечень здесь рукописный, и он обязан быть не уже
-      # перечня волны: коллекцию, которую не гоняет ни один шаг, перепись долга
-      # назовёт по имени и потребует у неё держателя.
-      - name: коллекции волны церемонии гоняются (числовой вердикт)
+      # Явные аргументы читает перепись долга. Доказательство исполнения
+      # сверяет привязку каждого шага к шарду и непересекающийся полный набор.
+      # ESC создаёт собственные роли на исходном стенде. Ставим его перед
+      # коллекциями отзыва, чьи события проекции ролей догоняет reconciler.
+      - name: коллекции волны церемонии гоняются (числовой вердикт) — identity
+        if: ${{ matrix.lane == 'identity' }}
         timeout-minutes: 15
         run: |
           cd tests/newman
           ./scripts/run.sh --remint-bootstrap \
+            --service iam-role-rights-stay-named \
             --service authz-deny \
             --service iam-account \
             --service iam-account-redesign \
             --service iam-membership-mine \
             --service iam-membership-read \
             --service iam-read-authz-vget \
-            --service iam-user \
             --service iam-whoami \
-            --service rbac-subject-channel-equivalence \
-            --service rbac-visibility-set \
             --service iam-access-binding-account-scope \
             --service iam-access-binding-include-revoked \
             --service iam-access-binding-revocation-reason \
-            --service iam-role-rights-stay-named \
-            --service iam-grant-delegation \
+            --ssl-client-cert ../../.stand/pki/srv.crt \
+            --ssl-client-key ../../.stand/pki/srv.key \
+            --internal-front-client-cert ../../.stand/pki/edge.crt \
+            --internal-front-client-key ../../.stand/pki/edge.key \
+            --ssl-extra-ca-certs ../../.stand/pki/ca.crt
+
+      - name: коллекции волны церемонии гоняются (числовой вердикт) — subjects
+        if: ${{ matrix.lane == 'subjects' }}
+        timeout-minutes: 15
+        run: |
+          cd tests/newman
+          ./scripts/run.sh --remint-bootstrap \
+            --service iam-user \
+            --service rbac-subject-channel-equivalence \
+            --service rbac-visibility-set \
             --service iam-authz-grant-check-propagation \
             --service iam-service-account \
             --service iam-service-account-creator \
@@ -1274,12 +1299,26 @@ jobs:
             --internal-front-client-key ../../.stand/pki/edge.key \
             --ssl-extra-ca-certs ../../.stand/pki/ca.crt
 
-      # Исходные имена ещё целы: неизменный verifier судит ровно19 объявленных коллекций.
+      - name: коллекции волны церемонии гоняются (числовой вердикт) — delegation
+        if: ${{ matrix.lane == 'delegation' }}
+        timeout-minutes: 15
+        run: |
+          cd tests/newman
+          ./scripts/run.sh --remint-bootstrap \
+            --service iam-grant-delegation \
+            --ssl-client-cert ../../.stand/pki/srv.crt \
+            --ssl-client-key ../../.stand/pki/srv.key \
+            --internal-front-client-cert ../../.stand/pki/edge.crt \
+            --internal-front-client-key ../../.stand/pki/edge.key \
+            --ssl-extra-ca-certs ../../.stand/pki/ca.crt
+
+      # Исходные имена ещё целы. Verifier судит все коллекции этого шарда.
       - name: исполнение волны доказано до очистки отчёта
         if: always()
         timeout-minutes: 5
         run: |
           python3 .github/scripts/preclean-execution-proof.py prove \
+            --lane "$CEREMONY_LANE" \
             --root "$GITHUB_WORKSPACE" --original "$GITHUB_WORKSPACE/tests/newman/out" \
             --private "$RUNNER_TEMP/preclean-ceremony-execution"
 
@@ -1308,6 +1347,7 @@ jobs:
           fi
           # В receipt идут только разрешённые hashes/числа; private оригиналы остаются вне артефакта.
           python3 .github/scripts/preclean-execution-proof.py seal \
+            --lane "$CEREMONY_LANE" \
             --root "$GITHUB_WORKSPACE" --original "$GITHUB_WORKSPACE/tests/newman/out" \
             --private "$RUNNER_TEMP/preclean-ceremony-execution" \
             --cleaned "$GITHUB_WORKSPACE/tests/newman/out-public"
@@ -1320,9 +1360,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
-          name: ceremony-wave-newman-report
+          name: ceremony-wave-newman-report-${{ matrix.lane }}
           path: tests/newman/out-public
           if-no-files-found: error
+          overwrite: true
 
       # Журнал — той же чисткой и одним файлом: рядом с ним в `.stand/run/` лежит
       # ключевой материал стенда (разбор — у задания `stand`).
@@ -1353,13 +1394,56 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
-          name: stand-ceremony-logs
+          name: stand-ceremony-logs-${{ matrix.lane }}
           path: .stand/log-public
           if-no-files-found: error
+          overwrite: true
 
       - name: снос стенда
         if: always()
-        run: .github/scripts/stand-own.sh down
+        run: |
+          rc=0
+          .github/scripts/stand-own.sh down || rc=$?
+          rm -rf tests/newman/out "$RUNNER_TEMP/preclean-ceremony-execution"
+          rm -f tests/newman/environments/local.postman_environment.json
+          if [ "$rc" -eq 0 ]; then rm -rf .stand; fi
+          exit "$rc"
+
+  stand-ceremony:
+    if: ${{ !cancelled() && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'stand-ceremony')) }}
+    needs: [changes, stand-ceremony-shards]
+    name: автономный стенд — полный вердикт волны церемонии
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: свести все 19 проверенных отчётов волны
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CEREMONY_SHARDS_RESULT: ${{ needs.stand-ceremony-shards.result }}
+        run: |
+          test "$CEREMONY_SHARDS_RESULT" = success
+          python3 -m venv "$RUNNER_TEMP/ceremony-proof-venv"
+          proof_python="$RUNNER_TEMP/ceremony-proof-venv/bin/python"
+          "$proof_python" -m pip install --quiet pyyaml==6.0.3
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'ceremony-wave-newman-report-*' --dir "$RUNNER_TEMP/ceremony-shards"
+          "$proof_python" .github/scripts/preclean-execution-proof.py aggregate \
+            --root "$GITHUB_WORKSPACE" --input "$RUNNER_TEMP/ceremony-shards" \
+            --cleaned "$RUNNER_TEMP/ceremony-wave-newman-report"
+      - name: полный отчёт волны церемонии
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: ceremony-wave-newman-report
+          path: ${{ runner.temp }}/ceremony-wave-newman-report
+          if-no-files-found: error
+          overwrite: true
 
   # ── САМОПРОВЕРКИ ПРОТИВ ПОДСТАВНОГО КРАЯ: СТЕНДА НЕ НУЖНО ───────────────────
   #
@@ -2155,9 +2239,13 @@ jobs:
   rid07:
     if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid07') }}
     needs: [changes]
-    name: установка Kaname — RID-07, полная матрица конфликта существующей пары
+    name: установка Kaname — RID-07, конфликт существующей пары · ${{ matrix.partition }}
     runs-on: ubuntu-24.04
-    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [conflict, exact]
+    # Три сборки имеют предел по 15 минут, внешний дедлайн нативного шарда — 22 минуты.
     timeout-minutes: 75
     permissions:
       contents: read
@@ -2181,22 +2269,24 @@ jobs:
           runner_bootstrap "$PWD" "$RUNNER_TEMP/kaname-runner"
           npm install -g newman@6.2.2
           go mod download
-      - name: 32 публичные фазы и уборка
+      - name: публичные фазы шарда и уборка
         id: rid07-native
         env:
           PYTHONDONTWRITEBYTECODE: '1'
+          RID_PARTITION: ${{ matrix.partition }}
         run: |
           export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
           export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
           bash .github/scripts/run-rid-native-hosted.sh \
             --suite registry-installation-rid07 \
             --private-dir "$RUNNER_TEMP/rid07-private" \
-            --out "$RUNNER_TEMP/rid07-summary.json"
+            --out "$RUNNER_TEMP/rid07-summary.json" \
+            --partition "$RID_PARTITION"
       - name: подтверждённая сводка RID-07
         if: ${{ !cancelled() && steps.rid07-native.outcome != 'skipped' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
-          name: registry-installation-rid07
+          name: registry-installation-rid07-${{ matrix.partition }}
           path: ${{ runner.temp }}/rid07-summary.json
           if-no-files-found: error
 
@@ -2250,13 +2340,16 @@ jobs:
           path: ${{ runner.temp }}/rid08-summary.json
           if-no-files-found: error
 
-  # RID-09 поднимает собственную нативную фикстуру установки Kaname.
-  # В артефакт попадает только сводка проверенного запуска.
-  rid09:
-    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid09') }}
+  # Отрицательные миры и их законные близнецы используют независимые базы.
+  rid09-shards:
+    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid09-shards') }}
     needs: [changes]
-    name: установка Kaname — RID-09, полная матрица допуска полной поставки
+    name: установка Kaname — RID-09, группа ${{ matrix.partition }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [negative, lawful]
     # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
     timeout-minutes: 75
     permissions:
@@ -2281,33 +2374,74 @@ jobs:
           runner_bootstrap "$PWD" "$RUNNER_TEMP/kaname-runner"
           npm install -g newman@6.2.2
           go mod download
-      - name: 32 публичные фазы и уборка
+      - name: 16 публичных фаз и уборка группы
         id: rid09-native
         env:
           PYTHONDONTWRITEBYTECODE: '1'
+          RID_PARTITION: ${{ matrix.partition }}
         run: |
           export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
           export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
           bash .github/scripts/run-rid-native-hosted.sh \
             --suite registry-installation-rid09 \
             --private-dir "$RUNNER_TEMP/rid09-private" \
-            --out "$RUNNER_TEMP/rid09-summary.json"
-      - name: подтверждённая сводка RID-09
+            --out "$RUNNER_TEMP/rid09-summary.json" \
+            --partition "$RID_PARTITION"
+      - name: сводка группы RID-09
         if: ${{ !cancelled() && steps.rid09-native.outcome != 'skipped' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: registry-installation-rid09-${{ matrix.partition }}
+          path: ${{ runner.temp }}/rid09-summary.json
+          if-no-files-found: error
+          overwrite: true
+
+  rid09:
+    if: ${{ !cancelled() && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid09')) }}
+    needs: [changes, rid09-shards]
+    name: установка Kaname — RID-09, полная матрица допуска полной поставки
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: свести обе группы и все 32 публичные фазы RID-09
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RID09_SHARDS_RESULT: ${{ needs.rid09-shards.result }}
+        run: |
+          test "$RID09_SHARDS_RESULT" = success
+          tree="$(git rev-parse HEAD^{tree})"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'registry-installation-rid09-*' --dir "$RUNNER_TEMP/rid09-shards"
+          python3 .github/scripts/aggregate-rid-native-shards.py \
+            --source-revision "$GITHUB_SHA" --source-tree "$tree" \
+            --collection "$GITHUB_WORKSPACE/tests/newman/collections/registry-installation-rid09.postman_collection.json" \
+            --input-dir "$RUNNER_TEMP/rid09-shards" --out "$RUNNER_TEMP/rid09-summary.json"
+      - name: подтверждённая сводка RID-09
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
           name: registry-installation-rid09
           path: ${{ runner.temp }}/rid09-summary.json
           if-no-files-found: error
+          overwrite: true
 
   # RID-03 поднимает собственную нативную фикстуру установки Kaname.
   # В артефакт попадает только сводка проверенного запуска.
   rid03:
     if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid03') }}
     needs: [changes]
-    name: установка Kaname — RID-03, делегированная выдача и границы издателя
+    name: установка Kaname — RID-03, делегированная выдача · ${{ matrix.partition }}
     runs-on: ubuntu-24.04
-    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [registration, delegation-role, delegation-target, delegation-subject, issuers]
+    # Три сборки имеют предел по 15 минут, внешний дедлайн нативного шарда — 22 минуты.
     timeout-minutes: 75
     permissions:
       contents: read
@@ -2331,22 +2465,24 @@ jobs:
           runner_bootstrap "$PWD" "$RUNNER_TEMP/kaname-runner"
           npm install -g newman@6.2.2
           go mod download
-      - name: 44 публичные фазы и уборка
+      - name: публичные фазы шарда и уборка
         id: rid03-native
         env:
           PYTHONDONTWRITEBYTECODE: '1'
+          RID_PARTITION: ${{ matrix.partition }}
         run: |
           export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
           export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
           bash .github/scripts/run-rid-native-hosted.sh \
             --suite registry-installation-rid03 \
             --private-dir "$RUNNER_TEMP/rid03-private" \
-            --out "$RUNNER_TEMP/rid03-summary.json"
+            --out "$RUNNER_TEMP/rid03-summary.json" \
+            --partition "$RID_PARTITION"
       - name: подтверждённая сводка RID-03
         if: ${{ !cancelled() && steps.rid03-native.outcome != 'skipped' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
-          name: registry-installation-rid03
+          name: registry-installation-rid03-${{ matrix.partition }}
           path: ${{ runner.temp }}/rid03-summary.json
           if-no-files-found: error
 
@@ -2355,9 +2491,13 @@ jobs:
   rid05:
     if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid05') }}
     needs: [changes]
-    name: установка Kaname — RID-05, удаление создателя и новый идентификатор
+    name: установка Kaname — RID-05, удаление создателя · ${{ matrix.partition }}
     runs-on: ubuntu-24.04
-    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [retirement, recovery]
+    # Три сборки имеют предел по 15 минут, внешний дедлайн нативного шарда — 22 минуты.
     timeout-minutes: 75
     permissions:
       contents: read
@@ -2381,22 +2521,24 @@ jobs:
           runner_bootstrap "$PWD" "$RUNNER_TEMP/kaname-runner"
           npm install -g newman@6.2.2
           go mod download
-      - name: 30 публичные фазы и уборка
+      - name: публичные фазы шарда и уборка
         id: rid05-native
         env:
           PYTHONDONTWRITEBYTECODE: '1'
+          RID_PARTITION: ${{ matrix.partition }}
         run: |
           export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
           export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
           bash .github/scripts/run-rid-native-hosted.sh \
             --suite registry-installation-rid05 \
             --private-dir "$RUNNER_TEMP/rid05-private" \
-            --out "$RUNNER_TEMP/rid05-summary.json"
+            --out "$RUNNER_TEMP/rid05-summary.json" \
+            --partition "$RID_PARTITION"
       - name: подтверждённая сводка RID-05
         if: ${{ !cancelled() && steps.rid05-native.outcome != 'skipped' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
-          name: registry-installation-rid05
+          name: registry-installation-rid05-${{ matrix.partition }}
           path: ${{ runner.temp }}/rid05-summary.json
           if-no-files-found: error
 
@@ -2464,12 +2606,13 @@ jobs:
   rid11-shards:
     if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid11-shards') }}
     needs: [changes]
-    name: установка Kaname — RID-11, группа ${{ matrix.group }}
+    name: установка Kaname — RID-11, группа ${{ matrix.group }} ${{ matrix.mode }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         group: [input, identity, proof-authority, availability]
+        mode: [s1, s2]
     # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
     timeout-minutes: 75
     permissions:
@@ -2499,6 +2642,7 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
           RID11_GROUP: ${{ matrix.group }}
+          RID11_MODE: ${{ matrix.mode }}
         run: |
           export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
           export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
@@ -2506,12 +2650,13 @@ jobs:
             --suite registry-installation-rid11 \
             --private-dir "$RUNNER_TEMP/rid11-private" \
             --out "$RUNNER_TEMP/rid11-summary.json" \
-            --rid11-group "$RID11_GROUP"
+            --rid11-group "$RID11_GROUP" \
+            --rid11-mode "$RID11_MODE"
       - name: сводка группы RID-11
         if: ${{ !cancelled() && steps.rid11-native.outcome != 'skipped' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
-          name: registry-installation-rid11-${{ matrix.group }}
+          name: registry-installation-rid11-${{ matrix.group }}-${{ matrix.mode }}
           path: ${{ runner.temp }}/rid11-summary.json
           if-no-files-found: error
           overwrite: true
@@ -2529,7 +2674,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-      - name: свести четыре группы в полный вердикт RID-11
+      - name: свести группы S1 и S2 в полный вердикт RID-11
         env:
           GH_TOKEN: ${{ github.token }}
           RID11_SHARDS_RESULT: ${{ needs.rid11-shards.result }}
@@ -2538,7 +2683,7 @@ jobs:
           tree="$(git rev-parse HEAD^{tree})"
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --pattern 'registry-installation-rid11-*' --dir "$RUNNER_TEMP/rid11-shards"
-          python3 .github/scripts/aggregate-rid11-native.py \
+          python3 .github/scripts/aggregate-rid-native-shards.py \
             --source-revision "$GITHUB_SHA" --source-tree "$tree" \
             --collection "$GITHUB_WORKSPACE/tests/newman/collections/registry-installation-rid11.postman_collection.json" \
             --input-dir "$RUNNER_TEMP/rid11-shards" --out "$RUNNER_TEMP/rid11-summary.json"
@@ -2550,13 +2695,17 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  rid12:
-    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid12') }}
+  rid12-shards:
+    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid12-shards') }}
     needs: [changes]
-    name: установка Kaname — RID-12, закрытая форма и границы входов
+    name: установка Kaname — RID-12, группа ${{ matrix.group }}
     runs-on: ubuntu-24.04
-    # Три сборки имеют предел по 15 минут, нативный тест вместе с внешним ожиданием — 22 минуты.
-    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [shape, bounds, enum-catalog]
+    # Три сборки имеют предел по 15 минут, внешний дедлайн нативного теста — 37 минут.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
@@ -2579,24 +2728,60 @@ jobs:
           runner_bootstrap "$PWD" "$RUNNER_TEMP/kaname-runner"
           npm install -g newman@6.2.2
           go mod download
-      - name: 65 публичные фазы и уборка
+      - name: публичные фазы и уборка группы
         id: rid12-native
         env:
           PYTHONDONTWRITEBYTECODE: '1'
+          RID12_GROUP: ${{ matrix.group }}
         run: |
           export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
           export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
           bash .github/scripts/run-rid-native-hosted.sh \
             --suite registry-installation-rid12 \
             --private-dir "$RUNNER_TEMP/rid12-private" \
-            --out "$RUNNER_TEMP/rid12-summary.json"
-      - name: подтверждённая сводка RID-12
+            --out "$RUNNER_TEMP/rid12-summary.json" \
+            --rid12-group "$RID12_GROUP"
+      - name: сводка группы RID-12
         if: ${{ !cancelled() && steps.rid12-native.outcome != 'skipped' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: registry-installation-rid12-${{ matrix.group }}
+          path: ${{ runner.temp }}/rid12-summary.json
+          if-no-files-found: error
+
+  rid12:
+    if: ${{ !cancelled() && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'rid12')) }}
+    needs: [changes, rid12-shards]
+    name: установка Kaname — RID-12, закрытая форма и границы входов
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: свести группы и все 65 публичных фаз в полный вердикт RID-12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RID12_SHARDS_RESULT: ${{ needs.rid12-shards.result }}
+        run: |
+          test "$RID12_SHARDS_RESULT" = success
+          tree="$(git rev-parse HEAD^{tree})"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'registry-installation-rid12-*' --dir "$RUNNER_TEMP/rid12-shards"
+          python3 .github/scripts/aggregate-rid-native-shards.py \
+            --source-revision "$GITHUB_SHA" --source-tree "$tree" \
+            --collection "$GITHUB_WORKSPACE/tests/newman/collections/registry-installation-rid12.postman_collection.json" \
+            --input-dir "$RUNNER_TEMP/rid12-shards" --out "$RUNNER_TEMP/rid12-summary.json"
+      - name: подтверждённая сводка RID-12
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
           name: registry-installation-rid12
           path: ${{ runner.temp }}/rid12-summary.json
           if-no-files-found: error
+          overwrite: true
 
   trunkverdict:
     name: вердикт ствола — красное не остаётся без читателя
@@ -2622,6 +2807,7 @@ jobs:
     needs:
       - suite
       - stand
+      - stand-ceremony-shards
       - stand-ceremony
       - edgeselftests
       - chart-own
@@ -2634,9 +2820,11 @@ jobs:
       - rid10
       - rid07
       - rid08
+      - rid09-shards
       - rid09
       - rid11-shards
       - rid11
+      - rid12-shards
       - rid12
       - changes
       - prverdict
@@ -2699,11 +2887,12 @@ jobs:
           TRUNK_VERDICT_PROCESS: ${{ github.workflow }}
           TRUNK_VERDICT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          # На main RID-01–12 обязательны. Пропуск передаём держателю как исход без вердикта.
+          # На main группы церемонии и RID-01–12 обязательны. Пропуск передаём как исход без вердикта.
           rc=0
           .github/scripts/trunk-verdict-holder.sh \
             "${{ needs.suite.result }}" \
             "${{ needs.stand.result }}" \
+            "${{ needs.stand-ceremony-shards.result == 'skipped' && 'stand-ceremony-shards-not-run' || needs.stand-ceremony-shards.result }}" \
             "${{ needs.stand-ceremony.result }}" \
             "${{ needs.edgeselftests.result }}" \
             "${{ needs.changes.result }}" \
@@ -2720,6 +2909,7 @@ jobs:
             "${{ needs.rid09.result == 'skipped' && 'rid09-not-run' || needs.rid09.result }}" \
             "${{ needs.rid11-shards.result == 'skipped' && 'rid11-shards-not-run' || needs.rid11-shards.result }}" \
             "${{ needs.rid11.result == 'skipped' && 'rid11-not-run' || needs.rid11.result }}" \
+            "${{ needs.rid12-shards.result == 'skipped' && 'rid12-shards-not-run' || needs.rid12-shards.result }}" \
             "${{ needs.rid12.result == 'skipped' && 'rid12-not-run' || needs.rid12.result }}" \
             "${{ needs.chart-own.result }}" || rc=$?
           case "$rc" in
@@ -2736,7 +2926,7 @@ jobs:
   prverdict:
     name: сводный вердикт запроса (e2e-newman)
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09, rid10, rid11-shards, rid11, rid12, stand, stand-ceremony, suite]
+    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09-shards, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, stand, stand-ceremony-shards, stand-ceremony, suite]
     runs-on: ubuntu-24.04
     # Полный поставщик сохранён: до 420 с на индекс снимка и конечный общий бюджет остальных стадий.
     timeout-minutes: 15

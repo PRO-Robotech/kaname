@@ -114,7 +114,13 @@ func TestUserChildRuntimeParentUnregisterCascadePrewaitAndReceiptRetention(t *te
 // Один и тот же installation/module admission для close и ordinary cascade.
 func childRuntimeModuleFixture(t *testing.T) (protocolRig, *kanamepg.ResourceDecisionRunner, context.Context, registrationscene.Scene, operations.Principal) {
 	t.Helper()
+	return childRuntimeModuleFixtureWithGrant(t, false)
+}
+
+func childRuntimeModuleFixtureWithGrant(t *testing.T, ordinaryGrant bool) (protocolRig, *kanamepg.ResourceDecisionRunner, context.Context, registrationscene.Scene, operations.Principal) {
+	t.Helper()
 	r, owner, scene, principal := childStageFixture(t)
+	allowChildFixtureGrant(t, r, scene, principal)
 	roster, err := moduleidentity.Parse([]string{"modules/kacho-childstage=module-writer"})
 	require.NoError(t, err)
 	writer, err := owner.Writer(r.ctx)
@@ -128,6 +134,9 @@ func childRuntimeModuleFixture(t *testing.T) (protocolRig, *kanamepg.ResourceDec
 	require.NoError(t, writer.Commit(r.ctx))
 	require.NoError(t, seed.ApplyRegistrationAccountWriters(r.ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), roster,
 		seed.RegistrationWriterPlan{Assignments: []domain.RegistrationAccountWriter{{AssignmentID: "childstage-cascade", AccountID: scene.Account, Module: "childstage"}}}))
+	if ordinaryGrant {
+		seedResourceParticipantGrant(t, r, scene, rolePolicyCatalog(t, r), "childstage", domain.ScopeAccount)
+	}
 	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivate(t, r)
 	gate := authzguard.NewRelationWriteGate(delegationNativeDoor{r}).WithModuleRoster(roster)
@@ -135,5 +144,17 @@ func childRuntimeModuleFixture(t *testing.T) (protocolRig, *kanamepg.ResourceDec
 	require.NoError(t, gate.AuthorizeAccount(moduleCtx, scene.Account), "installer дал account-scoped fga_writer настоящему module SA")
 	runner, err := kanamepg.NewResourceDecisionRunner(moduleCtx, full, r.bundle, gate)
 	require.NoError(t, err)
+	if ordinaryGrant {
+		pool, _, _ := roleActorFiniteLogin(t, r)
+		seat := kanamepg.New(pool, nil)
+		contract, err := kanamepg.NewFullWriterContract(moduleCtx, seat, r.bundle)
+		require.NoError(t, err)
+		seat, err = seat.WithFullWriterContract(contract)
+		require.NoError(t, err)
+		policy, err := kanamepg.NewRolePolicyWriters(moduleCtx, full, seat, r.bundle)
+		require.NoError(t, err)
+		runner, err = runner.WithFullPublicationExecutor(moduleCtx, policy)
+		require.NoError(t, err)
+	}
 	return r, runner, moduleCtx, scene, principal
 }

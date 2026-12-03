@@ -51,6 +51,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -83,7 +84,7 @@ type abReader struct {
 const abCols = "id, subject_type, subject_id, COALESCE(role_id, '') AS role_id, resource_type, resource_id, " +
 	"status, expires_at, granted_by_user_id, revoked_at, revoked_by_user_id, created_at, scope, " +
 	"deletion_protection, labels, target, granted_relation, is_system, COALESCE(revocation_reason, '') AS revocation_reason, " +
-	"COALESCE(delegation_id, '') AS delegation_id"
+	"COALESCE(delegation_id, '') AS delegation_id, access_labels"
 
 func (r *abReader) Get(ctx context.Context, id domain.AccessBindingID) (domain.AccessBinding, error) {
 	row := r.tx.QueryRow(ctx,
@@ -377,6 +378,12 @@ func (r *abReader) List(ctx context.Context, f access_binding.ListFilter) ([]dom
 	}
 	if f.ScopeID != "" {
 		addEq("resource_id", f.ScopeID)
+	}
+	if f.Label != nil {
+		frag, fargs := labelFilterSQL(*f.Label, argIdx)
+		conditions = append(conditions, frag)
+		args = append(args, fargs...)
+		argIdx += len(fargs)
 	}
 	// Сужение до области ОДНОГО аккаунта (kacho#1737): сам аккаунт плюс каждый его
 	// проект. Тот же предикат, что у ListByAccount, — одно написание на оба
@@ -877,6 +884,9 @@ func (w *abWriter) Insert(ctx context.Context, b domain.AccessBinding) (domain.A
 // Подписанная запись передаёт время из программы владельца. Остальные вставки
 // используют часы того же PostgreSQL, который материализует выдачу.
 func (w *abWriter) insertAt(ctx context.Context, b domain.AccessBinding, signedAt *time.Time) (domain.AccessBinding, error) {
+	if len(b.AccessLabels) != 0 {
+		return domain.AccessBinding{}, iamerr.ErrFailedPrecondition
+	}
 	// Scope: явное значение, когда оно не Unspecified, иначе область выводит из
 	// resource_type триггер access_bindings_scope_default_trg (миграция 0005).
 	// SMALLINT NULL нарушил бы NOT NULL ПОСЛЕ триггера лишь тогда, когда триггер
@@ -1094,6 +1104,10 @@ func (w *abWriter) UpdateLabels(ctx context.Context, id domain.AccessBindingID, 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.AccessBinding{}, iamerr.Wrapf(iamerr.ErrNotFound, "AccessBinding %s not found", id)
 		}
+		var refusal *pgconn.PgError
+		if errors.As(err, &refusal) && refusal.Code == "42501" && refusal.ConstraintName == "binding_gen1_metadata_grant" {
+			return domain.AccessBinding{}, iamerr.ErrPermissionDenied
+		}
 		return domain.AccessBinding{}, mapErr(err, "AccessBinding.UpdateLabels", string(id))
 	}
 	return out, nil
@@ -1186,15 +1200,15 @@ func scanAB(row scanner) (domain.AccessBinding, error) {
 // TestProjectionScanArityMatchesItsColumns (kacho#1951).
 func scanABWithVersion(row scanner, versionOut ...*string) (domain.AccessBinding, error) {
 	var (
-		ab           domain.AccessBinding
-		expiresAt    sql.NullTime
-		revokedAt    sql.NullTime
-		revokedByUID sql.NullString
-		scopeI       int16
-		labelsJSON   []byte
-		targetJSON   []byte
+		ab                           domain.AccessBinding
+		expiresAt                    sql.NullTime
+		revokedAt                    sql.NullTime
+		revokedByUID                 sql.NullString
+		scopeI                       int16
+		labelsJSON, accessLabelsJSON []byte
+		targetJSON                   []byte
 	)
-	dest := make([]any, 0, 21)
+	dest := make([]any, 0, 22)
 	if len(versionOut) > 0 {
 		dest = append(dest, versionOut[0])
 	}
@@ -1219,12 +1233,17 @@ func scanABWithVersion(row scanner, versionOut ...*string) (domain.AccessBinding
 		&ab.System,
 		(*string)(&ab.RevocationReason),
 		(*string)(&ab.DelegationID),
+		&accessLabelsJSON,
 	)
 	err := row.Scan(dest...)
 	if err != nil {
 		return domain.AccessBinding{}, err
 	}
 	ab.Labels, err = unmarshalLabels(labelsJSON)
+	if err != nil {
+		return domain.AccessBinding{}, err
+	}
+	ab.AccessLabels, err = unmarshalLabels(accessLabelsJSON)
 	if err != nil {
 		return domain.AccessBinding{}, err
 	}

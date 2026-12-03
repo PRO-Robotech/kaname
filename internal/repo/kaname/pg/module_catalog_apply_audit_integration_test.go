@@ -67,7 +67,7 @@ const moduleCatalogAppliedEvent = "iam.module_catalog.applied"
 // неразличимы.
 var auditProbePrincipal = operations.Principal{
 	Type:        "user",
-	ID:          "usr-probe-module-catalog-applier",
+	ID:          "usr-probe-module-app",
 	DisplayName: "проба применителя каталога",
 }
 

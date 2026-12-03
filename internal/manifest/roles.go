@@ -298,9 +298,10 @@ type Rule struct {
 	// перечня по классу (MOD-RL-18) и пригодность названного действия
 	// (MOD-RL-19) судит `roleexport` — ему нужен каталог прав, которого у
 	// разбора нет и быть не должно.
-	Verbs         []string          `yaml:"verbs"`
-	ResourceNames []string          `yaml:"resourceNames"`
-	MatchLabels   map[string]string `yaml:"matchLabels"`
+	Verbs             []string          `yaml:"verbs"`
+	ResourceNames     []string          `yaml:"resourceNames"`
+	MatchLabels       map[string]string `yaml:"matchLabels"`
+	MatchAccessLabels map[string]string `yaml:"matchAccessLabels"`
 	// Children — вложенные правила (kaname#874, rolechildren.go): правила над
 	// типами, лежащими под ЕДИНСТВЕННЫМ ресурсом этого правила по объявленным
 	// `parents`, на любой глубине. nil — ключа нет; пустой перечень — находка.
@@ -349,13 +350,14 @@ var ruleKeyToDomainField = map[string]string{"classes": "Verbs", "verbs": "Verbs
 // поимённой формы — `roleexport.ExportRoleRules`, и он единственный.
 func (r Rule) DomainRule() domain.Rule {
 	return domain.Rule{
-		Module:           r.Module,
-		Resources:        r.Resources,
-		Verbs:            r.Classes,
-		ResourceNames:    r.ResourceNames,
-		MatchLabels:      r.MatchLabels,
-		Children:         domainChildren(r.Children, false),
-		CreatedBySubject: r.CreatedBySubject,
+		Module:            r.Module,
+		Resources:         r.Resources,
+		Verbs:             r.Classes,
+		ResourceNames:     r.ResourceNames,
+		MatchLabels:       r.MatchLabels,
+		MatchAccessLabels: r.MatchAccessLabels,
+		Children:          domainChildren(r.Children, false),
+		CreatedBySubject:  r.CreatedBySubject,
 	}
 }
 
@@ -383,13 +385,14 @@ func (r Rule) Right() (values []string, named bool) {
 func (r Rule) formRule() domain.Rule {
 	values, _ := r.Right()
 	return domain.Rule{
-		Module:           r.Module,
-		Resources:        r.Resources,
-		Verbs:            values,
-		ResourceNames:    r.ResourceNames,
-		MatchLabels:      r.MatchLabels,
-		Children:         domainChildren(r.Children, true),
-		CreatedBySubject: r.CreatedBySubject,
+		Module:            r.Module,
+		Resources:         r.Resources,
+		Verbs:             values,
+		ResourceNames:     r.ResourceNames,
+		MatchLabels:       r.MatchLabels,
+		MatchAccessLabels: r.MatchAccessLabels,
+		Children:          domainChildren(r.Children, true),
+		CreatedBySubject:  r.CreatedBySubject,
 	}
 }
 
@@ -437,6 +440,10 @@ func validateRoles(m *Manifest, doc *yaml.Node, modules domain.ModuleSet) []erro
 			// домена по той же причине: находка называет причину с координатой.
 			if cfaults := validateRuleContainerForm(m, rule, role.ID, doc, i, j); len(cfaults) > 0 {
 				faults = append(faults, cfaults...)
+				continue
+			}
+			if accessFaults := validateAccessLabelNodes(doc, i, j, len(rule.Children)); len(accessFaults) != 0 {
+				faults = append(faults, accessFaults...)
 				continue
 			}
 			if err := rule.formRule().Validate(domain.TenantPolicy(), modules); err != nil {

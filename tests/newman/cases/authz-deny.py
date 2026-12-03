@@ -426,12 +426,25 @@ def emit(case_id_prefix, title, scope, method, path, body, subject, empty_list_k
     if decision == "DENY":      cls.append("NEG")
     elif decision == "ALLOW":   cls.append("POS")
     elif decision == "EMPTY":   cls.append("SCOPE")
+    if scope in ("esc-self-grant-A", "esc-self-grant-B") and code != "ANON":
+        # KN-RTX-01: повторяем только подтверждённый конфликт до выдачи Operation.
+        if decision == "DENY":
+            asserts += [
+                f"pm.test({js_str(f'[{case_id}] DENY: no Operation')}, () => {{",
+                "  pm.expect(j).to.be.an('object');",
+                "  for (const field of ['id', 'done', 'response']) pm.expect(j).not.to.have.property(field);",
+                "});",
+            ]
+        retry_cap = 2 if case_id == "AUTHZ-ESC-SELF-ADMIN-B-AAB" else 1
+        step = retry_binding_create_before_operation("post", body, auth, asserts, retry_cap=retry_cap)
+    else:
+        step = Step(name=method.lower(), method=method, path=path, body=body, auth=auth, test_script=asserts)
     CASES.append(Case(
         id=case_id,
         title=f"[{decision}] {title} as {label} ({scope})",
         classes=cls,
         priority="P1",
-        steps=[Step(name=method.lower(), method=method, path=path, body=body, auth=auth, test_script=asserts)],
+        steps=[step],
     ))
 
 

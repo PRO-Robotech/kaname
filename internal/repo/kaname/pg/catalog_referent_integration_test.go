@@ -230,8 +230,10 @@ func TestIAMCT104_CatalogSeedMatchesTheLiteralBothWays(t *testing.T) {
 	for _, m := range authzmap.CatalogSeedModules() {
 		wantMod[m] = true
 	}
+	for _, r := range authzmap.CatalogSeedResources() {
+		wantRes[r.Dotted] = true
+	}
 	for _, e := range authzmap.Catalog() {
-		wantRes[e.Module+"."+e.Resource] = true
 		fgaType, ok := authzmap.ObjectType(e.Module, e.Resource)
 		require.True(t, ok, "тип каталога без формы модели: %s.%s", e.Module, e.Resource)
 		for _, v := range authzmap.VerbsOfType(fgaType) {
@@ -267,7 +269,7 @@ func TestIAMCT104_CatalogSeedMatchesTheLiteralBothWays(t *testing.T) {
 		len(gotMod), len(gotRes), len(gotVerb), len(gotTier))
 
 	require.Equal(t, keysOf(wantMod), keysOf(gotMod), "catalog_module ≠ authzmap.CatalogSeedModules()")
-	require.Equal(t, keysOf(wantRes), keysOf(gotRes), "catalog_resource ≠ authzmap.Catalog()")
+	require.Equal(t, keysOf(wantRes), keysOf(gotRes), "catalog_resource ≠ authzmap.CatalogSeedResources()")
 	require.Equal(t, keysOf(wantVerb), keysOf(gotVerb),
 		"пообъектная половина catalog_verb ≠ typeVerbRelations")
 	require.Equal(t, keysOf(wantTier), keysOf(gotTier),

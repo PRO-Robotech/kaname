@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -16,21 +15,23 @@ import (
 	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/pgtest"
-	accessbinding "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	internaliam "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationscene"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
@@ -54,6 +55,10 @@ type resourceParticipantFixture struct {
 }
 
 func newResourceParticipantFixture(t *testing.T, strict bool) resourceParticipantFixture {
+	return newResourceParticipantFixtureWithGrant(t, strict, false)
+}
+
+func newResourceParticipantFixtureWithGrant(t *testing.T, strict, grant bool) resourceParticipantFixture {
 	t.Helper()
 	r := writerProtocolRig(t)
 	scene, foreign := registrationscene.Seed(t, r.ctx, r.admin), registrationscene.Seed(t, r.ctx, r.admin)
@@ -110,7 +115,15 @@ func newResourceParticipantFixture(t *testing.T, strict bool) resourceParticipan
 	bid := domain.AccessBindingID(ids.NewID("acb"))
 	_, err = bindingset.Insert(r.ctx, w.AccessBindingsW(), domain.AccessBinding{ID: bid, RoleID: role.ID, SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(member), ResourceType: "project", ResourceID: scene.Project, Scope: domain.ScopeProject, Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true}})
 	require.NoError(t, err)
+	if grant {
+		// First registration captures the account owner's inherited rights before
+		// the final authority check. Both destinations need canonical owner facts.
+		seedResourceParticipantStructuralFacts(t, r.ctx, w, foreign)
+	}
 	require.NoError(t, w.Commit(r.ctx))
+	if grant {
+		seedResourceParticipantGrant(t, r, scene, source, "vpc", domain.ScopeAccount)
+	}
 	if strict {
 		require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
 	}
@@ -120,17 +133,98 @@ func newResourceParticipantFixture(t *testing.T, strict bool) resourceParticipan
 	require.NoError(t, err)
 	engine, err := p.NewObjectReconciler(nil)
 	require.NoError(t, err)
-	gate := authzguard.NewRelationWriteGate(delegationNativeDoor{r}).WithModuleRoster(roster)
+	checker := delegationNativeDoor{r}
+	gate := authzguard.NewRelationWriteGate(checker).WithModuleRoster(roster)
 	ctx := grpcsrv.WithCertIdentityIn(r.ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/kacho-vpc", true)
 	require.NoError(t, gate.AuthorizeAccount(ctx, scene.Account), "positive из настоящего источника account writer")
 	require.Equal(t, codes.PermissionDenied, status.Code(gate.AuthorizeAccount(ctx, foreign.Account)))
+	if grant {
+		allowed, err := checker.Check(ctx, "service_account:"+authzguard.ServiceAccountIDForService("vpc"), "admin", "account:"+foreign.Account)
+		require.NoError(t, err)
+		require.False(t, allowed, "the module Grant is confined to the destination account")
+	}
 	return resourceParticipantFixture{r, p, beginner, engine, source, scene, foreign, member, bid, gate, ctx}
 }
-func (f resourceParticipantFixture) uc(audit interface {
-	TupleStandsTx(context.Context, service.Tx, service.RelationTuple) (bool, error)
-	EmitTx(context.Context, service.Tx, service.AuditEvent) error
-}) *internaliam.RegisterResourceUseCase {
-	return internaliam.NewRegisterResourceUseCase(kanamepg.NewFGAOutboxEmitter(), kanamepg.NewResourceMirrorEmitter(), kanamepg.NewRegistrationTxBeginner(f.r.runtime), kanamepg.NewCatalogTypeReader(), kanamepg.NewPublicReadPublisher(), accessbinding.NewUnregisteredKeyWithdrawal(kanamepg.NewUnregisteredKeyStore(), f.source), audit, kanamepg.NewRegistrationScopeReader()).WithResourceTxBeginner(f.beginner).WithRegistrationAuthority(f.gate).WithObjectReconciler(f.engine, nil).WithResidualTupleReader(kanamepg.NewResidualTupleReader(f.r.runtime))
+
+func seedResourceParticipantStructuralFacts(t *testing.T, ctx context.Context, w kaname.Writer, scene registrationscene.Scene) {
+	t.Helper()
+	account, err := w.Accounts().Get(ctx, domain.AccountID(scene.Account))
+	require.NoError(t, err)
+	project := domain.Project{ID: domain.ProjectID(scene.Project), AccountID: account.ID}
+	for _, fact := range append(project.StructuralFacts(), account.StructuralFacts()...) {
+		require.NoError(t, w.EmitFGARelationWrite(ctx, []service.RelationTuple{{User: fact.User, Relation: fact.Relation, Object: fact.Object}}))
+	}
+}
+
+// A new project pointer also extends the account owner's inherited rights.
+// Give the verified module a permanent Grant on the destination account for
+// that permanent effect. Project scope is useful as the negative control.
+func seedResourceParticipantGrant(t *testing.T, r protocolRig, scene registrationscene.Scene, source catalog.Source, module string, scope domain.Scope) {
+	t.Helper()
+	ctx := r.ctx
+	role := domain.Role{ID: domain.RoleID(ids.NewID(domain.PrefixRole)), Name: "resource_participant_grant"}
+	var scopeType domain.ResourceType
+	var scopeID string
+	switch scope {
+	case domain.ScopeAccount:
+		scopeType, scopeID = "account", scene.Account
+		role.AccountID = domain.AccountID(scopeID)
+	case domain.ScopeProject:
+		scopeType, scopeID = "project", scene.Project
+		role.ProjectID = domain.ProjectID(scopeID)
+	default:
+		t.Fatalf("unsupported registration Grant scope %v", scope)
+	}
+	role.Rules = domain.Rules{{Module: "iam", Resources: []string{string(scopeType)}, Verbs: []string{"*"}}}
+	projection, err := source.Facts().ProjectGrantRules(role.Rules, domain.TenantPolicy())
+	require.NoError(t, err)
+	role.Permissions = projection.Permissions
+
+	w, err := lifecycleOwner(r).Writer(ctx)
+	require.NoError(t, err)
+	defer policyFixtureRollback(w)
+	_, err = w.RolesW().Insert(ctx, role)
+	require.NoError(t, err)
+	require.NoError(t, w.RolesW().ReplaceRuleSelectors(ctx, role.ID, projection.Selectors))
+	require.NoError(t, w.RolesW().ReplaceRoleVerbs(ctx, role.ID, projection.Verbs))
+	require.NoError(t, w.RolesW().ReplaceRuleRefs(ctx, role.ID, domain.RuleRefsOf(role.Rules)))
+	seedResourceParticipantStructuralFacts(t, ctx, w, scene)
+	actor := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(authzguard.ServiceAccountIDForService(module))}
+	binding, err := bindingset.Insert(ctx, w.AccessBindingsW(), domain.AccessBinding{
+		ID: domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding)), RoleID: role.ID,
+		SubjectType: actor.Type, SubjectID: actor.ID, Subjects: []domain.Subject{actor},
+		ResourceType: scopeType, ResourceID: scopeID, Scope: scope,
+		Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true},
+	})
+	require.NoError(t, err)
+	require.NoError(t, w.Commit(ctx))
+	reconciler := reconcile.New(kanamepg.NewReconcileAdapter(r.admin, source), nil, source)
+	require.NoError(t, reconciler.ReconcileBinding(ctx, binding.ID))
+	canGrant, err := (delegationNativeDoor{r}).Check(ctx, "service_account:"+string(actor.ID), "admin", string(scopeType)+":"+scopeID)
+	require.NoError(t, err)
+	require.True(t, canGrant)
+}
+
+func (f *resourceParticipantFixture) signedUC(t *testing.T, tracer pgx.QueryTracer) (*internaliam.RegisterResourceUseCase, *pgxpool.Pool) {
+	t.Helper()
+	executor, _, _ := roleActorFiniteLogin(t, f.r)
+	if tracer != nil {
+		cfg := executor.Config()
+		cfg.ConnConfig.Tracer = multitracer.New(cfg.ConnConfig.Tracer, tracer)
+		var err error
+		executor, err = pgxpool.NewWithConfig(f.r.ctx, cfg)
+		require.NoError(t, err)
+		t.Cleanup(executor.Close)
+	}
+	runner, err := kanamepg.NewResourceDecisionRunner(f.r.ctx, f.r.repo, f.r.bundle, f.gate)
+	require.NoError(t, err)
+	runner, err = runner.WithGen1PublicationExecutor(f.r.ctx, kanamepg.New(executor, nil))
+	require.NoError(t, err)
+	f.engine, err = runner.NewObjectReconciler(nil)
+	require.NoError(t, err)
+	uc := newRegisterUCWired(f.r.runtime).WithRegistrationAuthority(f.gate).WithObjectReconciler(f.engine, nil).RequireSignedResourceDecisions()
+	require.NoError(t, uc.WithResourceDecisionRunner(runner))
+	return uc, executor
 }
 func (f resourceParticipantFixture) request(id string, version time.Time, visible bool) *iamv1.RegisterResourceRequest {
 	labels := map[string]string{}
@@ -148,14 +242,15 @@ func (f resourceParticipantFixture) native(t *testing.T, id string, want bool) {
 func TestResourceParticipantActualRegisterUpdateUnregister(t *testing.T) {
 	for _, strict := range []bool{false, true} {
 		t.Run(fmt.Sprintf("strict=%t", strict), func(t *testing.T) {
-			f := newResourceParticipantFixture(t, strict)
-			uc := f.uc(kanamepg.NewRegistrationAudit())
+			f := newResourceParticipantFixtureWithGrant(t, strict, true)
+			uc, executor := f.signedUC(t, nil)
 			const id = "participant-future-network"
 			version := time.Now().UTC()
 			f.native(t, id, false)
 			// Будущий объект регистрируется после activation и подготовленной выдачи.
 			require.NoError(t, uc.Register(f.ctx, f.request(id, version, true)))
 			f.native(t, id, true)
+			f.assertRegistrationProjection(t, id, version)
 			var members, ledger int
 			require.NoError(t, f.r.admin.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM kaname.access_binding_target_members WHERE binding_id=$1 AND object_id=$2),(SELECT count(*) FROM kaname.access_binding_emitted_tuples WHERE binding_id=$1 AND member_object_id=$2)`, f.binding, id).Scan(&members, &ledger))
 			require.Positive(t, members)
@@ -179,51 +274,113 @@ func TestResourceParticipantActualRegisterUpdateUnregister(t *testing.T) {
 			denied.ParentProjectId = f.foreign.Project
 			denied.ParentAccountId = f.foreign.Account
 			denied.ParentChain = f.foreign.ProjectChain()
+			before := resourceOutcomeCounts(t, f)
 			require.Equal(t, codes.PermissionDenied, status.Code(uc.Register(f.ctx, denied)))
+			require.Equal(t, before, resourceOutcomeCounts(t, f), "foreign registration left resource outcomes unchanged")
 			require.Equal(t, codes.PermissionDenied, status.Code(uc.Register(f.r.ctx, f.request("participant-unverified", version, true))))
+			require.Equal(t, before, resourceOutcomeCounts(t, f), "unverified registration left resource outcomes unchanged")
 			authorityWaitReleased(t, f.r.runtime)
+			authorityWaitReleased(t, executor)
 		})
 	}
 }
 
-type resourceFaultAudit struct {
-	*kanamepg.RegistrationAudit
+// Read committed state through the independent admin pool. The test fixture
+// must supply the mirror row and parent edges through the signed command.
+func (f resourceParticipantFixture) assertRegistrationProjection(t *testing.T, id string, version time.Time) {
+	t.Helper()
+	var mirror bool
+	var chain []string
+	require.NoError(t, f.r.admin.QueryRow(f.ctx, `SELECT
+	    EXISTS (SELECT FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1
+	        AND source_version=$2 AND parent_project_id=$3 AND parent_account_id=$4 AND labels->>'visible'='yes'),
+	    ARRAY(SELECT parent_type || ':' || parent_id FROM kaname.resource_parent_edge
+	        WHERE object_type='vpc_network' AND object_id=$1 AND source_version=$2 ORDER BY depth)`,
+		id, version, f.scene.Project, f.scene.Account).Scan(&mirror, &chain))
+	require.True(t, mirror)
+	require.Equal(t, f.scene.ProjectChain(), chain)
+}
+
+func TestResourceParticipantRejectsProjectOnlyGrant(t *testing.T) {
+	f := newResourceParticipantFixture(t, false)
+	seedResourceParticipantGrant(t, f.r, f.scene, f.source, "vpc", domain.ScopeProject)
+	require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
+	actor := "service_account:" + authzguard.ServiceAccountIDForService("vpc")
+	allowed, err := (delegationNativeDoor{f.r}).Check(f.ctx, actor, "admin", "account:"+f.scene.Account)
+	require.NoError(t, err)
+	require.False(t, allowed)
+
+	uc, executor := f.signedUC(t, nil)
+	const id = "participant-future-network"
+	f.native(t, id, false)
+	before := resourceOutcomeCounts(t, f)
+	err = uc.Register(f.ctx, f.request(id, time.Now().UTC(), true))
+	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+	require.Contains(t, resourcePublicErrorDetails(err), "Grant authority denied")
+	require.Equal(t, before, resourceOutcomeCounts(t, f))
+	f.native(t, id, false)
+	authorityWaitReleased(t, f.r.runtime)
+	authorityWaitReleased(t, executor)
+}
+
+type resourceApplyQuery struct{}
+
+type resourceApplyCancellation struct {
 	cancel  context.CancelFunc
 	reached bool
 }
 
-var errResourceAudit = errors.New("resource audit fault after real write")
-
-func (a *resourceFaultAudit) EmitTx(ctx context.Context, tx service.Tx, ev service.AuditEvent) error {
-	if err := a.RegistrationAudit.EmitTx(ctx, tx, ev); err != nil {
-		return err
+func (tr *resourceApplyCancellation) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "authority_resource_ordinary_registration_apply_v1(") {
+		return context.WithValue(ctx, resourceApplyQuery{}, true)
 	}
-	a.reached = true
-	if a.cancel != nil {
-		a.cancel()
-		return ctx.Err()
-	}
-	return errResourceAudit
+	return ctx
 }
+
+func (tr *resourceApplyCancellation) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(resourceApplyQuery{}) != true || data.Err != nil || tr.cancel == nil {
+		return
+	}
+	tr.reached = true
+	tr.cancel()
+	tr.cancel = nil
+}
+
 func TestResourceParticipantActualMutationRollbackAndCancellation(t *testing.T) {
 	for _, cancelled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel=%t", cancelled), func(t *testing.T) {
-			f := newResourceParticipantFixture(t, true)
+			f := newResourceParticipantFixtureWithGrant(t, true, true)
 			ctx, cancel := context.WithCancel(f.ctx)
 			defer cancel()
-			audit := &resourceFaultAudit{RegistrationAudit: kanamepg.NewRegistrationAudit()}
+			trace := &resourceApplyCancellation{}
+			uc, executor := f.signedUC(t, trace)
+			const id = "participant-rollback"
+			const reject = "test_participant_role_audit_failure"
 			if cancelled {
-				audit.cancel = cancel
+				trace.cancel = cancel
+			} else {
+				// Reject the actual audit row after the signed body has applied
+				// the mirror, scope and journal steps in the same transaction.
+				_, err := f.r.admin.Exec(f.ctx, `ALTER TABLE kaname.audit_outbox ADD CONSTRAINT `+reject+`
+ CHECK (event_payload#>>'{object,id}' IS DISTINCT FROM 'participant-rollback')`)
+				require.NoError(t, err)
 			}
 			before := resourceOutcomeCounts(t, f)
-			err := f.uc(audit).Register(ctx, f.request("participant-rollback", time.Now(), true))
+			err := uc.Register(ctx, f.request(id, time.Now(), true))
 			require.Error(t, err)
-			require.True(t, audit.reached)
-			require.Equal(t, before, resourceOutcomeCounts(t, f), "включая mirror, pointers, fact, outbox и аудит")
-			f.native(t, "participant-rollback", false)
+			if cancelled {
+				require.True(t, trace.reached, "cancel after signed SQL apply and before COMMIT")
+			} else {
+				require.Contains(t, resourcePublicErrorDetails(err), reject)
+				_, err = f.r.admin.Exec(f.ctx, `ALTER TABLE kaname.audit_outbox DROP CONSTRAINT `+reject)
+				require.NoError(t, err)
+			}
+			require.Equal(t, before, resourceOutcomeCounts(t, f), "mirror, pointers, fact, outbox and audit")
+			f.native(t, id, false)
 			authorityWaitReleased(t, f.r.runtime)
-			require.NoError(t, f.uc(kanamepg.NewRegistrationAudit()).Register(f.ctx, f.request("participant-rollback", time.Now().Add(time.Second), true)))
-			f.native(t, "participant-rollback", true)
+			authorityWaitReleased(t, executor)
+			resourcePublicRequireNoError(t, uc.Register(f.ctx, f.request(id, time.Now().Add(time.Second), true)))
+			f.native(t, id, true)
 		})
 	}
 }
@@ -305,7 +462,7 @@ func TestResourceParticipantGlobalWaitOneConnectionAndClosedIdentity(t *testing.
 	engine, err := p.NewObjectReconciler(nil)
 	require.NoError(t, err)
 	require.NoError(t, engine.ReconcileObject(r.ctx, "vpc.network", "absent-object"))
-	require.ErrorContains(t, engine.ReconcileBinding(r.ctx, domain.AccessBindingID("acb-not-a-sweep")), "single object intent")
+	require.ErrorContains(t, engine.ReconcileBinding(r.ctx, domain.AccessBindingID("acb-not-a-sweep-----")), "single object intent")
 	authorityWaitReleased(t, pool)
 	_, err = pool.Exec(r.ctx, `UPDATE kaname.accounts SET description='raw forbidden' WHERE id=$1`, r.a)
 	var pe *pgconn.PgError
@@ -340,7 +497,7 @@ func resourceRequireRejectedBegin(t *testing.T, ctx context.Context, b service.T
 // INSERT на command VIEW разрешает только вызов штатной команды. Без entry
 // её SECURITY INVOKER trigger доходит до настоящего strict guard и получает отказ.
 func TestResourceParticipantCommandViewRequiresEntry(t *testing.T) {
-	f := newResourceParticipantFixture(t, true)
+	f := newResourceParticipantFixtureWithGrant(t, true, true)
 	var insert, privateWrite, definer bool
 	require.NoError(t, f.r.runtime.QueryRow(f.ctx, `SELECT has_table_privilege(current_user,'kaname.resource_registration_command','INSERT'),has_table_privilege(current_user,'kaname.authority_writer_protocol','INSERT'),(SELECT prosecdef FROM pg_catalog.pg_proc WHERE oid='kaname.resource_registration_command_apply()'::regprocedure)`).Scan(&insert, &privateWrite, &definer))
 	require.True(t, insert)
@@ -365,7 +522,9 @@ func TestResourceParticipantCommandViewRequiresEntry(t *testing.T) {
 	require.NoError(t, f.r.admin.QueryRow(f.ctx, `SELECT count(*) FROM kaname.resource_mirror WHERE object_id='command-entry-required'`).Scan(&n))
 	require.Zero(t, n)
 	f.native(t, "command-entry-required", false)
-	require.NoError(t, f.uc(kanamepg.NewRegistrationAudit()).Register(f.ctx, f.request("command-entry-required", time.Now().UTC(), true)))
+	uc, executor := f.signedUC(t, nil)
+	resourcePublicRequireNoError(t, uc.Register(f.ctx, f.request("command-entry-required", time.Now().UTC(), true)))
+	authorityWaitReleased(t, executor)
 	f.native(t, "command-entry-required", true)
 	authorityWaitReleased(t, f.r.runtime)
 }

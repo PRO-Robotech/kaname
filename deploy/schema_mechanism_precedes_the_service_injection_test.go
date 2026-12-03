@@ -130,6 +130,40 @@ func TestSchemaMechanismInjection(t *testing.T) {
 			wantSubstring: "ни один init-контейнер не зовёт",
 		},
 		{
+			name: "подкоманда наката передана через args с глобальным флагом — молчание",
+			mutate: func(t *testing.T, root string) {
+				b := readFixture(t, root, "deploy/templates/deployment.yaml")
+				b = replaceOnce(t, b, migratorCommandLine, `          command: ["/usr/local/bin/kaname-migrator"]`+`
+          args:
+            - "--dialect"
+            - "postgres"
+            - "up"`)
+				writeFixture(t, root, "deploy/templates/deployment.yaml", b)
+			},
+			wantSubstring: "",
+		},
+		{
+			name: "bootstrap с аргументом up оставил схему без наката — находка",
+			mutate: func(t *testing.T, root string) {
+				b := readFixture(t, root, "deploy/templates/deployment.yaml")
+				b = replaceOnce(t, b, migratorCommandLine,
+					`          command: ["/usr/local/bin/kaname-migrator", "authority-bundle", "bootstrap"]`+"\n"+
+						`          args: ["--runtime-role", "up", "--image-only"]`)
+				writeFixture(t, root, "deploy/templates/deployment.yaml", b)
+			},
+			wantSubstring: "ни один init-контейнер не зовёт",
+		},
+		{
+			name: "up передано как значение глобального флага — находка",
+			mutate: func(t *testing.T, root string) {
+				b := readFixture(t, root, "deploy/templates/deployment.yaml")
+				b = replaceOnce(t, b, migratorCommandLine,
+					`          command: ["/usr/local/bin/kaname-migrator", "--dialect", "up"]`)
+				writeFixture(t, root, "deploy/templates/deployment.yaml", b)
+			},
+			wantSubstring: "ни один init-контейнер не зовёт",
+		},
+		{
 			name: "накат переехал в служебные контейнеры — порядок потерян",
 			mutate: func(t *testing.T, root string) {
 				b := readFixture(t, root, "deploy/templates/deployment.yaml")

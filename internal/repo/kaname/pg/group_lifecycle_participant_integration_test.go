@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,11 @@ import (
 // Реальные RolesW/selector projection/bindingset, с фактом того же bundle.
 func groupLifecycleBinding(t *testing.T, r protocolRig, account, uid, name string, rule domain.Rule) domain.AccessBindingID {
 	t.Helper()
+	return scopedGroupLifecycleBinding(t, r, domain.ScopeAnchor{Type: "account", ID: account}, uid, name, rule)
+}
+
+func scopedGroupLifecycleBinding(t *testing.T, r protocolRig, scope domain.ScopeAnchor, uid, name string, rule domain.Rule) domain.AccessBindingID {
+	t.Helper()
 	var halves catalog.Halves
 	require.NoError(t, json.Unmarshal(r.bundle.CanonicalCatalog(), &halves))
 	facts, err := catalog.NewFacts(halves)
@@ -40,15 +46,70 @@ func groupLifecycleBinding(t *testing.T, r protocolRig, account, uid, name strin
 	rules := domain.Rules{rule}
 	permissions, err := domain.CompileRules(rules)
 	require.NoError(t, err)
-	role, err := w.RolesW().Insert(r.ctx, domain.Role{ID: domain.RoleID(ids.NewID("rol")), AccountID: domain.AccountID(account), Name: domain.RoleName(name), Rules: rules, Permissions: permissions})
+	roleInput := domain.Role{ID: domain.RoleID(ids.NewID("rol")), Name: domain.RoleName(name), Rules: rules, Permissions: permissions}
+	var role domain.Role
+	switch scope.Type {
+	case "project":
+		roleInput.ProjectID = domain.ProjectID(scope.ID)
+		role, err = w.RolesW().Insert(r.ctx, roleInput)
+	case "account":
+		roleInput.AccountID = domain.AccountID(scope.ID)
+		role, err = w.RolesW().Insert(r.ctx, roleInput)
+	case "cluster":
+		roleInput.ClusterID = domain.ClusterID(scope.ID)
+		roleInput.Name = domain.RoleName(strings.ReplaceAll(name, "_", "-"))
+		roleInput.ID = domain.SystemRoleID(roleInput.Name)
+		role, _, err = w.RolesW().UpsertSystemRole(r.ctx, roleInput)
+	default:
+		t.Fatalf("неподдерживаемая область фикстуры %q", scope.Type)
+	}
 	require.NoError(t, err)
-	require.NoError(t, w.RolesW().ReplaceRuleSelectors(r.ctx, role.ID, facts.GrantSelectors(rules.MaterializingSelectors(), domain.TenantPolicy())))
+	rolePolicy := domain.PolicyOfRole(role.IsSystem, role.OwnerModule)
+	require.NoError(t, w.RolesW().ReplaceRuleSelectors(r.ctx, role.ID, facts.GrantSelectors(rules.MaterializingSelectors(), rolePolicy)))
 	// kaname#1034: native binding arm требует обе реальные ordinary проекции,
 	// как Role.Create; один ledger/selector не заменяет role_verb.
-	require.NoError(t, w.RolesW().ReplaceRoleVerbs(r.ctx, role.ID, facts.RoleVerbsFromSelectors(rules.MaterializingSelectors(), domain.TenantPolicy())))
-	b, err := bindingset.Insert(r.ctx, w.AccessBindingsW(), domain.AccessBinding{ID: domain.AccessBindingID(ids.NewID("acb")), SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(uid), RoleID: role.ID, ResourceType: "account", ResourceID: account, Scope: domain.ScopeAccount, Status: domain.AccessBindingStatusActive})
+	require.NoError(t, w.RolesW().ReplaceRoleVerbs(r.ctx, role.ID, facts.RoleVerbsFromSelectors(rules.MaterializingSelectors(), rolePolicy)))
+	b, err := bindingset.Insert(r.ctx, w.AccessBindingsW(), domain.AccessBinding{ID: domain.AccessBindingID(ids.NewID("acb")), SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(uid), RoleID: role.ID, ResourceType: domain.ResourceType(scope.Type), ResourceID: scope.ID, Scope: domain.DeriveFromResourceType(scope.Type), Status: domain.AccessBindingStatusActive})
 	require.NoError(t, err)
 	require.NoError(t, w.Commit(r.ctx))
+	return b.ID
+}
+
+// Group metadata expansion requires CreateBinding in the same scope before
+// the actor's ordinary coverage can be considered.
+func groupMetadataEditorBinding(t *testing.T, r protocolRig, uid string, name domain.RoleName, verbs ...string) domain.AccessBindingID {
+	t.Helper()
+	return seedAccountMetadataAuthorizer(t, r, uid, name, domain.Rules{
+		{Module: "iam", Resources: []string{"group"}, Verbs: verbs},
+		{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"create"}},
+	})
+}
+
+func seedAccountMetadataAuthorizer(t *testing.T, r protocolRig, uid string, name domain.RoleName, rules domain.Rules) domain.AccessBindingID {
+	t.Helper()
+	projection, err := rolePolicyCatalog(t, r).Facts().ProjectGrantRules(rules, domain.TenantPolicy())
+	require.NoError(t, err)
+	w, err := lifecycleOwner(r).Writer(r.ctx)
+	require.NoError(t, err)
+	defer func() { _ = w.Rollback(context.WithoutCancel(r.ctx)) }()
+	role, err := w.RolesW().Insert(r.ctx, domain.Role{
+		ID: domain.RoleID(ids.NewID(domain.PrefixRole)), AccountID: domain.AccountID(r.a),
+		Name: name, Rules: rules, Permissions: projection.Permissions,
+	})
+	require.NoError(t, err)
+	require.NoError(t, w.RolesW().ReplaceRuleSelectors(r.ctx, role.ID, projection.Selectors))
+	require.NoError(t, w.RolesW().ReplaceRoleVerbs(r.ctx, role.ID, projection.Verbs))
+	require.NoError(t, w.RolesW().ReplaceGrantCapabilities(r.ctx, role.ID, projection.Capabilities))
+	b, err := bindingset.Insert(r.ctx, w.AccessBindingsW(), domain.AccessBinding{
+		ID: domain.AccessBindingID(ids.NewID("acb")), SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(uid),
+		RoleID: role.ID, ResourceType: "account", ResourceID: r.a, Scope: domain.ScopeAccount,
+		Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true},
+	})
+	require.NoError(t, err)
+	require.NoError(t, w.Commit(r.ctx))
+	stamp, err := r.admin.Exec(r.ctx, `UPDATE kaname.access_bindings SET grant_capability_version=1 WHERE id=$1 AND grant_capability_version=0`, b.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, stamp.RowsAffected())
 	return b.ID
 }
 
@@ -110,7 +171,8 @@ func TestGroupLifecycleParticipantActualCRUDAndObjectEndpoints(t *testing.T) {
 	// Получатели не владеют аккаунтом и не имеют других источников admin.
 	blueUID := seedMemberUser(t, r.ctx, r.admin, r.a, "lifecycle-blue")
 	redUID := seedMemberUser(t, r.ctx, r.admin, r.a, "lifecycle-red")
-	_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=ANY($1::text[])`, []string{blueUID, redUID})
+	editorUID := seedMemberUser(t, r.ctx, r.admin, r.a, "lifecycle-editor")
+	_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=ANY($1::text[])`, []string{blueUID, redUID, editorUID})
 	require.NoError(t, err)
 	for _, recipient := range []string{blueUID, redUID} {
 		var owns, facts, bindings, groups int
@@ -126,12 +188,14 @@ func TestGroupLifecycleParticipantActualCRUDAndObjectEndpoints(t *testing.T) {
 	}
 	blue := groupLifecycleBinding(t, r, r.a, blueUID, "group_lifecycle_blue", domain.Rule{Module: "iam", Resources: []string{"group"}, Verbs: []string{"get", "list"}, MatchLabels: map[string]string{"tier": "blue"}})
 	red := groupLifecycleBinding(t, r, r.a, redUID, "group_lifecycle_red", domain.Rule{Module: "iam", Resources: []string{"group"}, Verbs: []string{"get", "list"}, MatchLabels: map[string]string{"tier": "red"}})
+	groupMetadataEditorBinding(t, r, editorUID, "group_lifecycle_editor", "update", "get", "list")
 	p := membershipParticipant(t, r)
 	engine, queue := groupLifecycleEngine(t, r, p)
 	observed := &observedGroupObject{engine, make(chan error, 1)}
 	ops := operations.NewRepo(r.runtime, "kaname")
 	create := groupapp.NewCreateGroupUseCase(r.repo, ops).WithLifecycleWriter(p).WithObjectReconciler(engine)
 	update := groupapp.NewUpdateGroupUseCase(r.repo, ops).WithLifecycleWriter(p).WithObjectReconciler(observed, slog.Default())
+	groupapp.NewHandler(nil, update, nil, nil, nil, nil, nil, nil).WithEnrolledGroupMetadata(enrolledGroupMetadata(t, r))
 	remove := groupapp.NewDeleteGroupUseCase(r.repo, ops).WithLifecycleWriter(p)
 	for _, phase := range []string{"prepared", "strict"} {
 		t.Run(phase, func(t *testing.T) {
@@ -151,7 +215,7 @@ func TestGroupLifecycleParticipantActualCRUDAndObjectEndpoints(t *testing.T) {
 			var folded bool
 			require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT EXISTS(SELECT 1 FROM kaname.fga_outbox WHERE payload->>'object'=$1 AND jsonb_array_length(payload->'relations')>1)`, "iam_group:"+gid).Scan(&folded))
 			require.True(t, folded, "настоящий emitter должен пройти multi-relations classifier")
-			op, err = update.Execute(ctx, groupapp.UpdateGroupInput{ID: domain.GroupID(gid), Labels: domain.Labels{"tier": "red"}, UpdateMask: []string{"labels"}})
+			op, err = update.Execute(declarerCtx(r.ctx, editorUID), groupapp.UpdateGroupInput{ID: domain.GroupID(gid), Labels: domain.Labels{"tier": "red"}, UpdateMask: []string{"labels"}})
 			require.NoError(t, err)
 			require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
 			select {
@@ -222,7 +286,7 @@ func TestGroupLifecycleParticipantRollbackClosedAndIndependentAccounts(t *testin
 	engine, err := p.NewGroupObjectReconciler(slog.Default())
 	require.NoError(t, err)
 	require.Error(t, engine.ReconcileObject(r.ctx, "iam.group", string(g.ID)))
-	require.Error(t, engine.ReconcileBinding(r.ctx, domain.AccessBindingID("acb-no-whole-scan")))
+	require.Error(t, engine.ReconcileBinding(r.ctx, domain.AccessBindingID("acb-no-whole-scan---")))
 	authorityWaitReleased(t, r.runtime)
 }
 

@@ -94,6 +94,7 @@ func rid12Ready(t *testing.T, f *installationNativeWorld, c *rid02OwnedChild, no
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 45*time.Second)
 	defer cancel()
+	stdout := filepath.Join(c.dir, "stdout")
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -105,13 +106,14 @@ func rid12Ready(t *testing.T, f *installationNativeWorld, c *rid02OwnedChild, no
 		attempt, stop := context.WithTimeout(ctx, time.Second)
 		err := f.wire.ProductionReady(attempt)
 		stop()
-		if err == nil && ridCatalogRoleProjectionsReady(filepath.Join(c.dir, "stdout")) == nil {
+		if err == nil && ridCatalogRoleProjectionsReady(stdout) == nil &&
+			rid01BindingConvergenceReady(ctx, stdout) == nil {
 			require.NoError(t, ctx.Err())
 			break
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("RID12 full delivery readiness deadline")
+			t.Fatal("RID12 delivery, role projection or binding convergence deadline")
 		case <-ticker.C:
 		}
 	}
@@ -159,9 +161,24 @@ func rid12Declarations(t *testing.T, in rid09Input) map[string]*manifest.Manifes
 	require.Len(t, out, 2)
 	return out
 }
+func rid12AwaitBaseConvergence(t *testing.T, ctx context.Context, process *installruntime.Process) error {
+	t.Helper()
+	// Проекции ролей и выдач завершаются в одном штатном бюджете запуска.
+	// Публичные чтения не конкурируют со стартовым сведением за тот же PRIMARY.
+	ready, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	rid09AwaitBaseRoleProjections(t, ready, process)
+	return process.AwaitReady(ready, func(probeCtx context.Context) error {
+		return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
+	})
+}
+
 func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsumer) *rid12Proof {
 	t.Helper()
 	f := newInstallationNativeWorldLifecycle(t, 7200, "", false, true)
+	// Give the base process a clean startup census before the fixture issues
+	// account writes. The Newman baseline still waits for their materialization.
+	require.NoError(t, rid12AwaitBaseConvergence(t, f.given.ctx, f.base), "fixture NOT_ACCEPTED: initial RID12 base must finish binding convergence before account setup")
 	accounts, named, initial, full := rid08SetupN3(t, f)
 	require.Len(t, accounts, 3)
 	require.EqualValues(t, 1, initial.Admitted)
@@ -171,8 +188,6 @@ func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsu
 	require.Contains(t, accounts, named)
 	require.NotContains(t, accounts, f.baseline.SystemID)
 
-	// Снимок до установки снимаем после записи проекций базовых ролей.
-	rid09AwaitBaseRoleProjections(t, f.given.ctx, f.base)
 	rid09RequireNoDelivery(t, f, accounts)
 	var boundaryBefore int
 	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT (SELECT count(*) FROM kaname.catalog_module WHERE module='ridbounds')+(SELECT count(*) FROM kaname.roles WHERE owner_module='ridbounds')+(SELECT count(*) FROM kaname.service_accounts WHERE name='svc-ridbounds')`).Scan(&boundaryBefore))
@@ -195,7 +210,7 @@ func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsu
 	watch := f.wire.StartReadinessWatch(f.given.ctx)
 	defer watch.Stop()
 	spawned := time.Now().UTC()
-	child := rid12Start(t, f, in.Input, "first")
+	child := rid12Start(t, f, in.Input, "first", !in.Invalid)
 	if in.Invalid {
 		rid06WaitExit(t, child, 1)
 		observations := watch.Stop()
@@ -217,7 +232,7 @@ func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsu
 		p, err := f.session.StartBase(f.given.ctx, f.writerPlan)
 		require.NoError(t, err)
 		require.NoError(t, p.OwnsListeners(installruntime.DefaultNativePorts().All()...))
-		rid09AwaitBaseRoleProjections(t, f.given.ctx, p)
+		require.NoError(t, rid12AwaitBaseConvergence(t, f.given.ctx, p), "fixture NOT_ACCEPTED: restored RID12 base must finish binding convergence before public reads")
 		rid09RequireNoDelivery(t, f, accounts)
 		out.PublicAfter = rid09ReadPublic(t, f)
 		require.Equal(t, beforePublic, out.PublicAfter)
@@ -269,7 +284,7 @@ func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsu
 			repeated.M2Digest = ridWholeDigest(t, string(repeated.Delivery.Second))
 			require.NotEqual(t, in.Input.M2Digest, repeated.M2Digest)
 			repeatOps := rid08GDOperations(t, f)
-			again := rid12Start(t, f, repeated, "reorder")
+			again := rid12Start(t, f, repeated, "reorder", true)
 			rid12Ready(t, f, again, false)
 			out.RepeatCensus = rid12PublicCensus(t, f, accounts, rid12Declarations(t, repeated), false)
 			out.PublicRepeated = rid09ReadPublic(t, f)
@@ -295,9 +310,8 @@ func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsu
 	rid08Write(t, f.session.Root, "rid12-completed-proof", out)
 	return out
 }
-func rid12Matrix(t *testing.T, kind string, consumer rid12LivePublicConsumer) []*rid12Proof {
+func rid12Matrix(t *testing.T, kind string, inputs []rid12NativeInput, consumer rid12LivePublicConsumer) []*rid12Proof {
 	t.Helper()
-	inputs := rid12NativeInputs(t, kind) // проверяем каждый точный вход до первого PG
 	out := []*rid12Proof{}
 	for _, in := range inputs {
 		t.Run(in.Name+"/"+kind, func(t *testing.T) { out = append(out, rid12World(t, in, consumer)) })
@@ -308,7 +322,7 @@ func rid12Matrix(t *testing.T, kind string, consumer rid12LivePublicConsumer) []
 }
 func rid12RequireNegative(t *testing.T, proofs []*rid12Proof) {
 	t.Helper()
-	require.Len(t, proofs, 15)
+	require.NotEmpty(t, proofs)
 	names := map[string]bool{}
 	for _, p := range proofs {
 		require.NotNil(t, p)

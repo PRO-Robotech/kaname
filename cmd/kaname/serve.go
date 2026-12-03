@@ -33,6 +33,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
 	moduleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/module"
 	registrytokenuc "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/registry_token"
+	serviceaccountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/service_account"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleroles"
@@ -44,7 +45,9 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/handler/ceremonyhttp"
 	"github.com/PRO-Robotech/kaname/internal/handler/clienttokenhttp"
 	"github.com/PRO-Robotech/kaname/internal/handler/diagnostics"
@@ -93,17 +96,28 @@ func stopGRPCBounded(srv grpcStopper, timeout time.Duration) {
 	}
 }
 
-// installationRepositoryDecorator — внутренний шов композиции. Опубликованная
-// точка входа всегда передаёт nil; конфигурация или RPC не могут его выбрать.
-type installationRepositoryDecorator func(kanamerepo.Repository) kanamerepo.Repository
-
 type installationServeDependencies struct {
-	decorateInstallationRelations  func(authzguard.RelationChecker) authzguard.RelationChecker
-	decorateInstallationRepository installationRepositoryDecorator
-	observeCredential              func(string, string)
-	decorateInstallationReader     func(*kanamepg.InstallationReader) installationReadSource
-	installationPageSize           int
-	afterCompletedInstallationPair func(context.Context, installationCompletedPair) error
+	decorateInstallationRelations      func(authzguard.RelationChecker) authzguard.RelationChecker
+	beforeInstallationDelegationWriter func(context.Context) error
+	observeCredential                  func(string, string)
+	decorateInstallationReader         func(*kanamepg.InstallationReader) installationReadSource
+	installationPageSize               int
+	afterCompletedInstallationPair     func(context.Context, installationCompletedPair) error
+}
+
+// An in-process observer may pause or return an error before the real writer
+// opens. It receives neither the proposal nor a transaction it can replace.
+// The published entry point, configuration and RPCs have no such observer.
+type installationDelegationWriterObserver struct {
+	factory kanamerepo.GrantDelegationWriterFactory
+	before  func(context.Context) error
+}
+
+func (o installationDelegationWriterObserver) GrantDelegationWriter(ctx context.Context, mutation kanamerepo.GrantDelegationMutation, proposed domain.GrantDelegation) (kanamerepo.Writer, error) {
+	if err := o.before(ctx); err != nil {
+		return nil, err
+	}
+	return o.factory.GrantDelegationWriter(ctx, mutation, proposed)
 }
 
 func runServe(cfg config.Config, optional ...installationServeDependencies) error {
@@ -193,13 +207,26 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// новую.
 	// Full profile проверяется read-only ДО любых startup/maintenance writes.
 	// false-ветка также отказывает поверх уже активированного full2.
-	ctx, fullStartup, err := prepareFullStartup(ctx, cfg, pool, logger)
+	ctx, fullStartup, err := prepareFullStartupMode(ctx, cfg, pool, logger, true)
 	if err != nil {
 		return startupFailureAt(err)
 	}
 	var publication *publishedStartupProfile
 	if fullStartup != nil {
 		publication = fullStartup.publication
+	}
+
+	rolePool, roleWriters, err := prepareRolePolicyPool(ctx, cfg, pool, fullStartup)
+	if err != nil {
+		return startupFailureAt(err)
+	}
+	defer func() {
+		if rolePool != nil {
+			rolePool.Close()
+		}
+	}()
+	if cfg.AuthorityProtocol.Participant() && rolePool == nil {
+		return startupFailureAt(fmt.Errorf("signed module seed requires the configured separate role-writer LOGIN"))
 	}
 
 	if err := projectOwnCeilings(ctx, logger, kanamepg.NewOwnCeilingRepo(pool), cfg.OwnCeilings); err != nil {
@@ -210,6 +237,24 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// профиль (незаданная — отказ старта стражем полосы).
 	if err := projectAdmissionRate(ctx, logger, kanamepg.NewOwnCeilingRepo(pool), cfg); err != nil {
 		return startupFailureAt(err)
+	}
+
+	if fullStartup != nil && fullStartup.initialDelivery != nil {
+		// Stock writers are bound to the previous profile. Close the separate
+		// role pool before applying the catalog and bind it afresh on activation.
+		rolePool.Close()
+		rolePool = nil
+		ctx, fullStartup, err = completeInitialFullInstallation(ctx, cfg, pool, logger, fullStartup, installationDependencies)
+		if err != nil {
+			return startupFailureAt(err)
+		}
+		rolePool, roleWriters, err = prepareRolePolicyPool(ctx, cfg, pool, fullStartup)
+		if err != nil {
+			return startupFailureAt(err)
+		}
+		if err := awaitInitialFullSeedApprovals(ctx, fullStartup.primary, rolePool, fullStartup); err != nil {
+			return startupFailureAt(fmt.Errorf("wait for initial FULL installation seed approval: %w", err))
+		}
 	}
 
 	// slave-pool wiring (read-replica). Если slave-url
@@ -304,6 +349,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// pool="replica" и есть честный ответ на «есть ли отдельный пул чтений».
 	metricsReg.RegisterPoolStats("primary", pool)
 	metricsReg.RegisterPoolStats("replica", slavePool)
+	metricsReg.RegisterPoolStats("role-writer", rolePool)
 
 	// КАТАЛОГ МОДУЛЯ: одно чтение, страж паритета и снимок — в таком порядке и
 	// ДО сборки служб (задача kacho#1816).
@@ -334,11 +380,13 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// расхождение каталога и пойдёт чинить не то.
 	// Full mode использует те же immutable входы раннего read-only preflight.
 	var deliveredManifests []*manifest.Manifest
+	var deliveredDocuments []manifest.DeliveredDocument
 	if fullStartup != nil {
 		deliveredManifests = fullStartup.manifests
+		deliveredDocuments = fullStartup.documents
 	} else {
 		var mErr error
-		deliveredManifests, mErr = loadDeliveredManifests(logger, cfg.Manifests)
+		deliveredManifests, deliveredDocuments, mErr = loadDeliveredManifests(logger, cfg.Manifests)
 		if mErr != nil {
 			return startupFailureAt(mErr)
 		}
@@ -357,18 +405,19 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// доставка ПЕРЕОПРЕДЕЛЯЕТ форму строки, которую образ уже объявил. Мягкий
 	// проход здесь отдал бы данным оператора власть переписывать имя типа, по
 	// которому выдаются права.
-	catalogAnchor, anErr := modulecatalog.AnchorOfDelivery(deliveredManifests)
-	if anErr != nil {
-		return startupFailureAt(anErr)
-	}
-	// Расширение опоры называется ПОИМЁННО, а не одним счётчиком: оно законно,
-	// но молчаливым быть не вправе — по той же причине, по какой поимённо
-	// называется снятое. Строка, которой образ не несёт, есть решение оператора,
-	// и оператор обязан видеть его в журнале старта.
-	if added := catalogAnchor.AddedRows(); len(added) > 0 {
-		logger.Info("доставка расширила опору паритета сверх образа",
-			slog.Int("added", len(added)),
-			slog.Any("rows", added))
+	var catalogAnchor seed.Anchor
+	if publication == nil {
+		var anErr error
+		catalogAnchor, anErr = modulecatalog.AnchorOfDelivery(deliveredManifests)
+		if anErr != nil {
+			return startupFailureAt(anErr)
+		}
+		// Расширение опоры называется поимённо в журнале старта.
+		if added := catalogAnchor.AddedRows(); len(added) > 0 {
+			logger.Info("доставка расширила опору паритета сверх образа",
+				slog.Int("added", len(added)),
+				slog.Any("rows", added))
+		}
 	}
 
 	// МОДЕЛЬ ПРАВ — сразу за чтением доставки и ДО всего, что её читает
@@ -398,24 +447,27 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		}
 	}
 
-	var ownManifest *manifest.Manifest
-	if publication == nil {
-		var omErr error
-		// Предварительная проверка всей поставки идёт до установки модели и всех записей поставки.
-		ownManifest, omErr = loadOwnManifest(logger)
-		if omErr != nil {
-			return startupFailureAt(omErr)
+	// Предварительная проверка поставки предшествует всем её записям.
+	ownManifest, err := loadOwnManifest(logger)
+	if err != nil {
+		return startupFailureAt(err)
+	}
+	if err := moduleseed.Preflight(ownManifest, deliveredManifests); err != nil {
+		return startupFailureAt(err)
+	}
+	if hasInstallationDelegations(deliveredManifests) {
+		if err := validateInstallationInput(cfg.ModuleSeedInstaller); err != nil {
+			return startupFailureAt(failInstallation(logger, "input", "tenantAccountId", "", "", 0, err))
 		}
-		if err := moduleseed.Preflight(ownManifest, deliveredManifests); err != nil {
+		if _, _, err := loadInstallationCredential(cfg.ModuleSeedInstaller.CredentialFile); err != nil {
+			return startupFailureAt(failInstallation(logger, "input", "credentialFile", "", "", 0, err))
+		}
+	}
+	installationCtx := ctx
+	if publication != nil {
+		installationCtx, err = authzsnapshot.WithContext(ctx, publication.snapshot)
+		if err != nil {
 			return startupFailureAt(err)
-		}
-		if hasInstallationDelegations(deliveredManifests) {
-			if err := validateInstallationInput(cfg.ModuleSeedInstaller); err != nil {
-				return startupFailureAt(failInstallation(logger, "input", "tenantAccountId", "", "", 0, err))
-			}
-			if _, _, err := loadInstallationCredential(cfg.ModuleSeedInstaller.CredentialFile); err != nil {
-				return startupFailureAt(failInstallation(logger, "input", "credentialFile", "", "", 0, err))
-			}
 		}
 	}
 	signingKeystore, tokenSigner, err := buildTokenSigning(ctx, pool, cfg, logger)
@@ -449,16 +501,19 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		// субъекта, издателя, проверяющего или любое решение о полномочиях.
 		installationAuthn.observeCredential = installationDependencies.observeCredential
 		installationAuthn.observeMaterial("")
-		verified, err := installationAuthn.Authenticate(ctx)
+		verified, err := installationAuthn.Authenticate(installationCtx)
 		if err != nil {
+			return startupFailureAt(failInstallation(logger, "authentication", "", "", "", 0, err))
+		}
+		if err := requireInitialFullInstallationCreator(verified, fullStartup, installationAuthn.credential); err != nil {
 			return startupFailureAt(failInstallation(logger, "authentication", "", "", "", 0, err))
 		}
 		if err := authzguard.RequireClusterAdmin(verified, installationRelations); err != nil {
 			return startupFailureAt(failInstallation(logger, "preflight-authority", "moduleSeedInstaller.credentialFile", "", "", 0, err))
 		}
 		if installationTarget(cfg.ModuleSeedInstaller) != "" {
-			if _, _, err := installationReader.InstallationAccounts(ctx, installationTarget(cfg.ModuleSeedInstaller), installationPageSize); err != nil {
-				return startupFailureAt(failInstallation(logger, "input", "tenantAccountId", "", "", 0, shared.MapRepoErrAt(ctx, err)))
+			if _, _, err := installationReader.InstallationAccounts(installationCtx, installationTarget(cfg.ModuleSeedInstaller), installationPageSize); err != nil {
+				return startupFailureAt(failInstallation(logger, "input", "tenantAccountId", "", "", 0, shared.MapRepoErrAt(installationCtx, err)))
 			}
 		}
 	}
@@ -498,9 +553,16 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		// и страж ниже судят доставку целиком, как прежде.
 		var notAppliedManifests []modulecatalog.RevisionSkip
 		var aErr error
-		appliedManifests, notAppliedManifests, aErr = applyDeliveredManifests(ctx, logger, catalogApplier, deliveredManifests)
-		if aErr != nil {
-			return startupFailureAt(aErr)
+		if fullStartup != nil && fullStartup.initialDelivery != nil {
+			if err := confirmInitialFullInstallationEditions(ctx, catalogRepo, deliveredManifests); err != nil {
+				return startupFailureAt(fmt.Errorf("confirm initial FULL installation editions: %w", err))
+			}
+			appliedManifests = deliveredManifests
+		} else {
+			appliedManifests, notAppliedManifests, aErr = applyDeliveredManifests(ctx, logger, catalogApplier, deliveredManifests)
+			if aErr != nil {
+				return startupFailureAt(aErr)
+			}
 		}
 
 		// МОДЕЛЬ ПРОТИВ КАТАЛОГА — сразу за применителем каталога и ДО стража
@@ -545,6 +607,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return startupFailureAt(fmt.Errorf("каталог модуля: %w", catErr))
 		}
 	} else {
+		// Published startup has already selected the configured payload against
+		// this active catalog. Delegated installation receives the same manifests.
+		appliedManifests = fullStartup.manifests
 		catalogCensus.Live = publication.halves.Live
 		catalogCensus.Retired = publication.halves.Retired
 		catalogInput = publication.rows
@@ -576,6 +641,13 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if err != nil {
 		return startupFailureAt(fmt.Errorf("load permission catalog: %w", err))
 	}
+	var stagedCredentialBundle *granteffect.Bundle
+	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
+		stagedCredentialBundle, err = loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, kanameRepo, preparedModel)
+		if err != nil {
+			return startupFailureAt(err)
+		}
+	}
 
 	// ПРИМЕНЕНИЕ РОЛЕЙ ДОСТАВЛЕННОГО — ПОСЛЕ стража паритета каталога
 	// (задача kacho#2010).
@@ -598,7 +670,15 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if rrErr != nil {
 			return startupFailureAt(fmt.Errorf("роли модуля: %w", rrErr))
 		}
-		rolesApplier := moduleroles.NewApplier(moduleroles.NewRepoTxRunner(kanameRepo), rolesRights)
+		rolesTx := moduleroles.NewRepoTxRunner(kanameRepo)
+		if cfg.AuthorityProtocol.Participant() {
+			roleBundle := stagedCredentialBundle
+			if fullStartup != nil {
+				roleBundle = fullStartup.bundle
+			}
+			rolesTx = withModuleSeedRoleProjection(rolesTx, roleBundle, ownManifest, appliedManifests)
+		}
+		rolesApplier := moduleroles.NewApplier(rolesTx, rolesRights)
 		if raErr := applyDeliveredModuleRoles(ctx, logger, rolesApplier, appliedManifests); raErr != nil {
 			return startupFailureAt(raErr)
 		}
@@ -610,35 +690,39 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return startupFailureAt(riErr)
 		}
 
-		// ПРИМЕНЕНИЕ ПОСЕВА — ПОСЛЕ применения ролей (задачи kacho#2452, kaname#106).
-		//
-		// Сначала СВОЙ манифест службы, встроенный в образ: группу пишущих кортежи
-		// `module-relation-writers` и её выдачу заводит сама служба, на любой
-		// установке. Затем ДОСТАВЛЕННЫЕ манифесты: служебные учётки модулей
-		// платформы, их членства и выдачи заводит этот путь, а не миграция службы —
-		// миграция применяется везде, включая установку без платформы, и заводила
-		// там пять личностей чужого продукта. Условием доставленных служит ДОСТАВКА
-		// — её кладёт зонтичный чарт платформы и не кладёт чарт самостоятельной
-		// службы; своё доставкой не связано.
-		//
-		// Свой манифест читается ЗДЕСЬ и подаётся применителю посева ОТДЕЛЬНЫМ
-		// доводом — в перечень доставки он не подмешивается: доставку читают
-		// несколько потребителей старта, а получатель у своего манифеста ровно один
-		// (Р3 приёмки MRW-1). Довод о месте, порядке и о том, почему отказ фатален,
-		// — шапка `module_seed_apply.go`; порядок и раздельность доводов держит гейт
-		// `module_seed_apply_wiring_test.go`, а не этот комментарий.
-		//
-		// Доставленные едут сюда ПРИМЕНЁННЫМИ (kaname#865, Д3): модуль доставки,
-		// пропущенный как младшая редакция либо отвергнутый конфликтом, посева не
-		// получает. Свой манифест службы этим отбором НЕ сужается и подаётся всегда:
-		// он встроен в образ, доставкой не связан, и порядок редакций доставки о нём
-		// не говорит ничего — модуль `iam` доставки и встроенный документ суть два
-		// разных входа.
+	}
+
+	// После применения ролей посев получает свой документ и только выбранную
+	// часть доставки. Зарегистрированный участник использует подписанный вход.
+	var installationDelegationWriter kanamerepo.GrantDelegationWriterFactory
+	if cfg.AuthorityProtocol.Participant() {
+		if hasInstallationDelegations(appliedManifests) {
+			primary, bundle := kanameRepo, stagedCredentialBundle
+			if fullStartup != nil {
+				primary, bundle = fullStartup.primary, fullStartup.bundle
+			}
+			installationDelegationWriter, err = kanamepg.NewGrantDelegationParticipant(installationCtx, primary, bundle)
+			if err != nil {
+				return startupFailureAt(fmt.Errorf("installation delegation authority: %w", err))
+			}
+		}
+		seedExecutor, err := prepareSignedModuleSeedExecutor(installationCtx, kanameRepo, rolePool, fullStartup, stagedCredentialBundle)
+		if err != nil {
+			return startupFailureAt(err)
+		}
+		if seErr := applySignedModuleSeed(installationCtx, logger, seedExecutor, ownManifest, appliedManifests, deliveredDocuments); seErr != nil {
+			return startupFailureAt(seErr)
+		}
+	} else {
 		seedApplier := moduleseed.NewApplier(kanamepg.NewModuleSeedWriteRepo(pool))
 		if seErr := applyModuleSeed(ctx, logger, seedApplier, ownManifest, appliedManifests); seErr != nil {
 			return startupFailureAt(seErr)
 		}
+	}
 
+	enrolledBindingMetadata, err := prepareEnrolledBindingMetadata(ctx, kanameRepo, rolePool, fullStartup, preparedModel)
+	if err != nil {
+		return startupFailureAt(err)
 	}
 
 	// Подключаем Prometheus-Recorder и логгер к default-registry LRO-worker'а и
@@ -662,10 +746,15 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if fullStartup != nil {
 		installationRepo = fullStartup.primary
 	}
-	if installationDependencies.decorateInstallationRepository != nil {
-		installationRepo = installationDependencies.decorateInstallationRepository(installationRepo)
+	if before := installationDependencies.beforeInstallationDelegationWriter; before != nil {
+		if installationDelegationWriter == nil {
+			return startupFailureAt(fmt.Errorf("installation writer observer requires a protected delegation writer"))
+		}
+		installationDelegationWriter = installationDelegationWriterObserver{factory: installationDelegationWriter, before: before}
 	}
-	if err := applyInstallationDelegations(ctx, logger, installationAuthn, installationRepo, installationReader, opsRepo, catalogSnapshot, installationRelations, preparedModel.plans, installationTarget(cfg.ModuleSeedInstaller), installationPageSize, appliedManifests, installationDependencies.afterCompletedInstallationPair); err != nil {
+	if err := applyInstallationDelegations(installationCtx, logger, installationAuthn, installationRepo, installationReader,
+		opsRepo, catalogSnapshot, installationRelations, preparedModel.plans, installationTarget(cfg.ModuleSeedInstaller),
+		installationPageSize, appliedManifests, installationDelegationWriter, installationDependencies.afterCompletedInstallationPair); err != nil {
 		return startupFailureAt(err)
 	}
 
@@ -680,23 +769,69 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	var inviteDecisions *kanamepg.InviteDecisions
 	var clusterAdminParticipant *kanamepg.ClusterAdminParticipant
 	var resourceParticipant *kanamepg.ResourceObjectParticipant
+	var resourceBundle *granteffect.Bundle
 	var resourceObjectParticipant *reconcile.Reconciler
 	var groupObjectParticipant *reconcile.Reconciler
 	var bindingStageParticipant reconcile.StagedBindingReconciler
+	var gen1BindingStage *kanamepg.BindingStageParticipant
+	var stagedMetadataWriters *kanamepg.MetadataMutationWriters
+	var stagedUserMetadata kanamerepo.UserAccessLabelsWriter
+	var stagedGroupCreation kanamerepo.GroupCreationWriter
+	var stagedAccountCreation kanamerepo.AccountCreationCommand
+	var stagedServiceAccountCreation serviceaccountapp.ServiceAccountCreateCommand
+	var gen1ServiceAccountState kanamerepo.ServiceAccountStateWriterFactory
 	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
-		bundle, loadErr := loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, kanameRepo, preparedModel)
+		bundle := stagedCredentialBundle
+		var loadErr error
+		stagedGroupCreation, loadErr = kanamepg.NewStagedGroupCreation(ctx, kanameRepo, kanamepg.New(rolePool, nil), bundle)
 		if loadErr != nil {
-			return startupFailureAt(loadErr)
+			return startupFailureAt(fmt.Errorf("group creation authority participant: %w", loadErr))
 		}
+		stagedAccountCreation, loadErr = kanamepg.NewStagedAccountCreation(ctx, kanameRepo, kanamepg.New(rolePool, nil), bundle)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("account creation authority participant: %w", loadErr))
+		}
+		command, loadErr := kanamepg.NewStagedServiceAccountCreation(ctx, kanameRepo, kanamepg.New(rolePool, nil), bundle)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("service account creation authority participant: %w", loadErr))
+		}
+		if command != nil {
+			stagedServiceAccountCreation = command
+		}
+		// Тот же installed handoff: boot model и actual catalog уже сверены
+		// LoadAuthorityBundle. Staged не создаёт identity и не выбирает raw
+		// writer при ошибке защищённой metadata-фабрики.
+		stagedMetadataWriters, loadErr = kanamepg.NewStagedMetadataMutationWriters(ctx, kanameRepo, bundle)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("metadata authority participant: %w", loadErr))
+		}
+		if stagedMetadataWriters == nil {
+			return startupFailureAt(fmt.Errorf("metadata authority participant is absent"))
+		}
+		stagedUserMetadata, loadErr = kanamepg.NewStagedUserMetadataWriter(ctx, kanameRepo, kanamepg.New(rolePool, nil), bundle)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("user metadata authority participant: %w", loadErr))
+		}
+		state, loadErr := stagedMetadataWriters.WithInstalledServiceAccountState(ctx)
+		if loadErr != nil {
+			return startupFailureAt(fmt.Errorf("service account state authority participant: %w", loadErr))
+		}
+		gen1ServiceAccountState = state
 		clusterAdminParticipant, loadErr = kanamepg.NewClusterAdminParticipant(ctx, kanameRepo, bundle)
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
 		admissionParticipant, loadErr = kanamepg.NewHumanAdmissionParticipant(ctx, kanameRepo, bundle)
+		if loadErr == nil {
+			admissionParticipant, loadErr = admissionParticipant.WithPersonalBootstrapExecutor(ctx, kanamepg.New(rolePool, nil))
+		}
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
 		inviteDecisions, loadErr = kanamepg.NewInviteDecisionRunner(ctx, kanameRepo, bundle)
+		if loadErr == nil {
+			inviteDecisions, loadErr = inviteDecisions.WithInviteServiceOriginIssuer(ctx, kanamepg.New(rolePool, nil))
+		}
 		if loadErr != nil {
 			return startupFailureAt(fmt.Errorf("invite authority participant: %w", loadErr))
 		}
@@ -704,6 +839,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
+		resourceBundle = bundle
 		resourceObjectParticipant, loadErr = resourceParticipant.NewObjectReconciler(logger)
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
@@ -712,10 +848,11 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
-		bindingStageParticipant, loadErr = membershipParticipant.NewBindingStageParticipant(ctx, logger)
+		gen1BindingStage, loadErr = membershipParticipant.NewBindingStageParticipant(ctx, logger)
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
 		}
+		bindingStageParticipant = gen1BindingStage
 		groupObjectParticipant, loadErr = membershipParticipant.NewGroupObjectReconciler(logger)
 		if loadErr != nil {
 			return startupFailureAt(loadErr)
@@ -771,11 +908,26 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		}
 	}
 
-	svcs := buildServices(pool, slavePool, opsRepo, kanameRepo, kanameRepo, catalogSnapshot,
+	listSubjectsAliases := buildListSubjectsAliases(permRegistry.All())
+	svcs := buildServices(pool, slavePool, opsRepo, kanameRepo, kanameRepo, catalogSnapshot, listSubjectsAliases,
 		// Тот же экземпляр читателя, что прочитал строки для стража паритета
 		// и для снимка: третьего чтения каталога на старте не заводится.
 		catalogRepo,
 		metricsReg, cfg, moduleRoster, tokenSigner, logger, preparedModel.plans)
+	if enrolledBindingMetadata != nil {
+		svcs.accessBindingHandler.WithEnrolledBindingMetadata(enrolledBindingMetadata)
+	} else if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
+		svcs.accessBindingHandler.WithEnrolledBindingMetadata(nil)
+	}
+	if err := wireGen1BindingCreation(ctx, svcs.accessBindingHandler, enrolledBindingMetadata); err != nil {
+		return startupFailureAt(err)
+	}
+	if err := wireGen1GroupMetadata(ctx, svcs.groupHandler, kanameRepo, enrolledBindingMetadata, fullStartup); err != nil {
+		return startupFailureAt(err)
+	}
+	if err := wireGen1RoleMutations(ctx, svcs.roleHandler, kanameRepo, enrolledBindingMetadata, fullStartup); err != nil {
+		return startupFailureAt(err)
+	}
 	if publication != nil && presentedReader != nil {
 		const manifestMaxBytes = 2 * 1024 * 1024
 		checker := authzcascade.WrapAdmitted(relverdict.NewAsker(pool), personmarks.New(pool))
@@ -785,31 +937,73 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		}
 		svcs.catalogPublicationHandler = moduleapp.NewPublicationHandler(uc)
 	}
+	if fullStartup == nil {
+		// Enable восстанавливает доступ и требует подписанный writer.
+		svcs.serviceAccountEnable.WithServiceAccountStateWriter(gen1ServiceAccountState)
+	}
+	if gen1ServiceAccountState != nil {
+		svcs.serviceAccountDisable.WithServiceAccountStateWriter(gen1ServiceAccountState)
+	}
 	if cfg.AuthorityProtocol.Participant() && fullStartup == nil {
-		resourceBeginner, participantErr := resourceParticipant.RegistrationTxBeginner(pool)
-		if participantErr != nil {
-			return startupFailureAt(participantErr)
+		bindingDecisions, bindingErr := kanamepg.NewGrantPolicyWriters(ctx, kanameRepo, stagedCredentialBundle)
+		if bindingErr != nil {
+			return startupFailureAt(fmt.Errorf("binding create authority participant: %w", bindingErr))
 		}
-		svcs.resourceRegistrar.WithResourceTxBeginner(resourceBeginner)
+		svcs.accessBindingHandler.WithBindingCreateDecisions(bindingDecisions)
+		if err := svcs.wireGen1ProjectCreation(kanameRepo, rolePool, stagedCredentialBundle); err != nil {
+			return startupFailureAt(err)
+		}
+		if svcs.accountMetadataUpdate == nil || svcs.projectMetadataUpdate == nil || svcs.serviceAccountMetadataUpdate == nil {
+			return startupFailureAt(fmt.Errorf("metadata authority participant public handlers are absent"))
+		}
+		if svcs.serviceAccountCreate == nil {
+			return startupFailureAt(fmt.Errorf("service account creation authority participant public handler is absent"))
+		}
+		if svcs.accountCreate == nil {
+			return startupFailureAt(fmt.Errorf("account creation authority participant public handler is absent"))
+		}
+		svcs.accountCreate.WithAccountCreationCommand(stagedAccountCreation)
+		svcs.serviceAccountCreate.WithServiceAccountCreateCommand(stagedServiceAccountCreation)
+		// Это те же UC, что получили публичные handlers в buildServices.
+		// Ordinary repository, маски и operation lifecycle остаются прежними.
+		metadataPorts, metadataErr := stagedMetadataWriters.WithInstalledAccessLabels(ctx)
+		if metadataErr != nil {
+			return startupFailureAt(fmt.Errorf("metadata access label installation: %w", metadataErr))
+		}
+		svcs.accountMetadataUpdate.WithAccountMetadataWriter(metadataPorts)
+		svcs.projectMetadataUpdate.WithProjectMetadataWriter(metadataPorts)
+		svcs.serviceAccountMetadataUpdate.WithServiceAccountMetadataWriter(metadataPorts)
+		if err := svcs.wireGen1ResourceRegistration(ctx, kanameRepo, resourceBundle, resourceParticipant, pool, rolePool); err != nil {
+			return startupFailureAt(err)
+		}
 		resourceObjectParticipant.WithSizeRecorder(svcs.bindingSizeRecorder)
 		if err := svcs.bindingReconciler.WithObjectReconciler(resourceObjectParticipant); err != nil {
 			return startupFailureAt(err)
 		}
 		svcs.internalClusterHandler.WithAdminTxBeginner(clusterAdminParticipant)
-		svcs.userHandler.WithIdentityLifecycleWriter(admissionParticipant)
+		svcs.userHandler.WithIdentityLifecycleWriter(admissionParticipant).WithUserAccessLabelsWriter(stagedUserMetadata)
+		svcs.wireGen1UserUnblock(kanameRepo, opsRepo, rolePool, stagedCredentialBundle)
 		// UserService.Invite и MembershipService.Create уже делят этот UC.
 		// TTL, ограничение писем и post-commit callbacks заданы при его сборке.
 		svcs.userInvite.WithInviteDecisions(inviteDecisions)
-		svcs.groupHandler.WithMembershipWriter(membershipParticipant).WithLifecycleWriter(membershipParticipant)
-		if err := svcs.bindingReconciler.WithStagedBindingReconciler(bindingStageParticipant); err != nil {
+		svcs.groupHandler.WithMembershipWriter(membershipParticipant).WithLifecycleWriter(membershipParticipant).WithGroupCreationWriter(stagedGroupCreation)
+		if err := svcs.wireGen1BindingLifecycle(gen1BindingStage); err != nil {
 			return startupFailureAt(err)
 		}
 		if err := svcs.bindingReconciler.WithGroupObjectReconciler(groupObjectParticipant); err != nil {
 			return startupFailureAt(err)
 		}
 	}
+	var metadataWriters resourceMetadataUpdateInstaller
+	if stagedMetadataWriters != nil {
+		metadataWriters = stagedMetadataWriters
+	}
 	if fullStartup != nil {
-		participants, composeErr := wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool)
+		var roleDependencies []*kanamepg.RolePolicyWriters
+		if roleWriters != nil {
+			roleDependencies = append(roleDependencies, roleWriters)
+		}
+		participants, composeErr := wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool, roleDependencies...)
 		if composeErr != nil {
 			return startupFailureAt(fmt.Errorf("authority-protocol full public composition: %w", composeErr))
 		}
@@ -818,6 +1012,20 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		admissionParticipant = participants.admission
 		resourceObjectParticipant = participants.objects
 		groupObjectParticipant, bindingStageParticipant = participants.groups, participants.bindings
+		if publication != nil {
+			metadataWriters = publication.writers
+		} else if participants.metadata != nil {
+			metadataWriters = participants.metadata
+		}
+	}
+	if err := svcs.wireSAKeyIssueAdmission(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
+		return startupFailureAt(fmt.Errorf("SA key issue admission: %w", err))
+	}
+	if err := svcs.wireUserTokenIssueAdmission(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
+		return startupFailureAt(fmt.Errorf("user token issue admission: %w", err))
+	}
+	if err := svcs.wireResourceMetadataUpdate(ctx, permRegistry, metadataWriters, opsRepo); err != nil {
+		logger.Warn("обновление меток внешних ресурсов недоступно", slog.Any("error", err))
 	}
 
 	// Полоса входа паролем, регистрация и наша сессия (Ф3 kacho#1269, Ф4
@@ -846,10 +1054,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// `InternalHumanSessionService.Resolve` — внутренний слушатель, исполнитель
 	// от полосы (Ф3-45).
 	svcs.humanSessionHandler = lane.resolveHandler()
-	// `UserService/ResetSecondFactor` (Ф12 Р10) — теми же хранилищами, что
-	// полоса (Ф12-37).
-	if reset := lane.resetSecondFactorUseCase(kanameRepo, opsRepo); reset != nil {
-		svcs.userHandler.WithResetSecondFactor(reset)
+	svcs.wireResetSecondFactor(kanameRepo, opsRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle)
+	if fullStartup != nil {
+		svcs.wireFullUserUnblock(kanameRepo, opsRepo, fullStartup, roleWriters)
 	}
 	// `UserService/ResetAccessKeys` (kaname#638) — теми же хранилищами, что
 	// полоса: ключи и их испытания, отсечка личности.
@@ -861,6 +1068,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	svcs.accessKeyHandler, err = lane.accessKeyHandler(cfg, opsRepo, metricsReg, logger)
 	if err != nil {
 		return startupFailureAt(err)
+	}
+	if err := svcs.wireAccessKeyRegistration(ctx, kanameRepo, fullStartup, roleWriters, rolePool, stagedCredentialBundle); err != nil {
+		return startupFailureAt(fmt.Errorf("access key registration admission: %w", err))
 	}
 
 	// Серверы gRPC. Перехватчик PrincipalExtract читает
@@ -2225,12 +2435,14 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	reconcileAdapter := kanamepg.NewReconcileAdapter(pool, catalogSnapshot)
 	reconcileEngine := reconcile.New(reconcileAdapter,
 		logger.With(slog.String("component", "rsab_reconciler")), catalogSnapshot)
-	if publication != nil {
-		if err := wireObjectAndBindingAuthorityParticipants(reconcileEngine, bindingStageParticipant, resourceObjectParticipant); err != nil {
+	signedReconcile := publication != nil || cfg.AuthorityProtocol.Participant()
+	if signedReconcile {
+		if err := wireBackgroundAuthorityParticipants(reconcileEngine, bindingStageParticipant, resourceObjectParticipant, groupObjectParticipant); err != nil {
 			return startupFailureAt(err)
 		}
-	} else if cfg.AuthorityProtocol.Participant() {
-		if err := wireBackgroundAuthorityParticipants(reconcileEngine, bindingStageParticipant, resourceObjectParticipant, groupObjectParticipant); err != nil {
+	}
+	if resourceParticipant != nil {
+		if err := svcs.wireGen1RoleOrBindingGenerationWorker(reconcileEngine); err != nil {
 			return startupFailureAt(err)
 		}
 	}
@@ -2254,10 +2466,11 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		return startupFailureAt(err)
 	}
 	reconcileWorker := seed.NewReconcileWorker(reconcileEngine, reconcileAdapter, seed.ReconcileWorkerConfig{
-		SweepInterval: reconcileWindows.Sweep,
-		DrainInterval: reconcileWindows.Drain,
-		Notify:        reconcileAdapter,
-		Logger:        logger.With(slog.String("component", "rsab_reconciler")),
+		SweepInterval:              reconcileWindows.Sweep,
+		DrainInterval:              reconcileWindows.Drain,
+		InitialSweepViaConvergence: signedReconcile,
+		Notify:                     reconcileAdapter,
+		Logger:                     logger.With(slog.String("component", "rsab_reconciler")),
 	})
 	tasks = append(tasks, func() error {
 		logger.Info("rsab reconciler-worker starting (selector membership + containment + expiry)")
@@ -2333,10 +2546,8 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// ограничены потолком прогона. Ключи замков РАЗНЫЕ ("OSSW" против "OMSW") —
 	// два разных прохода не вправе исключать друг друга.
 	//
-	// Почему на старте, а не по расписанию: осиротевшая строка не лечится сама и
-	// не лечится арендатором — она просто невидима материализации, и чем дольше
-	// живёт, тем дольше владелец не видит своего ресурса. Старт — момент, когда
-	// проход заведомо никому не мешает.
+	// Стартовый проход только называет строки. Изменения, выводимые из
+	// сохранённой цепи, проводит владелец базы через отдельную команду migrator.
 	orphanMirrorSweeper := seed.NewOrphanMirrorSweeper(kanamepg.NewOrphanMirrorAdapter(pool),
 		seed.OrphanMirrorConfig{Logger: logger.With(slog.String("component", "orphan_mirror_sweep"))})
 	// Проход по строкам зеркала, чей проект НАЗВАН и не резолвится (стадия S2
@@ -2430,8 +2641,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 			return err
 		}
 		var oerr error
+		startupFacts := catalogSnapshot.Facts()
 		if publication == nil {
-			oerr = seed.BackfillOwnerBindings(startupCtx, pool)
+			oerr = seed.BackfillOwnerBindingsWithFacts(startupCtx, pool, startupFacts)
 		} else {
 			var pinned context.Context
 			var generation *publishedWriterGeneration
@@ -2467,7 +2679,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		var verbs seed.RoleVerbReseedCensus
 		var verr error
 		var verbsSnapshot *authzsnapshot.Snapshot
-		verbsCtx, verbsRepo, verbsFacts := startupCtx, kanameRepo, catalogSnapshot.Facts()
+		verbsCtx, verbsRepo, verbsFacts := startupCtx, kanameRepo, startupFacts
 		if publication != nil {
 			var generation *publishedWriterGeneration
 			verbsCtx, generation, verr = publication.writers.resolve(startupCtx)

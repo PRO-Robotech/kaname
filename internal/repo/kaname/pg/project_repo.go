@@ -33,7 +33,7 @@ type projectReader struct {
 	tx pgx.Tx
 }
 
-const projectCols = "id, account_id, name, description, labels, created_at"
+const projectCols = "id, account_id, name, description, labels, created_at, access_labels"
 
 // projectUpdateQ — оператор записи проекта. СТАТИЧЕСКИЙ: набор колонок известен
 // компилятору, применимость поля приезжает параметром (kacho#2065; разбор —
@@ -73,16 +73,12 @@ func (r *projectReader) List(ctx context.Context, f project.ListFilter) ([]domai
 		argIdx++
 	}
 	if f.Filter != "" {
-		// Whitelist `name="value"`; anything else is refused by name, never
-		// accepted-and-ignored (kacho#445). The predicate is built from the parsed
-		// expression, so the column follows the whitelist instead of being
-		// restated here and drifting from it.
 		ast, ferr := parseListFilter(f.Filter, "name")
 		if ferr != nil {
 			return nil, "", ferr
 		}
 		if ast != nil {
-			frag, fargs := ast.ToSQL(argIdx)
+			frag, fargs := listFilterSQL(ast, argIdx)
 			conditions = append(conditions, frag)
 			args = append(args, fargs...)
 			argIdx += len(fargs)
@@ -180,6 +176,9 @@ func (w *projectWriter) Insert(ctx context.Context, p domain.Project) (domain.Pr
 
 // Prepared CRUD передаёт время из закрытой программы. Старый Insert сохраняет свои часы.
 func (w *projectWriter) insertAt(ctx context.Context, p domain.Project, now time.Time) (domain.Project, error) {
+	if len(p.AccessLabels) != 0 {
+		return domain.Project{}, iamerr.Wrapf(iamerr.ErrInvalidArg, "Project.Create access labels require an authority writer that can persist them")
+	}
 	labelsJSON, err := marshalLabels(p.Labels)
 	if err != nil {
 		return domain.Project{}, iamerr.Wrapf(iamerr.ErrInvalidArg, "Illegal argument labels: %s", err.Error())
@@ -355,8 +354,8 @@ func formatHeldKinds(held map[string]int64) string {
 
 func scanProject(row scanner) (domain.Project, error) {
 	var (
-		p          domain.Project
-		labelsJSON []byte
+		p                            domain.Project
+		labelsJSON, accessLabelsJSON []byte
 	)
 	err := row.Scan(
 		(*string)(&p.ID),
@@ -365,11 +364,16 @@ func scanProject(row scanner) (domain.Project, error) {
 		(*string)(&p.Description),
 		&labelsJSON,
 		&p.CreatedAt,
+		&accessLabelsJSON,
 	)
 	if err != nil {
 		return domain.Project{}, err
 	}
 	p.Labels, err = unmarshalLabels(labelsJSON)
+	if err != nil {
+		return domain.Project{}, err
+	}
+	p.AccessLabels, err = unmarshalLabels(accessLabelsJSON)
 	if err != nil {
 		return domain.Project{}, err
 	}

@@ -5,13 +5,12 @@ package main
 import (
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/ids"
-	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/domain"
-	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,46 +21,34 @@ var rid11RestoreEpochSchemas = map[string][]string{
 
 type rid11RestoreEpochPlan struct{ Policy, Binding map[string]bool }
 
-// StartBase задаёт только manifests и registration writers. Проверяем действующие
-// умолчания и отвергаем окружение, выбравшее иной протокол производителя.
-func rid11LegacyRestorationEnvironment(environment []string) bool {
-	v := viper.New()
-	config.RegisterDefaults(v)
-	if v.GetString("authority-protocol.participation") != "legacy" || v.GetBool("authority-protocol.full-semantics") {
-		return false
+// The native startup helpers supply no authority overrides. The fresh Gen1
+// and ACTIVE FULL cases each require their explicit enrolled configuration.
+func rid11ProtectedEnvironment(environment []string, full bool) bool {
+	want := map[string]string{
+		"KANAME_AUTHORITY_PROTOCOL__PARTICIPATION":  "participant",
+		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": strconv.FormatBool(full),
 	}
-	seen := map[string]bool{}
 	for _, entry := range environment {
-		name, value, _ := strings.Cut(entry, "=")
-		if !strings.HasPrefix(name, "KANAME_AUTHORITY_PROTOCOL") {
+		name, value, assigned := strings.Cut(entry, "=")
+		if !strings.HasPrefix(strings.ToUpper(name), "KANAME_AUTHORITY_PROTOCOL") {
 			continue
 		}
-		if seen[name] {
+		expected, found := want[name]
+		if !assigned || !found || value != expected {
 			return false
 		}
-		seen[name] = true
-		switch name {
-		case "KANAME_AUTHORITY_PROTOCOL__PARTICIPATION":
-			if value != "legacy" {
-				return false
-			}
-		case "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS":
-			if value != "false" {
-				return false
-			}
-		default:
-			return false
-		}
+		delete(want, name)
 	}
-	return true
+	return len(want) == 0
 }
 
-// Координаты берутся из BEFORE и независимо выведенного плана производителей.
-// ReplaceRoleVerbs/ReplaceRuleRefs удаляют и вставляют даже одинаковые строки;
-// syncAllSystemRoleSelectorsTx безусловно обновляет часы сохранённых селекторов.
-// Legacy-триггеры используют authority_policy_keys и authority_binding_epoch_scope
-// (20261113220000, 20261114000000). Последний policy-триггер 20261115150000
-// без resource manifest не меняет epochs для members/ledger/outbox.
+// Backfill and role reseeds enter the Gen1 installation participant for their
+// respective Cluster and Role transactions. The Gen1 binding stage and object
+// participants also use signed writer entry without the FULL resource manifest.
+// The epoch triggers therefore derive coordinates from the transition rows via
+// authority_policy_keys and authority_binding_epoch_scope. Member/ledger/outbox
+// rows cause no policy bump in this branch, while direct relation facts do.
+// Take the entire footprint from BEFORE and the independent producer plan.
 func rid11BuildRestoreEpochPlan(raw map[string][]rid09PrimaryRow, restore rid11RestorePlan, bindings rid11BindingRestorePlan) (rid11RestoreEpochPlan, bool) {
 	p := rid11RestoreEpochPlan{Policy: map[string]bool{}, Binding: map[string]bool{}}
 	roles, ok := rid11BindingIndex(raw, "roles")
@@ -153,52 +140,96 @@ func rid11BuildRestoreEpochPlan(raw map[string][]rid09PrimaryRow, restore rid11R
 	for _, row := range restore.Selectors {
 		selector(row)
 	}
+	ownerFactScopes := map[rid03Tuple]string{}
 	for member := range bindings.Policy.Members {
 		carrier, exists := carriers[member.Binding]
 		if !exists || rid03S(carrier, "role_id") != member.Role || rid03S(carrier, "resource_type") != "account" {
 			return p, false
 		}
-		scope := rid03S(carrier, "resource_id")
-		if scope == "" {
+		account := rid03S(carrier, "resource_id")
+		if account == "" {
 			return p, false
 		}
+		scope := account
 		if globalRoles[member.Role] {
 			scope = ""
 		}
-		if member.Type == "iam.group" {
+		switch member.Type {
+		case "iam.group":
 			group, exists := groups[member.ID]
 			if !exists {
 				return p, false
 			}
-			if rid03S(group, "account_id") == "" || rid03S(group, "account_id") != rid03S(carrier, "resource_id") {
+			if rid03S(group, "account_id") != account {
 				scope = ""
 			}
-		} else if member.Type != "iam.serviceAccount" {
+		case "iam.serviceAccount":
+		case "iam.account", "iam.accessBinding", "iam.user":
+			if bindings.FirstOwnerScopes[member.Binding] != account || member.Role != domain.OwnerRoleID || rid03S(carrier, "subject_type") != "user" {
+				return p, false
+			}
+			user := rid03S(carrier, "subject_id")
+			var objectType, objectID string
+			switch member.Type {
+			case "iam.account":
+				objectType, objectID = "account", account
+			case "iam.accessBinding":
+				objectType, objectID = "iam_access_binding", member.Binding
+			case "iam.user":
+				objectType, objectID = "iam_user", user
+			}
+			tuples := bindings.Desired[member]
+			if user == "" || member.ID != objectID || len(tuples) == 0 {
+				return p, false
+			}
+			for _, tuple := range tuples {
+				ledger := rid03Ledger{Binding: member.Binding, Source: "member", MemberType: member.Type, MemberID: member.ID, Tuple: tuple}
+				if tuple.Subject != "user:"+user || tuple.Type != objectType || tuple.ID != objectID || !bindings.Policy.Ledger[ledger] {
+					return p, false
+				}
+				if bindings.Policy.DirectTuples[tuple] {
+					ownerFactScopes[tuple] = account
+				}
+			}
+		default:
 			return p, false
 		}
 		p.Binding[scope] = true
 	}
-	// Закрытый план допускает только факты IAM group/SA для субъекта user.
+	// Прямые факты IAM берутся из доказанной ведомости по объекту и субъекту.
 	// Заголовки и субъекты выдач неизменны: carriers:role и latch не растут.
 	for tuple := range bindings.Policy.DirectTuples {
 		kind, id, valid := strings.Cut(tuple.Subject, ":")
 		if !valid || kind != "user" || id == "" || strings.ContainsAny(id, "#*") {
 			return p, false
 		}
-		var object rid09PrimaryRow
+		p.Policy[tuple.Subject] = true
+		var account string
 		switch tuple.Type {
 		case "iam_group":
-			object = groups[tuple.ID]
+			account = rid03S(groups[tuple.ID], "account_id")
 		case "iam_service_account":
-			object = serviceAccounts[tuple.ID]
+			account = rid03S(serviceAccounts[tuple.ID], "account_id")
+		case "account", "iam_access_binding", "iam_user":
+			account = ownerFactScopes[tuple]
+			if account == "" {
+				return p, false
+			}
+			if tuple.Type == "iam_user" {
+				// authority_policy_keys uses the target user when the mirror
+				// has no account for this object, as in the closed BEFORE inventory.
+				if mirror, exists := raw["resource_mirror"]; !exists || len(mirror) != 0 {
+					return p, false
+				}
+				p.Policy["user:"+tuple.ID] = true
+				continue
+			}
 		default:
 			return p, false
 		}
-		account := rid03S(object, "account_id")
 		if account == "" {
 			return p, false
 		}
-		p.Policy[tuple.Subject] = true
 		p.Policy["scope:"+account] = true
 	}
 	// Эти роли и области уже материализованы в BEFORE. Отсутствие обязательного
@@ -284,10 +315,26 @@ func TestRID11RestorationEpochTransitionIsClosed(t *testing.T) {
 	bad.Whole.Delivery["authority_policy_epoch"] = whole
 	require.False(t, rid11RestoreEpochsValid(p, a, bad))
 	require.False(t, rid11RestoreEpochsValid(p, bad, b))
-	require.True(t, rid11LegacyRestorationEnvironment(nil))
-	require.True(t, rid11LegacyRestorationEnvironment([]string{"KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=legacy", "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=false"}))
-	require.False(t, rid11LegacyRestorationEnvironment([]string{"KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=participant"}))
-	require.False(t, rid11LegacyRestorationEnvironment([]string{"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=true"}))
+}
+
+func TestRID11RestorationRequiresExplicitParticipantProfile(t *testing.T) {
+	const participant = "KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=participant"
+	const gen1 = "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=false"
+	const full = "KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS=true"
+	require.True(t, rid11ProtectedEnvironment([]string{participant, gen1, "PGAPPNAME=rid11-restoration"}, false))
+	require.True(t, rid11ProtectedEnvironment([]string{participant, full, "PGAPPNAME=rid11-restoration"}, true))
+	require.False(t, rid11ProtectedEnvironment([]string{participant, gen1}, true))
+	for name, env := range map[string][]string{
+		"defaults":   nil,
+		"legacy":     {"KANAME_AUTHORITY_PROTOCOL__PARTICIPATION=legacy", gen1},
+		"implicit":   {participant},
+		"full":       {participant, full},
+		"duplicate":  {participant, gen1, participant},
+		"mixed case": {participant, gen1, "kaname_authority_protocol__participation=legacy"},
+		"unknown":    {participant, gen1, "KANAME_AUTHORITY_PROTOCOL__OTHER=true"},
+	} {
+		t.Run(name, func(t *testing.T) { require.False(t, rid11ProtectedEnvironment(env, false)) })
+	}
 }
 
 func TestRID11RestorationEpochFootprintComesFromBeforeProducers(t *testing.T) {
@@ -334,4 +381,60 @@ func TestRID11RestorationEpochFootprintComesFromBeforeProducers(t *testing.T) {
 	raw["authority_policy_epoch"] = raw["authority_policy_epoch"][1:]
 	_, ok = rid11BuildRestoreEpochPlan(raw, restore, bindings)
 	require.False(t, ok, "a missing mandatory BEFORE key is not permission to create it")
+}
+
+func TestRID11RestorationEpochFirstOwnerCoordinates(t *testing.T) {
+	const account, binding, user = "acc_owner", "acb_owner", "usr_owner"
+	const subject = "user:" + user
+	for _, tc := range []struct {
+		memberType, objectType, objectID string
+		marksScope                       bool
+	}{
+		{"iam.account", "account", account, true},
+		{"iam.accessBinding", "iam_access_binding", binding, true},
+		{"iam.user", "iam_user", user, false},
+	} {
+		t.Run(tc.objectType, func(t *testing.T) {
+			row := rid11RestoreRow
+			raw := map[string][]rid09PrimaryRow{
+				"roles": {}, "projects": {}, "groups": {}, "service_accounts": {}, "resource_mirror": {},
+				"access_bindings": {row(map[string]any{
+					"id": binding, "role_id": domain.OwnerRoleID, "resource_type": "account",
+					"resource_id": account, "subject_type": "user", "subject_id": user,
+				})},
+				"authority_binding_epoch": {row(map[string]any{"scope": account, "generation": "17", "revision": 1})},
+				"authority_policy_epoch":  {row(map[string]any{"key": subject, "generation": "17", "revision": 1})},
+			}
+			policyKeys := map[string]bool{subject: true}
+			if tc.marksScope {
+				key := "scope:" + account
+				raw["authority_policy_epoch"] = append(raw["authority_policy_epoch"], row(map[string]any{"key": key, "generation": "17", "revision": 1}))
+				policyKeys[key] = true
+			}
+			member := rid03Member{Binding: binding, Role: domain.OwnerRoleID, Type: tc.memberType, ID: tc.objectID}
+			tuple := rid03Tuple{Subject: subject, Relation: "admin", Type: tc.objectType, ID: tc.objectID}
+			ledger := rid03Ledger{Binding: binding, Source: "member", MemberType: tc.memberType, MemberID: tc.objectID, Tuple: tuple}
+			bindings := rid11BindingRestorePlan{
+				FirstOwnerScopes: map[string]string{binding: account},
+				Desired:          map[rid03Member][]rid03Tuple{member: {tuple}},
+				Policy: rid03DeltaPolicy{
+					Members:      map[rid03Member]bool{member: true},
+					DirectTuples: map[rid03Tuple]bool{tuple: true},
+					Ledger:       map[rid03Ledger]bool{ledger: true},
+				},
+			}
+			p, ok := rid11BuildRestoreEpochPlan(raw, rid11RestorePlan{}, bindings)
+			require.True(t, ok)
+			require.Equal(t, policyKeys, p.Policy)
+			require.Equal(t, map[string]bool{account: true}, p.Binding)
+
+			delete(bindings.Policy.Ledger, ledger)
+			_, ok = rid11BuildRestoreEpochPlan(raw, rid11RestorePlan{}, bindings)
+			require.False(t, ok, "a direct tuple without the exact member ledger is insufficient")
+			bindings.Policy.Ledger[ledger] = true
+			bindings.FirstOwnerScopes[binding] = "acc_foreign"
+			_, ok = rid11BuildRestoreEpochPlan(raw, rid11RestorePlan{}, bindings)
+			require.False(t, ok, "another account's proof cannot authorize this scope")
+		})
+	}
 }

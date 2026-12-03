@@ -244,6 +244,58 @@ func TestCollectBindingsLifecycleAtFence(t *testing.T) {
 	}
 }
 
+func TestServiceAccountRestorePopulationUsesHeldClock(t *testing.T) {
+	target := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sa-target"}
+	groupSubject := domain.Subject{Type: domain.SubjectTypeGroup, ID: "g-retained"}
+	direct := sourceBinding("direct")
+	direct.SubjectType, direct.SubjectID = target.Type, target.ID
+	pending := sourceBinding("pending-group")
+	pending.SubjectType, pending.SubjectID = groupSubject.Type, groupSubject.ID
+	pending.Status = domain.AccessBindingStatusPending
+	expired := pending
+	expired.ID = "expired-group"
+	revoked := direct
+	revoked.ID = "revoked-direct"
+	revoked.Status = domain.AccessBindingStatusRevoked
+	w := sourceWriter(direct, pending, expired, revoked)
+	expired.ExpiresAt = &w.at
+	w.groups.list = func(filter group.ListFilter) ([]domain.Group, string, error) {
+		if filter.Member == nil || *filter.Member != target {
+			t.Fatalf("unexpected member filter: %v", filter.Member)
+		}
+		return []domain.Group{{ID: domain.GroupID(groupSubject.ID)}}, "", nil
+	}
+	w.bindings.list = func(subject domain.Subject, _ access_binding.PageFilter) ([]domain.AccessBinding, string, error) {
+		switch subject {
+		case target:
+			return []domain.AccessBinding{direct, revoked}, "", nil
+		case groupSubject:
+			return []domain.AccessBinding{pending, expired}, "", nil
+		default:
+			t.Fatalf("unexpected holder: %v", subject)
+			return nil, "", nil
+		}
+	}
+
+	population, err := CaptureServiceAccountRestorePopulation(context.Background(), w, target, w.AuthorityFence().DecisionAt())
+	if err != nil || len(population.Bindings) != 2 || len(population.Groups) != 1 ||
+		population.Groups[0].ID != domain.GroupID(groupSubject.ID) {
+		t.Fatalf("population=%v err=%v", population, err)
+	}
+	restorable := population.Bindings
+	if restorable[0].Binding.ID != direct.ID || restorable[0].Recipient != target ||
+		restorable[1].Binding.ID != pending.ID || restorable[1].Recipient != groupSubject {
+		t.Fatalf("unexpected restorable sources: %v", restorable)
+	}
+	authority, err := CollectBindings(context.Background(), w, target)
+	if err != nil || len(authority) != 1 || authority[0].Binding.ID != direct.ID {
+		t.Fatalf("actor authority=%v err=%v", authority, err)
+	}
+	if out, err := CaptureServiceAccountRestorePopulation(context.Background(), w, sourceActor, w.AuthorityFence().DecisionAt()); out.Bindings != nil || !errors.Is(err, ErrBindingSourceInvalid) {
+		t.Fatalf("non-service target was accepted: %v err=%v", out, err)
+	}
+}
+
 func TestCollectBindingsMetadataFailsClosed(t *testing.T) {
 	for _, tc := range []string{"missing version", "unknown version", "missing subjects", "duplicate subjects", "wrong recipient", "legacy mismatch", "too many subjects", "invalid subject", "invalid binding", "zero time"} {
 		t.Run(tc, func(t *testing.T) {

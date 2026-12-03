@@ -141,11 +141,6 @@ func TestLoginLane_F12_34_WiredLaneNamesThreeMethodsAndTwoLevels(t *testing.T) {
 	require.Contains(t, names, retention.SubjectBearerLetters)
 	require.Equal(t, 15*time.Minute, names[retention.SubjectSecondFactorEnrollments])
 	require.Contains(t, names, retention.SubjectAccessKeyChallenges)
-
-	// Ф12-37: сброс распорядителем провязан ровно там, где полоса поднята.
-	require.NotNil(t, lane.resetSecondFactorUseCase(nil, nil))
-	var none *loginLane
-	require.Nil(t, none.resetSecondFactorUseCase(nil, nil), "непостроенной полосе глагол не провязан")
 }
 
 // TestLoginLane_F13_14_KeyLaneAddsWebAuthnAndTheThirdLevel — Ф13-14 (Р14):

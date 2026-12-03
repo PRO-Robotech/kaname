@@ -5,13 +5,40 @@ package pg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	groupport "github.com/PRO-Robotech/kaname/internal/repo/kaname/group"
 )
+
+// CheckGroupAdditionAuthority holds the signed group and its policy sources
+// for the grant proof. The candidate member is an input to that proof only.
+func (p *GrantPolicyWriters) CheckGroupAdditionAuthority(ctx context.Context, member domain.GroupMember, actor domain.Subject) error {
+	if p == nil || p.repo == nil || actor.Validate() != nil || member.Validate() != nil ||
+		(member.MemberType != domain.SubjectTypeUser && member.MemberType != domain.SubjectTypeServiceAccount) {
+		return kaname.ErrInvalidAuthorityFencePlan
+	}
+	group := domain.Subject{Type: domain.SubjectTypeGroup, ID: domain.SubjectID(member.GroupID)}
+	in := policyWriteRequest{
+		actor: actor, kind: kaname.AuthorityGroup, groupID: member.GroupID,
+		mutationSubjects: []domain.Subject{group},
+		owners:           []kaname.AuthorityOwnerRef{{Kind: "group", ID: string(group.ID)}},
+		groupNative:      &groupAdditionNativeRequest{member: member, admissionOnly: true},
+	}
+	return checkPolicyAuthority(ctx, func(ctx context.Context) (kaname.SemanticAuthorityWriter, error) {
+		return p.openPolicyWriter(ctx, in)
+	}, func(ctx context.Context, w kaname.SemanticAuthorityWriter) error {
+		err := grantpolicy.RequireGroupAddition(ctx, w, actor, member)
+		if errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
+			return iamerr.ErrPermissionDenied
+		}
+		return err
+	})
+}
 
 // Запрос содержит только исходную команду. Строки, разрешения, ID sequence и
 // trigger origin выводит владелец БД; клиент их не передаёт.

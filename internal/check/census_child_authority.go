@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -28,6 +29,7 @@ var childAuthorityFiles = []string{
 	"internal/repo/kaname/pg/resource_child_stage.go",
 	"internal/repo/kaname/pg/resource_child_authorization.go",
 	"internal/repo/kaname/pg/resource_child_body.go",
+	"internal/repo/kaname/pg/resource_child_grant_hold.go",
 	"internal/repo/kaname/pg/resource_attempt_retry.go",
 	"internal/repo/kaname/pg/writer_protocol.go",
 }
@@ -81,13 +83,21 @@ var childAuthorityOwnerDirs = []string{"cmd/kaname", "internal/apps/kaname/api/c
 // сами по себе не дают свидетельства. Проверяются сохранённые аргументы
 // конструкторов, конкретный FULL binding и обязательный вопрос до capture.
 func CensusChildRegistrationQuestionProof(corpus map[string][]byte) (string, error) {
+	return censusChildRegistrationQuestionProof(corpus, parseProducerSource)
+}
+
+func (c *ProducerSourceCache) ChildRegistration(corpus map[string][]byte) (string, error) {
+	return censusChildRegistrationQuestionProof(corpus, c.parse)
+}
+
+func censusChildRegistrationQuestionProof(corpus map[string][]byte, parse func(string, []byte) (*ast.File, error)) (string, error) {
 	files := make(map[string]*ast.File, len(childAuthorityFiles))
 	for _, name := range childAuthorityFiles {
 		body, ok := corpus[name]
 		if !ok {
 			return "", fmt.Errorf("нет исходника child authority: %s", name)
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), name, body, parser.SkipObjectResolution)
+		file, err := parse(name, body)
 		if err != nil {
 			return "", fmt.Errorf("разбор child authority %s: %w", name, err)
 		}
@@ -98,7 +108,7 @@ func CensusChildRegistrationQuestionProof(corpus map[string][]byte) (string, err
 			if filepath.ToSlash(filepath.Dir(name)) != dir || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || files[name] != nil {
 				continue
 			}
-			f, err := parser.ParseFile(token.NewFileSet(), name, body, parser.SkipObjectResolution)
+			f, err := parse(name, body)
 			if err != nil {
 				return "", err
 			}
@@ -130,14 +140,23 @@ func CensusChildRegistrationQuestionProof(corpus map[string][]byte) (string, err
 		return "", nil
 	}
 	build := routeFunction(wire, "wireFullStartupServices")
-	if build == nil || routeLocalBindings(build)["resourceDecisions"] != 1 ||
-		!childAuthorityStatements(build, `resourceDecisions, err := kanamepg.NewResourceDecisionRunner(ctx, repo, profile.bundle, svcs.resourceGate)`, `if err != nil { return nil, err }`) ||
+	if build == nil || routeLocalBindings(build)["resourceDecisions"] != 1 || routeLocalBindings(build)["newFullResourceDecisionRunner"] != 0 ||
+		!childAuthorityStatements(build, `resourceDecisions, err := newFullResourceDecisionRunner(ctx, repo, profile.bundle, svcs.resourceGate, roleWriters)`, `if err != nil { return nil, err }`) ||
 		!childAuthorityStatements(build, `svcs.childRegistrationHandler = childregistrationapp.NewHandler(internaliamapp.NewUserChildRegistration(resourceDecisions))`) ||
 		!childAuthorityImports(wire, map[string]string{"kanamepg": pg[:len(pg)-1], "childregistrationapp": app + "child_registration", "internaliamapp": app + "internal_iam"}) {
 		return "", nil
 	}
-	if !childAuthorityPublishedBinding(build, wire, file("cmd/kaname/catalog_publication_runner.go"), file("cmd/kaname/catalog_publication_reconcile.go")) ||
-		!childAuthorityServingRoot(file("cmd/kaname/serve.go"), mount) {
+	router := file("cmd/kaname/catalog_publication_reconcile.go")
+	fullRunner := routeFunction(router, "newFullResourceDecisionRunner")
+	if fullRunner == nil || fullRunner.Body == nil || len(fullRunner.Body.List) != 5 ||
+		!childAuthorityImports(router, map[string]string{"kanamepg": pg[:len(pg)-1]}) ||
+		!childAuthorityStatements(fullRunner, `runner, err := kanamepg.NewResourceDecisionRunner(ctx, repo, bundle, gate)`,
+			`if err != nil { return nil, err }`, `runner, err = runner.WithInstalledFirstRegistration(ctx, role)`,
+			`if err != nil { return nil, err }`, `return runner.WithFullPublicationExecutor(ctx, role)`) {
+		return "", nil
+	}
+	if !childAuthorityPublishedBinding(build, wire, file("cmd/kaname/catalog_publication_runner.go"), router) ||
+		!censusServingRoot(file("cmd/kaname/serve.go"), mount, "childRegistrationHandler") {
 		return "", nil
 	}
 
@@ -183,7 +202,7 @@ func CensusChildRegistrationQuestionProof(corpus map[string][]byte) (string, err
 	retry := routeFunction(file(pg+"resource_attempt_retry.go"), "runResourceAttempts")
 	body := routeMethod(file(pg+"resource_child_body.go"), "resourceChildStage", "applyChildBody")
 	final := routeMethod(file(pg+"resource_child_authorization.go"), "resourceChildAuthorization", "checkFinal")
-	if !childAuthorityFinalWriteGate(once, body, final) || !childAuthorityAttemptCleanup(once) {
+	if !childAuthorityEntryQuery(file(pg+"resource_child_grant_hold.go")) || !childAuthorityFinalWriteGate(once, body, final) || !childAuthorityAttemptCleanup(once) {
 		return "", nil
 	}
 	if run == nil || once == nil || stage == nil || authorize == nil || retry == nil || routeLocalBindings(run)["runResourceAttempts"] != 0 ||
@@ -275,7 +294,9 @@ func childAuthorityPublishedBinding(build *ast.FuncDecl, wire, runner, router *a
 	register := routeMethod(router, "publishedWriterGenerations", "RunUserChildRegistration")
 	return childAuthorityStatements(build, `if profile.publication != nil { return wirePublishedFullStartupServices(ctx, profile.publication, svcs) }`) &&
 		published != nil && routeLocalBindings(published)["writers"] == 1 &&
-		childAuthorityStatements(published, `writers := publication.writers`, `if err := writers.installResourceGate(ctx, svcs.resourceGate); err != nil { return nil, err }`) &&
+		childAuthorityStatements(published, `writers := publication.writers`,
+			`if writers.rolePool == nil { if _, err := prepareFullServiceAccountCreation(ctx, writers.repo, nil); err != nil { return nil, err } }`,
+			`if err := writers.installResourceGate(ctx, svcs.resourceGate); err != nil { return nil, err }`) &&
 		childAuthorityStatements(published, `svcs.childRegistrationHandler = childregistrationapp.NewHandler(internaliamapp.NewUserChildRegistration(writers))`) &&
 		routeFieldType(runner, "publishedWriterGeneration", "resource", childAuthorityModule+"internal/repo/kaname/pg", "ResourceDecisionRunner") &&
 		register != nil && register.Body != nil && len(register.Body.List) == 4 &&
@@ -286,10 +307,10 @@ func childAuthorityPublishedBinding(build *ast.FuncDecl, wire, runner, router *a
 
 // Сборка и регистрация должны использовать один экземпляр services. Обращение
 // к полю допустимо, передача экземпляра другому владельцу снимает доказательство.
-func childAuthorityServingRoot(source, registrations *ast.File) bool {
+func censusServingRoot(source, registrations *ast.File, protected string) bool {
 	serve := routeFunction(source, "runServe")
 	internal := routeFunction(registrations, "registerInternalServices")
-	if serve == nil || serve.Body == nil || !routeBindingUntouched(internal, "svcs", "childRegistrationHandler") {
+	if serve == nil || serve.Body == nil || !routeBindingUntouched(internal, "svcs", protected) {
 		return false
 	}
 	bindings := routeLocalBindings(serve)
@@ -315,11 +336,13 @@ func childAuthorityServingRoot(source, registrations *ast.File) bool {
 	for _, stmt := range serve.Body.List {
 		switch syntax := stmt.(type) {
 		case *ast.IfStmt:
-			if syntax.Init == nil && syntax.Else == nil && len(syntax.Body.List) >= 2 &&
+			if syntax.Init == nil && syntax.Else == nil && len(syntax.Body.List) >= 4 &&
 				childAuthorityText(syntax.Cond) == "fullStartup != nil" &&
-				childAuthoritySame(syntax.Body.List[0], "participants, composeErr := wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool)") &&
-				childAuthoritySame(syntax.Body.List[1], `if composeErr != nil { return startupFailureAt(fmt.Errorf("authority-protocol full public composition: %w", composeErr)) }`) {
-				compose, fullBinding = stmt, syntax.Body.List[0]
+				childAuthoritySame(syntax.Body.List[0], "var roleDependencies []*kanamepg.RolePolicyWriters") &&
+				childAuthoritySame(syntax.Body.List[1], "if roleWriters != nil { roleDependencies = append(roleDependencies, roleWriters) }") &&
+				childAuthoritySame(syntax.Body.List[2], "participants, composeErr := wireFullStartupServices(ctx, fullStartup, kanameRepo, svcs, pool, roleDependencies...)") &&
+				childAuthoritySame(syntax.Body.List[3], `if composeErr != nil { return startupFailureAt(fmt.Errorf("authority-protocol full public composition: %w", composeErr)) }`) {
+				compose, fullBinding = stmt, syntax.Body.List[2]
 			}
 		case *ast.ExprStmt:
 			if childAuthoritySame(stmt, "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo)") {
@@ -345,7 +368,7 @@ func childAuthorityServingRoot(source, registrations *ast.File) bool {
 				return false
 			}
 		case *ast.UnaryExpr:
-			if node.Op == token.AND && routeSelector(node.X, "svcs", "childRegistrationHandler") {
+			if node.Op == token.AND && routeSelector(node.X, "svcs", protected) {
 				valid = false
 			}
 		case *ast.SelectorExpr:
@@ -362,10 +385,37 @@ func childAuthorityServingRoot(source, registrations *ast.File) bool {
 	return valid
 }
 
-// Тело регистрации и отклонение попытки используют решение о том же родителе,
-// которое транзакция повторно запрашивает после перехода к writer.
+func childAuthorityEntryQuery(file *ast.File) bool {
+	count := 0
+	for _, declaration := range file.Decls {
+		constants, ok := declaration.(*ast.GenDecl)
+		if !ok || constants.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range constants.Specs {
+			value := spec.(*ast.ValueSpec)
+			if len(value.Names) != 1 || len(value.Values) != 1 || value.Names[0].Name != "childRegistrationEntryQuery" {
+				continue
+			}
+			literal, ok := value.Values[0].(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				return false
+			}
+			query, err := strconv.Unquote(literal.Value)
+			if err != nil || query != "SELECT kaname.authority_child_registration_begin_body_v1($1::jsonb)" {
+				return false
+			}
+			count++
+		}
+	}
+	return count == 1
+}
+
+// Тело регистрации использует удержанный Grant и повторно проверяет право на родителе.
 func childAuthorityFinalWriteGate(once, body, final *ast.FuncDecl) bool {
 	if !childAuthorityStatements(once,
+		"if stage.grant != nil { if err = stage.grant.hold(ctx, proposal, writer); err != nil { return time.Time{}, err } }",
+		"if err = proposal.finalize(ctx, writer, lifetime, budget); err != nil { return time.Time{}, err }",
 		"decision := &resourceDecisionTx{Tx: rc, lifetime: lifetime, owner: writer}",
 		"version, err = stage.applyChildBody(ctx, decision, proposal)",
 		"if err != nil { return time.Time{}, err }",
@@ -383,10 +433,14 @@ func childAuthorityFinalWriteGate(once, body, final *ast.FuncDecl) bool {
 		"allowed, err := authorization.checkFinal(ctx, tx.owner, authorization.subject, target.ParentAction, target.ParentObject)",
 		"if err != nil { return time.Time{}, err }",
 		"if !allowed { return time.Time{}, childFinalDenied }",
+		"selected, err := s.readChildGrantProjection(ctx, proposal, tx.owner, nil, true)",
+		"if err != nil { return time.Time{}, err }",
+		`if selected.Outcome == "create" { if err := s.grant.requireGrant(ctx, proposal, tx.owner, selected); err != nil { return time.Time{}, err } }`,
 		"var encoded []byte",
-		"if err := tx.QueryRow(ctx, `SELECT kaname.authority_child_registration_begin_body_v1($1::jsonb)`, proposal.intent).Scan(&encoded); err != nil { return time.Time{}, err }",
+		"if err := tx.QueryRow(ctx, childRegistrationEntryQuery, proposal.intent).Scan(&encoded); err != nil { return time.Time{}, err }",
 	)
-	if at < 0 || routeLocalBindings(body)["authorization"] != 1 || routeLocalBindings(body)["target"] != 1 {
+	if at < 0 || routeLocalBindings(body)["authorization"] != 1 || routeLocalBindings(body)["target"] != 1 ||
+		routeLocalBindings(body)["childRegistrationEntryQuery"] != 0 {
 		return false
 	}
 	if !childAuthorityStatements(body, "authorization := s.authorization", "target := authorization.target") {
@@ -413,14 +467,8 @@ func childAuthorityFinalWriteGate(once, body, final *ast.FuncDecl) bool {
 // Именованные результаты принадлежат попытке. Единственная отложенная
 // функция закрывает попытку и обнуляет версию при ненулевой ошибке.
 func childAuthorityAttemptCleanup(once *ast.FuncDecl) bool {
-	if once == nil || once.Body == nil || once.Type.Results == nil || len(once.Type.Results.List) != 2 {
+	if once == nil || once.Body == nil || !censusNamedResults(once.Type, "version", "err") {
 		return false
-	}
-	for i, name := range []string{"version", "err"} {
-		names := once.Type.Results.List[i].Names
-		if len(names) != 1 || names[0].Name != name {
-			return false
-		}
 	}
 	var cleanup *ast.DeferStmt
 	for _, stmt := range once.Body.List {
@@ -460,6 +508,11 @@ func childAuthorityAttemptCleanup(once *ast.FuncDecl) bool {
 func childAuthorityAbsentParent(stage, once *ast.FuncDecl) *ast.ReturnStmt {
 	if !childAuthorityStatements(once,
 		"if !stage.parentRegistered { return time.Time{}, childParentMissing }",
+		`if !stage.childRegistered {
+ stage.grant, err = stage.captureGrantInventory(ctx)
+ if err != nil { return time.Time{}, err }
+ if err = stage.grant.captureIssuer(ctx, r.repo); err != nil { return time.Time{}, err }
+}`,
 		"proposal, err := stage.proposal()",
 		"if err != nil { return time.Time{}, err }",
 	) {
@@ -578,8 +631,32 @@ func childAuthoritySingleResult(fn *ast.FuncDecl, empty string, partial *ast.Ret
 	if !ok || len(last.Results) != 2 || !routeIdent(last.Results[1], "nil") {
 		return false
 	}
+	return censusReturns(fn.Body, func(ret *ast.ReturnStmt) bool {
+		return ret == last || ret == partial || censusErrorReturn(ret, empty)
+	})
+}
+
+func censusNamedResults(signature *ast.FuncType, expected ...string) bool {
+	if signature.Results == nil || len(signature.Results.List) != len(expected) {
+		return false
+	}
+	for i, name := range expected {
+		names := signature.Results.List[i].Names
+		if len(names) != 1 || names[0].Name != name {
+			return false
+		}
+	}
+	return true
+}
+
+func censusErrorReturn(ret *ast.ReturnStmt, empty string) bool {
+	return len(ret.Results) == 2 && childAuthorityText(ret.Results[0]) == empty && !routeIdent(ret.Results[1], "nil")
+}
+
+// Проверяет выходы одного тела. У вложенного callback свой контракт.
+func censusReturns(body *ast.BlockStmt, permitted func(*ast.ReturnStmt) bool) bool {
 	valid := true
-	ast.Inspect(fn.Body, func(n ast.Node) bool {
+	ast.Inspect(body, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.BranchStmt:
 			// Break/continue обслуживают локальные конечные списки. Такая
@@ -590,7 +667,7 @@ func childAuthoritySingleResult(fn *ast.FuncDecl, empty string, partial *ast.Ret
 		case *ast.FuncLit:
 			return false
 		case *ast.ReturnStmt:
-			if node != last && node != partial && (len(node.Results) != 2 || childAuthorityText(node.Results[0]) != empty || routeIdent(node.Results[1], "nil")) {
+			if !permitted(node) {
 				valid = false
 			}
 		}

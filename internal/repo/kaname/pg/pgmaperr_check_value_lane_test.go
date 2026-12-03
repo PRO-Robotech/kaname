@@ -120,9 +120,9 @@ func TestWrapPgErr_ServiceValueLaneJudgesTheRefusingTable(t *testing.T) {
 
 // cvCallerValueSpec — СПЕЦИФИКАЦИЯ полосы ввода: проверки схемы, судящие
 // значение, которое прислал вызывающий (публичный или внутренний, в том числе
-// соседняя служба и манифест модуля), — как есть, после обрезки пробелов либо
-// арифметикой от присланного числа. Всякая иная живая проверка судит значение
-// службы и обязана отвечать фиксированным INTERNAL.
+// соседняя служба, манифест модуля и команда владельца БД), — как есть, после
+// обрезки пробелов либо арифметикой от присланного числа. Всякая иная живая
+// проверка судит значение службы и обязана отвечать фиксированным INTERNAL.
 //
 // Перепись в коде (`checkValueLanes`) — реализация; спецификация — независимый
 // от неё ответ на тот же вопрос, и integration-проба сверяет с ним ответ
@@ -235,6 +235,27 @@ var cvCallerValueSpec = map[string]struct{}{
 	"users_external_id_check":                              {},
 	"users_invite_status_consistency":                      {},
 	"users_labels_valid":                                   {},
+
+	// Метки доступа, правила и тип зеркала приходят из запросов API.
+	// access_labels_valid одинаково судит входные метки на восьми таблицах.
+	"access_labels_valid":                               {},
+	"resource_mirror_access_label_authoring_only":       {},
+	"role_rule_selectors_access_labels_valid":           {},
+	"role_rule_selectors_container_access_labels_valid": {},
+	"roles_access_label_rules_valid":                    {},
+
+	// Параметры живых команд владельца и неизменённые поля манифеста.
+	"authority_access_label_definition_label_key_check":               {},
+	"authority_access_label_scope":                                    {},
+	"authority_access_label_value_label_value_check":                  {},
+	"authority_initial_access_label_apply__definition_revision_check": {},
+	"authority_initial_access_label_apply_issuance_account_id_check":  {},
+	"authority_initial_apply_cluster_target":                          {},
+	"authority_initial_cluster_apply_issua_definition_revision_check": {},
+	"authority_initial_cluster_apply_issuanc_recipient_user_id_check": {},
+	"authority_module_seed_approval_actions_check":                    {},
+	"authority_module_seed_approval_document_revision_check":          {},
+	"authority_module_seed_approval_module_check":                     {},
 }
 
 // cvLiveCheck — одна живая проверка схемы: таблица и имя ограничения.

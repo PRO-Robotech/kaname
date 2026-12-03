@@ -23,6 +23,7 @@ type resourceDecisionProposal struct {
 	payload  json.RawMessage
 	lifetime *resourceAttemptLifetime
 	prepared *authorityWriteTx
+	enrolled bool
 	catalogs []string
 }
 
@@ -33,6 +34,16 @@ type resourceProposalSource struct {
 	Projection string             `json:"projection"`
 	States     []string           `json:"states"`
 }
+
+func resourceSourceProposal(key resourceSourceKey, rows []resourceSourceRow) resourceProposalSource {
+	item := resourceProposalSource{Kind: key.kind, Type: key.typ, ID: key.id, Projection: key.projection, States: make([]string, 0, len(rows))}
+	for _, row := range rows {
+		item.States = append(item.States, row.state)
+	}
+	slices.Sort(item.States)
+	return item
+}
+
 type resourceProposalCatalog struct {
 	Input  string   `json:"input"`
 	States []string `json:"states"`
@@ -61,38 +72,46 @@ type resourceProposalEnvelope struct {
 	NativeGuards        []string                            `json:"native_guards"`
 	NativeEpochs        json.RawMessage                     `json:"native_epochs"`
 	PredicateGuards     []resourcePredicateProtection       `json:"predicate_guards"`
+	InitialIssuer       json.RawMessage                     `json:"initial_issuer_population,omitempty"`
+	InitialSourceHolds  *initialRegistrationSourceHolds     `json:"initial_source_holds,omitempty"`
 }
 
 func makeResourceRegistrationProposal(in kaname.ResourceDecisionIntent, parents *resourceParentCapture, footprint resourceFenceFootprint, stage *resourceRegistrationStage) (*resourceDecisionProposal, error) {
+	envelope, catalogs, err := makeResourceRegistrationEnvelope(in, parents, footprint, stage)
+	if err != nil {
+		return nil, err
+	}
+	return finishResourceDecisionProposal(envelope, parents.source.lifetime, catalogs)
+}
+
+func makeResourceRegistrationEnvelope(in kaname.ResourceDecisionIntent, parents *resourceParentCapture, footprint resourceFenceFootprint, stage *resourceRegistrationStage) (resourceProposalEnvelope, []string, error) {
 	if in.Action == kaname.ResourceDecisionRecordRefusal || stage == nil {
-		return nil, kaname.ErrSourceUnconfirmed
+		return resourceProposalEnvelope{}, nil, kaname.ErrSourceUnconfirmed
 	}
 	intent, err := json.Marshal(in)
 	if err != nil {
-		return nil, err
+		return resourceProposalEnvelope{}, nil, err
 	}
 	envelope, catalogs, err := makeResourceProposalEnvelope(intent, parents, footprint)
 	if err != nil {
-		return nil, err
+		return resourceProposalEnvelope{}, nil, err
 	}
-	if stage != nil {
-		if stage.source != parents.source || stage.installation == nil || stage.native == nil || stage.native.lifetime != parents.source.lifetime || stage.installation.lifetime != parents.source.lifetime {
-			return nil, kaname.ErrSourceUnconfirmed
-		}
-		envelope.RegistrationEffects, err = makeResourceRegistrationEffectProposal(stage)
-		if err != nil {
-			return nil, err
-		}
-		envelope.Service, envelope.Actor = stage.installation.serviceName, stage.installation.actor
-		envelope.NativeGuards = slices.Clone(stage.native.guards)
-		envelope.NativeEpochs = slices.Clone(stage.native.epochs)
-		for _, account := range stage.installation.accounts {
-			for _, witness := range stage.installation.sources[account] {
-				envelope.Installation = append(envelope.Installation, resourceProposalInstallation{Account: account, Assignment: witness.assignment, Binding: witness.binding, State: witness.state})
-			}
+	if stage.source != parents.source || stage.installation == nil || stage.native == nil || stage.native.lifetime != parents.source.lifetime || stage.installation.lifetime != parents.source.lifetime {
+		return resourceProposalEnvelope{}, nil, kaname.ErrSourceUnconfirmed
+	}
+	envelope.RegistrationEffects, err = makeResourceRegistrationEffectProposal(stage)
+	if err != nil {
+		return resourceProposalEnvelope{}, nil, err
+	}
+	envelope.Service, envelope.Actor = stage.installation.serviceName, stage.installation.actor
+	envelope.NativeGuards = slices.Clone(stage.native.guards)
+	envelope.NativeEpochs = slices.Clone(stage.native.epochs)
+	for _, account := range stage.installation.accounts {
+		for _, witness := range stage.installation.sources[account] {
+			envelope.Installation = append(envelope.Installation, resourceProposalInstallation{Account: account, Assignment: witness.assignment, Binding: witness.binding, State: witness.state})
 		}
 	}
-	return finishResourceDecisionProposal(envelope, parents.source.lifetime, catalogs)
+	return envelope, catalogs, nil
 }
 
 // Общая оболочка переносит только server-captured данные. И registration, и
@@ -103,12 +122,11 @@ func makeResourceProposalEnvelope(intent json.RawMessage, parents *resourceParen
 	}
 	envelope := resourceProposalEnvelope{SourceEffects: slices.Clone(footprint.sourceEffects), ABI: 2, Intent: intent, Owners: slices.Clone(footprint.owners), Objects: slices.Clone(footprint.objects), Registration: slices.Clone(footprint.registration), NativeEpochs: json.RawMessage("{}")}
 	for key, rows := range parents.source.entries {
-		item := resourceProposalSource{Kind: key.kind, Type: key.typ, ID: key.id, Projection: key.projection, States: make([]string, 0, len(rows))}
-		for _, row := range rows {
-			item.States = append(item.States, row.state)
+		// Источники переноса селектора проверяет отдельный протокол роли.
+		if key.kind.roleMoveOnly() {
+			return resourceProposalEnvelope{}, nil, kaname.ErrSourceUnconfirmed
 		}
-		slices.Sort(item.States)
-		envelope.Sources = append(envelope.Sources, item)
+		envelope.Sources = append(envelope.Sources, resourceSourceProposal(key, rows))
 		if key.kind == resourceSourceSelectorObjects || key.kind == resourceSourceNestedDescendants {
 			protection, err := classifyResourcePredicate(key)
 			if err != nil {
@@ -212,7 +230,18 @@ func (p *resourceDecisionProposal) finalize(ctx context.Context, w *authorityWri
 	}
 	var at time.Time
 	var rows, reads int
-	if err := w.tx.QueryRow(ctx, `SELECT decision_at,logical_rows,logical_reads FROM kaname.authority_resource_finalize_v2($1::jsonb,$2,$3)`, p.intent, budget.RemainingRows(), budget.RemainingReads()).Scan(&at, &rows, &reads); err != nil {
+	if p.enrolled {
+		var pending struct {
+			At    time.Time `json:"decision_at"`
+			Rows  int       `json:"rows"`
+			Reads int       `json:"reads"`
+		}
+		if err := w.tx.QueryRow(ctx, `SELECT kaname.authority_resource_first_registration_clock_v1($1::jsonb,$2,$3)`,
+			p.intent, budget.RemainingRows(), budget.RemainingReads()).Scan(&pending); err != nil {
+			return err
+		}
+		at, rows, reads = pending.At, pending.Rows, pending.Reads
+	} else if err := w.tx.QueryRow(ctx, `SELECT decision_at,logical_rows,logical_reads FROM kaname.authority_resource_finalize_v2($1::jsonb,$2,$3)`, p.intent, budget.RemainingRows(), budget.RemainingReads()).Scan(&at, &rows, &reads); err != nil {
 		return err
 	}
 	if err := chargeNativePolicyBudget(budget, rows, reads); err != nil {

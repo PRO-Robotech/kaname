@@ -12,10 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
-
-	"github.com/PRO-Robotech/corelib/pgtest"
 
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
@@ -117,13 +114,7 @@ func fullyMigrated(t *testing.T) *sql.DB {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db, err := sql.Open("pgx", pgtest.NewEmptyDB(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
-	require.NoError(t, goose.Up(db, "."))
-	return db
+	return openMigratedIAM(t)
 }
 
 // TestKN664_60_EveryKeyOnPersonAndAccountIsLedgered — KN664-60: на накатанной

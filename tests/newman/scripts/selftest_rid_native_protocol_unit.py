@@ -7,6 +7,7 @@ import json
 import tempfile
 import os
 from pathlib import Path
+import re
 import selectors
 import sys
 import unittest
@@ -238,20 +239,66 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             path.write_text("".join(rows) + scan_suffix)
             return h.test_diagnostics(path, root, predicates), leaf
 
-    def diagnose_role_markers(self, suite, outputs, *, trace, case=None, end="fail", active=True, suffix=""):
+    def diagnose_role_markers(self, suite, outputs, *, trace, trace_line=1, case=None, end="fail",
+                              active=True, suffix="", selected_predicates=None, after_end=False):
         h = self.hosted
         root, predicates, _ = h.CASES[suite]
         leaf = root + "/" + (case if case is not None else sorted(h.RID_MATRIX_NESTED[root])[0])
         rows = [{"Action": "run", "Test": root}]
         if active:
             rows.append({"Action": "run", "Test": leaf})
-        rows += [{"Action": "output", "Test": leaf, "Output": value} for value in outputs]
-        rows += [{"Action": "output", "Test": leaf, "Output": "    Error Trace: " + str(h.ROOT / trace) + ":1\n"},
-                 {"Action": end, "Test": leaf}, {"Action": end, "Test": root}]
+        observations = [{"Action": "output", "Test": leaf, "Output": value} for value in outputs]
+        if not after_end:
+            rows.extend(observations)
+        if trace is not None:
+            rows.append({"Action": "output", "Test": leaf, "Output": f"    Error Trace: {h.ROOT / trace}:{trace_line}\n"})
+        rows.append({"Action": end, "Test": leaf})
+        if after_end:
+            rows.extend(observations)
+        rows.append({"Action": end, "Test": root})
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "events.jsonl"
             path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows) + suffix)
-            return h.test_diagnostics(path, root, predicates, timeout_seconds=1200)
+            return h.test_diagnostics(path, root, predicates if selected_predicates is None else selected_predicates,
+                                      timeout_seconds=1200)
+
+    def test_native_fixture_failure_markers_bind_to_source_and_drop_untrusted_fields(self):
+        h = self.hosted
+        examples = (
+            (h.RID_BINDING_CONVERGENCE_MARKER, "phase=rid11-before reason=deadline census=observed "
+             "examined=5 reconciled=4 failed=1",
+             {"phase": "rid11-before", "reason": "deadline", "census": "observed",
+              "examined": 5, "reconciled": 4, "failed": 1}),
+            (h.RID_STANDING_CREATOR_MARKER, "stage=sa-key-issue class=operation code=10",
+             {"stage": "sa-key-issue", "class": "operation", "code": 10}),
+        )
+        for kind, form, expected in examples:
+            source, assertion, field, _ = h.RID_FIXTURE_FAILURES[kind]
+            lines = (h.ROOT / source).read_text().splitlines()
+            producer_line = next(i for i, line in enumerate(lines, 1)
+                                 if line.strip().startswith(f't.Logf("{kind} ')
+                                 and (kind != h.RID_BINDING_CONVERGENCE_MARKER or "census=observed" in line))
+            assertion_line = next(i for i, line in enumerate(lines, 1) if line.strip() == assertion)
+            good = f"    {Path(source).name}:{producer_line}: {kind} {form}\n"
+            cases = (
+                ("registry-installation-rid11", [good], source, assertion_line, expected),
+                ("registry-installation-rid11", [good, good], source, assertion_line, None),
+                ("registry-installation-rid11", [good], source, assertion_line + 1, None),
+                ("registry-installation-rid11", [good.rstrip() + " private=unit-secret\n"],
+                 source, assertion_line, None),
+                ("registry-installation-rid11", [good.replace("sa-key-issue", "unit-secret")
+                                                 .replace("failed=1", "failed=2")],
+                 source, assertion_line, None),
+            )
+            if kind == h.RID_BINDING_CONVERGENCE_MARKER:
+                cases += (("registry-installation-rid09", [good], source, assertion_line, None),
+                          ("registry-installation-rid09", [good.replace("rid11-before", "rid09-before")],
+                           source, assertion_line, dict(expected, phase="rid09-before")))
+            for suite, outputs, trace, line, verdict in cases:
+                with self.subTest(kind=kind, suite=suite, outputs=outputs):
+                    result = self.diagnose_role_markers(suite, outputs, trace=trace, trace_line=line)
+                    self.assertEqual(result.get(field), verdict)
+                    self.assertNotIn("unit-secret", json.dumps(result))
 
     def check_role_readiness_marker(self, suite):
         source = "cmd/kaname/installation_whole_delivery_native_test.go"
@@ -392,6 +439,220 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             self.assertNotIn("changedRoleFields", result)
             self.assertNotIn("unit-secret", json.dumps(result))
 
+    def test_rid04_native_boundary_reports_only_closed_matched_projection(self):
+        h = self.hosted
+        source = h.RID04_NATIVE_BOUNDARY_SOURCE
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        producer = next(i for i, line in enumerate(lines, 1) if h.RID04_NATIVE_BOUNDARY_MARKER in line)
+        assertion = next(i for i, line in enumerate(lines, 1) if line.strip() == "require.Equal(t, a.Projection, b.Projection)")
+        emitted = re.findall(r'rid04LogNativeBoundaryDiff\(t, "([A-Z-]+)",', "\n".join(lines))
+        self.assertEqual(set(emitted), {phase for phases in h.RID04_NATIVE_BOUNDARY_PHASES.values() for phase in phases})
+        phase = "RESTORED-REAPPLY"
+        marker = f"    {Path(source).name}:{producer}: {h.RID04_NATIVE_BOUNDARY_MARKER} phase={phase}\n"
+        prefix = "    installation_newman_whole_projection_test.go:1: "
+        projection = prefix + ("RID_PROJECTION accounts=false service_accounts=false groups=false members=false "
+                               "roles=true bindings=false delegations=false catalog=false materialization=false\n")
+        role = prefix + "RID_ROLE_DELTA fields=health,updated_at\n"
+
+        def diagnose(outputs, *, trace=source, trace_line=assertion, case=h.RID04_RECOVERY_CASE + "/S1", **options):
+            return self.diagnose_role_markers("registry-installation-rid04", outputs, trace=trace,
+                                              trace_line=trace_line, case=case, **options)
+
+        for case, phases in h.RID04_NATIVE_BOUNDARY_PHASES.items():
+            for mode in ("S1", "S2"):
+                for expected_phase in phases:
+                    with self.subTest(case=case, mode=mode, phase=expected_phase):
+                        result = diagnose([marker.replace(phase, expected_phase), projection, role], case=case + "/" + mode)
+                        self.assertEqual(result["nativeBoundaryPhase"], expected_phase)
+                        self.assertEqual(result["changedProjectionFields"], ["roles"])
+                        self.assertEqual(result["changedRoleFields"], ["health", "updated_at"])
+
+        good = [marker, projection, role]
+        variants = (
+            ([marker.replace(phase, "unit-secret"), projection], {}),
+            ([marker.replace(Path(source).name, "installation_newman_revoke_test.go"), projection], {}),
+            ([marker.replace(f":{producer}:", f":{producer - 1}:"), projection], {}),
+            ([marker, projection.replace("roles=true", "roles=unit-secret")], {}),
+            ([marker, projection.replace("roles=true", "roles=false")], {}),
+            ([marker, projection, projection], {}),
+            (good + [marker], {}),
+            (good, {"trace_line": assertion - 1}),
+            (good, {"trace": "cmd/kaname/installation_newman_revoke_test.go"}),
+            (good, {"case": h.RID04_REFUSAL_CASE + "/S1"}),
+            (good, {"end": "pass"}),
+            (good, {"active": False}),
+            (good, {"suffix": "invalid-json"}),
+        )
+        for outputs, options in variants:
+            with self.subTest(options=options):
+                result = diagnose(outputs, **options)
+                for field in ("nativeBoundaryPhase", "changedProjectionFields", "changedRoleFields"):
+                    self.assertNotIn(field, result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+        invalid_role = diagnose([marker, projection, role.replace("health", "unit-secret")])
+        self.assertEqual(invalid_role["nativeBoundaryPhase"], phase)
+        self.assertNotIn("changedRoleFields", invalid_role)
+        self.assertNotIn("unit-secret", json.dumps(invalid_role))
+
+    def test_rid06_failed_startup_reports_only_closed_matched_refusal(self):
+        h = self.hosted
+        source = h.RID06_FAILED_STARTUP_SOURCE
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        producer = next(i for i, line in enumerate(lines, 1) if h.RID06_FAILED_STARTUP_MARKER in line)
+        assertion = next(i for i, line in enumerate(lines, 1) if "proof required before restoration" in line)
+        reason = "RID06_TENANT_FAILURE_CLOSURE"
+        good = f"    {Path(source).name}:{producer}: {h.RID06_FAILED_STARTUP_MARKER}{reason}\n"
+        overlap = "overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero"
+
+        def diagnose(outputs, *, trace=source, trace_line=assertion, case=overlap + "/S1", **options):
+            return self.diagnose_role_markers("registry-installation-rid06", outputs, trace=trace,
+                                              trace_line=trace_line, case=case, **options)
+
+        for mode in ("S1", "S2"):
+            self.assertEqual(diagnose([good], case=overlap + "/" + mode)["failedStartupRejection"], reason)
+        variants = (
+            ([good, good], {}),
+            ([good.replace(reason, "RID06_UNIT_SECRET")], {}),
+            ([good.rstrip() + " unit-secret\n"], {}),
+            ([good.replace(f":{producer}:", f":{producer - 1}:")], {}),
+            ([good], {"trace_line": assertion - 1}),
+            ([good], {"trace": "cmd/kaname/installation_native_fixture_test.go"}),
+            ([good], {"case": "no-revoke_overlap_twin_preserves_original_ID/S1"}),
+            ([good], {"end": "pass"}),
+            ([good], {"active": False}),
+            ([good], {"suffix": "invalid-json"}),
+        )
+        for outputs, options in variants:
+            with self.subTest(options=options):
+                observed = diagnose(outputs, **options)
+                self.assertNotIn("failedStartupRejection", observed)
+                self.assertNotIn("unit-secret", json.dumps(observed).lower())
+                self.assertNotIn("unit_secret", json.dumps(observed).lower())
+
+        producer_source = h.ROOT / "cmd/kaname/installation_revoke_failed_startup_test.go"
+        emitted = re.findall(r'return fail\("(RID06_[A-Z_]+)"\)', producer_source.read_text(encoding="utf-8"))
+        self.assertEqual(set(emitted), h.RID06_FAILED_STARTUP_REASONS)
+
+    def test_rid06_native_history_reports_only_closed_matched_delta(self):
+        h = self.hosted
+        source = h.RID06_FAILED_STARTUP_SOURCE
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        producer = next(i for i, line in enumerate(lines, 1) if h.RID06_NATIVE_HISTORY_MARKER in line)
+        assertion = next(i for i, line in enumerate(lines, 1) if "full primary GD/G history must survive" in line)
+        fields = ["access_binding_emitted_tuples", "binding_projection"]
+        good = f"    {Path(source).name}:{producer}: {h.RID06_NATIVE_HISTORY_MARKER} fields={','.join(fields)}\n"
+        twin = "no-revoke_overlap_twin_preserves_original_ID"
+
+        def diagnose(outputs, *, trace=source, trace_line=assertion, case=twin + "/S1", **options):
+            return self.diagnose_role_markers("registry-installation-rid06", outputs, trace=trace,
+                                              trace_line=trace_line, case=case, **options)
+
+        for mode in ("S1", "S2"):
+            self.assertEqual(diagnose([good], case=twin + "/" + mode)["changedNativeHistoryFields"], fields)
+        variants = (
+            ([good, good], {}),
+            ([good.replace(fields[0], "unit_secret")], {}),
+            ([good.replace(",".join(fields), ",".join(reversed(fields)))], {}),
+            ([good.replace(f":{producer}:", f":{producer - 1}:")], {}),
+            ([good], {"trace_line": assertion - 1}),
+            ([good], {"case": "overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero/S1"}),
+            ([good], {"end": "pass"}),
+            ([good], {"active": False}),
+        )
+        for outputs, options in variants:
+            with self.subTest(options=options):
+                observed = diagnose(outputs, **options)
+                self.assertNotIn("changedNativeHistoryFields", observed)
+                self.assertNotIn("unit_secret", json.dumps(observed).lower())
+
+    def test_rid10_snapshot_phase_reports_only_closed_matched_failure(self):
+        h = self.hosted
+        source = h.RID10_SNAPSHOT_SOURCE
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        producer = next(i for i, line in enumerate(lines, 1) if h.RID10_PHASE_MARKER in line)
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if line.strip().startswith("require.Equal(t, e.Snapshot, after, "))
+        fault = next(case for case in h.RID10_NESTED if case.endswith("/fault"))
+        twin = next(case for case in h.RID10_NESTED if case.endswith("/fault-lawful-twin"))
+        marker = f"    {Path(source).name}:{producer}: {h.RID10_PHASE_MARKER} phase=recovered\n"
+        changes = ("    installation_newman_midrun_test.go:1: RID10_SNAPSHOT pull_role=false "
+                   "public_operations=false raw_delegations=false raw_bindings=false raw_operations=false\n")
+
+        def diagnose(outputs, *, trace=source, trace_line=assertion, case=fault, **options):
+            return self.diagnose_role_markers("registry-installation-rid10", outputs, trace=trace,
+                                              trace_line=trace_line, case=case, **options)
+
+        for phase, case in (("partial", fault), ("recovered", fault), ("twin", twin)):
+            with self.subTest(phase=phase):
+                result = diagnose([changes, marker.replace("recovered", phase)], case=case)
+                self.assertEqual(result["snapshotPhase"], phase)
+                self.assertEqual(result["snapshotChanges"], diagnose([changes], case=case)["snapshotChanges"])
+        variants = (
+            ([marker.replace("recovered", "unit-secret")], {}),
+            ([marker.rstrip() + " unit-secret\n"], {}),
+            ([marker.replace(Path(source).name, "installation_newman_retirement_test.go")], {}),
+            ([marker.replace(f":{producer}:", f":{producer - 1}:")], {}),
+            ([marker, marker], {}),
+            ([marker], {"trace_line": assertion - 1}),
+            ([marker], {"trace": "cmd/kaname/installation_newman_retirement_test.go"}),
+            ([marker], {"case": twin}),
+            ([marker.replace("recovered", "twin")], {}),
+            ([marker], {"end": "pass"}),
+            ([marker], {"active": False}),
+            ([marker], {"suffix": "invalid-json"}),
+        )
+        for outputs, options in variants:
+            with self.subTest(outputs=outputs, options=options):
+                result = diagnose(outputs, **options)
+                self.assertNotIn("snapshotPhase", result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
+    def test_rid11_creator_deletion_reports_only_ordered_bound_preparation(self):
+        h = self.hosted
+        suite = "registry-installation-rid11"
+        source, phases = h.RID11_PHASE_SOURCE, h.RID11_CREATOR_PREPARATION_PHASES
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+
+        def marker(phase):
+            producer = next(i for i, line in enumerate(lines, 1) if line.strip() == f't.Log("RID11_PHASE {phase}")')
+            return f"    {Path(source).name}:{producer}: RID11_PHASE {phase}\n"
+
+        leaves = sorted(h.RID11_CREATOR_DELETION_LEAVES)
+        self.assertEqual(len(leaves), 2)
+        previous = [marker(phase) for phase in phases]
+
+        def diagnose(outputs, *, case=leaves[0], **options):
+            return self.diagnose_role_markers(suite, outputs, case=case, trace=None, **options)
+
+        for leaf in leaves:
+            for i, phase in enumerate(phases, 1):
+                with self.subTest(leaf=leaf, phase=phase):
+                    result = diagnose(previous[:i], case=leaf)
+                    self.assertEqual(result["firstFailureSite"]["status"], "not-observed")
+                    self.assertEqual(result["lastCompletedRID11Phase"], phase)
+            result = diagnose(previous + [marker("fixture-prepared")], case=leaf)
+            self.assertEqual(result["lastCompletedRID11Phase"], "fixture-prepared")
+
+        absent = leaves[0].replace("/ACTIVE/", "/absent/")
+        self.assertEqual(diagnose([marker("fixture-prepared")], case=absent)["lastCompletedRID11Phase"],
+                         "fixture-prepared")
+        variants = (
+            (previous[1:], {}),
+            (previous[:1] * 2, {}),
+            ([previous[0].replace(phases[0], "unit-secret")], {}),
+            ([previous[0].replace(Path(source).name, "untrusted.go")], {}),
+            ([re.sub(r":\d+:", ":1:", previous[0], count=1)], {}),
+            (previous, {"case": absent}),
+            (previous, {"end": "pass"}),
+            (previous, {"active": False}),
+            (previous, {"suffix": "invalid-json"}),
+        )
+        for output, options in variants:
+            with self.subTest(options=options):
+                result = diagnose(output, **options)
+                self.assertNotIn("lastCompletedRID11Phase", result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
     def test_role_readiness_keeps_only_closed_active_first_failure_marker(self):
         for suite in ("registry-installation-rid07", "registry-installation-rid11"):
             with self.subTest(suite=suite):
@@ -402,6 +663,352 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             with self.subTest(rid=rid):
                 result, leaf = self.diagnostics(rid)
                 self.assertEqual(result[field], [{"test": leaf, "diffs": [self.payload(rid)]}])
+
+    def test_rid03_anonymous_failure_sites_exclude_raw_and_unaccepted_locations(self):
+        h = self.hosted
+        root, predicates, _ = h.CASES["registry-installation-rid03"]
+        first = root + "/out-of-axis_role_denial_and_same-subject_legal_role_twin/S1"
+        anonymous = root + "/allowed_anonymous_system-class_succeeds;_authenticated_refused"
+        s1, s2 = f"{anonymous}/S1", f"{anonymous}/S2"
+        source = "cmd/kaname/installation_newman_delegated_grant_test.go"
+        trace = f"    Error Trace: {h.ROOT / source}:150\n"
+
+        def leaf_events(name, output, end="fail"):
+            return [
+                {"Action": "run", "Test": name},
+                {"Action": "output", "Test": name, "Output": "    Error: fixture-secret\n"},
+                {"Action": "output", "Test": name, "Output": output},
+                {"Action": end, "Test": name},
+            ]
+
+        variants = (
+            (trace, "fail", [s1, s2]),
+            ("    Error Trace: /private/fixture-secret.go:150\n", "fail", [s1]),
+            (f"    Error Trace: {h.ROOT / source}:9999999\n", "fail", [s1]),
+            (trace + "fixture-secret\n", "fail", [s1]),
+            (trace, "pass", [s1]),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            for s2_trace, s2_end, expected in variants:
+                rows = [{"Action": "run", "Test": root}]
+                rows += leaf_events(first, trace)
+                rows += leaf_events(s2, s2_trace, s2_end)
+                rows += leaf_events(s1 + "/fixture-secret", trace)
+                rows += leaf_events(s1, trace)
+                rows.append({"Action": "fail", "Test": root})
+                path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows))
+                result = h.test_diagnostics(path, root, predicates)
+                with self.subTest(s2_trace=s2_trace, s2_end=s2_end):
+                    self.assertEqual(result["firstFailureSite"],
+                                     {"test": first, "status": "matched", "file": source, "line": 150})
+                    self.assertEqual(result["anonymousFailureSites"],
+                                     [{"test": name, "file": source, "line": 150} for name in expected])
+                    self.assertNotIn("fixture-secret", json.dumps(result))
+
+    def test_lifecycle_operation_failure_is_bounded_to_the_first_matching_failed_leaf(self):
+        h = self.hosted
+        marker, source = h.RID_LIFECYCLE_OPERATION_FAILURE_MARKER, h.RID_LIFECYCLE_OPERATION_FAILURE_SOURCE
+        lines = (h.ROOT / source).read_text().splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip().startswith(f't.Logf("{marker} '))
+        assertion = next(i for i, line in enumerate(lines, 1) if line.strip() == "require.Nil(t, op.Error)")
+
+        def line(family, code=10, rollback="true"):
+            return f"    {Path(source).name}:{producer}: {marker} family={family} code={code} rollback={rollback}\n"
+
+        for rid, case, family in (
+                ("03", h.RID03_ROLE_CASE + "/S1", "access-binding-create"),
+                ("03", h.RID03_ROLE_CASE + "/S2", "grant-delegation-create"),
+                ("05", "old_creator_credentials_unauthenticated;_new_same-name_C2_does_not_resurrect_GD/S1",
+                 "service-account-delete"),
+                ("05", "old_creator_credentials_unauthenticated;_new_same-name_C2_does_not_resurrect_GD/S2",
+                 "service-account-key-revoke"),
+                ("07", "independent_lawful_role_target_subject_creator_conflicts_each_FAILED_PRECONDITION/target/S2",
+                 "grant-delegation-revoke"),
+                ("07", "one-axis-only_twin_for_each_conflict_is_idempotent_exact_match/role/S1",
+                 "grant-delegation-create")):
+            suite = "registry-installation-rid" + rid
+            good = line(family)
+
+            def diagnose(output, **changes):
+                return self.diagnose_role_markers(
+                    suite, output, **{"trace": source, "trace_line": assertion, "case": case, **changes})
+
+            self.assertEqual(diagnose([good])["operationFailure"],
+                             {"family": family, "grpcCode": 10, "rollback": True})
+            self.assertEqual(diagnose([line(family, 7, "false")])["operationFailure"],
+                             {"family": family, "grpcCode": 7, "rollback": False})
+            variants = (
+                ([good, good], {}),
+                ([good.replace(Path(source).name, "untrusted.go")], {}),
+                ([good.replace(f":{producer}:", f":{producer + 1}:")], {}),
+                ([good], {"trace": h.RID03_ANONYMOUS_SOURCE}),
+                ([good], {"trace_line": assertion + 1}),
+                ([good], {"case": case + "/unit-secret"}),
+                ([good], {"selected_predicates": frozenset()}),
+                ([good], {"end": "pass"}),
+                ([good], {"end": "skip"}),
+                ([good], {"active": False}),
+                ([good], {"after_end": True}),
+                ([good], {"suffix": "invalid-json"}),
+                ([good.rstrip() + " id=unit-secret\n"], {}),
+                ([line("unit-secret")], {}),
+                ([line(family, 17)], {}),
+                ([line(family, 0)], {}),
+                ([line(family, 7)], {}),
+                ([line(family, 10, "TRUE")], {}),
+            )
+            if rid != "05":
+                variants += tuple(([line(delete_family)], {}) for delete_family in h.RID05_OPERATION_DELETE_FAMILIES)
+            if rid != "07":
+                variants += (([line("grant-delegation-revoke")], {}),)
+            for output, changes in variants:
+                with self.subTest(suite=suite, case=case, output=output, changes=changes):
+                    result = diagnose(output, **changes)
+                    self.assertNotIn("operationFailure", result)
+                    self.assertNotIn("unit-secret", json.dumps(result))
+
+            root, predicates, _ = h.CASES[suite]
+            first = root + "/" + case
+            sibling_case = case[:-1] + ("1" if case.endswith("2") else "2")
+            sibling = root + "/" + sibling_case
+            trace = f"    Error Trace: {h.ROOT / source}:{assertion}\n"
+            rows = [{"Action": "run", "Test": root},
+                    {"Action": "run", "Test": sibling},
+                    {"Action": "output", "Test": sibling, "Output": good},
+                    {"Action": "fail", "Test": sibling},
+                    {"Action": "run", "Test": first},
+                    {"Action": "output", "Test": first, "Output": good},
+                    {"Action": "output", "Test": first, "Output": trace},
+                    {"Action": "fail", "Test": first}]
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "events.jsonl"
+                path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows))
+                result = h.test_diagnostics(path, root, predicates)
+                self.assertEqual(result["firstFailureSite"]["test"], sibling)
+                self.assertNotIn("operationFailure", result)
+
+    def test_rid07_newman_phase_still_requires_its_own_assertion(self):
+        h = self.hosted
+        marker, source = h.RID07_NEWMAN_PHASE_MARKER, h.RID07_NEWMAN_SOURCE
+        lines = (h.ROOT / source).read_text().splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip() == f't.Logf("{marker} phase=%s", phase)')
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if line.strip() == 'require.Equal(t, a.Projection, b.Projection, '
+                         '"complete projection and materializedAt preserved during one public phase")')
+        output = f"    {Path(source).name}:{producer}: {marker} phase=before\n"
+        suite = "registry-installation-rid07"
+        case = "independent_lawful_role_target_subject_creator_conflicts_each_FAILED_PRECONDITION/target/S2"
+
+        result = self.diagnose_role_markers(suite, [output], case=case, trace=source, trace_line=assertion)
+        self.assertEqual(result["newmanPhase"], "before")
+        for trace, line in ((source, assertion + 1), (h.RID_LIFECYCLE_OPERATION_FAILURE_SOURCE, 1)):
+            with self.subTest(trace=trace, line=line):
+                result = self.diagnose_role_markers(suite, [output], case=case, trace=trace, trace_line=line)
+                self.assertNotIn("newmanPhase", result)
+                self.assertNotIn("operationFailure", result)
+
+    def test_rid05_primary_rows_failure_is_bounded_to_the_first_matching_failed_leaf(self):
+        h = self.hosted
+        marker, source = h.RID05_PRIMARY_ROWS_MARKER, h.RID05_PRIMARY_ROWS_SOURCE
+        lines = (h.ROOT / source).read_text().splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip().startswith(f't.Logf("{marker} '))
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if line.strip() == 'require.NoError(t, rowsErr, "primary row iteration")')
+        suite = "registry-installation-rid05"
+        case = "active_delegate_reference_blocks_Delete;_revoke-only_twin_permits_Delete/S2"
+
+        def line(relation, category):
+            return f"    {Path(source).name}:{producer}: {marker} relation={relation} class={category}\n"
+
+        def diagnose(output, **changes):
+            return self.diagnose_role_markers(
+                suite, output, **{"trace": source, "trace_line": assertion, "case": case, **changes})
+
+        good = line("role_verb", "57014")
+        self.assertEqual(diagnose([good])["primaryRowsFailure"],
+                         {"relation": "role_verb", "stage": "rows", "class": "database", "sqlstate": "57014"})
+        self.assertEqual(diagnose([line("access_binding_target_members", "deadline")])["primaryRowsFailure"],
+                         {"relation": "access_binding_target_members", "stage": "rows", "class": "deadline"})
+        for output, changes in (
+                ([good, good], {}),
+                ([good.replace(Path(source).name, "untrusted.go")], {}),
+                ([good.replace(f":{producer}:", f":{producer + 1}:")], {}),
+                ([good], {"trace_line": assertion + 1}),
+                ([good], {"case": case + "/unit-secret"}),
+                ([good], {"selected_predicates": frozenset()}),
+                ([good], {"end": "pass"}),
+                ([good], {"active": False}),
+                ([good], {"suffix": "invalid-json"}),
+                ([good.rstrip() + " id=unit-secret\n"], {}),
+                ([line("unit-secret", "57014")], {}),
+                ([line("role_verb", "23505")], {}),
+                ([line("role_verb", "unit-secret")], {})):
+            with self.subTest(output=output, changes=changes):
+                result = diagnose(output, **changes)
+                self.assertNotIn("primaryRowsFailure", result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
+        root, predicates, _ = h.CASES[suite]
+        first = root + "/" + case.removesuffix("S2") + "S1"
+        second = root + "/" + case
+        rows = [{"Action": "run", "Test": root}, {"Action": "run", "Test": first},
+                {"Action": "fail", "Test": first}, {"Action": "run", "Test": second},
+                {"Action": "output", "Test": second, "Output": good},
+                {"Action": "output", "Test": second, "Output": f"    Error Trace: {h.ROOT / source}:{assertion}\n"},
+                {"Action": "fail", "Test": second}]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows))
+            result = h.test_diagnostics(path, root, predicates)
+            self.assertEqual(result["firstFailureSite"]["test"], first)
+            self.assertNotIn("primaryRowsFailure", result)
+
+    def test_rid05_recovery_read_only_diff_is_bounded_to_its_exact_failed_phase(self):
+        h = self.hosted
+        marker, source = h.RID05_RECOVERY_READ_ONLY_MARKER, h.RID05_RECOVERY_READ_ONLY_SOURCE
+        lines = (h.ROOT / source).read_text().splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip().startswith(f't.Logf("{marker} '))
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if line.strip() == 'require.True(t, equal, "full primary/read/credential/business history changed within public phase")')
+        suite = "registry-installation-rid05"
+        case = h.RID05_RECOVERY_CASE + "/S1"
+
+        def line(fields, tables, phase="RECOVERY-REAPPLY"):
+            return f"    {Path(source).name}:{producer}: {marker} phase={phase} fields={fields} tables={tables}\n"
+
+        def diagnose(output, **changes):
+            return self.diagnose_role_markers(
+                suite, output, **{"trace": source, "trace_line": assertion, "case": case, **changes})
+
+        field = "recoveryReadOnlyDiff"
+        good = line("delivery,raw", "access_bindings,resource_reconcile_outbox")
+        for mode in ("S1", "S2"):
+            self.assertEqual(diagnose([good], case=h.RID05_RECOVERY_CASE + "/" + mode)[field],
+                             {"phase": "RECOVERY-REAPPLY", "fields": ["delivery", "raw"],
+                              "tables": ["access_bindings", "resource_reconcile_outbox"]})
+        self.assertEqual(diagnose([line("deleted_audit", "-")])[field]["tables"], [])
+        fields, tables = sorted(h.RID05_RECOVERY_FIELDS), sorted(h.RID05_RECOVERY_RELATIONS)
+        self.assertEqual(diagnose([line(",".join(fields), ",".join(tables))])[field]["tables"], tables)
+        for output, changes in (
+                ([good, good], {}),
+                ([good.replace(Path(source).name, "untrusted.go")], {}),
+                ([good.replace(f":{producer}:", f":{producer + 1}:")], {}),
+                ([good], {"trace_line": assertion + 1}),
+                ([good], {"case": "active_delegate_reference_blocks_Delete;_revoke-only_twin_permits_Delete/S1"}),
+                ([good], {"end": "pass"}),
+                ([good], {"active": False}),
+                ([good], {"suffix": "invalid-json"}),
+                ([line("delivery,unit-secret", "-")], {}),
+                ([line("raw", "unit-secret")], {}),
+                ([line("raw", "roles,roles")], {}),
+                ([line("raw,delivery", "roles")], {}),
+                ([line("raw", "roles,operations")], {}),
+                ([line("raw", "roles", "EXPLICIT-C2-RECOVERY-ACT")], {})):
+            with self.subTest(output=output, changes=changes):
+                result = diagnose(output, **changes)
+                self.assertNotIn(field, result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
+    def test_rid05_recovery_verify_diff_requires_its_exact_phase_and_assertion(self):
+        h = self.hosted
+        marker, source = h.RID05_RECOVERY_VERIFY_MARKER, h.RID05_RECOVERY_READ_ONLY_SOURCE
+        lines = (h.ROOT / source).read_text().splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip().startswith(f't.Logf("{marker} '))
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if line.strip() == 'require.True(t, equal, "full VERIFY primary ledger changed")')
+        reapply_assertion = next(i for i, line in enumerate(lines, 1)
+                                 if line.strip() == 'require.True(t, equal, "full primary/read/credential/business history changed within public phase")')
+        suite = "registry-installation-rid05"
+        case = h.RID05_RECOVERY_CASE + "/S2"
+
+        def line(phase, fields="delivery,raw", tables="access_binding_target_members,relation_fact"):
+            return f"    {Path(source).name}:{producer}: {marker} phase={phase} fields={fields} tables={tables}\n"
+
+        def diagnose(output, **changes):
+            return self.diagnose_role_markers(
+                suite, output, **{"trace": source, "trace_line": assertion, "case": case, **changes})
+
+        denied, positive = h.RID05_RECOVERY_VERIFY_PHASES
+        field = "recoveryVerifyDiff"
+        for mode, phase in (("S1", denied), ("S2", positive)):
+            self.assertEqual(diagnose([line(phase)], case=h.RID05_RECOVERY_CASE + "/" + mode)[field],
+                             {"phase": phase, "fields": ["delivery", "raw"],
+                              "tables": ["access_binding_target_members", "relation_fact"]})
+        fields, tables = sorted(h.RID05_RECOVERY_FIELDS), sorted(h.RID05_RECOVERY_RELATIONS)
+        self.assertEqual(diagnose([line(positive, ",".join(fields), ",".join(tables))])[field]["tables"], tables)
+        good = line(positive)
+        for output, changes in (
+                ([good, good], {}),
+                ([good.replace(Path(source).name, "untrusted.go")], {}),
+                ([good.replace(f":{producer}:", f":{producer + 1}:")], {}),
+                ([good], {"trace_line": reapply_assertion}),
+                ([good], {"trace_line": assertion + 1}),
+                ([good], {"case": "active_delegate_reference_blocks_Delete;_revoke-only_twin_permits_Delete/S2"}),
+                ([good], {"end": "pass"}),
+                ([good], {"active": False}),
+                ([good], {"suffix": "invalid-json"}),
+                ([line("RECOVERY-REAPPLY")], {}),
+                ([line("EXPLICIT-C2-RECOVERY-ACT")], {}),
+                ([line("unit-secret")], {}),
+                ([line(positive, tables="unit-secret")], {}),
+                ([line(positive, fields="raw,raw")], {})):
+            with self.subTest(output=output, changes=changes):
+                result = diagnose(output, **changes)
+                self.assertNotIn(field, result)
+                self.assertNotIn("recoveryReadOnlyDiff", result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
+    def test_rid05_recovery_failure_phase_requires_its_active_failed_leaf_and_producer(self):
+        h = self.hosted
+        marker, source = h.RID05_RECOVERY_FAILURE_PHASE_MARKER, h.RID05_RECOVERY_FAILURE_PHASE_SOURCE
+        go_source = (h.ROOT / source).read_text()
+        producer = [i for i, line in enumerate(go_source.splitlines(), 1)
+                    if line.strip() == f't.Logf("{marker} phase=%s", phase)']
+        self.assertEqual(len(producer), 1)
+        declared_phases = re.findall(r'^\t\tphase (?::=|=) "([a-z-]+)"$', go_source, re.MULTILINE)
+        self.assertEqual(tuple(declared_phases), h.RID05_RECOVERY_FAILURE_PHASES)
+        suite = "registry-installation-rid05"
+        case = h.RID05_RECOVERY_CASE + "/S1"
+        field = "recoveryFailurePhase"
+
+        def line(phase):
+            return f"    {Path(source).name}:{producer[0]}: {marker} phase={phase}\n"
+
+        def diagnose(outputs, **changes):
+            return self.diagnose_role_markers(suite, outputs, **{"trace": None, "case": case, **changes})
+
+        for mode in ("S1", "S2"):
+            for phase in h.RID05_RECOVERY_FAILURE_PHASES:
+                with self.subTest(mode=mode, phase=phase):
+                    result = diagnose([line(phase)], case=h.RID05_RECOVERY_CASE + "/" + mode)
+                    self.assertEqual(result["firstFailureSite"]["status"], "not-observed")
+                    self.assertEqual(result[field], phase)
+
+        good = line("reapply-and-read")
+        for outputs, changes in (
+                ([good, good], {}),
+                ([good, line("unit-secret")], {}),
+                ([good.replace(Path(source).name, "untrusted.go")], {}),
+                ([good.replace(f":{producer[0]}:", f":{producer[0] + 1}:")], {}),
+                ([good], {"case": "active_delegate_reference_blocks_Delete;_revoke-only_twin_permits_Delete/S1"}),
+                ([good], {"selected_predicates": frozenset()}),
+                ([good], {"active": False}),
+                ([good], {"after_end": True}),
+                ([good], {"end": "pass"}),
+                ([good], {"end": "skip"}),
+                ([good], {"suffix": "invalid-json"}),
+                ([line("unit-secret")], {}),
+                ([good.rstrip() + " id=unit-secret\n"], {})):
+            with self.subTest(outputs=outputs, changes=changes):
+                result = diagnose(outputs, **changes)
+                self.assertNotIn(field, result)
+                self.assertNotIn("unit-secret", json.dumps(result))
 
     def test_non_red_or_inactive_or_unrecognized_markers_are_omitted(self):
         variants = ({"end": "pass"}, {"end": "skip"}, {"before_run": True},
@@ -456,6 +1063,69 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
         duplicate = json.dumps(good).replace("{", '{"missing":true,', 1)
         self.assertIsNone(h.rid03_old_operation_diff(
             prefix + duplicate + "\n", 1, marker="RID05_OLD_OPERATION_DIFF"))
+
+    def test_rid05_recovery_reports_only_closed_timeout_markers(self):
+        h = self.hosted
+        suite = "registry-installation-rid05"
+        root, predicates, _ = h.CASES[suite]
+        leaf = root + "/O_explicitly_grants_C2;_old_GD_revoked;_explicit_new_Create_restores_issuance/S2"
+        extra = h.NATIVE_EXTRA_SECONDS.get(suite, 0)
+        timeout_seconds = h.TEST_SECONDS + extra
+        self.assertEqual((timeout_seconds, h.OUTER_SECONDS + extra), (1200, 1320))
+        header = "panic: test timed out after 20m0s\n"
+        alarm = "testing.(*M).startAlarm.func1()\n"
+        variants = (
+            (leaf, header, alarm, "go-timeout", "configured-deadline-and-alarm"),
+            (leaf, header, "synthetic-private-frame\n", "unknown", "timeout-without-alarm"),
+            (leaf, "panic: test timed out after 19m59s\n", alarm, "unknown", "ambiguous-output"),
+            (leaf + "/synthetic-private-leaf", header, alarm, "unknown", "no-recognized-marker"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            for name, timeout_header, alarm_frame, kind, reason in variants:
+                with self.subTest(kind=kind, reason=reason):
+                    rows = [{"Action": "run", "Test": root}, {"Action": "run", "Test": name}]
+                    rows += [{"Action": "output", "Test": name, "Output": line}
+                             for line in (timeout_header, alarm_frame)]
+                    rows.append({"Action": "fail", "Test": name})
+                    path.write_text("".join(json.dumps(dict(row, Package=h.PACKAGE)) + "\n" for row in rows))
+                    result = h.test_diagnostics(path, root, predicates, timeout_seconds=timeout_seconds)
+                    self.assertEqual(result["failureMarker"], {"kind": kind, "reason": reason})
+                    if name == leaf:
+                        self.assertEqual(result["firstFailureSite"], {"test": leaf, "status": "not-observed"})
+                    self.assertNotIn("synthetic-private", json.dumps(result))
+
+    def test_native_partitions_cover_every_predicate_and_phase_once(self):
+        h = self.hosted
+        for suite, groups in h.NATIVE_PARTITIONS.items():
+            with self.subTest(suite=suite):
+                path = h.ROOT / "tests/newman/collections" / (suite + ".postman_collection.json")
+                collection = json.loads(path.read_bytes())
+                observed = [h.native_partition(suite, group, collection) for group in groups]
+                self.assertEqual(sum(len(predicates) for predicates, _ in observed), len(h.CASES[suite][1]))
+                self.assertEqual(sum(len(phases) for _, phases in observed), h.CASES[suite][2])
+                with self.assertRaises(h.Rejected):
+                    h.native_partition(suite, next(iter(groups)), {"item": collection["item"][1:]})
+
+    def test_rid05_partitions_match_their_go_phase_owners(self):
+        h = self.hosted
+        suite = "registry-installation-rid05"
+        path = h.ROOT / "tests/newman/collections" / (suite + ".postman_collection.json")
+        collection = json.loads(path.read_bytes())
+        producer = (h.ROOT / "cmd/kaname/installation_newman_deletion_test.go").read_text()
+        owner_function = producer.split("func rid05OwnedSuffixes(", 1)[1].split("\nfunc ", 1)[0]
+        suffixes = {
+            owner: json.loads("[" + literals + "]")
+            for owner, literals in re.findall(r'case "([a-z-]+)":\s+return \[\]string\{([^{}]+)\}', owner_function)
+        }
+        owners = {"retirement": ("deleted", "same-name"), "recovery": ("delete-guard", "recovery")}
+        self.assertEqual(set(suffixes), {owner for group in owners.values() for owner in group})
+        for partition, group in owners.items():
+            with self.subTest(partition=partition):
+                _, phases = h.native_partition(suite, partition, collection)
+                expected = {f"{suite}-{mode}-{suffix}" for owner in group for suffix in suffixes[owner]
+                            for mode in ("S1", "S2")}
+                self.assertEqual(phases, expected)
 
     def test_original_rid03_old_operation_parser_is_preserved(self):
         h = self.hosted

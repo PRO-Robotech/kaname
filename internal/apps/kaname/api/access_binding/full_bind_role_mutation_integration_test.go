@@ -21,6 +21,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -70,12 +71,25 @@ type fbRoleMutationWorld struct {
 func newFBRoleMutationWorld(t *testing.T) *fbRoleMutationWorld {
 	t.Helper()
 	callbacks := &fb11SetupCallbacks{}
-	base := newFullBindWorld(t, func(actual *reconcile.Reconciler) accessbindingapp.SelectorReconciler {
+	base := newFullBindWorldWithGiven(t, false, fbRegisterRoleBoxQ, func(actual *reconcile.Reconciler) accessbindingapp.SelectorReconciler {
 		return &fb11SetupReconciler{SelectorReconciler: actual, callbacks: callbacks}
 	})
 	w := &fbRoleMutationWorld{fullBindWorld: base, callbacks: callbacks}
+	hierarchy := domain.ProjectHierarchy(string(w.prjB), string(w.accA))
+	var projectID, accountID string
+	var parentChain []string
+	require.NoError(t, w.observer.QueryRow(w.ctx, `
+		SELECT m.parent_project_id, m.parent_account_id, ARRAY(
+			SELECT e.parent_type || ':' || e.parent_id FROM kaname.resource_parent_edge e
+			WHERE e.object_type=$3 AND e.object_id=m.object_id ORDER BY e.depth
+		)
+		FROM kaname.resource_mirror m WHERE m.object_type=$1 AND m.object_id=$2
+	`, atcBoxes, fbRoleBoxQ, atcBoxType).Scan(&projectID, &accountID, &parentChain))
+	require.Equal(t, hierarchy.ProjectID, projectID)
+	require.Equal(t, hierarchy.AccountID, accountID)
+	require.Equal(t, hierarchy.Links, parentChain)
 	// Повторно загружается тот же настоящий DB handoff; новый bundle или
-	// разрешающий authorizer тест не конструирует. Общий helper не меняется.
+	// разрешающий authorizer тест не конструирует.
 	composed, report, err := modelcompose.Compose(authzmodel.DSL, []*manifest.Manifest{w.manifest(false)})
 	require.NoError(t, err)
 	bundle, err := w.repo.LoadAuthorityBundle(w.ctx, composed, report.KeyTerms...)
@@ -95,13 +109,19 @@ func newFBRoleMutationWorld(t *testing.T) *fbRoleMutationWorld {
 		WithGrantAuthority(accessbindingapp.NewScopeGrantAuthority(w.repo, w.door)).
 		WithObjectReconciler(objects, slog.Default()).WithRoleAuthorityWriter(writers)
 	w.roles = roleapp.NewHandler(create, update, nil, nil, nil)
-	require.NotNil(t, w.fullResourceRegistrationContext)
-	require.NoError(t, w.reg.Register(w.fullResourceRegistrationContext, &iamv1.RegisterResourceRequest{
-		SubjectId: "project:" + string(w.prjB), Relation: "project", Object: atcBoxType + ":" + fbRoleBoxQ,
-		ParentProjectId: string(w.prjB), ParentAccountId: string(w.accA),
-		ParentChain: []string{"project:" + string(w.prjB), "account:" + string(w.accA)},
-	}))
 	return w
+}
+
+// Q входит в исходный инвентарь проектов для проверки полномочий над ролями.
+func fbRegisterRoleBoxQ(a *atcWorld) {
+	a.t.Helper()
+	a.reg.WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "probemod"})
+	defer a.reg.WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "registry"})
+	hierarchy := domain.ProjectHierarchy(string(a.prjB), string(a.accA))
+	require.NoError(a.t, a.reg.Register(a.ctx, &iamv1.RegisterResourceRequest{
+		SubjectId: hierarchy.Links[0], Relation: "project", Object: atcBoxType + ":" + fbRoleBoxQ,
+		ParentProjectId: hierarchy.ProjectID, ParentAccountId: hierarchy.AccountID, ParentChain: hierarchy.Links,
+	}))
 }
 
 func (w *fbRoleMutationWorld) role(name string, rules ...*iamv1.Rule) domain.RoleID {
@@ -204,9 +224,14 @@ func (w *fbRoleMutationWorld) stored(id domain.RoleID) (domain.Role, string) {
 // durable-оракул; материализация recipient спрашивается отдельно через PG Ask.
 func (w *fbRoleMutationWorld) assertRules(id domain.RoleID, rules []*iamv1.Rule) {
 	w.t.Helper()
+	w.assertRulesAtTier(id, rules, w.accA, "")
+}
+
+func (w *fbRoleMutationWorld) assertRulesAtTier(id domain.RoleID, rules []*iamv1.Rule, accountID domain.AccountID, projectID domain.ProjectID) {
+	w.t.Helper()
 	r, _ := w.stored(id)
-	require.Equal(w.t, w.accA, r.AccountID)
-	require.Empty(w.t, r.ProjectID)
+	require.Equal(w.t, accountID, r.AccountID)
+	require.Equal(w.t, projectID, r.ProjectID)
 	require.False(w.t, r.IsSystem)
 	want := make(domain.Rules, 0, len(rules))
 	for _, rule := range rules {
@@ -342,49 +367,129 @@ func (w *fbRoleMutationWorld) update(req *iamv1.UpdateRoleRequest, allow bool) {
 }
 
 func TestFullBind_FB15_CreateUnusedRoleRequiresDefinitionCoverage(t *testing.T) {
-	w := newFBRoleMutationWorld(t)
-	w.createMethod()
-	get := w.role("fb15_get", fullBindBoxRule("get"))
-	list := w.role("fb15_list", fullBindBoxRule("list"))
-	w.bind(w.usrD, get, "account", string(w.accA))
-	req := &iamv1.CreateRoleRequest{Name: "fb15_proposed", Rules: []*iamv1.Rule{fullBindBoxRule("get", "list")}, DefinitionTier: &iamv1.DefinitionTier{TierType: "iam.account", TierId: string(w.accA)}}
-	fixed := proto.Clone(req)
-	w.methodGiven("", true)
-	w.coverage(atcB1, relverdict.Allow, relverdict.Deny)
-	before := w.business()
+	t.Run("account_requires_inherited_admin", func(t *testing.T) {
+		w := newFBRoleMutationWorld(t)
+		w.createMethod()
+		w.grantFB15RoleObjectCoverage()
+		get := w.role("fb15_get", fullBindBoxRule("get"))
+		list := w.role("fb15_list", fullBindBoxRule("list"))
+		req := &iamv1.CreateRoleRequest{
+			Name: "fb15_proposed", Rules: []*iamv1.Rule{fullBindBoxRule("get", "list")},
+			DefinitionTier: &iamv1.DefinitionTier{TierType: "iam.account", TierId: string(w.accA)},
+		}
+		actor := "user:" + string(w.usrD)
+		w.bind(w.usrD, get, "account", string(w.accA))
+		w.methodGiven("", true)
+		w.native(actor, "system_admin", "cluster", domain.ClusterSingletonID, relverdict.Deny)
+		w.coverage(atcB1, relverdict.Allow, relverdict.Deny)
+		w.coverage(fbRoleBoxQ, relverdict.Allow, relverdict.Deny)
+		w.assertFB15CreateDenied(req, "Grant authority denied")
+
+		w.bind(w.usrD, list, "account", string(w.accA))
+		w.methodGiven("", true)
+		w.coverage(atcB1, relverdict.Allow, relverdict.Allow)
+		w.coverage(fbRoleBoxQ, relverdict.Allow, relverdict.Allow)
+		// Создание роли аккаунта добавляет структурную связь, от которой
+		// наследуется iam_role.super_admin. Для неё отдельно нужна admin-выдача.
+		w.assertFB15CreateDenied(req, "Role.Create inherited grant: Grant authority denied")
+
+		owner := "user:" + string(w.usrA)
+		w.native(owner, "admin", "account", string(w.accA), relverdict.Allow)
+		id := w.assertFB15CreateSucceeded(w.usrA, req, w.accA, "")
+		w.native(owner, "super_admin", "iam_role", id, relverdict.Allow)
+		w.native(actor, "super_admin", "iam_role", id, relverdict.Deny)
+	})
+
+	t.Run("project_requires_complete_coverage", func(t *testing.T) {
+		w := newFBRoleMutationWorld(t)
+		actor := "user:" + string(w.usrD)
+		editor := w.role("fb15_project_editor", &iamv1.Rule{Module: "iam", Resources: []string{"project"}, Verbs: []string{"update"}})
+		w.bind(w.usrD, editor, "project", string(w.prjA))
+		w.grantFB15RoleObjectCoverage()
+		authority := &fbStructuredWorld{fullBindWorld: w.fullBindWorld}
+		authority.noScopeAdmin(actor)
+		w.native(actor, "editor", "project", string(w.prjA), relverdict.Allow)
+		w.native(actor, "editor", "project", string(w.prjB), relverdict.Deny)
+		w.native(actor, "admin", "project", string(w.prjB), relverdict.Deny)
+
+		get := w.role("fb15_get", fullBindBoxRule("get"))
+		list := w.role("fb15_list", fullBindBoxRule("list"))
+		req := &iamv1.CreateRoleRequest{
+			Name: "fb15_proposed", Rules: []*iamv1.Rule{fullBindBoxRule("get", "list")},
+			DefinitionTier: &iamv1.DefinitionTier{TierType: "iam.project", TierId: string(w.prjA)},
+		}
+		w.bind(w.usrD, get, "project", string(w.prjA))
+		w.coverage(atcB1, relverdict.Allow, relverdict.Deny)
+		w.coverage(fbRoleBoxQ, relverdict.Deny, relverdict.Deny)
+		w.assertFB15CreateDenied(req, "Grant authority denied")
+
+		w.bind(w.usrD, list, "project", string(w.prjA))
+		authority.noScopeAdmin(actor)
+		w.coverage(atcB1, relverdict.Allow, relverdict.Allow)
+		w.coverage(fbRoleBoxQ, relverdict.Deny, relverdict.Deny)
+		id := w.assertFB15CreateSucceeded(w.usrD, req, "", w.prjA)
+		w.native("user:"+string(w.usrA), "admin", "iam_role", id, relverdict.Allow)
+		w.coverage(fbRoleBoxQ, relverdict.Deny, relverdict.Deny)
+	})
+}
+
+func (w *fbRoleMutationWorld) grantFB15RoleObjectCoverage() {
+	w.t.Helper()
+	// Как в FB32, действующая выдача владельца охватывает будущий iam.role.
+	// В обоих ярусах применяем одинаковые полномочия на якоре этой выдачи.
+	role := w.role("fb15_role_object_coverage",
+		&iamv1.Rule{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"create"}},
+		&iamv1.Rule{Module: "iam", Resources: []string{"role"}, Verbs: []string{"*"}},
+	)
+	w.bind(w.usrD, role, "account", string(w.accA))
+	actor := "user:" + string(w.usrD)
+	authority := &fbStructuredWorld{fullBindWorld: w.fullBindWorld}
+	authority.capability(actor, "", "account", string(w.accA), relverdict.Allow)
+	authority.capability(actor, "", "project", string(w.prjA), relverdict.Deny)
+}
+
+func (w *fbRoleMutationWorld) assertFB15CreateDenied(req *iamv1.CreateRoleRequest, message string) {
+	w.t.Helper()
+	fixed, before := proto.Clone(req), w.business()
 	op, err := w.roles.Create(asUser(w.ctx, w.usrD), req)
-	require.NoError(t, err)
-	require.NotNil(t, op)
-	done := awaitOp(t, w.ctx, w.ops, op.GetId())
-	require.NotNil(t, done.Error)
-	require.Equal(t, int32(codes.PermissionDenied), done.Error.Code)
-	require.Equal(t, "Grant authority denied", done.Error.Message)
-	require.Equal(t, before, w.business())
+	require.NoError(w.t, err)
+	require.NotNil(w.t, op)
+	done := awaitOp(w.t, w.ctx, w.ops, op.GetId())
+	require.NotNil(w.t, done.Error)
+	require.Equal(w.t, int32(codes.PermissionDenied), done.Error.Code)
+	require.Equal(w.t, message, done.Error.Message)
+	require.Equal(w.t, before, w.business())
 	var denied iamv1.CreateRoleMetadata
-	require.NoError(t, op.GetMetadata().UnmarshalTo(&denied))
-	require.NotEmpty(t, denied.GetRoleId())
+	require.NoError(w.t, op.GetMetadata().UnmarshalTo(&denied))
+	require.NotEmpty(w.t, denied.GetRoleId())
 	var exists bool
-	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT EXISTS(SELECT 1 FROM kaname.roles WHERE id=$1)`, denied.GetRoleId()).Scan(&exists))
-	require.False(t, exists)
+	require.NoError(w.t, w.pool.QueryRow(w.ctx, `SELECT EXISTS(SELECT 1 FROM kaname.roles WHERE id=$1)`, denied.GetRoleId()).Scan(&exists))
+	require.False(w.t, exists)
+	require.True(w.t, proto.Equal(fixed, req))
 	w.recipient(atcB1, relverdict.Deny, relverdict.Deny)
-	w.bind(w.usrD, list, "account", string(w.accA))
-	w.methodGiven("", true)
-	w.coverage(atcB1, relverdict.Allow, relverdict.Allow)
-	w.coverage(fbRoleBoxQ, relverdict.Allow, relverdict.Allow)
-	op, err = w.roles.Create(asUser(w.ctx, w.usrD), req)
-	require.NoError(t, err)
-	require.NotNil(t, op)
-	require.Nil(t, awaitOp(t, w.ctx, w.ops, op.GetId()).Error)
+	w.recipient(fbRoleBoxQ, relverdict.Deny, relverdict.Deny)
+}
+
+func (w *fbRoleMutationWorld) assertFB15CreateSucceeded(actor domain.UserID, req *iamv1.CreateRoleRequest, account domain.AccountID, project domain.ProjectID) string {
+	w.t.Helper()
+	fixed := proto.Clone(req)
+	op, err := w.roles.Create(asUser(w.ctx, actor), req)
+	require.NoError(w.t, err)
+	require.NotNil(w.t, op)
+	require.Nil(w.t, awaitOp(w.t, w.ctx, w.ops, op.GetId()).Error)
 	var created iamv1.CreateRoleMetadata
-	require.NoError(t, op.GetMetadata().UnmarshalTo(&created))
-	require.NotEmpty(t, created.GetRoleId())
-	w.assertRules(domain.RoleID(created.GetRoleId()), req.Rules)
-	require.NoError(t, w.callbacks.awaitSetup(w.ctx, "iam.role", created.GetRoleId()))
-	require.True(t, proto.Equal(fixed, req))
+	require.NoError(w.t, op.GetMetadata().UnmarshalTo(&created))
+	id := created.GetRoleId()
+	require.NotEmpty(w.t, id)
+	w.assertRulesAtTier(domain.RoleID(id), req.GetRules(), account, project)
+	require.NoError(w.t, w.callbacks.awaitSetup(w.ctx, "iam.role", id))
+	require.True(w.t, proto.Equal(fixed, req))
 	var bindings int
-	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM kaname.access_bindings WHERE role_id=$1`, created.GetRoleId()).Scan(&bindings))
-	require.Zero(t, bindings)
+	require.NoError(w.t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM kaname.access_bindings WHERE role_id=$1`, id).Scan(&bindings))
+	require.Zero(w.t, bindings)
 	w.recipient(atcB1, relverdict.Deny, relverdict.Deny)
+	w.recipient(fbRoleBoxQ, relverdict.Deny, relverdict.Deny)
+	return id
 }
 
 func TestFullBind_FB16_UpdateUnusedRoleRequiresDefinitionCoverage(t *testing.T) {

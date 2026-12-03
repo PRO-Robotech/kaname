@@ -67,7 +67,7 @@ func TestSAKeyDeclaredAudiencesReachTheAssertionLane(t *testing.T) {
 	f := newAssertionFixture(t)
 	repo := kanamepg.NewSAOAuthClientRepo(f.pool)
 
-	const narrowed = "soc_ddddddddddddddddd"
+	const narrowed = "socddddddddddddddddd"
 	const wide = "soc_eeeeeeeeeeeeeeeee"
 	want := []string{"registry.kacho.local", "https://sts.example.com"}
 

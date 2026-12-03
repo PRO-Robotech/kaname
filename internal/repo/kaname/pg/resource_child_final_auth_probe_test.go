@@ -60,9 +60,14 @@ func prepareUserChildBodyProbe(t *testing.T, ctx context.Context, conn *pgx.Conn
 	rr, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	require.NoError(t, err)
 	defer func() { _ = rr.Rollback(context.WithoutCancel(ctx)) }()
-	runner := &ResourceDecisionRunner{bundle: bundle}
+	runner := &ResourceDecisionRunner{bundle: bundle, repo: &Repository{}}
 	stage, err := runner.stageUserChildRegistration(ctx, rr, lifetime, input, principal, &relverdict.AdministrativeReadBudget{})
 	require.NoError(t, err)
+	if !stage.childRegistered {
+		stage.grant, err = stage.captureGrantInventory(ctx)
+		require.NoError(t, err)
+		require.NoError(t, stage.grant.captureIssuer(ctx, runner.repo))
+	}
 	proposal, err := stage.proposal()
 	require.NoError(t, err)
 	require.NoError(t, stage.source.seal())
@@ -78,6 +83,10 @@ func prepareUserChildBodyProbe(t *testing.T, ctx context.Context, conn *pgx.Conn
 	var rows, reads int
 	require.NoError(t, rc.QueryRow(ctx, `SELECT logical_rows,logical_reads
  FROM kaname._authority_child_registration_prepare_v1($1::jsonb,100000,4096)`, proposal.payload).Scan(&rows, &reads))
+	proposal.prepared = writer
+	if stage.grant != nil {
+		require.NoError(t, stage.grant.hold(ctx, proposal, writer))
+	}
 	var decisionAt time.Time
 	require.NoError(t, rc.QueryRow(ctx, `SELECT decision_at,logical_rows,logical_reads
  FROM kaname._authority_child_registration_finalize_v1($1::jsonb,100000,4096)`, proposal.intent).Scan(&decisionAt, &rows, &reads))
@@ -105,8 +114,15 @@ func AbortIncompleteUserChildBodyProbe(t *testing.T, ctx context.Context, conn *
 	input kaname.UserChildRegistrationInput, principal operations.Principal,
 ) {
 	t.Helper()
-	_, proposal, tx := prepareUserChildBodyProbe(t, ctx, conn, bundle, input, principal)
+	stage, proposal, tx := prepareUserChildBodyProbe(t, ctx, conn, bundle, input, principal)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	a := stage.authorization
+	allowed, err := a.checkFinal(ctx, tx.owner, a.subject, a.target.ParentAction, a.target.ParentObject)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	selected, err := stage.readChildGrantProjection(ctx, proposal, tx.owner, nil, true)
+	require.NoError(t, err)
+	require.NoError(t, stage.grant.requireGrant(ctx, proposal, tx.owner, selected))
 	var raw []byte
 	require.NoError(t, tx.QueryRow(ctx, `SELECT kaname._authority_child_registration_begin_body_v1($1::jsonb)`, proposal.intent).Scan(&raw))
 	var body resourceChildBodyValues

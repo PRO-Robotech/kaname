@@ -38,7 +38,7 @@ func TestGrantDelegationRecoverySelectsPrimaryOnly(t *testing.T) {
 	}{
 		{"create delegation", &iamv1.CreateGrantDelegationMetadata{}, 1},
 		{"revoke delegation", &iamv1.RevokeGrantDelegationMetadata{}, 1},
-		{"ordinary account", &iamv1.CreateAccountMetadata{}, 0},
+		{"ordinary account", &iamv1.UpdateAccountMetadata{}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cause := errors.New("reader boundary")

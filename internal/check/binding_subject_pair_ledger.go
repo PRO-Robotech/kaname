@@ -29,6 +29,14 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 		Go: 2, Class: BindingPairSingleton,
 		Why: "оба поля проекции и единственный Subjects member берутся из одного typed Subject в том же AccessBinding literal",
 	},
+	"internal/repo/kaname/pg/access_label_initial_owner_apply.go::issueInitialAccessLabelApplyTx": {
+		Go: 2, Class: BindingPairSingleton,
+		Why: "проекция и единственный член Subjects берутся из одного typed Subject владельца аккаунта, проверенного в транзакции выдачи",
+	},
+	"internal/repo/kaname/pg/access_label_initial_cluster_apply.go::issueInitialClusterAccessLabelApplyTx": {
+		Go: 2, Class: BindingPairSingleton,
+		Why: "проекция и единственный член Subjects берутся из одного typed Subject пользователя, проверенного в транзакции кластерной выдачи",
+	},
 	"internal/repo/kaname/pg/grant_delegation_revoke_stage.go::grantDelegationRevokeTx.WithdrawGrantDelegation": {
 		Go: 2, Class: BindingPairGuardedFanout,
 		Why: "b.Subjects сохраняется целиком; fallback пары только при len==0; оба события обходят каждый member без фильтра или среза",
@@ -75,10 +83,6 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 	"internal/repo/kaname/pg/access_binding_repo.go::scanABWithVersion": {
 		Go: 2, Class: BindingPairProjection,
 		Why: "перенос колонок пары строки в поле проекции; набор загружается отдельно (ListSubjects*)",
-	},
-	"internal/repo/kaname/pg/binding_decision.go::prepareBindingSequenceProgram": {
-		Go: 4, Class: BindingPairProjection,
-		Why: "полный b.Subjects вместе с парой нормализуется; каждый normalized subject сериализуется в subjects без фильтра, а пара отдельно переносится в поля заголовка подготовленной create-программы",
 	},
 	"internal/repo/kaname/pg/resource_withdrawal_snapshot.go::resourceCapturedBinding": {
 		Go: 2, Class: BindingPairProjection,
@@ -139,9 +143,13 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 	"internal/repo/kaname/pg/reconcile_adapter.go::bindingSubjects": {
 		Go: 2, Class: BindingPairFallback, Why: bindingPairFallbackGo,
 	},
+	"internal/repo/kaname/pg/resource_object_binding.go::bindingProjectionInSubjects": {
+		Go: 2, Class: BindingPairProjectionCheck,
+		Why: "оба поля проекции образуют ровно один typed Subject для проверки в полном наборе той же выдачи",
+	},
 	"internal/repo/kaname/pg/resource_object_binding.go::resourceCapturedSubjects": {
-		Go: 2, Class: BindingPairFallback,
-		Why: "все captured rows декодируются, проверяются на binding ID, ordinal и дубликаты и целиком передаются NormalizeSubjects; пара используется только при пустом результате захвата",
+		Go: 2, Class: BindingPairCanonicalFallback,
+		Why: "полный непустой набор захваченных субъектов проверяется вместе с проекцией той же выдачи после сверки binding ID, ordinal и дубликатов",
 	},
 	// ── откат к прежней форме: SQL ─────────────────────────────────────────
 	"internal/repo/kaname/pg/access_binding_repo.go::abReader.ListSubjectPrivileges": {
@@ -167,9 +175,6 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 	},
 	"internal/repo/kaname/pg/service_account_repo.go::saWriter.Delete": {
 		SQL: 4, Class: BindingPairFallback, Why: bindingPairFallbackSQL,
-	},
-	"internal/repo/kaname/pg/user_repo.go::userReader.ListAccountsForUser": {
-		SQL: 2, Class: BindingPairFallback, Why: bindingPairFallbackSQL,
 	},
 	"internal/repo/kaname/pg/user_repo.go::userWriter.Delete": {
 		SQL: 4, Class: BindingPairFallback, Why: bindingPairFallbackSQL,

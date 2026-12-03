@@ -8,14 +8,36 @@ package access_binding_test
 // Это детектор изменений, не общий парсер SQL и не песочница DDL администратора.
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/authoritycallbacks"
 	"github.com/stretchr/testify/require"
+)
+
+// 20261130005000: three constant TG_OP transition scans feed one read-only
+// grouped coordinate query. Its only custom callee is inside a string.
+const ppNamedGuardDigest = "8931f3650f4fd5acb34b92b587362348bd6a3f2e97671468f875d87ba1560ab9"
+const ppNamedGuardSignature = "kaname._authority_binding_named_target_changed_v1()"
+const ppNamedCoordinatesSignature = "kaname._authority_binding_target_coordinates_v1(p_target jsonb)"
+
+const (
+	ppRoleProjectionRowsSignature = "kaname._authority_role_gen1_projection_rows_v1(p_role_id text, p_invoker oid, p_rows integer)"
+	ppRoleProjectionRowsDigest    = "b9dfda84d4f350f6bd33468746985a5add82b9e4411119fb1407e1cc882048c6"
+)
+
+const (
+	ppWithdrawalStorageSignature = "kaname._authority_unregister_role_storage_v1(p_create boolean)"
+	ppWithdrawalStorageDigest    = "420f3654b721e2054abb50523b7b281790b2bc5e89f42a07627d662fe90905a1"
+	ppWithdrawalOrderSignature   = "kaname._authority_unregister_role_order_storage_v1(p_create boolean)"
+	ppWithdrawalOrderDigest      = "b5dbc9589b67e1a46ebec18c580455d5dc7d7ec2bb6418206e5c001b80d84f02"
 )
 
 func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
@@ -34,6 +56,38 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	rows.Close()
+	// The named-coordinate edge, metadata triggers, and withdrawal storage graph
+	// must retain their exact installed identity and mode.
+	for _, expected := range []struct {
+		signature, digest, language, volatility string
+		definer, ownerOnly                      bool
+	}{
+		{ppNamedGuardSignature, ppNamedGuardDigest, "plpgsql", "v", true, false},
+		{ppNamedCoordinatesSignature, "f1811fdaf40a990231f3ada3ab41e1088b1dd9b500413685b0b2f24d3e15754e", "sql", "i", false, false},
+		// Общий триггер свежести из 20261128004000 и триггер неизменяемости из 20261130085000.
+		{"kaname._authority_metadata_access_label_freshness_v1()", "63c255a81eb0a63397307671b06f1279a493899018ce54bc924fc19bbf35c5c6", "plpgsql", "v", false, false},
+		{"kaname.access_labels_immutable_v1()", "59ed716e9e2130b0494b5712978833c5696101b832e33b0d7ab5e020ac93cea4", "plpgsql", "v", false, false},
+		{ppRoleProjectionRowsSignature, ppRoleProjectionRowsDigest, "plpgsql", "v", false, true},
+		{ppWithdrawalStorageSignature, ppWithdrawalStorageDigest, "plpgsql", "v", false, true},
+		{ppWithdrawalOrderSignature, ppWithdrawalOrderDigest, "plpgsql", "v", false, true},
+		{"kaname._authority_unregister_role_observe_v1()", "27d1fb212715101794fd379fed494c6148b9d3a88bcdf264ec9ad82b4d3f1a93", "plpgsql", "v", true, true},
+		{"kaname._authority_unregister_role_order_observe_v1()", "9f25bd24b521664cddec3aa4968f371912a9c6f9669d531a0ad73235f6554881", "plpgsql", "v", true, true},
+	} {
+		var matches bool
+		require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT EXISTS (SELECT FROM pg_catalog.pg_proc p
+ JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+ JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+ WHERE n.nspname||'.'||p.proname||'('||pg_catalog.pg_get_function_identity_arguments(p.oid)||')'=$1
+ AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=$2
+ AND l.lanname=$3 AND p.provolatile::text=$4 AND p.prosecdef=$5
+ AND p.proowner=(SELECT relowner FROM pg_catalog.pg_class WHERE oid='kaname.authority_writer_protocol'::regclass)
+ AND replace(array_to_string(p.proconfig,';'),' ','')='search_path=pg_catalog,pg_temp'
+ AND (NOT $6::boolean OR NOT EXISTS (
+   SELECT FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+   WHERE a.grantee<>p.proowner)))`, expected.signature, expected.digest, expected.language,
+			expected.volatility, expected.definer, expected.ownerOnly).Scan(&matches))
+		require.True(t, matches, "%s", expected.signature)
+	}
 	var roots []ppTriggerRoot
 	rows, err = w.pool.Query(w.ctx, `SELECT t.tgfoid,n.nspname||'.'||c.relname||'/'||t.tgname
  FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -62,11 +116,20 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
         ('kaname.resource_mirror'::regclass,'kaname.resource_parent_edge'::regclass,'kaname.resource_registration_command'::regclass,'kaname.catalog_resource'::regclass,'kaname.registration_catalog_fence'::regclass)
         AND (relrowsecurity OR relforcerowsecurity)`).Scan(&bad))
 	require.Zero(t, bad, "RLS callbacks require a new graph proof")
-	// Остаток графа — ровно 16 исторических AFTER STATEMENT epoch callbacks.
+	// The dynamic SELECT in the pinned role projection census reads exactly
+	// these physical tables. Rules, inheritance or RLS would add another path.
+	var projectionTables int
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM pg_class c WHERE c.oid IN (
+        'kaname.role_rule_selectors'::regclass,'kaname.role_verb'::regclass,'kaname.role_rule_ref'::regclass,
+        'kaname.role_create_binding_rule'::regclass,'kaname.role_bind_role_rule'::regclass,'kaname.role_selector_verbs_pending'::regclass)
+        AND c.relkind='r' AND NOT (c.relispartition OR c.relhassubclass OR c.relrowsecurity OR c.relforcerowsecurity)
+        AND NOT EXISTS (SELECT FROM pg_rewrite r WHERE r.ev_class=c.oid)`).Scan(&projectionTables))
+	require.Equal(t, 6, projectionTables)
+	// Остаток графа включает 16 AFTER STATEMENT epoch, два metadata и два withdrawal callback.
 	// Закреплены функция, событие, режим и transition tables; новое имя,
 	// BEFORE/ROW, условие, аргументы или иной transition alias не допускаются.
 	// Тела и private callees уже проверены AssertReviewedGraph выше.
-	var epochCallbacks []string
+	var callbacks []string
 	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT array_agg(
  c.relname||'|'||t.tgname||'|'||n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')'||
  '|'||t.tgtype::text||'|'||t.tgenabled::text||'|'||coalesce(t.tgoldtable::text,'')||'|'||coalesce(t.tgnewtable::text,'')||
@@ -79,8 +142,11 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
  p.proname IN ('resource_mirror_keeps_the_bound_project','resource_parent_edge_keeps_the_bound_project','resource_registration_locks_writers') OR
  (t.tgname='authority_protocol_row' AND t.tgfoid='kaname.authority_protocol_row_guard()'::regprocedure AND t.tgtype=31 AND t.tgenabled='O') OR
  (t.tgname='authority_protocol_statement' AND t.tgfoid='kaname.authority_protocol_statement_guard()'::regprocedure AND t.tgtype=62 AND t.tgenabled='O') OR
- (t.tgname='authority_resource_effect_applied' AND t.tgfoid='kaname._authority_resource_effect_applied_v2()'::regprocedure AND t.tgtype=29 AND t.tgenabled='O'))`).Scan(&epochCallbacks))
+ (t.tgname='authority_resource_effect_applied' AND t.tgfoid='kaname._authority_resource_effect_applied_v2()'::regprocedure AND t.tgtype=29 AND t.tgenabled='O'))`).Scan(&callbacks))
 	require.Equal(t, []string{
+		// 20261126080000 AFTER UPDATE WHEN labels change; 20261123230000 BEFORE INSERT/UPDATE.
+		"resource_mirror|access_labels_000_commit_freshness|kaname._authority_metadata_access_label_freshness_v1()|17|O|||0|true|false|false",
+		"resource_mirror|access_labels_immutable|kaname.access_labels_immutable_v1()|23|O|||0|false|false|false",
 		"resource_mirror|binding_epoch_delete|kaname.authority_binding_epoch_changed()|8|O|old_epoch_rows||0|false|false|false",
 		"resource_mirror|binding_epoch_insert|kaname.authority_binding_epoch_changed()|4|O||new_epoch_rows|0|false|false|false",
 		"resource_mirror|binding_epoch_truncate|kaname.authority_binding_epoch_changed()|32|O|||0|false|false|false",
@@ -89,6 +155,8 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		"resource_mirror|policy_epoch_insert|kaname.authority_policy_changed()|4|O||new_policy_rows|0|false|false|false",
 		"resource_mirror|policy_epoch_truncate|kaname.authority_policy_changed()|32|O|||0|false|false|false",
 		"resource_mirror|policy_epoch_update|kaname.authority_policy_changed()|16|O|old_policy_rows|new_policy_rows|0|false|false|false",
+		"resource_mirror|resource_mirror_000_gen1_role_withdrawal|kaname._authority_unregister_role_observe_v1()|29|A|||0|false|false|false",
+		"resource_mirror|resource_mirror_001_gen1_role_withdrawal_order|kaname._authority_unregister_role_order_observe_v1()|9|A|||0|false|false|false",
 		"resource_parent_edge|binding_epoch_delete|kaname.authority_binding_epoch_changed()|8|O|old_epoch_rows||0|false|false|false",
 		"resource_parent_edge|binding_epoch_insert|kaname.authority_binding_epoch_changed()|4|O||new_epoch_rows|0|false|false|false",
 		"resource_parent_edge|binding_epoch_truncate|kaname.authority_binding_epoch_changed()|32|O|||0|false|false|false",
@@ -97,7 +165,24 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		"resource_parent_edge|policy_epoch_insert|kaname.authority_policy_changed()|4|O||new_policy_rows|0|false|false|false",
 		"resource_parent_edge|policy_epoch_truncate|kaname.authority_policy_changed()|32|O|||0|false|false|false",
 		"resource_parent_edge|policy_epoch_update|kaname.authority_policy_changed()|16|O|old_policy_rows|new_policy_rows|0|false|false|false",
-	}, epochCallbacks, "epoch callbacks должны точно совпадать с проверенным AFTER STATEMENT графом")
+	}, callbacks, "ожидаются точные epoch, metadata и withdrawal callbacks")
+	// Prove the exact WHEN expression and unrestricted column set of both metadata triggers.
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM pg_catalog.pg_trigger t
+ WHERE t.tgrelid='kaname.resource_mirror'::regclass AND t.tgattr=''::int2vector AND t.tgconstraint=0
+ AND ((t.tgname='access_labels_000_commit_freshness' AND pg_catalog.pg_get_triggerdef(t.oid)
+  LIKE '% WHEN ((old.access_labels IS DISTINCT FROM new.access_labels)) EXECUTE FUNCTION %')
+ OR (t.tgname='access_labels_immutable' AND t.tgqual IS NULL))`).Scan(&bad))
+	require.Equal(t, 2, bad)
+	// The first withdrawal observer tracks only identity, version and parent changes.
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM pg_catalog.pg_trigger t
+ WHERE t.tgrelid='kaname.resource_mirror'::regclass AND t.tgconstraint=0
+ AND ((t.tgname='resource_mirror_000_gen1_role_withdrawal' AND ARRAY(
+   SELECT a.attname::text FROM pg_catalog.unnest(t.tgattr::smallint[]) WITH ORDINALITY AS c(attnum,position)
+   JOIN pg_catalog.pg_attribute a ON a.attrelid=t.tgrelid AND a.attnum=c.attnum
+   ORDER BY c.position
+ )=ARRAY['object_type','object_id','source_version','parent_account_id','parent_project_id'])
+ OR (t.tgname='resource_mirror_001_gen1_role_withdrawal_order' AND t.tgattr=''::int2vector))`).Scan(&bad))
+	require.Equal(t, 2, bad, "withdrawal callbacks retain their reviewed event columns")
 	// AFTER ROW обязан подтвердить каждый реально применённый эффект. Его
 	// точное тело закреплено AssertReviewedGraph; BEFORE попытка не заменяет
 	// required-consumption, а legacy без manifest остаётся no-op.
@@ -202,7 +287,23 @@ func ppTriggerGraphCensus(funcs map[uint32]ppTriggerFunction, roots []ppTriggerR
 			reject(0, "неразобранное тело callback: "+err.Error())
 		}
 		for _, at := range ppTriggerUnreviewedExecuteOffsets(clean, executes) {
-			reject(at, "unreviewed EXECUTE")
+			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(f.body)))
+			switch {
+			case f.language != "plpgsql":
+				reject(at, "unreviewed EXECUTE")
+			case f.signature == ppNamedGuardSignature && at == 1362 && digest == ppNamedGuardDigest:
+				// The query contains this static schema-qualified call inside its SQL string.
+				const callee = "_authority_binding_target_coordinates_v1"
+				calls = append(calls, ppTriggerCall{name: callee, offset: strings.Index(f.body[at:], callee) + at})
+			case f.signature == ppRoleProjectionRowsSignature && at == 921 && digest == ppRoleProjectionRowsDigest:
+				// One bounded SELECT FOR UPDATE reads a fixed table from the body's six literals.
+			case f.signature == ppWithdrawalStorageSignature && at == 984 && digest == ppWithdrawalStorageDigest,
+				f.signature == ppWithdrawalOrderSignature && at == 847 && digest == ppWithdrawalOrderDigest:
+				// Each operator revokes privileges on one fixed pg_temp receipt table.
+				// The sole format argument is PUBLIC or a quoted role from the table ACL.
+			default:
+				reject(at, "unreviewed EXECUTE")
+			}
 		}
 		for _, call := range calls {
 			for _, oid := range byName[call.name] {
@@ -227,6 +328,7 @@ func ppTriggerSQLTokens(body string) (string, []int, []ppTriggerCall, error) {
 	var executes []int
 	var calls []ppTriggerCall
 	var previous ppTriggerCall
+	var afterUnicodeLiteral bool
 	var parens []int
 	ident := func(c byte) bool {
 		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$' || c >= 0x80
@@ -266,7 +368,8 @@ func ppTriggerSQLTokens(body string) (string, []int, []ppTriggerCall, error) {
 			}
 			blank(start, i)
 		case body[i] == '\'' || body[i] == '"':
-			if start >= 2 && strings.EqualFold(body[start-2:start], "u&") && (start == 2 || !ident(body[start-3])) {
+			unicodeQuote := start >= 2 && strings.EqualFold(body[start-2:start], "u&") && (start == 2 || !ident(body[start-3]))
+			if unicodeQuote && body[i] == '"' {
 				return string(clean), executes, calls, fmt.Errorf("неподдерживаемая Unicode SQL-кавычка на позиции %d", start-2)
 			}
 			quote := body[i]
@@ -274,6 +377,27 @@ func ppTriggerSQLTokens(body string) (string, []int, []ppTriggerCall, error) {
 			i++
 			closed := false
 			for i < len(body) {
+				if unicodeQuote && body[i] == '\\' {
+					i++
+					if i < len(body) && body[i] == '\\' {
+						i++
+						continue
+					}
+					width := 4
+					if i < len(body) && body[i] == '+' {
+						i++
+						width = 6
+					}
+					if i+width > len(body) {
+						return string(clean), executes, calls, fmt.Errorf("незавершённый Unicode escape на позиции %d", i)
+					}
+					n, err := strconv.ParseUint(body[i:i+width], 16, 32)
+					if err != nil || n == 0 || !utf8.ValidRune(rune(n)) {
+						return string(clean), executes, calls, fmt.Errorf("неподдерживаемый Unicode escape на позиции %d", i)
+					}
+					i += width
+					continue
+				}
 				if escaped && body[i] == '\\' {
 					i += 2
 					continue
@@ -292,6 +416,7 @@ func ppTriggerSQLTokens(body string) (string, []int, []ppTriggerCall, error) {
 			if !closed {
 				return string(clean), executes, calls, fmt.Errorf("незакрытая SQL-кавычка на позиции %d", start)
 			}
+			afterUnicodeLiteral = unicodeQuote
 			previous = ppTriggerCall{}
 			if quote == '"' {
 				if i == start+2 {
@@ -300,6 +425,7 @@ func ppTriggerSQLTokens(body string) (string, []int, []ppTriggerCall, error) {
 				previous = ppTriggerCall{name: strings.ReplaceAll(body[start+1:i-1], `""`, `"`), offset: start}
 			}
 		case body[i] == '$':
+			afterUnicodeLiteral = false
 			previous = ppTriggerCall{}
 			j := i + 1
 			for j < len(body) && (body[j] == '_' || body[j] >= 'a' && body[j] <= 'z' || body[j] >= 'A' && body[j] <= 'Z' || body[j] >= 0x80 || j > i+1 && body[j] >= '0' && body[j] <= '9') {
@@ -327,6 +453,11 @@ func ppTriggerSQLTokens(body string) (string, []int, []ppTriggerCall, error) {
 					name[j] = c + ('a' - 'A')
 				}
 			}
+			// Custom Unicode escape alphabets need their own lexical proof.
+			if afterUnicodeLiteral && string(name) == "uescape" {
+				return string(clean), executes, calls, fmt.Errorf("неподдерживаемый UESCAPE на позиции %d", start)
+			}
+			afterUnicodeLiteral = false
 			previous = ppTriggerCall{name: string(name), offset: start}
 			if strings.EqualFold(body[start:i], "execute") {
 				executes = append(executes, start)
@@ -334,6 +465,7 @@ func ppTriggerSQLTokens(body string) (string, []int, []ppTriggerCall, error) {
 		case body[i] == ' ' || body[i] == '\t' || body[i] == '\n' || body[i] == '\r' || body[i] == '\f':
 			i++
 		default:
+			afterUnicodeLiteral = false
 			if body[i] == '(' {
 				if previous.name != "" {
 					calls = append(calls, previous)
@@ -401,6 +533,8 @@ func TestPermanentProjectCommand_TriggerCallGraphLexicalCensus(t *testing.T) {
 		{name: "signature_call", body: `PERFORM _authority_protocol_enter_contract_v3('text');`, calls: []string{"_authority_protocol_enter_contract_v3"}},
 		{name: "single_escape_literal", body: `PERFORM 'it''s callee()';`},
 		{name: "escape_literal", body: `PERFORM E'it\'s callee()';`},
+		{name: "unicode_whitespace", body: `PERFORM U&'\0009\00a0\3000'; PERFORM callee();`, calls: []string{"callee"}},
+		{name: "unicode_literal", body: `PERFORM u&'it''s \\ callee() \+000061'; PERFORM callee();`, calls: []string{"callee"}},
 		{name: "dollar_literals", body: `PERFORM $$callee()$$, $tag_7$callee()$tag_7$;`},
 		{name: "nested_comments", body: "/* callee() /* callee() */ */ -- callee()\nPERFORM 1;"},
 		{name: "unquoted_case", body: `PERFORM KANAME.CaLlEe();`, calls: []string{"callee"}},
@@ -435,6 +569,36 @@ func TestPermanentProjectCommand_TriggerCallGraphLexicalCensus(t *testing.T) {
 		require.Len(t, census, 1)
 		require.Contains(t, census[0], `function="kaname._authority_protocol_enter_contract_v3(text)" offset=0: unreviewed EXECUTE`)
 	})
+	t.Run("unicode_literal_then_real_execute", func(t *testing.T) {
+		body := `PERFORM U&'\0009 EXECUTE ignored()'; EXECUTE 'SELECT 1';`
+		_, executes, _, err := ppTriggerSQLTokens(body)
+		require.NoError(t, err)
+		require.Equal(t, []int{strings.LastIndex(body, "EXECUTE")}, executes)
+	})
+	t.Run("named_transition_query_and_its_hidden_callee", func(t *testing.T) {
+		migration, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
+		require.NoError(t, err)
+		source := migrations.RegistryDeliveryUpSection(migration, "20261130005000_first_registration_named_target_guard.sql")
+		_, definition, ok := strings.Cut(string(source), " AS $changed$")
+		require.True(t, ok)
+		body, _, ok := strings.Cut(definition, "$changed$;")
+		require.True(t, ok)
+		guard := ppTriggerFunction{name: "_authority_binding_named_target_changed_v1", body: body, language: "plpgsql", signature: ppNamedGuardSignature}
+		callee := ppTriggerFunction{name: "_authority_binding_target_coordinates_v1", body: "SELECT 1", language: "sql", signature: ppNamedCoordinatesSignature}
+		verify := func(g, c ppTriggerFunction) []string {
+			return ppTriggerGraphCensus(map[uint32]ppTriggerFunction{1: g, 2: c}, []ppTriggerRoot{{oid: 1, label: "named_trigger"}})
+		}
+		require.Empty(t, verify(guard, callee))
+		other := guard
+		other.signature = "other._authority_binding_named_target_changed_v1()"
+		require.Len(t, verify(other, callee), 1)
+		other = guard
+		other.body = strings.Replace(body, "FROM new_named_rows", "FROM old_named_rows", 1)
+		require.NotEqual(t, body, other.body)
+		require.Len(t, verify(other, callee), 1)
+		callee.body = "EXECUTE 'SELECT 1';"
+		require.Contains(t, strings.Join(verify(guard, callee), "\n"), `function="kaname._authority_binding_target_coordinates_v1(p_target jsonb)" offset=0: unreviewed EXECUTE`)
+	})
 	t.Run("all_unknown_offsets_and_functions", func(t *testing.T) {
 		body := `PERFORM 'EXECUTE hidden()', $q$EXECUTE ignored()$q$; EXECUTE 'SELECT 1'; EXECUTE 'SELECT 2';`
 		funcs := map[uint32]ppTriggerFunction{
@@ -462,6 +626,13 @@ func TestPermanentProjectCommand_TriggerCallGraphLexicalCensus(t *testing.T) {
 		{"extra_parenthesis", `PERFORM callee())`},
 		{"empty_identifier", `PERFORM ""()`},
 		{"nul_literal", "PERFORM 'bad\x00literal';"},
+		{"unterminated_unicode_string", `PERFORM U&'\0041`},
+		{"invalid_unicode_hex", `PERFORM U&'\00X1'`},
+		{"short_unicode_escape", `PERFORM U&'\01'; PERFORM callee()`},
+		{"unicode_surrogate", `PERFORM U&'\D800'`},
+		{"unicode_out_of_range", `PERFORM U&'\+110000'`},
+		{"unicode_zero", `PERFORM U&'\0000'`},
+		{"unicode_custom_escape", `PERFORM U&'!0041' /* modifier */ UESCAPE '!'`},
 		{"unsupported_unicode_identifier", `PERFORM U&"c\0061llee"()`},
 	} {
 		t.Run("malformed_"+tc.name, func(t *testing.T) {

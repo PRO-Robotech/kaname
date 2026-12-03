@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/ids"
@@ -95,6 +97,7 @@ func TestBindingAuthorizationModeCannotMutateAndMutationCannotOmitSelectedEffect
 			seed := stageBinding(t, r, r.a, false)
 			proposal := bindingRow(t, r, seed)
 			actor := policyActor(t, r, r.a)
+			seedBindingUpdateMethod(t, r, string(actor.ID), seed)
 			_, _ = fullContractActivate(t, r)
 			full, observed := sequenceObservedFullRepo(t, r)
 			factory, err := kanamepg.NewGrantPolicyWriters(r.ctx, full, r.bundle)
@@ -165,13 +168,15 @@ func TestPreparedMetadataSequenceExhaustionRefusesBeforeBodyWithoutEffects(t *te
 
 // Наблюдатель получает исходный PgError обычного LOGIN до repository mapper.
 // Он не подменяет SQL, ответ native checker, attestation или транзакцию фабрики.
-// Ограниченный канал хранит Code/Message/Where, без TraceQueryStart SQL, аргументов и Detail.
+// Ограниченный канал хранит Code/Message/Where. Успешные CRUD claims считаются
+// отдельно, без сохранения текста SQL, аргументов и Detail.
 // Hook ничего не исполняет и не делает assertions; вывод принадлежит потоку теста.
 type sequenceSQLFailure struct{ code, message, where string }
 type sequenceSQLErrorObserver struct {
-	mu      sync.Mutex
-	err     error
-	records chan sequenceSQLFailure
+	mu         sync.Mutex
+	err        error
+	records    chan sequenceSQLFailure
+	crudClaims atomic.Int32
 }
 
 func sequenceSQLBounded(s string, limit int) string {
@@ -180,7 +185,10 @@ func sequenceSQLBounded(s string, limit int) string {
 	}
 	return s
 }
-func (o *sequenceSQLErrorObserver) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (o *sequenceSQLErrorObserver) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "SELECT kaname.authority_resource_crud_step_v3(") {
+		o.crudClaims.Add(1)
+	}
 	return ctx
 }
 func (o *sequenceSQLErrorObserver) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {

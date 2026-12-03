@@ -87,6 +87,7 @@ func (r *regReq) GetRelation() string                      { return r.relation }
 func (r *regReq) GetObject() string                        { return r.object }
 func (r *regReq) GetSourceVersion() *timestamppb.Timestamp { return nil }
 func (r *regReq) GetLabels() map[string]string             { return nil }
+func (r *regReq) GetAccessLabels() map[string]string       { return nil }
 func (r *regReq) GetParentProjectId() string               { return "" }
 func (r *regReq) GetParentAccountId() string               { return "" }
 func (r *regReq) GetParentChain() []string                 { return r.chain }

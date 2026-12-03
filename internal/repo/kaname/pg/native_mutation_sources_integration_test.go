@@ -36,7 +36,7 @@ import (
 )
 
 // Матрица проверяет native tier и вычисляемые глаголы через actual Role.Create
-// либо canonical ApplyImage для system-only creator, затем staged materializer. Снятие canonical source сохраняет stale fact/ledger намеренно;
+// либо canonical ApplyImage для системной роли создателя, затем staged materializer. Снятие canonical source сохраняет stale fact/ledger намеренно;
 // часы и expires_at не меняются. Реальный TTL остаётся отдельным public тестом.
 func TestNativeMutationMaterializedTierAndVerbSources(t *testing.T) {
 	for _, tc := range []struct {
@@ -52,13 +52,14 @@ func TestNativeMutationMaterializedTierAndVerbSources(t *testing.T) {
 		{"role_viewer", "role", "viewer", []string{"list"}, []string{"viewer", "v_list"}, false},
 		{"public_reader_anonymous", "registries", "public_reader", []string{"get", "list"}, []string{"public_reader", "v_get"}, false},
 		{"public_reader_authenticated", "registries", "public_reader", []string{"get", "list"}, []string{"public_reader", "v_get"}, false},
-		{"created_by_subject", "serviceAccount", "", []string{"get", "update"}, []string{"v_get", "v_update", "v_delete"}, false},
+		{"created_by_subject", "serviceAccount", "", nil, []string{"v_get", "v_list", "v_update", "v_delete"}, false},
 		{"container_creator", "serviceAccount", "service_account_creator", []string{"create"}, []string{"service_account_creator"}, false},
 		{"group_editor", "account", "editor", []string{"get", "list", "update"}, []string{"editor", "viewer", "v_update"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			creatorRole := tc.name == "container_creator" || tc.name == "created_by_subject"
 			var w delegationUCWorld
-			if tc.name == "container_creator" {
+			if creatorRole {
 				w = nativeMutationCreatorWorld(t)
 			} else {
 				w = delegationUCFixture(t)
@@ -75,6 +76,7 @@ func TestNativeMutationMaterializedTierAndVerbSources(t *testing.T) {
 				actorRef = "service_account:" + w.input.DelegateID
 			}
 			module := "iam"
+			var otherServiceAccount string
 			if tc.resource == "registries" {
 				module, objectType, objectID = "registry", "registry_registry", "mutation-source-registry"
 				project := nativeMutationSourceProject(t, w.r, "mutation-source-registry")
@@ -87,9 +89,24 @@ func TestNativeMutationMaterializedTierAndVerbSources(t *testing.T) {
 				subject = domain.Subject{Type: domain.SubjectTypeSystemClass, ID: class}
 			}
 			if tc.name == "created_by_subject" {
-				objectType, objectID = "iam_service_account", ids.NewID("sva")
-				_, err := w.r.admin.Exec(w.r.ctx, `INSERT INTO kaname.service_accounts(id,account_id,name,created_by_type,created_by_id) VALUES($1,$2,'mutation-source-child','service_account',$3)`, objectID, w.r.a, w.input.DelegateID)
+				objectType, objectID = "iam_service_account", ids.NewID(domain.PrefixServiceAccount)
+				otherServiceAccount = ids.NewID(domain.PrefixServiceAccount)
+				writer, err := lifecycleOwner(w.r).Writer(w.r.ctx)
 				require.NoError(t, err)
+				defer func() { _ = writer.Rollback(context.WithoutCancel(w.r.ctx)) }()
+				for _, sa := range []domain.ServiceAccount{
+					{ID: domain.ServiceAccountID(objectID), AccountID: domain.AccountID(w.r.a),
+						Name: "mutation-source-child", CreatedBy: subject},
+					{ID: domain.ServiceAccountID(otherServiceAccount), AccountID: domain.AccountID(w.r.a),
+						Name: "mutation-source-foreign-child", CreatedBy: domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.owner)}},
+				} {
+					_, err = writer.ServiceAccountsW().Insert(w.r.ctx, sa)
+					require.NoError(t, err)
+					require.NoError(t, writer.EmitFGARelationWrite(w.r.ctx, []service.RelationTuple{
+						{User: "account:" + w.r.a, Relation: "account", Object: objectType + ":" + string(sa.ID)},
+					}))
+				}
+				require.NoError(t, writer.Commit(w.r.ctx))
 			}
 			if tc.group {
 				group := ids.NewID("grp")
@@ -99,22 +116,19 @@ func TestNativeMutationMaterializedTierAndVerbSources(t *testing.T) {
 				require.NoError(t, err)
 				subject = domain.Subject{Type: domain.SubjectTypeGroup, ID: domain.SubjectID(group)}
 			}
-			writers, diagnostic := newRoleMutationDiagnosticFactory(t, w)
-			require.NoError(t, lifecycleOwner(w.r).ActivateAuthorityBundle(w.r.ctx, w.r.bundle))
-			create := roleapp.NewCreateRoleUseCase(w.r.repo, w.ops, w.source).WithRoleAuthorityWriter(writers)
 			role := domain.Role{AccountID: domain.AccountID(w.r.a), Name: domain.RoleName("ms_" + tc.name), Rules: domain.Rules{{Module: module, Resources: []string{tc.resource}, Verbs: tc.verbs}}}
-			if tc.name == "created_by_subject" {
-				role.Rules[0].CreatedBySubject = true
-			}
 			if tc.resource == "registries" {
 				role.Rules[0].ResourceNames = []string{objectID}
 				role.Rules[0].Children = []domain.Rule{{Resources: []string{"repositories"}, Verbs: []string{"get", "list"}}}
 			}
-			if tc.name == "container_creator" {
-				// Эта системная роль создана штатным ApplyImage до Prepare.
-				// Custom Role.Create не вправе принимать serviceAccount:create.
+			if creatorRole {
+				// Манифест задаёт оба правила роли. Role.Create их не принимает.
+				require.NoError(t, lifecycleOwner(w.r).ActivateAuthorityBundle(w.r.ctx, w.r.bundle))
 				require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT id FROM kaname.roles WHERE name='iam.service_account.creator' AND is_system AND owner_module IS NULL AND live`).Scan(&role.ID))
 			} else {
+				writers, diagnostic := newRoleMutationDiagnosticFactory(t, w)
+				require.NoError(t, lifecycleOwner(w.r).ActivateAuthorityBundle(w.r.ctx, w.r.bundle))
+				create := roleapp.NewCreateRoleUseCase(w.r.repo, w.ops, w.source).WithRoleAuthorityWriter(writers)
 				op, err := create.Execute(declarerCtx(w.r.ctx, w.owner), role)
 				require.NoError(t, err)
 				done := awaitOperation(t, w.r.ctx, w.ops, op.ID)
@@ -125,7 +139,7 @@ func TestNativeMutationMaterializedTierAndVerbSources(t *testing.T) {
 				objectType, objectID = "iam_role", string(role.ID)
 			}
 			target := domain.AccessTarget{Resources: []domain.ResourceRef{{Type: module + "." + tc.resource, ID: objectID}}}
-			if tc.name == "container_creator" || tc.name == "account_scope_self" {
+			if creatorRole || tc.name == "account_scope_self" {
 				target = domain.AccessTarget{AllInScope: true}
 			}
 			binding := domain.AccessBindingID(ids.NewID("acb"))
@@ -174,6 +188,14 @@ func TestNativeMutationMaterializedTierAndVerbSources(t *testing.T) {
 				got, e := checkLiveAdministrative(t, w, actorRef, relation, objectType+":"+objectID)
 				require.NoError(t, e, relation)
 				require.True(t, got, "живой источник %s", relation)
+				if otherServiceAccount != "" {
+					// Та же выдача охватывает область аккаунта, но эта учётка
+					// не создана самим получателем роли.
+					other := "iam_service_account:" + otherServiceAccount
+					foreign, e := w.door.Check(w.r.ctx, actorRef, relation, other)
+					require.NoError(t, e, relation)
+					require.False(t, foreign, "глагол %s ограничен создателем", relation)
+				}
 			}
 			changed := administrativeFixtureExec(t, w, `UPDATE kaname.access_bindings SET status='REVOKED',revoked_at=clock_timestamp() WHERE id=$1`, binding)
 			require.EqualValues(t, 1, changed)
@@ -195,7 +217,7 @@ func TestNativeMutationMaterializedTierAndVerbSources(t *testing.T) {
 	}
 }
 
-// Отдельная bootstrap fixture нужна только system-only ветке; остальные
+// Отдельная bootstrap fixture нужна для системной роли создателя; остальные
 // используют прежнюю delegationUCFixture без расширения набора ролей.
 func nativeMutationCreatorWorld(t *testing.T) delegationUCWorld {
 	t.Helper()

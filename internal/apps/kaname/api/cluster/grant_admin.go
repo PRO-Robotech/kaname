@@ -58,6 +58,9 @@ type GrantAdminUseCase struct {
 	// adminCheck — defense-in-depth ReBAC system_admin@cluster gate. nil →
 	// fail-closed (requireClusterSystemAdmin denies). See admin_authz.go.
 	adminCheck adminChecker
+	// requireDecision prevents the transport from admitting grants before its
+	// transaction-bound authority participant has been installed.
+	requireDecision bool
 	// audit — durable audit_outbox emitter. nil → no audit row
 	// (purely-additive; mutation contract unchanged). See WithAuditEmitter.
 	audit auditEmitter
@@ -96,6 +99,12 @@ func (uc *GrantAdminUseCase) WithAdminChecker(c adminChecker) *GrantAdminUseCase
 	return uc
 }
 
+// RequireAdminDecision enables the protected GrantAdmin entry point.
+func (uc *GrantAdminUseCase) RequireAdminDecision() *GrantAdminUseCase {
+	uc.requireDecision = true
+	return uc
+}
+
 // Execute — sync validation + sync domain mutation + Operation envelope.
 func (uc *GrantAdminUseCase) Execute(
 	ctx context.Context,
@@ -107,6 +116,9 @@ func (uc *GrantAdminUseCase) Execute(
 	// closed on empty principal / nil checker / backend error / not-allowed.
 	if err := requireClusterSystemAdmin(ctx, uc.adminCheck); err != nil {
 		return nil, err
+	}
+	if _, bound := uc.txb.(AdminDecisionRunner); uc.requireDecision && !bound {
+		return nil, authzguard.AuthzBackendUnavailable()
 	}
 	// Subject: USER or SERVICE_ACCOUNT, with a per-type id-format check.
 	// Grant accepts the machine type for symmetry with Revoke: an asymmetric

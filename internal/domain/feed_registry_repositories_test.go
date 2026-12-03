@@ -4,7 +4,7 @@
 package domain
 
 // feed_registry_repositories_test.go — registry.repositories is MATERIALIZABLE but
-// NOT label-selectable (decoupling of the two sets).
+// unavailable for ordinary match_labels (decoupling of the two sets).
 //
 // registry_repository — per-repo authz object materialized on docker push. It has
 // no own-table labels (source of truth = zot), so a match_labels selector is
@@ -44,6 +44,25 @@ func TestRegistryRepositories_NotLabelSelectable(t *testing.T) {
 		"registry.repositories must NOT be label-selectable (no own-table labels)")
 	assert.True(t, IsLabelSelectableType("registry.registries"),
 		"registry.registries must stay label-selectable (own-table labels drive authz scope)")
+}
+
+func TestRegistryRepositories_AccessLabelFeed(t *testing.T) {
+	rule := Rule{Module: "registry", Resources: []string{"repositories"}, Verbs: []string{"get"}}
+	modules := fixtureModules()
+	pairs := map[string]string{"team": "ops"}
+
+	ordinary := rule
+	ordinary.MatchLabels = pairs
+	require.ErrorContains(t, ordinary.Validate(TenantPolicy(), modules), "type registry.repositories is not selectable")
+
+	rule.MatchAccessLabels = pairs
+	require.NoError(t, rule.Validate(TenantPolicy(), modules))
+
+	rule.Resources = []string{"repository"}
+	require.ErrorContains(t, rule.Validate(TenantPolicy(), modules), "type registry.repository is not selectable")
+
+	rule.Module, rule.Resources = "compute", []string{"disk"}
+	require.ErrorContains(t, rule.Validate(TenantPolicy(), modules), "type compute.disk is retired")
 }
 
 // TestRegistryStar_ExpandsToRepositories — a bounded `registry.*` rule expands to

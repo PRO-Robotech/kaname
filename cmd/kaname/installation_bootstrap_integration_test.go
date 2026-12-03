@@ -85,6 +85,9 @@ func newInstallationBootstrapWorld(t *testing.T, opts ...worldOption) *installat
 // не доказывает, что предварительная проверка текущих полномочий с аутентификацией сохраняет возможность ПЕРВОЙ Install.
 // Сброс модели и глобальные изменения не используются.
 func TestInstallationPreparedAuthorityBeforeFirstInstall(t *testing.T) {
+	if testing.Short() {
+		t.Skip("интеграция: нужен Postgres в контейнере")
+	}
 	const marker = "KANAME_TEST_INSTALLATION_PREPARED_AUTHORITY_CHILD"
 	if os.Getenv(marker) != "1" {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

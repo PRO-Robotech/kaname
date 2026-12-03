@@ -112,7 +112,9 @@ type inviteLogWriter struct {
 	parent *inviteLogRepo
 }
 
-func (w inviteLogWriter) Users() repouser.ReaderIface       { return inviteLogUserRdr{} }
+func (w inviteLogWriter) Users() repouser.ReaderIface {
+	return inviteLogUserRdr{invPrincUserRdr{parent: w.parent.invPrincRepo}}
+}
 func (w inviteLogWriter) Projects() repoproject.ReaderIface { return inviteLogProjectRdr{} }
 func (w inviteLogWriter) Roles() reporole.ReaderIface       { return inviteLogRoleRdr{} }
 func (w inviteLogWriter) AccessBindingsW() access_binding.WriterIface {
@@ -163,7 +165,7 @@ func (inviteLogRoleRdr) Get(_ context.Context, id domain.RoleID) (domain.Role, e
 	return domain.Role{ID: id, IsSystem: true}, nil
 }
 
-type inviteLogABWtr struct{ access_binding.WriterIface }
+type inviteLogABWtr struct{ fakeABW }
 
 func (inviteLogABWtr) Insert(_ context.Context, b domain.AccessBinding) (domain.AccessBinding, error) {
 	if b.ID == "" {

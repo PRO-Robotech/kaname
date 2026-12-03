@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -49,30 +51,88 @@ func (p *GrantPolicyWriters) runBindingDecision(ctx context.Context, actor domai
 	if p == nil || p.repo == nil || apply == nil || proposed.ID == "" || actor.Validate() != nil {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
+	if create && len(proposed.AccessLabels) != 0 {
+		if captured != nil || proposed.DelegationID != "" || proposed.System ||
+			proposed.Scope.ValidateAgainst(string(proposed.ResourceType), proposed.ResourceID) != nil ||
+			!p.repo.fullContractMatches(p.bundle) {
+			return iamerr.ErrFailedPrecondition
+		}
+		if err := proposed.AccessLabels.Validate(); err != nil {
+			return iamerr.Wrapf(iamerr.ErrInvalidArg, "Illegal argument access_labels: %s", err)
+		}
+		proposed.Labels = maps.Clone(proposed.Labels)
+		proposed.AccessLabels = maps.Clone(proposed.AccessLabels)
+	}
+	if metadata != nil && metadata.ApplyAccessLabels {
+		if !p.repo.fullContractMatches(p.bundle) {
+			return iamerr.ErrFailedPrecondition
+		}
+		if err := metadata.AccessLabels.Validate(); err != nil {
+			return iamerr.Wrapf(iamerr.ErrInvalidArg, "Illegal argument access_labels: %s", err)
+		}
+		copy := *metadata
+		copy.Labels, copy.AccessLabels = maps.Clone(copy.Labels), maps.Clone(copy.AccessLabels)
+		metadata = &copy
+	}
+	return runBindingDecisionAttempts(ctx, create, func() error {
+		return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
+	})
+}
+
+func runBindingDecisionAttempts(ctx context.Context, confirmCreateRollback bool, once func() error) error {
+	allSerializationConflicts := confirmCreateRollback
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		last = p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply)
+		last = once()
 		if last == nil {
 			return nil
 		}
+		if preparedCleanupFailed(last) {
+			return last
+		}
+		// Both create admission and the worker report the public conflict only
+		// after a database-confirmed abort on every attempt. The operations
+		// repository gives the worker's stored result its terminal wording.
+		allSerializationConflicts = allSerializationConflicts && rawSerializationFailure(last)
 		var pe *pgconn.PgError
 		if !errors.Is(last, kaname.ErrAuthorityClassificationChanged) && !errors.Is(last, iamerr.ErrAborted) && status.Code(last) != codes.Aborted && (!errors.As(last, &pe) || (pe.Code != "40001" && pe.Code != "40P01")) {
 			return last
 		}
+		if attempt+1 < authorityEntryAttempts {
+			if err := shared.WaitSerializationRetry(ctx, last, attempt+1); err != nil {
+				return err
+			}
+		}
+	}
+	if allSerializationConflicts && ctx.Err() == nil {
+		return iamerr.Wrapf(iamerr.ErrAborted, "%w", preparedAttemptsExhausted{preparedConflict{cause: last}})
 	}
 	return fmt.Errorf("binding decision retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
 }
 func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor domain.Subject, proposed domain.AccessBinding, create bool,
 	captured *domain.GrantDelegationID, metadata *kaname.BindingMetadataDecision, checkOnly bool, tuples func(domain.AccessBinding, domain.Role) []ab.RelationTuple,
-	apply func(context.Context, kaname.SemanticAuthorityWriter, domain.AccessBinding, domain.Role) error) error {
+	apply func(context.Context, kaname.SemanticAuthorityWriter, domain.AccessBinding, domain.Role) error,
+	enrolled *enrolledBindingCreateAttempt) (decisionErr error) {
+	stage := "acquire-connection"
+	if failure := kaname.BindingCreateFailureFromContext(ctx); failure != nil {
+		*failure = kaname.BindingCreateFailure{}
+		defer func() {
+			// The write callback can already have recorded a more specific failure
+			// before converting the repository error to a public status.
+			if decisionErr != nil && failure.Stage == "" {
+				failure.Record(stage, decisionErr)
+			}
+		}()
+	}
 	conn, err := p.repo.master.Acquire(ctx)
 	if err != nil {
 		return mapErr(err, "", "")
 	}
 	defer conn.Release()
+	stage = "open-discovery"
 	snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return mapErr(err, "", "")
@@ -80,8 +140,12 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = snapshot.Rollback(cleanup)
+		rollback := snapshot.Rollback(cleanup)
+		if decisionErr != nil {
+			decisionErr = preparedEntryFailure(decisionErr, rollback)
+		}
 	}()
+	stage = "discover-binding-input"
 	reader := &readTx{tx: snapshot}
 	b := proposed
 	if !create {
@@ -93,6 +157,8 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		if err != nil {
 			return err
 		}
+	} else if len(b.Subjects) == 0 {
+		return kaname.ErrInvalidAuthorityFencePlan
 	}
 	// Discovery не судит authority: фиксирует ID до fences. Решение повторяется
 	// после всех waits. Отсутствие/замена GD не открывает обычный fallback.
@@ -132,21 +198,32 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	// Только отрицательный admission в том же RR до owner/epoch discovery.
 	// Положительный результат не заменяет поздний KEY SHARE и final OLD gates.
 	var recipientRows, recipientReads int
+	stage = "discover-recipients"
 	if create {
 		recipientRows, recipientReads, err = bindingRecipientDiscovery(ctx, snapshot, b.Subjects)
 		if err != nil {
 			return err
 		}
 	}
-	role, err := reader.Roles().Get(ctx, b.RoleID)
-	if err != nil {
-		return err
+	var role domain.Role
+	var readRoles []domain.RoleID
+	roleID := b.RoleID
+	stage = "read-role-for-discovery"
+	if roleID != "" {
+		role, err = reader.Roles().Get(ctx, roleID)
+		if err != nil {
+			return err
+		}
+		readRoles = append(readRoles, roleID)
+	} else if create || !b.System || b.GrantedRelation == "" {
+		return kaname.ErrSourceUnconfirmed
 	}
 	owners := []kaname.AuthorityOwnerRef{}
 	// Metadata меняет binding-AS-OBJECT; explicit target registration rows могут
 	// лежать вне scope. До полноценного typed target planner выбираем global
 	// перед locks, не присваивая им аккаунт якоря по имени.
-	global := captured != nil || !create || len(b.Target.Resources) > 0 || len(b.HeldTargets) > 0
+	protectedCreate := create && (!checkOnly || enrolled != nil) && len(b.AccessLabels) != 0
+	global := enrolled != nil || protectedCreate || captured != nil || !create || len(b.Target.Resources) > 0 || len(b.HeldTargets) > 0
 	switch string(b.ResourceType) {
 	case "account", "project":
 		owners = append(owners, kaname.AuthorityOwnerRef{Kind: string(b.ResourceType), ID: b.ResourceID})
@@ -172,6 +249,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	if tuples != nil {
 		emitted = tuples(b, role)
 	}
+	stage = "discover-tuple-scopes"
 	additionalSet := map[string]bool{}
 	for _, tuple := range emitted {
 		// Новый parent ещё отсутствует в DB; equality с полным proposed carrier
@@ -203,35 +281,99 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	}
 	// D5 требует отдельного полного issuer census; здесь подключён только D1
 	// и metadata. Никакой вопрос не выводится из раннего положительного ответа.
+	stage = "discover-authority"
 	var questions *nativePolicyQuestions
 	if captured == nil {
 		questions = newNativePolicyQuestions()
 		scope := domain.ScopeAnchor{Type: string(b.ResourceType), ID: b.ResourceID}
 		if create {
-			err = questions.binding(actor, scope, b.RoleID)
+			err = questions.bindingRole(actor, scope, role)
 		} else {
-			err = questions.scopeAdmin(actor, scope)
+			err = questions.bindingMetadata(actor, b)
 		}
 		if err != nil {
 			return err
 		}
 	}
-	plan, err := p.discoverPolicyPlanWithRows(ctx, snapshot, policyWriteRequest{consumedReads: recipientReads, nativeQuestions: questions, actor: actor, kind: kaname.AuthorityBinding, owners: owners, mutationSubjects: b.Subjects, readRoles: []domain.RoleID{b.RoleID}, additionalAccounts: additional, global: global}, recipientRows)
+	request := policyWriteRequest{consumedReads: recipientReads, nativeQuestions: questions, actor: actor, kind: kaname.AuthorityBinding, owners: owners, mutationSubjects: b.Subjects, readRoles: readRoles, additionalAccounts: additional, global: global}
+	var metadataGrant *metadataGrantCapture
+	var protectedUpdate *bindingProtectedUpdate
+	var objectGrant *bindingObjectCreationGrant
+	var budgets []*relverdict.AdministrativeReadBudget
+	if protectedCreate {
+		p, err = p.WithCapturedProducerSources()
+		if err != nil {
+			return err
+		}
+		objectGrant, err = p.captureBindingObjectCreationGrant(ctx, snapshot, b, &request)
+		if err != nil {
+			return fmt.Errorf("capture proposed binding recipient sources: %w", err)
+		}
+		source := objectGrant.held.source
+		defer source.lifetime.close()
+		if err = chargeNativePolicyBudget(source.budget, recipientRows, 0); err != nil {
+			return err
+		}
+		budgets = append(budgets, source.budget)
+	}
+	if metadata != nil && (metadata.ApplyLabels || metadata.ApplyAccessLabels) {
+		if metadata.ApplyAccessLabels && (b.Scope.ValidateAgainst(string(b.ResourceType), b.ResourceID) != nil || b.System || b.DelegationID != "") {
+			return iamerr.ErrFailedPrecondition
+		}
+		metadataGrant, err = p.captureBindingMetadataGrant(ctx, snapshot, b, *metadata)
+		if err != nil {
+			return err
+		}
+		defer metadataGrant.source.lifetime.close()
+		if err = metadataGrant.addBindingGrantQuestions(&request); err != nil {
+			return err
+		}
+		budgets = append(budgets, metadataGrant.source.budget)
+		if metadataGrant.retained != nil {
+			protectedUpdate, err = captureBindingProtectedUpdate(ctx, snapshot, metadataGrant.source.budget, *metadata)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	plan, err := p.discoverPolicyPlanWithRows(ctx, snapshot, request, recipientRows, budgets...)
 	if err != nil {
+		// Приёмка скрывает отсутствующий источник так же, как отсутствующий
+		// объект. Этот признак также исключает переход к делегированной проверке.
+		var pe *pgconn.PgError
+		if create && checkOnly && errors.As(err, &pe) && pe.Code == "P1035" {
+			return iamerr.ErrNotFound
+		}
 		return err
 	}
+	stage = "commit-discovery"
 	if err = snapshot.Commit(ctx); err != nil {
 		return err
 	}
-	w, err := p.repo.coordinatedAuthorityWriterWithBegin(ctx, plan.intent(p.bundle), "decision", conn.BeginTx, plan)
+	stage = "open-writer"
+	var w *authorityWriteTx
+	if enrolled != nil {
+		w, err = enrolled.enter(ctx, conn.Conn(), plan, actor, b.ID, checkOnly)
+	} else {
+		w, err = p.repo.coordinatedAuthorityWriterWithBegin(ctx, plan.intent(p.bundle), "decision", conn.BeginTx, plan)
+	}
 	if err != nil {
 		return err
 	}
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = w.Rollback(cleanup)
+		rollback := w.Rollback(cleanup)
+		if decisionErr != nil {
+			decisionErr = preparedEntryFailure(decisionErr, rollback)
+		}
 	}()
+	stage = "hold-authority"
+	if protectedUpdate != nil {
+		if err = protectedUpdate.prepare(ctx, w.tx, plan, actor); err != nil {
+			return err
+		}
+	}
 	if err = p.protectPolicyPlan(ctx, w, plan); err != nil {
 		return err
 	}
@@ -254,21 +396,37 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		}
 	}
 	if types := b.Target.DistinctTypes(); len(types) > 0 {
-		if _, err = w.AccessBindingsW().LockLiveTargetTypes(ctx, types); err != nil {
+		live, lockErr := w.AccessBindingsW().LockLiveTargetTypes(ctx, types)
+		if lockErr != nil {
+			return lockErr
+		}
+		if enrolled != nil && len(live) != len(types) {
+			return iamerr.ErrFailedPrecondition
+		}
+	}
+	if enrolled == nil {
+		if err = holdRegisteredKeys(ctx, w.tx, b.HeldTargets, func(ref domain.ResourceRef) error {
+			return iamerr.Wrapf(iamerr.ErrFailedPrecondition, "target resource %s %s was unregistered before the access binding was written", ref.Type, ref.ID)
+		}); err != nil {
 			return err
 		}
 	}
-	if err = holdRegisteredKeys(ctx, w.tx, b.HeldTargets, func(ref domain.ResourceRef) error {
-		return iamerr.Wrapf(iamerr.ErrFailedPrecondition, "target resource %s %s was unregistered before the access binding was written", ref.Type, ref.ID)
-	}); err != nil {
-		return err
-	}
-	if _, err = w.tx.Exec(ctx, `SELECT id FROM kaname.roles WHERE id=$1 FOR SHARE`, string(b.RoleID)); err != nil {
-		return err
+	stage = "hold-role"
+	var prepaid kaname.SourceReadCost
+	if roleID != "" {
+		prepaid, err = holdBindingRoleForPreparation(ctx, w, role, create && (!checkOnly || captured == nil), create && !checkOnly)
+		if err != nil {
+			return err
+		}
 	}
 	// Только точный уже вычисленный emitter set. Новые locks после решения не
 	// прячут ожидание обычной folded row до expiry actor authority.
-	for _, tuple := range emitted {
+	stage = "hold-relation-facts"
+	foldTuples := emitted
+	if enrolled != nil && checkOnly {
+		foldTuples = nil
+	}
+	for _, tuple := range foldTuples {
 		typ, id, ok := strings.Cut(tuple.Object, ":")
 		if !ok {
 			return kaname.ErrInvalidAuthorityFencePlan
@@ -284,20 +442,63 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 			return err
 		}
 	}
-	if err = bindingDecisionPreflight(ctx, w.tx, b, create); err != nil {
-		return err
+	if protectedUpdate != nil {
+		if err = grantMutationPreflight(ctx, w.tx, "binding_protected_update"); err != nil {
+			return err
+		}
+		if err = protectedUpdate.freeze(ctx, w, plan, actor, p.bundle); err != nil {
+			return err
+		}
+	} else if enrolled != nil {
+		if err = enrolled.prepare(ctx, w, b, actor, prepaid, checkOnly); err != nil {
+			return err
+		}
+	} else {
+		stage = "preflight-write"
+		if err = bindingDecisionPreflight(ctx, w.tx, b, create); err != nil {
+			return err
+		}
+		stage = "prepare-sequence"
+		if err = prepareBindingSequenceProgram(ctx, w, b, actor, prepaid, metadata, create, checkOnly); err != nil {
+			return err
+		}
 	}
-	if err = prepareBindingSequenceProgram(ctx, w, b, metadata, create, checkOnly); err != nil {
-		return err
+	if objectGrant != nil {
+		if err = prepareBindingObjectLabelAuthority(ctx, w, b.ID, "hold", enrolled != nil); err != nil {
+			return err
+		}
+		if err = objectGrant.recheck(ctx, w, plan); err != nil {
+			return fmt.Errorf("recheck proposed binding recipient sources: %w", err)
+		}
 	}
+	if metadataGrant != nil {
+		if err = metadataGrant.recheck(ctx, w); err != nil {
+			return err
+		}
+		if err = metadataGrant.verifyProjections(ctx, newSemanticAuthorityWriter(w, p.bundle)); err != nil {
+			return err
+		}
+	}
+	if enrolled != nil && !checkOnly {
+		if err = enrolled.reserve(ctx, w, b.ID); err != nil {
+			return err
+		}
+	}
+	stage = "recheck-authority"
 	if err = p.protectPolicyPlan(ctx, w, plan); err != nil {
 		return err
 	}
-	if _, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_sequence_finalize_v3()`); err != nil {
+	stage = "finalize-sequence"
+	finalize := `SELECT kaname.authority_binding_sequence_finalize_v3()`
+	if enrolled != nil {
+		finalize = `SELECT kaname.authority_binding_gen1_create_phase_v1('finalize',NULL,0,0)`
+	}
+	if _, err = w.tx.Exec(ctx, finalize); err != nil {
 		return err
 	}
 	// Повторный read под защитой возвращает актуальное состояние, а не proposal
 	// как основание полномочий. OLD grant fields у metadata Update неизменяемы.
+	stage = "read-authorized-binding"
 	if !create {
 		b, err = w.AccessBindings().Get(ctx, b.ID)
 		if err != nil {
@@ -308,11 +509,58 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 			return err
 		}
 	}
-	role, err = w.Roles().Get(ctx, b.RoleID)
+	if b.RoleID != roleID {
+		return kaname.ErrAuthorityClassificationChanged
+	}
+	if roleID != "" {
+		role, err = w.Roles().Get(ctx, roleID)
+		if err != nil {
+			return err
+		}
+	}
+	semantic := newSemanticAuthorityWriter(w, p.bundle)
+	if objectGrant != nil {
+		if err = prepareBindingObjectLabelAuthority(ctx, w, b.ID, "require", enrolled != nil); err != nil {
+			return err
+		}
+		if err = objectGrant.authorize(ctx, semantic); err != nil {
+			if errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
+				return iamerr.ErrPermissionDenied
+			}
+			return err
+		}
+	}
+	if !create {
+		if err = requireBindingUpdateMethod(ctx, semantic, actor, b.ID); err != nil {
+			return err
+		}
+	}
+	if metadataGrant != nil {
+		if err = metadataGrant.source.lifetime.bind(w); err != nil {
+			return err
+		}
+		if err = metadataGrant.authorize(ctx, semantic, actor); err != nil {
+			return err
+		}
+	}
+	stage = "apply-grant"
+	callback, err := newBindingCallbackWriter(semantic, plan, b, role, create, !checkOnly)
 	if err != nil {
 		return err
 	}
-	if err = apply(ctx, newSemanticAuthorityWriter(w, p.bundle), b, role); err != nil {
+	if protectedUpdate != nil {
+		callback = &protectedBindingMetadataTx{semanticAuthorityWriteTx: semantic, tx: w.tx, budget: w.producerBudget,
+			actor: actor, staged: protectedUpdate}
+	}
+	if enrolled != nil {
+		err = enrolled.apply(ctx, w.tx, callback, b, role, actor, checkOnly)
+	} else {
+		err = apply(ctx, callback, b, role)
+	}
+	if err != nil {
+		if objectGrant != nil && errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
+			return iamerr.ErrPermissionDenied
+		}
 		return err
 	}
 	if err = ctx.Err(); err != nil {
@@ -321,9 +569,28 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	// Проверочный callback никогда не фиксирует транзакцию: даже побочный
 	// журнал, не являющийся domain write, не может пережить этот режим.
 	if checkOnly {
-		return w.Rollback(ctx)
+		rollback := w.Rollback(ctx)
+		if rollback == pgx.ErrTxClosed {
+			return rollback
+		}
+		return preparedEntryFailure(nil, rollback)
 	}
+	if enrolled != nil {
+		enrolled.commitStarted = true
+	}
+	stage = "commit-write"
 	return w.Commit(ctx)
+}
+
+func requireBindingUpdateMethod(ctx context.Context, w kaname.SemanticAuthorityWriter, actor domain.Subject, id domain.AccessBindingID) error {
+	allowed, err := w.SemanticRelationChecker().Check(ctx, subjectPolicyKey(actor), "v_update", "iam_access_binding:"+string(id))
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return iamerr.ErrPermissionDenied
+	}
+	return nil
 }
 
 var _ kaname.BindingDecisionRunner = (*GrantPolicyWriters)(nil)
@@ -343,20 +610,27 @@ type capabilityBindingWriter struct {
 func (w *capabilityBindingWriter) BindingCapabilityVersion() int { return 1 }
 
 func (w *capabilityBindingWriter) Insert(ctx context.Context, b domain.AccessBinding) (domain.AccessBinding, error) {
-	var stamp pgtype.Timestamptz
-	if err := w.tx.QueryRow(ctx, `SELECT kaname.authority_binding_insert_stamp_v3($1)`, string(b.ID)).Scan(&stamp); err != nil {
-		return domain.AccessBinding{}, err
-	}
 	var created domain.AccessBinding
 	var err error
-	if stamp.Valid {
-		raw, ok := w.WriterIface.(*abWriter)
-		if !ok {
-			return domain.AccessBinding{}, kaname.ErrInvalidAuthorityFencePlan
+	if len(b.AccessLabels) != 0 {
+		if _, err := domain.NormalizeSubjects(b.Subjects, "", ""); err != nil {
+			return domain.AccessBinding{}, kaname.ErrSourceUnconfirmed
 		}
-		created, err = raw.insertAt(ctx, b, &stamp.Time)
+		created, err = scanAB(w.tx.QueryRow(ctx,
+			`SELECT `+abCols+` FROM kaname.authority_binding_create_protected_insert_v1($1::text)`, string(b.ID)))
+		if err == nil && !maps.Equal(created.AccessLabels, b.AccessLabels) {
+			return domain.AccessBinding{}, kaname.ErrSourceUnconfirmed
+		}
+		if err != nil {
+			var pgerr *pgconn.PgError
+			if errors.As(err, &pgerr) && (pgerr.Code == "23505" || pgerr.Code == "23503") {
+				err = mapErr(err, "", bindingCreateConflictHint(b))
+			} else {
+				err = mapBindingObjectLabelError(err)
+			}
+		}
 	} else {
-		created, err = w.WriterIface.Insert(ctx, b)
+		created, err = w.insertOrdinary(ctx, b)
 	}
 	if err != nil {
 		return domain.AccessBinding{}, err
@@ -369,6 +643,21 @@ func (w *capabilityBindingWriter) Insert(ctx context.Context, b domain.AccessBin
 		return domain.AccessBinding{}, kaname.ErrAuthorityClassificationChanged
 	}
 	return created, nil
+}
+
+func (w *capabilityBindingWriter) insertOrdinary(ctx context.Context, b domain.AccessBinding) (domain.AccessBinding, error) {
+	var stamp pgtype.Timestamptz
+	if err := w.tx.QueryRow(ctx, `SELECT kaname.authority_binding_insert_stamp_v3($1)`, string(b.ID)).Scan(&stamp); err != nil {
+		return domain.AccessBinding{}, err
+	}
+	if !stamp.Valid {
+		return w.WriterIface.Insert(ctx, b)
+	}
+	raw, ok := w.WriterIface.(*abWriter)
+	if !ok {
+		return domain.AccessBinding{}, kaname.ErrInvalidAuthorityFencePlan
+	}
+	return raw.insertAt(ctx, b, &stamp.Time)
 }
 
 var _ kaname.BindingCapabilityWriter = (*capabilityBindingWriter)(nil)
@@ -395,30 +684,41 @@ var _ kaname.BindingAuthorizationDecisionRunner = (*GrantPolicyWriters)(nil)
 
 // Запрос несёт только поля существующего UC. Кортежи и origin выводит owner SQL
 // из сохранённой роли и этих полей; caller не передаёт программу или reserved ID.
-func prepareBindingSequenceProgram(ctx context.Context, w *authorityWriteTx, b domain.AccessBinding,
+func prepareBindingSequenceProgram(ctx context.Context, w *authorityWriteTx, b domain.AccessBinding, actor domain.Subject, prepaid kaname.SourceReadCost,
 	metadata *kaname.BindingMetadataDecision, create, checkOnly bool) error {
+	mode, raw, err := bindingSequenceInput(b, actor, prepaid, metadata, create, checkOnly)
+	if err != nil {
+		return err
+	}
+	_, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_sequence_prepare_v3($1,$2::jsonb)`, mode, raw)
+	return err
+}
+
+func bindingSequenceInput(b domain.AccessBinding, actor domain.Subject, prepaid kaname.SourceReadCost,
+	metadata *kaname.BindingMetadataDecision, create, checkOnly bool) (string, []byte, error) {
 	mode := "authorize"
 	input := map[string]any{"id": string(b.ID)}
 	if !checkOnly && create {
 		mode = "create"
 		target, err := relverdict.EncodeTarget(b.Target)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 		labels, err := marshalLabels(b.Labels)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
-		normalized, err := domain.NormalizeSubjects(b.Subjects, b.SubjectType, b.SubjectID)
+		normalized, err := domain.NormalizeSubjects(b.Subjects, "", "")
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 		subjects := make([]map[string]string, 0, len(normalized))
 		for _, subject := range normalized {
 			subjects = append(subjects, map[string]string{"type": string(subject.Type), "id": string(subject.ID)})
 		}
+		primary := normalized[0]
 		input = map[string]any{
-			"id": string(b.ID), "subject_type": string(b.SubjectType), "subject_id": string(b.SubjectID),
+			"id": string(b.ID), "subject_type": string(primary.Type), "subject_id": string(primary.ID),
 			"role_id": string(b.RoleID), "resource_type": string(b.ResourceType), "resource_id": b.ResourceID,
 			"status": string(b.Status), "expires_at": b.ExpiresAt, "granted_by_user_id": string(b.GrantedByUserID),
 			"revoked_at": b.RevokedAt, "revoked_by_user_id": b.RevokedByUserID, "scope": int16(b.Scope),
@@ -426,26 +726,109 @@ func prepareBindingSequenceProgram(ctx context.Context, w *authorityWriteTx, b d
 			"target": json.RawMessage(target), "target_digest": b.Target.Digest(), "granted_relation": b.GrantedRelation,
 			"is_system": b.System, "delegation_id": string(b.DelegationID), "subjects": subjects,
 		}
+		if len(b.AccessLabels) != 0 {
+			accessLabels, err := marshalLabels(b.AccessLabels)
+			if err != nil {
+				return "", nil, err
+			}
+			input["access_labels"] = json.RawMessage(accessLabels)
+			input["_access_label_actor"] = map[string]string{"type": string(actor.Type), "id": string(actor.ID)}
+		}
+	} else if checkOnly && create && prepaid.Rows > 0 {
+		input["role_id"] = string(b.RoleID)
+		input["resource_type"] = string(b.ResourceType)
+		input["resource_id"] = b.ResourceID
 	} else if !checkOnly {
 		if metadata == nil || metadata.ID != b.ID {
-			return kaname.ErrInvalidAuthorityFencePlan
+			return "", nil, kaname.ErrInvalidAuthorityFencePlan
 		}
 		mode = "metadata"
 		if metadata.ApplyDeletionProtection {
 			input["deletion_protection"] = metadata.DeletionProtection
 		}
 		if metadata.ApplyLabels {
+			mode = "metadata_labels"
 			labels, err := marshalLabels(metadata.Labels)
 			if err != nil {
-				return err
+				return "", nil, err
 			}
 			input["labels"] = json.RawMessage(labels)
 		}
 	}
-	raw, err := json.Marshal(input)
-	if err != nil {
-		return err
+	if prepaid.Rows > 0 {
+		input["_access_label_prepaid"] = map[string]int{"rows": prepaid.Rows, "reads": prepaid.Reads}
+		input["_access_label_actor"] = map[string]string{"type": string(actor.Type), "id": string(actor.ID)}
 	}
-	_, err = w.tx.Exec(ctx, `SELECT kaname.authority_binding_sequence_prepare_v3($1,$2::jsonb)`, mode, raw)
-	return err
+	raw, err := json.Marshal(input)
+	return mode, raw, err
+}
+
+// The scope and role slots still identify the failed reference if a direct
+// call arrived without a valid primary subject.
+func bindingCreateConflictHint(b domain.AccessBinding) string {
+	var subjectID domain.SubjectID
+	if len(b.Subjects) > 0 && b.Subjects[0].Validate() == nil {
+		subjectID = b.Subjects[0].ID
+	}
+	return fmt.Sprintf("%s|%s:%s|%s", subjectID, b.ResourceType, b.ResourceID, b.RoleID)
+}
+
+// Для apply получаем правила той же строкой, которая удерживает роль.
+// Обычные привязки сохраняют прежний lock-only запрос. SQL compiler отдельно
+// проверяет фактический объём перед чтением определений.
+func holdBindingRoleForPreparation(ctx context.Context, w *authorityWriteTx, role domain.Role, create, write bool) (kaname.SourceReadCost, error) {
+	var cost kaname.SourceReadCost
+	var observedApply bool
+	if create {
+		_, caps, err := domain.SplitGrantCapabilityRules(role.Rules)
+		if err != nil {
+			return cost, err
+		}
+		observedApply = slices.ContainsFunc(caps, func(cap domain.GrantCapabilityRule) bool {
+			return cap.Kind == domain.GrantCapabilityApplyAccessLabel
+		})
+	}
+	if !observedApply {
+		_, err := w.tx.Exec(ctx, `SELECT id FROM kaname.roles WHERE id=$1 FOR SHARE`, string(role.ID))
+		return cost, err
+	}
+	if w.producerBudget == nil || !w.policyGuards["role:"+string(role.ID)] {
+		return cost, kaname.ErrSourceUnconfirmed
+	}
+	if err := chargeNativePolicyBudget(w.producerBudget, 1, 1); err != nil {
+		return cost, err
+	}
+	var raw []byte
+	if err := w.tx.QueryRow(ctx, `SELECT rules FROM kaname.roles WHERE id=$1 FOR SHARE`, string(role.ID)).Scan(&raw); err != nil {
+		return cost, err
+	}
+	rules, err := domain.DecodeRules(raw)
+	if err != nil {
+		return cost, err
+	}
+	_, caps, err := domain.SplitGrantCapabilityRules(rules)
+	if err != nil {
+		return cost, err
+	}
+	definitions := make(map[domain.AccessLabelDefinitionID]struct{})
+	pairs := 0
+	for _, cap := range caps {
+		if cap.Kind == domain.GrantCapabilityApplyAccessLabel {
+			pairs++
+			definitions[cap.DefinitionID] = struct{}{}
+		}
+	}
+	if pairs == 0 {
+		return cost, nil
+	}
+	if pairs > 16384 || len(definitions) > 2048 {
+		return cost, kaname.ErrSourceReadLimit
+	}
+	cost = kaname.SourceReadCost{Rows: pairs + 2*len(definitions), Reads: 2 + len(definitions)}
+	if write {
+		// The owner prepares one point per exact definition and the root compares the entire set.
+		cost.Rows += 16 + 4*len(definitions)
+		cost.Reads += 16
+	}
+	return cost, chargeNativePolicyBudget(w.producerBudget, cost.Rows, cost.Reads)
 }

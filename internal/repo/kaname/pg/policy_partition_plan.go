@@ -37,6 +37,7 @@ type policyWriteRequest struct {
 	owners               []kaname.AuthorityOwnerRef
 	roleID               domain.RoleID
 	groupID              domain.GroupID
+	membershipReaders    []domain.UserID
 	mutationSubjects     []domain.Subject
 	readRoles            []domain.RoleID
 	additionalAccounts   []domain.AccountID
@@ -45,6 +46,10 @@ type policyWriteRequest struct {
 	consumedReads        int
 	roleNative           *roleNativeRequest
 	groupNative          *groupAdditionNativeRequest
+	serviceRestore       *serviceAccountRestoreSnapshot
+
+	// Shared with the native group candidate snapshot when supplied.
+	remainingReceiptBytes *int
 }
 
 type policyPlan struct {
@@ -222,7 +227,7 @@ func (p *GrantPolicyWriters) discoverPolicyPlanWithRows(ctx context.Context, tx 
 	if p == nil || p.repo == nil || tx == nil || in.actor.Validate() != nil || in.actor.ID == "*" || (in.actor.Type != domain.SubjectTypeUser && in.actor.Type != domain.SubjectTypeServiceAccount) {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
-	if len(in.readRoles) > kaname.MaxAuthorityOwnershipRefs || len(in.owners) > kaname.MaxAuthorityOwnershipRefs || len(in.mutationSubjects) > policyDiscoveryGuards || len(in.additionalAccounts) > kaname.MaxAuthorityFenceAccounts {
+	if len(in.readRoles) > kaname.MaxAuthorityOwnershipRefs || len(in.owners) > kaname.MaxAuthorityOwnershipRefs || len(in.mutationSubjects)+len(in.membershipReaders) > policyDiscoveryGuards || len(in.additionalAccounts) > kaname.MaxAuthorityFenceAccounts {
 		return nil, errPolicyDiscoveryBudget
 	}
 	// Предыдущие RR reads входят в тот же бюджет до следующего SQL. У старых
@@ -291,6 +296,14 @@ func (p *GrantPolicyWriters) discoverPolicyPlanWithRows(ctx context.Context, tx 
 		plan.add("", subjectPolicyKey(s), false)
 		plan.write(subjectPolicyKey(s))
 	}
+	// Даже пустой предикат членства другого пользователя защищает его эпоха.
+	// Этот ключ удерживается при чтении без изменения версии.
+	for _, uid := range in.membershipReaders {
+		if !nativeQuestionToken(string(uid)) {
+			return nil, kaname.ErrInvalidAuthorityFencePlan
+		}
+		plan.add("", "user:"+string(uid), false)
+	}
 	for _, a := range in.additionalAccounts {
 		if a == "" {
 			return nil, kaname.ErrInvalidAuthorityFencePlan
@@ -341,6 +354,14 @@ func (p *GrantPolicyWriters) discoverPolicyPlanWithRows(ctx context.Context, tx 
 	}
 	if err = plan.scan(ctx, tx, policyNativeSources, nativeSubjects, subjects); err != nil {
 		return nil, err
+	}
+	if in.serviceRestore != nil {
+		if in.kind != kaname.AuthorityResource || !slices.Contains(in.mutationSubjects, in.serviceRestore.target) {
+			return nil, kaname.ErrInvalidAuthorityFencePlan
+		}
+		if err = in.serviceRestore.addScope(ctx, tx, plan); err != nil {
+			return nil, err
+		}
 	}
 	// OLD carrier population, включая pending/revoked/expired, читается целиком:
 	// eligibility зависит от будущего decision_at и не может сузить fence план.
@@ -418,7 +439,7 @@ func (p *GrantPolicyWriters) discoverPolicyPlanWithRows(ctx context.Context, tx 
 		}
 	}
 	if p.captureProducers {
-		plan.producers, err = captureProducerPopulation(ctx, tx, p.bundle, in.actor, plan.nativeBudget)
+		plan.producers, err = captureProducerPopulationWithin(ctx, tx, p.bundle, in.actor, plan.nativeBudget, in.remainingReceiptBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -462,9 +483,21 @@ func (p *GrantPolicyWriters) discoverPolicyPlanWithRows(ctx context.Context, tx 
 	return plan, ctx.Err()
 }
 
+type policyPlanReadPoint uint8
+
+const (
+	policyPlanOrdinaryRead policyPlanReadPoint = iota
+	policyPlanBeforeMetadataFreeze
+	policyPlanBeforeMetadataWrite
+)
+
 // protectPolicyPlan не обнаруживает inventory и не повышает режим. Его можно
 // повторить после legacy waits: тот же held guard set и новый decision_at.
 func (p *GrantPolicyWriters) protectPolicyPlan(ctx context.Context, w *authorityWriteTx, plan *policyPlan) error {
+	return p.protectPolicyPlanAt(ctx, w, plan, policyPlanOrdinaryRead)
+}
+
+func (p *GrantPolicyWriters) protectPolicyPlanAt(ctx context.Context, w *authorityWriteTx, plan *policyPlan, point policyPlanReadPoint) error {
 	if p == nil || w == nil || plan == nil || len(plan.epochs) == 0 {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
@@ -501,16 +534,32 @@ func (p *GrantPolicyWriters) protectPolicyPlan(ctx context.Context, w *authority
 	}
 	var at time.Time
 	var scanned int
-	if err = w.tx.QueryRow(ctx, `SELECT decision_at, population_rows FROM kaname.authority_policy_epoch_lock_full_v2($1::jsonb,$2::text[],$3::jsonb,$4)`, []byte(plan.epochs), writes, population, remaining).Scan(&at, &scanned); err != nil {
+	const lockSQL = `SELECT decision_at, population_rows FROM kaname.authority_policy_epoch_lock_full_v2($1::jsonb,$2::text[],$3::jsonb,$4)`
+	query := lockSQL
+	// При SQLSTATE 40001 PostgreSQL печатает текст запроса. Для записи меток
+	// это отличает первую сверку от повторной без записи аргументов или новых SQL-вызовов.
+	switch point {
+	case policyPlanBeforeMetadataFreeze:
+		query = lockSQL + ` /* метки: первая сверка */`
+	case policyPlanBeforeMetadataWrite:
+		query = lockSQL + ` /* метки: повторная сверка перед записью */`
+	}
+	if err = w.tx.QueryRow(ctx, query, []byte(plan.epochs), writes, population, remaining).Scan(&at, &scanned); err != nil {
 		return err
 	}
+	return p.bindPolicyPlanClock(ctx, w, plan, at, scanned, remaining)
+}
+
+// The SQL lock returned the verified population and its database clock.
+// Bind all reader and producer witnesses to this exact result.
+func (p *GrantPolicyWriters) bindPolicyPlanClock(ctx context.Context, w *authorityWriteTx, plan *policyPlan, at time.Time, scanned, remaining int) error {
 	if scanned != plan.population.count || scanned > remaining {
 		return kaname.ErrSourceUnconfirmed
 	}
-	if err = chargeNativePolicyBudget(plan.nativeBudget, scanned, 0); err != nil {
+	if err := chargeNativePolicyBudget(plan.nativeBudget, scanned, 0); err != nil {
 		return err
 	}
-	if err = plan.groupReference.recheck(ctx, w, plan.nativeBudget); err != nil {
+	if err := plan.groupReference.recheck(ctx, w, plan.nativeBudget); err != nil {
 		return err
 	}
 	w.fence.decisionAt = at.UTC()

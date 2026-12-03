@@ -39,6 +39,9 @@ type Rule struct {
 	Verbs         []string
 	ResourceNames []string
 	MatchLabels   map[string]string
+	// MatchAccessLabels выбирает отдельные метки доступа. Поле не меняет JSON
+	// прежнего Rule при прямом marshal (его использует capability fingerprint).
+	MatchAccessLabels map[string]string `json:",omitempty"`
 	// Children — вложенные правила (kaname#874, nested_rule.go): правила над
 	// типами, лежащими под типом-контейнером этого правила. nil — вложенных нет;
 	// пустой непустой срез формой не является (второй способ сказать «нет»).
@@ -82,11 +85,17 @@ const (
 	ArmAnchor Arm = iota
 	ArmNames
 	ArmLabels
+	// Значения прежних ветвей неизменны: они входят в существующие проекции.
+	ArmAccessLabels
 )
 
 // Arm reports the selector arm of the rule (resource_names XOR match_labels).
 func (r Rule) Arm() Arm {
 	switch {
+	// Даже пустой/несовместимый новый селектор не становится якорем в
+	// потребителе, который ещё не вызвал Validate.
+	case r.MatchAccessLabels != nil:
+		return ArmAccessLabels
 	case len(r.ResourceNames) > 0:
 		return ArmNames
 	case len(r.MatchLabels) > 0:
@@ -109,6 +118,10 @@ func (r Rule) Arm() Arm {
 func (r Rule) Validate(policy RulePolicy, modules ModuleSet) error {
 	var errs error
 
+	// Новый selector взаимоисключающ с каждым прежним; отсутствие — только nil.
+	if r.MatchAccessLabels != nil && (r.MatchLabels != nil || len(r.ResourceNames) > 0 || r.CreatedBySubject) {
+		errs = multierr.Append(errs, fmt.Errorf("Illegal argument: matchAccessLabels cannot combine with matchLabels, resourceNames or createdBySubject"))
+	}
 	// resource_names XOR match_labels.
 	if len(r.ResourceNames) > 0 && len(r.MatchLabels) > 0 {
 		errs = multierr.Append(errs, fmt.Errorf(
@@ -170,6 +183,22 @@ func (r Rule) Validate(policy RulePolicy, modules ModuleSet) error {
 		}
 	}
 
+	// Метки доступа имеют те же ограничения формы, но отдельную семантику.
+	if r.MatchAccessLabels != nil {
+		if len(r.MatchAccessLabels) == 0 {
+			errs = multierr.Append(errs, fmt.Errorf("Illegal argument matchAccessLabels (must be non-empty when set)"))
+		}
+		if len(r.MatchAccessLabels) > maxMatchLabels {
+			errs = multierr.Append(errs, fmt.Errorf("Illegal argument matchAccessLabels (cardinality must be <=%d keys)", maxMatchLabels))
+		}
+		for k, v := range r.MatchAccessLabels {
+			errs = multierr.Append(errs, multierr.Combine(LabelKey(k).Validate(), LabelVal(v).Validate()))
+		}
+		if r.hasAnyWildcard() {
+			errs = multierr.Append(errs, fmt.Errorf("Illegal argument: wildcard cannot combine with matchAccessLabels"))
+		}
+	}
+
 	// wildcard + selector combination: any `*` together with a selector
 	// is illegal.
 	if r.hasAnyWildcard() && (len(r.ResourceNames) > 0 || len(r.MatchLabels) > 0) {
@@ -184,8 +213,8 @@ func (r Rule) Validate(policy RulePolicy, modules ModuleSet) error {
 	// retired_types.go for the measurement).
 	errs = multierr.Append(errs, r.validateRetirementGate())
 
-	// feed-availability gate: match_labels only on fed types.
-	if len(r.MatchLabels) > 0 {
+	// Each label selector requires a feed for its own map.
+	if len(r.MatchLabels) > 0 || r.MatchAccessLabels != nil {
 		errs = multierr.Append(errs, r.validateFeedGate())
 	}
 
@@ -359,10 +388,12 @@ func validateVerbs(verbs []string) error {
 	return errs
 }
 
-// validateFeedGate: a match_labels rule is allowed ONLY on a
-// (module,resource) pair in the closed feed-registry (mirror-fed + iam-direct
-// project/account). A non-fed type → INVALID_ARGUMENT with the stable text.
+// validateFeedGate checks the closed feed registry for the rule's label selector.
 func (r Rule) validateFeedGate() error {
+	selectable := IsLabelSelectableType
+	if r.MatchAccessLabels != nil && r.MatchLabels == nil {
+		selectable = isAccessLabelSelectableType
+	}
 	var errs error
 	for _, res := range r.Resources {
 		if r.Module == wildcard || res == wildcard {
@@ -370,7 +401,7 @@ func (r Rule) validateFeedGate() error {
 			continue
 		}
 		typ := r.Module + "." + res
-		if !IsLabelSelectableType(typ) {
+		if !selectable(typ) {
 			errs = multierr.Append(errs, fmt.Errorf(
 				"type %s is not selectable (no resource feed)", typ))
 		}
@@ -442,8 +473,8 @@ func CompileRules(rules []Rule) (Permissions, error) {
 			continue
 		}
 		switch r.Arm() {
-		case ArmLabels:
-			continue // not compiled
+		case ArmLabels, ArmAccessLabels:
+			continue // Селектор нельзя выразить плоским permission.
 		case ArmNames:
 			for _, res := range r.Resources {
 				for _, id := range r.ResourceNames {

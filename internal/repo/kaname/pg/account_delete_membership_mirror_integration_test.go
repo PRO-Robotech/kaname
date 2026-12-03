@@ -90,6 +90,7 @@ func TestFullSevenCRUDAccountDeletePreservesForeignPending(t *testing.T) {
 func TestMembershipMirrorActivationTransitionAndRollback(t *testing.T) {
 	r, owner := writerProtocolRigBeforePreparation(t)
 	third, _ := sevenCRUDSeedAccount(t, r, "mirror-removed")
+	inviter := domain.UserID(bindingPublicOwner(t, r))
 	uid := domain.UserID(ids.NewID(domain.PrefixUser))
 	email := domain.Email(string(uid) + "@mirror.example")
 	seed, err := owner.Writer(r.ctx)
@@ -100,7 +101,9 @@ func TestMembershipMirrorActivationTransitionAndRollback(t *testing.T) {
 		_ = seed.Rollback(cleanup)
 	}()
 	for _, account := range []domain.AccountID{domain.AccountID(r.a), domain.AccountID(r.b), third.ID} {
-		person, _, insertErr := seed.UsersW().InsertPending(r.ctx, domain.User{ID: uid, AccountID: account, Email: email, DisplayName: "Mirror pending"}, time.Time{})
+		person, _, insertErr := seed.UsersW().InsertPending(r.ctx, domain.User{
+			ID: uid, AccountID: account, Email: email, DisplayName: "Mirror pending", InvitedBy: inviter,
+		}, time.Time{})
 		require.NoError(t, insertErr)
 		require.Equal(t, uid, person.ID)
 	}

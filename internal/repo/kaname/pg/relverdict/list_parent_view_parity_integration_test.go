@@ -26,17 +26,24 @@ func listParentParityStatements(t *testing.T) (string, string) {
 	t.Helper()
 	sql := relverdict.ListQuerySQLForTest("")
 	const start = "        WITH RECURSIVE scope(s_type, s_id, depth) AS ("
-	const end = "        SELECT EXISTS ("
-	if strings.Count(sql, start) != 1 || strings.Count(sql, end) != 1 {
+	const dedup = "        scope_distinct(s_type, s_id, depth) AS ("
+	if strings.Count(sql, start) != 1 || strings.Count(sql, dedup) != 1 {
 		t.Fatal("production List scope anchors changed")
 	}
-	a, b := strings.Index(sql, start), strings.Index(sql, end)
-	if a >= b {
+	a, d := strings.Index(sql, start), strings.Index(sql, dedup)
+	if a >= d {
 		t.Fatal("production scope anchor order changed")
 	}
-	scope := sql[a:b]
-	if strings.Count(scope, "SELECT $2::text, c.object_id, 0") != 1 || strings.Count(scope, "c.object_id") != 1 || strings.Count(scope, "scope_distinct(s_type, s_id, depth) AS (") != 1 {
-		t.Fatal("production scope seed/dedup shape changed")
+	// Граница — закрытие CTE дедупликации. Выражение, вычисляющее вердикт
+	// после него, в проверку цепи областей не входит.
+	const dedupClose = "\n        )\n"
+	b := strings.Index(sql[d:], dedupClose)
+	if b < 0 {
+		t.Fatal("production scope dedup CTE closing anchor changed")
+	}
+	scope := sql[a : d+b+len(dedupClose)]
+	if strings.Count(scope, "SELECT $2::text, c.object_id, 0") != 1 || strings.Count(scope, "c.object_id") != 1 {
+		t.Fatal("production scope seed shape changed")
 	}
 	const lateral = "              CROSS JOIN LATERAL (\n"
 	const close = "                   ) e\n"
@@ -86,10 +93,10 @@ func listParentParityRead(t *testing.T, ctx context.Context, tx pgx.Tx, sql stri
 }
 
 func TestListParentLookupMatchesCanonicalScopeView(t *testing.T) {
+	actual, canonical := listParentParityStatements(t)
 	if testing.Short() {
 		t.Skip("integration: PostgreSQL")
 	}
-	actual, canonical := listParentParityStatements(t)
 	// Существующие helpers дают30s TX, независимый5s rollback и bounded pool cleanup.
 	h := newReportSeed(t)
 	h.transaction(t, false, func(ctx context.Context, tx pgx.Tx) {

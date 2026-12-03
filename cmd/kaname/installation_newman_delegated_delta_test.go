@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -361,7 +360,20 @@ func (p rid03DeltaPolicy) allows(table string, r rid09PrimaryRow) bool {
 	}
 	switch table {
 	case "access_bindings":
-		return rid03Columns(r, "id subject_type subject_id role_id resource_type resource_id created_at status expires_at granted_by_user_id revoked_at revoked_by_user_id scope deletion_protection labels target target_digest granted_relation is_system revocation_reason narrowed_at delegation_id grant_capability_version") && rid03SameCell(r, "grant_capability_version", 0) && reflect.DeepEqual(r, p.Main) && rid03S(r, "id") == p.NewID && rid03S(r, "subject_type") == p.SubjectType && rid03S(r, "subject_id") == p.SubjectID && rid03S(r, "role_id") == p.Role && rid03S(r, "resource_type") == "account" && rid03S(r, "resource_id") == p.Account && rid03S(r, "delegation_id") == p.Delegation && rid03S(r, "status") == "ACTIVE" && rid03SameCell(r, "scope", 2) && rid03SameCell(r, "expires_at", nil) && rid03SameCell(r, "revoked_at", nil) && rid03SameCell(r, "revoked_by_user_id", nil) && rid03SameCell(r, "revocation_reason", nil) && rid03SameCell(r, "narrowed_at", nil) && rid03S(r, "granted_by_user_id") == "" && rid03S(r, "granted_relation") == "" && rid03SameCell(r, "is_system", false) && rid03SameCell(r, "deletion_protection", false) && rid03SameCell(r, "labels", map[string]any{}) && rid03SameCell(r, "target", map[string]any{"resources": []any{map[string]any{"type": p.TargetType, "id": p.TargetID}}}) && rid03S(r, "target_digest") == (domain.AccessTarget{Resources: []domain.ResourceRef{{Type: p.TargetType, ID: p.TargetID}}}).Digest() && p.bounded(r, "created_at")
+		return rid03Columns(r, "id subject_type subject_id role_id resource_type resource_id created_at status expires_at granted_by_user_id revoked_at revoked_by_user_id scope deletion_protection labels access_labels target target_digest granted_relation is_system revocation_reason narrowed_at delegation_id grant_capability_version") &&
+			reflect.DeepEqual(r, p.Main) && rid03S(r, "id") == p.NewID &&
+			rid03S(r, "subject_type") == p.SubjectType && rid03S(r, "subject_id") == p.SubjectID && rid03S(r, "role_id") == p.Role &&
+			rid03S(r, "resource_type") == "account" && rid03S(r, "resource_id") == p.Account &&
+			rid03S(r, "delegation_id") == p.Delegation && rid03S(r, "status") == "ACTIVE" && rid03SameCell(r, "scope", 2) &&
+			rid03SameCell(r, "expires_at", nil) && rid03SameCell(r, "revoked_at", nil) && rid03SameCell(r, "revoked_by_user_id", nil) &&
+			rid03SameCell(r, "revocation_reason", nil) && rid03SameCell(r, "narrowed_at", nil) &&
+			rid03S(r, "granted_by_user_id") == "" && rid03S(r, "granted_relation") == "" &&
+			rid03SameCell(r, "is_system", false) && rid03SameCell(r, "deletion_protection", false) &&
+			rid03SameCell(r, "labels", map[string]any{}) && rid03SameCell(r, "access_labels", map[string]any{}) &&
+			rid03SameCell(r, "grant_capability_version", 1) &&
+			rid03SameCell(r, "target", map[string]any{"resources": []any{map[string]any{"type": p.TargetType, "id": p.TargetID}}}) &&
+			rid03S(r, "target_digest") == (domain.AccessTarget{Resources: []domain.ResourceRef{{Type: p.TargetType, ID: p.TargetID}}}).Digest() &&
+			p.bounded(r, "created_at")
 	case "access_binding_subjects":
 		return rid03Columns(r, "binding_id subject_type subject_id ordinal resource_type resource_id") && rid03S(r, "binding_id") == p.NewID && rid03S(r, "subject_type") == p.SubjectType && rid03S(r, "subject_id") == p.SubjectID && rid03SameCell(r, "ordinal", 0) && rid03S(r, "resource_type") == "account" && rid03S(r, "resource_id") == p.Account
 	case "access_binding_target_members":
@@ -404,7 +416,9 @@ func (p rid03DeltaPolicy) allows(table string, r rid09PrimaryRow) bool {
 // остаются точными; это не ослабляет отдельные первичные или нативные
 // предикаты G/GD/Operation/аудита.
 func rid03BusinessCountsValid(counts map[string]int) bool {
-	for table, want := range map[string]int{"access_bindings": 1, "access_binding_subjects": 1, "subject_change_outbox": 1, "resource_reconcile_outbox": 1, "resource_journal": 2, "journal-CREATED": 1, "journal-UPDATED": 1} {
+	// FULL reserves one journal row for the carrier insert, one for its
+	// capability update and one for the subject insert.
+	for table, want := range map[string]int{"access_bindings": 1, "access_binding_subjects": 1, "subject_change_outbox": 1, "resource_reconcile_outbox": 1, "resource_journal": 3, "journal-CREATED": 1, "journal-UPDATED": 2} {
 		if counts[table] != want {
 			return false
 		}
@@ -431,11 +445,14 @@ func rid03RequireClosedDelta(t *testing.T, a, b rid03NewmanSnapshot, p rid03Delt
 		require.True(t, p.bindProducers(fresh), "FIXTURE_NOT_ACCEPTED: closed ordinary producer rows with complete independently derived tuple coverage required")
 	}
 	counts := map[string]int{}
+	var createdSequence int64
+	var updateSequences []int64
+	var journalTime time.Time
 	memberSeen := map[rid03Member]bool{}
 	ledgerSeen := map[rid03Ledger]bool{}
 	tupleSeen := map[rid03Tuple]bool{}
-	policyKeys, bindingScopes := p.epochKeys()
-	require.True(t, rid03EpochTransitionValid(a.Raw["authority_policy_epoch"], b.Raw["authority_policy_epoch"], "key", policyKeys),
+	policyKeys, bindingScopes, newPolicyKey := p.epochKeys()
+	require.True(t, rid03EpochTransitionWithNewKeyValid(a.Raw["authority_policy_epoch"], b.Raw["authority_policy_epoch"], "key", policyKeys, newPolicyKey),
 		"пересчёт ревизий политики должен затронуть ровно выведенные ключи")
 	require.True(t, rid03EpochTransitionValid(a.Raw["authority_binding_epoch"], b.Raw["authority_binding_epoch"], "scope", bindingScopes),
 		"пересчёт ревизий привязок должен затронуть ровно выведенные области")
@@ -458,7 +475,20 @@ func rid03RequireClosedDelta(t *testing.T, a, b rid03NewmanSnapshot, p rid03Delt
 			require.True(t, p.allows(table, r), "unexpected raw delta in %s: exact coordinates/closed columns required; safe census retained", table)
 			counts[table]++
 			if table == "resource_journal" {
-				counts["journal-"+rid03S(r, "event_type")]++
+				event := rid03S(r, "event_type")
+				counts["journal-"+event]++
+				sequence, ok := rid03Cell[int64](r, "sequence_no")
+				require.True(t, ok && sequence > 0, "each signed journal entry has a positive sequence")
+				at, _ := rid03Cell[time.Time](r, "created_at")
+				if journalTime.IsZero() {
+					journalTime = at
+				}
+				require.True(t, at.Equal(journalTime), "signed create journals share the transaction timestamp")
+				if event == "CREATED" {
+					createdSequence = sequence
+				} else {
+					updateSequences = append(updateSequences, sequence)
+				}
 			}
 			if table == "access_binding_target_members" {
 				m := rid03Member{rid03S(r, "binding_id"), rid03S(r, "role_id"), rid03S(r, "rule_fp"), rid03S(r, "object_type"), rid03S(r, "object_id")}
@@ -487,6 +517,9 @@ func rid03RequireClosedDelta(t *testing.T, a, b rid03NewmanSnapshot, p rid03Delt
 		return
 	}
 	require.True(t, rid03BusinessCountsValid(counts), "exact business row multiplicities required")
+	require.Less(t, createdSequence, updateSequences[0])
+	require.Less(t, createdSequence, updateSequences[1])
+	require.NotEqual(t, updateSequences[0], updateSequences[1])
 	require.Equal(t, p.Members, memberSeen)
 	require.Equal(t, p.Ledger, ledgerSeen)
 	// Кортеж, уже существовавший до ACT, — сохранённое совместное притязание. Каждый другой
@@ -495,11 +528,6 @@ func rid03RequireClosedDelta(t *testing.T, a, b rid03NewmanSnapshot, p rid03Delt
 		delete(p.DirectTuples, rid03Tuple{rid03S(r, "subject"), rid03S(r, "relation"), rid03S(r, "object_type"), rid03S(r, "object_id")})
 	}
 	require.Equal(t, p.DirectTuples, tupleSeen)
-	for table, want := range map[string]int{"access_bindings": 1, "access_binding_subjects": 1, "subject_change_outbox": 1, "resource_reconcile_outbox": 1, "resource_journal": 2} {
-		require.Equal(t, want, counts[table], fmt.Sprintf("exact business row count %s", table))
-	}
-	require.Equal(t, 1, counts["journal-CREATED"])
-	require.Equal(t, 1, counts["journal-UPDATED"])
 	// Все технические строки и их настоящая множественность остаются в полных снимках.
 	// Количество вызовов производителя или разбиение не проверяются.
 	t.Logf("RID03 technical FGA intents: actual new rows=%d; full raw rows/clocks retained separately from exact business counts", counts["fga_outbox"])

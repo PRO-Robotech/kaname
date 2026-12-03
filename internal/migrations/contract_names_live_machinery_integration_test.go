@@ -57,7 +57,7 @@ func TestIntegration_ContractNamesOnlyLiveSchemaMachinery(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	tables := schemaTablesOf(t, db)
 	channels := setOf(notifyChannelsProducedBy(t, db))

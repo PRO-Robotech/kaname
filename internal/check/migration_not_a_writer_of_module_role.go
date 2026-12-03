@@ -61,8 +61,12 @@
 package check
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 // ModuleManifestSite — манифест, найденный в дереве.
@@ -85,6 +89,8 @@ type MigrationRoleCensus struct {
 	Blocks int
 	// Names — имён ролей извлечено.
 	Names int
+	// TenantInserts — проверенные INSERT арендаторских ролей.
+	TenantInserts int
 	// Unreadable — блоков, из которых имя роли извлечь НЕ УДАЛОСЬ.
 	//
 	// Величина отдельная и несущая: без неё «извлечено меньше, чем блоков»
@@ -99,13 +105,9 @@ var (
 	manifestAPIVersionRe = regexp.MustCompile(`(?m)^apiVersion:\s*["']?iam/v1["']?\s*$`)
 	// manifestModuleRe — имя модуля в оболочке манифеста верхнего уровня.
 	manifestModuleRe = regexp.MustCompile(`(?m)^module:\s*["']?([a-z][a-z0-9-]*)["']?\s*$`)
-	// roleInsertRe — начало блока вставки роли.
-	roleInsertRe = regexp.MustCompile(`INSERT\s+INTO\s+kaname\.roles\b`)
 	// roleSeedNameRe — имя роли как аргумент деривации идентификатора
 	// (рукописная форма: идентификатор ВЫВОДИТСЯ из имени).
 	roleSeedNameRe = regexp.MustCompile(`md5\('([^']+)'\)`)
-	// roleBlockEndRe — конец блока вставки: первая строка, оканчивающаяся `;`.
-	roleBlockEndRe = regexp.MustCompile(`(?m);\s*$`)
 	// valuesKeywordRe — ключевое слово перед кортежами значений.
 	valuesKeywordRe = regexp.MustCompile(`(?i)\bvalues\b`)
 )
@@ -125,7 +127,7 @@ func ScanModuleManifest(path string, src []byte) (ModuleManifestSite, bool) {
 
 // ScanMigrationRoleInserts извлекает имена ролей, вставляемых миграцией.
 //
-// Блок — от `INSERT INTO kaname.roles` до первой строки, оканчивающейся `;`.
+// Блок — от `INSERT INTO kaname.roles` до точки с запятой вне литерала.
 // Привязка к блоку обязательна: тот же образец идентификатора встречается во
 // вставках в ЧУЖИЕ таблицы (селекторы, выдачи служебным учёткам), и предикат
 // без привязки мерил бы упоминания идентификатора, а не строки роли.
@@ -150,17 +152,25 @@ func ScanModuleManifest(path string, src []byte) (ModuleManifestSite, bool) {
 // ([MigrationRoleCensus.Unreadable]) и молча не пропускается: неизвестная форма
 // обязана быть видна, иначе следующая сделает то же, что сделал дамп.
 func ScanMigrationRoleInserts(path string, src []byte) (sites []MigrationRoleSite, census MigrationRoleCensus) {
-	s := string(src)
-	for _, loc := range roleInsertRe.FindAllStringIndex(s, -1) {
+	text := string(src)
+	tokens := sqlTokens(text)
+	var proof roleMigrationProof
+	if filepath.Base(path) == migrations.RegistryDeliveryFile {
+		proof = registryDeliveryRoleProof(text, tokens)
+		if !proof.complete() {
+			census.Unreadable++
+		}
+	}
+	walkMigrationRoleInserts(text, tokens, 0, 0, proof, func(block string, tenant bool) {
 		census.Blocks++
-		block := s[loc[0]:]
-		if e := roleBlockEndRe.FindStringIndex(block); e != nil {
-			block = block[:e[1]]
+		if tenant {
+			census.TenantInserts++
+			return
 		}
 		names := roleNamesInBlock(block)
 		if len(names) == 0 {
 			census.Unreadable++
-			continue
+			return
 		}
 		for _, name := range names {
 			census.Names++
@@ -170,24 +180,148 @@ func ScanMigrationRoleInserts(path string, src []byte) (sites []MigrationRoleSit
 			}
 			sites = append(sites, MigrationRoleSite{File: path, Name: name, Owner: owner})
 		}
-	}
+	})
 	return sites, census
+}
+
+func walkMigrationRoleInserts(src string, toks []sqlTok, offset, depth int, proof roleMigrationProof, visit func(string, bool)) {
+	for i, tok := range toks {
+		target := migrationRoleInsertTarget(toks, i)
+		switch {
+		case target == roleInsertUnknown:
+			visit("", false)
+		case target == roleInsertRole:
+			end := len(src)
+			for j := i + 1; j < len(toks); j++ {
+				if isOp(toks[j], ';') {
+					end = toks[j].at
+					break
+				}
+			}
+			visit(src[tok.at:end], offset >= 0 && proof.tenant[offset+tok.at])
+		case tok.kind == sqlTokString && (offset < 0 || !proof.rewriteEdits[offset+tok.at]):
+			for ri, text := range tok.readings {
+				innerOffset := -1
+				if ri == 0 && offset >= 0 && tok.verbatim {
+					innerOffset = offset + tok.at + tok.bodyOff
+				}
+				visitMigrationRoleText(text, innerOffset, depth+1, proof, visit)
+			}
+			// Joined literals can form a keyword or the relation across tokens.
+			if i >= 2 && toks[i-1].kind == sqlTokConcat && toks[i-2].kind == sqlTokString {
+				continue
+			}
+			for _, firstReading := range tok.readings {
+				var joined strings.Builder
+				joined.WriteString(firstReading)
+				for j := i + 2; j < len(toks) && toks[j-1].kind == sqlTokConcat && toks[j].kind == sqlTokString; j += 2 {
+					joined.WriteString(toks[j].readings[0])
+					if sqlWordFold(joined.String(), "insert") && sqlWordFold(joined.String(), "roles") {
+						visitMigrationRoleText(joined.String(), -1, depth+1, roleMigrationProof{}, visit)
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+func visitMigrationRoleText(src string, offset, depth int, proof roleMigrationProof, visit func(string, bool)) {
+	// A dollar tag can end immediately before the first SQL keyword. At
+	// this level the raw '$' is adjacent to that keyword, so identifier
+	// boundaries must come from the lexer after unpacking the literal.
+	text := sqlFoldASCII(src)
+	if !strings.Contains(text, "insert") && !strings.Contains(text, "merge") && !strings.Contains(text, "copy") && !strings.Contains(text, "\\") {
+		return
+	}
+	if depth > sqlMaxNesting {
+		if sqlWordFold(src, "roles") && sqlWordFold(src, "insert") {
+			visit("", false)
+		}
+		return
+	}
+	trimmed := strings.TrimSpace(src)
+	if (strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{")) && json.Valid([]byte(trimmed)) {
+		decoder := json.NewDecoder(strings.NewReader(trimmed))
+		for {
+			tok, err := decoder.Token()
+			if err != nil {
+				return
+			}
+			if text, ok := tok.(string); ok {
+				visitMigrationRoleText(text, -1, depth+1, roleMigrationProof{}, visit)
+			}
+		}
+	}
+	walkMigrationRoleInserts(src, sqlTokens(src), offset, depth, proof, visit)
+}
+
+type roleInsertTarget int
+
+const (
+	roleInsertForeign roleInsertTarget = iota
+	roleInsertRole
+	roleInsertUnknown
+)
+
+func migrationRoleInsertTarget(toks []sqlTok, i int) roleInsertTarget {
+	j := i + 1
+	switch {
+	case isWordAt(toks, i, "insert") || isWordAt(toks, i, "merge"):
+		if !isWordAt(toks, j, "into") {
+			return roleInsertForeign
+		}
+		j++
+	case isWordAt(toks, i, "copy"):
+	default:
+		return roleInsertForeign
+	}
+	if isWordAt(toks, j, "only") {
+		j++
+	}
+	if j >= len(toks) {
+		if isWordAt(toks, i, "copy") {
+			return roleInsertForeign
+		}
+		return roleInsertUnknown
+	}
+	if formatHoleEnd(toks, j) >= 0 || toks[j].kind == sqlTokConcat {
+		return roleInsertUnknown
+	}
+	if toks[j].kind != sqlTokName {
+		return roleInsertForeign
+	}
+	if j+1 < len(toks) && isOp(toks[j+1], '.') {
+		if toks[j].name != "kaname" {
+			return roleInsertForeign
+		}
+		j += 2
+		if j >= len(toks) || formatHoleEnd(toks, j) >= 0 {
+			return roleInsertUnknown
+		}
+	}
+	if toks[j].kind == sqlTokName && toks[j].name == "roles" {
+		return roleInsertRole
+	}
+	return roleInsertForeign
 }
 
 // roleNamesInBlock — имена ролей одного блока вставки, в обеих законных формах.
 //
-// Рукописная форма спрашивается ПЕРВОЙ и, когда отвечает, единственной: в ней
-// имя стоит аргументом деривации идентификатора, то есть названо самим автором
-// миграции, — а перечень колонок в такой вставке бывает опущен.
+// Явный список колонок определяет имя даже при наличии md5. Когда списка
+// нет, остаётся рукописная форма с именем в аргументе деривации.
 func roleNamesInBlock(block string) []string {
+	if !isWordAt(sqlTokens(block), 0, "insert") {
+		return nil
+	}
+	if names, explicitColumns := roleNamesByColumnList(block); explicitColumns {
+		return names
+	}
 	var out []string
 	for _, m := range roleSeedNameRe.FindAllStringSubmatch(block, -1) {
 		out = append(out, m[1])
 	}
-	if len(out) > 0 {
-		return out
-	}
-	return roleNamesByColumnList(block)
+	return out
 }
 
 // roleNamesByColumnList — имена ролей из вставки с ЯВНЫМ перечнем колонок.
@@ -195,51 +329,50 @@ func roleNamesInBlock(block string) []string {
 // Пусто, если перечня нет либо в нём нет колонки `name`: угадывать позицию по
 // порядку колонок таблицы запрещено — порядок дампа держится только перечнем, и
 // вставка без него имени не называет ничем, что разбор вправе прочесть.
-func roleNamesByColumnList(block string) []string {
+func roleNamesByColumnList(block string) ([]string, bool) {
 	open := strings.IndexByte(block, '(')
-	if open < 0 {
-		return nil
+	vpos := valuesKeywordRe.FindStringIndex(block)
+	if open < 0 || vpos != nil && vpos[0] < open {
+		return nil, false
 	}
 	cols, after, ok := sqlBalancedTuple(block, open)
-	if !ok {
-		return nil
+	if !ok || vpos == nil || vpos[0] < after || strings.TrimSpace(block[after:vpos[0]]) != "" {
+		return nil, true
 	}
+	colList := splitSQLTupleItems(cols)
 	idx := -1
-	for i, c := range splitSQLTupleItems(cols) {
+	for i, c := range colList {
 		if strings.EqualFold(strings.Trim(strings.TrimSpace(c), `"`), "name") {
 			idx = i
 			break
 		}
 	}
 	if idx < 0 {
-		return nil
+		return nil, true
 	}
-	rest := block[after:]
-	vpos := valuesKeywordRe.FindStringIndex(rest)
-	if vpos == nil {
-		return nil
-	}
-	rest = rest[vpos[1]:]
 
+	rest := strings.TrimSpace(block[vpos[1]:])
 	var out []string
 	for {
-		open = strings.IndexByte(rest, '(')
-		if open < 0 {
-			break
-		}
-		tuple, next, okTuple := sqlBalancedTuple(rest, open)
-		if !okTuple {
-			break
+		tuple, next, ok := sqlBalancedTuple(rest, 0)
+		if !ok {
+			return nil, true
 		}
 		items := splitSQLTupleItems(tuple)
-		if idx < len(items) {
-			if lit, isLit := sqlStringLiteral(strings.TrimSpace(items[idx])); isLit {
-				out = append(out, lit)
-			}
+		if len(items) != len(colList) {
+			return nil, true
 		}
-		rest = rest[next:]
+		name, ok := sqlStringLiteral(strings.TrimSpace(items[idx]))
+		if !ok {
+			return nil, true
+		}
+		out = append(out, name)
+		rest = strings.TrimSpace(rest[next:])
+		if !strings.HasPrefix(rest, ",") {
+			return out, true
+		}
+		rest = strings.TrimSpace(rest[1:])
 	}
-	return out
 }
 
 // sqlBalancedTuple — тело скобки, открытой в позиции open, и позиция за нею.

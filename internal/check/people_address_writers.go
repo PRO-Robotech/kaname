@@ -387,6 +387,9 @@ type peopleText struct {
 	triggers []peopleTrigger
 	assigns  []peopleAssign
 	declared []string
+	// freshnessCreates records candidate definitions, including an incomplete
+	// CREATE template, before deciding whether an actual body was recovered.
+	freshnessCreates []int
 }
 
 func newPeopleText(subject map[string]bool) *peopleText {
@@ -699,7 +702,10 @@ func enclosingTarget(toks []sqlTok, dep []int, i int, opener string) peopleTable
 
 // judgePeopleText — разбор одного текста SQL на глубине вложенности строк depth.
 func judgePeopleText(src string, depth int, p *peopleText) {
-	toks := sqlTokens(src)
+	judgePeopleTokens(sqlTokens(src), depth, p)
+}
+
+func judgePeopleTokens(toks []sqlTok, depth int, p *peopleText) {
 	dep := sqlDepths(toks)
 	consumed := map[int]bool{}
 	// bodies — строки, являющиеся телом подпрограммы, по индексу лексемы;
@@ -835,6 +841,9 @@ func judgeNestedPeopleText(t sqlTok, depth int, p *peopleText, routine peopleRou
 		for _, tr := range inner.triggers {
 			tr.at = at(tr.at)
 			p.triggers = append(p.triggers, tr)
+		}
+		for _, create := range inner.freshnessCreates {
+			p.freshnessCreates = append(p.freshnessCreates, at(create))
 		}
 		p.declared = append(p.declared, inner.declared...)
 		for k, v := range inner.stmts {

@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/stretchr/testify/require"
 )
 
 const capabilityPortUpdateSQL = "UPDATE kaname.access_bindings SET grant_capability_version=1 WHERE id=$1 AND grant_capability_version=0"
@@ -84,14 +86,14 @@ func capabilityPortStampQuery(t *testing.T, ctx context.Context, proposedID stri
 func capabilityPortTestBinding(id domain.AccessBindingID) domain.AccessBinding {
 	expires := time.Date(2026, time.November, 15, 12, 0, 0, 0, time.UTC)
 	return domain.AccessBinding{
-		ID: id, SubjectType: domain.SubjectTypeUser, SubjectID: "usr_first",
-		RoleID: "rol_viewer", ResourceType: "project", ResourceID: "prj_scope",
+		ID: id, SubjectType: domain.SubjectTypeUser, SubjectID: "usr_first-----------",
+		RoleID: "rol_viewer----------", ResourceType: "project", ResourceID: "prj_scope-----------",
 		Scope: domain.ScopeProject, Status: "ACTIVE", ExpiresAt: &expires,
 		CreatedAt:          time.Date(2026, time.November, 14, 12, 0, 0, 0, time.UTC),
-		DeletionProtection: true, DelegationID: "gdl_source",
+		DeletionProtection: true, DelegationID: "gdl_source----------",
 		Subjects: []domain.Subject{
-			{Type: domain.SubjectTypeUser, ID: "usr_first"},
-			{Type: domain.SubjectTypeUser, ID: "usr_second"},
+			{Type: domain.SubjectTypeUser, ID: "usr_first-----------"},
+			{Type: domain.SubjectTypeUser, ID: "usr_second----------"},
 		},
 		Target: domain.AccessTarget{AllInScope: true},
 	}
@@ -166,6 +168,91 @@ func TestBindingCapabilityPortInsertSequenceAndErrors(t *testing.T) {
 	}
 }
 
+func TestProtectedBindingInsertMapsConflictFromCanonicalSource(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dbErr       *pgconn.PgError
+		wantErr     error
+		wantMessage string
+	}{
+		{
+			name:        "unique",
+			dbErr:       &pgconn.PgError{Code: "23505", ConstraintName: "access_bindings_active_grant_uniq"},
+			wantErr:     iamerr.ErrAlreadyExists,
+			wantMessage: "these permissions are already granted to usr_first----------- on project:prj_scope-----------",
+		},
+		{
+			name:        "role_reference",
+			dbErr:       &pgconn.PgError{Code: "23503", ConstraintName: "access_bindings_role_fk"},
+			wantErr:     iamerr.ErrReferenceMissing,
+			wantMessage: "Role rol_viewer---------- not found",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			b := capabilityPortTestBinding("ab_proposed")
+			b.AccessLabels = domain.Labels{"visibility": "shared"}
+			b.SubjectID = "stale"
+			tx := &capabilityPortTxStub{
+				queryRow: func(gotCtx context.Context, sql string, args ...any) pgx.Row {
+					require.Equal(t, ctx, gotCtx)
+					require.Equal(t, `SELECT `+abCols+` FROM kaname.authority_binding_create_protected_insert_v1($1::text)`, sql)
+					require.Equal(t, []any{string(b.ID)}, args)
+					return capabilityPortRowStub(func(...any) error { return tc.dbErr })
+				},
+			}
+			port := &capabilityBindingWriter{tx: tx}
+			got, err := port.Insert(ctx, b)
+			require.Zero(t, got)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantMessage, iamerr.StripSentinel(err))
+
+			err = bindingGen1CreateError(tc.dbErr, b)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantMessage, iamerr.StripSentinel(err))
+		})
+	}
+}
+
+func TestBindingGen1CreateErrorKeepsRoleWithoutCanonicalSource(t *testing.T) {
+	b := capabilityPortTestBinding("ab_proposed")
+	b.Subjects = nil
+	err := bindingGen1CreateError(&pgconn.PgError{Code: "23503", ConstraintName: "access_bindings_role_fk"}, b)
+	require.ErrorIs(t, err, iamerr.ErrReferenceMissing)
+	require.Equal(t, "Role rol_viewer---------- not found", iamerr.StripSentinel(err))
+}
+
+func TestProtectedBindingInsertRejectsInvalidCanonicalSourceBeforeSQL(t *testing.T) {
+	primary := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_first-----------"}
+	for _, tc := range []struct {
+		name     string
+		subjects []domain.Subject
+	}{
+		{name: "projection_only"},
+		{name: "invalid_later_subject", subjects: []domain.Subject{primary, {Type: domain.SubjectTypeGroup}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := capabilityPortTestBinding("ab_proposed")
+			b.AccessLabels = domain.Labels{"visibility": "shared"}
+			b.Subjects = tc.subjects
+			tx := &capabilityPortTxStub{
+				queryRow: func(context.Context, string, ...any) pgx.Row {
+					t.Fatal("invalid subjects reached the protected insert")
+					return nil
+				},
+				exec: func(context.Context, string, ...any) (pgconn.CommandTag, error) {
+					t.Fatal("invalid subjects reached the capability update")
+					return pgconn.CommandTag{}, nil
+				},
+			}
+			port := &capabilityBindingWriter{tx: tx}
+			got, err := port.Insert(t.Context(), b)
+			require.Zero(t, got)
+			require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+		})
+	}
+}
+
 func TestBindingCapabilityPortDelegatesLedgerWithoutUpdate(t *testing.T) {
 	ledgerErr := errors.New("ledger failure")
 	for _, tc := range []struct {
@@ -175,8 +262,8 @@ func TestBindingCapabilityPortDelegatesLedgerWithoutUpdate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			tuples := []ab.RelationTuple{
-				{User: "user:usr_first", Relation: "viewer", Object: "project:prj_scope"},
-				{User: "project:prj_scope", Relation: "project", Object: "iam_access_binding:ab_created"},
+				{User: "user:usr_first-----------", Relation: "viewer", Object: "project:prj_scope-----------"},
+				{User: "project:prj_scope-----------", Relation: "project", Object: "iam_access_binding:ab_created"},
 			}
 			wantTuples := append([]ab.RelationTuple(nil), tuples...)
 			calls := 0
@@ -233,10 +320,10 @@ func TestInviteBindingCapabilityPortPreparedDelegation(t *testing.T) {
 					var wantErr error
 					switch name {
 					case "different_subjects":
-						input.Subjects[1].ID = "usr_other"
+						input.Subjects[1].ID = "usr_other-----------"
 						wantErr = kaname.ErrInvalidAuthorityFencePlan
 					case "different_scope":
-						input.ResourceID = "prj_other"
+						input.ResourceID = "prj_other-----------"
 						wantErr = kaname.ErrInvalidAuthorityFencePlan
 					case "empty_prepared_id":
 						prepared.binding.ID = ""

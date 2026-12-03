@@ -52,7 +52,7 @@ import (
 
 // removalCloudAdmin — вызывающий от имени облака. Глагол прав не решает (их
 // решает край), поэтому его личность здесь — только актор аудита и отсечки.
-const removalCloudAdmin = domain.UserID("usr-kn664-cloud-admin")
+const removalCloudAdmin = domain.UserID("usr-kn664-cloud-admi")
 
 func stripSentinel(err error) string { return iamerr.StripSentinel(err) }
 

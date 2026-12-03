@@ -461,6 +461,11 @@ type fb13ChildrenWorld struct {
 
 func newFB13ChildrenWorld(t *testing.T) *fb13ChildrenWorld {
 	t.Helper()
+	return newFB13ChildrenWorldWithRegistration(t, false)
+}
+
+func newFB13ChildrenWorldWithRegistration(t *testing.T, futureTag bool) *fb13ChildrenWorld {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("нужен PostgreSQL")
 	}
@@ -549,6 +554,7 @@ func newFB13ChildrenWorld(t *testing.T) *fb13ChildrenWorld {
 		w.register("probemod_item:"+tree.item, "item", "probemod_tag", "probemod.tags", tree.tag, []string{"probemod_item:" + tree.item, atcBoxType + ":" + tree.box, "project:" + string(w.prjA), "account:" + string(w.accA)})
 	}
 	require.NoError(t, w.rec.ReconcileBinding(ctx, owner))
+	w.seedAccountStructuralFacts(domain.Account{ID: w.accA, OwnerUserID: w.usrA})
 	// Те же реальные factories, что full-bind startup, но каждый consumer
 	// получает local prepared plans либо bundle этой единственной композиции.
 	halves, err := kanamepg.NewCatalogRepo(pool).ReadCatalogHalves(ctx)
@@ -556,6 +562,11 @@ func newFB13ChildrenWorld(t *testing.T) *fb13ChildrenWorld {
 	bundle, err := granteffect.NewBundle(ctx, composed, halves, granteffect.ProjectorVersion, report.KeyTerms...)
 	require.NoError(t, err)
 	roster := fbInstallResourceRegistrationWriter(t, ctx, repo, pool, sc.accA, false)
+	if futureTag {
+		// Project.Create уже сохранил оба структурных факта. Для расширения
+		// прав существующих получателей Grant нужен только модулю probemod.
+		fbSeedRegistrationProducerGrant(t, ctx, pool, sc.usrA, nil)
+	}
 	require.NoError(t, repo.PrepareAuthorityBundle(ctx, bundle))
 	facts, err := catalog.NewFacts(halves)
 	require.NoError(t, err)
@@ -599,6 +610,13 @@ func newFB13ChildrenWorld(t *testing.T) *fb13ChildrenWorld {
 	require.NoError(t, rec.WithStagedBindingReconciler(stages))
 	runtimeDoor := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(runtime, plans), personmarks.New(runtime))
 	resourceDecisions, resourceGate, registrationContext := fbFullResourceRegistration(t, ctx, runtimeRepo, handed, runtimeDoor, roster)
+	if futureTag {
+		// Вложенный tag регистрируется с непосредственным родителем item. Штатный
+		// Grant writer подписывает всю цепочку item → box → project → account.
+		role := fbRegistrationRoleWriters(t, ctx, pool, runtime, runtimeRepo, handed)
+		resourceDecisions, err = resourceDecisions.WithFullPublicationExecutor(ctx, role)
+		require.NoError(t, err)
+	}
 	objects, err := resourceDecisions.NewObjectReconciler(slog.Default())
 	require.NoError(t, err)
 	require.NoError(t, rec.WithObjectReconciler(objects))
@@ -691,7 +709,7 @@ func (w *fb13ChildrenWorld) allow(req *iamv1.CreateAccessBindingRequest) domain.
 }
 
 func TestFullBind_FB13_ChildrenEffectCannotDisappearFromCoverage(t *testing.T) {
-	w := newFB13ChildrenWorld(t)
+	w := newFB13ChildrenWorldWithRegistration(t, true)
 	for id, childVerbs := range map[domain.RoleID][]string{w.osetr: {"get", "list"}, w.partial: {"get"}, w.tail: {"list"}} {
 		r := w.authored(id)
 		require.Equal(t, "probemod", r.OwnerModule)

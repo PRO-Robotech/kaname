@@ -47,6 +47,7 @@ func TestDelegatedBindingDecisionOnlyPermissionDenialSelectsException(t *testing
 	}{
 		{"ordinary-success", nil, 0},
 		{"permission-denied", iamerr.ErrPermissionDenied, 1},
+		{"missing-owner-source", iamerr.ErrNotFound, 0},
 		{"backend-error", errors.New("source database unavailable"), 0},
 		{"cancel", context.Canceled, 0},
 		{"unconfirmed", kaname.ErrSourceUnconfirmed, 0},

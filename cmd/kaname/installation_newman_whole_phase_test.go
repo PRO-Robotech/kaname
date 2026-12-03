@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -46,6 +48,38 @@ func rid09NewmanCaseID(t *testing.T, in rid09Input, phase string) string {
 	return "registry-installation-rid09-" + strings.ToUpper(in.Axis) + "-" + order + "-" + kind + "-" + suffix
 }
 
+func rid09ReadNewmanBaseline(t *testing.T, f *installationNativeWorld, phase string) rid09NewmanProjection {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
+	defer cancel()
+	// Перед AFTER-Positive сведение уже подтверждено у полного процесса в rid09Ready.
+	// В остальных фазах проверяем живой базовый запуск этой сессии.
+	if phase != "after-positive" {
+		history := f.session.History
+		require.NotEmpty(t, history, "RID09 baseline requires an owned base serve")
+		process := history[len(history)-1]
+		require.NotNil(t, process)
+		requireRIDBindingConvergence(t, ctx, process, "rid09-"+phase)
+	}
+	// Пустая очередь не учитывает отдельный проход, уже начатый после коммита.
+	// Допускаем одну фазу Newman после двух одинаковых полных снимков.
+	var previous *rid09NewmanProjection
+	for {
+		ridAwaitNewmanMaterialization(t, ctx, f, "RID09 "+phase)
+		current := rid09ReadNewmanProjectionContext(t, ctx, f)
+		if previous != nil && reflect.DeepEqual(*previous, current) {
+			require.NoError(t, ctx.Err(), "aggregate RID09 baseline budget expired before success return")
+			return current
+		}
+		previous = &current
+		select {
+		case <-ctx.Done():
+			t.Fatal("fixture NOT_ACCEPTED: RID09 primary materialization did not stabilize before the Newman phase")
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 // Каждый вызов владеет ОДНИМ замыканием в ОДНОМ существующем нативном мире. Вызывающий сохраняет
 // явных потребителей. Выключенный режим не имеет вызываемого/принятого публичного доказательства.
 func rid09DefaultNewmanConsumer(t *testing.T, f *installationNativeWorld, in rid09Input) rid09LivePublicConsumer {
@@ -71,7 +105,7 @@ func rid09DefaultNewmanConsumer(t *testing.T, f *installationNativeWorld, in rid
 		require.Less(t, calls, 2, "one BEFORE and one AFTER only in each world")
 		require.Equal(t, calls == 0, phase == "before")
 		calls++
-		e := rid09NewmanExpectation{CaseID: caseID, Phase: phase, Axis: in.Axis, Reverse: in.Reverse, Twin: in.Twin, Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, N: 3, Projection: rid09ReadNewmanProjection(t, f), Previous: before}
+		e := rid09NewmanExpectation{CaseID: caseID, Phase: phase, Axis: in.Axis, Reverse: in.Reverse, Twin: in.Twin, Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, N: 3, Projection: rid09ReadNewmanBaseline(t, f, phase), Previous: before}
 		rid09RequirePrimaryPremise(t, f, &e)
 		if phase == "before" {
 			snapshot := e.Projection

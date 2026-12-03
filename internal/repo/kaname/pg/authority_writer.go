@@ -40,12 +40,13 @@ func (f authorityFence) DecisionAt() time.Time           { return f.decisionAt }
 type authorityWriteTx struct {
 	policyGuards map[string]bool
 	*writeTx
-	fence            authorityFence
-	nativeRead       *protectedNativeRead
-	producerCaptures map[domain.Subject]*boundProducerPopulation
-	producerBudget   *relverdict.AdministrativeReadBudget
-	population       *policyPopulationToken
-	closed           bool
+	fence                 authorityFence
+	nativeRead            *protectedNativeRead
+	producerCaptures      map[domain.Subject]*boundProducerPopulation
+	producerBudget        *relverdict.AdministrativeReadBudget
+	population            *policyPopulationToken
+	closed                bool
+	enrolledBindingCreate bool
 }
 
 func (w *authorityWriteTx) Commit(ctx context.Context) error {

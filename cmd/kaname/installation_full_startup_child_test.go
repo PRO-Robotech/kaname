@@ -16,7 +16,6 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
-	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -92,82 +91,64 @@ func TestRID06OwnedFullStartupChild(t *testing.T) {
 		}
 		return nil
 	}
-	decorator := func(real kanamerepo.Repository) kanamerepo.Repository {
-		r := &rid06FullStartupRepo{ridBoundaryRepo: &ridBoundaryRepo{Repository: real}}
-		r.beforeWriter = func(ctx context.Context, ordinal int64) error {
-			if ordinal != input.PairOrdinal {
-				return nil
-			}
-			if err := observationError(); err != nil {
-				return err
-			}
-			principal, ok := operations.PrincipalFromContextOK(ctx)
-			if !ok || principal.Type != "service_account" || principal.ID != input.Creator {
-				return fmt.Errorf("full startup boundary lacks actual creator identity")
-			}
-			// Operation уже создана настоящим use-case, но writer ещё не открыт.
-			// Пауза после Writer удерживала бы compatibility fence и не дала бы O
-			// зафиксировать Revoke. После release все штатные locks берутся без изменений.
-			deadline := time.Now().Add(20 * time.Second)
-			if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-				deadline = d
-			}
-			pendingCtx, cancel := context.WithDeadline(ctx, deadline)
-			defer cancel()
-			stage, operation := "before-pair", ""
-			if input.ConcurrentPair && ordinal == 1 {
-				// Родитель независимо проверяет ровно две committed Operation до release.
-				// Здесь singleton-чтение неоднозначно, а Writer/global fence ещё не взяты.
-				stage = "before-concurrent-pair"
-			} else {
-				var err error
-				operation, err = rid06PendingBeforeWriter(pendingCtx, cfg.SingleConnDSN(), input.Creator, input.Account)
-				if err != nil {
-					return err
-				}
-			}
-			if err := events.SetWriteDeadline(deadline); err != nil {
-				return err
-			}
-			if err := control.SetReadDeadline(deadline); err != nil {
-				return err
-			}
-			stop := context.AfterFunc(ctx, func() { _ = control.SetReadDeadline(time.Now()) })
-			defer stop()
-			if err := json.NewEncoder(events).Encode(rid02ChildEvent{Stage: stage, Operation: operation, PID: os.Getpid()}); err != nil {
-				return err
-			}
-			var action string
-			if err := json.NewDecoder(control).Decode(&action); err != nil {
-				return fmt.Errorf("owned before-pair control failed: %w", err)
-			}
-			if action != "continue" {
-				return fmt.Errorf("unexpected owned before-pair action")
-			}
-			return ctx.Err()
+	beforeWriter := func(ctx context.Context, ordinal int64) error {
+		if ordinal != input.PairOrdinal {
+			return nil
 		}
-		return r
+		if err := observationError(); err != nil {
+			return err
+		}
+		principal, ok := operations.PrincipalFromContextOK(ctx)
+		if !ok || principal.Type != "service_account" || principal.ID != input.Creator {
+			return fmt.Errorf("full startup boundary lacks actual creator identity")
+		}
+		// Operation уже создана настоящим use-case, но writer ещё не открыт.
+		// Пауза после Writer удерживала бы compatibility fence и не дала бы O
+		// зафиксировать Revoke. После release все штатные locks берутся без изменений.
+		deadline := time.Now().Add(20 * time.Second)
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+		pendingCtx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+		stage, operation := "before-pair", ""
+		if input.ConcurrentPair && ordinal == 1 {
+			// Родитель независимо проверяет ровно две committed Operation до release.
+			// Здесь singleton-чтение неоднозначно, а Writer/global fence ещё не взяты.
+			stage = "before-concurrent-pair"
+		} else {
+			var err error
+			operation, err = rid06PendingBeforeWriter(pendingCtx, cfg.SingleConnDSN(), input.Creator, input.Account)
+			if err != nil {
+				return err
+			}
+		}
+		if err := events.SetWriteDeadline(deadline); err != nil {
+			return err
+		}
+		if err := control.SetReadDeadline(deadline); err != nil {
+			return err
+		}
+		stop := context.AfterFunc(ctx, func() { _ = control.SetReadDeadline(time.Now()) })
+		defer stop()
+		if err := json.NewEncoder(events).Encode(rid02ChildEvent{Stage: stage, Operation: operation, PID: os.Getpid()}); err != nil {
+			return err
+		}
+		var action string
+		if err := json.NewDecoder(control).Decode(&action); err != nil {
+			return fmt.Errorf("owned before-pair control failed: %w", err)
+		}
+		if action != "continue" {
+			return fmt.Errorf("unexpected owned before-pair action")
+		}
+		return ctx.Err()
 	}
-	err = runServe(cfg, installationServeDependencies{decorateInstallationRepository: decorator, observeCredential: observe})
+	err = runServe(cfg, installationServeDependencies{beforeInstallationDelegationWriter: observeRIDWriterArrivals(beforeWriter), observeCredential: observe})
 	require.NoError(t, observationError())
 	if err != nil {
 		observability.NewSlogger(os.Stderr).Error("kaname exited with error", "err", err)
 		t.Error("actual complete startup returned failure; structured private result retained")
 	}
-}
-
-// Одно встраивание репозитория теряет этот необязательный первичный порт. Передаём его
-// настоящему репозиторию; чтение и первичный результат не подменяются.
-type rid06FullStartupRepo struct{ *ridBoundaryRepo }
-
-func (r *rid06FullStartupRepo) ReaderFromPrimary(ctx context.Context) (kanamerepo.Reader, error) {
-	p, ok := r.Repository.(interface {
-		ReaderFromPrimary(context.Context) (kanamerepo.Reader, error)
-	})
-	if !ok {
-		return nil, fmt.Errorf("actual repository lacks primary reader")
-	}
-	return p.ReaderFromPrimary(ctx)
 }
 
 // Независимое PRIMARY-чтение только наблюдает уже committed Operation. Соединение

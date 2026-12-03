@@ -150,13 +150,15 @@ func loadTriggers(ctx context.Context, t *testing.T, pool *pgxpool.Pool, schema 
 	return out
 }
 
-// loadColumns читает состав колонок каждой таблицы схемы.
+// loadColumns читает в том числе системные поля, доступные в OLD и NEW.
 func loadColumns(ctx context.Context, t *testing.T, pool *pgxpool.Pool, schema string) map[string]map[string]bool {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
-		SELECT table_name, column_name
-		  FROM information_schema.columns
-		 WHERE table_schema = $1`, schema)
+		SELECT c.relname, a.attname
+		  FROM pg_catalog.pg_attribute a
+		  JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+		  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		 WHERE n.nspname = $1 AND NOT a.attisdropped`, schema)
 	require.NoError(t, err)
 	defer rows.Close()
 

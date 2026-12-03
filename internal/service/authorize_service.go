@@ -35,6 +35,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -149,11 +150,8 @@ type Authorizer interface {
 
 type AuthorizeService struct {
 	relations Authorizer
-	// clusterAdmin — flat cluster-admin super-gate (explicit RBAC model). When
-	// wired, Check/CheckRelation short-circuit to ALLOW for a subject holding
-	// cluster:cluster_root#system_admin BEFORE the per-object FGA resolve.
-	// Optional / nil-safe: an unwired checker never short-circuits (the
-	// ordinary FGA path is the sole decision — backward-compatible).
+	// clusterAdmin checks the flat cluster:cluster_root#system_admin relation
+	// after an object-level denial or on a structural or unscoped fallback.
 	clusterAdmin authzguard.RelationChecker
 	// admission — допуск субъекта к решению (kaname#456, Р4а): та же дверь, что
 	// отвечает о праве; своего чтения отметки у службы нет. nil — дверь без
@@ -167,8 +165,9 @@ type AuthorizeService struct {
 	sessions SessionRecords
 	// catalog — каталог модулей из живых строк: из него вопрос без отношения
 	// берёт глагол типа объекта (`moduleVerbRelation`, kaname#994, kaname#995).
-	// nil — каталога нет, и такой вопрос получает отказ.
-	catalog catalog.Source
+	// nil — глагольное отношение вывести неоткуда.
+	catalog                 catalog.Source
+	permissionActionAliases map[string]ListSubjectsActionTarget
 	// now — часы службы: «сейчас» условий и живости записи сессии.
 	now func() time.Time
 }
@@ -207,6 +206,11 @@ type AuthorizeServiceConfig struct {
 	// глаголом типа (`moduleVerbRelation`); nil — такой вопрос получает отказ, а
 	// не ярус.
 	Catalog catalog.Source
+	// ListSubjectsAliases provides the declared permission actions whose resource
+	// spelling differs from the catalog key, for ListSubjects and action-only
+	// checks. The service copies the table and checks each target against the
+	// request's live catalog.
+	ListSubjectsAliases map[string]ListSubjectsActionTarget
 	// Now — часы службы; nil — часы процесса.
 	Now func() time.Time
 }
@@ -219,12 +223,13 @@ func NewAuthorizeService(cfg AuthorizeServiceConfig) *AuthorizeService {
 		now = time.Now
 	}
 	return &AuthorizeService{
-		relations:    cfg.Relations,
-		clusterAdmin: cfg.ClusterAdminChecker,
-		admission:    adm,
-		sessions:     cfg.SessionRecords,
-		catalog:      cfg.Catalog,
-		now:          now,
+		relations:               cfg.Relations,
+		clusterAdmin:            cfg.ClusterAdminChecker,
+		admission:               adm,
+		sessions:                cfg.SessionRecords,
+		catalog:                 cfg.Catalog,
+		permissionActionAliases: maps.Clone(cfg.ListSubjectsAliases),
+		now:                     now,
 	}
 }
 
@@ -415,7 +420,7 @@ func (s *AuthorizeService) checkInPass(ctx context.Context, req CheckRequest, ca
 	now := s.now().UTC().Truncate(time.Second)
 	result = &CheckResult{CheckedAt: now}
 
-	p := planCheck(ctx, req, now, s.catalogFacts(ctx))
+	p := s.planCheck(ctx, req, now, s.catalogFacts(ctx))
 	if p.invalid != nil {
 		return result, p.invalid
 	}
@@ -427,20 +432,16 @@ func (s *AuthorizeService) checkInPass(ctx context.Context, req CheckRequest, ca
 		result.DenyReasons = []string{DenyReasonEmailNotVerified}
 		return result, nil
 	}
-	if p.superGateDecides {
-		// Вопроса об объекте нет — спросить форму «наугад» значило бы получить
-		// честное «нет» о том, чего не спрашивали. Но решение принято, и оно
-		// обязано попасть в знаменатель: надзор администратора облака —
-		// авторитет на всём, и платит за него только отказ.
-		admin, aerr := s.isClusterAdmin(ctx, caMemo, p.subject)
-		if aerr != nil {
-			// Вопрос остался без ответа. Отказом это не является: вернуть здесь
-			// отказ значило бы объявить вердикт, которого никто не выносил.
-			return result, superGateUnavailable(aerr)
-		}
-		if admin {
-			result.Allowed = true
-			return result, nil
+	if p.denyReason != "" {
+		if p.superGateDecides {
+			admin, aerr := s.isClusterAdmin(ctx, caMemo, p.subject)
+			if aerr != nil {
+				return result, superGateUnavailable(aerr)
+			}
+			if admin {
+				result.Allowed = true
+				return result, nil
+			}
 		}
 		result.DenyReasons = pathDenyReasons(p.subject, func() string { return p.denyReason })
 		return result, nil
@@ -485,7 +486,7 @@ type checkPlan struct {
 	// superGateDecides — вопроса к форме нет (отношение не разрешается либо объект
 	// не адресуем), и решение принимает надзор администратора облака.
 	superGateDecides bool
-	// denyReason — текст отказа, когда надзор права не даёт.
+	// denyReason — причина отказа, когда запрос не дошёл до пообъектной проверки.
 	denyReason string
 }
 
@@ -496,7 +497,7 @@ type checkPlan struct {
 // описывала бы состояние, которого не было ни в один момент.
 //
 // Каталог — параметром по той же причине: у партии он ОДИН на весь проход.
-func planCheck(ctx context.Context, req CheckRequest, now time.Time, facts *catalog.Facts) checkPlan {
+func (s *AuthorizeService) planCheck(ctx context.Context, req CheckRequest, now time.Time, facts *catalog.Facts) checkPlan {
 	p := checkPlan{subject: req.Subject, action: req.Action}
 
 	// Input validation.
@@ -529,13 +530,12 @@ func planCheck(ctx context.Context, req CheckRequest, now time.Time, facts *cata
 	// «да» на вопрос о `list` (kaname#995). Глагола в каталоге нет — отказ.
 	relation := strings.TrimSpace(req.RequiredRelation)
 	if relation == "" {
-		relation = moduleVerbRelation(facts, req.Action, req.Resource.Type)
+		relation = s.moduleVerbRelation(facts, req.Action, req.Resource.Type)
 	}
 	if relation == "" {
-		// Cluster-admin fallback: even an unresolvable relation is allowed for a
-		// cluster-admin (the flat super-gate is authority on everything). Checked on
-		// the deny path only — the common allow case never pays this round-trip.
-		p.superGateDecides = true
+		// Unresolved actions on live nonstructural types are denied here.
+		// Scope anchors and types outside the catalog retain the fallback.
+		p.superGateDecides = facts == nil || domain.IsScopeAnchorKind(req.Resource.Type) || !facts.HasResourceType(req.Resource.Type)
 		p.denyReason = fmt.Sprintf("action %q does not resolve to a known relation", req.Action)
 		return p
 	}
@@ -643,11 +643,11 @@ func (s *AuthorizeService) formatDenyReason(ctx context.Context, subject, relati
 // нет»: записи о выдаче неподтверждённому, существующие у него, спросившему о
 // нём наружу не называются.
 func (s *AuthorizeService) NeutralDenyReasons(ctx context.Context, req CheckRequest) []string {
-	p := planCheck(ctx, req, s.now().UTC(), s.catalogFacts(ctx))
+	p := s.planCheck(ctx, req, s.now().UTC(), s.catalogFacts(ctx))
 	if p.invalid != nil {
 		return []string{p.invalid.Error()}
 	}
-	if p.superGateDecides {
+	if p.denyReason != "" {
 		return []string{p.denyReason}
 	}
 	return []string{denyReasonText(p.subject, p.relation, p.object, p.action, nil)}
@@ -927,7 +927,7 @@ func (s *AuthorizeService) BatchCheck(ctx context.Context, reqs []CheckRequest) 
 	// Каталожный факт — один снимок на проход, как и часы.
 	facts := s.catalogFacts(ctx)
 	for i, req := range reqs {
-		p := planCheck(ctx, req, now, facts)
+		p := s.planCheck(ctx, req, now, facts)
 		plans[i] = p
 		if p.invalid != nil {
 			// Genuine per-item validation failure (e.g. "Illegal argument …",
@@ -947,6 +947,10 @@ func (s *AuthorizeService) BatchCheck(ctx context.Context, reqs []CheckRequest) 
 		}
 		if d {
 			out[i] = &CheckResult{Allowed: false, DenyReasons: []string{DenyReasonEmailNotVerified}, CheckedAt: now}
+			continue
+		}
+		if p.denyReason != "" && !p.superGateDecides {
+			out[i] = &CheckResult{DenyReasons: pathDenyReasons(p.subject, func() string { return p.denyReason }), CheckedAt: now}
 			continue
 		}
 		// Доводы — ДО ключа прогона: ключ несёт условный контекст, и пункт с
@@ -1257,7 +1261,7 @@ type ListSubjectsResult struct {
 	NextPageToken string
 }
 
-// ListSubjects — inverse of ListObjects.
+// ListSubjects — subjects holding the named action on this resource.
 func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsRequest) (_ *ListSubjectsResult, err error) {
 	if grantcapability.IsInternalObjectType(req.ResourceType) {
 		return nil, fmt.Errorf("Illegal argument resource.type %q", req.ResourceType)
@@ -1268,7 +1272,7 @@ func (s *AuthorizeService) ListSubjects(ctx context.Context, req ListSubjectsReq
 	if req.PageSize > 1000 {
 		return nil, fmt.Errorf("Illegal argument page_size %d > 1000", req.PageSize)
 	}
-	relation := listSubjectsRelation(s.catalogFacts(ctx), req.Action, req.ResourceType)
+	relation := s.listSubjectsRelation(s.catalogFacts(ctx), req.Action, req.ResourceType)
 	if relation == "" {
 		return nil, fmt.Errorf("Illegal argument action %q", req.Action)
 	}
@@ -1331,97 +1335,6 @@ func (s *AuthorizeService) ExpandRelations(ctx context.Context, req ExpandReques
 		Relation: req.Relation,
 		Tree:     &authztypes.ExpandTree{Leaves: subjects},
 	}, nil
-}
-
-// listSubjectsRelation — отношение, которым `ListSubjects` отвечает на «кто может
-// <действие> над объектом».
-//
-// Удаление спрашивается глаголом типа из каталога модуля — тем же
-// `moduleVerbRelation`, которым `Check` разрешает действие без отношения: глагол
-// удаления больше не выводит яруса (kaname#1035, Р1), и ярусный ответ на «кто
-// может удалить X» терял бы держателя одного удаления, которого `Check(delete)`
-// пропускает, — два ответа на один вопрос разошлись бы (ESC-06 а). Тип, не
-// объявивший удаления, ответа не получает: пустая строка, вызывающий отвечает
-// «вход не назван», как на неизвестный глагол.
-//
-// Прочие глаголы — по-прежнему ярусом (`resolveActionToRelation`): из них ярус
-// выводится, и держатель глагола держит и ярус.
-func listSubjectsRelation(facts *catalog.Facts, action, objectType string) string {
-	if cut := strings.LastIndexByte(action, '.'); cut >= 0 && domain.NormalizeVerb(action[cut+1:]) == "delete" {
-		return moduleVerbRelation(facts, action, objectType)
-	}
-	return resolveActionToRelation(action)
-}
-
-// resolveActionToRelation — `<domain>.<resource>.<verb>` → ярус модели:
-// get/list → viewer, create/update → editor; доменные действия — по таблице ниже
-// либо самим глаголом (`compute.instances.ssh` → `ssh`).
-//
-// Удаления здесь нет: его ярус не выводится (kaname#1035), и `ListSubjects`
-// спрашивает удаление глаголом типа (`listSubjectsRelation`).
-//
-// Читатель у него один — `ListSubjects`. Вопрос `Check` без отношения ярусом
-// больше не разрешается: он берёт глагол типа из каталога модуля
-// (`moduleVerbRelation`, kaname#995).
-func resolveActionToRelation(action string) string {
-	parts := strings.Split(action, ".")
-	if len(parts) < 2 {
-		return ""
-	}
-	// Lower-case the verb: action strings carry the RPC method name with its
-	// first letter lowered but inner camelCase preserved (Get→get,
-	// ListByScope→listByScope, AddCidrBlocks→addCidrBlocks). The case
-	// labels below are all lower-case, so without this fold a multi-word verb
-	// like "listByScope" would miss every case and fall through to the
-	// unknown→deny branch — which regressed legitimate non-CRUD reads/mutations
-	// (e.g. AccessBindingService.ListByScope → 403). Folding here keeps the
-	// fail-closed posture for genuinely-unknown verbs while correctly mapping
-	// the known multi-word ones.
-	verb := strings.ToLower(parts[len(parts)-1])
-	switch verb {
-	case "get", "list":
-		return "viewer"
-	case "create", "update":
-		return "editor"
-	// Action verbs that are semantically editor-level mutations but are not
-	// the canonical CRUD verbs. Mapping them to a real model relation avoids
-	// an FGA 400 (unknown relation) on the Check.
-	case "invite", "move", "start", "stop", "restart",
-		"addmember", "removemember", "addmembers", "removemembers",
-		"attachdisk", "detachdisk", "attachnetworkinterface",
-		"detachnetworkinterface", "attachfilesystem", "detachfilesystem",
-		"addlistener", "removelistener",
-		"attachtargetgroup", "detachtargetgroup", "enablezones",
-		"disablezones", "addtargets", "removetargets",
-		"updaterule",
-		"updaterules", "addcidrblocks", "removecidrblocks",
-		// SAKey credential-mutation verbs — issuing/revoking a Service Account
-		// OAuth key (SAKeyService.Issue/Revoke). Catalog gates these at editor;
-		// the verb-fallback must agree so an action-only (no required_relation)
-		// Check doesn't unknown→deny them (regressed SAKeyService.Issue → 403).
-		"issue", "revoke":
-		return "editor"
-	case "listaccessbindings", "listoperations", "gettargetstates",
-		"getserialportoutput", "getlatestbyfamily", "getbyvalue",
-		"listbysubnet", "listsubnets", "listsecuritygroups",
-		"listroutetables", "listmembers", "listsnapshotschedules",
-		"listusedaddresses", "listbyscope", "listbysubject", "batchcheck",
-		"check", "expandrelations", "listsubjects", "evaluate":
-		return "viewer"
-	}
-	// Domain-specific known model relations pass through verbatim
-	// (e.g. compute.instances.ssh → ssh, compute.instances.console → console).
-	switch verb {
-	case "ssh", "console", "admin", "editor", "viewer":
-		return verb
-	}
-	// Unknown verb — fail-closed. Defaulting to "viewer" is over-permissive: a
-	// read-only subject already holds `viewer`, so a typo'd or unrecognised
-	// MUTATING verb would be wrongly ALLOWED. Returning "" signals the caller
-	// to deny explicitly (Check: empty relation → deny; ListObjects/ListSubjects:
-	// empty relation → InvalidArgument). New verbs must be added to a mapping
-	// above before they can authorize.
-	return ""
 }
 
 // pathDenyReasons — причины отказа «пути нет».

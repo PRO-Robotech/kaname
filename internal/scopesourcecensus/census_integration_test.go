@@ -139,7 +139,11 @@ func runCensus(t *testing.T, dsn string, env ...string) censusRun {
 				"создано» на стороне пробы.\n%s", err, errb.String())
 		}
 	}
-	return censusRun{code: code, stdout: out.String(), stderr: errb.String()}
+	result := censusRun{code: code, stdout: out.String(), stderr: errb.String()}
+	if dsn != "" && strings.Contains(result.all(), dsn) {
+		t.Fatal("прибор напечатал строку подключения к базе")
+	}
+	return result
 }
 
 func asExitError(err error, target **exec.ExitError) bool {
@@ -301,15 +305,24 @@ func TestR7_4_01_CensusRefusesWhenThereIsNothingToRead(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration")
 	}
-	_, _, dsn := openDB(t)
+	ctx, conn, dsn := openDB(t)
+	// Миграции создают начальные факты. Убираем их только в отдельной базе
+	// этой пробы, сохраняя реальную схему и все обработчики удаления.
+	if _, err := conn.Exec(ctx, `DELETE FROM kaname.relation_fact`); err != nil {
+		t.Fatalf("очистка журнала в отдельной базе пробы: %v", err)
+	}
+	var facts int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM kaname.relation_fact`).Scan(&facts); err != nil || facts != 0 {
+		t.Fatalf("пустой вход переписи не подготовлен: фактов %d, ошибка %v", facts, err)
+	}
 	run := runCensus(t, dsn)
 	if run.code != 3 {
 		t.Fatalf("на пустой базе прибор вернул %d, а обязан 3 («условие не создано»).\n"+
 			"«Расхождений нет» здесь означало бы «ничего не прочитано».\n%s",
 			run.code, run.all())
 	}
-	if !strings.Contains(run.all(), "УСЛОВИЕ НЕ СОЗДАНО") {
-		t.Errorf("прибор не назвал третий исход словами:\n%s", run.all())
+	if !strings.Contains(run.all(), "УСЛОВИЕ НЕ СОЗДАНО") || !strings.Contains(run.all(), "читать нечего (фактов 0,") {
+		t.Errorf("прибор не связал третий исход с пустым журналом:\n%s", run.all())
 	}
 }
 

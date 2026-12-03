@@ -1267,6 +1267,13 @@ CASES.append(Case(
 # производителю, а не ослабляется.
 # ---------------------------------------------------------------------------
 
+_authz_first_project = assert_op_success(auth="jwtAccountAdminA", op_var="authzFirstProjectOpId",
+                                        retry_unapplied_to="create-nonempty-host-project")
+_authz_first_project.test_script += [
+    "if (!(j.done === true && j.response && !j.error)) return;",
+    *save_from_response("j.response.id", "authzFirstProjectId"),
+]
+
 CASES.append(Case(
     id="IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST",
     title="Delete a NON-EMPTY project as a principal without v_delete → 403|404 (never a 200 envelope); as anonymous → 401",
@@ -1283,15 +1290,16 @@ CASES.append(Case(
                 "description": "newman non-empty delete authz-first host",
             },
             auth="jwtAccountAdminA",
+            pre_script=["pm.environment.unset('authzFirstProjectOpId');",
+                        "pm.environment.unset('authzFirstProjectId');"],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.projectId", "authzFirstProjectId"),
+                *save_from_response("j.id", "authzFirstProjectOpId"),
             ],
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
+        _authz_first_project,
         retry_until_authorized(Step(
             name="get-nonempty-host-project",
             method="GET",

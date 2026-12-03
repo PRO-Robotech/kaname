@@ -74,6 +74,26 @@ func maskContains(mask []string, field string) bool {
 	return false
 }
 
+// ImplicitMetadataUpdateMask selects only fields supplied by the caller for
+// the prepared metadata writer. An empty, non-nil mask requests a readback
+// under the same authority check.
+func ImplicitMetadataUpdateMask(name, description, labels, accessLabels bool) []string {
+	mask := make([]string, 0, 4)
+	if name {
+		mask = append(mask, "name")
+	}
+	if description {
+		mask = append(mask, "description")
+	}
+	if labels {
+		mask = append(mask, "labels")
+	}
+	if accessLabels {
+		mask = append(mask, "access_labels")
+	}
+	return mask
+}
+
 // ResolveLabelsUpdate решает, нужно ли применить labels в Update, и возвращает
 // целевое значение метки.
 //

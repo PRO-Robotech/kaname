@@ -11,6 +11,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	clusterapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/cluster"
+	serviceaccountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/service_account"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
@@ -26,9 +27,10 @@ import (
 // publishedWriterGenerations выбирает неделимое поколение до входа в операцию.
 // Выбранные участники остаются неизменными до commit или rollback.
 type publishedWriterGenerations struct {
-	pool  *pgxpool.Pool
-	repo  *kanamepg.Repository
-	store *authzsnapshot.Store
+	pool     *pgxpool.Pool
+	rolePool *pgxpool.Pool
+	repo     *kanamepg.Repository
+	store    *authzsnapshot.Store
 
 	mu           sync.Mutex
 	current      *publishedWriterGeneration
@@ -36,20 +38,27 @@ type publishedWriterGenerations struct {
 }
 
 type publishedWriterGeneration struct {
-	snapshot  *authzsnapshot.Snapshot
-	contract  *kanamepg.FullWriterContract
-	repo      *kanamepg.Repository
-	bundle    *granteffect.Bundle
-	catalog   *kanamepg.CatalogWriteRepo
-	cluster   *kanamepg.ClusterAdminParticipant
-	invites   *kanamepg.InviteDecisions
-	policy    *publishedPolicyParticipants
-	metadata  *kanamepg.MetadataMutationWriters
-	state     *kanamepg.ServiceAccountStateWriters
-	crud      *kanamepg.CRUDWriters
-	admission *kanamepg.HumanAdmissionParticipant
-	groups    *reconcile.Reconciler
-	resource  *kanamepg.ResourceDecisionRunner
+	snapshot      *authzsnapshot.Snapshot
+	contract      *kanamepg.FullWriterContract
+	repo          *kanamepg.Repository
+	bundle        *granteffect.Bundle
+	catalog       *kanamepg.CatalogWriteRepo
+	cluster       *kanamepg.ClusterAdminParticipant
+	invites       *kanamepg.InviteDecisions
+	policy        *publishedPolicyParticipants
+	metadata      *kanamepg.MetadataMutationWriters
+	metadataPorts publishedMetadataPorts
+	groupCreation kaname.GroupCreationWriter
+	groupLabels   kaname.GroupAccessLabelsWriterFactory
+	roles         publishedRoleWriters
+	userLabels    kaname.UserAccessLabelsWriter
+	state         *kanamepg.ServiceAccountStateWriters
+	crud          *kanamepg.CRUDWriters
+	admission     *kanamepg.HumanAdmissionParticipant
+	groups        *reconcile.Reconciler
+	resource      *kanamepg.ResourceDecisionRunner
+
+	serviceAccountCreation serviceaccountapp.ServiceAccountCreateCommand
 }
 
 func newPublishedWriterGenerations(pool *pgxpool.Pool, repo *kanamepg.Repository, store *authzsnapshot.Store) *publishedWriterGenerations {
@@ -137,15 +146,56 @@ func (r *publishedWriterGenerations) generationFor(ctx context.Context, snapshot
 	if err != nil {
 		return nil, err
 	}
-	invites, err := kanamepg.NewInviteDecisionRunner(ctx, repo, publication.Bundle)
-	if err != nil {
-		return nil, err
-	}
 	policy, err := newPublishedPolicyParticipants(ctx, repo, publication.Bundle)
 	if err != nil {
 		return nil, err
 	}
 	metadata, err := kanamepg.NewMetadataMutationWriters(ctx, repo, publication.Bundle)
+	if err != nil {
+		return nil, err
+	}
+	var roles publishedRoleWriters = policy.writers
+	var roleWriters *kanamepg.RolePolicyWriters
+	var groupCreation kaname.GroupCreationWriter
+	var userLabels kaname.UserAccessLabelsWriter
+	var serviceAccountCreation serviceaccountapp.ServiceAccountCreateCommand
+	if r.rolePool != nil {
+		roleRepo := kanamepg.New(r.rolePool, nil)
+		roleContract, err := kanamepg.NewPublishedFullWriterContract(ctx, roleRepo, publication)
+		if err != nil {
+			return nil, err
+		}
+		roleRepo, err = roleRepo.WithFullWriterContract(roleContract)
+		if err != nil {
+			return nil, err
+		}
+		roleWriters, err = kanamepg.NewRolePolicyWriters(ctx, repo, roleRepo, publication.Bundle)
+		if err != nil {
+			return nil, err
+		}
+		groupCreation, err = roleWriters.InstalledGroupCreation(ctx)
+		if err != nil {
+			return nil, err
+		}
+		roles = roleWriters
+		userLabels, err = roleWriters.InstalledUserAccessLabels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		serviceAccountCreation, err = prepareFullServiceAccountCreation(ctx, repo, roleWriters)
+		if err != nil {
+			return nil, err
+		}
+	}
+	invites, err := kanamepg.NewFullInviteDecisionRunner(ctx, repo, publication.Bundle, roleWriters)
+	if err != nil {
+		return nil, err
+	}
+	metadataPorts, err := metadata.WithInstalledAccessLabels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	groupLabels, err := metadata.WithInstalledGroupAccessLabels(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +217,7 @@ func (r *publishedWriterGenerations) generationFor(ctx context.Context, snapshot
 	}
 	var resource *kanamepg.ResourceDecisionRunner
 	if r.resourceGate != nil {
-		resource, err = kanamepg.NewResourceDecisionRunner(ctx, repo, publication.Bundle, r.resourceGate)
+		resource, err = newFullResourceDecisionRunner(ctx, repo, publication.Bundle, r.resourceGate, roleWriters)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +228,8 @@ func (r *publishedWriterGenerations) generationFor(ctx context.Context, snapshot
 	generation := &publishedWriterGeneration{
 		snapshot: snapshot, contract: contract, repo: repo, bundle: publication.Bundle,
 		catalog: catalog, cluster: cluster, invites: invites, policy: policy,
-		metadata: metadata, state: state, crud: crud, admission: admission, groups: groups, resource: resource,
+		metadata: metadata, metadataPorts: metadataPorts, groupCreation: groupCreation, groupLabels: groupLabels, roles: roles, userLabels: userLabels,
+		serviceAccountCreation: serviceAccountCreation, state: state, crud: crud, admission: admission, groups: groups, resource: resource,
 	}
 	r.current = generation
 	return generation, nil

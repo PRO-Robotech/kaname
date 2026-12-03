@@ -87,7 +87,7 @@ func TestIntegration_RoleWithAModuleOwnerIsAlwaysClusterTier(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	t.Run("ограничение существует и ПРОВЕРЕНО", func(t *testing.T) {
 		var condef string
@@ -188,7 +188,7 @@ func TestIntegration_ModuleOwnerAtTenantTierIsUnrepresentableByName(t *testing.T
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	cases := []struct {
 		name       string

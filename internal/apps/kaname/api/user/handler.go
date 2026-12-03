@@ -17,6 +17,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	repouser "github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 )
 
@@ -24,18 +25,19 @@ import (
 type Handler struct {
 	iamv1.UnimplementedUserServiceServer
 
-	get     *GetUserUseCase
-	list    *ListUsersUseCase
-	update  *UpdateUserUseCase
-	delete  *DeleteUserUseCase
-	invite  *InviteUserUseCase
-	block   *BlockUserUseCase
-	unblock *UnblockUserUseCase
-	remove  *RemoveFromAccountUseCase
-	resend  *ResendInviteUseCase
-	listOp  *shared.ListOperationsUseCase
-	reset   *ResetSecondFactorUseCase
-	keys    *ResetAccessKeysUseCase
+	get           *GetUserUseCase
+	list          *ListUsersUseCase
+	update        *UpdateUserUseCase
+	delete        *DeleteUserUseCase
+	invite        *InviteUserUseCase
+	block         *BlockUserUseCase
+	unblock       *UnblockUserUseCase
+	signedUnblock *signedUserUnblockUseCase
+	remove        *RemoveFromAccountUseCase
+	resend        *ResendInviteUseCase
+	listOp        *shared.ListOperationsUseCase
+	reset         secondFactorResetExecutor
+	keys          *ResetAccessKeysUseCase
 }
 
 func NewHandler(g *GetUserUseCase, l *ListUsersUseCase, u *UpdateUserUseCase, d *DeleteUserUseCase,
@@ -53,11 +55,8 @@ func (h *Handler) WithResendInvite(uc *ResendInviteUseCase) *Handler {
 	return h
 }
 
-// WithResetSecondFactor — сброс второго фактора администратором облака (Ф12 Р10).
-// Отдельной провязкой, а не параметром построения: исполнитель несёт полоса
-// входа, которую корень собирает после служб (Ф12-37); вызов без провязки
-// отвечает `Unimplemented` — ровно как контракт, у которого нет исполнителя.
-func (h *Handler) WithResetSecondFactor(uc *ResetSecondFactorUseCase) *Handler {
+// WithResetSecondFactor устанавливает исполнитель для выбранного профиля запуска.
+func (h *Handler) WithResetSecondFactor(uc secondFactorResetExecutor) *Handler {
 	h.reset = uc
 	return h
 }
@@ -142,13 +141,26 @@ func (h *Handler) List(ctx context.Context, req *iamv1.ListUsersRequest) (*iamv1
 	return &iamv1.ListUsersResponse{Users: out, NextPageToken: next}, nil
 }
 
-// Update — публичный UpdateUser RPC. Тонкий transport: parse → use-case →
-// format. Request — flat-форма: единственное mutable-поле `labels` лежит на
-// верхнем уровне (паритет с UpdateRole/ServiceAccount/AccessBinding). labels-
-// валидация и update_mask discipline — в use-case. Async → Operation.
+// WithUserAccessLabelsWriter включает подписанную правку метаданных пользователя.
+// Без установленного писателя запросы этой композиции закрыты.
+func (h *Handler) WithUserAccessLabelsWriter(w kaname.UserAccessLabelsWriter) *Handler {
+	h.update.accessLabelsWriter = w
+	h.update.requireSignedMetadata = true
+	return h
+}
+
+// Update передаёт обе карты и маску в сценарий изменения пользователя.
 func (h *Handler) Update(ctx context.Context, req *iamv1.UpdateUserRequest) (*operationpb.Operation, error) {
+	if h.update == nil || h.update.accessLabelsWriter == nil {
+		if err := shared.RejectAccessLabelsWrite(req.GetAccessLabels(), req.GetUpdateMask().GetPaths()); err != nil {
+			return nil, err
+		}
+	}
 	in := UpdateUserInput{
 		ID: domain.UserID(req.GetUserId()),
+	}
+	if len(req.GetAccessLabels()) > 0 {
+		in.AccessLabels = labelsFromProto(req.GetAccessLabels())
 	}
 	if labels := req.GetLabels(); labels != nil {
 		in.Labels = labelsFromProto(labels)
@@ -183,6 +195,13 @@ func (h *Handler) Block(ctx context.Context, req *iamv1.BlockUserRequest) (*oper
 
 // Unblock — участие разрешается снова.
 func (h *Handler) Unblock(ctx context.Context, req *iamv1.UnblockUserRequest) (*operationpb.Operation, error) {
+	if h.signedUnblock != nil || h.unblock == nil {
+		op, err := h.signedUnblock.execute(ctx, domain.UserID(req.GetUserId()))
+		if err != nil {
+			return nil, err
+		}
+		return shared.OperationToProto(op), nil
+	}
 	op, err := h.unblock.Execute(ctx, domain.UserID(req.GetUserId()))
 	if err != nil {
 		return nil, err
@@ -190,11 +209,7 @@ func (h *Handler) Unblock(ctx context.Context, req *iamv1.UnblockUserRequest) (*
 	return shared.OperationToProto(op), nil
 }
 
-// ResetSecondFactor — сброс второго фактора администратором облака (Ф12-30). Исполнителя
-// провязывает корень вместе с полосой входа на каждом старте; непровязанный
-// обработчик (только сборка мимо корня) отвечает как контракт без исполнителя,
-// а не паникой. Прежде так отвечала посадка внешнего поставщика; её больше нет
-// (kaname#363).
+// ResetSecondFactor — сброс второго фактора администратором облака (Ф12-30).
 func (h *Handler) ResetSecondFactor(ctx context.Context, req *iamv1.ResetSecondFactorRequest) (*operationpb.Operation, error) {
 	if h.reset == nil {
 		return nil, status.Error(codes.Unimplemented, "second factor reset is not wired")

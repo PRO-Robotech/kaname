@@ -125,7 +125,7 @@ func TestIntegration_ProducedChannelWithoutAConsumerIsFound(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	named, files, _ := notifyChannelNamesInProdGo(t)
 	require.NotZero(t, files, "дерево не прочитано — вердикт был бы сказан ни о чём")

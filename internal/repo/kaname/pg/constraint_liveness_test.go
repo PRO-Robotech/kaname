@@ -205,8 +205,8 @@ func TestRefusalTextNeverNamesARetiredConstraint(t *testing.T) {
 			len(mapped.unclassified), strings.Join(mapped.unclassified, "\n  "))
 	}
 	if len(schema.unrecognizedRaise) > 0 {
-		t.Errorf("ПРЕДПОСЫЛКА чтения схемы нарушена: у функций %s слот CONSTRAINT = несёт не "+
-			"литерал — поднимаемое имя каталогом не читается, и его живость не судится",
+		t.Errorf("ПРЕДПОСЫЛКА чтения схемы нарушена: у функций %s происхождение имени в RAISE USING "+
+			"CONSTRAINT не распознано — живость имени не судится",
 			strings.Join(schema.unrecognizedRaise, ", "))
 	}
 	if len(dead) > 0 {

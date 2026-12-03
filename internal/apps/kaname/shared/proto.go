@@ -45,3 +45,14 @@ func TimestampProto(t time.Time) *timestamppb.Timestamp {
 func OperationToProto(op *operations.Operation) *operationpb.Operation {
 	return operationspb.ToProto(op)
 }
+
+// InlineOperationToProto формирует непосредственный ответ выдачи удостоверения.
+func InlineOperationToProto(op *operations.Operation) *operationpb.Operation {
+	out := OperationToProto(op)
+	// RunSync хранит в op.Error отдельную копию статуса. У терминального
+	// ответа должен быть тот же текст, что и у записи через MarkError.
+	if failure, ok := out.GetResult().(*operationpb.Operation_Error); ok && out.GetDone() {
+		failure.Error = terminalRefusalStatus(failure.Error)
+	}
+	return out
+}

@@ -20,18 +20,25 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
+	"gopkg.in/yaml.v3"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
+	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/servicemanifest"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogstate"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -53,7 +60,7 @@ func fullStartupSeedPerson(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 	return user, account
 }
 
-func fullStartupRuntimePool(t *testing.T, ctx context.Context, owner *pgxpool.Pool) *pgxpool.Pool {
+func fullStartupRestrictedLogin(t *testing.T, ctx context.Context, owner *pgxpool.Pool) (string, string) {
 	t.Helper()
 	login, password := "full_startup_"+ids.NewID("rol"), ids.NewID("pwd")
 	quoted := pgx.Identifier{login}.Sanitize()
@@ -65,7 +72,13 @@ func fullStartupRuntimePool(t *testing.T, ctx context.Context, owner *pgxpool.Po
 		_, _ = owner.Exec(cleanup, "DROP OWNED BY "+quoted)
 		_, _ = owner.Exec(cleanup, "DROP ROLE "+quoted)
 	})
-	_, err = owner.Exec(ctx, `SELECT kaname.authority_protocol_grant_runtime($1::regrole)`, login)
+	return login, password
+}
+
+func fullStartupRuntimePool(t *testing.T, ctx context.Context, owner *pgxpool.Pool) *pgxpool.Pool {
+	t.Helper()
+	login, password := fullStartupRestrictedLogin(t, ctx, owner)
+	_, err := owner.Exec(ctx, `SELECT kaname.authority_protocol_grant_runtime($1::regrole)`, login)
 	require.NoError(t, err)
 	cfg := owner.Config()
 	cfg.ConnConfig.User, cfg.ConnConfig.Password, cfg.AfterConnect = login, password, nil
@@ -124,6 +137,119 @@ func TestFullStartupStagedCompatibilityAndUnactivatedFullRefusal(t *testing.T) {
 	require.Nil(t, profile)
 }
 
+func TestFullStartupWarmRefusedEditionsKeepInstalledCatalog(t *testing.T) {
+	ctx, owner, _, logger := bootRolesOnLiveBase(t)
+	runtime := fullStartupRuntimePool(t, ctx, owner)
+	base := ridLifecycleDelivery(t, false).First
+	installedBytes, err := publicreadfixture.WithRevision(base, 5)
+	require.NoError(t, err)
+	installed, err := manifest.Load(installedBytes)
+	require.NoError(t, err)
+	delivered := []*manifest.Manifest{installed}
+	require.True(t, hasInstallationDelegations(delivered))
+
+	applier := modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(owner))
+	census, err := applier.ApplyAll(ctx, delivered)
+	require.NoError(t, err)
+	require.Equal(t, delivered, census.AppliedManifests)
+	model, err := prepareComposedModel(logger, delivered)
+	require.NoError(t, err)
+	reader := kanamepg.NewCatalogRepo(runtime)
+	halves, err := reader.ReadCatalogHalves(ctx)
+	require.NoError(t, err)
+	bundle, err := granteffect.NewBundle(ctx, model.text, halves, granteffect.ProjectorVersion, model.report.KeyTerms...)
+	require.NoError(t, err)
+	edition := kaname.AuthorityModuleEdition{Module: installed.Module, Revision: 5, Digest: installed.Digest()}
+	privileged := kanamepg.New(owner, nil)
+	require.NoError(t, privileged.StageFullAuthorityBundle(ctx, bundle, edition))
+	require.NoError(t, privileged.ActivateFullAuthorityBundle(ctx, bundle, edition))
+	before := catalogstate.Fingerprint(t, ctx, runtime)
+	var installedWrites []string
+	for _, row := range halves.Live.Resources {
+		if row.Module == installed.Module && row.Resource == "registries" {
+			installedWrites = row.Writes
+		}
+	}
+	require.NotEmpty(t, installedWrites)
+
+	// Change only the catalog write descriptor. The composed model and parity
+	// keys still match, so only the edition can suppress this row change.
+	var changed map[string]any
+	require.NoError(t, yaml.Unmarshal(base, &changed))
+	var removed bool
+	for _, resource := range changed["resources"].([]any) {
+		row := resource.(map[string]any)
+		if row["name"] == "registries" {
+			require.NotEmpty(t, row["writes"])
+			delete(row, "writes")
+			removed = true
+		}
+	}
+	require.True(t, removed)
+	changedBytes, err := yaml.Marshal(changed)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name     string
+		revision int64
+		outcome  modulecatalog.RevisionOutcome
+	}{
+		{"stale", 3, modulecatalog.RevisionStale},
+		{"same revision conflict", 5, modulecatalog.RevisionConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := publicreadfixture.WithRevision(changedBytes, tc.revision)
+			require.NoError(t, err)
+			cfg := config.Config{AuthorityProtocol: config.AuthorityProtocolConfig{Participation: "participant", FullSemantics: true}}
+			cfg.Manifests.Dir = filepath.Join(t.TempDir(), "delivery")
+			cfg.Manifests.Required = true
+			_, err = (installruntime.RIDDeliveryFixture{First: raw}).Write(cfg.Manifests.Dir, false)
+			require.NoError(t, err)
+
+			startup, profile, err := prepareFullStartupMode(ctx, cfg, runtime, logger, true)
+			require.NoError(t, err, "refused editions must use the ordinary FULL startup")
+			require.NotNil(t, profile)
+			require.Nil(t, profile.initialDelivery)
+			require.Equal(t, bundle.Identity(), profile.bundle.Identity())
+			require.Equal(t, model.text, profile.model.text)
+			require.Len(t, profile.documents, 1)
+			require.Equal(t, raw, profile.documents[0].Bytes)
+			require.True(t, hasInstallationDelegations(profile.manifests))
+			mounted, err := modulecatalog.RowsOf(profile.manifests[0])
+			require.NoError(t, err)
+			var found bool
+			for _, row := range mounted.Resources {
+				if row.Resource == "registries" {
+					require.Empty(t, row.Writes)
+					found = true
+				}
+			}
+			require.True(t, found)
+
+			// Use the ordinary startup's FULL context and runtime LOGIN. A
+			// refused edition reaches neither role application nor seed.
+			applier := modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(runtime))
+			applied, refused, err := applyDeliveredManifests(startup, logger, applier, profile.manifests)
+			require.NoError(t, err)
+			require.Empty(t, applied)
+			require.Len(t, refused, 1)
+			require.Equal(t, installed.Module, refused[0].Module)
+			require.Equal(t, tc.outcome, refused[0].Outcome)
+			require.Equal(t, &modulecatalog.Edition{Revision: 5, Digest: installed.Digest()}, refused[0].Previous)
+			require.NoError(t, assertModelAgreesWithCatalog(logger, refused, profile.model.report))
+			require.Equal(t, before, catalogstate.Fingerprint(t, ctx, runtime))
+			after, err := reader.ReadCatalogHalves(ctx)
+			require.NoError(t, err)
+			actual, err := catalog.CanonicalJSON(after)
+			require.NoError(t, err)
+			require.Equal(t, bundle.CanonicalCatalog(), actual)
+			current, err := reader.ReadAppliedEdition(ctx, installed.Module)
+			require.NoError(t, err)
+			require.Equal(t, refused[0].Previous, current)
+		})
+	}
+}
+
 func fullStartupAwait(t *testing.T, ctx context.Context, ops operations.Repo, id string) *operations.Operation {
 	t.Helper()
 	var done *operations.Operation
@@ -171,6 +297,12 @@ func TestFullStartupProductionCompositionGrantsOnlyWithSeparateCreate(t *testing
 	seedWriter, err := kanamepg.New(ownerPool, nil).Writer(ctx)
 	require.NoError(t, err)
 	defer func() { _ = seedWriter.Rollback(ctx) }()
+	// Тот же структурный источник владельца и кластера, что у Account.Create.
+	// FULL Role.Create сверяет эти факты с уже сохранённой строкой аккаунта.
+	require.NoError(t, seedWriter.EmitFGARelationWrite(ctx, []service.RelationTuple{
+		{User: "user:" + ownerID, Relation: "owner", Object: "account:" + accountID},
+		{User: "cluster:" + domain.ClusterSingletonID, Relation: "cluster", Object: "account:" + accountID},
+	}))
 	project, err := seedWriter.ProjectsW().Insert(ctx, domain.Project{
 		ID: domain.ProjectID(ids.NewID(domain.PrefixProject)), AccountID: domain.AccountID(accountID),
 		Name: domain.ProjectName("startup-metadata-project"), Labels: domain.Labels{},
@@ -226,7 +358,7 @@ func TestFullStartupProductionCompositionGrantsOnlyWithSeparateCreate(t *testing
 	refusedProvider, err := interactiveClientProvider(missingHasher, kanamepg.NewOAuthCeremonyRepo(runtime))
 	require.ErrorContains(t, err, "password_hasher")
 	require.Nil(t, refusedProvider, "без объявления класса нет permissive executor fallback")
-	svcs := buildServices(runtime, nil, ops, profile.primary, profile.primary, catalog.Fixed{F: facts},
+	svcs := buildServices(runtime, nil, ops, profile.primary, profile.primary, catalog.Fixed{F: facts}, nil,
 		kanamepg.NewCatalogRepo(runtime), metrics.NewRegistry(), cfg, testModuleRoster(), nil, logger, model.plans)
 	participants, err := wireFullStartupServices(ctx, profile, profile.primary, svcs, runtime)
 	require.NoError(t, err)

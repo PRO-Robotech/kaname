@@ -23,20 +23,8 @@
 # и не может его дать), без неё — пропуск с прямо названной третьей категорией.
 # Там, где helm есть, пробы идут всегда: на машине разработчика гейт живой.
 #
-# ПРОИЗВОДИТЕЛЯ В КОНВЕЙЕРЕ ЭТОГО РЕПОЗИТОРИЯ У НЕГО СЕГОДНЯ НЕТ, и это сказано
-# прямо. Здесь стояло «helm пришпилен ровно к одной job конвейера (`helm` в
-# .github/workflows/ci.yaml)», а провязку якобы держал гейт класса
-# `internal/repohygiene/artifactgates/renderguard_test.go`. Перемерено: файла
-# конвейера с таким именем нет (он `ci.yml`), job `helm` в нём ноль, а каталога
-# `internal/repohygiene` в этом репозитории нет вовсе — он остался в дереве
-# платформы. Больше того, `ci.yml` объявляет отказ от установки helm решением.
-# Следствие, которое надо знать: рендер чарта в конвейере НЕ проверяется, и
-# единственный его читатель — тот, кто позовёт эту полосу рукой.
-#
-# Предикаты (перемеряй ими, а не памятью):
-#   ls .github/workflows/
-#   grep -cE '^  helm:' .github/workflows/ci.yml
-#   ls internal/repohygiene
+# `chart.yml` вызывает этот скрипт напрямую. Задание standalone в `ci.yml`
+# вызывает его через `make helm-render-guard` в самостоятельном клоне.
 #
 # Использование: deploy/render-guard.sh   (либо `make helm-render-guard` из корня)
 set -euo pipefail
@@ -60,6 +48,6 @@ echo "render-guard: helm $("$HELM_BIN" version --short 2>/dev/null || echo '?') 
 # `go test` не знает, и кеш вернул бы вердикт о чужом дереве.
 cd "$MODULE_DIR"
 HELM_RENDER_GUARD_LANE=1 go test ./deploy/ -count=1 -v \
-	-run 'TestProdProfile_Rendered|TestConfigBridge_CoversEveryKeyTheChartRenders|TestBridgeCoverageCensusCanFail|TestRenderedInputRefusesAnEmptyRender|TestRenderedFilesAreMountableCanFail|TestRenderedSecretStandInsCanFail|TestRenderedVerdictNamesEveryRefusal|TestModuleManifests_'
+	-run 'TestProdProfile_Rendered|TestConfigBridge_CoversEveryKeyTheChartRenders|TestBridgeCoverageCensusCanFail|TestRenderedInputRefusesAnEmptyRender|TestRenderedFilesAreMountableCanFail|TestRenderedSecretStandInsCanFail|TestRenderedVerdictNamesEveryRefusal|TestModuleManifests_|TestAuthorityMigrationCredentialStaysInInitContainer|TestAuthorityParticipationChartRendersTheProcessSection|TestAuthorityBootstrap'
 
 echo "render-guard: вход рендера принят стражем старта"

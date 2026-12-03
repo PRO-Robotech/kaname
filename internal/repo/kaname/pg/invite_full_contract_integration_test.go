@@ -14,13 +14,20 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 )
 
 // Настоящий public UC получает те же full repository и context, что startup.
 // Успех конструктора не заменяет исполнения InviteUser и CreateMembership.
-func inviteFullContractFixture(t *testing.T, membership, optional bool) (inviteDecisionFixture, domain.Email, string) {
+func inviteFullContractFixture(t *testing.T, membership, optional bool, beforeActivation ...func(inviteDecisionFixture)) (inviteDecisionFixture, string, domain.Email, string) {
 	t.Helper()
 	f := newInviteDecisionFixture(t)
+	editorOnly, _ := seedInviteEditor(t, f.r, "full-invite-editor-only", "full_invite_editor_only")
+	grantInviteAccountAdmin(t, f)
+	for _, prepare := range beforeActivation {
+		prepare(f)
+	}
 	email := domain.Email("full-invite-" + ids.NewID("tst") + "@example.invalid")
 	var foreign string
 	if membership {
@@ -67,42 +74,61 @@ func inviteFullContractFixture(t *testing.T, membership, optional bool) (inviteD
 	require.NoError(t, objects.WithStagedBindingReconciler(withdrawalParticipant(t, f.r, nil)))
 	native := delegationNativeDoor{r: f.r}
 	f.uc = userapp.NewInviteUserUseCase(full, f.ops, native).WithInviteDecisions(f.runner).WithInviteTTL(time.Hour).WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil).WithObjectReconciler(objects)
-	return f, email, foreign
+	return f, editorOnly, email, foreign
 }
 
 func TestInviteDecisionFullContractPublicDoors(t *testing.T) {
 	for _, membership := range []bool{false, true} {
 		for _, optional := range []bool{false, true} {
 			t.Run(fmt.Sprintf("membership_%v_optional_%v", membership, optional), func(t *testing.T) {
-				f, email, foreign := inviteFullContractFixture(t, membership, optional)
-				op := f.execute(t, email, membership, optional)
-				require.Nil(t, awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID).Error)
-				var uid, state, home string
-				var queued int
-				require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT u.id,m.state,u.account_id,(SELECT count(*) FROM kaname.invite_mail_outbox WHERE payload->>'user_id'=u.id) FROM kaname.users u JOIN kaname.memberships m ON m.user_id=u.id AND m.account_id=$2 WHERE lower(u.email)=lower($1)`, string(email), f.r.a).Scan(&uid, &state, &home, &queued))
-				require.NotEmpty(t, uid)
-				if membership {
-					require.Equal(t, foreign, uid)
-					require.Equal(t, "ACTIVE", state)
-					require.Equal(t, f.r.b, home)
-					require.Zero(t, queued)
-				} else {
-					require.Equal(t, "PENDING", state)
-					require.Equal(t, f.r.a, home)
-					require.Equal(t, 1, queued)
-					var journal, fga, reconcileCount int
-					require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT (SELECT count(*) FROM kaname.resource_journal WHERE resource_id=$1),(SELECT count(*) FROM kaname.fga_outbox WHERE payload->>'object'='iam_user:'||$1),(SELECT count(*) FROM kaname.resource_reconcile_outbox WHERE object_type='iam.user' AND object_id=$1)`, uid).Scan(&journal, &fga, &reconcileCount))
-					require.Positive(t, journal)
-					require.Positive(t, fga)
-					require.Positive(t, reconcileCount)
-				}
-				if optional {
-					var count int
-					require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT count(*) FROM kaname.access_bindings WHERE subject_type='user' AND subject_id=$1 AND role_id=$2 AND resource_id=$3 AND status='ACTIVE' AND grant_capability_version=1`, uid, f.role, f.project).Scan(&count))
-					require.Equal(t, 1, count)
-				}
+				f, editor, email, foreign := inviteFullContractFixture(t, membership, optional)
+				editorOnly := f
+				editorOnly.actor = editor
+				requireInviteGrantDenied(t, editorOnly, email, membership, optional)
+				requireInviteGranted(t, f, email, foreign, membership, optional)
 				authorityWaitReleased(t, f.r.runtime)
 			})
 		}
 	}
+}
+
+func TestInviteDecisionFullDuplicateProjectGrantCannotRenewPendingInvite(t *testing.T) {
+	var otherRole domain.RoleID
+	f, editor, email, _ := inviteFullContractFixture(t, false, true, func(f inviteDecisionFixture) {
+		holder := groupLifecycleBinding(t, f.r, f.r.a, bindingPublicOwner(t, f.r), "invite_other_target",
+			domain.Rule{Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}})
+		otherRole = bindingRow(t, f.r, holder).RoleID
+	})
+	require.NotEqual(t, f.role, otherRole)
+	otherEmail := domain.Email("full-invite-other-" + ids.NewID("tst") + "@example.invalid")
+	otherGrant := f
+	otherGrant.role = otherRole
+	requireInviteGranted(t, f, email, "", false, true)
+	requireInviteGranted(t, otherGrant, otherEmail, "", false, true)
+
+	var recipient string
+	require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT id FROM kaname.users
+ WHERE lower(email)=lower($1) AND invite_status='PENDING' AND invite_expires_at IS NOT NULL`, string(email)).Scan(&recipient))
+	before := inviteAllArtifacts(t, f.r)
+	f.uc.WithInviteTTL(2 * time.Hour)
+
+	op := f.execute(t, email, false, true)
+	done := awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID)
+	require.NotNil(t, done.Error)
+	require.EqualValues(t, codes.AlreadyExists, done.Error.Code, done.Error.Message)
+	require.Equal(t, fmt.Sprintf("these permissions are already granted to %s on project:%s", recipient, f.project), done.Error.Message)
+	require.Equal(t, before, inviteAllArtifacts(t, f.r), "reporting a duplicate must not renew or write anything")
+
+	requireInviteGrantDenied(t, f, otherEmail, false, true)
+	unauthorized := f
+	unauthorized.actor = editor
+	deniedOp := unauthorized.execute(t, email, false, true)
+	denied := awaitDelegatedOperation(t, f.r.ctx, f.ops, deniedOp.ID)
+	deniedOp = unauthorized.execute(t, otherEmail, false, true)
+	deniedWithoutDuplicate := awaitDelegatedOperation(t, f.r.ctx, f.ops, deniedOp.ID)
+	require.NotNil(t, denied.Error)
+	require.EqualValues(t, codes.PermissionDenied, denied.Error.Code)
+	require.Equal(t, "permission denied", denied.Error.Message)
+	require.True(t, proto.Equal(denied.Error, deniedWithoutDuplicate.Error), "same refusal with or without a duplicate")
+	require.Equal(t, before, inviteAllArtifacts(t, f.r))
 }

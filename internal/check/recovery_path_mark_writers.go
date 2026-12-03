@@ -22,8 +22,9 @@ package check
 //     файле; любое иное упоминание (установка, чтение, обрывок склейки) —
 //     находка с координатой. Склейка из нескольких литералов не прячет
 //     писателя: обрывок с именем колонки без снятия сам является находкой;
-//   - в миграциях — файл, называющий колонку: законен только объявленный файл
-//     переноса.
+//   - в миграциях — перенос и единственное доказанное чтение в резервировании
+//     подписанного Unblock. Для чтения проверяется точное тело декларации Up и
+//     отсутствие других упоминаний во всей миграции.
 //
 // Файлы проб не судятся: `*_test.go` и оснастка проб `internal/testsupport/`
 // (отбор `ShippedGoFile`, предпосылку держит `ProbeToolingImports`) — фикстура
@@ -42,6 +43,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 // RecoveryPathMarkDecl — объявление предмета: имя колонки, где живёт
@@ -61,6 +64,7 @@ type RecoveryPathMarkCensus struct {
 	GoMentions    int
 	Clearers      []string
 	SQLMentioners []string
+	SQLReaders    []string
 	Findings      []string
 }
 
@@ -107,6 +111,7 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 	if err != nil {
 		return c, fmt.Errorf("миграции не читаются: %w", err)
 	}
+	transferPresent := false
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
 			continue
@@ -116,12 +121,21 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 		if rerr != nil {
 			return c, fmt.Errorf("миграция %s не читается: %w", e.Name(), rerr)
 		}
-		if !strings.Contains(strings.ToLower(string(body)), column) {
+		src := string(body)
+		if strings.Contains(sqlFoldASCII(src), column) {
+			c.SQLMentioners = append(c.SQLMentioners, e.Name())
+			if e.Name() == decl.MigrationFile {
+				transferPresent = true
+			}
+		} else if e.Name() != migrations.RegistryDeliveryFile {
 			continue
 		}
-		c.SQLMentioners = append(c.SQLMentioners, e.Name())
-		if e.Name() != decl.MigrationFile {
-			c.Findings = append(c.Findings, fmt.Sprintf("%s: миграция называет отметку открытого пути, а ставит её только перенос %s", e.Name(), decl.MigrationFile))
+		switch {
+		case e.Name() == decl.MigrationFile:
+		case e.Name() == migrations.RegistryDeliveryFile && recoveryPathMarkRegistryRead(src, column):
+			c.SQLReaders = append(c.SQLReaders, e.Name())
+		default:
+			c.Findings = append(c.Findings, fmt.Sprintf("%s: миграция должна назвать отметку только в переносе %s либо в единственном доказанном чтении Up", e.Name(), decl.MigrationFile))
 		}
 	}
 
@@ -131,11 +145,46 @@ func RecoveryPathMarkWriters(goFiles map[string]string, sqlFS fs.FS, decl Recove
 	case len(c.Clearers) != 1:
 		c.Findings = append(c.Findings, fmt.Sprintf("снимающих операторов отметки в %s — %d, а должен быть ровно один (запись завершения восстановления): %v", decl.ClearerFile, len(c.Clearers), c.Clearers))
 	}
-	if len(c.SQLMentioners) == 0 {
-		c.Findings = append(c.Findings, fmt.Sprintf("ни одна миграция не называет отметку — перенос %s отсутствует, и предмет гейта не существует", decl.MigrationFile))
+	if !transferPresent {
+		c.Findings = append(c.Findings, fmt.Sprintf("миграция переноса %s отсутствует или не называет отметку открытого пути", decl.MigrationFile))
 	}
 	sort.Strings(c.Findings)
 	return c, nil
+}
+
+// The exact owner-controlled reserve body first validates the held user and
+// operation. Its sole column reference reads the already-held row into a
+// boolean. The predicate serves the existing password check and row image.
+func recoveryPathMarkRegistryRead(src, column string) bool {
+	const routineName = "_authority_user_unblock_effect_reserve_v1"
+	const routinePrefix = `CREATE FUNCTION kaname._authority_user_unblock_effect_reserve_v1(p_nonce uuid,p_request text,p_audit text)
+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS `
+	const routineSHA256 = "7f55e485baffb6d69307dee09f4c1aa54cbeddccd3980d5e78b9ad423f221e84"
+	upMarker := migrations.SectionMarkerStem + "Up\n"
+	downMarker := migrations.SectionDownMarker + "\n"
+	up := strings.Index(src, upMarker)
+	down := strings.Index(src, downMarker)
+	if up < 0 || down <= up || strings.Count(src, upMarker) != 1 || strings.Count(src, downMarker) != 1 ||
+		(up > 0 && src[up-1] != '\n') || src[down-1] != '\n' || len(sqlTokens(src[:up])) != 0 ||
+		strings.Count(sqlFoldASCII(src), column) != 1 {
+		return false
+	}
+	toks := sqlTokens(src)
+	body, ok := registryDeliveryRoutine(src, toks, routineName, routinePrefix, routineSHA256)
+	if !ok || body.at-len(routinePrefix) < up+len(upMarker) || body.at+body.bodyOff+len(body.readings[0]) >= down {
+		return false
+	}
+	const readPrefix = "has_open_recovery_path := u."
+	read := readPrefix + column + " IS NOT NULL;"
+	at := strings.Index(body.readings[0], read)
+	if at < 0 || strings.Count(body.readings[0], read) != 1 {
+		return false
+	}
+	at += body.at + body.bodyOff + len(readPrefix)
+	// The same corpus keeps its existing raw mention rule. The lexer on the
+	// remaining text also rejects quoted and encoded mentions in this file.
+	rest := src[:at] + strings.Repeat(" ", len(column)) + src[at+len(column):]
+	return !SQLNamesRelation(rest, column)
 }
 
 // recoveryPathSetsValue — литерал, который где-то ставит колонке значение,

@@ -79,6 +79,9 @@ type surfaceSrcPkg struct {
 	files []*ast.File
 	types *types.Package
 	info  *types.Info
+	// Сбор фактов переиспользуется вместе с результатом проверки типов.
+	// Как и разбор пакета, он защищён мьютексом surfaceListing.
+	facts *surfacePackageFacts
 }
 
 // surfaceListing — перечень бинаря и разобранная база; одна на корень.

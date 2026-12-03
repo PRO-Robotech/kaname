@@ -23,6 +23,85 @@ PACKAGE = "github.com/PRO-Robotech/kaname/cmd/kaname"
 # Имена прямых подтестов после замены пробелов на подчёркивания в testing.T.Run.
 CATALOG_PUBLICATION_SUITE = "catalog-publication-two-replicas"
 CATALOG_PUBLICATION_TEST = "TestCatalogPublicationTwoNativeReplicas"
+RID04_REFUSAL_CASE = "new_grant_and_apply_denied;_old_G_and_GD_ACTIVE_and_no_self-restoration"
+RID04_RECOVERY_CASE = "O_explicit_GrantAdmin_only_->_same_request_succeeds_with_same_delegationId"
+RID04_READ_ONLY_PHASES = {
+    "independent_verified_O_gateway_RevokeAdmin_materialized_before_I_grant_and_apply": (
+        "BEFORE-RETIREMENT",),
+    RID04_REFUSAL_CASE: ("REFUSED-APPLY-SNAPSHOT",),
+    RID04_RECOVERY_CASE: (
+        "RETIRED-DENIED-ACT", "RETIRED-DENIED-VERIFY", "RESTORED-GRANT-VERIFY", "RESTORED-REAPPLY"),
+}
+RID04_NATIVE_BOUNDARY_SOURCE = "cmd/kaname/installation_newman_retirement_test.go"
+RID04_NATIVE_BOUNDARY_MARKER = "RID04_NATIVE_BOUNDARY"
+RID04_NATIVE_BOUNDARY_PHASES = {
+    RID04_REFUSAL_CASE: ("POST-REFUSAL-RESTORE",),
+    RID04_RECOVERY_CASE: ("POST-REFUSAL-RESTORE", "RESTORED-REAPPLY"),
+}
+RID03_ANONYMOUS_CASE = "allowed_anonymous_system-class_succeeds;_authenticated_refused"
+RID03_ROLE_CASE = "out-of-axis_role_denial_and_same-subject_legal_role_twin"
+RID03_TARGET_CASE = "out-of-axis_target_denial_and_same-subject_legal_target_twin"
+RID03_SUBJECT_CASE = "out-of-axis_subject_type_denial_and_same-target_legal_subject_twin"
+RID03_ANONYMOUS_SOURCE = "cmd/kaname/installation_newman_delegated_grant_test.go"
+RID03_ANONYMOUS_REGISTRATION_MARKER = "RID03_ANONYMOUS_REGISTRATION"
+RID_LIFECYCLE_OPERATION_FAILURE_MARKER = "RID_LIFECYCLE_OPERATION_FAILURE"
+RID_LIFECYCLE_OPERATION_FAILURE_SOURCE = "cmd/kaname/installation_public_lifecycle_fixture_test.go"
+RID05_OPERATION_DELETE_FAMILIES = ("service-account-delete", "service-account-key-revoke")
+RID07_OPERATION_REVOKE_FAMILY = "grant-delegation-revoke"
+RID05_PRIMARY_ROWS_MARKER = "RID05_PRIMARY_ROWS_FAILURE"
+RID05_PRIMARY_ROWS_SOURCE = "cmd/kaname/installation_newman_whole_projection_test.go"
+RID05_PRIMARY_ROWS_RELATIONS = (
+    "access_binding_emitted_tuples", "access_binding_subjects", "access_binding_target_members",
+    "access_bindings", "account_admission_rate_limits", "accounts", "catalog_module",
+    "catalog_resource", "catalog_verb", "cluster_admin_grants", "fga_outbox", "grant_delegations",
+    "group_members", "groups", "memberships", "operations", "public_read_publication",
+    "relation_fact", "resource_journal", "resource_mirror", "resource_parent_edge",
+    "resource_reconcile_outbox", "role_grant_orphan", "role_rule_ref", "role_rule_selectors",
+    "role_selector_prune", "role_selector_verbs_pending", "role_verb", "roles",
+    "service_account_oauth_clients", "service_accounts", "subject_change_outbox", "users", "other",
+)
+RID05_PRIMARY_ROWS_SQLSTATES = ("40001", "40P01", "55P03", "57014")
+RID05_RECOVERY_READ_ONLY_MARKER = "RID05_RECOVERY_READ_ONLY"
+RID05_RECOVERY_READ_ONLY_SOURCE = "cmd/kaname/installation_newman_deletion_test.go"
+RID05_RECOVERY_VERIFY_MARKER = "RID05_RECOVERY_VERIFY_DIFF"
+RID05_RECOVERY_VERIFY_PHASES = ("C2-NO-REVIVAL-VERIFY", "EXPLICIT-C2-RECOVERY-VERIFY")
+RID05_RECOVERY_CASE = "O_explicitly_grants_C2;_old_GD_revoked;_explicit_new_Create_restores_issuance"
+RID05_RECOVERY_FAILURE_PHASE_MARKER = "RID05_RECOVERY_FAILURE_PHASE"
+RID05_RECOVERY_FAILURE_PHASE_SOURCE = "cmd/kaname/installation_creator_deletion_native_test.go"
+RID05_RECOVERY_FAILURE_PHASES = (
+    "delete-and-old-credential", "same-name-credentials", "no-revival", "explicit-delegations",
+    "reapply-and-read", "recovered-act-verify", "final-grant",
+)
+RID05_RECOVERY_FIELDS = frozenset({
+    "business_audit", "deleted_audit", "delivery", "operations", "own_ceilings", "projection", "raw",
+})
+RID05_RECOVERY_RELATIONS = frozenset({
+    "access_binding_emitted_tuples", "access_binding_target_members", "access_bindings",
+    "authority_binding_epoch", "authority_policy_epoch", "fga_outbox", "operations", "other",
+    "relation_fact", "resource_mirror", "resource_reconcile_outbox", "role_verb", "roles",
+})
+RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
+RID_BINDING_CONVERGENCE_MARKER = "RID_BINDING_CONVERGENCE"
+RID_BINDING_CONVERGENCE_SOURCE = "cmd/kaname/installation_newman_install_test.go"
+RID_STANDING_CREATOR_MARKER = "RID_STANDING_CREATOR"
+RID_STANDING_CREATOR_SOURCE = "cmd/kaname/installation_native_fixture_test.go"
+RID_FIXTURE_FAILURES = {
+    RID_BINDING_CONVERGENCE_MARKER: (
+        RID_BINDING_CONVERGENCE_SOURCE, 'require.FailNow(t, "native binding convergence was not confirmed")',
+        "bindingConvergence", 2),
+    RID_STANDING_CREATOR_MARKER: (
+        RID_STANDING_CREATOR_SOURCE, 'require.FailNow(t, "native standing creator provisioning failed")',
+        "standingCreator", 1),
+}
+RID11_CREATOR_DELETION_LEAVES = frozenset(
+    "every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair"
+    f"/deleted-creator/{mode}/ACTIVE/negative" for mode in ("S1", "S2")
+)
+RID11_CREATOR_PREPARATION_PHASES = (
+    "identity-fixture-entered", "identity-world-prepared", "identity-before-mutation-checked",
+    "identity-key-revocation-checked", "identity-delete-confirmed", "identity-pre-stop-checked",
+    "identity-base-stopped",
+)
 CASES = {
     CATALOG_PUBLICATION_SUITE: (CATALOG_PUBLICATION_TEST, frozenset({
         "anonymous", "non-operator", "invalid-document", "revision-collision", "type-ownership-collision",
@@ -44,9 +123,11 @@ CASES = {
     'registry-installation-rid03': ('TestRID_03_DelegatedGrantAndIssuerBounds', frozenset({
         'explicit_account_registration_writer_authority,_missing/revoked/wildcard_refusals_and_lawful_twins',
         'real_production_listener_grant_Operation_Get_ACTIVE_with_installation_delegationId',
-        'out-of-axis_role_denial_and_same-subject_legal_role_twin',
+        RID03_ROLE_CASE,
+        RID03_TARGET_CASE,
+        RID03_SUBJECT_CASE,
         'I_Create_denied_without_Operation;_caller-only_C_twin_succeeds',
-        'allowed_anonymous_system-class_succeeds;_authenticated_refused',
+        RID03_ANONYMOUS_CASE,
     }), 44),
     'registry-installation-rid05': ('TestRID_05_CreatorDeletionAndNewID', frozenset({
         'normal_full_key_revoke_and_reference_census;_Delete_and_Get_NOT_FOUND',
@@ -74,11 +155,7 @@ CASES = {
         "stop_before_writer_before_commit_after_commit_before_terminal;_primary_recovery",
         "cancellation_and_reconciler_overlap_preserve_terminal_refusal",
     }), 4),
-    "registry-installation-rid04": ("TestRID_04_CreatorRetirement", frozenset({
-        "independent_verified_O_gateway_RevokeAdmin_materialized_before_I_grant_and_apply",
-        "new_grant_and_apply_denied;_old_G_and_GD_ACTIVE_and_no_self-restoration",
-        "O_explicit_GrantAdmin_only_->_same_request_succeeds_with_same_delegationId",
-    }), 14),
+    "registry-installation-rid04": ("TestRID_04_CreatorRetirement", frozenset(RID04_READ_ONLY_PHASES), 14),
     "registry-installation-rid08": ("TestRID_08_SnapshotPagesAndFutureAccount", frozenset({
         "same_verified_O_initial_A_plus_normal_B_T;_actual_admission1+2_of3/hour",
         "actual_window_expiry_then_same_O_creates_D_only_after_frozen_N3_pageSize2_snapshot",
@@ -104,6 +181,13 @@ CASES = {
         'single-field_legal_twin_writes_both_full_manifests_and_every_N_pair',
     }), 32),
 }
+RID02_NESTED = frozenset(
+    name + "/" + mode for name in (
+        "axis_reorder_sequential_repeat_preserves_IDs_and_createdAt",
+        "two_real_absent-pair_arrivals_->_one_GD_and_two_successful_Operations",
+        "raw_Any_metadata_index_and_response_identities_agree_on_both_Operations",
+    ) for mode in ("S1", "S2")
+)
 # Все шесть вложенных узлов обязательны в полном RID10.
 RID10_NESTED = frozenset({
     "first_pair_committed_observed;_unknown_Writer_BeginTx_only_after_normal_second_Operation_Create/fault",
@@ -113,6 +197,12 @@ RID10_NESTED = frozenset({
     "remove_only_fault_or_restore_only_admin;_retry_N_stable_first_ID;_no-fault_twins/retirement-independent-twin",
     "remove_only_fault_or_restore_only_admin;_retry_N_stable_first_ID;_no-fault_twins/retirement-independent-twin/retirement-lawful-twin",
 })
+RID07_NEWMAN_SOURCE = "cmd/kaname/installation_newman_conflict_test.go"
+RID07_NEWMAN_PHASE_MARKER = "RID07_NEWMAN_PHASE"
+RID10_SNAPSHOT_SOURCE = "cmd/kaname/installation_newman_midrun_test.go"
+RID10_PHASE_MARKER = "RID10_PHASE"
+RID12_NEWMAN_SOURCE = "cmd/kaname/installation_newman_closed_shape_test.go"
+RID12_NEWMAN_PHASE_MARKER = "RID12_NEWMAN_PHASE"
 
 # Полные матрицы существующих фикстур: slash в t.Run не создаёт промежуточных узлов.
 RID_MATRIX_NESTED = {
@@ -217,12 +307,16 @@ RID_MATRIX_NESTED = {
     'TestRID_03_DelegatedGrantAndIssuerBounds': frozenset({
         'real_production_listener_grant_Operation_Get_ACTIVE_with_installation_delegationId/S1',
         'real_production_listener_grant_Operation_Get_ACTIVE_with_installation_delegationId/S2',
-        'out-of-axis_role_denial_and_same-subject_legal_role_twin/S1',
-        'out-of-axis_role_denial_and_same-subject_legal_role_twin/S2',
+        f'{RID03_ROLE_CASE}/S1',
+        f'{RID03_ROLE_CASE}/S2',
+        f'{RID03_TARGET_CASE}/S1',
+        f'{RID03_TARGET_CASE}/S2',
+        f'{RID03_SUBJECT_CASE}/S1',
+        f'{RID03_SUBJECT_CASE}/S2',
         'I_Create_denied_without_Operation;_caller-only_C_twin_succeeds/S1',
         'I_Create_denied_without_Operation;_caller-only_C_twin_succeeds/S2',
-        'allowed_anonymous_system-class_succeeds;_authenticated_refused/S1',
-        'allowed_anonymous_system-class_succeeds;_authenticated_refused/S2',
+        f'{RID03_ANONYMOUS_CASE}/S1',
+        f'{RID03_ANONYMOUS_CASE}/S2',
     }),
     'TestRID_05_CreatorDeletionAndNewID': frozenset({
         'normal_full_key_revoke_and_reference_census;_Delete_and_Get_NOT_FOUND/S1',
@@ -289,8 +383,57 @@ RID_MATRIX_NESTED = {
 # Исходный бюджет полного нативного теста сохраняется.
 TEST_SECONDS = 1200
 OUTER_SECONDS = 1320
-# RID-08 подтверждает час допуска по реальным часам.
-RID08_WINDOW_SECONDS = 3600
+NATIVE_EXTRA_SECONDS = {
+    # RID-08 подтверждает час допуска по реальным часам.
+    "registry-installation-rid08": 3600,
+    # Исходный предел RID-12 остаётся общим для полной проверки и каждой группы.
+    "registry-installation-rid12": 900,
+}
+TIMED_NATIVE_DIAGNOSTICS = ("registry-installation-rid05", "registry-installation-rid09", "registry-installation-rid11", "registry-installation-rid12")
+
+# Each entry owns complete Go predicates and all of their public phases.
+# Each matrix job verifies the partition against the complete source collection.
+NATIVE_PARTITIONS = {
+    "registry-installation-rid03": {
+        "registration": ((
+            "explicit_account_registration_writer_authority,_missing/revoked/wildcard_refusals_and_lawful_twins",
+            "real_production_listener_grant_Operation_Get_ACTIVE_with_installation_delegationId",
+        ), r"S[12]-GRANT-(?:ACT|VERIFY)", 4),
+        "delegation-role": ((RID03_ROLE_CASE,), r"S[12]-ROLE-(?:DENIED|TWIN)-(?:ACT|VERIFY)", 8),
+        "delegation-target": ((RID03_TARGET_CASE,), r"S[12]-TARGET-(?:DENIED|TWIN)-(?:ACT|VERIFY)", 8),
+        "delegation-subject": ((RID03_SUBJECT_CASE,), r"S[12]-SUBJECT-(?:DENIED|TWIN)-(?:ACT|VERIFY)", 8),
+        "issuers": (("I_Create_denied_without_Operation;_caller-only_C_twin_succeeds", RID03_ANONYMOUS_CASE),
+                    r"S[12]-(?:ISSUER-GD-DENIED|CREATOR-GD-TWIN|AUTHENTICATED-DENIED|ANONYMOUS-TWIN)-(?:ACT|VERIFY)", 16),
+    },
+    "registry-installation-rid05": {
+        "retirement": ((
+            "normal_full_key_revoke_and_reference_census;_Delete_and_Get_NOT_FOUND",
+            "old_creator_credentials_unauthenticated;_new_same-name_C2_does_not_resurrect_GD",
+        ), r"S[12]-(?:KEYS-AND-REFERENCES-CLEAN|DELETED-C-SNAPSHOT|OLD-C-TOKEN-REFUSED|"
+           r"DELETED-C-GRANT-(?:ACT|VERIFY)|SAME-NAME-C2-SNAPSHOT)", 12),
+        "recovery": ((
+            "active_delegate_reference_blocks_Delete;_revoke-only_twin_permits_Delete",
+            "O_explicitly_grants_C2;_old_GD_revoked;_explicit_new_Create_restores_issuance",
+        ), r"S[12]-(?:(?:ACTIVE-DELEGATE-DELETE|REVOKE-ONLY-DELETE-TWIN|C2-NO-REVIVAL|"
+           r"EXPLICIT-C2-RECOVERY)-(?:ACT|VERIFY)|RECOVERY-REAPPLY)", 18),
+    },
+    "registry-installation-rid07": {
+        "conflict": ((
+            "independent_lawful_role_target_subject_creator_conflicts_each_FAILED_PRECONDITION",
+            "each_failure_preserves_complete_pair_and_grants_without_update_or_revoke",
+        ), r"(?:ROLEIDS|TARGETTYPES|SUBJECTTYPES|DELEGATEDBY)-S[12]-NEGATIVE-(?:BEFORE|AFTER)", 16),
+        "exact": (("one-axis-only_twin_for_each_conflict_is_idempotent_exact_match",),
+                  r"(?:ROLEIDS|TARGETTYPES|SUBJECTTYPES|DELEGATEDBY)-S[12]-TWIN-(?:BEFORE|AFTER)", 16),
+    },
+    "registry-installation-rid09": {
+        "negative": ((
+            "complete_M1_M2_fresh_worlds_both_orders_for_foreign_role_target_subject_delegate",
+            "every_invalid_axis_preserves_catalog_roles_own_seed_SA_groups_joins_grants_GD_snapshots",
+        ), r"(?:ROLEIDS|TARGETTYPES|SUBJECTTYPES|DELEGATE)-(?:M1-M2|M2-M1)-NEGATIVE-(?:BEFORE|AFTER)", 16),
+        "lawful": (("single-field_legal_twin_writes_both_full_manifests_and_every_N_pair",),
+                   r"(?:ROLEIDS|TARGETTYPES|SUBJECTTYPES|DELEGATE)-(?:M1-M2|M2-M1)-TWIN-(?:BEFORE|AFTER)", 16),
+    },
+}
 
 
 class Rejected(Exception):
@@ -529,12 +672,19 @@ def cleanup(evidence, env, before, root_test):
 ASSERTION_FILES = (
     "cmd/kaname/catalog_publication_native_integration_test.go",
     "cmd/kaname/installation_delegated_grant_native_test.go",
-    "cmd/kaname/installation_newman_delegated_grant_test.go",
+    "cmd/kaname/installation_registration_writer_fixture_test.go",
+    RID03_ANONYMOUS_SOURCE,
     "cmd/kaname/installation_newman_delegated_delta_test.go",
     "cmd/kaname/installation_newman_delegated_evidence_test.go",
     "cmd/kaname/installation_newman_delegated_observation_test.go",
     "cmd/kaname/installation_native_fixture_test.go",
     "cmd/kaname/installation_native_concurrency_test.go",
+    "cmd/kaname/installation_repeat_draft_test.go",
+    "cmd/kaname/installation_newman_repeat_test.go",
+    "cmd/kaname/installation_crash_recovery_test.go",
+    "cmd/kaname/installation_cancel_reconcile_test.go",
+    "cmd/kaname/installation_recovery_public_test.go",
+    "cmd/kaname/installation_pair_barrier_test.go",
     "cmd/kaname/installation_operation_observation_test.go",
     "cmd/kaname/installation_creator_deletion_native_test.go",
     "cmd/kaname/installation_newman_deletion_test.go",
@@ -557,6 +707,10 @@ ASSERTION_FILES = (
     "cmd/kaname/installation_revoke_failed_startup_test.go",
     "cmd/kaname/installation_pair_conflict_native_test.go",
     "cmd/kaname/installation_newman_conflict_test.go",
+    "cmd/kaname/installation_snapshot_admission_test.go",
+    "cmd/kaname/installation_snapshot_native_test.go",
+    "cmd/kaname/installation_newman_primary_test.go",
+    "cmd/kaname/installation_snapshot_public_test.go",
     "cmd/kaname/installation_snapshot_runtime_test.go",
     "cmd/kaname/installation_whole_delivery_native_test.go",
     "cmd/kaname/installation_newman_whole_projection_test.go",
@@ -650,6 +804,7 @@ RID03_CASE_IDS = frozenset(
 )
 DIFF_MARKER_SOURCES = {
     "RID03_READ_ONLY_DIFF": "cmd/kaname/installation_newman_delegated_grant_test.go",
+    "RID04_READ_ONLY_DIFF": "cmd/kaname/installation_newman_retirement_test.go",
     "RID05_OLD_OPERATION_DIFF": "cmd/kaname/installation_newman_deletion_delta_test.go",
 }
 
@@ -680,11 +835,10 @@ def native_diff_json(output, line_limit, marker, source):
     return value
 
 
-def rid03_read_only_diff(output, line_limit):
-    value = native_diff_json(output, line_limit, "RID03_READ_ONLY_DIFF",
-                             DIFF_MARKER_SOURCES["RID03_READ_ONLY_DIFF"])
-    if (type(value) is not dict or set(value) != {"caseId", "fields"}
-            or type(value["caseId"]) is not str or value["caseId"] not in RID03_CASE_IDS
+def read_only_diff(output, line_limit, marker, label, allowed):
+    value = native_diff_json(output, line_limit, marker, DIFF_MARKER_SOURCES[marker])
+    if (type(value) is not dict or set(value) != {label, "fields"}
+            or type(value[label]) is not str or value[label] not in allowed
             or type(value["fields"]) is not list or not value["fields"]
             or len(value["fields"]) > len(RID03_READ_ONLY_FIELDS)
             or any(type(field) is not str or field not in RID03_READ_ONLY_FIELDS
@@ -692,6 +846,10 @@ def rid03_read_only_diff(output, line_limit):
             or value["fields"] != sorted(set(value["fields"]))):
         return None
     return value
+
+
+def rid03_read_only_diff(output, line_limit):
+    return read_only_diff(output, line_limit, "RID03_READ_ONLY_DIFF", "caseId", RID03_CASE_IDS)
 
 
 def rid03_old_operation_diff(output, line_limit, *, marker="RID03_OLD_OPERATION_DIFF"):
@@ -716,23 +874,183 @@ def rid03_old_operation_diff(output, line_limit, *, marker="RID03_OLD_OPERATION_
     return value
 
 
+RID06_FAILED_STARTUP_MARKER = "RID06 failed-startup rejection reason="
+RID06_FAILED_STARTUP_SOURCE = "cmd/kaname/installation_newman_revoke_test.go"
+RID06_NATIVE_HISTORY_MARKER = "RID06_NATIVE_HISTORY_DELTA"
+RID06_NATIVE_HISTORY_FIELDS = frozenset({
+    "access_bindings", "access_binding_subjects", "access_binding_target_members",
+    "access_binding_emitted_tuples", "grant_delegations", "binding_projection",
+    "delegation_projection", "other_binding_history",
+})
+RID06_FAILED_STARTUP_REASONS = frozenset({
+    "RID06_AFTER_OPERATIONS_BOUND",
+    "RID06_AFTER_REPLAY_BOUND_OR_CARDINALITY",
+    "RID06_ANCESTOR_DELEGATION_CLOSURE",
+    "RID06_ANCESTOR_RESPONSE_BYTES",
+    "RID06_ANCESTOR_RESPONSE_CLOSURE",
+    "RID06_ANCESTOR_SUCCESS_CODE",
+    "RID06_ASSERTION_BINDING_TIME_CLOSURE",
+    "RID06_BEFORE_OPERATIONS_BOUND",
+    "RID06_BEFORE_REPLAY_BOUND",
+    "RID06_BOOKKEEPING_AFTER_COUNT",
+    "RID06_BOOKKEEPING_BEFORE_COUNT",
+    "RID06_BOOKKEEPING_CLOSURE",
+    "RID06_DELIVERY_RAW_BUSINESS",
+    "RID06_EVENT_WINDOW",
+    "RID06_EXPECTED_ACCOUNT_SET",
+    "RID06_EXPECTED_IDENTITY",
+    "RID06_EXPECTED_SEPARATION",
+    "RID06_HISTORY_CEILINGS",
+    "RID06_LOG_BINDING",
+    "RID06_NEW_OPERATION_CARDINALITY",
+    "RID06_NEW_OPERATION_IDENTITY",
+    "RID06_OLD_OPERATION_IMMUTABLE",
+    "RID06_OLD_REPLAY_IMMUTABLE",
+    "RID06_OPERATION_CREATED_PARSE",
+    "RID06_OPERATION_METADATA_BYTES",
+    "RID06_OPERATION_METADATA_CLOSURE",
+    "RID06_OPERATION_TIME_WINDOW",
+    "RID06_PRIMARY_BOUNDS",
+    "RID06_RAW_OPERATION_COHERENCE",
+    "RID06_RAW_OPERATION_IDENTITY",
+    "RID06_REPLAY_EXPIRY_PARSE",
+    "RID06_REPLAY_REDEMPTION_PARSE",
+    "RID06_SEPARATION_STABLE",
+    "RID06_TENANT_FAILURE_CLOSURE",
+    "RID06_WHOLE_DELIVERY",
+})
+
+
 def bounded_rid_marker(output, marker, bounds):
     # Только полная строка из точного исходника; никаких значений из журнала в ключах.
     sources = {
         "RID02_OPERATION_CENSUS": "cmd/kaname/installation_native_concurrency_test.go",
-        "RID10_SNAPSHOT": "cmd/kaname/installation_newman_midrun_test.go",
+        "RID02_STANDING_CREATOR": "cmd/kaname/installation_native_fixture_test.go",
+        RID_BINDING_CONVERGENCE_MARKER: RID_BINDING_CONVERGENCE_SOURCE,
+        RID_STANDING_CREATOR_MARKER: RID_STANDING_CREATOR_SOURCE,
+        RID03_ANONYMOUS_REGISTRATION_MARKER: RID03_ANONYMOUS_SOURCE,
+        RID_LIFECYCLE_OPERATION_FAILURE_MARKER: RID_LIFECYCLE_OPERATION_FAILURE_SOURCE,
+        RID05_PRIMARY_ROWS_MARKER: RID05_PRIMARY_ROWS_SOURCE,
+        RID05_RECOVERY_READ_ONLY_MARKER: RID05_RECOVERY_READ_ONLY_SOURCE,
+        RID05_RECOVERY_VERIFY_MARKER: RID05_RECOVERY_READ_ONLY_SOURCE,
+        RID05_RECOVERY_FAILURE_PHASE_MARKER: RID05_RECOVERY_FAILURE_PHASE_SOURCE,
+        RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
+        RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
+        RID12_NEWMAN_PHASE_MARKER: RID12_NEWMAN_SOURCE,
+        "RID10_SNAPSHOT": RID10_SNAPSHOT_SOURCE,
+        RID10_PHASE_MARKER: RID10_SNAPSHOT_SOURCE,
         "RID_PROJECTION": "cmd/kaname/installation_newman_whole_projection_test.go",
         "RID_ROLE_DELTA": "cmd/kaname/installation_newman_whole_projection_test.go",
+        RID06_FAILED_STARTUP_MARKER: RID06_FAILED_STARTUP_SOURCE,
+        RID06_NATIVE_HISTORY_MARKER: RID06_FAILED_STARTUP_SOURCE,
     }
     source = sources[marker]
     if not isinstance(output, str) or len(output) > 512:
         return None
+    prefix = marker if marker == RID06_FAILED_STARTUP_MARKER else marker + " "
     match = re.fullmatch(
         r"[ \t]+(?:" + re.escape(str(ROOT / "cmd/kaname") + "/") + r")?" +
-        re.escape(Path(source).name) + r":([1-9][0-9]{0,6}): " + marker +
-        r" ([^\r\n]{1,350})\n", output)
+        re.escape(Path(source).name) + r":([1-9][0-9]{0,6}): " + re.escape(prefix) +
+        r"([^\r\n]{1,350})\n", output)
     if match is None or int(match[1]) > bounds.get(source, 0):
         return None
+    if marker == RID_BINDING_CONVERGENCE_MARKER:
+        number = r"(0|[1-9][0-9]{0,5})"
+        census = re.fullmatch(
+            r"phase=(before-fixture|rid(?:09|11)-(?:before|after-negative)) "
+            r"reason=(deadline|canceled|process-exited) census=(unseen|observed)"
+            r"(?: examined=" + number + r" reconciled=" + number + r" failed=" + number + r")?", match[2])
+        if census is None or (census[3] == "observed") != (census[4] is not None):
+            return None
+        value = {"phase": census[1], "reason": census[2], "census": census[3]}
+        if census[3] == "observed":
+            examined, reconciled, failed = map(int, census.group(4, 5, 6))
+            if reconciled + failed > examined:
+                return None
+            value.update(examined=examined, reconciled=reconciled, failed=failed)
+        return int(match[1]), value
+    if marker == RID_STANDING_CREATOR_MARKER:
+        failure = re.fullmatch(
+            r"stage=(service-account-create|grant-admin|sa-key-issue|other) "
+            r"class=(deadline|canceled|http|operation|grpc|other) code=(0|[1-9][0-9]{0,2})", match[2])
+        if failure is None:
+            return None
+        stage, kind, code = failure[1], failure[2], int(failure[3])
+        if kind == "http" and (stage == "other" or not 100 <= code <= 599):
+            return None
+        if kind == "operation" and (stage == "other" or not 1 <= code <= 16):
+            return None
+        if kind == "grpc" and (stage != "grant-admin" or not 1 <= code <= 16):
+            return None
+        if kind in ("deadline", "canceled", "other") and code != 0:
+            return None
+        value = {"stage": stage, "class": kind}
+        if code:
+            value["code"] = code
+        return int(match[1]), value
+    if marker == RID03_ANONYMOUS_REGISTRATION_MARKER:
+        registration = re.fullmatch(r"relation=(project|owner) code=([1-9]|1[0-6])", match[2])
+        if registration is None:
+            return None
+        return int(match[1]), {"relation": registration[1], "grpcCode": int(registration[2])}
+    if marker == RID_LIFECYCLE_OPERATION_FAILURE_MARKER:
+        failure = re.fullmatch(
+            r"family=(account-create|project-create|service-account-create|access-binding-create|grant-delegation-create|"
+            + "|".join((*RID05_OPERATION_DELETE_FAMILIES, RID07_OPERATION_REVOKE_FAMILY)) + r") "
+            r"code=([1-9]|1[0-6]) rollback=(true|false)", match[2])
+        if failure is None or (failure[3] == "true" and failure[2] != "10"):
+            return None
+        return int(match[1]), {"family": failure[1], "grpcCode": int(failure[2]), "rollback": failure[3] == "true"}
+    if marker == RID05_PRIMARY_ROWS_MARKER:
+        failure = re.fullmatch(
+            r"relation=(" + "|".join(RID05_PRIMARY_ROWS_RELATIONS) + r") "
+            r"class=(deadline|canceled|timeout|database|other|" + "|".join(RID05_PRIMARY_ROWS_SQLSTATES) + r")", match[2])
+        if failure is None:
+            return None
+        relation, category = failure.groups()
+        value = {"relation": relation, "stage": "rows", "class": category}
+        if category in RID05_PRIMARY_ROWS_SQLSTATES:
+            value.update({"class": "database", "sqlstate": category})
+        return int(match[1]), value
+    if marker in (RID05_RECOVERY_READ_ONLY_MARKER, RID05_RECOVERY_VERIFY_MARKER):
+        diff = re.fullmatch(r"phase=([A-Z0-9-]+) fields=([a-z_,]+) tables=(-|[a-z_,]+)", match[2])
+        phases = ("RECOVERY-REAPPLY",) if marker == RID05_RECOVERY_READ_ONLY_MARKER else RID05_RECOVERY_VERIFY_PHASES
+        if diff is None or diff[1] not in phases:
+            return None
+        fields = diff[2].split(",")
+        tables = [] if diff[3] == "-" else diff[3].split(",")
+        if fields != sorted(set(fields)) or not set(fields) <= RID05_RECOVERY_FIELDS:
+            return None
+        if tables != sorted(set(tables)) or not set(tables) <= RID05_RECOVERY_RELATIONS:
+            return None
+        return int(match[1]), {"phase": diff[1], "fields": fields, "tables": tables}
+    if marker == RID05_RECOVERY_FAILURE_PHASE_MARKER:
+        phase = re.fullmatch(r"phase=([a-z-]+)", match[2])
+        return (int(match[1]), phase[1]) if phase and phase[1] in RID05_RECOVERY_FAILURE_PHASES else None
+    if marker == RID07_NEWMAN_PHASE_MARKER:
+        phase = re.fullmatch(r"phase=(before|after)", match[2])
+        return (int(match[1]), phase[1]) if phase else None
+    if marker == RID12_NEWMAN_PHASE_MARKER:
+        phase = re.fullmatch(r"phase=(before|after-negative|after-positive|after-reorder)", match[2])
+        return (int(match[1]), phase[1]) if phase else None
+    if marker == RID10_PHASE_MARKER:
+        phase = re.fullmatch(r"phase=(partial|recovered|twin)", match[2])
+        return (int(match[1]), phase[1]) if phase else None
+    if marker == RID04_NATIVE_BOUNDARY_MARKER:
+        phase = match[2].removeprefix("phase=")
+        if match[2] == "phase=" + phase and any(phase in phases for phases in RID04_NATIVE_BOUNDARY_PHASES.values()):
+            return int(match[1]), phase
+        return None
+    if marker == RID06_FAILED_STARTUP_MARKER:
+        return (int(match[1]), match[2]) if match[2] in RID06_FAILED_STARTUP_REASONS else None
+    if marker == RID06_NATIVE_HISTORY_MARKER:
+        categories = re.fullmatch(r"fields=([a-z_,]+)", match[2])
+        if not categories:
+            return None
+        fields = categories[1].split(",")
+        if fields != sorted(set(fields)) or not set(fields) <= RID06_NATIVE_HISTORY_FIELDS:
+            return None
+        return int(match[1]), fields
     if marker == "RID_ROLE_DELTA":
         allowed = ("health", "history", "inventory", "order", "other", "rule_states", "rules", "updated_at", "verbs")
         categories = re.fullmatch(r"fields=([a-z_,]+)", match[2])
@@ -748,6 +1066,15 @@ def bounded_rid_marker(output, marker, bounds):
             return {"status": "unavailable", "matched": int(unavailable[1])}
         value = re.fullmatch("status=complete " + " ".join(field + "=" + number for field in fields), match[2])
         return {"status": "complete", **dict(zip(fields, map(int, value.groups())))} if value else None
+    if marker == "RID02_STANDING_CREATOR":
+        value = re.fullmatch(r"stage=(service-account-create|grant-admin|sa-key-issue|other) "
+                             r"key_guard=(active|inactive|unavailable) http_status=(0|[1-5][0-9]{2})", match[2])
+        if value is None or (value[1] == "other" and value[3] != "0"):
+            return None
+        result = {"stage": value[1], "keyGuard": value[2]}
+        if value[3] != "0":
+            result["httpStatus"] = int(value[3])
+        return result
     fields = (("pull_role", "public_operations", "raw_delegations", "raw_bindings", "raw_operations")
               if marker == "RID10_SNAPSHOT" else
               ("accounts", "service_accounts", "groups", "members", "roles", "bindings",
@@ -812,10 +1139,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         names.update(root_test + "/" + name + "/" + mode
                      for name in predicates for mode in ("S1", "S2"))
     if root_test == CASES["registry-installation-rid02"][0]:
-        names.update(root_test + "/" + name + "/" + mode for name in (
-            "two_real_absent-pair_arrivals_->_one_GD_and_two_successful_Operations",
-            "raw_Any_metadata_index_and_response_identities_agree_on_both_Operations",
-        ) for mode in ("S1", "S2"))
+        names.update(root_test + "/" + name for name in RID02_NESTED)
     if root_test == CASES["registry-installation-rid10"][0]:
         names.update(root_test + "/" + name for name in RID10_NESTED)
     names.update(root_test + "/" + name for name in RID_MATRIX_NESTED.get(root_test, frozenset()))
@@ -823,20 +1147,173 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     actions = {action: action for action in ("run", "pass", "fail", "skip")}
     result = {"status": "complete", "events": []}
     markers = None
-    if (root_test == CASES["registry-installation-rid11"][0]
+    if (root_test in (CASES[suite][0] for suite in TIMED_NATIVE_DIAGNOSTICS)
             and type(timeout_seconds) is int and timeout_seconds > 0):
         markers = NativeFailureMarkers(timeout_seconds)
-    watch_role_readiness = markers is not None or root_test == CASES["registry-installation-rid07"][0]
+    watch_rid07 = root_test == CASES["registry-installation-rid07"][0]
+    watch_role_readiness = (watch_rid07
+                            or (markers is not None and root_test == CASES["registry-installation-rid11"][0]))
+    watch_rid03 = root_test == CASES["registry-installation-rid03"][0]
+    watch_rid05 = root_test == CASES["registry-installation-rid05"][0]
+    rid05_recovery_leaves = (
+        {f"{root_test}/{RID05_RECOVERY_CASE}/{mode}" for mode in ("S1", "S2")}
+        if watch_rid05 and RID05_RECOVERY_CASE in predicates else set()
+    )
+    watch_lifecycle_operation = watch_rid03 or watch_rid05 or watch_rid07
+    rid03_anonymous_leaves = tuple(f"{root_test}/{RID03_ANONYMOUS_CASE}/{mode}"
+                                  for mode in ("S1", "S2") if watch_rid03)
+    watch_rid08 = root_test == CASES["registry-installation-rid08"][0]
+    rid08_phases = (
+        "initial-accounts", "window-elapsed", "snapshot-frozen", "future-account",
+        "delivery-released", "first-delivery", "repeated-delivery",
+    )
+    rid08_progress = {}
+    rid08_phase_marker = re.compile(
+        r"[ \t]*installation_snapshot_native_test\.go:([1-9][0-9]{0,5}): RID08_PHASE ([a-z-]+)\n")
+    watch_rid11 = root_test == CASES["registry-installation-rid11"][0]
+    watch_rid09 = root_test == CASES["registry-installation-rid09"][0]
+    watch_rid12 = root_test == CASES["registry-installation-rid12"][0]
+    fixture_failures = RID_FIXTURE_FAILURES if watch_rid09 or watch_rid11 else {}
+    if watch_rid05:
+        fixture_failures = {
+            RID05_PRIMARY_ROWS_MARKER: (
+                RID05_PRIMARY_ROWS_SOURCE, 'require.NoError(t, rowsErr, "primary row iteration")',
+                "primaryRowsFailure", 1),
+            RID05_RECOVERY_READ_ONLY_MARKER: (
+                RID05_RECOVERY_READ_ONLY_SOURCE,
+                'require.True(t, equal, "full primary/read/credential/business history changed within public phase")',
+                "recoveryReadOnlyDiff", 1),
+            RID05_RECOVERY_VERIFY_MARKER: (
+                RID05_RECOVERY_READ_ONLY_SOURCE,
+                'require.True(t, equal, "full VERIFY primary ledger changed")',
+                "recoveryVerifyDiff", 1),
+        }
+    rid11_phases = ("fixture-prepared", "before-public-completed", "process-started",
+                    "process-result-confirmed", "final-checks-completed")
+    rid11_creator_sequences = {f"{root_test}/{leaf}": RID11_CREATOR_PREPARATION_PHASES + rid11_phases
+                               for leaf in RID11_CREATOR_DELETION_LEAVES if watch_rid11}
+    rid11_creator_sites = {}
+    rid11_progress = {}
+    rid11_phase_marker = re.compile(
+        r"[ \t]*installation_input_authn_native_test\.go:([1-9][0-9]{0,5}): RID11_PHASE ([a-z-]+)\n")
     seen, fragmented, sites = set(), set(), {}
     bounds = {}
+    rid02_creator_site = None
+    rid05_recovery_phase_line = None
+    rid_fixture_sites = {}
+    rid03_anonymous_registration_sites = None
+    lifecycle_operation_failure_sites = None
+    rid04_boundary_sites = None
+    rid06_failed_startup_sites = None
+    rid06_native_history_sites = None
+    rid07_newman_phase_sites = None
+    rid10_snapshot_sites = None
+    rid12_newman_phase_sites = None
+    rid12_projection_line = None
     for relative in ASSERTION_FILES:
         try:
-            bounds[relative] = len((ROOT / relative).read_text(encoding="utf-8").splitlines())
+            lines = (ROOT / relative).read_text(encoding="utf-8").splitlines()
+            bounds[relative] = len(lines)
+            for kind, (source, assertion, _, producer_count) in fixture_failures.items():
+                if relative != source:
+                    continue
+                markers_found = {i for i, line in enumerate(lines, 1)
+                                 if line.strip().startswith(f't.Logf("{kind} ')}
+                assertions_found = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(markers_found) == producer_count and len(assertions_found) == 1:
+                    rid_fixture_sites[kind] = markers_found, assertions_found[0]
+            if rid05_recovery_leaves and relative == RID05_RECOVERY_FAILURE_PHASE_SOURCE:
+                producer = f't.Logf("{RID05_RECOVERY_FAILURE_PHASE_MARKER} phase=%s", phase)'
+                matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                if len(matches) == 1:
+                    rid05_recovery_phase_line = matches[0]
+            if watch_rid11 and relative == RID11_PHASE_SOURCE:
+                for phase in RID11_CREATOR_PREPARATION_PHASES:
+                    producer = f't.Log("RID11_PHASE {phase}")'
+                    matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                    if len(matches) == 1:
+                        rid11_creator_sites[phase] = matches[0]
+            if (root_test == CASES["registry-installation-rid02"][0]
+                    and relative == "cmd/kaname/installation_native_fixture_test.go"):
+                matches = [i for i, line in enumerate(lines, 1)
+                           if line.strip() == 'require.FailNow(t, "RID02 standing creator provisioning failed")']
+                if len(matches) == 1:
+                    rid02_creator_site = matches[0]
+            if watch_rid03 and relative == RID03_ANONYMOUS_SOURCE:
+                producer = (f't.Logf("{RID03_ANONYMOUS_REGISTRATION_MARKER} relation=%s code=%d", '
+                            'tuple.relation, code)')
+                assertion = 'if !assert.Equal(t, codes.OK, code, "ordinary anonymous fixture registration") {'
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid03_anonymous_registration_sites = (producer_sites[0], assertion_sites[0])
+            if watch_lifecycle_operation and relative == RID_LIFECYCLE_OPERATION_FAILURE_SOURCE:
+                producer = (f't.Logf("{RID_LIFECYCLE_OPERATION_FAILURE_MARKER} family=%s code=%d rollback=%t", '
+                            'family, code, rollback)')
+                assertion = "require.Nil(t, op.Error)"
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    lifecycle_operation_failure_sites = (producer_sites[0], assertion_sites[0])
+            if root_test == CASES["registry-installation-rid04"][0] and relative == RID04_NATIVE_BOUNDARY_SOURCE:
+                producer = f't.Logf("{RID04_NATIVE_BOUNDARY_MARKER} phase=%s", phase)'
+                assertion = 'require.Equal(t, a.Projection, b.Projection)'
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid04_boundary_sites = (producer_sites[0], assertion_sites[0])
+            if root_test == CASES["registry-installation-rid06"][0] and relative == RID06_FAILED_STARTUP_SOURCE:
+                producer = f't.Logf("{RID06_FAILED_STARTUP_MARKER}%s", rejectionReason)'
+                assertion = ('require.True(t, ok, "closed failed-startup replay and native Operation '
+                             'proof required before restoration")')
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid06_failed_startup_sites = (producer_sites[0], assertion_sites[0])
+                producer = (f't.Logf("{RID06_NATIVE_HISTORY_MARKER} fields=%s", '
+                            'strings.Join(rid06NativeHistoryChanges(a, b), ","))')
+                assertion = 'require.True(t, historyEqual, "full primary GD/G history must survive successful startup")'
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid06_native_history_sites = (producer_sites[0], assertion_sites[0])
+            if watch_rid07 and relative == RID07_NEWMAN_SOURCE:
+                producer = f't.Logf("{RID07_NEWMAN_PHASE_MARKER} phase=%s", phase)'
+                assertion = ('require.Equal(t, a.Projection, b.Projection, '
+                             '"complete projection and materializedAt preserved during one public phase")')
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid07_newman_phase_sites = (producer_sites[0], assertion_sites[0])
+            if root_test == CASES["registry-installation-rid10"][0] and relative == RID10_SNAPSHOT_SOURCE:
+                producer = f't.Logf("{RID10_PHASE_MARKER} phase=%s", phase)'
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1)
+                                   if line.strip().startswith("require.Equal(t, e.Snapshot, after, ")]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid10_snapshot_sites = (producer_sites[0], assertion_sites[0])
+            if watch_rid12 and relative == RID12_NEWMAN_SOURCE:
+                producer = f't.Logf("{RID12_NEWMAN_PHASE_MARKER} phase=%s", phase)'
+                assertion = ('require.Equal(t, a.Projection, b.Projection, '
+                             '"complete public projection/materializedAt unchanged")')
+                producer_sites = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                assertion_sites = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
+                if len(producer_sites) == len(assertion_sites) == 1:
+                    rid12_newman_phase_sites = (producer_sites[0], assertion_sites[0])
+            if watch_rid12 and relative == "cmd/kaname/installation_newman_whole_projection_test.go":
+                matches = [i for i, line in enumerate(lines, 1)
+                           if line.strip().startswith('t.Logf("RID_PROJECTION accounts=')]
+                if len(matches) == 1:
+                    rid12_projection_line = matches[0]
         except (OSError, UnicodeError):
             continue
     rid03_names = set()
-    if root_test == CASES["registry-installation-rid03"][0]:
+    if watch_rid03:
         rid03_names = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
+    lifecycle_operation_leaves = {
+        f"{root_test}/{name}" for name in RID_MATRIX_NESTED[root_test]
+        if name.endswith(("/S1", "/S2")) and name.split("/", 1)[0] in predicates
+    } if watch_lifecycle_operation else set()
     old_operation_diffs, old_operation_counts = {}, {}
     rid05_cleanup, ambiguous_cleanup = {}, set()
     projection_changes, ambiguous_projection = {}, set()
@@ -845,20 +1322,68 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     bounded_markers, invalid_bounded_markers = {}, set()
     safe_diffs = {}
     safe_diff_leaves, safe_diff_kind = set(), None
-    if root_test in (CASES["registry-installation-rid03"][0], CASES["registry-installation-rid05"][0]):
+    safe_diff_limit = RID03_OPERATION_MARKER_LIMIT
+    rid04_phases_by_leaf = {}
+    if root_test == CASES["registry-installation-rid04"][0]:
+        rid04_phases_by_leaf = {
+            root_test + "/" + name + "/" + mode: phases
+            for name, phases in RID04_READ_ONLY_PHASES.items() if name in predicates
+            for mode in ("S1", "S2")
+        }
+        safe_diff_leaves = rid04_phases_by_leaf.keys()
+        safe_diff_kind = "RID04_READ_ONLY_DIFF"
+        safe_diff_limit = 1
+    elif root_test in (CASES["registry-installation-rid03"][0], CASES["registry-installation-rid05"][0]):
         safe_diff_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
         safe_diff_kind = ("RID03_READ_ONLY_DIFF" if rid03_names else "RID05_OLD_OPERATION_DIFF")
     bounded_leaves, bounded_kinds = set(), ()
+    rid04_boundary_phases_by_leaf = {}
+    rid06_failed_startup_leaves = set()
+    rid06_native_history_leaves = set()
     if root_test == CASES["registry-installation-rid02"][0]:
-        bounded_leaves = {name for name in names if name.endswith(("/S1", "/S2"))}
-        bounded_kinds = ("RID02_OPERATION_CENSUS",)
+        bounded_leaves = {
+            root_test + "/" + name for name in RID02_NESTED | {
+                "stop_before_writer_before_commit_after_commit_before_terminal;_primary_recovery",
+                "cancellation_and_reconciler_overlap_preserve_terminal_refusal",
+            }
+        }
+        bounded_kinds = ("RID02_OPERATION_CENSUS", "RID02_STANDING_CREATOR")
+    elif watch_rid03 or watch_rid05:
+        bounded_leaves = set(rid03_anonymous_leaves) | lifecycle_operation_leaves
+        bounded_kinds = (RID03_ANONYMOUS_REGISTRATION_MARKER, RID_LIFECYCLE_OPERATION_FAILURE_MARKER, *fixture_failures)
+        if rid05_recovery_leaves:
+            bounded_kinds += (RID05_RECOVERY_FAILURE_PHASE_MARKER,)
+    elif root_test == CASES["registry-installation-rid04"][0]:
+        rid04_boundary_phases_by_leaf = {
+            root_test + "/" + name + "/" + mode: phases
+            for name, phases in RID04_NATIVE_BOUNDARY_PHASES.items() if name in predicates
+            for mode in ("S1", "S2")
+        }
+        bounded_leaves = rid04_boundary_phases_by_leaf.keys()
+        bounded_kinds = (RID04_NATIVE_BOUNDARY_MARKER, "RID_PROJECTION", "RID_ROLE_DELTA")
     elif root_test == CASES["registry-installation-rid06"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
-        bounded_kinds = ("RID_ROLE_DELTA",)
+        bounded_kinds = ("RID_ROLE_DELTA", RID06_FAILED_STARTUP_MARKER, RID06_NATIVE_HISTORY_MARKER)
+        rid06_failed_startup_leaves = {
+            root_test + "/overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero/" + mode
+            for mode in ("S1", "S2")
+        }
+        rid06_native_history_leaves = {
+            root_test + "/no-revoke_overlap_twin_preserves_original_ID/" + mode for mode in ("S1", "S2")
+        }
+    elif watch_rid07:
+        bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
+        bounded_kinds = (RID07_NEWMAN_PHASE_MARKER, RID_LIFECYCLE_OPERATION_FAILURE_MARKER)
+    elif watch_rid09 or watch_rid11:
+        bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
+        bounded_kinds = tuple(fixture_failures)
     elif root_test == CASES["registry-installation-rid10"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID10_NESTED
                           if not name.endswith("-independent-twin")}
-        bounded_kinds = ("RID10_SNAPSHOT", "RID_PROJECTION")
+        bounded_kinds = ("RID10_SNAPSHOT", "RID_PROJECTION", RID10_PHASE_MARKER)
+    elif watch_rid12:
+        bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
+        bounded_kinds = (RID12_NEWMAN_PHASE_MARKER, "RID_PROJECTION")
     premise_reasons = {
         "budget-or-facts", "retired-history", "inventory", "role-index", "user-index", "subject-census",
         "member-census", "duplicate-member", "member-clock", "binding-status", "binding-lifecycle",
@@ -894,12 +1419,21 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 if action == "output" and isinstance(name, str) and name in bounded_leaves:
                     output = event.get("Output")
                     for kind in bounded_kinds:
+                        if kind == RID03_ANONYMOUS_REGISTRATION_MARKER and name not in rid03_anonymous_leaves:
+                            continue
+                        if kind == RID_LIFECYCLE_OPERATION_FAILURE_MARKER and name not in lifecycle_operation_leaves:
+                            continue
+                        if kind == RID05_RECOVERY_FAILURE_PHASE_MARKER and name not in rid05_recovery_leaves:
+                            continue
                         if not isinstance(output, str) or kind not in output:
                             continue
                         key = (name, kind)
                         active = ((root_test, "run") in seen and (name, "run") in seen
                                   and not any((subject, end) in seen for subject in (root_test, name)
                                               for end in ("pass", "fail", "skip")))
+                        if active and watch_rid12 and kind == "RID_PROJECTION":
+                            active = (f"installation_newman_whole_projection_test.go:{rid12_projection_line}: "
+                                      "RID_PROJECTION ") in output
                         value = bounded_rid_marker(output, kind, bounds) if active else None
                         if value is None or key in bounded_markers:
                             invalid_bounded_markers.add(key)
@@ -915,12 +1449,15 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                         limit = bounds.get(DIFF_MARKER_SOURCES[safe_diff_kind], 0)
                         value = None
                         if active:
-                            value = (rid03_read_only_diff(output, limit)
-                                     if safe_diff_kind == "RID03_READ_ONLY_DIFF" else
-                                     rid03_old_operation_diff(output, limit, marker=safe_diff_kind))
+                            if safe_diff_kind == "RID04_READ_ONLY_DIFF":
+                                value = read_only_diff(output, limit, safe_diff_kind, "phase",
+                                                       rid04_phases_by_leaf[name])
+                            elif safe_diff_kind == "RID03_READ_ONLY_DIFF":
+                                value = rid03_read_only_diff(output, limit)
+                            else:
+                                value = rid03_old_operation_diff(output, limit, marker=safe_diff_kind)
                         prior = safe_diffs.get(key, [])
-                        if (value is None or value in prior
-                                or len(prior) >= RID03_OPERATION_MARKER_LIMIT):
+                        if value is None or value in prior or len(prior) >= safe_diff_limit:
                             invalid_bounded_markers.add(key)
                         elif key not in invalid_bounded_markers:
                             safe_diffs.setdefault(key, []).append(value)
@@ -996,6 +1533,26 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                         and (name, "run") in seen
                         and not any((name, end) in seen for end in ("pass", "fail", "skip"))):
                     output = event.get("Output")
+                    if watch_rid08 and isinstance(output, str) and "RID08_PHASE" in output:
+                        phase = rid08_phase_marker.fullmatch(output)
+                        count = rid08_progress.get(name, 0)
+                        if (phase is not None and count >= 0 and count < len(rid08_phases)
+                                and int(phase[1]) <= bounds.get("cmd/kaname/installation_snapshot_native_test.go", 0)
+                                and phase[2] == rid08_phases[count]):
+                            rid08_progress[name] = count + 1
+                        else:
+                            rid08_progress[name] = -1
+                    if watch_rid11 and isinstance(output, str) and "RID11_PHASE" in output:
+                        phase = rid11_phase_marker.fullmatch(output)
+                        count = rid11_progress.get(name, 0)
+                        phases = rid11_creator_sequences.get(name, rid11_phases)
+                        if (phase is not None and 0 <= count < len(phases) and phase[2] == phases[count]
+                                and int(phase[1]) <= bounds.get(RID11_PHASE_SOURCE, 0)
+                                and (phase[2] not in RID11_CREATOR_PREPARATION_PHASES
+                                     or rid11_creator_sites.get(phase[2]) == int(phase[1]))):
+                            rid11_progress[name] = count + 1
+                        else:
+                            rid11_progress[name] = -1
                     # Никакой сборки фрагментов: потеря координаты безопаснее ложной склейки.
                     if not isinstance(output, str) or output.count("\n") != 1 or not output.endswith("\n"):
                         fragmented.add(name)
@@ -1036,18 +1593,110 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         else:
             site = sites.get(first, {"status": "not-observed"})
         result["firstFailureSite"] = {"test": first, **site}
+        if result["status"] == "complete" and rid08_progress.get(first, 0) > 0:
+            result["lastCompletedRID08Phase"] = rid08_phases[rid08_progress[first] - 1]
+        if (result["status"] == "complete" and rid11_progress.get(first, 0) > 0
+                and not any((first, end) in seen for end in ("pass", "skip"))):
+            result["lastCompletedRID11Phase"] = rid11_creator_sequences.get(first, rid11_phases)[rid11_progress[first] - 1]
+        recovery_phase_key = (first, RID05_RECOVERY_FAILURE_PHASE_MARKER)
+        if (result["status"] == "complete" and first in rid05_recovery_leaves and first not in fragmented
+                and not any((first, end) in seen for end in ("pass", "skip"))
+                and recovery_phase_key in bounded_markers and recovery_phase_key not in invalid_bounded_markers):
+            producer, phase = bounded_markers[recovery_phase_key]
+            if producer == rid05_recovery_phase_line:
+                result["recoveryFailurePhase"] = phase
         if (result["status"] == "complete" and site.get("status") == "matched"
                 and first in bounded_leaves
                 and not any((first, end) in seen for end in ("pass", "skip"))):
             for kind, source, field in (
                     ("RID02_OPERATION_CENSUS", "cmd/kaname/installation_native_concurrency_test.go", "operationCensus"),
-                    ("RID10_SNAPSHOT", "cmd/kaname/installation_newman_midrun_test.go", "snapshotChanges"),
-                    ("RID_PROJECTION", "cmd/kaname/installation_newman_midrun_test.go", "changedProjectionFields")):
+                    ("RID02_STANDING_CREATOR", "cmd/kaname/installation_native_fixture_test.go", "standingCreator"),
+                    ("RID10_SNAPSHOT", RID10_SNAPSHOT_SOURCE, "snapshotChanges"),
+                    ("RID_PROJECTION", RID10_SNAPSHOT_SOURCE, "changedProjectionFields")):
                 key = (first, kind)
+                if kind == "RID02_STANDING_CREATOR" and site.get("line") != rid02_creator_site:
+                    continue
                 if site.get("file") == source and key in bounded_markers and key not in invalid_bounded_markers:
                     value = bounded_markers[key]
                     result[field] = ([name for name, changed in value.items() if changed]
                                      if kind == "RID_PROJECTION" else value)
+            operation_key = (first, RID_LIFECYCLE_OPERATION_FAILURE_MARKER)
+            if (first in lifecycle_operation_leaves and site.get("file") == RID_LIFECYCLE_OPERATION_FAILURE_SOURCE
+                    and operation_key in bounded_markers and operation_key not in invalid_bounded_markers):
+                producer, value = bounded_markers[operation_key]
+                family = value["family"]
+                if (lifecycle_operation_failure_sites == (producer, site.get("line"))
+                        and (watch_rid05 or family not in RID05_OPERATION_DELETE_FAMILIES)
+                        and (watch_rid07 or family != RID07_OPERATION_REVOKE_FAMILY)):
+                    result["operationFailure"] = value
+            for kind, (source, _, field, _) in fixture_failures.items():
+                key = (first, kind)
+                if (kind not in rid_fixture_sites or site.get("file") != source
+                        or key not in bounded_markers or key in invalid_bounded_markers):
+                    continue
+                producer, value = bounded_markers[key]
+                producers, assertion = rid_fixture_sites[kind]
+                if producer not in producers or site.get("line") != assertion:
+                    continue
+                if kind == RID_BINDING_CONVERGENCE_MARKER and value["phase"] != "before-fixture":
+                    if not value["phase"].startswith("rid09-" if watch_rid09 else "rid11-"):
+                        continue
+                if (kind in (RID05_RECOVERY_READ_ONLY_MARKER, RID05_RECOVERY_VERIFY_MARKER)
+                        and first not in rid05_recovery_leaves):
+                    continue
+                result[field] = value
+            boundary_key = (first, RID04_NATIVE_BOUNDARY_MARKER)
+            projection_key = (first, "RID_PROJECTION")
+            if (first in rid04_boundary_phases_by_leaf and site.get("file") == RID04_NATIVE_BOUNDARY_SOURCE
+                    and all(key in bounded_markers and key not in invalid_bounded_markers
+                            for key in (boundary_key, projection_key))):
+                producer_line, phase = bounded_markers[boundary_key]
+                fields = [name for name, changed in bounded_markers[projection_key].items() if changed]
+                if (rid04_boundary_sites == (producer_line, site.get("line"))
+                        and phase in rid04_boundary_phases_by_leaf[first] and fields):
+                    result["nativeBoundaryPhase"] = phase
+                    result["changedProjectionFields"] = fields
+                    role_key = (first, "RID_ROLE_DELTA")
+                    if ("roles" in fields and role_key in bounded_markers
+                            and role_key not in invalid_bounded_markers):
+                        result["changedRoleFields"] = bounded_markers[role_key]
+            key = (first, RID06_FAILED_STARTUP_MARKER)
+            if (first in rid06_failed_startup_leaves and site.get("file") == RID06_FAILED_STARTUP_SOURCE
+                    and key in bounded_markers and key not in invalid_bounded_markers):
+                producer_line, reason = bounded_markers[key]
+                if rid06_failed_startup_sites == (producer_line, site.get("line")):
+                    result["failedStartupRejection"] = reason
+            key = (first, RID06_NATIVE_HISTORY_MARKER)
+            if (first in rid06_native_history_leaves and site.get("file") == RID06_FAILED_STARTUP_SOURCE
+                    and key in bounded_markers and key not in invalid_bounded_markers):
+                producer_line, fields = bounded_markers[key]
+                if rid06_native_history_sites == (producer_line, site.get("line")):
+                    result["changedNativeHistoryFields"] = fields
+            key = (first, RID07_NEWMAN_PHASE_MARKER)
+            if (site.get("file") == RID07_NEWMAN_SOURCE and key in bounded_markers
+                    and key not in invalid_bounded_markers):
+                producer_line, phase = bounded_markers[key]
+                if rid07_newman_phase_sites == (producer_line, site.get("line")):
+                    result["newmanPhase"] = phase
+            key = (first, RID10_PHASE_MARKER)
+            if (site.get("file") == RID10_SNAPSHOT_SOURCE and key in bounded_markers
+                    and key not in invalid_bounded_markers):
+                producer_line, phase = bounded_markers[key]
+                if (rid10_snapshot_sites == (producer_line, site.get("line"))
+                        and (phase == "twin") == first.endswith("-lawful-twin")):
+                    result["snapshotPhase"] = phase
+            phase_key = (first, RID12_NEWMAN_PHASE_MARKER)
+            if (site.get("file") == RID12_NEWMAN_SOURCE
+                    and all(key in bounded_markers and key not in invalid_bounded_markers
+                            for key in (phase_key, projection_key))):
+                producer_line, phase = bounded_markers[phase_key]
+                fields = [name for name, changed in bounded_markers[projection_key].items() if changed]
+                allowed_phases = {"before", "after-negative" if first.endswith("/negative") else "after-positive"}
+                if first.endswith("/roles17/lawful-twin"):
+                    allowed_phases.add("after-reorder")
+                if rid12_newman_phase_sites == (producer_line, site.get("line")) and phase in allowed_phases and fields:
+                    result["newmanPhase"] = phase
+                    result["changedProjectionFields"] = fields
         if (site.get("file") == "cmd/kaname/installation_newman_deletion_delta_test.go"
                 and first in rid05_cleanup and first not in ambiguous_cleanup):
             result["deleteCleanup"] = rid05_cleanup[first]
@@ -1070,6 +1719,22 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 and first not in ambiguous_premise and first in binding_premise):
             result["bindingRestorationPremise"] = binding_premise[first]
     if result["status"] == "complete":
+        if watch_rid03 and (root_test, "run") in seen:
+            anonymous_sites = []
+            for name in rid03_anonymous_leaves:
+                site = sites.get(name, {})
+                if ((name, "fail") in seen and not any((name, end) in seen for end in ("pass", "skip"))
+                        and name not in fragmented and site.get("status") == "matched"):
+                    entry = {"test": name, "file": site["file"], "line": site["line"]}
+                    key = (name, RID03_ANONYMOUS_REGISTRATION_MARKER)
+                    if (site["file"] == RID03_ANONYMOUS_SOURCE and key in bounded_markers
+                            and key not in invalid_bounded_markers):
+                        producer, registration = bounded_markers[key]
+                        if rid03_anonymous_registration_sites == (producer, site["line"]):
+                            entry["registration"] = registration
+                    anonymous_sites.append(entry)
+            if anonymous_sites:
+                result["anonymousFailureSites"] = anonymous_sites
         failures = [{"test": name, "diffs": old_operation_diffs[name]}
                     for name in sorted(old_operation_diffs)
                     if (name, "fail") in seen and not any(
@@ -1077,14 +1742,16 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         read_only_failures = []
         for (name, kind), diffs in sorted(safe_diffs.items()):
             site = sites.get(name, {})
+            # RID04 сохраняет исходную проверку полного снимка из RID03.
+            assertion_kind = "RID03_READ_ONLY_DIFF" if kind == "RID04_READ_ONLY_DIFF" else kind
             if ((name, kind) in invalid_bounded_markers or name in fragmented
                     or (name, "fail") not in seen
                     or any((name, end) in seen for end in ("pass", "skip"))
                     or site.get("status") != "matched"
-                    or site.get("file") != DIFF_MARKER_SOURCES[kind]):
+                    or site.get("file") != DIFF_MARKER_SOURCES[assertion_kind]):
                 continue
             record = {"test": name, "diffs": diffs}
-            (read_only_failures if kind == "RID03_READ_ONLY_DIFF" else failures).append(record)
+            (read_only_failures if kind in ("RID03_READ_ONLY_DIFF", "RID04_READ_ONLY_DIFF") else failures).append(record)
         if failures:
             result["oldOperationDiffs"] = failures
         if read_only_failures:
@@ -1105,6 +1772,8 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
         names.add(root_test)
     if root_test == CASES["registry-installation-rid04"][0]:
         names = {name + "/" + mode for name in names for mode in ("S1", "S2")}
+    if root_test == CASES["registry-installation-rid02"][0]:
+        names.update(root_test + "/" + name for name in RID02_NESTED)
     if site.get("file") != fixture_source or site.get("test") not in names:
         return {"status": "not-first-startbase-failure"}
     try:
@@ -1112,9 +1781,13 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
     except (OSError, UnicodeError):
         return {"status": "unavailable-fixture-source"}
     location = site.get("line")
-    if (type(location) is not int or not 2 <= location <= len(source_lines)
-            or source_lines[location - 2].strip() != "base, err := session.StartBase(ctx, f.writerPlan)"
-            or source_lines[location - 1].strip() != "require.NoError(t, err)"):
+    if type(location) is not int or not 2 <= location <= len(source_lines):
+        return {"status": "not-first-startbase-failure"}
+    tail = [line.strip() for line in source_lines[max(0, location - 5):location]]
+    stock_base = ["base, err := session.StartBase(ctx, f.writerPlan)", "require.NoError(t, err)"]
+    selectable_base = ["base, err = options.accessLabelGiven.authority.startBase(t, f)", "} else {",
+                       "base, err = session.StartBase(ctx, f.writerPlan)", "}", "require.NoError(t, err)"]
+    if tail[-2:] != stock_base and tail != selectable_base:
         return {"status": "not-first-startbase-failure"}
     name = site["test"]
     events = diagnostics.get("events", [])
@@ -1262,8 +1935,32 @@ def startup_diagnostics(evidence, root_test, predicates, diagnostics, binary_sha
         return {"status": "invalid-or-unavailable"}
 
 
-def judge_test(path, root_test, predicates, *, rid11_nested=None):
-    need(rid11_nested is None or root_test == CASES["registry-installation-rid11"][0])
+def native_partition(suite, partition, collection):
+    groups = NATIVE_PARTITIONS[suite]
+    need(partition in groups)
+    _, all_predicates, all_phase_count = CASES[suite]
+    phase_ids = [folder["name"].split(" — ", 1)[0] for folder in collection["item"]]
+    prefix = suite + "-"
+    need(len(phase_ids) == len(set(phase_ids)) == all_phase_count)
+    need(all(phase.startswith(prefix) for phase in phase_ids))
+    covered_predicates, covered_phases = set(), set()
+    selections = {}
+    for group, (predicates, phase_pattern, phase_count) in groups.items():
+        phases = {phase for phase in phase_ids if re.fullmatch(phase_pattern, phase.removeprefix(prefix))}
+        need(len(phases) == phase_count and not covered_phases.intersection(phases))
+        need(len(predicates) == len(set(predicates)) and not covered_predicates.intersection(predicates))
+        covered_predicates.update(predicates)
+        covered_phases.update(phases)
+        selections[group] = frozenset(predicates), frozenset(phases)
+    need(covered_predicates == all_predicates and covered_phases == set(phase_ids))
+    # Go matches each slash-delimited component independently, including names with a literal slash.
+    prefixes = {predicate.split("/", 1)[0] for predicate in all_predicates}
+    need(len(prefixes) == len(all_predicates))
+    return selections[partition]
+
+
+def judge_test(path, root_test, predicates, *, nested_selection=None):
+    need(nested_selection is None or root_test in RID_MATRIX_NESTED and nested_selection <= RID_MATRIX_NESTED[root_test])
     running, passed, terminal = set(), set(), []
     with path.open() as stream:
         for line in stream:
@@ -1285,7 +1982,8 @@ def judge_test(path, root_test, predicates, *, rid11_nested=None):
     if root_test in RID_MATRIX_NESTED:
         # Литеральный slash внутри имени t.Run не создаёт промежуточного узла.
         # Засчитываем предикаты только после равенства полного множества узлов.
-        nested = RID_MATRIX_NESTED[root_test] if rid11_nested is None else rid11_nested
+        nested = RID_MATRIX_NESTED[root_test] if nested_selection is None else nested_selection
+        nested = {name for name in nested if any(name.startswith(predicate + "/") for predicate in predicates)}
         expected = {root_test, *(root_test + "/" + name for name in predicates | nested)}
         need(running == expected)
         direct = set(predicates)
@@ -1396,13 +2094,24 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--require-hosted-memory-scope", action="store_true")
     parser.add_argument("--rid11-group", choices=("input", "identity", "proof-authority", "availability"))
+    parser.add_argument("--rid11-mode", choices=("s1", "s2"))
+    parser.add_argument("--rid12-group", choices=("shape", "bounds", "enum-catalog"))
+    parser.add_argument("--partition")
     args = parser.parse_args()
     os.umask(0o077)
     root_test, predicates, phase_count = CASES[args.suite]
     publication_suite = args.suite == CATALOG_PUBLICATION_SUITE
     group = args.rid11_group
     need(group is None or args.suite == "registry-installation-rid11")
-    extra = RID08_WINDOW_SECONDS if args.suite == "registry-installation-rid08" else 0
+    mode = args.rid11_mode
+    need(mode is None or group is not None)
+    rid12_group = args.rid12_group
+    need(rid12_group is None or args.suite == "registry-installation-rid12")
+    partition = args.partition
+    need(partition is None or partition in NATIVE_PARTITIONS.get(args.suite, {}))
+    go_test_filter = "^" + root_test + "$"
+    selected_phases = None
+    extra = NATIVE_EXTRA_SECONDS.get(args.suite, 0)
     test_seconds = TEST_SECONDS + extra
     outer_seconds = OUTER_SECONDS + extra
     summary = {"schemaVersion": 1, "ok": False, "suite": args.suite, "status": "precondition-failed"}
@@ -1476,21 +2185,53 @@ def main():
             impl = importlib.util.module_from_spec(spec)
             sys.dont_write_bytecode = True
             spec.loader.exec_module(impl)
-        rid11_nested = None
+        nested_selection = None
         if group is not None:
-            groups = impl.rid11_phase_groups(json.loads(collection.read_bytes()))
-            need(group in groups and sha(collection) == expected["collectionSHA256"])
-            phase_count = len(groups[group])
+            source_collection = json.loads(collection.read_bytes())
+            need(sha(collection) == expected["collectionSHA256"])
+            if mode is None:
+                phase_count = len(impl.rid11_phase_groups(source_collection)[group])
+            else:
+                selected_phases = impl.rid11_mode_phase_groups(source_collection)[f"{group}-{mode}"]
+                phase_count = len(selected_phases)
+                env["KANAME_RID11_MODE"] = mode.upper()
+                summary["rid11Mode"] = mode
             variants = frozenset(variant.lower() for variant in impl.RID11_GROUP_VARIANTS[group])
-            rid11_nested = frozenset(
-                name for name in RID_MATRIX_NESTED[root_test] if name.split("/")[1] in variants
+            nested_selection = frozenset(
+                name for name in RID_MATRIX_NESTED[root_test]
+                if name.split("/")[1] in variants and (mode is None or name.split("/")[2].lower() == mode)
             )
-            # Два публичных этапа на мир и ещё четыре после отзыва ключа
-            # перед удалением создателя в отрицательных сценариях.
-            need(2 * len(rid11_nested) + (4 if "deleted-creator" in variants else 0) == phase_count)
+            # У отрицательных сценариев удаления создателя есть третий этап после отзыва ключа.
+            extra_phases = sum(name.split("/")[1] == "deleted-creator" and name.endswith("/negative")
+                               for name in nested_selection)
+            need(2 * len(nested_selection) + extra_phases == phase_count)
             env["KANAME_RID11_CASE_GROUP"] = group
             summary["rid11Group"] = group
             summary["producerSHA256"] = sha(Path(__file__).resolve())
+        elif rid12_group is not None:
+            need(sha(collection) == expected["collectionSHA256"])
+            selected_phases = impl.rid12_phase_groups(json.loads(collection.read_bytes()))[rid12_group]
+            phase_count = len(selected_phases)
+            names = {name.lower() for name in impl.RID12_GROUP_CASES[rid12_group]}
+            nested_selection = frozenset(name for name in RID_MATRIX_NESTED[root_test]
+                                         if name.rsplit("/", 2)[1].lower() in names)
+            need(2 * len(nested_selection) + (rid12_group == "bounds") == phase_count)
+            group_predicates = {
+                "absent_and_empty_GD_field_normal_full_seed_success_zero_GD": "bounds",
+                "UNSPECIFIED_unknown_enum_iam_module_role_type_rejected_exact_fields": "enum-catalog",
+            }
+            predicates = frozenset(name for name in predicates if group_predicates.get(name, rid12_group) == rid12_group)
+            env["KANAME_RID12_CASE_GROUP"] = rid12_group
+            summary["rid12Group"] = rid12_group
+            summary["producerSHA256"] = sha(Path(__file__).resolve())
+        elif partition is not None:
+            predicates, selected_phases = native_partition(args.suite, partition, json.loads(collection.read_bytes()))
+            phase_count = len(selected_phases)
+            prefixes = [re.escape(name.split("/", 1)[0]) for name in sorted(predicates)]
+            go_test_filter += "/^(" + "|".join(prefixes) + ")$"
+            summary["partition"] = partition
+            if args.suite == "registry-installation-rid09":
+                summary["producerSHA256"] = sha(Path(__file__).resolve())
         identity_file = private / "expected-identities.json"
         write_json(identity_file, expected)
         run_id = args.suite.removeprefix("registry-installation-") + "-ci-" + uuid.uuid4().hex
@@ -1514,11 +2255,11 @@ def main():
         test_started = time.monotonic_ns()
         try:
             rc = command(["go", "tool", "test2json", "-t", "-p", PACKAGE, str(bins / "rid-tests"),
-                          "-test.v=test2json", "-test.parallel=1", "-test.run=^" + root_test + "$",
+                          "-test.v=test2json", "-test.parallel=1", "-test.run=" + go_test_filter,
                           "-test.count=1", f"-test.timeout={test_seconds}s"], env, private / "test.jsonl",
                          cwd=ROOT / "cmd/kaname", timeout=outer_seconds)
         finally:
-            if args.suite == "registry-installation-rid11":
+            if args.suite in TIMED_NATIVE_DIAGNOSTICS:
                 # Только длительность команды по монотонным часам, без абсолютного времени.
                 summary["testElapsedMilliseconds"] = max(0, (time.monotonic_ns() - test_started) // 1000000)
                 if sys.exc_info()[0] is not None:
@@ -1531,7 +2272,7 @@ def main():
         need(rc == 0)
         summary["status"] = "native-test-verdict-failed"
         try:
-            summary["test"] = judge_test(private / "test.jsonl", root_test, predicates, rid11_nested=rid11_nested)
+            summary["test"] = judge_test(private / "test.jsonl", root_test, predicates, nested_selection=nested_selection)
         except (Rejected, ValueError, OSError, TypeError, RecursionError):
             summary["testDiagnostics"] = test_diagnostics(
                 private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
@@ -1543,11 +2284,12 @@ def main():
         else:
             need(sha(node) == expected["nodeSHA256"] and tree_sha(module) == expected["toolTreeSHA256"])
             need(sha(runner) == expected["runnerSHA256"] and sha(collector) == collector_sha)
-            if group is not None:
+            if "producerSHA256" in summary:
                 need(sha(Path(__file__).resolve()) == summary["producerSHA256"])
             reports = sorted(evidence.glob("**/newman/stdout"))
             need(len(reports) == phase_count)
-            merged = impl.combine(collection, reports, run_id, expected["testExecutableSHA256"], expected, rid11_group=group)
+            merged = impl.combine(collection, reports, run_id, expected["testExecutableSHA256"], expected,
+                                  rid11_group=group if mode is None else None, selected_phases=selected_phases)
             need(len(merged["sources"]) == phase_count)
             write_json(private / "combined.json", merged)
             # Проецируются только проверенные числовые поля и хеши, ни один HTTP-запрос/ответ.

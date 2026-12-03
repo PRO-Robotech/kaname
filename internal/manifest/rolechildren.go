@@ -45,11 +45,12 @@ var ErrRoleRuleNestingMalformed = errors.New("manifest: role rule nesting is mal
 // что у [Rule], без `module` (берётся у владельца) и без `children` (глубину
 // выражает тип).
 type ChildRule struct {
-	Resources     []string          `yaml:"resources"`
-	Classes       []string          `yaml:"classes"`
-	Verbs         []string          `yaml:"verbs"`
-	ResourceNames []string          `yaml:"resourceNames"`
-	MatchLabels   map[string]string `yaml:"matchLabels"`
+	Resources         []string          `yaml:"resources"`
+	Classes           []string          `yaml:"classes"`
+	Verbs             []string          `yaml:"verbs"`
+	ResourceNames     []string          `yaml:"resourceNames"`
+	MatchLabels       map[string]string `yaml:"matchLabels"`
+	MatchAccessLabels map[string]string `yaml:"matchAccessLabels"`
 }
 
 // Right — запись права вложенного правила и её форма (см. [Rule.Right]).
@@ -64,10 +65,11 @@ func (c ChildRule) Right() (values []string, named bool) {
 // (как у [Rule.DomainRule]).
 func (c ChildRule) DomainRule() domain.Rule {
 	return domain.Rule{
-		Resources:     c.Resources,
-		Verbs:         c.Classes,
-		ResourceNames: c.ResourceNames,
-		MatchLabels:   c.MatchLabels,
+		Resources:         c.Resources,
+		Verbs:             c.Classes,
+		ResourceNames:     c.ResourceNames,
+		MatchLabels:       c.MatchLabels,
+		MatchAccessLabels: c.MatchAccessLabels,
 	}
 }
 
@@ -76,10 +78,11 @@ func (c ChildRule) DomainRule() domain.Rule {
 func (c ChildRule) formRule() domain.Rule {
 	values, _ := c.Right()
 	return domain.Rule{
-		Resources:     c.Resources,
-		Verbs:         values,
-		ResourceNames: c.ResourceNames,
-		MatchLabels:   c.MatchLabels,
+		Resources:         c.Resources,
+		Verbs:             values,
+		ResourceNames:     c.ResourceNames,
+		MatchLabels:       c.MatchLabels,
+		MatchAccessLabels: c.MatchAccessLabels,
 	}
 }
 

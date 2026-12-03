@@ -222,7 +222,7 @@ import (
 // necessaryOnly используется только предварительным фильтром List: true даёт
 // общую ветвь объекта с глаголом правила, без права разрешать доступ. Обычные
 // вызовы без этого аргумента получают прежний полный предикат.
-func grantArmPredicate(objectTypeExpr, objectModelTypeExpr, objectIDExpr, labelsExpr string, nesting bool, necessaryOnly ...bool) string {
+func grantArmPredicate(objectTypeExpr, objectModelTypeExpr, objectIDExpr, labelsExpr, accessLabelsExpr string, nesting bool, necessaryOnly ...bool) string {
 	// Глагол вопроса входит в глаголы ЭТОГО правила на типе объекта
 	// (`rs.verbs_by_type`, kaname#878).
 	//
@@ -284,6 +284,10 @@ func grantArmPredicate(objectTypeExpr, objectModelTypeExpr, objectIDExpr, labels
           OR (rs.arm = 'names'  AND ` + objectIDExpr + ` = ANY (rs.resource_names))
           OR (rs.arm = 'labels' AND ` + labelsExpr + ` IS NOT NULL
                                 AND ` + labelsExpr + ` @> rs.match_labels)
+          OR (rs.arm = 'access_labels' AND ` + accessLabelsExpr + ` IS NOT NULL
+                                AND jsonb_typeof(rs.match_access_labels) = 'object'
+                                AND rs.match_access_labels <> '{}'::jsonb
+                                AND ` + accessLabelsExpr + ` @> rs.match_access_labels)
          )`
 	// List сначала проверяет только необходимую собственную ветвь объекта.
 	// Текст остаётся в единственном доме: scope/target/creator и окончательный
@@ -309,13 +313,20 @@ func grantArmPredicate(objectTypeExpr, objectModelTypeExpr, objectIDExpr, labels
              SELECT 1
                FROM kaname.resource_parent_edge ce
               WHERE ce.object_type = ` + objectModelTypeExpr + ` AND ce.object_id = ` + objectIDExpr + `
-                AND ce.parent_type = rs.container_object_type
+                AND ce.parent_type = rs.container_object_type` + nestedProtectedProjectOwnerPredicate(
+		objectTypeExpr, "rs.arm = 'access_labels'", "rs.container_arm = 'access_labels'",
+	) + `
                 AND (   rs.container_arm = 'anchor'
                      OR (rs.container_arm = 'names' AND ce.parent_id = ANY (rs.container_resource_names))
                      OR (rs.container_arm = 'labels' AND EXISTS (
                             SELECT 1 FROM kaname.resource_mirror cm
                              WHERE cm.object_type = rs.container_type AND cm.object_id = ce.parent_id
-                               AND cm.labels @> rs.container_match_labels)))
+                               AND cm.labels @> rs.container_match_labels))
+                     OR (CASE WHEN rs.container_arm = 'access_labels'
+                         AND jsonb_typeof(rs.container_match_access_labels) = 'object'
+                         AND rs.container_match_access_labels <> '{}'::jsonb
+                         THEN ` + containerAccessLabels("rs.container_object_type", "rs.container_type", "ce.parent_id") + `
+                             @> rs.container_match_access_labels ELSE false END))
                 AND (` + wholeScopeTarget + `
                      OR ` + namedInTarget("rs.container_type", "ce.parent_id") + `))))`
 	// Часть 2 — строка верхнего уровня (точно).
@@ -340,6 +351,37 @@ func grantArmPredicate(objectTypeExpr, objectModelTypeExpr, objectIDExpr, labels
                     AND ` + namedInTarget("ns.container_type", "ce.parent_id") + `),
          false) IS NOT NULL`
 	return arm + nested + top + binding
+}
+
+// Для защищённого вложенного проекта родной аккаунт, каталоговое зеркало и
+// выбранное ребро должны подтверждать одного владельца. Читаем защищённые
+// пары из физических строк, чтобы копия не могла подменить ни одну сторону.
+func nestedProtectedProjectOwnerPredicate(objectTypeExpr, projectUsesAccessLabels, ownerUsesAccessLabels string) string {
+	return `
+                AND CASE WHEN ` + objectTypeExpr + ` = 'iam.project'
+                          AND rs.container_type = 'iam.account'
+                          AND (` + projectUsesAccessLabels + ` OR ` + ownerUsesAccessLabels + `)
+                  THEN ce.tableoid = 'kaname.resource_parent_edge'::regclass AND ce.depth = 1
+                    AND (SELECT count(*) = 1 FROM (
+                          SELECT 1 FROM ONLY kaname.resource_parent_edge owner_edge
+                           WHERE owner_edge.object_type = ce.object_type AND owner_edge.object_id = ce.object_id
+                             AND owner_edge.parent_type = ce.parent_type AND owner_edge.parent_id = ce.parent_id
+                           LIMIT 2) same_owner)
+                    AND EXISTS (
+                        SELECT 1
+                          FROM ONLY kaname.projects protected_project
+                          JOIN ONLY kaname.accounts protected_owner ON protected_owner.id = protected_project.account_id
+                          JOIN ONLY kaname.resource_mirror project_graph
+                            ON project_graph.object_type = 'iam.project' AND project_graph.object_id = protected_project.id
+                          LEFT JOIN ONLY kaname.projects graph_parent ON graph_parent.id = project_graph.parent_project_id
+                         WHERE protected_project.id = ce.object_id
+                           AND protected_owner.id = ce.parent_id
+                           AND protected_owner.id = COALESCE(NULLIF(project_graph.parent_account_id, ''), graph_parent.account_id, '')
+                           AND (b.resource_type = 'cluster'
+                             OR (b.resource_type = 'account' AND b.resource_id = protected_owner.id))
+                           AND (NOT (` + projectUsesAccessLabels + `) OR protected_project.access_labels @> rs.match_access_labels)
+                           AND (NOT (` + ownerUsesAccessLabels + `) OR protected_owner.access_labels @> rs.container_match_access_labels))
+                  ELSE true END`
 }
 
 // errTemplateMark — метка шаблона запроса стоит в нём не ровно один раз.

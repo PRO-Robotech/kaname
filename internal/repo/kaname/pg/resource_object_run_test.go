@@ -34,10 +34,10 @@ func TestResourceObjectProposalKeepsExactClosedIntentAndSources(t *testing.T) {
 		require.NoError(t, err)
 		parents, err := newResourceParentCapture(raw, source)
 		require.NoError(t, err)
-		source.entries[resourceSourceKey{kind: resourceSourceAccount, typ: "account", id: "acc_object"}] = []resourceSourceRow{{state: "state_b"}, {state: "state_a"}}
+		source.entries[resourceSourceKey{kind: resourceSourceAccount, typ: "account", id: "acc_object----------"}] = []resourceSourceRow{{state: "state_b"}, {state: "state_a"}}
 		parents.catalogs["iam.account"] = &resourceCatalogCapture{input: "iam.account", rows: []resourceCatalogRow{{state: "catalog_state"}}}
-		prepared := &resourceObjectPreparation{effects: &resourceObjectEffectProposal{Bindings: []resourceObjectBindingProposal{}, Parents: []resourceEffectSourceRef{}}, lifetime: lifetime, source: source, route: route, root: &resourceOutputCapture{object: domain.ResourceRef{Type: "iam.account", ID: "acc_object"}}}
-		footprint := resourceFenceFootprint{plan: kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceAccounts, Accounts: []domain.AccountID{"acc_object"}}, owners: []kaname.AuthorityOwnerRef{{Kind: "account", ID: "acc_object"}}, objects: []domain.ResourceRef{{Type: "iam.account", ID: "acc_object"}}}
+		prepared := &resourceObjectPreparation{effects: &resourceObjectEffectProposal{Bindings: []resourceObjectBindingProposal{}, Parents: []resourceEffectSourceRef{}}, lifetime: lifetime, source: source, route: route, root: &resourceOutputCapture{object: domain.ResourceRef{Type: "iam.account", ID: "acc_object----------"}}}
+		footprint := resourceFenceFootprint{plan: kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceAccounts, Accounts: []domain.AccountID{"acc_object----------"}}, owners: []kaname.AuthorityOwnerRef{{Kind: "account", ID: "acc_object----------"}}, objects: []domain.ResourceRef{{Type: "iam.account", ID: "acc_object----------"}}}
 		proposal, err := makeResourceObjectProposal(prepared, parents, footprint)
 		require.NoError(t, err)
 		var intent struct {
@@ -49,7 +49,7 @@ func TestResourceObjectProposalKeepsExactClosedIntentAndSources(t *testing.T) {
 		require.NoError(t, json.Unmarshal(proposal.intent, &intent))
 		require.Equal(t, "object", intent.Kind)
 		require.Equal(t, "iam.account", intent.Type)
-		require.Equal(t, "acc_object", intent.ID)
+		require.Equal(t, "acc_object----------", intent.ID)
 		require.Equal(t, route, intent.Route)
 		var envelope resourceProposalEnvelope
 		require.NoError(t, json.Unmarshal(proposal.payload, &envelope))
@@ -59,7 +59,7 @@ func TestResourceObjectProposalKeepsExactClosedIntentAndSources(t *testing.T) {
 		require.Equal(t, footprint.objects, envelope.Objects)
 		require.Len(t, envelope.Sources, 1)
 		require.Equal(t, []string{"state_a", "state_b"}, envelope.Sources[0].States)
-		require.Equal(t, "acc_object", envelope.Sources[0].ID)
+		require.Equal(t, "acc_object----------", envelope.Sources[0].ID)
 		require.Equal(t, []resourceProposalCatalog{{Input: "iam.account", States: []string{"catalog_state"}}}, envelope.Catalogs)
 		require.Empty(t, envelope.Registration)
 		require.Empty(t, envelope.Installation)
@@ -142,17 +142,17 @@ func TestResourceObjectRunnerEntryPreservesOutageAndClosedRoutes(t *testing.T) {
 			engine, err := runner.NewObjectReconciler(nil)
 			require.NoError(t, err, "object OUTPUT не добавляет module installation gate")
 			require.NotNil(t, engine)
-			out, err := runner.RunObjectDecision(context.Background(), "iam.account", "acc_object", 0)
+			out, err := runner.RunObjectDecision(context.Background(), "iam.account", "acc_object----------", 0)
 			require.ErrorIs(t, err, kaname.ErrInvalidAuthorityFencePlan)
 			require.Nil(t, out)
 			require.Zero(t, dials.Load())
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			out, err = runner.RunObjectDecision(ctx, "iam.account", "acc_object", route)
+			out, err = runner.RunObjectDecision(ctx, "iam.account", "acc_object----------", route)
 			require.ErrorIs(t, err, context.Canceled)
 			require.Nil(t, out)
 			require.Zero(t, dials.Load())
-			out, err = runner.RunObjectDecision(context.Background(), "iam.account", "acc_object", route)
+			out, err = runner.RunObjectDecision(context.Background(), "iam.account", "acc_object----------", route)
 			require.ErrorIs(t, err, iamerr.ErrUnavailable)
 			require.ErrorIs(t, err, cause)
 			var envelope *pgconn.ConnectError
@@ -169,7 +169,7 @@ func TestResourceObjectRunnerMissingOwnerCannotCreateEngine(t *testing.T) {
 	engine, err := runner.NewObjectReconciler(nil)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 	require.Nil(t, engine)
-	out, err := runner.RunObjectDecision(context.Background(), "iam.account", "acc_object", reconcile.ObjectDecisionFull)
+	out, err := runner.RunObjectDecision(context.Background(), "iam.account", "acc_object----------", reconcile.ObjectDecisionFull)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 	require.Nil(t, out)
 }

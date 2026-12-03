@@ -31,8 +31,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/PRO-Robotech/corelib/pgtest"
-
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
@@ -154,8 +152,7 @@ func TestClusterAnchor_AdminKeepsAccessAcrossTheRename(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	// Предпосылка пробы: доступ ДО перехода существует. Без этой строки
 	// утверждение «после» зеленело бы, ничего не доказав.
@@ -196,8 +193,7 @@ func TestClusterAnchor_OutsiderStaysDeniedAcrossTheRename(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	// Положительный контроль отрицания: субъект СУЩЕСТВУЕТ и отношения на
 	// кластере у него есть — просто не то. Проба на несуществующем субъекте
@@ -226,8 +222,7 @@ func TestClusterAnchor_RelationsMoveWithTheAnchorAndAreCounted(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	countOn := func(anchor string) int64 {
 		var n int64
@@ -262,8 +257,7 @@ func TestClusterAnchor_InterruptedRenameIsNotHalfDone(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	hitsBefore, lookedBefore := anchorResidue(t, db, anchorBefore)
 	require.Positive(t, lookedBefore, "перепись осмотрела ноль мест — её молчание ничего не значит")
@@ -300,8 +294,7 @@ func TestClusterAnchor_ResidueIsZeroAfterTheRename(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	hits, looked := anchorResidue(t, db, anchorBefore)
 	require.Positive(t, looked, "перепись осмотрела ноль мест")
@@ -333,8 +326,7 @@ func TestClusterAnchor_RestoreGivesTheAdminAccessBack(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	// Переход прошёл — именно в этом состоянии процедура и понадобится.
 	renameAnchor(t, db, anchorBefore, anchorAfter)
@@ -379,8 +371,7 @@ func TestClusterAnchor_RestoreRefusesASubjectThatDoesNotExist(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	var report string
 	err := db.QueryRow(`SELECT kaname.restore_cluster_admin($1, $2)`,

@@ -6,11 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -22,14 +27,44 @@ import (
 type rolePolicySelection struct {
 	configured bool
 	factory    kaname.RoleAuthorityWriterFactory
+	command    kaname.RoleMutationCommand
+}
+
+// RequireRoleMutationAuthority closes Create and Update until startup wires a signed writer.
+func (h *Handler) RequireRoleMutationAuthority() *Handler {
+	h.create.policy.configured = true
+	h.update.policy.configured = true
+	return h
+}
+
+func (s rolePolicySelection) mutationWriterFactory() kaname.RoleMutationWriterFactory {
+	factory, _ := s.factory.(kaname.RoleMutationWriterFactory)
+	return factory
+}
+
+func (s rolePolicySelection) accessLabelsAvailable() bool {
+	type protectedMetadata interface{ SupportsRoleAccessLabels() bool }
+	var port any = s.factory
+	if s.command != nil {
+		port = s.command
+	}
+	writer, ok := port.(protectedMetadata)
+	return ok && writer.SupportsRoleAccessLabels()
+}
+
+func (s rolePolicySelection) checkMutationWriter() error {
+	if s.configured && s.command == nil && s.mutationWriterFactory() == nil {
+		return shared.MapRepoErr(iamerr.ErrUnavailable)
+	}
+	return nil
 }
 
 func (u *CreateRoleUseCase) WithRoleAuthorityWriter(f kaname.RoleAuthorityWriterFactory) *CreateRoleUseCase {
-	u.policy = rolePolicySelection{true, f}
+	u.policy = rolePolicySelection{configured: true, factory: f}
 	return u
 }
 func (u *UpdateRoleUseCase) WithRoleAuthorityWriter(f kaname.RoleAuthorityWriterFactory) *UpdateRoleUseCase {
-	u.policy = rolePolicySelection{true, f}
+	u.policy = rolePolicySelection{configured: true, factory: f}
 	return u
 }
 func (h *Handler) WithRoleAuthorityWriter(f kaname.RoleAuthorityWriterFactory) *Handler {
@@ -38,22 +73,62 @@ func (h *Handler) WithRoleAuthorityWriter(f kaname.RoleAuthorityWriterFactory) *
 	return h
 }
 
+func (u *UpdateRoleUseCase) WithRoleUpdateAuthorityAdmission(a kaname.RoleUpdateAuthorityAdmission) *UpdateRoleUseCase {
+	u.admission = a
+	return u
+}
+
+func (h *Handler) WithRoleUpdateAuthorityAdmission(a kaname.RoleUpdateAuthorityAdmission) *Handler {
+	h.update.WithRoleUpdateAuthorityAdmission(a)
+	return h
+}
+
+func (h *Handler) WithRoleMutationCommand(command kaname.RoleMutationCommand) *Handler {
+	selected := rolePolicySelection{configured: true, command: command}
+	h.create.policy, h.update.policy = selected, selected
+	return h
+}
+
+// Локальный внутренний порт: только prepared writer может записать результат
+// полного content gate. В общий публичный repository API его не добавляем.
+type preparedRoleContentApproval interface {
+	RecordRoleContentApproval(context.Context) error
+}
+
+// Ветку переноса авторизует фабрика до передачи writer и резерва SQL.
+type preparedSelectorMoveApproval interface {
+	ConfirmPreparedSelectorMove(context.Context) error
+}
+
 var errRoleMutationCleanup = errors.New("role mutation cleanup failed")
 
 // Три полных попытки: фабрика, OLD-authority gate, тело и Commit. Ошибка
 // после возврата writer тоже откатывает audit/projection и начинает новый RR.
-func roleMutationRetryable(err error) bool {
-	if errors.Is(err, errRoleMutationCleanup) {
-		return false
+func roleMutationRetryClass(err error) string {
+	var cleanup interface{ PreparedCleanupFailed() bool }
+	if errors.Is(err, errRoleMutationCleanup) || (errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed()) {
+		return ""
+	}
+	if errors.Is(err, kaname.ErrAuthorityClassificationChanged) {
+		return "authority_classification_changed"
+	}
+	if errors.Is(err, iamerr.ErrAborted) {
+		return "aborted"
 	}
 	var pe *pgconn.PgError
-	return errors.Is(err, kaname.ErrAuthorityClassificationChanged) || errors.Is(err, iamerr.ErrAborted) ||
-		(errors.As(err, &pe) && (pe.Code == "40001" || pe.Code == "40P01" || pe.Code == "P1034"))
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case "40001", "40P01", "P1034":
+			return pe.Code
+		}
+	}
+	return ""
 }
 
 func roleMutationAttempts(ctx context.Context, attempt func() (domain.Role, error)) (domain.Role, error) {
 	var err error
-	for n := 0; n < 3; n++ {
+	var retryClasses [3]string
+	for n := range retryClasses {
 		if err = ctx.Err(); err != nil {
 			return domain.Role{}, err
 		}
@@ -65,52 +140,118 @@ func roleMutationAttempts(ctx context.Context, attempt func() (domain.Role, erro
 		if ctx.Err() != nil {
 			return domain.Role{}, ctx.Err()
 		}
-		if !roleMutationRetryable(err) {
+		retryClasses[n] = roleMutationRetryClass(err)
+		if retryClasses[n] == "" {
 			return domain.Role{}, err
 		}
+		if n+1 < len(retryClasses) {
+			if waitErr := shared.WaitSerializationRetry(ctx, err, n+1); waitErr != nil {
+				return domain.Role{}, waitErr
+			}
+		}
+	}
+	slog.WarnContext(ctx, "role mutation retry budget exhausted", "retry_classes", retryClasses)
+	if retryClasses == [3]string{"40001", "40001", "40001"} {
+		// PostgreSQL rolled back each attempt. Use the shared serialization
+		// refusal so the terminal Operation can safely direct a new request.
+		return domain.Role{}, iamerr.Wrapf(iamerr.ErrAborted, "%s", iamerr.SerializationConflictSyncText)
 	}
 	return domain.Role{}, iamerr.Wrapf(iamerr.ErrAborted, "Authority changed, retry")
 }
 
 func (s rolePolicySelection) run(ctx context.Context, repo Repo, r domain.Role, create, rules bool, body func(context.Context, Writer) (domain.Role, error), reconcilers ...TupleReconciler) (out domain.Role, result error) {
-	return s.runPrepared(ctx, repo, r, create, rules, nil, "", body, reconcilers...)
+	return s.runPrepared(ctx, repo, r, create, rules, nil, "", nil, body, reconcilers...)
 }
 func (s rolePolicySelection) runUpdate(ctx context.Context, repo Repo, r domain.Role, rules bool, mask []string, version string,
-	body func(context.Context, Writer) (domain.Role, error), reconcilers ...TupleReconciler) (domain.Role, error) {
+	moves []domain.AccessLabelSelectorMove, body func(context.Context, Writer) (domain.Role, error), reconcilers ...TupleReconciler) (domain.Role, error) {
 	exactMask := append([]string{}, mask...)
-	return s.runPrepared(ctx, repo, r, false, rules, &exactMask, version, body, reconcilers...)
+	return s.runPrepared(ctx, repo, r, false, rules, &exactMask, version, moves, body, reconcilers...)
 }
-func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domain.Role, create, rules bool,
-	mask *[]string, version string, body func(context.Context, Writer) (domain.Role, error), reconcilers ...TupleReconciler) (out domain.Role, result error) {
-	if !s.configured {
-		return shared.DoWithWriteTx(ctx, repo, body)
+
+func (u *UpdateRoleUseCase) requireRulesUpdateAuthority(ctx context.Context, r domain.Role, mask []string, version string, moves []domain.AccessLabelSelectorMove) error {
+	if !u.policy.configured {
+		return u.requireRulesGrantAuthority(ctx, r.ID)
 	}
-	defer func() {
-		if result != nil {
-			if errors.Is(result, kaname.ErrSourceReadLimit) {
-				result = iamerr.Wrapf(iamerr.ErrUnavailable, "Authority evaluation incomplete")
-			}
-			result = shared.MapRepoErrAt(ctx, result)
-		}
-	}()
-	factory, ok := s.factory.(kaname.RoleMutationWriterFactory)
-	if !ok || factory == nil {
-		return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role mutation preparation unavailable")
+	// The protected commands bind their decision to a mutation program that
+	// reserves journal IDs. Keep those commands on their dedicated worker path.
+	if u.admission == nil || len(moves) != 0 || slices.Contains(mask, "access_labels") {
+		return nil
 	}
-	request := kaname.RoleMutationRequest{Role: r, Create: create, Rules: rules}
+	apply, err := roleRulesHaveExplicitApply(r.Rules)
+	if err != nil {
+		return shared.MapValidationErr(err)
+	}
+	if apply {
+		return nil
+	}
+	request, err := roleMutationRequest(r, false, true, &mask, version, moves, u.reconciler)
+	if err == nil {
+		err = u.admission.CheckRoleUpdateAuthority(ctx, request, grantpolicy.Actor(ctx))
+	}
+	err = mapRolePolicyError(ctx, err)
+	if status.Code(err) == codes.PermissionDenied {
+		return authzguard.PermissionDenied()
+	}
+	return err
+}
+
+func roleMutationRequest(r domain.Role, create, rules bool, mask *[]string, version string, moves []domain.AccessLabelSelectorMove, reconcilers ...TupleReconciler) (kaname.RoleMutationRequest, error) {
+	request := kaname.RoleMutationRequest{Role: r, Create: create, Rules: rules, SelectorMoves: moves}
 	if !create {
 		if mask == nil {
-			return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role update preparation unavailable")
+			return request, iamerr.Wrapf(iamerr.ErrUnavailable, "Role update preparation unavailable")
 		}
 		request.Update = true
 		request.UpdateMask = append([]string{}, (*mask)...)
 		request.ExpectedVersion = version
 	}
 	if !create && rules && len(reconcilers) != 0 && reconcilers[0] != nil {
+		var ok bool
 		request.Tuples, ok = reconcilers[0].(kaname.RoleTupleBuilder)
 		if !ok {
-			return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role tuple preparation unavailable")
+			return request, iamerr.Wrapf(iamerr.ErrUnavailable, "Role tuple preparation unavailable")
 		}
+	}
+	return request, nil
+}
+
+func mapRolePolicyError(ctx context.Context, err error) error {
+	if errors.Is(err, kaname.ErrSourceReadLimit) {
+		err = iamerr.Wrapf(iamerr.ErrUnavailable, "Authority evaluation incomplete")
+	}
+	return shared.MapRepoErrAt(ctx, err)
+}
+
+func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domain.Role, create, rules bool,
+	mask *[]string, version string, moves []domain.AccessLabelSelectorMove, body func(context.Context, Writer) (domain.Role, error),
+	reconcilers ...TupleReconciler) (out domain.Role, result error) {
+	if len(moves) != 0 && (!s.configured || s.command != nil || create || !rules || mask == nil || version == "") {
+		return out, shared.MapRepoErrAt(ctx, iamerr.Wrapf(iamerr.ErrUnavailable, "Prepared selector move unavailable"))
+	}
+	if !s.configured {
+		// Прямой запуск worker также требует подготовленной записи для accessLabels и apply.
+		if create || rules {
+			required, err := roleRulesRequirePreparedAuthoring(r.Rules)
+			if err != nil {
+				return out, shared.MapValidationErr(err)
+			}
+			if required {
+				return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Prepared role authoring unavailable")
+			}
+		}
+		return shared.DoWithWriteTx(ctx, repo, body)
+	}
+	defer func() { result = mapRolePolicyError(ctx, result) }()
+	request, err := roleMutationRequest(r, create, rules, mask, version, moves, reconcilers...)
+	if err != nil {
+		return out, err
+	}
+	if s.command != nil {
+		return s.command.ApplyRoleMutation(ctx, request)
+	}
+	factory := s.mutationWriterFactory()
+	if factory == nil {
+		return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role mutation preparation unavailable")
 	}
 	actor := grantpolicy.Actor(ctx)
 	return roleMutationAttempts(ctx, func() (out domain.Role, result error) {
@@ -130,8 +271,23 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 		}()
 		// Фабрика уже удерживает весь mutation footprint и взяла final DB clock.
 		// Сама роль и её проекции пока OLD: собственная запись не доказывает право.
-		if create || rules {
+		if len(moves) != 0 {
+			approval, ok := w.(preparedSelectorMoveApproval)
+			if !ok {
+				return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Prepared selector move approval unavailable")
+			}
+			err = approval.ConfirmPreparedSelectorMove(ctx)
+		} else if create || rules {
 			err = grantpolicy.RequireRole(ctx, w, actor, r, create)
+			// RequireRole должен завершить все страницы и все scopes прежде,
+			// чем owner SQL получит подтверждение полного content gate.
+			if err == nil {
+				approval, ok := w.(preparedRoleContentApproval)
+				if !ok || approval == nil {
+					return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role content approval unavailable")
+				}
+				err = approval.RecordRoleContentApproval(ctx)
+			}
 		} else {
 			err = grantpolicy.RequireRoleMethod(ctx, w, actor, r, false)
 		}

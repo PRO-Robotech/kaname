@@ -38,28 +38,28 @@ func TestAccessBindingWriter_EmitSubjectChange_InTx(t *testing.T) {
 	w, err := repo.Writer(ctx)
 	require.NoError(t, err)
 	err = w.AccessBindingsW().EmitSubjectChangeEvent(ctx, access_binding.SubjectChangeEvent{
-		SubjectID: "usr_test_subject", Op: "binding_delete",
+		SubjectID: "usr_test_subject----", Op: "binding_delete",
 	})
 	require.NoError(t, err)
 	require.NoError(t, w.Commit(ctx))
 
 	var op string
 	err = pool.QueryRow(ctx,
-		`SELECT op FROM kaname.subject_change_outbox WHERE subject_id = 'usr_test_subject'`).
+		`SELECT op FROM kaname.subject_change_outbox WHERE subject_id = 'usr_test_subject----'`).
 		Scan(&op)
-	require.NoError(t, err, "expected exactly one outbox row for usr_test_subject")
+	require.NoError(t, err, "expected exactly one outbox row for usr_test_subject----")
 	require.Equal(t, "binding_delete", op)
 
 	// Rollback path: no orphan row.
 	w2, err := repo.Writer(ctx)
 	require.NoError(t, err)
 	require.NoError(t, w2.AccessBindingsW().EmitSubjectChangeEvent(ctx, access_binding.SubjectChangeEvent{
-		SubjectID: "usr_rollback", Op: "binding_upsert",
+		SubjectID: "usr_rollback--------", Op: "binding_upsert",
 	}))
 	require.NoError(t, w2.Rollback(ctx))
 
 	var cnt int
 	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT count(*) FROM kaname.subject_change_outbox WHERE subject_id='usr_rollback'`).Scan(&cnt))
+		`SELECT count(*) FROM kaname.subject_change_outbox WHERE subject_id='usr_rollback--------'`).Scan(&cnt))
 	require.Equal(t, 0, cnt)
 }

@@ -58,7 +58,7 @@ import (
 // посадкой не объявлена. Состояние «объявлена и сорвана» до вызывающего доходит
 // ОШИБКОЙ, а не пустым перечнем: иначе применителю пришлось бы различать их
 // самому, а различить их ему нечем.
-func loadDeliveredManifests(logger *slog.Logger, cfg config.ManifestsConfig) ([]*manifest.Manifest, error) {
+func loadDeliveredManifests(logger *slog.Logger, cfg config.ManifestsConfig) ([]*manifest.Manifest, []manifest.DeliveredDocument, error) {
 	if cfg.Dir == "" {
 		// Молчать об этом нельзя: доставка, не объявленная посадкой, снаружи
 		// неотличима от доставки, объявленной и сорванной. Страж старта уже
@@ -67,10 +67,10 @@ func loadDeliveredManifests(logger *slog.Logger, cfg config.ManifestsConfig) ([]
 		logger.Info("доставка манифестов модулей не объявлена посадкой",
 			slog.Bool("required", cfg.Required),
 			slog.String("knob", "manifests.dir"))
-		return nil, nil
+		return nil, nil, nil
 	}
 
-	report, err := manifest.LoadDelivered(cfg.Dir)
+	documents, report, err := manifest.LoadDeliveredDocumentsWithReport(cfg.Dir)
 	logger.Info("перепись доставки манифестов модулей",
 		slog.String("dir", cfg.Dir),
 		slog.Bool("required", cfg.Required),
@@ -90,7 +90,7 @@ func loadDeliveredManifests(logger *slog.Logger, cfg config.ManifestsConfig) ([]
 		}
 		// Преобразованный отказ журналируется; наружу сохраняется исходный manifest error.
 		_ = failInstallation(logger, "preflight", field, "", "", 0, status.Error(codes.InvalidArgument, "invalid manifest delivery"))
-		return nil, fmt.Errorf("доставка манифестов модулей: %w", err)
+		return nil, nil, fmt.Errorf("доставка манифестов модулей: %w", err)
 	}
-	return report.Manifests, nil
+	return report.Manifests, documents, nil
 }

@@ -116,12 +116,24 @@ def _revoke_delegation(prefix, var, required=True):
     ]
 
 
-def _subject_sa(prefix, var):
+def _subject_sa(prefix, var, *, retry_unapplied=False):
     """Учётка-субъект выдачи в аккаунте A, заведённая кейсом."""
+    name = f"{prefix}-subject"
+    body = {"accountId": "{{accountAId}}", "name": prefix + "-{{runId}}", "description": "GD-E: субъект выдачи"}
+    if retry_unapplied:
+        op_var = var + "OpId"
+        done = assert_op_success(op_var=op_var, retry_unapplied_to=name)
+        done.test_script.extend(save_from_response("j.done === true && !j.error && j.response && j.response.id", var))
+        return [
+            Step(name=name, method="POST", path="/iam/v1/serviceAccounts", body=body, auth=OWNER,
+                 pre_script=[f"pm.environment.unset({js_str(var)});"],
+                 test_script=[*assert_status(200),
+                              f"if (pm.response.code !== 200) {{ pm.environment.unset({js_str(op_var)}); return; }}",
+                              *save_from_response("j.id", op_var)]),
+            done,
+        ]
     return [
-        Step(name=f"{prefix}-subject", method="POST", path="/iam/v1/serviceAccounts",
-             body={"accountId": "{{accountAId}}", "name": prefix + "-{{runId}}", "description": "GD-E: субъект выдачи"},
-             auth=OWNER,
+        Step(name=name, method="POST", path="/iam/v1/serviceAccounts", body=body, auth=OWNER,
              test_script=[*assert_status(200),
                           *save_from_response("j.id", "opId"),
                           *save_from_response("j.metadata && j.metadata.serviceAccountId", var)]),
@@ -153,16 +165,32 @@ def _v_body(subject_var, role_var="gdRolePusherId", protection=False):
     return body
 
 
-def _grant(prefix, subject_var, out_var, auth=DELEGATE, protection=False, role_var="gdRolePusherId"):
-    return [
-        Step(name=f"{prefix}-grant", method="POST", path="/iam/v1/accessBindings",
-             body=_v_body(subject_var, role_var, protection), auth=auth,
-             test_script=[*assert_status(200),
-                          *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", out_var)]),
-        poll_operation_until_done(),
-        assert_op_success(),
+def _create_binding(name, body, auth, out_var, before=()):
+    """Положительная выдача с одним повтором после подтверждённого отката."""
+    op_var = name.replace("-", "_") + "OpId"
+    retry_var = op_var + "Resubmitted"
+    request = retry_binding_create_before_operation(
+        name, body, auth,
+        [*assert_status(200), "if (pm.response.code !== 200) return;",
+         *save_from_response("j.id", op_var)],
+        pre_script=[*before, f"pm.environment.unset({js_str(op_var)});",
+                    f"pm.environment.unset({js_str(out_var)});"],
+        retry_cap=1, retry_once_var=retry_var,
+    )
+    completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=name,
+                                   retry_once_var=retry_var)
+    completion.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        "const bindingId = j.metadata && j.metadata.accessBindingId;",
+        "const committed = typeof bindingId === 'string' && /^acb[a-z0-9]+$/.test(bindingId) && j.response.id === bindingId;",
+        "pm.test('идентификатор записанной выдачи совпадает с metadata', () => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(out_var)}, j.response.id);",
     ]
+    return [request, completion]
+
+
+def _grant(prefix, subject_var, out_var, auth=DELEGATE, protection=False, role_var="gdRolePusherId"):
+    return _create_binding(f"{prefix}-grant", _v_body(subject_var, role_var, protection), auth, out_var)
 
 
 def _denied(case):
@@ -184,7 +212,7 @@ CASES.append(Case(
     priority="P1",
     steps=[
         *_create_d1("gde1", "gdE1Id"),
-        retry_until_present(Step(
+        Step(
             name="gde1-get", method="GET", path="/iam/v1/grantDelegations/{{gdE1Id}}", auth=OWNER,
             test_script=[
                 *assert_status(200),
@@ -206,7 +234,7 @@ CASES.append(Case(
                 "pm.test('GD-E1: status ACTIVE', () => pm.expect(j.status).to.eql('ACTIVE'));",
                 "pm.test('GD-E1: createdAt усечён до секунды', () => pm.expect(j.createdAt).to.match(/T\\d{2}:\\d{2}:\\d{2}Z$/));",
             ],
-        ), "gdE1Id"),
+        ),
         *_revoke_delegation("gde1", "gdE1Id"),
         Step(name="gde1-get-revoked", method="GET", path="/iam/v1/grantDelegations/{{gdE1Id}}", auth=OWNER,
              test_script=[
@@ -248,7 +276,7 @@ CASES.append(Case(
         *_create_d1("gde3", "gdE3Id"),
         *_subject_sa("gde3s", "gdE3Sa"),
         *_grant("gde3", "gdE3Sa", "gdE3Acb"),
-        retry_until_present(Step(
+        retry_until_authorized(Step(
             name="gde3-get-binding", method="GET", path="/iam/v1/accessBindings/{{gdE3Acb}}", auth=OWNER,
             test_script=[
                 *assert_status(200),
@@ -256,7 +284,7 @@ CASES.append(Case(
                 "  pm.expect(pm.response.json().delegationId, pm.response.text()).to.eql(pm.environment.get('gdE3Id')));",
                 "pm.test('GD-E3: status ACTIVE', () => pm.expect(pm.response.json().status).to.eql('ACTIVE'));",
             ],
-        ), "gdE3Acb"),
+        )),
         *_revoke_delegation("gde3-cleanup", "gdE3Id", required=False),
         *_cleanup_sa("gde3s", "gdE3Sa"),
     ],
@@ -303,8 +331,8 @@ CASES.append(Case(
         *_create_d1("gde5", "gdE5Id"),
         *_subject_sa("gde5s1", "gdE5Sa1"),
         *_subject_sa("gde5s2", "gdE5Sa2"),
-        *_subject_sa("gde5s3", "gdE5Sa3"),
-        *_subject_sa("gde5s4", "gdE5Sa4"),
+        *_subject_sa("gde5s3", "gdE5Sa3", retry_unapplied=True),
+        *_subject_sa("gde5s4", "gdE5Sa4", retry_unapplied=True),
         *_grant("gde5-bd", "gdE5Sa1", "gdE5Bd"),
         *_grant("gde5-bd2", "gdE5Sa2", "gdE5Bd2"),
         *_grant("gde5-bp", "gdE5Sa3", "gdE5Bp", protection=True),
@@ -312,11 +340,14 @@ CASES.append(Case(
         # a — своя выдача: отзыв.
         Step(name="gde5-a-revoke-own", method="POST", path="/iam/v1/accessBindings/{{gdE5Bd}}:revoke",
              body={}, auth=DELEGATE,
-             test_script=[*assert_status(200), *save_from_response("j.id", "opId")]),
-        poll_operation_until_done(),
-        assert_op_success(),
+             pre_script=["pm.environment.unset('gdE5OwnRevokeOpId');"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          *save_from_response("j.id", "gdE5OwnRevokeOpId")]),
+        assert_op_success(auth=DELEGATE, op_var="gdE5OwnRevokeOpId", retry_unapplied_to="gde5-a-revoke-own"),
         Step(name="gde5-a-get", method="GET", path="/iam/v1/accessBindings/{{gdE5Bd}}", auth=OWNER,
              test_script=[*assert_status(200),
+                          "pm.test('GD-E5 a: Get вернул ту же выдачу', () =>",
+                          "  pm.expect(pm.response.json().id).to.eql(pm.environment.get('gdE5Bd')));",
                           "pm.test('GD-E5 a: status REVOKED', () =>",
                           "  pm.expect(pm.response.json().status, pm.response.text()).to.eql('REVOKED'));"]),
         # b — чужая выдача (владельца, без делегирования).
@@ -360,6 +391,56 @@ CASES.append(Case(
 # GD-E1..E5 не меняются. Оба двойника используют одинаковые роль/цель/область и вызывающего;
 # различается только состав группы. Делегат принадлежит A, поскольку
 # публичный контракт AddMember требует одного аккаунта у участника и группы.
+def _prepare_membership_group(prefix, group_var, before):
+    """Use a committed Group.Create receipt for both membership twins."""
+    name = prefix + "-create-group"
+    operation = group_var + "CreateOpId"
+    accepted = group_var + "AcceptedId"
+    retired = operation + "Unapplied"
+    pending = js_str(retired + "Pending")
+    metadata_type = js_str("type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata")
+    completion = assert_op_success(auth=OWNER, op_var=operation, retry_unapplied_to=name,
+                                   retry_once_var=retired)
+    completion.name = prefix + "-poll-group"
+    parse_operation, *terminal_checks = completion.test_script
+    assert parse_operation.startswith("const j = ")
+    completion.test_script = [
+        "const j = (() => { try { const candidate = pm.response.json(); "
+        f"const matches = candidate?.metadata?.['@type'] === {metadata_type} && "
+        f"candidate.metadata.groupId === pm.environment.get({js_str(accepted)}) && "
+        "candidate.metadata.accountId === pm.environment.get('accountAId'); "
+        "return matches ? candidate : undefined; } catch { return undefined; } })();",
+        *terminal_checks,
+        f"pm.environment.unset({js_str(accepted)});",
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Group' &&",
+        "  j.response.id === j.metadata.groupId && j.response.accountId === j.metadata.accountId;",
+        "pm.test('committed Group matches the Create Operation metadata', () => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(group_var)}, j.response.id);",
+    ]
+    return [
+        Step(name=name, method="POST", path="/iam/v1/groups",
+             body={"accountId": "{{accountAId}}", "name": prefix + "-{{runId}}",
+                   "description": "Independent delegation membership twin"}, auth=OWNER,
+             pre_script=[*before,
+                         f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
+                         f"pm.environment.unset({pending});", f"pm.environment.unset({js_str(operation)});",
+                         f"pm.environment.unset({js_str(accepted)});", f"pm.environment.unset({js_str(group_var)});"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          "const j = pm.response.json();",
+                          f"const typed = j?.metadata?.['@type'] === {metadata_type} &&",
+                          "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                          "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId) &&",
+                          "  j.metadata.accountId === pm.environment.get('accountAId');",
+                          "pm.test('response is a typed CreateGroup Operation', () => pm.expect(typed).to.eql(true));",
+                          "if (typed) {",
+                          f"  pm.environment.set({js_str(operation)}, j.id);",
+                          f"  pm.environment.set({js_str(accepted)}, j.metadata.groupId);",
+                          "}"]),
+        completion,
+    ]
+
+
 def _group_self_grant_twin(contains_delegate):
     prefix = "gdgroupdeny" if contains_delegate else "gdgroupallow"
     delegation_var, group_var, binding_var = prefix + "Delegation", prefix + "Group", prefix + "Binding"
@@ -368,25 +449,27 @@ def _group_self_grant_twin(contains_delegate):
              "if (!pm.environment.get('gdGroupDelegateSaId') || !pm.environment.get('jwtGDGroupDelegate')) {",
              *precondition_not_met("group delegation fixture", "normal group-test delegate and credential missing", indent="  "),
              "}"]
+    # Group creation is independent of the delegation. Let it commit before
+    # introducing the delegation writer into the membership fixture.
     steps = [
+        *_prepare_membership_group(prefix, group_var, first),
         Step(name=prefix + "-create-delegation", method="POST", path="/iam/v1/grantDelegations",
              body={"accountId": "{{accountAId}}",
                    "delegate": {"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": "{{gdGroupDelegateSaId}}"},
                    "roleIds": ["{{gdRolePusherId}}"], "targetTypes": ["registry.registries"],
-                   "subjectTypes": ["SUBJECT_TYPE_GROUP"]}, auth=OWNER_STEP_UP, pre_script=first,
+                   "subjectTypes": ["SUBJECT_TYPE_GROUP"]}, auth=OWNER_STEP_UP,
+             pre_script=["pm.environment.unset('opId');", f"pm.environment.unset({js_str(delegation_var)});",
+                         f"if (!pm.environment.get({js_str(group_var)})) {{",
+                         *report_then_skip("group fixture committed", "the membership Group was not created", indent="  "),
+                         "}"],
              test_script=[*assert_status(200), *save_from_response("j.id", "opId"),
                           *save_from_response("j.metadata && j.metadata.grantDelegationId", delegation_var)]),
-        poll_operation_until_done(), assert_op_success(),
-        Step(name=prefix + "-create-group", method="POST", path="/iam/v1/groups",
-             body={"accountId": "{{accountAId}}", "name": prefix + "-{{runId}}",
-                   "description": "Independent delegation membership twin"}, auth=OWNER,
-             test_script=[*assert_status(200), *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.groupId", group_var)]),
         poll_operation_until_done(), assert_op_success(),
     ]
     if contains_delegate:
         steps += [Step(name=prefix + "-add-delegate", method="POST",
                        path="/iam/v1/groups/{{" + group_var + "}}:addMember", body=member, auth=OWNER_STEP_UP,
+                       pre_script=["pm.environment.unset('opId');"],
                        test_script=[*assert_status(200), *save_from_response("j.id", "opId")]),
                   poll_operation_until_done(), assert_op_success()]
     expected_members = ("[{memberType:'service_account',memberId:pm.environment.get('gdGroupDelegateSaId')}]"
@@ -405,11 +488,7 @@ def _group_self_grant_twin(contains_delegate):
                        test_script=[*_denied("kaname#1011 group contains delegate"),
                                     "pm.test('synchronous refusal is not an operation', () => pm.expect(pm.response.json()).not.to.have.property('id'));"])]
     else:
-        steps += [Step(name=prefix + "-grant-group", method="POST", path="/iam/v1/accessBindings",
-                       body=grant_body, auth="jwtGDGroupDelegate",
-                       test_script=[*assert_status(200), *save_from_response("j.id", "opId"),
-                                    *save_from_response("j.metadata && j.metadata.accessBindingId", binding_var)]),
-                  poll_operation_until_done(), assert_op_success(),
+        steps += [*_create_binding(prefix + "-grant-group", grant_body, "jwtGDGroupDelegate", binding_var),
                   Step(name=prefix + "-verify-delegated-binding", method="GET",
                        path="/iam/v1/accessBindings/{{" + binding_var + "}}", auth=OWNER,
                        test_script=[*assert_status(200),
@@ -491,12 +570,15 @@ def _gdu_check(name, subject="S", target="X", relation="get", allowed=False, wai
               "action": "registry." + resource + "." + relation, "requiredRelation": "v_" + relation}, test_script=checks)
 
 
-def _gdu_mutate(name, path, body, capture=None, auth=_GDU_U, method="POST", response=None):
+def _gdu_mutate(name, path, body, capture=None, auth=_GDU_U, method="POST", response=None, *, retry_unapplied=False):
     tests = [*assert_status(200), *save_from_response("j.id", "opId")]
+    if retry_unapplied:
+        tests.insert(1, "if (pm.response.code !== 200) { pm.environment.unset('opId'); return; }")
     if capture:
         tests.extend(save_from_response("j.metadata && j.metadata." + capture[0], capture[1]))
+    followup = [assert_op_success(retry_unapplied_to=name)] if retry_unapplied else [poll_operation_until_done(), assert_op_success()]
     result = [Step(name=name, method=method, path=path, body=body, auth=auth, test_script=tests),
-              poll_operation_until_done(), assert_op_success()]
+              *followup]
     if response:
         result.append(Step(name=name + "-response", method="GET", path="/operations/{{opId}}", auth=auth,
             test_script=[*assert_status(200),
@@ -533,10 +615,8 @@ def _gdu_grant(name, axis="old", denied=False, compare=False):
         return [Step(name=name, method="POST", path="/iam/v1/accessBindings", auth=_GDU_D, body=body,
                      pre_script=before, test_script=[*_denied(name),
                          "pm.test('отказ синхронный без операции', () => pm.expect(pm.response.json().id).to.eql(undefined));"])]
-    result = _gdu_mutate(name, "/iam/v1/accessBindings", body,
-        capture=("accessBindingId", "gduB0" if axis == "old" else "gduNewBinding"), auth=_GDU_D)
-    result[0].pre_script.extend(before)
     key = "gduB0" if axis == "old" else "gduNewBinding"
+    result = _create_binding(name, body, _GDU_D, key, before)
     result.append(Step(name=name + "-attribution", method="GET", path="/iam/v1/accessBindings/" + _gdu_var(key), auth=_GDU_U,
         test_script=[*assert_status(200),
             "pm.test('выдача принадлежит тому же d', () => pm.expect(pm.response.json().delegationId).to.eql(pm.environment.get('gduId')));",
@@ -546,11 +626,35 @@ def _gdu_grant(name, axis="old", denied=False, compare=False):
 
 def _gdu_snapshot(name, capture=False, delegation=False):
     tests = [*assert_status(200)]
-    slot = "gduBefore" if delegation else "gduB0Before"
+    slot = js_str("gduBefore" if delegation else "gduB0Before")
+    if not delegation:
+        # Отдельный реконсайлер заполняет отметку доставки после выдачи B0.
+        # Снимок сохраняет каждое поле самой привязки, включая её сроки.
+        tests.extend([
+            "const snapshot = pm.response.json();",
+            "const at = snapshot.materializedAt;",
+            "pm.test('время материализации корректно, если оно уже известно', () => {",
+            "  if (at === undefined || at === null) return;",
+            r"  const iso = typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(at);",
+            "  const milliseconds = iso ? Date.parse(at) : NaN;",
+            "  const valid = Number.isFinite(milliseconds) && new Date(milliseconds).toISOString().slice(0, 19) === at.slice(0, 19);",
+            "  pm.expect(valid).to.eql(true);",
+            "});",
+        ])
     if capture:
-        tests.append("pm.environment.set(" + js_str(slot) + ", pm.response.text());")
+        tests.append(f"pm.environment.set({slot}, pm.response.text());")
+    elif delegation:
+        tests.append(
+            "pm.test('полный прежний ресурс без изменений', "
+            f"() => pm.expect(pm.response.text()).to.eql(pm.environment.get({slot})));"
+        )
     else:
-        tests.append("pm.test('полный прежний ресурс без изменений', () => pm.expect(pm.response.text()).to.eql(pm.environment.get(" + js_str(slot) + ")));")
+        tests.extend([
+            f"const before = JSON.parse(pm.environment.get({slot}));",
+            "delete before.materializedAt;",
+            "delete snapshot.materializedAt;",
+            "pm.test('поля прежней выдачи без изменений', () => pm.expect(snapshot).to.deep.eql(before));",
+        ])
     return Step(name=name, method="GET",
         path="/iam/v1/grantDelegations/{{gduId}}" if delegation else "/iam/v1/accessBindings/{{gduB0}}",
         auth=_GDU_U, test_script=tests)
@@ -635,8 +739,8 @@ def _gdu_given(name, creator=_GDU_U, creator_id="ceremonyUserId"):
     return steps
 
 
-def _gdu_cleanup(name):
-    return [*_gdu_mutate(name + "-Revoke", "/iam/v1/grantDelegations/{{gduId}}:revoke", {}),
+def _gdu_cleanup(name, *, retry_unapplied=False):
+    return [*_gdu_mutate(name + "-Revoke", "/iam/v1/grantDelegations/{{gduId}}:revoke", {}, retry_unapplied=retry_unapplied),
             Step(name=name + "-D-REVOKED", method="GET", path="/iam/v1/grantDelegations/{{gduId}}", auth=_GDU_U,
                 test_script=[*assert_status(200),
                     "pm.test('d REVOKED с отметкой времени', () => { const j=pm.response.json(); pm.expect(j.status).to.eql('REVOKED'); pm.expect(j.revokedAt).to.be.a('string').and.not.empty; });"]),
@@ -663,7 +767,7 @@ def _gdu_expand(axis, case_id):
             *_gdu_grant(case_id + "-same-grant", axis, compare=True),
             _gdu_distinct(case_id + "-after-grant", axis, allowed=True, wait=True),
             _gdu_snapshot(case_id + "-B0-after-grant"), _gdu_check(case_id + "-B0-still-allowed", allowed=True),
-            *_gdu_cleanup(case_id)])
+            *_gdu_cleanup(case_id, retry_unapplied=axis == "role")])
 
 
 for _axis, _id in (("role", "IAM-GDU-EXPAND-ROLE-ALLOWED"), ("target", "IAM-GDU-EXPAND-TARGET-ALLOWED"),
@@ -748,9 +852,9 @@ _owner_steps = [Step(name=_owner_id + "-E-identity", method="GET", path="/iam/v1
         test_script=[*assert_status(200), "pm.test('C настоящий cloud-admin', () => { const j=pm.response.json(); pm.expect(j.subject).to.eql('user:' + pm.environment.get('humanAidAdmSharedUserId')); pm.expect(j.systemAdmin).to.eql(true); });"]),
     _gdu_e_snapshot(_owner_id + "-E-initial-bindings", capture=True),
     _gdu_e_authority(_owner_id + "-E-initially-denied", False),
-    *_gdu_mutate(_owner_id + "-grant-E-admin", "/iam/v1/accessBindings",
+    *_create_binding(_owner_id + "-grant-E-admin",
         {"subjects": [{"type": "SUBJECT_TYPE_USER", "id": "{{humanEscUserId}}"}], "roleId": "{{gduAccountAdminRoleId}}",
-         "scopeType": "iam.account", "scopeId": "{{gduAccountId}}", "target": {"allInScope": {}}}, capture=("accessBindingId", "gduEAdminBinding")),
+         "scopeType": "iam.account", "scopeId": "{{gduAccountId}}", "target": {"allInScope": {}}}, _GDU_U, "gduEAdminBinding"),
     _gdu_e_authority(_owner_id + "-E-admin-ready", True),
     *_gdu_given(_owner_id),
     *_gdu_patch(_owner_id + "-U", _gdu_axes("role")),

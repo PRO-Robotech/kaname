@@ -9,28 +9,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PRO-Robotech/corelib/migratorrun"
 	"github.com/PRO-Robotech/corelib/pgtest"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
-// Внешняя проба только рецензента: без внедрённых триггера/DDL/обратного вызова. Обычный
-// исполнитель миграций создаёт схему; спорное расписание использует простой DML.
+// Внешняя проба только рецензента: без внедрённых триггера/DDL/обратного вызова.
+// Каждый сценарий работает в отдельной копии схемы из штатных миграций пакета.
 func TestReview983_RawEdgeVersusFirstBinding(t *testing.T) {
 	for _, tc := range []struct{ name, edgeProject string }{
 		{"legal_same_project_twin", "review-project-P"},
 		{"foreign_project_edge", "review-project-Q"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			dsn := pgtest.NewDB(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
-			dsn := pgtest.NewEmptyDB(t)
-			runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
-			require.NoError(t, err)
-			require.NoError(t, runner.Up(ctx, ""))
 			observer, err := pgx.Connect(ctx, dsn)
 			require.NoError(t, err)
 			defer observer.Close(context.Background())
@@ -121,12 +116,9 @@ func TestRegistrationRawUpdateVersusFirstBinding(t *testing.T) {
 			{"foreign_project_edge", "review-project-Q"},
 		} {
 			t.Run(fmt.Sprintf("%s/moving=%t", tc.name, moving), func(t *testing.T) {
+				dsn := pgtest.NewDB(t)
 				ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 				defer cancel()
-				dsn := pgtest.NewEmptyDB(t)
-				runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
-				require.NoError(t, err)
-				require.NoError(t, runner.Up(ctx, ""))
 				observer, err := pgx.Connect(ctx, dsn)
 				require.NoError(t, err)
 				defer observer.Close(context.Background())

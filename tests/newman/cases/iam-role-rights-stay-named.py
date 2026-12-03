@@ -25,37 +25,84 @@ def done():
     return [poll_operation_until_done(), assert_op_success()]
 
 
-def mutation(name, path, body, auth=OWNER, capture=None, method="POST"):
-    tests = [*assert_status(200), *save_from_response("j.id", "opId")]
+def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
+             retry_unapplied=False, retry_binding=False):
+    shared_retry = retry_unapplied and retry_binding
+    operation = f"{capture or name.replace('-', '_')}OpId" if retry_unapplied else "opId"
+    cleanup_retry = retry_unapplied and method == "DELETE"
+    retry_var = operation + "Unapplied" if shared_retry or cleanup_retry else None
+    tests = [*assert_status(200), *save_from_response("j.id", operation)]
+    pre = [f"pm.environment.unset({js_str(operation)});"]
+    if cleanup_retry:
+        pending = js_str(retry_var + "Pending")
+        pre[:0] = [f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retry_var)});",
+                   f"pm.environment.unset({pending});"]
+    if retry_unapplied or name == "empty-group-control":
+        tests.insert(1, "if (pm.response.code !== 200) return;")
+    if name == "empty-group-control":
+        tests.insert(0, "pm.environment.unset('escEmptyGroupControlResubmitted');")
+    if capture and (retry_unapplied or retry_binding):
+        pre.append(f"pm.environment.unset({js_str(capture)});")
     request = Step(name=name, method=method, path=path, body=body, auth=auth,
-                   pre_script=["pm.environment.unset('opId');"], test_script=tests)
+                   pre_script=pre, test_script=tests)
     if name in ("description-control", "empty-group-control", "wildcard-holder-grants"):
         request = retry_until_authorized(request)
-    steps = [request, *done()]
+    if name == "empty-group-control":
+        # A confirmed rollback spends its own allowance before the authorization
+        # window processes the response, so it leaves that window's budget intact.
+        request.test_script[:0] = [
+            "if (pm.response.code === 409 && !pm.environment.get('escEmptyGroupControlResubmitted')) {",
+            "  const conflict = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
+            "  if (conflict && conflict.code === 10 && conflict.id === undefined && conflict.done === undefined &&",
+            "      conflict.response === undefined && conflict.message === 'conflicting concurrent change, retry the request') {",
+            "    pm.environment.set('escEmptyGroupControlResubmitted', '1');",
+            "    pm.execution.setNextRequest(pm.info.requestName);",
+            "    return;",
+            "  }",
+            "}",
+        ]
+    if retry_binding:
+        request = retry_binding_create_before_operation(
+            name, body, auth, tests, pre,
+            retry_cap=1 if shared_retry else 2, retry_once_var=retry_var,
+        )
+    followup = [assert_op_success(op_var=operation, retry_unapplied_to=request.name,
+                                  retry_once_var=retry_var)] if retry_unapplied else done()
+    steps = [request, *followup]
     if capture:
         # Фиксируем только после успешного завершения, из завершённой операции.
-        steps[-1].test_script.extend(save_from_response(
-            "j.response && j.response.id", capture))
+        if retry_unapplied:
+            steps[-1].test_script.append("if (!(j.done === true && j.response && !j.error)) return;")
+        steps[-1].test_script.extend(save_from_response("j.response && j.response.id", capture))
     return steps
 
 
-def role(key, module, resource, verbs):
-    return mutation("create-" + key, "/iam/v1/roles", {
+def role_input(key, module, resource, verbs):
+    return {
         "name": key.lower() + "_{{runId}}",
         "definitionTier": {"tierType": "iam.account", "tierId": var("accountAId")},
-        "rules": [{"module": module, "resources": [resource], "verbs": verbs}]}, capture=key)
+        "rules": [{"module": module, "resources": [resource], "verbs": verbs}],
+    }
 
 
-def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False):
-    return mutation("grant-" + key, "/iam/v1/accessBindings", {
+def role(key, module, resource, verbs):
+    return _create_fixture(key, "/iam/v1/roles", role_input(key, module, resource, verbs),
+                           OWNER, id_field="roleId", id_prefix="rol", resource="role")
+
+
+def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False, *, name=None):
+    # Authorized setup grants share one resubmission across both rollback forms.
+    return mutation(name or "grant-" + key, "/iam/v1/accessBindings", {
         "subjects": [{"type": "SUBJECT_TYPE_" + kind, "id": var(subject)}],
         "roleId": var(role_id), "scopeType": "iam.account" if account else "iam.project",
         "scopeId": var("accountAId" if account else "gdRegistryProjectId"),
-        "target": {"allInScope": {}}}, capture=key)
+        "target": {"allInScope": {}}}, capture=key,
+        retry_binding=True, retry_unapplied=True)
 
 
-def remove(path, key):
-    return mutation("delete-" + key, path + "/" + var(key), None, method="DELETE")
+def remove(path, key, *, name=None):
+    return mutation(name or "delete-" + key, path + "/" + var(key), None, method="DELETE",
+                    retry_unapplied=True)
 
 
 def empty():
@@ -72,10 +119,48 @@ def empty():
             "});"])]
 
 
+def _create_fixture(key, path, body, auth, *, id_field, id_prefix, resource):
+    """Capture a fixture only from its own successful Create Operation."""
+    create_name = "create-" + key
+    operation = key + "CreateOpId"
+    retired = operation + "Unapplied"
+    pending = js_str(retired + "Pending")
+    operation_id = ("typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && "
+                    "j.metadata && typeof j.metadata === 'object' && !Array.isArray(j.metadata) ? j.id : undefined")
+    completion = assert_op_success(op_var=operation, retry_unapplied_to=create_name,
+                                   retry_once_var=retired)
+    completion.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        f"const committedId = j.metadata && j.metadata[{js_str(id_field)}];",
+        f"const prefix = {js_str(id_prefix)};",
+        "const committed = typeof committedId === 'string' && committedId.startsWith(prefix) &&",
+        "  /^[a-z0-9]+$/.test(committedId.slice(prefix.length)) && j.response.id === committedId;",
+        f"pm.test({js_str(f'created {resource} matches the Operation metadata')}, "
+        "() => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(key)}, committedId);",
+    ]
+    return [
+        Step(name=create_name, method="POST", path=path, body=body, auth=auth,
+             pre_script=[f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
+                         f"pm.environment.unset({pending});",
+                         f"pm.environment.unset({js_str(operation)});",
+                         f"pm.environment.unset({js_str(key)});"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          *assert_operation_envelope(), *save_from_response(operation_id, operation)]),
+        completion,
+    ]
+
+
 def sa(key, account="A"):
-    return mutation("create-" + key, "/iam/v1/serviceAccounts", {
-        "name": key.lower() + "-{{runId}}", "accountId": var("account" + account + "Id")},
-        auth="jwtAccountAdmin" + account, capture=key)
+    return _create_fixture(key, "/iam/v1/serviceAccounts", {
+        "name": key.lower() + "-{{runId}}", "accountId": var("account" + account + "Id"),
+    }, "jwtAccountAdmin" + account, id_field="serviceAccountId", id_prefix="sva", resource="service account")
+
+
+def group(key):
+    return _create_fixture(key, "/iam/v1/groups", {
+        "accountId": var("accountAId"), "name": key.lower() + "-{{runId}}",
+    }, OWNER, id_field="groupId", id_prefix="grp", resource="group")
 
 
 def denied(saved=None, same=None):
@@ -118,35 +203,47 @@ ve = {"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": var("escSa")}]
       "roleId": var("escGrantRole"), "scopeType": "iam.project",
       "scopeId": var("gdRegistryProjectId"), "target": {"allInScope": {}}}
 case(1, "delete cannot grant; wildcard twin can", [
-    *empty(), *sa("escSa"), *role("escGrantRole", "registry", "registries", ["get"]),
-    *role("escDelete", "iam", "project", ["delete"]), *grant("escHold", "escDelete"),
+    *empty(),
+    # Commit the independent fixtures before grants and revocations begin.
+    # Each case owns its roles and service accounts and creates its own bindings.
+    *role("escRole", "registry", "registries", ["get"]),
+    *role("escBoth", "registry", "registries", ["update", "delete"]),
+    *group("escGroup"), *group("escEmptyGroup"),
+    *sa("escSa"), *role("escGrantRole", "registry", "registries", ["get"]),
+    *role("escDelete", "iam", "project", ["delete"]),
+    *role("escWildcard", "iam", "project", ["*"]),
+    *role("escRegistryDelete", "registry", "registries", ["delete"]),
+    *sa("escMutationTarget"),
+    *role("escSaDelete", "iam", "serviceAccount", ["delete"]),
+    *role("escSaBoth", "iam", "serviceAccount", ["update", "delete"]),
+    *sa("escMemberA"), *sa("escMemberB", "B"),
+    *role("escGroupRole", "registry", "registries", ["get"]),
+    *grant("escHold", "escDelete"),
     check("delete", True, "delete-binding-is-visible", "iam", "project", "gdRegistryProjectId", "project"),
     Step(name="delete-holder-cannot-grant", method="POST", path="/iam/v1/accessBindings",
          body=ve, auth=HUMAN, test_script=denied()),
     *remove("/iam/v1/accessBindings", "escHold"),
-    *role("escWildcard", "iam", "project", ["*"]), *grant("escTwinHold", "escWildcard"),
+    *grant("escTwinHold", "escWildcard"),
     *mutation("wildcard-holder-grants", "/iam/v1/accessBindings", ve, HUMAN, "escGranted"),
     *remove("/iam/v1/accessBindings", "escGranted"), *remove("/iam/v1/accessBindings", "escTwinHold"),
     *remove("/iam/v1/roles", "escWildcard"), *remove("/iam/v1/roles", "escDelete"),
     *remove("/iam/v1/roles", "escGrantRole"), *remove("/iam/v1/serviceAccounts", "escSa")])
 
 case(2, "delete-only and update/delete twin", [
-    *empty(), *role("escDelete", "registry", "registries", ["delete"]), *grant("escHold", "escDelete"),
+    *empty(), *grant("escHold", "escRegistryDelete"),
     check("delete", True, "delete-binding-is-visible"),
     check("update", False, "delete-does-not-update"), check("delete", True, "delete-is-allowed"),
     *remove("/iam/v1/accessBindings", "escHold"),
-    *role("escBoth", "registry", "registries", ["update", "delete"]), *grant("escTwinHold", "escBoth"),
+    *grant("escTwinHold", "escBoth"),
     check("update", True, "twin-can-update"),
     *remove("/iam/v1/accessBindings", "escTwinHold"),
-    *remove("/iam/v1/roles", "escBoth"), *remove("/iam/v1/roles", "escDelete"),
+    *remove("/iam/v1/roles", "escBoth"), *remove("/iam/v1/roles", "escRegistryDelete"),
     # kaname#1039: решения выше сопровождаются настоящими изменениями через собственный API.
     # Те же человек, область, тип объекта и цель; двойник меняет только глаголы роли.
-    *sa("escMutationTarget"),
     Step(name="snapshot-before-delete-only-update", method="GET",
          path="/iam/v1/serviceAccounts/{{escMutationTarget}}", auth=OWNER,
          test_script=[*assert_status(200),
              "pm.environment.set('escBeforeDeniedUpdate', pm.response.text());"]),
-    *role("escSaDelete", "iam", "serviceAccount", ["delete"]),
     *grant("escSaHold", "escSaDelete", account=True),
     check("delete", True, "sa-delete-policy-visible", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
     Step(name="delete-only-real-update-denied", method="PATCH",
@@ -158,7 +255,6 @@ case(2, "delete-only and update/delete twin", [
          test_script=[*assert_status(200),
              "pm.test('denied mutation leaves the full resource unchanged', () => pm.expect(pm.response.json()).to.eql(JSON.parse(pm.environment.get('escBeforeDeniedUpdate'))));"]),
     *remove("/iam/v1/accessBindings", "escSaHold"),
-    *role("escSaBoth", "iam", "serviceAccount", ["update", "delete"]),
     *grant("escSaTwinHold", "escSaBoth", account=True),
     check("update", True, "sa-twin-update-policy-visible", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
     *mutation("lawful-twin-real-update", "/iam/v1/serviceAccounts/{{escMutationTarget}}",
@@ -168,24 +264,25 @@ case(2, "delete-only and update/delete twin", [
          test_script=[*assert_status(200),
              "pm.test('lawful twin changed the persisted target description', () => pm.expect(pm.response.json().description).to.eql(pm.environment.replaceIn('esc-allowed-{{runId}}')));"] ),
     *remove("/iam/v1/accessBindings", "escSaTwinHold"),
-    *grant("escSaHold", "escSaDelete", account=True),
+    *grant("escSaHold", "escSaDelete", account=True, name="grant-restored-escSaHold"),
     check("delete", True, "restored-sa-delete-policy-visible", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
     check("update", False, "restored-delete-only-cannot-update", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
     *mutation("delete-only-real-delete", "/iam/v1/serviceAccounts/{{escMutationTarget}}", None, HUMAN, method="DELETE"),
     Step(name="delete-only-delete-is-observable", method="GET",
          path="/iam/v1/serviceAccounts/{{escMutationTarget}}", auth=OWNER,
          test_script=[*assert_status(404), *assert_grpc_code(5, "NOT_FOUND")]),
-    *remove("/iam/v1/accessBindings", "escSaHold"),
+    *remove("/iam/v1/accessBindings", "escSaHold", name="delete-restored-escSaHold"),
     *remove("/iam/v1/roles", "escSaBoth"), *remove("/iam/v1/roles", "escSaDelete")])
 
 ur = {"updateMask": "rules", "rules": [{"module": "registry", "resources": ["registries"], "verbs": ["*"]}]}
 case(3, "role editing has no grant authority; refusal privacy", [
-    *empty(), *role("escRole", "registry", "registries", ["get"]), *grant("escHold", "escRole"),
+    *empty(), *grant("escHold", "escRole"),
     Step(name="door-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(saved="escT0")),
     *grant("escEditHold", "escRoleEdit", account=True),
     *mutation("description-control", "/iam/v1/roles/{{escRole}}",
-              {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN, method="PATCH"),
+              {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN,
+              method="PATCH", retry_unapplied=True),
     Step(name="rules-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(same="escT0")),
     *mutation("admin-rules-twin", "/iam/v1/roles/{{escRole}}", ur, method="PATCH"),
@@ -193,21 +290,16 @@ case(3, "role editing has no grant authority; refusal privacy", [
     *remove("/iam/v1/roles", "escRole")])
 
 
-def group(key):
-    return mutation("create-" + key, "/iam/v1/groups", {
-        "accountId": var("accountAId"), "name": key.lower() + "-{{runId}}"}, capture=key)
-
-
 def am(group_id, member_id):
     return "/iam/v1/groups/" + var(group_id) + ":addMember", {
         "memberType": "service_account", "memberId": var(member_id)}
 
 
-am_path, am_body = am("escGroup", "escSa")
-control_path, control_body = am("escEmptyGroup", "escSa")
+am_path, am_body = am("escGroup", "escMemberA")
+control_path, control_body = am("escEmptyGroup", "escMemberA")
 missing_message = "referenced resource does not exist; create it or correct the reference before retrying"
 foreign_steps = []
-for label, member in [("foreign", var("escSb")), ("missing", "sva0000000000000ghst")]:
+for label, member in [("foreign", var("escMemberB")), ("missing", "sva0000000000000ghst")]:
     foreign_steps.extend([
         Step(name=label + "-member", method="POST", path=am_path,
              body={"memberType": "service_account", "memberId": member}, auth=OWNER,
@@ -227,9 +319,7 @@ for label, member in [("foreign", var("escSb")), ("missing", "sva0000000000000gh
     ])
 
 case(4, "group grant authority and foreign-member privacy", [
-    *empty(), *group("escGroup"), *group("escEmptyGroup"), *sa("escSa"), *sa("escSb", "B"),
-    *role("escRole", "registry", "registries", ["get"]),
-    *grant("escHold", "escRole", "escGroup", "GROUP"),
+    *empty(), *grant("escHold", "escGroupRole", "escGroup", "GROUP"),
     Step(name="door-refusal", method="POST", path=am_path, body=am_body,
          auth=HUMAN, test_script=denied(saved="escT1")),
     *grant("escEditHold", "escGroupEdit", account=True),
@@ -239,8 +329,24 @@ case(4, "group grant authority and foreign-member privacy", [
     *mutation("admin-group-twin", am_path, am_body), *foreign_steps,
     *remove("/iam/v1/accessBindings", "escEditHold"), *remove("/iam/v1/accessBindings", "escHold"),
     *remove("/iam/v1/groups", "escGroup"), *remove("/iam/v1/groups", "escEmptyGroup"),
-    *remove("/iam/v1/roles", "escRole"), *remove("/iam/v1/serviceAccounts", "escSa"),
-    *mutation("delete-escSb", "/iam/v1/serviceAccounts/{{escSb}}", None,
+    *remove("/iam/v1/roles", "escGroupRole"), *remove("/iam/v1/serviceAccounts", "escMemberA"),
+    *mutation("delete-escMemberB", "/iam/v1/serviceAccounts/{{escMemberB}}", None,
               "jwtAccountAdminB", method="DELETE")])
 
+# The generator infers the existing owner-tuple wait only inside a single case.
+# These steps now use fixtures prepared in E1 and still need that same wait.
+prepared_targets = {
+    "IAM-ESC-E2": {
+        "delete-escBoth", "delete-escRegistryDelete", "delete-escSaBoth", "delete-escSaDelete",
+        "delete-only-real-delete", "denied-update-left-object-unchanged", "lawful-twin-real-update",
+        "restored-delete-only-cannot-update", "snapshot-before-delete-only-update", "twin-update-is-observable",
+    },
+    "IAM-ESC-E4": {
+        "admin-group-twin", "delete-escGroupRole", "delete-escMemberA", "delete-escMemberB", "foreign-member",
+    },
+}
+for suite_case in CASES:
+    for step in suite_case.steps:
+        if step.name in prepared_targets.get(suite_case.id, ()):
+            step.test_script = retry_until_authorized(step).test_script
 CASES = address_own_front(CASES, "S2 r4: own public REST front of kaname")

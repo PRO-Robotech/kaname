@@ -46,6 +46,7 @@ import (
 	coredb "github.com/PRO-Robotech/corelib/db"
 	"github.com/PRO-Robotech/corelib/pgtest"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleroles"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -122,6 +123,100 @@ func countBootRuleRefs(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*) FROM role_rule_ref WHERE role_id = $1`, string(id)).Scan(&n))
 	return n
+}
+
+func TestParticipantStartupCompletesOnlyTheDeclaredSeedRoleProjection(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	const doc = `apiVersion: iam/v1
+module: vpc
+resources:
+  - name: network
+    objectType: vpc_network
+    producer: derived
+    parents: [project]
+    verbs: [get]
+roles:
+  - id: vpc.seed_projection_reader
+    description: Read networks for the module seed.
+    tier: {tierType: iam.cluster, tierId: cluster_root}
+    rules:
+      - {module: vpc, resources: [network], classes: [get]}
+  - id: vpc.ordinary_projection_reader
+    description: Read networks without a seed binding.
+    tier: {tierType: iam.cluster, tierId: cluster_root}
+    rules:
+      - {module: vpc, resources: [network], classes: [get]}
+seed:
+  groups:
+    - {name: seed-readers, account: system, description: Read networks for the module.}
+  accessBindings:
+    - subjects: [{type: group, name: seed-readers}]
+      roleId: vpc.seed_projection_reader
+      scopeType: iam.cluster
+      scopeId: cluster_root
+      target: allInScope
+`
+	for _, tc := range []struct {
+		name string
+		full bool
+	}{{"gen1", false}, {"static-full", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, owner, _, logger := bootRolesOnLiveBase(t)
+			runtime := fullStartupRuntimePool(t, ctx, owner)
+			model, bundle := fullStartupTestBundle(t, ctx, owner)
+			privileged := kanamepg.New(owner, nil)
+			if tc.full {
+				require.NoError(t, privileged.StageFullAuthorityBundle(ctx, bundle))
+				require.NoError(t, privileged.ActivateFullAuthorityBundle(ctx, bundle))
+			} else {
+				require.NoError(t, privileged.PrepareAuthorityBundle(ctx, bundle))
+				require.NoError(t, privileged.ActivateAuthorityBundle(ctx, bundle))
+			}
+			cfg := config.Config{AuthorityProtocol: config.AuthorityProtocolConfig{Participation: "participant", FullSemantics: tc.full}}
+			ctx, full, err := prepareFullStartup(ctx, cfg, runtime, logger)
+			require.NoError(t, err)
+			repo := kanamepg.New(runtime, nil)
+			if full == nil {
+				bundle, err = loadGroupParticipationBundle(ctx, cfg.AuthorityProtocol, repo, model)
+				require.NoError(t, err)
+			} else {
+				repo, bundle = full.primary, full.bundle
+			}
+			mounted, err := manifest.Load([]byte(doc))
+			require.NoError(t, err)
+			applied := []*manifest.Manifest{mounted}
+			live, err := kanamepg.NewCatalogRepo(runtime).ReadLiveCatalog(ctx)
+			require.NoError(t, err)
+			permissions, err := seed.LoadPermissionRegistry(ctx, logger)
+			require.NoError(t, err)
+			rights, _, _, err := buildModuleRoleRights(live, permissions)
+			require.NoError(t, err)
+			tx := withModuleSeedRoleProjection(moduleroles.NewRepoTxRunner(repo), bundle, nil, applied)
+			applier := moduleroles.NewApplier(tx, rights)
+			selected := domain.SystemRoleID("vpc.seed_projection_reader")
+			unrelated := domain.SystemRoleID("vpc.ordinary_projection_reader")
+			require.Zero(t, countBootRoleRows(t, ctx, owner, selected))
+			for range 2 {
+				require.NoError(t, applyDeliveredModuleRoles(ctx, logger, applier, applied))
+				for _, role := range []struct {
+					id     domain.RoleID
+					seeded bool
+				}{{selected, true}, {unrelated, false}} {
+					var selectors, verbs, pending bool
+					require.NoError(t, owner.QueryRow(ctx, `SELECT
+ EXISTS (SELECT FROM kaname.role_rule_selectors WHERE role_id=$1 AND verbs_by_type<>'{}'::jsonb),
+ EXISTS (SELECT FROM kaname.role_verb WHERE role_id=$1),
+ EXISTS (SELECT FROM kaname.role_selector_verbs_pending WHERE role_id=$1)`, role.id).Scan(&selectors, &verbs, &pending))
+					require.Equal(t, role.seeded, selectors)
+					require.Equal(t, role.seeded, verbs)
+					require.False(t, pending)
+					require.Positive(t, countBootRuleRefs(t, ctx, owner, role.id))
+				}
+			}
+		})
+	}
 }
 
 // TestIAM2010_BootPathWritesARoleDeclaredOnlyByTheDeliveredManifest — предикат

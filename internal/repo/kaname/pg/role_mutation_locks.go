@@ -18,6 +18,9 @@ import (
 // ПЕРЕД finalclock. Проверки ссылок/условий и OLD authority остаются у use-case.
 func (s *roleMutationStage) lockMutation(ctx context.Context, w *authorityWriteTx) error {
 	r := s.request.Role
+	if err := s.chargeEnrolledLockWork(3+len(r.HeldNames), 3+len(r.HeldNames)); err != nil {
+		return err
+	}
 	if _, err := w.tx.Exec(ctx, `SELECT 1 FROM kaname.roles WHERE id=$1 FOR UPDATE`, string(r.ID)); err != nil {
 		return err
 	}
@@ -40,10 +43,18 @@ func (s *roleMutationStage) lockMutation(ctx context.Context, w *authorityWriteT
 		}
 	}
 	store := &reconcileStore{tx: w.tx}
-	if err := s.visitBindings(ctx, w.tx, func(id string, _ bool) error { return store.AcquireBindingLock(ctx, domain.AccessBindingID(id)) }); err != nil {
+	if err := s.visitBindings(ctx, w.tx, func(id string, _ bool) error {
+		if err := s.chargeEnrolledLockWork(1, 1); err != nil {
+			return err
+		}
+		return store.AcquireBindingLock(ctx, domain.AccessBindingID(id))
+	}); err != nil {
 		return err
 	}
 	if err := s.visitBindings(ctx, w.tx, func(id string, _ bool) error {
+		if err := s.chargeEnrolledLockWork(1, 1); err != nil {
+			return err
+		}
 		_, err := w.tx.Exec(ctx, `SELECT 1 FROM kaname.access_bindings WHERE id=$1 FOR UPDATE`, id)
 		return err
 	}); err != nil {
@@ -60,6 +71,9 @@ func (s *roleMutationStage) lockMutation(ctx context.Context, w *authorityWriteT
 		}
 		for _, side := range []string{"old", "new"} {
 			if err := s.visitTuples(ctx, w.tx, id, side, false, func(page []ab.RelationTuple) error {
+				if err := s.chargeEnrolledLockWork(len(page), len(page)); err != nil {
+					return err
+				}
 				for _, tuple := range page {
 					if err := lockRoleTupleFact(ctx, w, tuple); err != nil {
 						return err
@@ -125,6 +139,9 @@ func (s *roleMutationStage) lockProjection(ctx context.Context, w *authorityWrit
 	modules = slices.Compact(modules)
 	slices.Sort(types)
 	types = slices.Compact(types)
+	if err := s.chargeEnrolledLockWork(len(modules)+len(types)+len(refs)+5*len(s.projection.Capabilities), 5+len(refs)); err != nil {
+		return err
+	}
 	// Применитель каталога берёт module раньше resource. Такой же порядок
 	// удерживается здесь, затем будущие FK/selector locks уже не ждут.
 	if _, err := w.tx.Exec(ctx, `SELECT 1 FROM kaname.catalog_module WHERE module=ANY($1::text[]) ORDER BY module FOR KEY SHARE`, modules); err != nil {

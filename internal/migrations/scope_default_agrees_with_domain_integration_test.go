@@ -47,7 +47,7 @@ func TestIntegration_ScopeDefaultAgreesWithTheDomainVocabulary(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	src := scopeDefaultLiveSource(t, db)
 	require.NotEmpty(t, src,
@@ -84,7 +84,7 @@ func TestIntegration_ScopeAgreementCanSeeADivergenceInTheLiveSchema(t *testing.T
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	// Контроль: до внесения расхождения путь молчит.
 	src := scopeDefaultLiveSource(t, db)

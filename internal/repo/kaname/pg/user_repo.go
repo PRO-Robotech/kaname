@@ -58,6 +58,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 )
 
@@ -67,7 +68,7 @@ type userReader struct {
 
 // userCols — полный набор колонок. `labels` (D-3) — tenant-facing метки,
 // делающие User label-selectable наравне с account/project (iam-direct ARM_LABELS).
-const userCols = "id, account_id, external_id, email, display_name, invite_status, invited_by, created_at, labels, invite_expires_at"
+const userCols = "id, account_id, external_id, email, display_name, invite_status, invited_by, created_at, labels, invite_expires_at, access_labels"
 
 func (r *userReader) Get(ctx context.Context, id domain.UserID) (domain.User, error) {
 	row := r.tx.QueryRow(ctx, fmt.Sprintf(`SELECT %s FROM users WHERE id = $1`, userCols), string(id))
@@ -205,6 +206,45 @@ func (r *userReader) FindPendingByEmail(ctx context.Context, email domain.Email)
 	return out, nil
 }
 
+const inviteServiceOriginMatcherOIDSQL = `pg_catalog.to_regprocedure('kaname.authority_invite_service_origin_matches_v1(text,text)')`
+
+// A NULL result indicates an incomplete origin migration.
+const inviteServiceOriginSchemaSQL = `CASE (
+	(pg_catalog.to_regclass('kaname.authority_invite_service_origin') IS NOT NULL)::integer
+	+ (pg_catalog.to_regclass('kaname.authority_invite_service_origin_ticket') IS NOT NULL)::integer
+	+ (` + inviteServiceOriginMatcherOIDSQL + ` IS NOT NULL)::integer
+) WHEN 0 THEN false WHEN 3 THEN true END`
+
+func inviteServiceOriginAccess(ctx context.Context, tx pgx.Tx) (bool, bool, error) {
+	var installed *bool
+	var canMatch bool
+	const query = `SELECT ` + inviteServiceOriginSchemaSQL + `,
+		coalesce(pg_catalog.has_function_privilege(` + inviteServiceOriginMatcherOIDSQL + `::oid,'EXECUTE'),false)`
+	if err := tx.QueryRow(ctx, query).Scan(&installed, &canMatch); err != nil {
+		return false, false, err
+	}
+	if installed == nil {
+		return false, false, kaname.ErrSourceUnconfirmed
+	}
+	return *installed, canMatch, nil
+}
+
+func inviteServiceOriginMatches(ctx context.Context, tx pgx.Tx, userID domain.UserID, accountID domain.AccountID) (bool, error) {
+	_, canMatch, err := inviteServiceOriginAccess(ctx, tx)
+	if err != nil || !canMatch {
+		return false, err
+	}
+	var matches bool
+	err = tx.QueryRow(ctx, `SELECT kaname.authority_invite_service_origin_matches_v1($1,$2) IS TRUE`, string(userID), string(accountID)).Scan(&matches)
+	return matches, err
+}
+
+func (r *userReader) InviteServiceOriginMatches(ctx context.Context, userID domain.UserID, accountID domain.AccountID) (bool, error) {
+	return inviteServiceOriginMatches(ctx, r.tx, userID, accountID)
+}
+
+var _ user.InviteServiceOriginReader = (*userReader)(nil)
+
 // FindByExternalIDInStatuses — все row'ы по identity (субъект `sub`) через все
 // Account'ы, ограниченные множеством invite_status'ов, ORDER BY created_at ASC.
 // Видит и BLOCKED-row'ы: читатель (поиск субъекта) обязан отличать
@@ -270,6 +310,15 @@ func (r *userReader) FindActiveByEmail(ctx context.Context, email domain.Email) 
 	return out, nil
 }
 
+// Обычное чтение профиля и проверка эффекта Unblock используют один выбор
+// субъектов. Истечение срока выдачи проверяется при допуске к ресурсам.
+const activeUserAccountBindingsSQL = `
+SELECT s.resource_id
+  FROM ONLY kaname.access_binding_subjects s
+  JOIN ONLY kaname.access_bindings b ON b.id = s.binding_id
+ WHERE s.subject_type = 'user' AND s.subject_id = $1
+   AND s.resource_type = 'account' AND b.status = 'ACTIVE'`
+
 // ListAccountsForUser — все Account'ы, где человек СОСТОИТ либо которыми
 // владеет. Снимок «мои аккаунты» собственного профиля (`AuthorizeService.WhoAmI`).
 //
@@ -283,12 +332,9 @@ func (r *userReader) FindActiveByEmail(ctx context.Context, email domain.Email) 
 //	UNION
 //	(3) аккаунты, на которые у principal есть ACTIVE AccessBinding
 //	    (resource_type='account', субъект — 'user' $1) — сюда попадает
-//	    приглашённый, чьё членство ещё «приглашён». Субъект — ЛЮБОЙ из субъектов
-//	    выдачи (kaname#888): одиночная пара строки выдачи называет только первого,
-//	    поэтому источник читается двумя ветвями — пара (выдача, заведённая до
-//	    набора субъектов, названа только ею) и набор `access_binding_subjects`,
-//	    чьи столбцы области ведёт индекс `access_binding_subjects_subject_scope_idx`
-//	    (subject_type, subject_id, resource_type, resource_id)
+//	    приглашённый, чьё членство ещё «приглашён». Все субъекты читаются
+//	    из набора access_binding_subjects по индексу субъекта и области.
+//	    Выдача в статусе ACTIVE остаётся в этом снимке до перевода в REVOKED.
 //
 // UNION автоматически устраняет дубли.
 //
@@ -314,17 +360,7 @@ func (r *userReader) ListAccountsForUser(ctx context.Context, userID domain.User
 		 WHERE m.user_id = $1 AND m.state = 'ACTIVE' AND u.invite_status = 'ACTIVE'
 		UNION
 		SELECT id FROM accounts WHERE owner_user_id = $1
-		UNION
-		SELECT resource_id FROM access_bindings
-		  WHERE subject_type = 'user' AND subject_id = $1
-		    AND resource_type = 'account' AND status = 'ACTIVE'
-		UNION
-		SELECT s.resource_id
-		  FROM access_binding_subjects s
-		  JOIN access_bindings b ON b.id = s.binding_id
-		 WHERE s.subject_type = 'user' AND s.subject_id = $1
-		   AND s.resource_type = 'account' AND b.status = 'ACTIVE'`,
-		string(userID))
+		UNION `+activeUserAccountBindingsSQL, string(userID))
 	if err != nil {
 		return nil, mapErr(err, "", string(userID))
 	}
@@ -426,17 +462,21 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 					`Operator %s is not supported for filter field %q. Substring search on User is spelled search="<value>"`,
 					ast.Op, ast.Field)
 			}
-			switch ast.Field {
-			case "email":
+			switch {
+			case ast.Label != nil:
+				frag, fargs := labelFilterSQL(*ast.Label, argIdx)
+				conditions = append(conditions, frag)
+				args = append(args, fargs...)
+			case ast.Field == "email":
 				conditions = append(conditions, fmt.Sprintf("lower(email) = lower($%d)", argIdx))
 				args = append(args, ast.Value)
-			case "external_id":
+			case ast.Field == "external_id":
 				conditions = append(conditions, fmt.Sprintf("external_id = $%d", argIdx))
 				args = append(args, ast.Value)
-			case "invite_status":
+			case ast.Field == "invite_status":
 				conditions = append(conditions, fmt.Sprintf("invite_status = $%d", argIdx))
 				args = append(args, ast.Value)
-			case "search":
+			case ast.Field == "search":
 				// Поиск по ПОДСТРОКЕ — по тому, чем пользователя знают: почта и
 				// идентификатор. `name` у пользователя нет вовсе, а полное совпадение
 				// `email="…"` отвечает только тому, кто уже знает адрес целиком.
@@ -456,7 +496,7 @@ func (r *userReader) List(ctx context.Context, f user.ListFilter) ([]domain.User
 				return nil, "", iamerr.Wrapf(iamerr.ErrInvalidArg,
 					"Bad expression at column 1. Unknown field: %q", ast.Field)
 			}
-			argIdx++
+			argIdx = len(args) + 1
 		}
 	}
 	// Курсор. Разобранный (After) имеет приоритет: путь, который его задаёт,
@@ -651,11 +691,8 @@ func (w *userWriter) InsertPending(ctx context.Context, u domain.User, inviteExp
 //
 // # ПОЧЕМУ ПОСЛЕ НУЛЯ СТРОК ИДЁТ ВТОРОЕ ЧТЕНИЕ — И ПОЧЕМУ ЭТО НЕ TOCTOU
 //
-// Ноль строк означает три РАЗНЫХ вещи: строки нет · она уже не PENDING (гонку
-// выиграл конкурент) · срок истёк. Исходы у них разные, и человеку они говорят
-// разное: «искать нечего» против «попросите пригласить заново». Второе чтение
-// выбирает СЛОВА, а не исход: доступа оно не открывает ни при каком ответе, и
-// вернуться к активации после него нельзя — оператор уже отработал.
+// После нуля строк второе чтение различает истёкший срок и неподтверждённый
+// адрес. Прочие отказы возвращаются как ErrNotFound.
 //
 // NULL-срок означает «не назначен» и активацию не отвергает: иначе колонка,
 // заведённая позже строк, обесценила бы каждое приглашение, выданное раньше.
@@ -665,17 +702,51 @@ func (w *userWriter) InsertPending(ctx context.Context, u domain.User, inviteExp
 // же транзакцией раньше активации. Внутренний глагол заведения личности
 // отметки нашей полосы не несёт и приглашения не активирует.
 func (w *userWriter) ActivateInvite(ctx context.Context, userID domain.UserID, externalID domain.ExternalSubject, displayName domain.DisplayName) (domain.User, error) {
+	return w.activateInvite(ctx, userID, nil, externalID, displayName)
+}
+
+func (w *userWriter) ActivateInviteInAccount(ctx context.Context, userID domain.UserID, accountID domain.AccountID, externalID domain.ExternalSubject, displayName domain.DisplayName) (domain.User, error) {
+	expected := string(accountID)
+	return w.activateInvite(ctx, userID, &expected, externalID, displayName)
+}
+
+var _ user.ScopedInviteActivationWriter = (*userWriter)(nil)
+
+func (w *userWriter) activateInvite(ctx context.Context, userID domain.UserID, accountID *string, externalID domain.ExternalSubject, displayName domain.DisplayName) (domain.User, error) {
+	installed, canMatch, err := inviteServiceOriginAccess(ctx, w.tx)
+	if err != nil {
+		return domain.User{}, err
+	}
+	// An unenrolled login can activate human invitations on the new schema.
+	// Only reference the private matcher in SQL when the login can execute it.
+	originGuard := ""
+	switch {
+	case canMatch:
+		originGuard = `AND CASE
+			WHEN invited_by IS NOT NULL THEN true
+			WHEN account_id <> '' THEN
+				kaname.authority_invite_service_origin_matches_v1(id,account_id) IS TRUE
+				AND EXISTS (SELECT FROM ONLY kaname.memberships m WHERE m.user_id = users.id
+					AND m.account_id = users.account_id AND m.state = 'PENDING' AND m.invited_by IS NULL)
+				AND NOT EXISTS (SELECT FROM ONLY kaname.memberships m WHERE m.user_id = users.id
+					AND m.account_id IS DISTINCT FROM users.account_id)
+			ELSE false END`
+	case installed:
+		originGuard = `AND invited_by IS NOT NULL`
+	}
 	q := fmt.Sprintf(`
 		UPDATE users
 		   SET external_id = $1,
 		       display_name = COALESCE(NULLIF($2, ''), display_name),
 		       invite_status = 'ACTIVE'
 		 WHERE id = $3
+		   AND ($4::text IS NULL OR account_id IS NOT DISTINCT FROM NULLIF($4, ''))
 		   AND invite_status = 'PENDING'
 		   AND (invite_expires_at IS NULL OR invite_expires_at > now())
 		   AND email_verified_at IS NOT NULL
-		RETURNING %s`, userCols)
-	row := w.tx.QueryRow(ctx, q, string(externalID), string(displayName), string(userID))
+		   %s
+		RETURNING %s`, originGuard, userCols)
+	row := w.tx.QueryRow(ctx, q, string(externalID), string(displayName), string(userID), accountID)
 	out, err := scanUser(row)
 	if err == nil {
 		return out, nil
@@ -686,8 +757,7 @@ func (w *userWriter) ActivateInvite(ctx context.Context, userID domain.UserID, e
 	return domain.User{}, w.explainRefusedActivation(ctx, userID)
 }
 
-// explainRefusedActivation называет ПРИЧИНУ отказа активации. Исхода два, и
-// каждый говорит человеку СВОЙ следующий шаг.
+// explainRefusedActivation отличает истёкший срок и неподтверждённый адрес.
 func (w *userWriter) explainRefusedActivation(ctx context.Context, userID domain.UserID) error {
 	var (
 		status   string
@@ -717,8 +787,7 @@ func (w *userWriter) explainRefusedActivation(ctx context.Context, userID domain
 		return iamerr.Wrapf(iamerr.ErrInviteNotVerified,
 			"Invite for User %s is activated only by confirming the address", userID)
 	}
-	// Строка есть и уже не PENDING — её активировал конкурент либо участие
-	// сняли. Тон отказа тот же, что был до появления срока: он не менялся.
+	// Состояние, аккаунт или происхождение строки не разрешает активацию.
 	return iamerr.Wrapf(iamerr.ErrNotFound, "User %s not found in PENDING state", userID)
 }
 
@@ -941,11 +1010,11 @@ func (w *userWriter) SetInviteStatus(ctx context.Context, id domain.UserID, st d
 			   SET invite_status = $2
 			 WHERE id = $1 AND invite_status <> 'PENDING'
 			RETURNING id, account_id, external_id, email, display_name,
-			          invite_status, invited_by, created_at, labels, invite_expires_at
+			          invite_status, invited_by, created_at, labels, invite_expires_at, access_labels
 		)
 		SELECT EXISTS(SELECT 1 FROM users WHERE id = $1) AS row_exists,
 		       u.id, u.account_id, u.external_id, u.email, u.display_name,
-		       u.invite_status, u.invited_by, u.created_at, u.labels, u.invite_expires_at
+		       u.invite_status, u.invited_by, u.created_at, u.labels, u.invite_expires_at, u.access_labels
 		  FROM (SELECT 1) AS one
 		  LEFT JOIN upd u ON true`
 	row := w.tx.QueryRow(ctx, q, string(id), string(st))
@@ -972,20 +1041,20 @@ func (w *userWriter) SetInviteStatus(ctx context.Context, id domain.UserID, st d
 // плюс её колонки, которые NULL, когда UPDATE не сматчился.
 func scanUserStateWrite(row scanner) (domain.User, bool /*updated*/, bool /*rowExists*/, error) {
 	var (
-		rowExists    bool
-		userID       sql.NullString
-		accountID    sql.NullString
-		externalID   sql.NullString
-		email        sql.NullString
-		displayName  sql.NullString
-		inviteStatus sql.NullString
-		invitedBy    sql.NullString
-		createdAt    sql.NullTime
-		labelsJSON   []byte
-		expiresAt    sql.NullTime
+		rowExists                    bool
+		userID                       sql.NullString
+		accountID                    sql.NullString
+		externalID                   sql.NullString
+		email                        sql.NullString
+		displayName                  sql.NullString
+		inviteStatus                 sql.NullString
+		invitedBy                    sql.NullString
+		createdAt                    sql.NullTime
+		labelsJSON, accessLabelsJSON []byte
+		expiresAt                    sql.NullTime
 	)
 	if err := row.Scan(&rowExists, &userID, &accountID, &externalID, &email,
-		&displayName, &inviteStatus, &invitedBy, &createdAt, &labelsJSON, &expiresAt); err != nil {
+		&displayName, &inviteStatus, &invitedBy, &createdAt, &labelsJSON, &expiresAt, &accessLabelsJSON); err != nil {
 		return domain.User{}, false, false, err
 	}
 	if !userID.Valid {
@@ -1009,6 +1078,10 @@ func scanUserStateWrite(row scanner) (domain.User, bool /*updated*/, bool /*rowE
 		return domain.User{}, false, rowExists, err
 	}
 	u.Labels = labels
+	u.AccessLabels, err = unmarshalLabels(accessLabelsJSON)
+	if err != nil {
+		return domain.User{}, false, rowExists, err
+	}
 	return u, true, rowExists, nil
 }
 
@@ -1046,13 +1119,13 @@ func homeAccount(col *string) domain.AccountID {
 // правку КАЖДОЙ роли (kacho#1943). Заводя колонку в userCols, правь список здесь.
 func scanUserInto(row scanner, out *domain.User, extra ...any) error {
 	var (
-		accountID    sql.NullString
-		externalID   sql.NullString
-		displayName  sql.NullString
-		inviteStatus sql.NullString
-		invitedBy    sql.NullString
-		labelsJSON   []byte
-		expiresAt    sql.NullTime
+		accountID                    sql.NullString
+		externalID                   sql.NullString
+		displayName                  sql.NullString
+		inviteStatus                 sql.NullString
+		invitedBy                    sql.NullString
+		labelsJSON, accessLabelsJSON []byte
+		expiresAt                    sql.NullTime
 	)
 	dest := append([]any{
 		(*string)(&out.ID),
@@ -1065,6 +1138,7 @@ func scanUserInto(row scanner, out *domain.User, extra ...any) error {
 		&out.CreatedAt,
 		&labelsJSON,
 		&expiresAt,
+		&accessLabelsJSON,
 	}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return err
@@ -1092,6 +1166,10 @@ func scanUserInto(row scanner, out *domain.User, extra ...any) error {
 		return err
 	}
 	out.Labels = labels
+	out.AccessLabels, err = unmarshalLabels(accessLabelsJSON)
+	if err != nil {
+		return err
+	}
 	return nil
 }
 

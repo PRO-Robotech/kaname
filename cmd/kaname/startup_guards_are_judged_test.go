@@ -94,6 +94,10 @@ const profileProbeName = "TestProductionProfileSatisfiesTheStartupGuards"
 // Причина обязана называть, чего у профиля НЕТ, а не чего не сделал автор:
 // «профилем не выразимо» проверяемо, «руки не дошли» — нет.
 var guardsNotJudgedByTheProfile = map[string]string{
+	"requireInitialFullInstallationCreator": "сверяет субъекта, ClientID и KeyID, сохранённые после " +
+		"первой аутентификации установщика, с результатом повторной аутентификации после активации FULL. " +
+		"Профиль чарта может указать путь к файлу удостоверения, а эти значения появляются только при старте. " +
+		"Совпадение и расхождение каждого поля проверяет TestInitialFullInstallationCreatorMatchesAuthenticatedIdentity.",
 	"requireOwnFrontHopIdentity": "читает ИМЯ URI из смонтированного листа сертификата " +
 		"(KANAME_REST_UPSTREAM_MTLS_CERTFILE) и сверяет его с доменом доверия. Профиль " +
 		"называет ПУТЬ к листу, а самого листа в дереве нет и быть не может: он выписан " +

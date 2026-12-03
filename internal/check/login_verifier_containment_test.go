@@ -60,6 +60,8 @@ func loginVerifierSpec() check.LoginVerifierSpec {
 				"целиком, наружу уходят только исход и ступень принятого кода (число)",
 		},
 		OpaqueConsumers: map[string]check.LoginVerifierConsumer{
+			"isLoginMethodShareLockContext → strings.Contains": absorbing("имя таблицы сверяется с контекстом ошибки блокировки внутри адаптера, наружу возвращается только булево"),
+
 			// Вставка строки способа — ОДИН оператор на два пути (Ф4 `kacho#1270`):
 			// глагол `Create` исполняет его пулом, регистрация — транзакцией
 			// вызывающего (строка способа входа ложится одним исходом с зеркалом и

@@ -4,6 +4,8 @@
 package check_test
 
 import (
+	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/treecorpus"
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/platformtree"
 	"github.com/stretchr/testify/require"
 )
@@ -29,10 +32,17 @@ func directRouteCorpus(t *testing.T) map[string][]byte {
 		require.NoError(t, err)
 		corpus[filepath.ToSlash(rel)] = body
 	}
+	rel := check.CensusDirectProducerMigrationPath
+	body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	require.NoError(t, err)
+	corpus[rel] = body
 	return corpus
 }
 
 // Близнец использует настоящий production-путь; меняется только вход распознавателя.
+const directParticipantPackage = "internal/repo/kaname/pg/pg_test"
+const unsignedDirectPackage = "internal/apps/kaname/api/access_binding/publicreadmodule/publicreadmodule_test"
+
 func directRouteFixture(corpus map[string][]byte) map[string][]byte {
 	out := map[string][]byte{}
 	for p, b := range corpus {
@@ -50,7 +60,11 @@ import (
 type world struct { reg *app.RegisterResourceUseCase }
 func newWorld(t *testing.T) *world {
  w := &world{}
- w.reg = app.NewRegisterResourceUseCase(nil,pg.NewResourceMirrorEmitter(),nil,nil,nil,nil,nil,nil)
+ w.reg = app.NewRegisterResourceUseCase(nil,nil,nil,nil,nil,nil,nil,nil)
+ runner, runnerErr := pg.NewResourceDecisionRunner(nil,nil,nil,nil)
+ if runnerErr != nil { t.Fatal(runnerErr) }
+ w.reg.RequireSignedResourceDecisions()
+ if failure := w.reg.WithResourceDecisionRunner(runner); failure != nil { t.Fatal(failure) }
  w.seed()
  return w
 }
@@ -65,24 +79,34 @@ func referenceFirst(t *testing.T) (*testing.T,error) { return t,nil }
 }
 
 func TestCensusDirectProducerRouteControls(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
-	producers, count, err := check.CensusDirectProducers(corpus)
+	producers, count, err := census.Direct(corpus)
 	require.NoError(t, err)
 	require.Positive(t, count)
-	require.True(t, producers["internal/apps/kaname/api/access_binding/publicreadmodule/publicreadmodule_test"], "настоящий newP2 сеет через свой concrete use-case")
+	require.True(t, producers[directParticipantPackage], "реальная фикстура создаёт объект через установленный подписанный runner")
+	require.False(t, producers[unsignedDirectPackage], "newP2 использует отдельный неподписанный путь отката")
 	// RPC остаётся отдельным доказательством: direct path не зависит от регистрации сервера.
 	fixture := directRouteFixture(corpus)
-	producers, count, err = check.CensusDirectProducers(fixture)
+	producers, count, err = census.Direct(fixture)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 	require.Equal(t, map[string]bool{"fixture/fixture": true}, producers)
 	for _, tc := range []struct{ name, old, replacement string }{
 		{"чужой constructor", "app.NewRegisterResourceUseCase(", "app.NewOtherUseCase("},
 		{"чужой import", "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam", "example.invalid/internal_iam"},
-		{"чужой emitter", "pg.NewResourceMirrorEmitter()", "pg.NewOtherEmitter()"},
-		{"emitter import подменён", "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg", "example.invalid/pg"},
+		{"чужой runner", "pg.NewResourceDecisionRunner(", "pg.NewOtherRunner("},
+		{"runner import подменён", "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg", "example.invalid/pg"},
 		{"поле другого типа", "reg *app.RegisterResourceUseCase", "reg *app.OtherUseCase"},
 		{"перезапись поля", "w.seed()", "w.reg = nil; w.seed()"},
+		{"перезапись runner", "w.reg.RequireSignedResourceDecisions()", "runner = nil; w.reg.RequireSignedResourceDecisions()"},
+		{"другой runner", "WithResourceDecisionRunner(runner)", "WithResourceDecisionRunner(otherRunner)"},
+		{"другой use-case при настройке runner", "w.reg.WithResourceDecisionRunner", "other.reg.WithResourceDecisionRunner"},
+		{"потеря обязательного runner", "w.reg.RequireSignedResourceDecisions()", "_ = 0"},
+		{"настройка runner в dead branch", "w.reg.RequireSignedResourceDecisions()", "if false { w.reg.RequireSignedResourceDecisions() }"},
+		{"настройка runner в goroutine", "w.reg.RequireSignedResourceDecisions()", "go w.reg.RequireSignedResourceDecisions()"},
+		{"настройка runner в defer", "w.reg.RequireSignedResourceDecisions()", "defer w.reg.RequireSignedResourceDecisions()"},
+		{"замена runner после настройки", "w.seed()", "w.reg.WithResourceDecisionRunner(nil); w.seed()"},
 		{"перезапись world", "w.seed()", "w = &world{}; w.seed()"},
 		{"повторное short declaration", "w.seed()", "w := &world{}; w.seed()"},
 		{"shadow world во вложенной области", "w.seed()", "{w := &world{}; _ = w}; w.seed()"},
@@ -117,12 +141,11 @@ func TestCensusDirectProducerRouteControls(t *testing.T) {
 		{"метод только в комментарии", "if err := w.reg.Register(nil,&api.RegisterResourceRequest{}); err != nil { panic(err) }", "/* w.reg.Register(nil,&api.RegisterResourceRequest{}) */"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			source := string(copy["fixture/world_test.go"])
 			require.Equal(t, 1, strings.Count(source, tc.old), "одно место мутации")
 			copy["fixture/world_test.go"] = []byte(strings.Replace(source, tc.old, tc.replacement, 1))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			require.Zero(t, n)
 			require.Empty(t, got)
@@ -134,13 +157,13 @@ func TestCensusDirectProducerRouteControls(t *testing.T) {
 		source = strings.Replace(source, "func TestWorld(t *testing.T) { w := newWorld(t); _ = w }", "", 1)
 		copy["fixture/world_test.go"] = []byte(source)
 		copy["other/world_test.go"] = []byte(`package fixture; import "testing"; func TestWorld(t *testing.T){w:=newWorld(t);_=w}`)
-		got, n, err := check.CensusDirectProducers(copy)
+		got, n, err := census.Direct(copy)
 		require.NoError(t, err)
 		require.Zero(t, n)
 		require.Empty(t, got)
 	})
 	t.Run("пустой корпус", func(t *testing.T) {
-		got, n, err := check.CensusDirectProducers(map[string][]byte{})
+		got, n, err := census.Direct(map[string][]byte{})
 		require.Error(t, err)
 		require.Zero(t, n)
 		require.Empty(t, got)
@@ -148,29 +171,183 @@ func TestCensusDirectProducerRouteControls(t *testing.T) {
 	t.Run("RPC registration не prerequisite direct пути", func(t *testing.T) {
 		copy := directRouteFixture(corpus)
 		delete(copy, "cmd/kaname/grpc_register.go")
-		got, n, err := check.CensusDirectProducers(copy)
+		got, n, err := census.Direct(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, n)
 		require.True(t, got["fixture/fixture"])
 	})
 }
 
-func TestCensusDirectProducerProductionEdges(t *testing.T) {
+func TestCensusDirectParticipantFixture(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
+	const file = "internal/repo/kaname/pg/resource_object_participant_integration_test.go"
+	// Keep the actual PG witness and its constructor. Other tests in that
+	// package cannot supply an independent witness for these mutations.
+	fixture := directRouteFixture(corpus)
+	delete(fixture, "fixture/world_test.go")
+	fixture[file] = corpus[file]
+	const wiring = "internal/repo/kaname/pg/reconcile_rules_t31_iam_integration_test.go"
+	const pools = "internal/repo/kaname/pg/writer_protocol_integration_test.go"
+	fixture[wiring], fixture[pools] = corpus[wiring], corpus[pools]
+	producers, count, err := census.Direct(fixture)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.Equal(t, map[string]bool{directParticipantPackage: true}, producers)
+
+	for _, tc := range []struct{ name, file, receiver, function, old, replacement string }{
+		{"wrong runner", file, "resourceParticipantFixture", "signedUC", "uc.WithResourceDecisionRunner(runner)", "uc.WithResourceDecisionRunner(nil)"},
+		{"runner installed on another UC", file, "resourceParticipantFixture", "signedUC", "uc.WithResourceDecisionRunner(runner)", "other.WithResourceDecisionRunner(runner)"},
+		{"runner setup exits early", file, "resourceParticipantFixture", "signedUC", "runner, err := kanamepg.NewResourceDecisionRunner", "return nil, nil; runner, err := kanamepg.NewResourceDecisionRunner"},
+		{"registration exits early", file, "", "TestResourceParticipantActualRegisterUpdateUnregister", "uc, executor := f.signedUC(t, nil)", "return; uc, executor := f.signedUC(t, nil)"},
+		{"different UC registers", file, "", "TestResourceParticipantActualRegisterUpdateUnregister", "uc.Register(f.ctx, f.request(id, version, true))", "other.Register(f.ctx, f.request(id, version, true))"},
+		{"request is for a different object", file, "resourceParticipantFixture", "request", `"vpc_network:" + id`, `"vpc_network:other"`},
+		{"projection helper is a no-op", file, "resourceParticipantFixture", "assertRegistrationProjection", "t.Helper()", "return; t.Helper()"},
+		{"projection helper reads a different object", file, "resourceParticipantFixture", "assertRegistrationProjection", "id, version, f.scene.Project", `"other", version, f.scene.Project`},
+		{"projection helper reads the runtime pool", file, "resourceParticipantFixture", "assertRegistrationProjection", "f.r.admin.QueryRow", "f.r.runtime.QueryRow"},
+		{"projection helper reads another version", file, "resourceParticipantFixture", "assertRegistrationProjection", "id, version, f.scene.Project", "id, time.Time{}, f.scene.Project"},
+		{"projection helper reverses the chain", file, "resourceParticipantFixture", "assertRegistrationProjection", "ORDER BY depth)", "ORDER BY depth DESC)"},
+		{"fixture swaps the admin pool before returning", file, "", "newResourceParticipantFixtureWithGrant",
+			"return resourceParticipantFixture{r,", "r.admin = r.runtime; return resourceParticipantFixture{r,"},
+		{"rig swaps the admin pool before returning", pools, "", "writerProtocolRigWithRuntimeGrants",
+			"return rig, owner", "rig.admin = runtime; return rig, owner"},
+		{"rig returns a different fixture", pools, "", "writerProtocolRigWithRuntimeGrants",
+			"return rig, owner", "return protocolRig{ctx, runtime, runtime, rig.repo, bundle, role, a, b}, owner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := fixture[tc.file]
+			defer func() { fixture[tc.file] = original }()
+			fixture[tc.file] = []byte(mutateRouteFunction(t, tc.file, string(original), tc.receiver, tc.function, func(declaration string) string {
+				require.Contains(t, declaration, tc.old)
+				return strings.Replace(declaration, tc.old, tc.replacement, 1)
+			}))
+			got, count, err := census.Direct(fixture)
+			require.NoError(t, err)
+			require.Zero(t, count)
+			require.Empty(t, got)
+		})
+	}
+}
+
+func TestCensusDirectParticipantOrdinarySQL(t *testing.T) {
+	var census check.ProducerSourceCache
+	corpus := directRouteCorpus(t)
+	fixture := directRouteFixture(corpus)
+	delete(fixture, "fixture/world_test.go")
+	const participant = "internal/repo/kaname/pg/resource_object_participant_integration_test.go"
+	const wiring = "internal/repo/kaname/pg/reconcile_rules_t31_iam_integration_test.go"
+	const pools = "internal/repo/kaname/pg/writer_protocol_integration_test.go"
+	fixture[participant], fixture[wiring], fixture[pools] = corpus[participant], corpus[wiring], corpus[pools]
+	const body = "20261130090150_ordinary_registration_body.sql"
+	const entry = "20261130090200_ordinary_registration_admission.sql"
+	const custody = "20261130152100_cross_project_resource_reregistration.sql"
+	const runtimeOID = "20261130152200_ordinary_registration_runtime_oid.sql"
+	producers, count, err := census.Direct(fixture)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.True(t, producers[directParticipantPackage])
+	for _, tc := range []struct{ name, file, old, replacement string }{
+		{"entry delegates to the wrong routine", entry, "RETURN kaname._authority_ordinary_registration_body_v1(", "RETURN kaname.other_registration("},
+		{"present only in a SQL comment", body, "INSERT INTO kaname.resource_registration_command(", "-- INSERT INTO kaname.resource_registration_command("},
+		{"command reads a different object", body, "VALUES(dotted,identifier,input_command", "VALUES(dotted,'other',input_command"},
+		{"returns before the command", body, "FOR ordinal IN 1..command_count LOOP", "RETURN result_value; FOR ordinal IN 1..command_count LOOP"},
+		{"skips the command result check", body, "IF outcome.type_live IS DISTINCT FROM true", "IF false AND outcome.type_live IS DISTINCT FROM true"},
+		{"certificate no longer supplies the catalog type", body, "dotted:=certificate->>'object_type';", "dotted:='vpc.other';"},
+		{"certificate no longer supplies the object identity", body, "identifier:=certificate->>'object_id';", "identifier:='other';"},
+		{"certificate no longer supplies the version", body, "version_value:=kaname._authority_resource_registration_version_v2(input_command->>'source_version');", "version_value:=transaction_timestamp();"},
+		{"command inventory no longer controls the loop", body, "command_count:=jsonb_array_length(commands);", "command_count:=0;"},
+		{"custody rewrite supplies a different identifier", custody, "$after$ custody:=manifest#", "$after$ identifier:='other'; custody:=manifest#"},
+		{"OID rewrite supplies a different version", runtimeOID, "$after$ linked_runtime_oid:=kaname._authority_ordinary_registration_runtime_oid_v1", "$after$ version_value:=transaction_timestamp(); linked_runtime_oid:=kaname._authority_ordinary_registration_runtime_oid_v1"},
+		{"OID rewrite reports the predecessor instead of the installed hash", runtimeOID,
+			"'5ddcb4e2113b8485261005d6e7e9942ccd7fd65bd0a179dd92e736f2323761a8',\n   '9872e0386202b673d3b29aa5f44ef956271b02f193fb2a7d3ed8fc891a3840c9',",
+			"'5ddcb4e2113b8485261005d6e7e9942ccd7fd65bd0a179dd92e736f2323761a8',\n   '5ddcb4e2113b8485261005d6e7e9942ccd7fd65bd0a179dd92e736f2323761a8',"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copy := maps.Clone(fixture)
+			const rel = check.CensusDirectProducerMigrationPath
+			original := copy[rel]
+			section := migrations.RegistryDeliveryUpSection(original, tc.file)
+			require.NotEmpty(t, section)
+			require.Equal(t, 1, bytes.Count(section, []byte(tc.old)))
+			require.Equal(t, 1, bytes.Count(original, section), "source section %s", tc.file)
+			start := bytes.Index(original, section)
+			mutated := bytes.Replace(section, []byte(tc.old), []byte(tc.replacement), 1)
+			copy[rel] = bytes.Join([][]byte{original[:start], mutated, original[start+len(section):]}, nil)
+			producers, count, err := census.Direct(copy)
+			require.NoError(t, err)
+			require.Zero(t, count)
+			require.Empty(t, producers)
+		})
+	}
+}
+
+func TestCensusDirectProducerPreparedRowReferences(t *testing.T) {
+	var census check.ProducerSourceCache
+	const prepare = "internal/repo/kaname/pg/resource_registration_prepare.go"
+	fixture := directRouteFixture(directRouteCorpus(t))
+	requireDirectFixture(t, fixture)
+	for _, tc := range []struct {
+		name, change string
+		admitted     bool
+	}{
+		{"clear prepared labels", "clear(prepared.row.Labels)", false},
+		{"delete a prepared label", `delete(prepared.row.Labels, "visible")`, false},
+		{"delete from a map alias", `labels := prepared.row.Labels; delete(labels, "visible")`, false},
+		{"range writes a map entry", `for _, prepared.row.Labels["visible"] = range prepared.row.Labels { break }`, false},
+		{"clear through a shallow row copy", "row := prepared.row; clear(row.Labels)", false},
+		{"clear through an alias to the preparation", "alias := prepared; clear(alias.row.Labels)", false},
+		{"read a label from the prepared row", `_ = prepared.row.Labels["visible"]`, true},
+		{"read scalar copies through iteration", "for _, label := range prepared.row.Labels { _ = label }", true},
+		{"clear an independent copy", "labels := maps.Clone(prepared.row.Labels); clear(labels)", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copy := maps.Clone(fixture)
+			source := mutateRouteFunction(t, prepare, string(copy[prepare]), "", "prepareResourceRegistration", func(declaration string) string {
+				const last = "return prepared, nil"
+				require.Equal(t, 1, strings.Count(declaration, last))
+				return strings.Replace(declaration, last, tc.change+"; "+last, 1)
+			})
+			if strings.Contains(tc.change, "maps.Clone") {
+				source = strings.Replace(source, "import (", "import (\n\t\"maps\"", 1)
+			}
+			copy[prepare] = []byte(source)
+			producers, count, err := census.Direct(copy)
+			require.NoError(t, err)
+			if tc.admitted {
+				require.Equal(t, 1, count)
+				require.True(t, producers["fixture/fixture"])
+			} else {
+				require.Zero(t, count)
+				require.Empty(t, producers)
+			}
+		})
+	}
+}
+
+func TestCensusDirectProducerProductionEdges(t *testing.T) {
+	var census check.ProducerSourceCache
+	fixture := directRouteFixture(directRouteCorpus(t))
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct{ name, path, old, replacement string }{
-		{"use-case не зовёт emitter", "internal/apps/kaname/api/internal_iam/register_resource.go", "uc.mirror.UpsertTx(ctx,", "uc.other.UpsertTx(ctx,"},
+		{"prepared registration не зовёт emitter", "internal/repo/kaname/pg/resource_registration_executor.go", "NewResourceMirrorEmitter().UpsertTx(ctx,", "NewOtherEmitter().UpsertTx(ctx,"},
 		{"Register не зовёт свой helper", "internal/apps/kaname/api/internal_iam/register_resource.go", "uc.emit(ctx,", "uc.otherEmit(ctx,"},
-		{"constructor не сохраняет emitter", "internal/apps/kaname/api/internal_iam/register_resource.go", "mirror: mirror,", "mirror: nil,"},
+		{"constructor создает другой runner", "internal/repo/kaname/pg/resource_decision_runner.go", "repo: repo, bundle: bundle, gate: gate, facts: facts", "repo: nil, bundle: bundle, gate: gate, facts: facts"},
 		{"adapter не зовёт нижнего производителя", "internal/repo/kaname/pg/resource_mirror_emitter.go", "resource_mirror.UpsertTx(ctx,", "resource_mirror.Other(ctx,"},
+		{"preparation replaces the signed object ID", "internal/repo/kaname/pg/resource_registration_prepare.go", "prepared.row.ObjectType = selected.identity.Dotted", "prepared.row.ObjectType = selected.identity.Dotted; prepared.row.ObjectID = \"other\""},
+		{"preparation replaces the signed version after parent derivation", "internal/repo/kaname/pg/resource_registration_prepare.go", "prepared.row.ParentAccountID = prepared.hierarchies[0].AccountID", "prepared.row.ParentAccountID = prepared.hierarchies[0].AccountID; prepared.row.SourceVersion = time.Time{}"},
+		{"stage overwrites the prepared row version", "internal/repo/kaname/pg/resource_registration_stage.go", "out := &resourceRegistrationStage{registration: registration, source: source}", "out := &resourceRegistrationStage{registration: registration, source: source}; registration.row.SourceVersion = time.Time{}"},
+		{"clear labels through the staged preparation", "internal/repo/kaname/pg/resource_registration_stage.go",
+			"return out, nil", "clear(out.registration.row.Labels); return out, nil"},
+		{"clear labels through an alias to the stage", "internal/repo/kaname/pg/resource_registration_stage.go",
+			"return out, nil", "alias := out; clear(alias.registration.row.Labels); return out, nil"},
 		{"adapter возвращает другую реализацию", "internal/repo/kaname/pg/resource_mirror_emitter.go", "return &ResourceMirrorEmitter{}", "return &OtherEmitter{}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			body := string(copy[tc.path])
 			require.Contains(t, body, tc.old)
 			copy[tc.path] = []byte(strings.ReplaceAll(body, tc.old, tc.replacement))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			require.Zero(t, n)
 			require.Empty(t, got)
@@ -178,31 +355,32 @@ func TestCensusDirectProducerProductionEdges(t *testing.T) {
 	}
 	// Законная форма сохраняет identity imports и связи при смене всех локальных имён.
 	t.Run("локальные имена не являются allowlist", func(t *testing.T) {
-		copy := directRouteFixture(corpus)
+		copy := maps.Clone(fixture)
 		copy["fixture/world_test.go"] = []byte(strings.NewReplacer(
 			"app ", "iamapp ", "app.", "iamapp.", "world", "scene", "newWorld", "buildScene",
 			" reg ", " registrar ", ".reg ", ".registrar ", ".reg.", ".registrar.",
 		).Replace(string(copy["fixture/world_test.go"])))
-		got, n, err := check.CensusDirectProducers(copy)
+		got, n, err := census.Direct(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, n)
 		require.True(t, got["fixture/fixture"])
 	})
 	t.Run("RPC не получает разрешение от direct", func(t *testing.T) {
-		copy := directRouteFixture(corpus)
-		direct, n, err := check.CensusDirectProducers(copy)
+		copy := maps.Clone(fixture)
+		direct, n, err := census.Direct(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, n)
 		require.True(t, direct["fixture/fixture"])
-		rpc, n, err := check.CensusRPCProducers(copy)
+		delete(copy, check.CensusDirectProducerMigrationPath)
+		rpc, n, err := census.RPC(copy)
 		require.NoError(t, err)
 		require.Zero(t, n)
 		require.Empty(t, rpc)
 	})
 }
 
-// Каждый negative начинает с того же admitted lawful input, иначе F1 мог бы
-// снова сделать весь набор отрицаний бессодержательным.
+// Проверяем исходный корпус до запуска мутаций, чтобы отрицательные результаты
+// подтверждали потерю доказательства после изменения.
 func requireDirectFixture(t *testing.T, corpus map[string][]byte) {
 	t.Helper()
 	got, n, err := check.CensusDirectProducers(corpus)
@@ -211,58 +389,43 @@ func requireDirectFixture(t *testing.T, corpus map[string][]byte) {
 	require.Equal(t, map[string]bool{"fixture/fixture": true}, got)
 }
 
-// Нулевая настройка runner доказана на constructor→fluent→Register, а не
-// угадана по имени guard. Включённый runner не свидетельствует legacy Upsert.
 func TestCensusDirectProducerDecisionConfiguration(t *testing.T) {
-	corpus := directRouteCorpus(t)
+	var census check.ProducerSourceCache
 	const uc = "internal/apps/kaname/api/internal_iam/register_resource.go"
+	const decisions = "internal/apps/kaname/api/internal_iam/resource_decision.go"
+	fixture := directRouteFixture(directRouteCorpus(t))
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
-		name, file, receiver, function, old, replacement, appended string
-		admitted                                                   bool
+		name, file, receiver, function, old, replacement string
 	}{
-		{"нулевой guard в скобках twin", uc, "RegisterResourceUseCase", "emit", "if uc.resourceDecisionConfigured {", "if (uc.resourceDecisionConfigured) {", "", true},
-		{"constructor включает runner", uc, "", "NewRegisterResourceUseCase", "scopes: scopes}", "scopes: scopes, resourceDecisionConfigured: true}", "", false},
-		{"Register включает runner", uc, "RegisterResourceUseCase", "Register", "t, err := validateTuple(in)", "uc.resourceDecisionConfigured = true; t, err := validateTuple(in)", "", false},
-		{"helper включает runner", uc, "RegisterResourceUseCase", "emit", "hints := make", "uc.enableDecision(); hints := make", "func(uc *RegisterResourceUseCase)enableDecision(){uc.resourceDecisionConfigured=true}", false},
-		{"неизвестный selector guard", uc, "RegisterResourceUseCase", "emit", "if uc.resourceDecisionConfigured {", "if uc.otherConfigured {", "", false},
-		{"отрицание нулевого guard", uc, "RegisterResourceUseCase", "emit", "if uc.resourceDecisionConfigured {", "if !uc.resourceDecisionConfigured {", "", false},
-		{"guard с исполняемым init", uc, "RegisterResourceUseCase", "emit", "if uc.resourceDecisionConfigured {", "if stop(); uc.resourceDecisionConfigured {", "", false},
-		{"guard с выходом в else", uc, "RegisterResourceUseCase", "emit", "return result.CatalogType, result.Changed, result.ProjectionUnchanged, err\n\t}", "return result.CatalogType, result.Changed, result.ProjectionUnchanged, err\n\t} else {return \"\", false, false, nil}", "", false},
+		{"Register сбрасывает runner", uc, "RegisterResourceUseCase", "Register", "t, err := validateTuple(in)", "uc.resourceDecision = nil; t, err := validateTuple(in)"},
+		{"Register снимает обязательный runner", uc, "RegisterResourceUseCase", "Register", "t, err := validateTuple(in)", "uc.signedResourceDecisionsRequired = false; t, err := validateTuple(in)"},
+		{"setter привязывает другой runner", decisions, "RegisterResourceUseCase", "WithResourceDecisionRunner", "runner: runner", "runner: nil"},
+		{"setter возвращается до привязки", decisions, "RegisterResourceUseCase", "WithResourceDecisionRunner", "uc.resourceDecision = ", "return nil; uc.resourceDecision = "},
+		{"runner требуется после раннего выхода", decisions, "RegisterResourceUseCase", "RequireSignedResourceDecisions", "uc.signedResourceDecisionsRequired = true", "return uc; uc.signedResourceDecisionsRequired = true"},
+		{"runner только в dead branch", decisions, "resourceDecisionRoute", "run", "result, err := r.runner.RunResourceDecision(ctx, in.Snapshot())", "if false { _, _ = r.runner.RunResourceDecision(ctx, in.Snapshot()) }; result, err := kaname.ResourceDecisionResult{}, error(nil)"},
+		{"подмена route в guard", uc, "RegisterResourceUseCase", "emit", "uc.resourceDecisionFor(action, false); decision != nil", "uc.resourceDecisionFor(action, false); decision == nil"},
+		{"иной action в route", uc, "RegisterResourceUseCase", "emit", "uc.resourceDecisionFor(action, false)", "uc.resourceDecisionFor(kanamerepo.ResourceDecisionUnregister, false)"},
+		{"выход между action и dispatch", uc, "RegisterResourceUseCase", "emit", "if decision := uc.resourceDecisionFor", "return \"\", false, false, nil; if decision := uc.resourceDecisionFor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			copy[tc.file] = []byte(mutateRouteFunction(t, tc.file, string(copy[tc.file]), tc.receiver, tc.function, func(declaration string) string {
 				require.Equal(t, 1, strings.Count(declaration, tc.old))
 				return strings.Replace(declaration, tc.old, tc.replacement, 1)
-			}) + "\n" + tc.appended)
-			got, count, err := check.CensusDirectProducers(copy)
+			}))
+			got, count, err := census.Direct(copy)
 			require.NoError(t, err)
-			if tc.admitted {
-				require.Equal(t, 1, count)
-				require.True(t, got["fixture/fixture"])
-			} else {
-				require.Zero(t, count)
-				require.Empty(t, got)
-			}
+			require.Zero(t, count)
+			require.Empty(t, got)
 		})
 	}
-	t.Run("factory fluent включает runner", func(t *testing.T) {
-		copy := directRouteFixture(corpus)
-		requireDirectFixture(t, copy)
-		const initial = "nil,nil,nil,nil,nil,nil)"
-		require.Equal(t, 1, strings.Count(string(copy["fixture/world_test.go"]), initial))
-		copy["fixture/world_test.go"] = []byte(strings.Replace(string(copy["fixture/world_test.go"]), initial, initial+".WithEnabledDecision(true)", 1))
-		copy[uc] = append(copy[uc], []byte("\nfunc(uc *RegisterResourceUseCase)WithEnabledDecision(enabled bool)*RegisterResourceUseCase{uc.resourceDecisionConfigured=enabled;return uc}\n")...)
-		got, count, err := check.CensusDirectProducers(copy)
-		require.NoError(t, err)
-		require.Zero(t, count)
-		require.Empty(t, got)
-	})
 }
 
 func TestCensusDirectProducerTerminalBranches(t *testing.T) {
-	corpus := directRouteCorpus(t)
+	var census check.ProducerSourceCache
+	fixture := directRouteFixture(directRouteCorpus(t))
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, old, replacement string
 		admitted               bool
@@ -293,12 +456,11 @@ func TestCensusDirectProducerTerminalBranches(t *testing.T) {
 		{"F3 production-shaped error guard", "w := &world{}", `err := setup(); if err != nil {t.Fatalf("setup: %v",err)}; w := &world{}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
+			copy := maps.Clone(fixture)
 			source := string(copy["fixture/world_test.go"])
 			require.Equal(t, 1, strings.Count(source, tc.old))
 			copy["fixture/world_test.go"] = []byte(strings.Replace(source, tc.old, tc.replacement, 1))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, n)
@@ -312,51 +474,51 @@ func TestCensusDirectProducerTerminalBranches(t *testing.T) {
 }
 
 func TestCensusDirectProducerWriteIntent(t *testing.T) {
-	corpus := directRouteCorpus(t)
-	const file = "internal/apps/kaname/api/internal_iam/register_resource.go"
+	var census check.ProducerSourceCache
+	const uc = "internal/apps/kaname/api/internal_iam/register_resource.go"
+	const executor = "internal/repo/kaname/pg/resource_registration_executor.go"
+	const mirror = "internal/repo/kaname/pg/resource_mirror_emitter.go"
+	const sql = "internal/repo/kaname/pg/resource_mirror/emitter.go"
+	fixture := directRouteFixture(directRouteCorpus(t))
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
-		name, method, old, replacement string
-		admitted                       bool
+		name, file, receiver, method, old, replacement string
+		admitted                                       bool
 	}{
-		{"F4 Register delete intent", "Register", "}, true)", "}, false)", false},
-		{"F4 Register true binding shadow", "Register", "t, err := validateTuple(in)", "true := false; t, err := validateTuple(in)", false},
-		{"F4 Register row не из object", "Register", "ObjectID:        objID,", "ObjectID:        otherID,", false},
-		{"F4 emit constant false", "emit", "row, write, hints", "row, false, hints", false},
-		{"F4 emit другой аргумент", "emit", "row, write, hints", "row, otherWrite, hints", false},
-		{"F4 emit другой row", "emit", "ctx, t, row, write, hints", "ctx, t, otherRow, write, hints", false},
-		{"F4 emit write overwrite", "emit", "hints := make", "write = false; hints := make", false},
-		{"F4 emit write shadow", "emit", "hints := make", "{write := false; _ = write}; hints := make", false},
-		{"F4 emit row overwrite", "emit", "hints := make", "row = service.ResourceMirrorRow{}; hints := make", false},
-		{"F4 emit wrong parameter type", "emit", "write bool", "write string", false},
-		{"F4 emit shadow retry bound", "emit", "hints := make", "unregisterClosureAttempts := 0; hints := make", false},
-		{"F4 Register unconditional return", "Register", "t, err := validateTuple(in)", "return nil; t, err := validateTuple(in)", false},
-		{"F4 Register true return", "Register", "t, err := validateTuple(in)", "if true {return nil}; t, err := validateTuple(in)", false},
-		{"F4 Register false return twin", "Register", "t, err := validateTuple(in)", "if false {return nil}; t, err := validateTuple(in)", true},
-		{"F4 attempt true return", "emitAttempt", "module, err := uc.authorizeIntent", "if write {return}; module, err := uc.authorizeIntent", false},
-		{"F4 attempt false return twin", "emitAttempt", "module, err := uc.authorizeIntent", "if !write {return}; module, err := uc.authorizeIntent", true},
-		{"F4 emit пустой цикл", "emit", "attempt < unregisterClosureAttempts", "attempt < 0", false},
-		{"F4 emit call в dead branch", "emit", "objectType, changed, unchanged, err := uc.emitAttempt(ctx, t, row, write, hints, extra...)", "if false {objectType, changed, unchanged, err := uc.emitAttempt(ctx, t, row, write, hints, extra...)}", false},
-		{"F4 attempt write overwrite", "emitAttempt", "module, err := uc.authorizeIntent", "write = false; module, err := uc.authorizeIntent", false},
-		{"F4 attempt write shadow", "emitAttempt", "module, err := uc.authorizeIntent", "{write := false; _ = write}; module, err := uc.authorizeIntent", false},
-		{"F4 attempt row overwrite", "emitAttempt", "module, err := uc.authorizeIntent", "row = service.ResourceMirrorRow{}; module, err := uc.authorizeIntent", false},
-		{"F4 attempt write address escape", "emitAttempt", "module, err := uc.authorizeIntent", "overwrite(&write); module, err := uc.authorizeIntent", false},
-		{"F4 attempt row address escape", "emitAttempt", "module, err := uc.authorizeIntent", "overwrite(&row); module, err := uc.authorizeIntent", false},
-		{"F4 Upsert opposite branch", "emitAttempt", "changed = true\n\tif write {", "changed = true\n\tif !write {", false},
-		{"F4 Upsert dead branch", "emitAttempt", "changed = true\n\tif write {", "changed = true\n\tif false {", false},
-		{"F4 Upsert другой row", "emitAttempt", "uc.mirror.UpsertTx(ctx, tx, row)", "uc.mirror.UpsertTx(ctx, tx, otherRow)", false},
-		{"F4 Upsert чужая TX", "emitAttempt", "uc.mirror.UpsertTx(ctx, tx, row)", "uc.mirror.UpsertTx(ctx, otherTx, row)", false},
-		{"F4 literal true в скобках", "Register", "}, true)", "}, (true))", true},
-		{"F4 неизменённые args в скобках", "emit", "row, write, hints", "(row), (write), hints", true},
-		{"F4 положительный literal bound", "emit", "attempt < unregisterClosureAttempts", "attempt < 8", true},
+		{"Register delete intent", uc, "RegisterResourceUseCase", "Register", "}, true, initialAccessLabels)", "}, false, initialAccessLabels)", false},
+		{"shadowed true", uc, "RegisterResourceUseCase", "Register", "t, err := validateTuple(in)", "true := false; t, err := validateTuple(in)", false},
+		{"Register replaces object ID", uc, "RegisterResourceUseCase", "Register", "ObjectID:        objID,", "ObjectID:        otherID,", false},
+		{"Register replaces source version", uc, "RegisterResourceUseCase", "Register", "SourceVersion:   version,", "SourceVersion:   otherVersion,", false},
+		{"Register exits unconditionally", uc, "RegisterResourceUseCase", "Register", "t, err := validateTuple(in)", "return nil; t, err := validateTuple(in)", false},
+		{"Register exits on true", uc, "RegisterResourceUseCase", "Register", "t, err := validateTuple(in)", "if true {return nil}; t, err := validateTuple(in)", false},
+		{"Register false return", uc, "RegisterResourceUseCase", "Register", "t, err := validateTuple(in)", "if false {return nil}; t, err := validateTuple(in)", true},
+		{"Register parenthesized true", uc, "RegisterResourceUseCase", "Register", "}, true, initialAccessLabels)", "}, (true), initialAccessLabels)", true},
+		{"emit forwards a different row", uc, "RegisterResourceUseCase", "emit", "Mirror: row,", "Mirror: otherRow,", false},
+		{"emit overwrites write", uc, "RegisterResourceUseCase", "emit", "action := kanamerepo.ResourceDecisionUnregister", "write = false; action := kanamerepo.ResourceDecisionUnregister", false},
+		{"emit shadows write", uc, "RegisterResourceUseCase", "emit", "action := kanamerepo.ResourceDecisionUnregister", "{write := false; _ = write}; action := kanamerepo.ResourceDecisionUnregister", false},
+		{"emit overwrites row fields", uc, "RegisterResourceUseCase", "emit", "action := kanamerepo.ResourceDecisionUnregister", "row.ObjectID = \"wrong\"; action := kanamerepo.ResourceDecisionUnregister", false},
+		{"emit leaks address of row", uc, "RegisterResourceUseCase", "emit", "action := kanamerepo.ResourceDecisionUnregister", "overwrite(&row); action := kanamerepo.ResourceDecisionUnregister", false},
+		{"emit leaks address of write", uc, "RegisterResourceUseCase", "emit", "action := kanamerepo.ResourceDecisionUnregister", "overwrite(&write); action := kanamerepo.ResourceDecisionUnregister", false},
+		{"emit uses wrong parameter type", uc, "RegisterResourceUseCase", "emit", "write bool", "write string", false},
+		{"prepared command uses wrong action", executor, "resourceRegistrationPreparation", "applyDirectCommand", "case \"mirror\":", "case \"other\":", false},
+		{"prepared command uses wrong row", executor, "resourceRegistrationPreparation", "applyDirectCommand", "UpsertTx(ctx, tx, p.row)", "UpsertTx(ctx, tx, otherRow)", false},
+		{"prepared command uses wrong transaction", executor, "resourceRegistrationPreparation", "applyDirectCommand", "UpsertTx(ctx, tx, p.row)", "UpsertTx(ctx, otherTx, p.row)", false},
+		{"prepared command exits before mutation", executor, "resourceRegistrationPreparation", "applyDirectCommand", "switch c.Kind", "return nil; switch c.Kind", false},
+		{"prepared command skips the mutation", executor, "resourceRegistrationPreparation", "applyDirectCommand", "applied, unchanged, err := NewResourceMirrorEmitter().UpsertTx(ctx, tx, p.row)", "if false { _, _, _ = NewResourceMirrorEmitter().UpsertTx(ctx, tx, p.row) }; applied, unchanged, err := false, false, error(nil)", false},
+		{"prepared command defers the mutation", executor, "resourceRegistrationPreparation", "applyDirectCommand", "applied, unchanged, err := NewResourceMirrorEmitter().UpsertTx(ctx, tx, p.row)", "defer NewResourceMirrorEmitter().UpsertTx(ctx, tx, p.row); applied, unchanged, err := false, false, error(nil)", false},
+		{"prepared command launches a goroutine", executor, "resourceRegistrationPreparation", "applyDirectCommand", "applied, unchanged, err := NewResourceMirrorEmitter().UpsertTx(ctx, tx, p.row)", "go NewResourceMirrorEmitter().UpsertTx(ctx, tx, p.row); applied, unchanged, err := false, false, error(nil)", false},
+		{"prepared command bypasses verdict after mutation", executor, "resourceRegistrationPreparation", "applyDirectCommand", "if applied != *c.Applied || unchanged != *c.ProjectionUnchanged", "return nil; if applied != *c.Applied || unchanged != *c.ProjectionUnchanged", false},
+		{"adapter diverts object ID", mirror, "ResourceMirrorEmitter", "UpsertTx", "ObjectID:        row.ObjectID,", "ObjectID:        otherID,", false},
+		{"canonical command diverts transaction", sql, "", "UpsertTx", "tx.QueryRow(ctx, StmtRegistrationCommand,", "otherTx.QueryRow(ctx, StmtRegistrationCommand,", false},
+		{"canonical command exits before mutation", sql, "", "UpsertTx", "var outcome Outcome", "return Outcome{}, nil; var outcome Outcome", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
-			copy[file] = []byte(mutateRouteFunction(t, file, string(copy[file]), "RegisterResourceUseCase", tc.method, func(declaration string) string {
+			copy := maps.Clone(fixture)
+			copy[tc.file] = []byte(mutateRouteFunction(t, tc.file, string(copy[tc.file]), tc.receiver, tc.method, func(declaration string) string {
 				require.Equal(t, 1, strings.Count(declaration, tc.old), "одна целевая позиция production source")
 				return strings.Replace(declaration, tc.old, tc.replacement, 1)
 			}))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, n)
@@ -372,11 +534,14 @@ func TestCensusDirectProducerWriteIntent(t *testing.T) {
 // R3 проверяет не имя err, а свежий результат прямого вызова и его guard.
 // Все новые snippets используют допустимые Go bindings и типы.
 func TestCensusDirectProducerErrorBinding(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
-	actual, count, err := check.CensusDirectProducers(corpus)
+	actual, count, err := census.Direct(corpus)
 	require.NoError(t, err)
 	require.Positive(t, count)
-	require.True(t, actual["internal/apps/kaname/api/access_binding/publicreadmodule/publicreadmodule_test"])
+	require.True(t, actual[directParticipantPackage])
+	fixture := directRouteFixture(corpus)
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, old, replacement string
 		admitted               bool
@@ -405,15 +570,15 @@ func TestCensusDirectProducerErrorBinding(t *testing.T) {
 		{"F3R2 fresh setup before constructor", "w := &world{}", `_, result := setupPair(); if result != nil {t.Fatalf("setup: %v", result)}; w := &world{}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
+			copy := maps.Clone(fixture)
 			if tc.name == "F3R2 shadow builtin error type" {
 				copy["fixture/world_test.go"] = []byte(strings.Replace(string(copy["fixture/world_test.go"]), "w := newWorld(t)", "_, result := setupPair(); if result != nil {t.Fatal(result)}; w := newWorld(t)", 1))
+				requireDirectFixture(t, copy)
 			}
-			requireDirectFixture(t, copy)
 			source := string(copy["fixture/world_test.go"])
 			require.Equal(t, 1, strings.Count(source, tc.old))
 			copy["fixture/world_test.go"] = []byte(strings.Replace(source, tc.old, tc.replacement, 1))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, n)
@@ -428,12 +593,15 @@ func TestCensusDirectProducerErrorBinding(t *testing.T) {
 
 // R3: comparison/continuation proof при единственном поддержанном write=true.
 func TestCensusDirectProducerBooleanContinuation(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
-	actual, count, err := check.CensusDirectProducers(corpus)
+	actual, count, err := census.Direct(corpus)
 	require.NoError(t, err)
 	require.Positive(t, count)
-	require.True(t, actual["internal/apps/kaname/api/access_binding/publicreadmodule/publicreadmodule_test"])
+	require.True(t, actual[directParticipantPackage])
 	const file = "internal/apps/kaname/api/internal_iam/register_resource.go"
+	fixture := directRouteFixture(corpus)
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, prefix string
 		admitted     bool
@@ -466,14 +634,13 @@ func TestCensusDirectProducerBooleanContinuation(t *testing.T) {
 		{"F4R2 else continuation twin", "if ctx.Err() != nil {return} else {_ = 0};", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
-			copy[file] = []byte(mutateRouteFunction(t, file, string(copy[file]), "RegisterResourceUseCase", "emitAttempt", func(declaration string) string {
-				const target = "module, err := uc.authorizeIntent"
+			copy := maps.Clone(fixture)
+			copy[file] = []byte(mutateRouteFunction(t, file, string(copy[file]), "RegisterResourceUseCase", "emit", func(declaration string) string {
+				const target = "action := kanamerepo.ResourceDecisionUnregister"
 				require.Equal(t, 1, strings.Count(declaration, target))
-				return strings.Replace(declaration, target, tc.prefix+target, 1)
+				return strings.Replace(declaration, target, strings.ReplaceAll(tc.prefix, "{return}", "{return \"\", false, false, nil}")+target, 1)
 			}))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, n)
@@ -489,12 +656,15 @@ func TestCensusDirectProducerBooleanContinuation(t *testing.T) {
 // Безопасность вычисления условия проверяется раньше bool folding. Closure
 // здесь намеренно не поддержана даже на short-circuited стороне выражения.
 func TestCensusDirectProducerConditionEvaluation(t *testing.T) {
+	var census check.ProducerSourceCache
 	corpus := directRouteCorpus(t)
-	actual, count, err := check.CensusDirectProducers(corpus)
+	actual, count, err := census.Direct(corpus)
 	require.NoError(t, err)
 	require.Positive(t, count)
-	require.True(t, actual["internal/apps/kaname/api/access_binding/publicreadmodule/publicreadmodule_test"])
+	require.True(t, actual[directParticipantPackage])
 	const file = "internal/apps/kaname/api/internal_iam/register_resource.go"
+	fixture := directRouteFixture(corpus)
+	requireDirectFixture(t, fixture)
 	for _, tc := range []struct {
 		name, condition string
 		admitted        bool
@@ -530,15 +700,14 @@ func TestCensusDirectProducerConditionEvaluation(t *testing.T) {
 		{"F4R3 supported dynamic right or twin", "true || (ctx.Err() != nil)", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			copy := directRouteFixture(corpus)
-			requireDirectFixture(t, copy)
-			copy[file] = []byte(mutateRouteFunction(t, file, string(copy[file]), "RegisterResourceUseCase", "emitAttempt", func(declaration string) string {
-				const target = "module, err := uc.authorizeIntent"
+			copy := maps.Clone(fixture)
+			copy[file] = []byte(mutateRouteFunction(t, file, string(copy[file]), "RegisterResourceUseCase", "emit", func(declaration string) string {
+				const target = "action := kanamerepo.ResourceDecisionUnregister"
 				require.Equal(t, 1, strings.Count(declaration, target))
 				// Тело не останавливает путь: отрицание относится именно к Cond.
 				return strings.Replace(declaration, target, "if "+tc.condition+" {_ = 0};"+target, 1)
 			}))
-			got, n, err := check.CensusDirectProducers(copy)
+			got, n, err := census.Direct(copy)
 			require.NoError(t, err)
 			if tc.admitted {
 				require.Equal(t, 1, n)

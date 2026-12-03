@@ -406,7 +406,7 @@ func TestSecondFactor_LookupSetConsumptionIsSerialisedOnTheRow(t *testing.T) {
 
 	// Личность без набора: замок ничего не находит.
 	w = sfWriter(t, pool)
-	_, found, err = w.LockLookupSet(ctx, "usr0000000000000nobody")
+	_, found, err = w.LockLookupSet(ctx, "usr0000000000000nobo")
 	require.NoError(t, err)
 	require.False(t, found)
 }

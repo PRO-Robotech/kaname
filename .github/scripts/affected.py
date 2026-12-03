@@ -143,6 +143,10 @@ class PathMap:
     def all_jobs(self) -> set[str]:
         return {j for g in self.groups for j in g.jobs}
 
+    def job_ids(self, workflow: str) -> set[str]:
+        prefix = workflow + ":"
+        return {key.removeprefix(prefix) for key in self.all_jobs() if key.startswith(prefix)}
+
 
 LOCAL_KINDS = {"cmd", "go-build", "go-test", "go-lint", "stand"}
 
@@ -306,6 +310,14 @@ def check_wiring(m: PathMap, workflows: Path) -> list[str]:
             cond = str(job.get("if", "")) if isinstance(job, dict) else ""
             needs = job.get("needs", []) if isinstance(job, dict) else []
             needs = [needs] if isinstance(needs, str) else list(needs or [])
+            if jid == "prverdict":
+                required = m.job_ids(wf.name) | {detector}
+                actual = set(needs)
+                if actual != required:
+                    missing = ", ".join(sorted(required - actual)) or "—"
+                    extra = ", ".join(sorted(actual - required)) or "—"
+                    findings.append(f"{key}: needs не совпадает с картой — "
+                                    f"отсутствуют {missing}; лишние {extra}")
             if key in m.always:
                 if f"'{jid}'" in cond:
                     findings.append(f"{key}: в `always`, а условие выбирает его по карте")
@@ -542,16 +554,16 @@ def pr_aggregate(m: PathMap, workflow: str) -> int:
     except (KeyError, json.JSONDecodeError) as exc:
         print(f"ОТКАЗ: исходы заданий не получены ({exc}) — вердикта НЕТ", file=sys.stderr)
         return VOID
-    mine = sorted({j.split(":", 1)[1] for j in m.all_jobs() if j.startswith(workflow + ":")})
+    mine = m.job_ids(workflow)
     det = m.detectors.get(workflow)
     det_result = str((needs.pop(det, None) or {}).get("result")) if det else "success"
     if det_result != "success":
         print(f"::error title=выбор затронутого не исполнился::детектор {det} — {det_result}; "
               f"задания процесса не выбирал никто")
         return RED
-    if not needs or set(needs) != set(mine):
+    if not needs or set(needs) != mine:
         print(f"ОТКАЗ: needs {sorted(needs)} не совпадает с заданиями процесса в карте "
-              f"{mine} — свод судил бы не всё", file=sys.stderr)
+              f"{sorted(mine)} — свод судил бы не всё", file=sys.stderr)
         return VOID
     results = {k: str(v.get("result")) for k, v in needs.items()}
     ran = {k: r for k, r in results.items() if r != "skipped"}

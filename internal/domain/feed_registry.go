@@ -4,8 +4,8 @@
 package domain
 
 // feed_registry.go — the closed code-registry of CONFIRMED-fed object types
-// eligible for match_labels (ARM_LABELS) selection. Pure domain (stdlib only) so
-// the rules compiler / Rule.Validate feed-gate stays self-contained and acyclic.
+// eligible for ordinary match_labels (ARM_LABELS) selection. This stays in the
+// pure domain so Rule.Validate can check the feed without other packages.
 //
 // A match_labels rule is allowed ONLY on a `<module>.<resource>` here:
 //   - mirror-fed: what vpc/compute/loadbalancer emit into resource_mirror;
@@ -20,7 +20,7 @@ package domain
 // labels @> matchLabels is matched same-DB by the reconciler — no self-mirror,
 // the graph stays acyclic).
 //
-// This is the source of truth for label-selectability. ARM_NAMES
+// This is the source of truth for ordinary label-selectability. ARM_NAMES
 // (resource_names) is NOT feed-gated — any type may be pinned by id.
 
 import "sort"
@@ -63,9 +63,7 @@ var labelSelectableTypes = map[string]struct{}{
 
 	// registry (kacho-registry) — the namespace `registries` carries own-table
 	// labels driving authz label-scope (mirror-fed via registry→iam
-	// RegisterResource). Per-repo `repositories` is name-selectable only (repos
-	// appear via docker push, without labels) → intentionally ABSENT here (it is
-	// materializable but NOT label-selectable — see materializableTypes below).
+	// RegisterResource). Zot repositories have no ordinary label feed.
 	"registry.registries": {},
 
 	// storage (kacho-storage) — Volume/Snapshot/Image carry own-table labels
@@ -93,24 +91,26 @@ var labelSelectableTypes = map[string]struct{}{
 }
 
 // IsLabelSelectableType reports whether a `<module>.<resource>` type may carry a
-// match_labels (ARM_LABELS) selector (feed-gate). Unified model: every iam-native
+// match_labels (ARM_LABELS) selector. Unified model: every iam-native
 // type is label-selectable (project/account + the content types
 // user/serviceAccount/group/role/accessBinding). It consults ONLY
-// labelSelectableTypes — registry.repositories is materializable but NOT
-// label-selectable, so it stays out of this predicate.
+// labelSelectableTypes, which excludes registry.repositories.
 func IsLabelSelectableType(objectType string) bool {
 	_, ok := labelSelectableTypes[objectType]
 	return ok
 }
 
+// isAccessLabelSelectableType reports which types support matchAccessLabels.
+// For a registered repository Kaname owns the access_labels map in resource_mirror,
+// populated by the protected resource metadata writer.
+func isAccessLabelSelectableType(objectType string) bool {
+	return IsLabelSelectableType(objectType) || objectType == "registry.repositories"
+}
+
 // materializableTypes — the closed set the reconciler can materialize per-object.
-// It is labelSelectableTypes ∪ {registry.repositories}: every label-selectable type
-// is materializable, PLUS registry.repositories, which is materializable but NOT
-// label-selectable. A repo has no own-table labels (source of truth = zot), so a
-// match_labels selector is inapplicable — yet the owner/wildcard grant MUST still
-// expand onto it (otherwise the owner-tuple never reaches registry_repository and
-// the images are unreachable even for the owner). Decoupling the two sets here keeps
-// IsLabelSelectableType honest while making registry.repositories grantable.
+// It is labelSelectableTypes ∪ {registry.repositories}. A repository held in Zot
+// provides no ordinary labels, and owner and wildcard grants still expand onto
+// it so that its images are reachable by the owner.
 var materializableTypes = func() map[string]struct{} {
 	m := make(map[string]struct{}, len(labelSelectableTypes)+1)
 	for ty := range labelSelectableTypes {
@@ -127,8 +127,8 @@ var materializableTypes = func() map[string]struct{} {
 // kind inside the scope, instead of relying on the FGA derivation cascade.
 //
 // This is a STRICT SUPERSET of labelSelectableTypes, differing by exactly
-// registry.repositories (materializable, not label-selectable). Every other
-// materializable type (mirror-fed vpc/compute/loadbalancer + EVERY iam-native type)
+// registry.repositories (no ordinary label feed). Every other materializable type
+// (mirror-fed vpc/compute/loadbalancer + EVERY iam-native type)
 // is also ARM_LABELS-selectable. The iam content types (user/serviceAccount/group/
 // role/accessBinding) remain materializable by ARM_ANCHOR/ARM_NAMES (replacing the
 // flat model's missing `from account` cascade with per-object materialization) AND

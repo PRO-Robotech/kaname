@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 const (
@@ -207,6 +208,59 @@ func TestSeededServiceAccountsDMLTargetAndReadTwins(t *testing.T) {
 			}
 			if present && (alive[injectedSAID].Where != injectedBaseline || !alive[injectedSAID].IsModule()) {
 				t.Fatalf("утрачены происхождение или Module SA: %+v", alive[injectedSAID])
+			}
+		})
+	}
+}
+
+func TestSeededServiceAccountsReadDOAndDoNotFoldUnprovenRoutine(t *testing.T) {
+	t.Parallel()
+
+	const renamed = "module-renamed"
+	rename := "UPDATE kaname.service_accounts SET name = '" + renamed + "' WHERE id = '" + injectedSAID + "';"
+	deleteByName := "DELETE FROM kaname.service_accounts WHERE name = '" + renamed + "';"
+	bodies := map[string]string{
+		injectedBaseline: injectedModuleSARow(injectedSAID, injectedSAName, injectedSADesc),
+		injectedLater: "DO $do$ BEGIN IF true THEN " + rename + " END IF; END $do$;" +
+			"CREATE FUNCTION retain_seed() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN " + deleteByName + " END $f$;",
+	}
+	alive, unknown, touched := check.FoldSeededServiceAccounts([]string{injectedBaseline, injectedLater}, bodies)
+	if got := alive[injectedSAID]; got.Name != renamed || got.Where != injectedBaseline || !got.IsModule() {
+		t.Fatalf("unexpected live seed: %+v", got)
+	}
+	if len(unknown) != 1 || touched != 3 {
+		t.Fatalf("unknown=%v touched=%d, want one unproved write and three inspected writes", unknown, touched)
+	}
+}
+
+func TestRegistryDeliveryModuleSeedRequiresItsExactRuntimeOrigin(t *testing.T) {
+	t.Parallel()
+
+	raw, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := string(raw)
+	fold := func(source string) []string {
+		_, unknown, _ := check.FoldSeededServiceAccounts(
+			[]string{migrations.RegistryDeliveryFile}, map[string]string{migrations.RegistryDeliveryFile: source},
+		)
+		return unknown
+	}
+	if unknown := fold(original); len(unknown) != 0 {
+		t.Fatalf("approved runtime writer reported as migration seed: %v", unknown)
+	}
+	for name, change := range map[string][2]string{
+		"migration call":       {"-- +goose Down", "SELECT kaname._authority_module_seed_materialize_v1();\n-- +goose Down"},
+		"changed materializer": {"SET description=new_image->>'description'", "SET description='unapproved'"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			injected := strings.Replace(original, change[0], change[1], 1)
+			if injected == original {
+				t.Fatal("injection did not change the delivery")
+			}
+			if unknown := fold(injected); len(unknown) < 2 {
+				t.Fatalf("the ServiceAccount insert and update must both lose their runtime origin: %v", unknown)
 			}
 		})
 	}

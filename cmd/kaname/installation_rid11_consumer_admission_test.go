@@ -30,16 +30,24 @@ type rid11ConsumerAdmissionWatch struct {
 }
 
 func (f *installationNativeWorld) startInitialDelivery(t *testing.T, input installruntime.DeliveryInput) (*installruntime.Process, error) {
+	t.Helper()
+	start := func() (*installruntime.Process, error) {
+		if f.protectedAuthority == nil {
+			return f.session.StartDelivery(f.given.ctx, input)
+		}
+		dir := f.prepareDeliveryMount(t, input.Manifests, input.Reverse)
+		return f.session.StartMountedDelivery(f.given.ctx, input, dir)
+	}
 	watch := f.consumerAdmission
 	if watch == nil {
-		return f.session.StartDelivery(f.given.ctx, input)
+		return start()
 	}
 	// Атрибуция по application_name, как у участников RID02. PGAPPNAME меняет
 	// только метку соединения исходного serve, сохраняя тот же DSN и политику пула.
 	environment := f.session.Environment
-	f.session.Environment = append(slices.Clone(environment), "PGAPPNAME="+rid11AdmissionServeApplication)
-	process, err := f.session.StartDelivery(f.given.ctx, input)
-	f.session.Environment = environment
+	f.session.Environment = publicationNativeEnvironment(environment, map[string]string{"PGAPPNAME": rid11AdmissionServeApplication})
+	defer func() { f.session.Environment = environment }()
+	process, err := start()
 	if err == nil {
 		watch.start(t, f.given.pool)
 	}

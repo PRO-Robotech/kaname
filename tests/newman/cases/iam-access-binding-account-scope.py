@@ -58,14 +58,19 @@ def assert_iam_op():
 def _grant(name, scope_type, scope_id, save_var):
     """Выдать субъекту {{userNOBId}} роль просмотра в названной области."""
     return [
-        Step(name=name, method="POST", path="/iam/v1/accessBindings",
-             body={"subjectType": "user", "subjectId": "{{userNOBId}}",
-                   "roleId": SYS_VIEW, "scopeType": scope_type, "scopeId": scope_id,
-                   "target": {"allInScope": {}}},
-             auth="jwtAccountAdminA",
-             test_script=[*assert_status(200), *assert_iam_op(),
-                          *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)]),
+        retry_binding_create_before_operation(
+            name,
+            body={"subjectType": "user", "subjectId": "{{userNOBId}}",
+                  "roleId": SYS_VIEW, "scopeType": scope_type, "scopeId": scope_id,
+                  "target": {"allInScope": {}}},
+            auth="jwtAccountAdminA",
+            pre_script=["pm.environment.unset('opId');",
+                        f"pm.environment.unset({js_str(save_var)});"],
+            test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                         *assert_iam_op(), *save_from_response("j.id", "opId"),
+                         *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)],
+            retry_cap=1,
+        ),
         poll_operation_until_done(),
         assert_op_success(),
     ]
@@ -210,6 +215,18 @@ CASES.append(Case(
 # IAM-AB-SIA-03 — композиция с includeRevoked (обе стороны)
 # ===========================================================================
 
+revoke_done = assert_op_success(op_var="siaRevokeOpId", retry_unapplied_to="rev-revoke",
+                                retry_once_var="siaRevokeUnapplied")
+revoke_done.test_script += [
+    "if (!(j.done === true && j.response && !j.error)) return;",
+    "const bindingId = pm.environment.get('siaRevAcb');",
+    "pm.test('the intended access binding is revoked by its Operation', () => {",
+    "  pm.expect(j.metadata && j.metadata.accessBindingId).to.eql(bindingId);",
+    "  pm.expect(j.response.id).to.eql(bindingId);",
+    "  pm.expect(j.response.status).to.eql('REVOKED');",
+    "});",
+]
+
 CASES.append(Case(
     id="IAM-AB-SIA-03-COMPOSES-WITH-INCLUDE-REVOKED-OK",
     title="IAM-AB-SIA-03: отозванная выдача видна под ?accountId=<A>&includeRevoked=true и СКРЫТА "
@@ -234,10 +251,14 @@ CASES.append(Case(
         Step(name="rev-revoke", method="POST",
              path="/iam/v1/accessBindings/{{siaRevAcb}}:revoke", body={},
              auth="jwtAccountAdminAStepUp",
-             test_script=[*assert_status(200), *assert_iam_op(),
-                          *save_from_response("j.id", "opId")]),
-        poll_operation_until_done(auth="jwtAccountAdminAStepUp"),
-        assert_op_success(auth="jwtAccountAdminAStepUp"),
+             pre_script=["if (pm.environment.get('siaRevokeUnappliedPending') !== '1') "
+                         "pm.environment.unset('siaRevokeUnapplied');",
+                         "pm.environment.unset('siaRevokeUnappliedPending');",
+                         "pm.environment.unset('siaRevokeOpId');"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;", *assert_iam_op(),
+                          *save_from_response("typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && "
+                                              "typeof j.done === 'boolean' ? j.id : undefined", "siaRevokeOpId")]),
+        revoke_done,
         Step(
             name="rev-hidden-by-default",
             method="GET",

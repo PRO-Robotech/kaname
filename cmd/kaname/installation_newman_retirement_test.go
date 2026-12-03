@@ -4,14 +4,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 var rid04NewmanActors = map[string]string{
@@ -165,6 +169,7 @@ func (p *rid04PublicContext) afterRefusedApply(t *testing.T, w *ridLifecycleWorl
 	require.True(t, rid04RefusalProofReady(p), "pre-restoration full primary proof is mandatory")
 	require.NotNil(t, p.preRestore)
 	after := rid03StableNewmanSnapshot(t, w)
+	rid04LogNativeBoundaryDiff(t, "POST-REFUSAL-RESTORE", *p.preRestore, after)
 	rid04RequireNormalBoundary(t, w, *p.preRestore, after, 0)
 	rid04RequireAuthority(t, w, after, false)
 	rid04RequireOldActive(t, w, after, p.oldGrant)
@@ -191,14 +196,77 @@ func (p *rid04PublicContext) restoredGrant(t *testing.T, w *ridLifecycleWorld) {
 	rid04RequireOldActive(t, w, s, p.oldGrant)
 	p.actionPair(t, w, "RESTORED-GRANT", false, true)
 }
-func (p *rid04PublicContext) beforeReapply(t *testing.T, w *ridLifecycleWorld) {
+func (p *rid04PublicContext) beforeReapply(t *testing.T, w *ridLifecycleWorld, grant *iamv1.AccessBinding) {
 	if p == nil {
 		return
 	}
+	t.Helper()
+	history := w.f.session.History
+	require.NotEmpty(t, history, "RID04 reapply requires an owned live serve")
+	rid04AwaitReapplyConvergence(t, w.f.given.ctx, history[len(history)-1], "before reapply")
+	ridAwaitRegistryGrantMaterialized(t, w, grant)
+	rid04AwaitGrantObjectMaterialized(t, w, grant.GetId())
 	before := rid03StableNewmanSnapshot(t, w)
 	rid04RequireAuthority(t, w, before, true)
 	p.beforeApply = &before
 }
+
+func rid04AwaitReapplyConvergence(t *testing.T, ctx context.Context, process *installruntime.Process, phase string) {
+	t.Helper()
+	ready, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	ridAwaitReapplyConvergenceWithin(t, ready, process, phase)
+}
+
+func ridAwaitReapplyConvergenceWithin(t *testing.T, ctx context.Context, process *installruntime.Process, phase string) {
+	t.Helper()
+	require.NoError(t, process.AwaitReady(ctx, func(ctx context.Context) error {
+		if err := ridCatalogRoleProjectionsReady(process.StdoutPath); err != nil {
+			return err
+		}
+		return rid01BindingConvergenceReady(ctx, process.StdoutPath)
+	}), "must observe the current serve complete its role projections and binding convergence %s", phase)
+}
+
+// Create can return while its detached pass still materializes owner access
+// to the new binding object. Observe that separate effect before the snapshot.
+func rid04AwaitGrantObjectMaterialized(t *testing.T, w *ridLifecycleWorld, grantID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var materialized bool
+		require.NoError(t, w.f.given.pool.QueryRow(ctx, `SELECT
+			EXISTS (SELECT FROM ONLY kaname.resource_reconcile_outbox q
+				WHERE q.object_type='iam.accessBinding' AND q.object_id=$1
+				  AND q.event_type='mirror.upsert' AND q.sent_at IS NOT NULL)
+			AND EXISTS (
+				SELECT FROM ONLY kaname.access_bindings b
+				JOIN ONLY kaname.access_binding_target_members m ON m.binding_id=b.id AND m.role_id=b.role_id
+				JOIN ONLY kaname.access_binding_emitted_tuples e
+				  ON e.binding_id=m.binding_id AND e.member_object_type=m.object_type AND e.member_object_id=m.object_id
+				JOIN ONLY kaname.relation_fact f
+				  ON f.object_type='iam_access_binding' AND f.object_id=m.object_id
+				  AND f.subject=e.fga_user AND f.relation=e.relation
+				  AND f.condition_name='' AND f.condition_params='{}'::jsonb
+				WHERE b.role_id=$2 AND b.status='ACTIVE' AND b.resource_type='account' AND b.resource_id=$3
+				  AND m.object_type='iam.accessBinding' AND m.object_id=$1 AND m.live AND m.verification_status='ACTIVE'
+				  AND e.source='member' AND e.fga_user=$4 AND e.relation='admin' AND e.object='iam_access_binding:'||$1
+			)`, grantID, domain.OwnerRoleID, w.f.tenantID, "user:"+w.f.operator.UserID()).Scan(&materialized),
+			"read the owner materialization of the restored grant on primary")
+		if materialized {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("RID04 owner materialization of the restored grant must finish before the primary snapshot")
+		case <-ticker.C:
+		}
+	}
+}
+
 func (p *rid04PublicContext) afterReapply(t *testing.T, w *ridLifecycleWorld) {
 	if p == nil {
 		return
@@ -206,6 +274,7 @@ func (p *rid04PublicContext) afterReapply(t *testing.T, w *ridLifecycleWorld) {
 	t.Helper()
 	require.NotNil(t, p.beforeApply)
 	after := rid03StableNewmanSnapshot(t, w)
+	rid04LogNativeBoundaryDiff(t, "RESTORED-REAPPLY", *p.beforeApply, after)
 	rid04RequireNormalBoundary(t, w, *p.beforeApply, after, len(w.accounts))
 	rid04RequireAuthority(t, w, after, true)
 	rid04RequireOldActive(t, w, after, p.oldGrant)
@@ -293,6 +362,14 @@ func rid04RequireOldActive(t *testing.T, w *ridLifecycleWorld, s rid03NewmanSnap
 	}
 	require.True(t, old && gd)
 }
+
+// Журнал сохраняет имя этапа из нативной фикстуры, без содержимого снимков.
+func rid04LogNativeBoundaryDiff(t *testing.T, phase string, a, b rid03NewmanSnapshot) {
+	if !reflect.DeepEqual(a.Projection, b.Projection) {
+		t.Logf("RID04_NATIVE_BOUNDARY phase=%s", phase)
+	}
+}
+
 func rid04RequireNormalBoundary(t *testing.T, w *ridLifecycleWorld, a, b rid03NewmanSnapshot, delta int) {
 	t.Helper()
 	// Штатный нативный запуск может заново проецировать учёт каталога. Это отделено
@@ -328,6 +405,32 @@ func (p *rid04PublicContext) expectation(t *testing.T, w *ridLifecycleWorld, id 
 	f := w.f
 	return rid04NewmanExpectation{rid03NewmanExpectation: rid03NewmanExpectation{CaseID: id, Mode: rid03Mode(t, w), Phase: rid04NewmanPhases[id], Actor: w.issuer.ID, Operator: f.operator.UserID(), Issuer: w.issuer.ID, Creator: f.creator.ID, System: f.baseline.SystemID, Tenant: f.tenantID, InstallationGD: w.gd.Id, Path: "/iam/v1/accessBindings", Request: p.body, Snapshot: s}, CreatorAuthority: authority, OldGrantID: p.oldGrant}
 }
+
+// Маркер привязан к этому файлу и содержит только имена фазы и категорий.
+func rid04LogReadOnlyDiff(t *testing.T, phase string, before, after rid03NewmanSnapshot) {
+	switch phase {
+	case "BEFORE-RETIREMENT", "REFUSED-APPLY-SNAPSHOT", "RETIRED-DENIED-ACT", "RETIRED-DENIED-VERIFY", "RESTORED-GRANT-VERIFY", "RESTORED-REAPPLY":
+	default:
+		return
+	}
+	marker, err := json.Marshal(struct {
+		Phase  string   `json:"phase"`
+		Fields []string `json:"fields"`
+	}{phase, rid03SnapshotChangedFields(before, after)})
+	if err == nil {
+		t.Logf("RID04_READ_ONLY_DIFF %s", marker)
+	}
+}
+
+func rid04RequireReadOnly(t *testing.T, phase string, before, after rid03NewmanSnapshot) {
+	t.Helper()
+	if rid03SnapshotEqual(before, after) {
+		return
+	}
+	rid04LogReadOnlyDiff(t, phase, before, after)
+	rid03RequireReadOnly(t, before, after)
+}
+
 func (p *rid04PublicContext) read(t *testing.T, w *ridLifecycleWorld, suffix string, authority bool, s rid03NewmanSnapshot) {
 	id := "registry-installation-rid04-" + rid03Mode(t, w) + "-" + suffix
 	e := p.expectation(t, w, id, authority, s)
@@ -337,7 +440,7 @@ func (p *rid04PublicContext) read(t *testing.T, w *ridLifecycleWorld, suffix str
 	func() {
 		defer func() {
 			after := rid03PhaseSnapshot(t, w)
-			rid03RequireReadOnly(t, s, after)
+			rid04RequireReadOnly(t, suffix, s, after)
 			proof, ok := rid04BuildTechnicalReceipt(&e.rid03NewmanExpectation, s, after, nil)
 			require.True(t, ok)
 			require.True(t, receipt.OK)
@@ -348,6 +451,56 @@ func (p *rid04PublicContext) read(t *testing.T, w *ridLifecycleWorld, suffix str
 		require.True(t, receipt.OK)
 	}()
 }
+func rid04AwaitRestoredActionGrant(t *testing.T, w *ridLifecycleWorld, e rid04NewmanExpectation, before, observed rid03NewmanSnapshot) {
+	t.Helper()
+	old := rid03ProjectionRows(t, before.Projection.Bindings)
+	current := rid03ProjectionRows(t, observed.Projection.Bindings)
+	require.Len(t, current, len(old)+1)
+	var added map[string]any
+	for id, row := range current {
+		if old[id] == nil {
+			require.Nil(t, added, "the restored action adds exactly one binding")
+			added = row
+		}
+	}
+	require.NotNil(t, added)
+	raw, err := json.Marshal(added)
+	require.NoError(t, err)
+	var grant iamv1.AccessBinding
+	require.NoError(t, protojson.Unmarshal(raw, &grant))
+	w.requireGrantRequest(t, rid03BindingRequest(t, e.Request), &grant)
+	require.Equal(t, e.InstallationGD, grant.GetDelegationId())
+	require.Equal(t, iamv1.AccessBinding_ACTIVE, grant.GetStatus())
+	ridAwaitRegistryGrantMaterialized(t, w, &grant)
+	rid04AwaitGrantObjectMaterialized(t, w, grant.GetId())
+}
+
+func rid04RestoredActionSnapshot(t *testing.T, w *ridLifecycleWorld) rid03NewmanSnapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
+	defer cancel()
+	var previous *rid03NewmanSnapshot
+	for {
+		snapshot, composed := rid03CaptureNewmanSnapshot(t, ctx, w.f)
+		if composed && rid03MaterializationReady(snapshot) {
+			if previous != nil && rid03SnapshotEqual(*previous, snapshot) {
+				require.NoError(t, ctx.Err())
+				return snapshot
+			}
+			previous = &snapshot
+		} else {
+			previous = nil
+		}
+		// Acknowledge one event-drain poll interval of unchanged primary state
+		// after both grant effects are present, before any VERIFY request.
+		select {
+		case <-ctx.Done():
+			t.Fatal("fixture NOT_ACCEPTED: restored grant primary history did not settle before VERIFY")
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func (p *rid04PublicContext) actionPair(t *testing.T, w *ridLifecycleWorld, scenario string, denied, authority bool) {
 	t.Helper()
 	// Настоящий штатный удостоверяющий материал I захватывается неизменным допуском FD5. Материал C
@@ -368,6 +521,15 @@ func (p *rid04PublicContext) actionPair(t *testing.T, w *ridLifecycleWorld, scen
 	func() {
 		defer func() {
 			after = rid03StableNewmanSnapshot(t, w)
+			if !denied && receipt.OK {
+				// Include both of Create's materialization effects in the closed ACT audit.
+				// VERIFY reuses this audited snapshot as its only read baseline.
+				rid04AwaitRestoredActionGrant(t, w, e, before, after)
+				after = rid04RestoredActionSnapshot(t, w)
+			}
+			if denied && !rid03SnapshotEqual(before, after) {
+				rid04LogReadOnlyDiff(t, scenario+"-ACT", before, after)
+			}
 			rid03RequireActionDeltaWithReceipt(t, w, &e.rid03NewmanExpectation, before, after, rid04BuildTechnicalReceipt)
 			rid04RequireOldActive(t, w, after, p.oldGrant)
 			rid04RequireAuthority(t, w, after, authority)
@@ -386,7 +548,7 @@ func (p *rid04PublicContext) actionPair(t *testing.T, w *ridLifecycleWorld, scen
 	func() {
 		defer func() {
 			end := rid03PhaseSnapshot(t, w)
-			rid03RequireReadOnly(t, after, end)
+			rid04RequireReadOnly(t, scenario+"-VERIFY", after, end)
 			proof, ok := rid04BuildTechnicalReceipt(&e.rid03NewmanExpectation, after, end, nil)
 			require.True(t, ok)
 			require.True(t, verify.OK)

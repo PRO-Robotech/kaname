@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -123,6 +124,27 @@ func (p *resourceObjectTransactions) WithObjectTx(ctx context.Context, typ, id s
 	if p == nil || p.facts == nil || typ == "" || id == "" || strings.ContainsAny(typ+id, ":#* \t\r\n\x00") || fn == nil {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
+	return p.withGlobalWriter(ctx, func(ctx context.Context, store *reconcileStore) error {
+		return fn(ctx, heldResourceObjectStore{store})
+	})
+}
+
+type heldResourceObjectStore struct{ *reconcileStore }
+
+func (s heldResourceObjectStore) ExternalRemovalStoreFor(coord reconcile.MemberCoord) reconcile.RegistryRemovalStore {
+	return &registryRemovalStore{store: s.reconcileStore, coord: coord}
+}
+
+func (p *resourceObjectTransactions) WithRegistryRemovalTx(ctx context.Context, coord reconcile.MemberCoord, fn func(context.Context, reconcile.RegistryRemovalStore) error) error {
+	if p == nil || p.facts == nil || !shared.IsExternalRemovalType(coord.ObjectType) || !nativeQuestionToken(coord.ObjectID) || fn == nil {
+		return kaname.ErrInvalidAuthorityFencePlan
+	}
+	return p.withGlobalWriter(ctx, func(ctx context.Context, store *reconcileStore) error {
+		return fn(ctx, &registryRemovalStore{store: store, coord: coord})
+	})
+}
+
+func (p *resourceObjectTransactions) withGlobalWriter(ctx context.Context, fn func(context.Context, *reconcileStore) error) error {
 	w, err := p.participant.begin(ctx)
 	if err != nil {
 		return err
@@ -144,3 +166,4 @@ func (p *resourceObjectTransactions) WithObjectTx(ctx context.Context, typ, id s
 var _ service.TxBeginner = (*resourceRegistrationBeginner)(nil)
 var _ pgx.Tx = (*resourceParticipantTx)(nil)
 var _ reconcile.ObjectTxRunner = (*resourceObjectTransactions)(nil)
+var _ reconcile.RegistryRemovalTxRunner = (*resourceObjectTransactions)(nil)

@@ -107,8 +107,8 @@ func (u *RevokeGrantDelegationUseCase) Execute(ctx context.Context, id domain.Gr
 	return &op, nil
 }
 
-// revokeAttempts — сколько раз тело отзыва исполняет СВОЮ транзакцию, если база
-// откатила её как сторону взаимной блокировки либо конфликта сериализации
+// revokeAttempts — предел числа транзакций пути без PreparedWriteExecutor, если
+// база откатила попытку из-за взаимной блокировки либо конфликта сериализации
 // (находка ревью SD-986-I1). Staged путь также повторяет весь RR snapshot при
 // смене protected epochs. Legacy путь не берёт advisory-замков выдач (CE-10) и
 // делит строки выдач и прямых фактов с фоновой материализацией; цикл ожиданий
@@ -127,13 +127,29 @@ const revokeRetryBackoff = 50 * time.Millisecond
 // doRevoke — делегирование и его выдачи одной транзакцией писателя, аудит в ней
 // же (Р4, Р5); жертва взаимной блокировки исполняется заново.
 func (u *RevokeGrantDelegationUseCase) doRevoke(ctx context.Context, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string) (*anypb.Any, error) {
+	var (
+		revoked domain.GrantDelegation
+		err     error
+	)
+	if executor, ok := u.revokeAuthorityWriter.(kaname.PreparedWriteExecutor); u.revokeAuthorityConfigured && ok {
+		revoked, err = u.stagedRevoke(ctx, id, by, actor, executor)
+	} else {
+		revoked, err = u.revokeWithRetry(ctx, id, by, actor)
+	}
+	if err != nil {
+		return nil, shared.MapRepoErrAt(ctx, err)
+	}
+	return marshalGD(revoked)
+}
+
+func (u *RevokeGrantDelegationUseCase) revokeWithRetry(ctx context.Context, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string) (domain.GrantDelegation, error) {
 	for attempt := 1; ; attempt++ {
 		revoked, err := u.revokeOnce(ctx, id, by, actor)
 		if err == nil {
-			return marshalGD(revoked)
+			return revoked, nil
 		}
 		if !stderrors.Is(err, iamerr.ErrAborted) || attempt == revokeAttempts {
-			return nil, shared.MapRepoErrAt(ctx, err)
+			return domain.GrantDelegation{}, err
 		}
 		if u.logger != nil {
 			u.logger.WarnContext(ctx, "grant_delegation revoke: transaction lost a concurrent-change conflict, retrying",
@@ -143,15 +159,14 @@ func (u *RevokeGrantDelegationUseCase) doRevoke(ctx context.Context, id domain.G
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, shared.MapRepoErrAt(ctx, ctx.Err())
+			return domain.GrantDelegation{}, ctx.Err()
 		case <-timer.C:
 		}
 	}
 }
 
-// revokeOnce — ОДНА транзакция отзыва. Отказы возвращаются НЕпереведёнными в
-// статус: признак повтора читает [RevokeGrantDelegationUseCase.doRevoke], перевод
-// в gRPC-код — там же, один раз.
+// revokeOnce — одна транзакция отзыва. Признак повтора читает revokeWithRetry,
+// перевод в gRPC-код выполняется один раз в doRevoke.
 func (u *RevokeGrantDelegationUseCase) revokeOnce(ctx context.Context, id domain.GrantDelegationID, by domain.GrantDelegationActor, actor string) (domain.GrantDelegation, error) {
 	if u.revokeAuthorityConfigured {
 		return u.stagedRevokeOnce(ctx, id, by, actor)

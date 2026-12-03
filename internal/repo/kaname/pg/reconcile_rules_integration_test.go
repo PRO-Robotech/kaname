@@ -179,7 +179,7 @@ func TestC24_MatchLabels_ForeignScope_Rejected(t *testing.T) {
 	fp := rule.Fingerprint()
 	roleID := seedRulesRole(t, ctx, pool, fx.repo, fx.prj, "c24role", domain.Rules{rule})
 
-	// matches labels but lives under prj_other (foreign scope).
+	// matches labels but lives under prj_other----------- (foreign scope).
 	seedMirrorRow(t, ctx, pool, "compute.instance", "i-foreign", string(fx.prjOth), string(fx.accID), map[string]string{"env": "prod"}, time.Now())
 	bid := insertThinBinding(t, ctx, fx.repo, fx.member, roleID, fx.prj)
 	require.NoError(t, rec.ReconcileBinding(ctx, bid))

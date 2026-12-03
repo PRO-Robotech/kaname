@@ -6,9 +6,11 @@ package catalog
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/grantcapability"
 )
 
 // Facts — НЕИЗМЕНЯЕМЫЙ каталожный факт на один момент времени.
@@ -23,6 +25,7 @@ type Facts struct {
 	// каждого вызывающего: соединение колонок разных словарей не совпадает
 	// никогда и молча.
 	verbsByFGAType map[string][]string
+	verbsByDotted  map[string][]string
 	common         []string
 	all            []string
 	// modules — ЖИВЫЕ строки `catalog_module`, индекс членства. Хранится
@@ -173,8 +176,16 @@ func NewFacts(h Halves) (*Facts, error) {
 	live := make(map[string]bool, len(rows.Resources))
 	fgaTypeByDotted := make(map[string]string, len(rows.Resources))
 	resources := make([]ResourceEntry, 0, len(rows.Resources))
+	apply, _ := domain.GrantCapabilityApplyAccessLabel.RuleRef()
+	applyDotted := apply.Module + "." + apply.Resource
 	for _, r := range rows.Resources {
 		dotted := r.Module + "." + r.Resource
+		if dotted == applyDotted || r.ObjectType == grantcapability.AccessLabelObjectType {
+			if dotted != applyDotted || r.ObjectType != grantcapability.AccessLabelObjectType ||
+				len(r.ParentTypes) != 0 || len(r.ParentNames) != 0 || r.PublicReadToChildren {
+				return nil, fmt.Errorf("каталог %s содержит недопустимый тип для отдельного права на определение", dotted)
+			}
+		}
 		live[dotted] = true
 		// Строка БЕЗ имени типа — ОТКАЗ, а не пропуск. Пропуск здесь и есть тот
 		// дефект, ради снятия которого колонка заведена: ресурс существует,
@@ -219,6 +230,11 @@ func NewFacts(h Halves) (*Facts, error) {
 		// формы снятия: ресурс без живой строки глаголов не объявляет.
 		if !live[dotted] {
 			continue
+		}
+		// Право на конкретное определение не входит в набор обычных глаголов
+		// или контейнерных отношений. Иначе его мог бы выдать старый wildcard.
+		if dotted == applyDotted && (v.Verb != apply.Verb || v.PerObject || v.ContainerParent != "" || v.IsContainer()) {
+			return nil, fmt.Errorf("каталог %s.%s должен объявить отдельное право на определение", dotted, v.Verb)
 		}
 		// Контейнерное действие — своей картой: набор глаголов типа оно не
 		// пополняет (строка ярусная), а подстановка его не достигает (Р2а).
@@ -287,6 +303,7 @@ func NewFacts(h Halves) (*Facts, error) {
 	}
 	f := &Facts{
 		verbsByFGAType:           make(map[string][]string, len(byDotted)),
+		verbsByDotted:            byDotted,
 		modules:                  modules,
 		moduleOrder:              moduleOrder,
 		fgaTypeByDotted:          fgaTypeByDotted,
@@ -411,6 +428,19 @@ func (f *Facts) RetiredResources() []RetiredEntry {
 	return out
 }
 
+// IsRetiredResource reports when an exact dotted catalog key has been retired.
+func (f *Facts) IsRetiredResource(dotted string) bool {
+	module, resource, ok := strings.Cut(dotted, ".")
+	if !ok {
+		return false
+	}
+	i := sort.Search(len(f.retired), func(i int) bool {
+		r := f.retired[i]
+		return r.Module > module || (r.Module == module && r.Resource >= resource)
+	})
+	return i < len(f.retired) && f.retired[i].Module == module && f.retired[i].Resource == resource
+}
+
 // FGAObjectType — имя типа МОДЕЛИ ПРАВ для точечного имени каталога
 // («vpc.network» → «vpc_network»), по ЖИВЫМ строкам; ok=false у ресурса, чья
 // строка снята либо которого в каталоге нет вовсе.
@@ -427,6 +457,23 @@ func (f *Facts) RetiredResources() []RetiredEntry {
 func (f *Facts) FGAObjectType(dotted string) (string, bool) {
 	fgaType, ok := f.fgaTypeByDotted[dotted]
 	return fgaType, ok
+}
+
+// HasResourceType reports whether a live resource declares the object type.
+func (f *Facts) HasResourceType(objectType string) bool {
+	for _, resource := range f.resources {
+		if resource.ObjectType == objectType {
+			return true
+		}
+	}
+	return false
+}
+
+// HasObjectVerb reports whether the exact live resource declares this per-object verb.
+func (f *Facts) HasObjectVerb(dotted, verb string) bool {
+	verbs := f.verbsByDotted[dotted]
+	i := sort.SearchStrings(verbs, verb)
+	return i < len(verbs) && verbs[i] == verb
 }
 
 // VerbsOfType — ГЛАГОЛЫ, объявленные ЖИВЫМ типом, отсортированно; nil у типа,
@@ -505,6 +552,9 @@ func (f *Facts) RolePreviewLookup() domain.TypeVerbLookup {
 // Повторить вычисление здесь значило бы завести второе место об одном предмете:
 // ровно так роль-администратор однажды давала движку всё, а проекции — ничего.
 func (f *Facts) GrantedVerbs(fgaType string, authored, typeVerbs []string, policy domain.RulePolicy) []string {
+	if fgaType == grantcapability.AccessLabelObjectType {
+		return nil
+	}
 	return authzmap.GrantedVerbsWithDeclared(fgaType, len(f.verbsByFGAType[fgaType]) > 0,
 		authored, typeVerbs, policy)
 }

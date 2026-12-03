@@ -30,10 +30,12 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationscene"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Это конечные измерения §8.3, без нового SLO. Client SQL и CommandTag не
@@ -295,8 +297,71 @@ func (a *fullMeasurementAttempt) finish() {
 	a.HoldLowerNS, a.HoldUpperNS = &lower, &upper
 	a.HoldFrom, a.HoldTo = a.Entries[firstSuccess].Query.End, a.Terminal.Start
 }
+
+const (
+	fullMeasurementFirstRegistrationEntry    = "kaname.authority_resource_first_registration_prewait_v1("
+	fullMeasurementFirstRegistrationApply    = "kaname.authority_resource_first_registration_execute_v1("
+	fullMeasurementOrdinaryRegistrationEntry = "kaname._authority_ordinary_registration_prepare_v1("
+	fullMeasurementOrdinaryRegistrationApply = "kaname.authority_resource_ordinary_registration_apply_v1("
+)
+
 func fullMeasurementIsEntry(sql string) bool {
-	return strings.Contains(sql, "kaname.authority_protocol_enter_") || strings.Contains(sql, "kaname.authority_resource_enter_") || strings.Contains(sql, "kaname.authority_resource_source_enter_")
+	return strings.Contains(sql, "kaname.authority_protocol_enter_") ||
+		strings.Contains(sql, "kaname.authority_resource_enter_") ||
+		strings.Contains(sql, "kaname.authority_resource_source_enter_") ||
+		strings.Contains(sql, fullMeasurementFirstRegistrationEntry) ||
+		strings.Contains(sql, fullMeasurementOrdinaryRegistrationEntry)
+}
+
+func fullMeasurementReadEntry(t *testing.T, q fullMeasurementQuery) fullMeasurementEntry {
+	t.Helper()
+	entry := fullMeasurementEntry{Query: q}
+	switch {
+	case strings.Contains(q.SQL, fullMeasurementFirstRegistrationEntry):
+		// The enrolled SQL facade calls the FULL coordinator in GLOBAL mode.
+		entry.Mode, entry.Accounts = "global", []string{}
+	case strings.Contains(q.SQL, fullMeasurementOrdinaryRegistrationEntry):
+		// The ordinary facade receives the fence as SQL literals.
+		require.Contains(t, q.SQL, "'global',ARRAY[]::text[]")
+		entry.Mode, entry.Accounts = "global", []string{}
+	default:
+		require.Contains(t, q.SQL, "_v3(", "измеряется FULL entry")
+		if len(q.Args) >= 2 {
+			mode, modeOK := q.Args[0].(string)
+			accounts, accountsOK := q.Args[1].([]string)
+			if modeOK && accountsOK {
+				entry.Mode, entry.Accounts = mode, append([]string{}, accounts...)
+			}
+		}
+	}
+	return entry
+}
+
+func (a *fullMeasurementAttempt) committedCall(name string) bool {
+	if a.Terminal == nil || a.Terminal.CommandTag != "COMMIT" || a.Terminal.Error != "" ||
+		a.Terminal.TxBefore != "T" || a.Terminal.TxAfter != "I" {
+		return false
+	}
+	return slices.ContainsFunc(a.events, func(q fullMeasurementQuery) bool {
+		return q.Error == "" && q.TxBefore == "T" && q.TxAfter == "T" && strings.Contains(q.SQL, name)
+	})
+}
+
+func fullMeasurementRequireSignedRegistration(t *testing.T, attempts []*fullMeasurementAttempt, entryName, applyName string) {
+	t.Helper()
+	for _, attempt := range attempts {
+		if !attempt.committedCall(applyName) {
+			continue
+		}
+		for _, entry := range attempt.Entries {
+			if entry.Query.Error == "" && strings.Contains(entry.Query.SQL, entryName) {
+				require.Equal(t, "global", entry.Mode)
+				require.Empty(t, entry.Accounts)
+				return
+			}
+		}
+	}
+	t.Fatalf("missing committed signed registration with entry %s and apply %s", entryName, applyName)
 }
 
 var fullMeasurementDMLTarget = regexp.MustCompile(`(?is)^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+([a-z_][a-z_0-9.]*)`)
@@ -342,17 +407,7 @@ func fullMeasurementReport(t *testing.T, trace *fullMeasurementTrace, label stri
 		}
 		if fullMeasurementIsEntry(q.SQL) {
 			entries++
-			require.Contains(t, q.SQL, "_v3(", "измеряется FULL entry")
-			e := fullMeasurementEntry{Query: q}
-			if len(q.Args) >= 2 {
-				mode, modeOK := q.Args[0].(string)
-				accounts, accountsOK := q.Args[1].([]string)
-				if modeOK && accountsOK {
-					e.Mode = mode
-					e.Accounts = append([]string{}, accounts...)
-				}
-			}
-			a.Entries = append(a.Entries, e)
+			a.Entries = append(a.Entries, fullMeasurementReadEntry(t, q))
 		}
 		category := ""
 		if target := fullMeasurementDMLTarget.FindStringSubmatch(q.SQL); len(target) > 0 {
@@ -574,16 +629,41 @@ func TestFullProtocolReconcileDeltaMeasurements(t *testing.T) {
 	}
 }
 
-// Законный посев повторяет resourcePublicFixture, но role/binding принадлежат
-// account, а selector — чистый anchor. LABELS/NAMES и project scope здесь
-// сделали бы whole-binding reconcile global независимо от разных accounts.
-func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace) resourcePublicFixture {
+type fullMeasurementResource struct {
+	r                     protocolRig
+	ctx                   context.Context
+	scenes                [2]registrationscene.Scene
+	members               [2]string
+	bindings              [2]domain.AccessBindingID
+	dottedType, modelType string
+	uc                    *internaliam.RegisterResourceUseCase
+	runner                *kanamepg.ResourceDecisionRunner
+}
+
+func (f fullMeasurementResource) request(i int, id string, version time.Time) *iamv1.RegisterResourceRequest {
+	scene := f.scenes[i]
+	return &iamv1.RegisterResourceRequest{
+		SubjectId: "project:" + scene.Project, Relation: "project", Object: f.modelType + ":" + id,
+		ParentProjectId: scene.Project, ParentAccountId: scene.Account, ParentChain: scene.ProjectChain(),
+		Labels: map[string]string{"visible": "yes"}, SourceVersion: timestamppb.New(version),
+	}
+}
+
+func (f fullMeasurementResource) native(t *testing.T, ctx context.Context, scene int, id string, want bool) {
+	t.Helper()
+	allow, err := (delegationNativeDoor{f.r}).Check(ctx, "user:"+f.members[scene], "v_get", f.modelType+":"+id)
+	require.NoError(t, err)
+	require.Equal(t, want, allow, "reader %d on %s:%s", scene, f.modelType, id)
+}
+
+// Account-scoped bindings with anchor selectors keep whole-binding reconcile local.
+func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace, module, resource string) fullMeasurementResource {
 	t.Helper()
 	r := fullMeasurementRigContext(t, writerProtocolRig(t))
-	f := resourcePublicFixture{r: r}
+	f := fullMeasurementResource{r: r, dottedType: module + "." + resource}
 	f.scenes = [2]registrationscene.Scene{registrationscene.Seed(t, r.ctx, r.admin), registrationscene.Seed(t, r.ctx, r.admin)}
-	var err error
-	f.roster, err = moduleidentity.Parse([]string{"modules/kacho-vpc=module-writer"})
+	serviceName := "kacho-" + module
+	roster, err := moduleidentity.Parse([]string{"modules/" + serviceName + "=module-writer"})
 	require.NoError(t, err)
 	func() {
 		ctx, cancel := fullMeasurementContext(r.ctx, "")
@@ -594,15 +674,23 @@ func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace) r
 		}
 		require.NoError(t, e)
 		require.NotNil(t, w)
-		_, e = w.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{ID: domain.ServiceAccountID(authzguard.ServiceAccountIDForService("vpc")), AccountID: domain.AccountID(r.a), Name: "kacho-vpc", Description: "FULL throughput module identity"})
+		_, e = w.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{ID: domain.ServiceAccountID(authzguard.ServiceAccountIDForService(module)), AccountID: domain.AccountID(r.a), Name: domain.SvcAccountName(serviceName), Description: "FULL registration module identity"})
 		require.NoError(t, e)
 		require.NoError(t, w.Commit(ctx))
 	}()
-	require.NoError(t, seed.ApplyRegistrationAccountWriters(r.ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), f.roster, f.writerPlan(true)))
-	var bootstrapHalves catalog.Halves
-	require.NoError(t, json.Unmarshal(r.bundle.CanonicalCatalog(), &bootstrapHalves))
-	bootstrapFacts, err := catalog.NewFacts(bootstrapHalves)
+	plan := seed.RegistrationWriterPlan{Assignments: []domain.RegistrationAccountWriter{
+		{AssignmentID: "full-registration-A", AccountID: f.scenes[0].Account, Module: module},
+		{AssignmentID: "full-registration-B", AccountID: f.scenes[1].Account, Module: module},
+	}}
+	require.NoError(t, seed.ApplyRegistrationAccountWriters(r.ctx, kanamepg.NewRegistrationAccountWriterStore(r.admin), roster, plan))
+	var halves catalog.Halves
+	require.NoError(t, json.Unmarshal(r.bundle.CanonicalCatalog(), &halves))
+	facts, err := catalog.NewFacts(halves)
 	require.NoError(t, err)
+	source := catalog.Fixed{F: facts}
+	modelType, ok := facts.FGAObjectType(f.dottedType)
+	require.True(t, ok, f.dottedType)
+	f.modelType = modelType
 	for i, scene := range f.scenes {
 		func() {
 			ctx, cancel := fullMeasurementContext(r.ctx, "")
@@ -610,8 +698,8 @@ func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace) r
 			f.members[i] = seedMemberUser(t, ctx, r.admin, scene.Account, fmt.Sprintf("full-reader-%d", i))
 			_, e := r.admin.Exec(ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, f.members[i])
 			require.NoError(t, e)
-			rules := domain.Rules{{Module: "vpc", Resources: []string{"network"}, Verbs: []string{"get"}}}
-			projection, e := bootstrapFacts.ProjectGrantRules(rules, domain.TenantPolicy())
+			rules := domain.Rules{{Module: module, Resources: []string{resource}, Verbs: []string{"get"}}}
+			projection, e := facts.ProjectGrantRules(rules, domain.TenantPolicy())
 			require.NoError(t, e)
 			require.NotEmpty(t, projection.Selectors)
 			for _, selector := range projection.Selectors {
@@ -634,28 +722,48 @@ func fullMeasurementResourceFixture(t *testing.T, trace *fullMeasurementTrace) r
 			require.NoError(t, e)
 			require.NoError(t, w.Commit(ctx))
 		}()
+		seedResourceParticipantGrant(t, r, scene, source, module, domain.ScopeAccount)
 	}
-	f.ctx = grpcsrv.WithCertIdentityIn(r.ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/kacho-vpc", true)
+	f.ctx = grpcsrv.WithCertIdentityIn(r.ctx, grpcsrv.NewTrustDomain("kacho.cloud"), "spiffe://kacho.cloud/ns/modules/sa/"+serviceName, true)
 
 	f.r = fullMeasurementPool(t, f.r, trace)
-	f.r.repo, _ = fullContractActivate(t, f.r)
-	f.gate = authzguard.NewRelationWriteGate(delegationNativeDoor{f.r}).WithModuleRoster(f.roster)
+	seat, _, _ := roleActorFiniteLogin(t, f.r)
+	cfg := seat.Config()
+	cfg.MaxConns = f.r.runtime.Config().MaxConns
+	cfg.ConnConfig.Tracer = trace
+	seat.Close()
+	seat, err = pgxpool.NewWithConfig(f.r.ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(seat.Close)
+	full, contract := fullContractActivate(t, f.r)
+	f.r.repo = full
+	f.ctx = contract.Context(f.ctx)
+	gate := authzguard.NewRelationWriteGate(delegationNativeDoor{f.r}).WithModuleRoster(roster)
 	ctx, cancel := fullMeasurementContext(f.ctx, "")
 	defer cancel()
 	for _, scene := range f.scenes {
-		require.NoError(t, f.gate.AuthorizeAccount(ctx, scene.Account))
+		require.NoError(t, gate.AuthorizeAccount(ctx, scene.Account))
 	}
-	runner, err := kanamepg.NewResourceDecisionRunner(ctx, f.r.repo, f.r.bundle, f.gate)
+	runner, err := kanamepg.NewResourceDecisionRunner(ctx, f.r.repo, f.r.bundle, gate)
 	require.NoError(t, err)
-	logger := slog.Default()
-	f.engine, err = runner.NewObjectReconciler(logger)
+	seatRepo := kanamepg.New(seat, nil)
+	seatContract, err := kanamepg.NewFullWriterContract(ctx, seatRepo, f.r.bundle)
 	require.NoError(t, err)
-	var halves catalog.Halves
-	require.NoError(t, json.Unmarshal(f.r.bundle.CanonicalCatalog(), &halves))
-	facts, err := catalog.NewFacts(halves)
+	seatRepo, err = seatRepo.WithFullWriterContract(seatContract)
 	require.NoError(t, err)
-	f.uc = internaliam.NewRegisterResourceUseCase(kanamepg.NewFGAOutboxEmitter(), kanamepg.NewResourceMirrorEmitter(), kanamepg.NewRegistrationTxBeginner(f.r.runtime), kanamepg.NewCatalogTypeReader(), kanamepg.NewPublicReadPublisher(), accessbinding.NewUnregisteredKeyWithdrawal(kanamepg.NewUnregisteredKeyStore(), catalog.Fixed{F: facts}), kanamepg.NewRegistrationAudit(), kanamepg.NewRegistrationScopeReader()).WithRegistrationAuthority(f.gate).WithObjectReconciler(f.engine, logger).WithResidualTupleReader(kanamepg.NewResidualTupleReader(f.r.runtime))
-	require.NoError(t, f.uc.WithResourceDecisionRunner(runner))
+	policy, err := kanamepg.NewRolePolicyWriters(ctx, f.r.repo, seatRepo, f.r.bundle)
+	require.NoError(t, err)
+	runner, err = runner.WithInstalledFirstRegistration(ctx, policy)
+	require.NoError(t, err)
+	f.runner, err = runner.WithFullPublicationExecutor(ctx, policy)
+	require.NoError(t, err)
+	f.uc = internaliam.NewRegisterResourceUseCase(
+		kanamepg.NewFGAOutboxEmitter(), kanamepg.NewResourceMirrorEmitter(), kanamepg.NewRegistrationTxBeginner(f.r.runtime),
+		kanamepg.NewCatalogTypeReader(), kanamepg.NewPublicReadPublisher(),
+		accessbinding.NewUnregisteredKeyWithdrawal(kanamepg.NewUnregisteredKeyStore(), source),
+		kanamepg.NewRegistrationAudit(), kanamepg.NewRegistrationScopeReader(),
+	).WithRegistrationAuthority(gate).WithResidualTupleReader(kanamepg.NewResidualTupleReader(f.r.runtime)).RequireSignedResourceDecisions()
+	require.NoError(t, f.uc.WithResourceDecisionRunner(f.runner))
 	return f
 }
 
@@ -678,9 +786,13 @@ func TestFullProtocolPublicThroughputMeasurements(t *testing.T) {
 	}{{"sequential", 1, false}, {"two_workers_same_account", 2, false}, {"two_workers_different_accounts", 2, true}} {
 		t.Run(mode.name, func(t *testing.T) {
 			trace := &fullMeasurementTrace{}
-			f := fullMeasurementResourceFixture(t, trace)
+			f := fullMeasurementResourceFixture(t, trace, "vpc", "network")
 			f.r = fullMeasurementRigContext(t, f.r)
 			engine := bindingStageEngine(t, f.r, nil)
+			logger := slog.Default()
+			objectEngine, err := f.runner.NewObjectReconciler(logger)
+			require.NoError(t, err)
+			f.uc.WithObjectReconciler(objectEngine, logger)
 			// Одинаковая смесь: восемь новых Register и восемь no-op reconcile.
 			const operations = 16
 			results := make(chan fullMeasurementResult, operations)
@@ -737,10 +849,16 @@ func TestFullProtocolPublicThroughputMeasurements(t *testing.T) {
 				}
 				latencies = append(latencies, result.DurationNS)
 				fullMeasurementLog(t, "throughput_result", result)
-				for _, attempt := range fullMeasurementReport(t, trace, result.Label, time.Duration(result.DurationNS), result.Error == "") {
-					for _, entry := range attempt.Entries {
-						require.Equal(t, "accounts", entry.Mode, "измеряем account-scoped FULL workload")
-						require.Equal(t, []string{f.scenes[result.Scene].Account}, entry.Accounts)
+				attempts := fullMeasurementReport(t, trace, result.Label, time.Duration(result.DurationNS), result.Error == "")
+				if result.Kind == "register" && result.Error == "" {
+					fullMeasurementRequireSignedRegistration(t, attempts, fullMeasurementFirstRegistrationEntry, fullMeasurementFirstRegistrationApply)
+				}
+				for _, attempt := range attempts {
+					if result.Kind == "reconcile" {
+						for _, entry := range attempt.Entries {
+							require.Equal(t, "accounts", entry.Mode, "whole-binding reconcile requires the singleton account fence")
+							require.Equal(t, []string{f.scenes[result.Scene].Account}, entry.Accounts)
+						}
 					}
 					if attempt.HoldLowerNS != nil {
 						holds = append(holds, attempt)
@@ -754,30 +872,40 @@ func TestFullProtocolPublicThroughputMeasurements(t *testing.T) {
 				for _, b := range holds[i+1:] {
 					if a.Connection != b.Connection && a.HoldFrom.Before(b.HoldTo) && b.HoldFrom.Before(a.HoldTo) {
 						overlaps++
-						if !slices.Equal(a.Entries[0].Accounts, b.Entries[0].Accounts) {
+						if a.Entries[0].Mode == "accounts" && b.Entries[0].Mode == "accounts" &&
+							!slices.Equal(a.Entries[0].Accounts, b.Entries[0].Accounts) {
 							differentAccountOverlaps++
 						}
 					}
 				}
 			}
-			fullMeasurementLog(t, "throughput_observed_fences", map[string]any{"mode": mode.name, "proven_commit_intervals": len(holds), "overlapping_pairs": overlaps, "different_account_overlapping_pairs": differentAccountOverlaps, "scope_asserted": "accounts with exact requested singleton", "forced_contention": false, "absence_of_overlap_proves_serialization": false})
+			fullMeasurementLog(t, "throughput_observed_fences", map[string]any{"mode": mode.name, "proven_commit_intervals": len(holds), "overlapping_pairs": overlaps, "different_account_overlapping_pairs": differentAccountOverlaps, "registration_scope_asserted": "global", "binding_reconcile_scope_asserted": "accounts with exact requested singleton", "forced_contention": false, "absence_of_overlap_proves_serialization": false})
 			slices.Sort(latencies)
-			fullMeasurementLog(t, "throughput", map[string]any{"mode": mode.name, "operations": operations, "completed": completed, "errors": failed, "wall_ns": elapsed.Nanoseconds(), "completed_ops_per_second": float64(completed) / elapsed.Seconds(), "latency_ns_sorted": latencies, "pool_max_conns": f.r.runtime.Config().MaxConns, "request_timeout_seconds": 30})
+			fullMeasurementLog(t, "throughput", map[string]any{"mode": mode.name, "operations": operations, "completed": completed, "errors": failed, "wall_ns": elapsed.Nanoseconds(), "completed_ops_per_second": float64(completed) / elapsed.Seconds(), "latency_ns_sorted": latencies, "pool_max_conns_per_login": f.r.runtime.Config().MaxConns, "request_timeout_seconds": 30})
 			require.Equal(t, operations, completed)
 			require.Zero(t, failed)
-			// Каждый новый объект обязан иметь committed mirror и lawful ledger.
+			// Каждый новый объект обязан иметь committed mirror, lawful ledger и native verdict.
+			var verified int
 			for _, job := range requests {
-				if job.register {
-					ctx, cancel := fullMeasurementContext(f.ctx, "")
-					var mirror, ledger bool
-					err := f.r.runtime.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1 AND parent_account_id=$2),EXISTS(SELECT 1 FROM kaname.access_binding_emitted_tuples WHERE binding_id=$3 AND object=$4)`, job.id, f.scenes[job.scene].Account, f.bindings[job.scene], "vpc_network:"+job.id).Scan(&mirror, &ledger)
-					cancel()
-					require.NoError(t, err)
-					require.True(t, mirror)
-					require.True(t, ledger)
+				if !job.register {
+					continue
 				}
+				ctx, cancel := fullMeasurementContext(f.ctx, "")
+				scene := f.scenes[job.scene]
+				var mirror bool
+				err := f.r.runtime.QueryRow(ctx, `SELECT EXISTS(SELECT FROM ONLY kaname.resource_mirror
+WHERE (object_type,object_id,parent_account_id,parent_project_id)=($1,$2,$3,$4))`,
+					f.dottedType, job.id, scene.Account, scene.Project).Scan(&mirror)
+				require.NoError(t, err)
+				require.True(t, mirror)
+				require.True(t, ledgerHasTuple(t, ctx, f.r.runtime, f.bindings[job.scene], "user:"+f.members[job.scene], "v_get", f.modelType+":"+job.id))
+				f.native(t, ctx, job.scene, job.id, true)
+				f.native(t, ctx, 1-job.scene, job.id, false)
+				cancel()
+				verified++
 			}
-			fullMeasurementLog(t, "throughput_committed_effects", map[string]any{"registered_objects": 8, "mirror_and_ledger_verified": true, "mode": mode.name})
+			require.Equal(t, 8, verified)
+			fullMeasurementLog(t, "throughput_committed_effects", map[string]any{"registered_objects": verified, "mirror_and_ledger_verified": true, "native_verdicts_verified": true, "mode": mode.name})
 		})
 	}
 }
@@ -788,7 +916,7 @@ func TestFullProtocolPublicThroughputMeasurements(t *testing.T) {
 // Общего SQL parser, regex/function allowlist или разрешения по имени CTE нет.
 func fullMeasurementReadonly(sql string) (bool, string) {
 	switch fmt.Sprintf("%x", sha256.Sum256([]byte(sql))) {
-	case "1a24b8cfceb824c559f63e79ffcc715410288d46dde8d36fa2c0e29187395fdb":
+	case "9377ccf26958b737011170e70a73ea485e7fa8cc5ec5928c82d26f01ce3b8b8b":
 		return true, "role projection checkpoint: readonly CTE aggregates"
 	case "119e3ced2574c25f01ae859f8091de69ca09b977e643d41905fe12bff48b77ae":
 		return true, "personmarks: bound user verification marks"
@@ -798,17 +926,17 @@ func fullMeasurementReadonly(sql string) (bool, string) {
 		return true, "native binding subjects page"
 	case "358002ea0acc2694daff4084685a08f59b4ee67b11c5738dccc10f9b329ce0a9":
 		return true, "producer subject existence: closed subject kinds"
-	case "4554cc7fe5a8d3a70a8511afb5dd56df45d4672602840b6f0cc18017b4835429":
+	case "29008f7505746b7219412819a19e012a0ed89cbac143ca139f2ad3a97addbcaf":
 		return true, "native current role row"
-	case "5e83010cd6d2dfb64c9c38a9a5b44cf844a503be615d846d09e01d7e8d6735a5":
+	case "8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0":
 		return true, "iam_group administrative verdict: fixed readonly arms and scope view"
 	case "752feef666740ee449d70d58011ce86650e13f2f68908e612ba1ef396e6b34d8":
 		return true, "role projection preliminary authored policy"
-	case "7b82e64ea9d9babe75d060a453f5c8dfb1daa7005c15f7da4829a20a163d7e52":
+	case "ea81c05019b330729945262033be69dfbe20f249a8e1762b0c3b8462bd3da327":
 		return true, "native current access binding row"
 	case "85d03afb155ad226937641aea7a740cfbe195fcc7c22e2c57e6360ffb55c195b":
 		return true, "native ledger holder keyset page"
-	case "8ab7a98b51f8e04ca35a625ae79b6bbfa94119931a56d41e6033d9983824eb12":
+	case "30ba37f3757bb017644cc8d06bbacedba1587f7ce4298f26022345ca4b946d5a":
 		return true, "iam_group current object projection"
 	case "f35649f3138e302afdace76ace9e192087a953374f6e25ea929e3a759111ff89":
 		return true, "actor existence: users/service_accounts"
@@ -819,8 +947,8 @@ func fullMeasurementReadonly(sql string) (bool, string) {
 
 func fullMeasurementApprovedBuiltinSQL(sql string) bool {
 	switch fmt.Sprintf("%x", sha256.Sum256([]byte(sql))) {
-	case "5e83010cd6d2dfb64c9c38a9a5b44cf844a503be615d846d09e01d7e8d6735a5",
-		"8ab7a98b51f8e04ca35a625ae79b6bbfa94119931a56d41e6033d9983824eb12":
+	case "8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0",
+		"30ba37f3757bb017644cc8d06bbacedba1587f7ce4298f26022345ca4b946d5a":
 		return true
 	default:
 		return false
@@ -872,13 +1000,37 @@ func fullMeasurementProjectionBuiltinResolution(ctx context.Context, conn *pgx.C
 	return safe, err
 }
 
+// The approved verdict also calls this one schema-qualified definer. Verify
+// its live identity and reviewed implementation on the backend used for EXPLAIN.
+func fullMeasurementFreshnessFunctionResolution(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	var source string
+	err := conn.QueryRow(ctx, `SELECT p.prosrc
+	  FROM pg_catalog.pg_proc p
+	  JOIN pg_catalog.pg_language l ON l.oid=p.prolang AND l.lanname='plpgsql'
+	  JOIN pg_catalog.pg_class owner ON owner.oid='kaname.authority_writer_protocol'::pg_catalog.regclass
+	 WHERE p.oid=pg_catalog.to_regprocedure('kaname.authority_access_label_fact_fresh_v1(pg_catalog.text,pg_catalog.text,pg_catalog.text,pg_catalog.text)')
+	   AND p.proowner=owner.relowner AND p.prosecdef AND p.provolatile='s'
+	   AND p.prokind='f' AND p.prorettype='pg_catalog.bool'::pg_catalog.regtype
+	   AND NOT (p.proretset OR p.proisstrict OR p.proleakproof)
+	   AND p.proparallel='u' AND p.pronargdefaults=0 AND p.provariadic=0
+	   AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']::pg_catalog.text[]`).Scan(&source)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	const approvedBody = "e4c33360da2487a704be03f777a47346cca2cf1b8f10ba067da7da71109d1ea1"
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(source))) == approvedBody, nil
+}
+
 func TestFullMeasurementReadonlyBoundary(t *testing.T) {
-	ownerSQL := "SELECT o.id, ARRAY_REMOVE(ARRAY[COALESCE(o.account_id, '')], ''), '', '', o.labels FROM kaname.groups o WHERE o.id = $1"
+	ownerSQL := "SELECT o.id, ARRAY_REMOVE(ARRAY[COALESCE(o.account_id, '')], ''), '', '', o.labels, o.access_labels FROM kaname.groups o WHERE o.id = $1"
 	require.True(t, fullMeasurementApprovedBuiltinSQL(ownerSQL))
 	// Фиксированные bytes всех двенадцати actual templates; ожидаемый hash
 	// независим от вычисления в gate. Никакого чтения evidence с runtime-диска.
 	positives := []struct{ hash, sql string }{
-		{"1a24b8cfceb824c559f63e79ffcc715410288d46dde8d36fa2c0e29187395fdb", `
+		{"9377ccf26958b737011170e70a73ea485e7fa8cc5ec5928c82d26f01ce3b8b8b", `
 WITH module_rows AS (SELECT module,live FROM kaname.catalog_module WHERE module=ANY($2::text[]) LIMIT $3),
  resource_rows AS (SELECT * FROM kaname.catalog_resource WHERE module=ANY($2::text[]) LIMIT $3),
  verb_rows AS (SELECT * FROM kaname.catalog_verb WHERE module=ANY($2::text[]) LIMIT $3),
@@ -903,8 +1055,8 @@ jsonb_build_object(
  'Retired',jsonb_build_object('Modules',coalesce((SELECT jsonb_agg(module) FROM module_rows WHERE NOT live),'[]'),
  'Resources',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'ObjectType',object_type,'SupersededBy',coalesce(superseded_by,''),'ChildRegistration',child_registration)) FROM resource_rows WHERE NOT live),'[]'),
  'Verbs',coalesce((SELECT jsonb_agg(jsonb_build_object('Module',module,'Resource',resource,'Verb',verb,'PerObject',per_object,'ContainerParent',coalesce(container_parent,''),'ContainerRelation',coalesce(container_relation,''))) FROM verb_rows WHERE NOT live),'[]'))),
-coalesce((SELECT jsonb_agg(jsonb_build_object('RuleFP',rule_fp,'Arm',CASE arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 ELSE 0 END,'ObjectTypes',object_types,'ResourceNames',resource_names,'MatchLabels',match_labels,'Grants',verbs_by_type,'CreatedBySubject',created_by_subject,
- 'Container',CASE WHEN container_type IS NULL THEN NULL ELSE jsonb_build_object('Type',container_type,'Arm',CASE container_arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 ELSE 0 END,'ResourceNames',container_resource_names,'MatchLabels',container_match_labels) END)) FROM selector_rows),'[]'),
+coalesce((SELECT jsonb_agg(jsonb_build_object('RuleFP',rule_fp,'Arm',CASE arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 WHEN 'access_labels' THEN 3 WHEN 'anchor' THEN 0 ELSE -1 END,'ObjectTypes',object_types,'ResourceNames',resource_names,'MatchLabels',match_labels,'MatchAccessLabels',match_access_labels,'Grants',verbs_by_type,'CreatedBySubject',created_by_subject,
+ 'Container',CASE WHEN container_type IS NULL THEN NULL ELSE jsonb_build_object('Type',container_type,'Arm',CASE container_arm WHEN 'names' THEN 1 WHEN 'labels' THEN 2 WHEN 'access_labels' THEN 3 WHEN 'anchor' THEN 0 ELSE -1 END,'ResourceNames',container_resource_names,'MatchLabels',container_match_labels,'MatchAccessLabels',container_match_access_labels) END)) FROM selector_rows),'[]'),
 coalesce((SELECT jsonb_agg(jsonb_build_object('ObjectType',object_type,'Verb',verb)) FROM role_verbs),'[]'),
 coalesce((SELECT jsonb_agg(c) FROM (
  SELECT jsonb_build_object('RuleFP',rule_fp,'Kind','create_binding','BoundRoleID','') AS c FROM create_rows
@@ -933,8 +1085,8 @@ FROM kaname.roles r WHERE r.id=$1 AND r.live`},
 		  LIMIT 1`},
 		{"33f5c09ef262763d9dcfe33dfca620bb7e2adf2b1bc8236eaa84bae13df2d3ec", `SELECT subject_type,subject_id FROM kaname.access_binding_subjects WHERE binding_id=$1 ORDER BY subject_type,subject_id LIMIT 33`},
 		{"358002ea0acc2694daff4084685a08f59b4ee67b11c5738dccc10f9b329ce0a9", `SELECT CASE $1 WHEN 'user' THEN EXISTS(SELECT 1 FROM kaname.users WHERE id=$2) WHEN 'service_account' THEN EXISTS(SELECT 1 FROM kaname.service_accounts WHERE id=$2) WHEN 'group' THEN EXISTS(SELECT 1 FROM kaname.groups WHERE id=$2) WHEN 'system_class' THEN $2 IN ('anonymous','authenticated') ELSE false END`},
-		{"4554cc7fe5a8d3a70a8511afb5dd56df45d4672602840b6f0cc18017b4835429", `SELECT id, cluster_id, account_id, project_id, name, description, permissions, rules, is_system, owner_module, created_at, updated_at, labels,live FROM kaname.roles WHERE id=$1`},
-		{"5e83010cd6d2dfb64c9c38a9a5b44cf844a503be615d846d09e01d7e8d6735a5", `
+		{"29008f7505746b7219412819a19e012a0ed89cbac143ca139f2ad3a97addbcaf", `SELECT id, cluster_id, account_id, project_id, name, description, permissions, rules, is_system, owner_module, created_at, updated_at, labels, access_labels,live FROM kaname.roles WHERE id=$1`},
+		{"8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0", `
 WITH RECURSIVE
 -- scope — ОБЛАСТИ, на которые может быть сделана действующая выдача: сам объект
 -- и вся его цепь предков.
@@ -1221,6 +1373,10 @@ SELECT src.cond_name, src.cond_params, src.arm, src.object_type, src.object_id, 
           OR (rs.arm = 'names'  AND $3::text = ANY (rs.resource_names))
           OR (rs.arm = 'labels' AND m.labels IS NOT NULL
                                 AND m.labels @> rs.match_labels)
+          OR (rs.arm = 'access_labels' AND m.access_labels IS NOT NULL
+                                AND jsonb_typeof(rs.match_access_labels) = 'object'
+                                AND rs.match_access_labels <> '{}'::jsonb
+                                AND m.access_labels @> rs.match_access_labels)
          )
      AND NULLIF(NOT rs.created_by_subject OR (bs.subject_type = 'service_account' AND EXISTS (
              SELECT 1
@@ -1251,7 +1407,7 @@ SELECT src.cond_name, src.cond_params, src.arm, src.object_type, src.object_id, 
     -- выдач, у которой дублирования нет — все её строки безусловны и
     -- неразличимы, поэтому читателю довольно первой.
     SELECT DISTINCT f.condition_name AS cond_name, f.condition_params AS cond_params,
-           ''::text AS arm, f.object_type, f.object_id, f.relation, f.subject
+           CASE WHEN kaname.authority_access_label_fact_fresh_v1(f.object_type,f.object_id,f.relation,f.subject) IS TRUE THEN ''::text ELSE '__access_label_pending_v1'::text END AS arm, f.object_type, f.object_id, f.relation, f.subject
       FROM kaname.relation_fact f
       JOIN speaker sp ON sp.subject = f.subject
       JOIN scope_distinct sc ON sc.s_type = f.object_type AND sc.s_id = f.object_id
@@ -1268,9 +1424,9 @@ WHERE (src.object_type COLLATE "C",src.object_id COLLATE "C",src.relation COLLAT
 ORDER BY src.object_type COLLATE "C",src.object_id COLLATE "C",src.relation COLLATE "C",src.subject COLLATE "C",src.cond_name COLLATE "C",src.cond_params::text COLLATE "C"
 LIMIT $8::int`},
 		{"752feef666740ee449d70d58011ce86650e13f2f68908e612ba1ef396e6b34d8", `SELECT permissions,rules,is_system,coalesce(owner_module,'') FROM kaname.roles WHERE id=$1 AND live`},
-		{"7b82e64ea9d9babe75d060a453f5c8dfb1daa7005c15f7da4829a20a163d7e52", `SELECT id, subject_type, subject_id, COALESCE(role_id, '') AS role_id, resource_type, resource_id, status, expires_at, granted_by_user_id, revoked_at, revoked_by_user_id, created_at, scope, deletion_protection, labels, target, granted_relation, is_system, COALESCE(revocation_reason, '') AS revocation_reason, COALESCE(delegation_id, '') AS delegation_id FROM kaname.access_bindings WHERE id=$1`},
+		{"ea81c05019b330729945262033be69dfbe20f249a8e1762b0c3b8462bd3da327", `SELECT id, subject_type, subject_id, COALESCE(role_id, '') AS role_id, resource_type, resource_id, status, expires_at, granted_by_user_id, revoked_at, revoked_by_user_id, created_at, scope, deletion_protection, labels, target, granted_relation, is_system, COALESCE(revocation_reason, '') AS revocation_reason, COALESCE(delegation_id, '') AS delegation_id, access_labels FROM kaname.access_bindings WHERE id=$1`},
 		{"85d03afb155ad226937641aea7a740cfbe195fcc7c22e2c57e6360ffb55c195b", `SELECT binding_id,member_object_type,member_object_id FROM kaname.access_binding_emitted_tuples WHERE fga_user=$1 AND relation=$2 AND object=$3 AND (binding_id COLLATE "C",member_object_type COLLATE "C",member_object_id COLLATE "C")>($4::text COLLATE "C",$5::text COLLATE "C",$6::text COLLATE "C") ORDER BY binding_id COLLATE "C",member_object_type COLLATE "C",member_object_id COLLATE "C" LIMIT 256`},
-		{"8ab7a98b51f8e04ca35a625ae79b6bbfa94119931a56d41e6033d9983824eb12", `SELECT o.id, ARRAY_REMOVE(ARRAY[COALESCE(o.account_id, '')], ''), '', '', o.labels FROM kaname.groups o WHERE o.id = $1`},
+		{"30ba37f3757bb017644cc8d06bbacedba1587f7ce4298f26022345ca4b946d5a", `SELECT o.id, ARRAY_REMOVE(ARRAY[COALESCE(o.account_id, '')], ''), '', '', o.labels, o.access_labels FROM kaname.groups o WHERE o.id = $1`},
 		{"f35649f3138e302afdace76ace9e192087a953374f6e25ea929e3a759111ff89", `SELECT CASE $1 WHEN 'user' THEN EXISTS(SELECT 1 FROM kaname.users WHERE id=$2) WHEN 'service_account' THEN EXISTS(SELECT 1 FROM kaname.service_accounts WHERE id=$2) ELSE false END`},
 	}
 	require.Len(t, positives, 12)
@@ -1359,7 +1515,8 @@ func fullMeasurementCheck(t *testing.T, r protocolRig, trace *fullMeasurementTra
 	var explained, gaps int
 	for index, q := range captured {
 		require.Equal(t, conn.PgConn().PID(), q.PID)
-		fullMeasurementLog(t, "checker_actual_sql", map[string]any{"label": label, "index": index, "sql_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(q.SQL))), "query": q})
+		queryHash := fmt.Sprintf("%x", sha256.Sum256([]byte(q.SQL)))
+		fullMeasurementLog(t, "checker_actual_sql", map[string]any{"label": label, "index": index, "sql_sha256": queryHash, "query": q})
 		ok, reason := fullMeasurementReadonly(q.SQL)
 		if ok {
 			resolutionCtx := context.WithValue(ctx, fullMeasurementLabel{}, label+"_builtin_resolution")
@@ -1370,13 +1527,22 @@ func fullMeasurementCheck(t *testing.T, r protocolRig, trace *fullMeasurementTra
 				reason = "unproven pg_catalog resolution or visible user overload"
 			}
 		}
-		if ok && fmt.Sprintf("%x", sha256.Sum256([]byte(q.SQL))) == "1a24b8cfceb824c559f63e79ffcc715410288d46dde8d36fa2c0e29187395fdb" {
+		if ok && queryHash == "9377ccf26958b737011170e70a73ea485e7fa8cc5ec5928c82d26f01ce3b8b8b" {
 			resolutionCtx := context.WithValue(ctx, fullMeasurementLabel{}, label+"_builtin_resolution")
 			var resolutionErr error
 			ok, resolutionErr = fullMeasurementProjectionBuiltinResolution(resolutionCtx, conn)
 			require.NoError(t, resolutionErr)
 			if !ok {
 				reason = "unproven pg_catalog aggregate identity or visible user overload"
+			}
+		}
+		if ok && queryHash == "8898e47bdcdae82f9fd1e9ced71381907e844ac236292253b7e50f62e4c8c6e0" {
+			resolutionCtx := context.WithValue(ctx, fullMeasurementLabel{}, label+"_freshness_resolution")
+			var resolutionErr error
+			ok, resolutionErr = fullMeasurementFreshnessFunctionResolution(resolutionCtx, conn)
+			require.NoError(t, resolutionErr)
+			if !ok {
+				reason = "unproven access label freshness function"
 			}
 		}
 		if !ok {

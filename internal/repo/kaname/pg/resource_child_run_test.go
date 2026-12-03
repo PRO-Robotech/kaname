@@ -19,7 +19,7 @@ import (
 )
 
 func TestUserChildRunnerRequiresSameHumanAndFullBeforeAcquire(t *testing.T) {
-	principal := operations.Principal{Type: "user", ID: "usr-child"}
+	principal := operations.Principal{Type: "user", ID: "usr-child-----------"}
 	ctx := operations.WithPrincipal(t.Context(), principal)
 	input := kaname.UserChildRegistrationInput{ResourceType: "childstage.child", ResourceID: "parent/candidate"}
 	// Нулевой pool нельзя Acquire: отсутствие FULL должно остановить попытку раньше.
@@ -29,7 +29,7 @@ func TestUserChildRunnerRequiresSameHumanAndFullBeforeAcquire(t *testing.T) {
 	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
 	require.ErrorIs(t, err, iamerr.ErrUnavailable)
 
-	other := operations.Principal{Type: "user", ID: "usr-other"}
+	other := operations.Principal{Type: "user", ID: "usr-other-----------"}
 	version, err = runner.RunUserChildRegistration(ctx, input, other)
 	require.True(t, version.IsZero())
 	require.ErrorIs(t, err, domain.ErrUserChildRegistrationRefused)

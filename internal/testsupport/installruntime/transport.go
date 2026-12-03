@@ -236,6 +236,18 @@ func (w *Wire) JSON(ctx context.Context, method, path, bearer string, in, out an
 	return code, nil
 }
 
+// JSONWithTimeout applies a bounded timeout to one request using the same TLS client transport.
+func (w *Wire) JSONWithTimeout(ctx context.Context, timeout time.Duration, method, path, bearer string, in, out any) (int, error) {
+	if timeout <= 0 {
+		return 0, errors.New("native JSON request requires a positive timeout")
+	}
+	wire := *w
+	client := *w.http
+	client.Timeout = timeout
+	wire.http = &client
+	return wire.JSON(ctx, method, path, bearer, in, out)
+}
+
 func (w *Wire) Gateway(address string) (*grpc.ClientConn, error) {
 	if address != w.InternalGatewayAddress() {
 		return nil, errors.New("gateway fixture must target the selected native loopback listener")
@@ -250,20 +262,31 @@ type Operation struct {
 	ID    string `json:"id"`
 	Done  bool   `json:"done"`
 	Error *struct {
-		Code int `json:"code"`
+		Code    int    `json:"code"`
+		Message string `json:"message"`
 	} `json:"error"`
 	Response json.RawMessage `json:"response"`
 	Metadata json.RawMessage `json:"metadata"`
+}
+
+type terminalOperationError struct {
+	code   int
+	polled bool
+}
+
+func (e *terminalOperationError) Error() string {
+	return fmt.Sprintf("normal Operation completed with code %d", e.code)
 }
 
 func (w *Wire) AwaitOperation(ctx context.Context, bearer string, op Operation) (Operation, error) {
 	if op.ID == "" {
 		return op, errors.New("normal API did not return an Operation ID")
 	}
+	polled := false
 	for {
 		if op.Done {
 			if op.Error != nil {
-				return op, fmt.Errorf("normal Operation completed with code %d", op.Error.Code)
+				return op, &terminalOperationError{code: op.Error.Code, polled: polled}
 			}
 			if len(op.Response) == 0 {
 				return op, errors.New("normal Operation completed without a response")
@@ -286,6 +309,7 @@ func (w *Wire) AwaitOperation(ctx context.Context, bearer string, op Operation) 
 			return op, errors.New("normal Operation poll rejected or changed identity")
 		}
 		op = next
+		polled = true
 	}
 }
 

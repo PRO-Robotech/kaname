@@ -284,8 +284,8 @@ func TestRegisterResource_B15_InvalidLabelsRejected(t *testing.T) {
 	require.Equal(t, before, p.totalRows(t, ctx), "no outbox row on validation failure — at all")
 }
 
-// Зеркало несёт ТОЛЬКО метки и родительскую область арендатора (без инфраструктурных
-// полей); устаревшая строка сохраняется (висячая допустима) — чтение не паникует.
+// Зеркало хранит обе карты меток, родительскую область и версию источника.
+// Устаревшая строка сохраняется (висячая допустима) и остаётся доступной для чтения.
 func TestRegisterResource_B16_MirrorShapeAndDanglingSurvives(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test (requires Docker)")
@@ -298,15 +298,20 @@ func TestRegisterResource_B16_MirrorShapeAndDanglingSurvives(t *testing.T) {
 		Labels: map[string]string{"env": "dev"}, ParentProjectId: p.scene.Project, ParentAccountId: p.scene.Account,
 	}))
 
-	// Набор столбцов точно равен проекции арендатора (без инфраструктурных столбцов).
 	cols := p.columns(t, ctx)
 	require.ElementsMatch(t,
-		[]string{"object_type", "object_id", "parent_project_id", "parent_account_id", "labels", "source_version", "updated_at"},
-		cols, "resource_mirror exposes only tenant-facing labels + parent-scope + monotonic source_version (β-16, β-hardening)")
+		[]string{"object_type", "object_id", "parent_project_id", "parent_account_id", "labels", "access_labels", "source_version", "updated_at"},
+		cols, "resource_mirror has the exact projection shape (β-16, β-hardening)")
 
 	// Устаревшая строка без Unregister сохраняется: повторное чтение допустимо.
-	prj, _, _ := p.readMirror(t, ctx, "compute.instance", "inst-orphan")
+	prj, _, labels := p.readMirror(t, ctx, "compute.instance", "inst-orphan")
 	require.Equal(t, p.scene.Project, prj)
+	require.Equal(t, map[string]string{"env": "dev"}, labels)
+	var accessLabelsEmpty bool
+	require.NoError(t, p.pool.QueryRow(ctx,
+		`SELECT access_labels = '{}'::jsonb FROM kaname.resource_mirror WHERE object_type = $1 AND object_id = $2`,
+		"compute.instance", "inst-orphan").Scan(&accessLabelsEmpty))
+	require.True(t, accessLabelsEmpty, "ordinary registration leaves protected labels empty")
 }
 
 // ── Вспомогательные функции ───────────────────────────────────────────────

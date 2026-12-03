@@ -50,7 +50,7 @@ func ridNativeSequentialAxisRepeat(t *testing.T) {
 	}
 }
 func ridNativeSequentialAxisRepeatMode(t *testing.T, mode string) {
-	f := newInstallationNativeWorld(t)
+	f := newRID02NativeWorld(t)
 	accounts := []string{f.tenantID}
 	if mode == "S2" {
 		accounts = f.createRID02Accounts(t)

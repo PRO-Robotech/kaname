@@ -195,6 +195,8 @@ type lmContainment struct {
 	NamingRoutines     []string
 	ApprovedInviteLock int
 	InviteLockDefects  []string
+	ApprovedCustody    map[string]uint32
+	CustodyDefects     []string
 	Publications       []string
 }
 
@@ -227,6 +229,7 @@ func (c lmContainment) Findings() []string {
 	if c.ApprovedInviteLock != 1 {
 		out = append(out, fmt.Sprintf("объявленный invite preflight найден и допущен %d раз, требуется ровно один", c.ApprovedInviteLock))
 	}
+	add(c.CustodyDefects, "объявленная подпрограмма хранения не прошла точную проверку: %s")
 	add(c.NamingRoutines, "подпрограмма %s называет таблицу секрета — её исполняет тот, кто её зовёт, мимо писателя")
 	add(c.Publications, "публикация %q отдаёт таблицу секрета подписчику логической репликации")
 	sort.Strings(out)
@@ -246,12 +249,14 @@ func (c lmContainment) Census() string {
 		"строк статистики таблицы секрета %d, выборок с меткой %d; триггеров: пользовательских %d, ссылочной целостности %d; "+
 		"правил %d; политик %d; ограничений объявленных %d из %d, чужих %d; доменных колонок %d; зависимых от колонки материала "+
 		"сверх законного %d; использующих тип строки %d; подпрограмм прочитано %d (грамматикой SQL %d, без грамматики %d), "+
-		"называющих таблицу %d; публикаций %d; точных invite preflight %d, нарушений его замыкания %d",
+		"называющих таблицу %d; публикаций %d; точных invite preflight %d, нарушений его замыкания %d; "+
+		"объявленных подпрограмм хранения допущено %d из %d, нарушений %d",
 		strings.Join(kinds, " "), len(c.Unpopulated), c.ScannedColumns, len(c.Hits),
 		c.StatRows, len(c.StatHits), len(c.UserTriggers), c.InternalTriggers,
 		len(c.Rules), len(c.Policies), c.DeclaredSeen, len(lmDeclaredConstraints), len(c.ForeignConstraints),
 		len(c.DomainColumns), len(c.ColumnDependents), len(c.RowtypeDependents),
-		c.RoutinesRead, c.RoutinesSQL, c.RoutinesRead-c.RoutinesSQL, len(c.NamingRoutines), len(c.Publications), c.ApprovedInviteLock, len(c.InviteLockDefects))
+		c.RoutinesRead, c.RoutinesSQL, c.RoutinesRead-c.RoutinesSQL, len(c.NamingRoutines), len(c.Publications), c.ApprovedInviteLock, len(c.InviteLockDefects),
+		len(c.ApprovedCustody), len(lmCustodyPins), len(c.CustodyDefects))
 }
 
 // lmRequireCensus — премисы: каждое правило читало каталог. Без них «нарушений
@@ -450,6 +455,9 @@ func lmScanContainment(t *testing.T, pool *pgxpool.Pool, needle string) lmContai
 	// языке, чья грамматика распознавателю неизвестна, судится без неё.
 	approvedOID, defects := lmInviteLockApproval(t, pool)
 	c.InviteLockDefects = defects
+	custodyOIDs, defects := lmCustodyApprovals(t, pool)
+	c.CustodyDefects = defects
+	c.ApprovedCustody = make(map[string]uint32, len(custodyOIDs))
 	prows, err := pool.Query(ctx, `
 		SELECT p.oid, p.oid::regprocedure::text, l.lanname::text,
 		       coalesce(p.prosrc, ''), coalesce(pg_get_function_sqlbody(p.oid), '')
@@ -469,15 +477,24 @@ func lmScanContainment(t *testing.T, pool *pgxpool.Pool, needle string) lmContai
 			c.RoutinesSQL++
 		}
 		if names || check.SQLNamesRelation(body, lmSecretTable) {
-			if oid == approvedOID {
+			signature, custody := custodyOIDs[oid]
+			switch {
+			case oid == approvedOID:
 				c.ApprovedInviteLock++
-			} else {
+			case custody:
+				c.ApprovedCustody[signature] = oid
+			default:
 				c.NamingRoutines = append(c.NamingRoutines, name)
 			}
 		}
 	}
 	require.NoError(t, prows.Err())
 	prows.Close()
+	for _, signature := range custodyOIDs {
+		if _, seen := c.ApprovedCustody[signature]; !seen {
+			c.CustodyDefects = append(c.CustodyDefects, signature+": перепись не нашла упоминания таблицы секрета по допущенному OID")
+		}
+	}
 
 	c.Publications = lmQueryStrings(t, pool, `
 		SELECT DISTINCT pubname::text FROM pg_publication_tables
@@ -508,8 +525,7 @@ func lmWriteSentinel(t *testing.T, pool *pgxpool.Pool, tag string) {
 //     способа, а не строку;
 //  2. механизм на таблице секрета нужен по существу → предмет требует РЕШЕНИЯ:
 //     доказать инъекцией в этом файле, что он материала не читает и не уносит,
-//     после чего правило сужается к конкретному имени — приёмкой, а не
-//     комментарием;
+//     после чего допуск закрепляет точную сигнатуру, тело и права;
 //  3. копия нужна другому месту по существу (например, проверяющему П2) →
 //     её место — не таблица, а память процесса на время проверки.
 func TestLoginVerifierStaysInsideTheSchema(t *testing.T) {
@@ -519,6 +535,7 @@ func TestLoginVerifierStaysInsideTheSchema(t *testing.T) {
 	c := lmScanContainment(t, pool, lmSentinel)
 	t.Log(c.Census())
 	lmRequireCensus(t, c)
+	lmRequireCustodyOIDs(t, pool, c)
 	for _, f := range c.Findings() {
 		t.Error(f)
 	}
@@ -917,7 +934,7 @@ func TestLoginVerifierContainmentGateInjection(t *testing.T) {
 	}
 }
 
-// Единственное объявленное исключение: приёмка whole-effect §8.3.1. Это
+// Исключение для Invite: приёмка whole-effect §8.3.1. Это
 // точная программа блокировок, не разрешение именовать таблицу по имени функции.
 // Ожидаемые SHA взяты из Up-тел AS $$ миграций 20261114120000,
 // 20261114130000 и 20261115150000, а не из исполняемой базы. Первые три
@@ -928,17 +945,55 @@ func TestLoginVerifierContainmentGateInjection(t *testing.T) {
 // из 20261115150000: прежние проверки strict/compare и compatibility fence.
 const lmInvitePreflight = "kaname.authority_invite_preflight(boolean)"
 
-var lmInviteLockPins = []struct {
+type lmRoutinePin struct {
 	signature, bodySHA, language, volatility, result string
-	publicExecute                                    bool
-}{
-	{lmInvitePreflight, "c5a09c380bcb3cb49dc148d73cf8dd2969d2a37a75703b05db132343837e4c6d", "plpgsql", "v", "void", true},
-	{"kaname.authority_invite_phase_held()", "493d418d468446b3d65e633dde33abc2bb6a4caf7fe93dac326d01a79945e069", "plpgsql", "v", "TABLE(phase text, enforcement text, protocol_version integer, model_id text, catalog_id text, projector_version text)", true},
-	{"kaname.authority_invite_phase_snapshot()", "1b843d8cf476609e0c61f0b392b9ff953a90049374f5f6368f67101423e9aba6", "sql", "s", "TABLE(phase text, enforcement text, protocol_version integer, model_id text, catalog_id text, projector_version text)", true},
-	{"kaname.authority_protocol_attestation()", "130a504f7da2b6780cd4e91a2c7103f9fabe765541f0f2611f900ce679ddd502", "plpgsql", "v", "jsonb", false},
-	{"kaname._authority_protocol_attestation_v1_body()", "2c6a618c91d3b7fff8a5e23734d8d7815d6c38cb9b82adacd2e472202584fc54", "plpgsql", "v", "jsonb", false},
-	{"kaname._authority_protocol_snapshot_v3()", "f994c63975e86be78b2854a4f51aed55e615ad2c380b0f58fc1e0390662fc30a", "plpgsql", "v", "TABLE(proof jsonb, compatibility_shared boolean, compatibility_exclusive boolean, population_oid oid, population_shared boolean, population_row_exclusive boolean, population_extra_shared boolean, population_extra_row_exclusive boolean)", false},
-	{"kaname._authority_compare_legacy_write_allowed_v2()", "03256f78ee7927bdaf33de3e3253638159353d55866f315ab0517f5e3f0ecbcc", "plpgsql", "v", "void", false},
+	securityDefiner, publicExecute                   bool
+}
+
+var lmInviteLockPins = []lmRoutinePin{
+	{lmInvitePreflight, "c5a09c380bcb3cb49dc148d73cf8dd2969d2a37a75703b05db132343837e4c6d", "plpgsql", "v", "void", true, true},
+	{"kaname.authority_invite_phase_held()", "493d418d468446b3d65e633dde33abc2bb6a4caf7fe93dac326d01a79945e069", "plpgsql", "v", "TABLE(phase text, enforcement text, protocol_version integer, model_id text, catalog_id text, projector_version text)", true, true},
+	{"kaname.authority_invite_phase_snapshot()", "1b843d8cf476609e0c61f0b392b9ff953a90049374f5f6368f67101423e9aba6", "sql", "s", "TABLE(phase text, enforcement text, protocol_version integer, model_id text, catalog_id text, projector_version text)", true, true},
+	{"kaname.authority_protocol_attestation()", "130a504f7da2b6780cd4e91a2c7103f9fabe765541f0f2611f900ce679ddd502", "plpgsql", "v", "jsonb", true, false},
+	{"kaname._authority_protocol_attestation_v1_body()", "2c6a618c91d3b7fff8a5e23734d8d7815d6c38cb9b82adacd2e472202584fc54", "plpgsql", "v", "jsonb", true, false},
+	{"kaname._authority_protocol_snapshot_v3()", "f994c63975e86be78b2854a4f51aed55e615ad2c380b0f58fc1e0390662fc30a", "plpgsql", "v", "TABLE(proof jsonb, compatibility_shared boolean, compatibility_exclusive boolean, population_oid oid, population_shared boolean, population_row_exclusive boolean, population_extra_shared boolean, population_extra_row_exclusive boolean)", true, false},
+	{"kaname._authority_compare_legacy_write_allowed_v2()", "03256f78ee7927bdaf33de3e3253638159353d55866f315ab0517f5e3f0ecbcc", "plpgsql", "v", "void", true, false},
+}
+
+// Имена аргументов заданы для скалярных ABI новых подпрограмм. Для замыкания
+// Invite сохраняется проверка точной сигнатуры и существующего типа результата.
+func lmPinnedRoutineOID(t *testing.T, pool *pgxpool.Pool, pin lmRoutinePin, arguments []string) (uint32, string) {
+	t.Helper()
+	var oid uint32
+	var src string
+	var metadata bool
+	err := pool.QueryRow(context.Background(), `
+			SELECT p.oid, p.prosrc,
+			       coalesce(p.proowner = (SELECT relowner FROM pg_class WHERE oid='kaname.user_login_methods'::regclass)
+			       AND p.prokind='f' AND p.prosecdef=$6 AND NOT p.proleakproof AND NOT p.proisstrict
+			       AND p.proparallel='u' AND p.pronargdefaults=0 AND p.provariadic=0
+			       AND l.lanname=$3 AND p.provolatile::text=$4 AND pg_get_function_result(p.oid)=$5
+			       AND ($7::text[] IS NULL OR
+			            (coalesce(p.proargnames,ARRAY[]::text[])=$7 AND p.proargmodes IS NULL
+			             AND p.proallargtypes IS NULL AND NOT p.proretset))
+			       AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']::text[]
+			       AND coalesce(pg_get_function_sqlbody(p.oid),'')=''
+			       AND (SELECT count(*)=CASE WHEN $2::boolean THEN 2 ELSE 1 END
+			            AND bool_and(a.grantor=p.proowner AND a.privilege_type='EXECUTE'
+			                         AND NOT a.is_grantable
+			                         AND (a.grantee=p.proowner OR ($2::boolean AND a.grantee=0)))
+			              FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a),false)
+			  FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
+			 WHERE p.oid=to_regprocedure($1)`, pin.signature, pin.publicExecute, pin.language,
+		pin.volatility, pin.result, pin.securityDefiner, arguments).Scan(&oid, &src, &metadata)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, pin.signature + ": нет точной сигнатуры"
+	}
+	require.NoError(t, err, "перепись объявления %s", pin.signature)
+	if !metadata || fmt.Sprintf("%x", sha256.Sum256([]byte(src))) != pin.bodySHA {
+		return 0, pin.signature + ": тело, владелец, ABI, атрибуты или ACL не совпали"
+	}
+	return oid, ""
 }
 
 // lmInviteLockApproval возвращает OID только при полном замыкании. Похожее имя,
@@ -948,31 +1003,9 @@ func lmInviteLockApproval(t *testing.T, pool *pgxpool.Pool) (uint32, []string) {
 	var approved uint32
 	var defects []string
 	for _, pin := range lmInviteLockPins {
-		var oid uint32
-		var src string
-		var metadata bool
-		err := pool.QueryRow(context.Background(), `
-			SELECT p.oid, p.prosrc,
-			       coalesce(p.proowner = (SELECT relowner FROM pg_class WHERE oid='kaname.user_login_methods'::regclass)
-			       AND p.prokind='f' AND p.prosecdef AND NOT p.proleakproof AND NOT p.proisstrict
-			       AND p.proparallel='u' AND p.pronargdefaults=0 AND p.provariadic=0
-			       AND l.lanname=$3 AND p.provolatile::text=$4 AND pg_get_function_result(p.oid)=$5
-			       AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']::text[]
-			       AND coalesce(pg_get_function_sqlbody(p.oid),'')=''
-			       AND (SELECT count(*)=CASE WHEN $2::boolean THEN 2 ELSE 1 END
-			            AND bool_and(a.grantor=p.proowner AND a.privilege_type='EXECUTE'
-			                         AND NOT a.is_grantable
-			                         AND (a.grantee=p.proowner OR ($2::boolean AND a.grantee=0)))
-			              FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a),false)
-			  FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
-			 WHERE p.oid=to_regprocedure($1)`, pin.signature, pin.publicExecute, pin.language, pin.volatility, pin.result).Scan(&oid, &src, &metadata)
-		if errors.Is(err, pgx.ErrNoRows) {
-			defects = append(defects, pin.signature+": нет точной сигнатуры")
-			continue
-		}
-		require.NoError(t, err, "перепись объявления %s", pin.signature)
-		if !metadata || fmt.Sprintf("%x", sha256.Sum256([]byte(src))) != pin.bodySHA {
-			defects = append(defects, pin.signature+": тело, владелец, ABI, атрибуты или ACL не совпали")
+		oid, defect := lmPinnedRoutineOID(t, pool, pin, nil)
+		if defect != "" {
+			defects = append(defects, defect)
 		}
 		if pin.signature == lmInvitePreflight {
 			approved = oid
@@ -988,7 +1021,7 @@ func lmRequireApprovedContainment(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	c := lmScanContainment(t, pool, lmSentinel)
 	lmRequireCensus(t, c)
-	require.Equal(t, 1, c.ApprovedInviteLock, "допущена ровно одна точная программа")
+	require.Equal(t, 1, c.ApprovedInviteLock, "допущен ровно один точный invite preflight")
 	require.Empty(t, c.Findings(), c.Census())
 }
 

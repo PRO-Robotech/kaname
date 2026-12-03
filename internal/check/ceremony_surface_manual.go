@@ -58,7 +58,7 @@ type manualRef struct {
 
 // notePathNode — чтения пути и места-кандидаты; судятся после сбора, когда
 // индекс записей переменных полон.
-func (a *surfaceFlow) notePathNode(sp *surfaceSrcPkg, fk fkey, n ast.Node) {
+func (a *surfaceCollector) notePathNode(sp *surfaceSrcPkg, fk fkey, n ast.Node) {
 	switch x := n.(type) {
 	case *ast.SelectorExpr:
 		if isURLPath(sp, x) {
@@ -68,7 +68,12 @@ func (a *surfaceFlow) notePathNode(sp *surfaceSrcPkg, fk fkey, n ast.Node) {
 		if isURLPath(sp, x) {
 			a.pathReads = append(a.pathReads, flowNode{sp, fk, x})
 		}
-		a.pathCands = append(a.pathCands, flowNode{sp, fk, x})
+		if fn := calleeFunc(sp, x); fn != nil && matchesByResult(fn) {
+			a.pathCands = append(a.pathCands, flowNode{sp, fk, x})
+		}
+		if a.callMayCarryPath(sp, x) {
+			a.pathCalls = append(a.pathCalls, flowNode{sp, fk, x})
+		}
 	case *ast.BinaryExpr:
 		switch x.Op {
 		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
@@ -87,13 +92,26 @@ func (a *surfaceFlow) notePathNode(sp *surfaceSrcPkg, fk fkey, n ast.Node) {
 	}
 }
 
+// В неподвижной точке связываются вызовы, чьи аргументы или получатель
+// могут нести путь. Отбор зависит только от проверенных типов пакета.
+func (a *surfaceCollector) callMayCarryPath(sp *surfaceSrcPkg, call *ast.CallExpr) bool {
+	for _, arg := range call.Args {
+		t := a.typeOf(sp, arg)
+		if carrierOf(t) != 0 || isFuncType(t) {
+			return true
+		}
+	}
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	return ok && carrierOf(a.typeOf(sp, sel.X)) != 0
+}
+
 // judgePathCands — решения о маршруте среди кандидатов: сначала неподвижная
 // точка выведения по всему радиусу, затем суд над каждым кандидатом.
 func (a *surfaceFlow) judgePathCands() {
 	d := newPathTaint(a)
 	d.solve()
 	a.pathCarriers = d.carriers()
-	for _, c := range a.pathCands {
+	for c := range a.routeCandidates() {
 		sp, fk := c.pkg, c.fk
 		derived := func(e ast.Expr) bool { return d.of(sp, fk, e)&taintPath != 0 }
 		var form string
@@ -111,10 +129,6 @@ func (a *surfaceFlow) judgePathCands() {
 				form = "выбор из карты по пути"
 			}
 		case *ast.CallExpr:
-			fn := calleeFunc(sp, x)
-			if fn == nil || !matchesByResult(fn) {
-				break
-			}
 			hit := false
 			for _, arg := range x.Args {
 				hit = hit || derived(arg)
@@ -125,7 +139,7 @@ func (a *surfaceFlow) judgePathCands() {
 				}
 			}
 			if hit {
-				form = "сопоставление пути функцией " + fnName(fn)
+				form = "сопоставление пути функцией " + fnName(calleeFunc(sp, x))
 			}
 		}
 		if form != "" {
@@ -261,24 +275,6 @@ func (d *pathTaint) solve() {
 			}
 		}
 	}
-	var calls []flowNode
-	for _, c := range d.a.pathCands {
-		call, ok := c.node.(*ast.CallExpr)
-		if !ok {
-			continue
-		}
-		carry := false
-		for _, arg := range call.Args {
-			t := d.a.typeOf(c.pkg, arg)
-			carry = carry || carrierOf(t) != 0 || isFuncType(t)
-		}
-		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-			carry = carry || carrierOf(d.a.typeOf(c.pkg, sel.X)) != 0
-		}
-		if carry {
-			calls = append(calls, c)
-		}
-	}
 	for {
 		d.changed = false
 		for _, w := range writes {
@@ -287,8 +283,10 @@ func (d *pathTaint) solve() {
 		for fk, rs := range ix.returns {
 			d.returns(fk, rs)
 		}
-		for _, c := range calls {
-			d.bind(c.pkg, c.fk, c.node.(*ast.CallExpr))
+		for _, facts := range d.a.packages {
+			for _, c := range facts.pathCalls {
+				d.bind(c.pkg, c.fk, c.node.(*ast.CallExpr))
+			}
 		}
 		if !d.changed {
 			return

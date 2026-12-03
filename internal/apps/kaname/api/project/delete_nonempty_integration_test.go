@@ -485,7 +485,7 @@ func TestProjectDelete_PNE_1_17(t *testing.T) {
 	ctx := context.Background()
 	uid, acc, _ := seedUserAccountProject(t, ctx, env.pool, "1-17")
 
-	// Перебор ВСЕХ семи живых видов семейства — из каталога, а не по памяти.
+	// Проверяем каждый живой вид из каталога, включая определения accessLabels.
 	rows, err := env.pool.Query(ctx,
 		`SELECT dotted FROM kaname.catalog_resource WHERE module = 'iam' AND live ORDER BY dotted`)
 	require.NoError(t, err)
@@ -497,7 +497,10 @@ func TestProjectDelete_PNE_1_17(t *testing.T) {
 	}
 	rows.Close()
 	require.NoError(t, rows.Err())
-	require.Len(t, family, 7, "живых видов семейства iam.* в каталоге: %v", family)
+	require.Equal(t, []string{
+		"iam.accessBinding", "iam.accessLabel", "iam.account", "iam.group",
+		"iam.project", "iam.role", "iam.serviceAccount", "iam.user",
+	}, family, "живые виды семейства iam.* в каталоге")
 
 	for i, kind := range family {
 		prj := seedExtraProject(t, ctx, env.pool, acc, fmt.Sprintf("1-17-%d", i))

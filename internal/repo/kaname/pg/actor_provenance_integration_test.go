@@ -79,8 +79,8 @@ func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t 
 	deletedActor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(deletedUser)}
 	reads := []kaname.SemanticReadIntent{}
 	for _, subject := range []domain.Subject{actor, saActor,
-		{Type: domain.SubjectTypeUser, ID: "usr-provenance-absent"},
-		{Type: domain.SubjectTypeServiceAccount, ID: "sva-provenance-absent"},
+		{Type: domain.SubjectTypeUser, ID: "usr-provenance-absen"},
+		{Type: domain.SubjectTypeServiceAccount, ID: "sva-provenance-absen"},
 		{Type: domain.SubjectTypeUser, ID: domain.SubjectID(standalone.ID)}, deletedActor} {
 		reads = append(reads, kaname.SemanticReadIntent{Actor: subject, Native: []kaname.SemanticNativeQuestion{{Relation: publicReadRelation, Object: publicReadObject(id)}}})
 	}
@@ -170,20 +170,22 @@ func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t 
 		t.Helper()
 		_, e := reader.AdmitSourceActor(ctx, subject)
 		require.ErrorIs(t, e, kaname.ErrSourceUnconfirmed)
+		require.ErrorIs(t, e, kaname.ErrSourceActorMissing)
 		page, token, e := reader.ProducerSources(ctx, kaname.CanonicalSourceFilter{Actor: subject, Limit: 1})
 		require.ErrorIs(t, e, kaname.ErrSourceUnconfirmed)
 		require.Equal(t, kaname.ProducerSourcePage{}, page)
 		require.Empty(t, token)
 		out, e := grantsource.CollectSemanticActor(ctx, w, subject)
 		require.ErrorIs(t, e, kaname.ErrSourceUnconfirmed)
+		require.ErrorIs(t, e, kaname.ErrSourceActorMissing)
 		require.Equal(t, grantsource.ActorEffects{}, out)
 		allowed, e := w.SemanticRelationChecker().Check(ctx, string(subject.Type)+":"+string(subject.ID), publicReadRelation, publicReadObject(id))
 		require.NoError(t, e)
 		require.False(t, allowed)
 	}
 	absent(saActor)
-	absent(domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-provenance-absent"})
-	absent(domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-provenance-absent"})
+	absent(domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-provenance-absen"})
+	absent(domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-provenance-absen"})
 	// Положительная коллизия теперь содержит ОБЕ реальные строки, а не phantom SA.
 	_, err = w.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{ID: domain.ServiceAccountID(actor.ID), AccountID: domain.AccountID(scene.Account), Name: "provenance-collision", CreatedBy: actor})
 	require.NoError(t, err)
@@ -241,6 +243,7 @@ func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t 
 	defer next.Rollback(ctx)
 	none, err := grantsource.CollectSemanticActor(ctx, next, actor)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+	require.NotErrorIs(t, err, kaname.ErrSourceActorMissing)
 	require.Equal(t, grantsource.ActorEffects{}, none)
 }
 

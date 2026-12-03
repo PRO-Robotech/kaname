@@ -35,7 +35,10 @@
 // пустом обходе. Предостережение без держателя — то, что здесь уже стояло.
 package migrations
 
-import "strings"
+import (
+	"bytes"
+	"strings"
+)
 
 // Директивы секции мигратора. ЛИТЕРАЛ ЖИВЁТ ЗДЕСЬ И БОЛЬШЕ НИГДЕ: выписанный
 // второй раз, он превращается во второе место об одном предмете — и расходится
@@ -49,9 +52,22 @@ import "strings"
 const (
 	// SectionMarkerStem — общее начало обеих директив секции.
 	SectionMarkerStem = "-- +goose "
+	// SectionUpMarker — начало прямого хода миграции.
+	SectionUpMarker = SectionMarkerStem + "Up"
 	// SectionDownMarker — начало ОБРАТНОГО хода миграции.
 	SectionDownMarker = SectionMarkerStem + "Down"
 )
+
+// migrationSectionBodies splits a migration with both directives on their own
+// lines. It returns the header and each direction without the directive lines.
+func migrationSectionBodies(body []byte) (header, up, down []byte, ok bool) {
+	header, body, ok = bytes.Cut(body, []byte("\n"+SectionUpMarker+"\n"))
+	if !ok {
+		return nil, nil, nil, false
+	}
+	up, down, ok = bytes.Cut(body, []byte("\n"+SectionDownMarker+"\n"))
+	return header, up, down, ok
+}
 
 // MigrationUpText — ПРЯМОЙ ход миграции сырым текстом, без обработки
 // комментариев.

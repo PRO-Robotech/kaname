@@ -76,7 +76,10 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
+	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/manifest/roleexport"
+	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/servicemanifest"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -140,6 +143,8 @@ type sacWorld struct {
 	// rolC — роль создателя (ноль, пока её нет в базе); rolSAA — роль SAA; rolView —
 	// каноническая `view`.
 	rolC, rolSAA, rolView domain.RoleID
+
+	saUpdate *serviceaccountapp.Handler
 
 	sax   *serviceaccountapp.Handler
 	keys  *sakeysapp.Handler
@@ -230,7 +235,7 @@ func (w *sacWorld) buildSACHandlers() {
 	w.sax = serviceaccountapp.NewHandler(
 		serviceaccountapp.NewCreateServiceAccountUseCase(repo, ops).
 			WithRelationStore(door, nil).WithObjectReconciler(w.rec),
-		serviceaccountapp.NewUpdateServiceAccountUseCase(repo, ops).WithObjectReconciler(w.rec, nil),
+		nil,
 		serviceaccountapp.NewDeleteServiceAccountUseCase(repo, ops),
 		serviceaccountapp.NewGetServiceAccountUseCase(repo).WithRelationStore(door),
 		serviceaccountapp.NewListServiceAccountsUseCase(repo).WithRelationStore(door),
@@ -261,6 +266,35 @@ func (w *sacWorld) buildSACHandlers() {
 		roleapp.NewDeleteRoleUseCase(repo, ops),
 		roleapp.NewGetRoleUseCase(repo, src),
 		roleapp.NewListRolesUseCase(repo, src).WithRelationStore(door))
+}
+
+// installSACMetadataUpdate подключает Update к runtime LOGIN и подготовленному
+// Gen1 metadata participant после посева владельцем.
+func (w *sacWorld) installSACMetadataUpdate() {
+	w.t.Helper()
+	// Композиция совпадает с моделью процесса из installATCModel.
+	doc, err := atcProbemodDoc()
+	require.NoError(w.t, err)
+	m, err := manifest.Load(doc)
+	require.NoError(w.t, err)
+	model, report, err := modelcompose.Compose(authzmodel.DSL, []*manifest.Manifest{m})
+	require.NoError(w.t, err)
+	halves, err := kanamepg.NewCatalogRepo(w.pool).ReadCatalogHalves(w.ctx)
+	require.NoError(w.t, err)
+	bundle, err := granteffect.NewBundle(w.ctx, model, halves, granteffect.ProjectorVersion, report.KeyTerms...)
+	require.NoError(w.t, err)
+	require.NoError(w.t, w.repo.PrepareAuthorityBundle(w.ctx, bundle))
+
+	runtime := fbOpenAuthorityLogin(w.t, w.ctx, w.pool, "")
+	repo := kanamepg.New(runtime, nil)
+	handoff, err := repo.LoadAuthorityBundle(w.ctx, model, report.KeyTerms...)
+	require.NoError(w.t, err)
+	require.Equal(w.t, bundle.Identity(), handoff.Identity())
+	writers, err := kanamepg.NewStagedMetadataMutationWriters(w.ctx, repo, handoff)
+	require.NoError(w.t, err)
+	update := serviceaccountapp.NewUpdateServiceAccountUseCase(repo, operations.NewRepo(runtime, "kaname")).
+		WithObjectReconciler(w.rec, nil).WithServiceAccountMetadataWriter(writers)
+	w.saUpdate = serviceaccountapp.NewHandler(nil, update, nil, nil, nil, nil, nil)
 }
 
 // roleByNameOrZero — id системной роли по имени либо ноль, если строки нет.
@@ -336,7 +370,9 @@ func (w *sacWorld) mutate(ctx context.Context, fullMethod string, req proto.Mess
 func requireSACDone(t *testing.T, o sacOp, why string) {
 	t.Helper()
 	require.NoErrorf(t, o.syncErr, "%s: синхронный отказ", why)
-	require.Nilf(t, o.opErr, "%s: операция завершилась ошибкой", why)
+	if o.opErr != nil {
+		t.Fatalf("%s: операция завершилась с кодом %s", why, o.opErr.Code())
+	}
 }
 
 // requireSACDenied — синхронный `PERMISSION_DENIED` `permission denied`, операции нет.
@@ -386,13 +422,15 @@ func (w *sacWorld) saGet(ctx context.Context, id string) (*iamv1.ServiceAccount,
 }
 
 func (w *sacWorld) saUpdateLabels(ctx context.Context, id string, labels map[string]string) sacOp {
+	w.t.Helper()
+	require.NotNil(w.t, w.saUpdate, "Update требует подготовленного Gen1 metadata participant")
 	req := &iamv1.UpdateServiceAccountRequest{
 		ServiceAccountId: id,
 		UpdateMask:       &fieldmaskpb.FieldMask{Paths: []string{"labels"}},
 		Labels:           labels,
 	}
 	return w.mutate(ctx, sacMethodSAUpdate, req, func(ctx context.Context) (*operationpb.Operation, error) {
-		return w.sax.Update(ctx, req)
+		return w.saUpdate.Update(ctx, req)
 	})
 }
 

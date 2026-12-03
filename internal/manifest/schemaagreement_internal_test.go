@@ -62,7 +62,7 @@ var (
 	annotationKeywords = []string{
 		"$schema", "$id", "$comment", "title", "description",
 		"type", "enum", "const", "pattern", "format", "default", "examples",
-		"required", "minItems", "maxItems", "uniqueItems", "maxProperties",
+		"required", "minItems", "maxItems", "uniqueItems", "minProperties", "maxProperties",
 		"minLength", "maxLength", "minimum", "maximum",
 	}
 )

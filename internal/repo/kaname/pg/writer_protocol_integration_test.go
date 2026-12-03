@@ -30,9 +30,9 @@ type protocolRig struct {
 	role, a, b     string
 }
 
-func writerProtocolRig(t *testing.T) protocolRig {
+func writerProtocolRig(t *testing.T, stage ...migrationStage) protocolRig {
 	t.Helper()
-	rig, owner := writerProtocolRigBeforePreparation(t)
+	rig, owner := writerProtocolRigBeforePreparation(t, stage...)
 	require.NoError(t, owner.PrepareAuthorityBundle(rig.ctx, rig.bundle))
 	return rig
 }
@@ -40,9 +40,16 @@ func writerProtocolRig(t *testing.T) protocolRig {
 // Установочные writers работают до создания handoff. Общая фикстура
 // делегирования сначала устанавливает каталог и роли, затем явно готовит
 // окончательный bundle. Остальные protocol tests сохраняют prepared вход.
-func writerProtocolRigBeforePreparation(t *testing.T) (protocolRig, *kanamepg.Repository) {
+func writerProtocolRigBeforePreparation(t *testing.T, stage ...migrationStage) (protocolRig, *kanamepg.Repository) {
 	t.Helper()
-	ctx, admin, owner := authorityTestDB(t)
+	return writerProtocolRigWithRuntimeGrants(t, true, stage...)
+}
+
+// Bootstrap-проба получает новый LOGIN без предварительных authority ACL.
+// Остальные сценарии сохраняют прежнюю подготовку runtime.
+func writerProtocolRigWithRuntimeGrants(t *testing.T, grantRuntime bool, stage ...migrationStage) (protocolRig, *kanamepg.Repository) {
+	t.Helper()
+	ctx, admin, owner := authorityTestDB(t, stage...)
 	_, a := kac127SeedUserAndAccount(t, ctx, admin, "protocol-a")
 	_, b := kac127SeedUserAndAccount(t, ctx, admin, "protocol-b")
 	bundle := semanticBundleDB(t, ctx, admin)
@@ -57,8 +64,10 @@ func writerProtocolRigBeforePreparation(t *testing.T) (protocolRig, *kanamepg.Re
 		_, _ = admin.Exec(cleanup, "DROP OWNED BY "+quoted)
 		_, _ = admin.Exec(cleanup, "DROP ROLE "+quoted)
 	})
-	_, err = admin.Exec(ctx, `SELECT kaname.authority_protocol_grant_runtime($1::regrole)`, role)
-	require.NoError(t, err)
+	if grantRuntime {
+		_, err = admin.Exec(ctx, `SELECT kaname.authority_protocol_grant_runtime($1::regrole)`, role)
+		require.NoError(t, err)
+	}
 	config := admin.Config()
 	config.ConnConfig.User = role
 	config.ConnConfig.Password = password
@@ -70,9 +79,11 @@ func writerProtocolRigBeforePreparation(t *testing.T) (protocolRig, *kanamepg.Re
 	require.NoError(t, runtime.QueryRow(ctx, `SELECT current_user,session_user`).Scan(&effective, &session))
 	require.Equal(t, role, effective)
 	require.Equal(t, role, session, "нужна настоящая LOGIN connection, не SET ROLE поверх admin")
-	var elevated bool
-	require.NoError(t, runtime.QueryRow(ctx, `SELECT rolsuper OR rolcreaterole OR rolbypassrls OR has_schema_privilege(current_user,'kaname','CREATE') OR has_table_privilege(current_user,'kaname.groups','TRIGGER') FROM pg_roles WHERE rolname=current_user`).Scan(&elevated))
-	require.False(t, elevated)
+	if grantRuntime {
+		var elevated bool
+		require.NoError(t, runtime.QueryRow(ctx, `SELECT rolsuper OR rolcreaterole OR rolbypassrls OR has_schema_privilege(current_user,'kaname','CREATE') OR has_table_privilege(current_user,'kaname.groups','TRIGGER') FROM pg_roles WHERE rolname=current_user`).Scan(&elevated))
+		require.False(t, elevated)
+	}
 	rig := protocolRig{ctx, admin, runtime, kanamepg.New(runtime, nil), bundle, role, a, b}
 	uninitialized, err := rig.repo.TransitionalAuthorityWriter(ctx, rig.intent(a))
 	require.Error(t, err, "default identity не допускает даже transitional entry")
@@ -130,7 +141,7 @@ func TestWriterProtocolStagesAdaptersWithoutSemanticDecision(t *testing.T) {
 	require.NoError(t, err)
 	_, semantic := transition.(kaname.SemanticAuthorityWriter)
 	require.False(t, semantic, "compatibility writer не должен нести semantic decision API")
-	_, err = transition.GroupsW().Insert(r.ctx, domain.Group{ID: "grp-protocol-stage", AccountID: domain.AccountID(r.a), Name: "protocol-stage"})
+	_, err = transition.GroupsW().Insert(r.ctx, domain.Group{ID: "grp-protocol-stage--", AccountID: domain.AccountID(r.a), Name: "protocol-stage"})
 	require.NoError(t, err)
 	require.NoError(t, transition.Commit(r.ctx))
 	r.strict(t)
@@ -286,7 +297,7 @@ func TestWriterProtocolChecksBothRowScopesAndGlobalTruncate(t *testing.T) {
 }
 func TestWriterProtocolFreshOwnershipRestartsAndAccountsRemainParallel(t *testing.T) {
 	r := writerProtocolRig(t)
-	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.groups(id,account_id,name) VALUES('grp-protocol-move',$1,'protocol-move')`, r.a)
+	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.groups(id,account_id,name) VALUES('grp-protocol-move---',$1,'protocol-move')`, r.a)
 	require.NoError(t, err)
 	first, err := r.repo.TransitionalAuthorityWriter(r.ctx, r.intent(r.a))
 	require.NoError(t, err)
@@ -302,7 +313,7 @@ func TestWriterProtocolFreshOwnershipRestartsAndAccountsRemainParallel(t *testin
 	require.NoError(t, err)
 	defer holder.Rollback(context.Background())
 	moveIntent := r.intent(r.a, r.b)
-	moveIntent.Owners = append(moveIntent.Owners, kaname.AuthorityOwnerRef{Kind: "group", ID: "grp-protocol-move"})
+	moveIntent.Owners = append(moveIntent.Owners, kaname.AuthorityOwnerRef{Kind: "group", ID: "grp-protocol-move---"})
 	r.enter(t, holder, moveIntent, "transition")
 	var holderAdmitted bool
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS(
@@ -318,7 +329,7 @@ func TestWriterProtocolFreshOwnershipRestartsAndAccountsRemainParallel(t *testin
 	ctx, cancel := context.WithCancel(r.ctx)
 	defer cancel()
 	in := r.intent(r.a)
-	in.Owners = []kaname.AuthorityOwnerRef{{Kind: "group", ID: "grp-protocol-move"}}
+	in.Owners = []kaname.AuthorityOwnerRef{{Kind: "group", ID: "grp-protocol-move---"}}
 	type answer struct {
 		w   kaname.AuthorityWriter
 		err error
@@ -353,14 +364,14 @@ func TestWriterProtocolFreshOwnershipRestartsAndAccountsRemainParallel(t *testin
 	// OLD и NEW покрыты тем же signed holder. Commit публикует новый owner
 	// и освобождает оба fence атомарно; queued entry обязан повторить
 	// классификацию в новой TX, а не принять старый account A.
-	moved, err := holder.Exec(r.ctx, `UPDATE kaname.groups SET account_id=$1 WHERE id='grp-protocol-move'`, r.b)
+	moved, err := holder.Exec(r.ctx, `UPDATE kaname.groups SET account_id=$1 WHERE id='grp-protocol-move---'`, r.b)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, moved.RowsAffected())
 	var afterWait time.Time
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT clock_timestamp()`).Scan(&afterWait))
 	require.NoError(t, holder.Commit(r.ctx))
 	var committedOwner string
-	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT account_id FROM kaname.groups WHERE id='grp-protocol-move'`).Scan(&committedOwner))
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT account_id FROM kaname.groups WHERE id='grp-protocol-move---'`).Scan(&committedOwner))
 	require.Equal(t, r.b, committedOwner)
 	select {
 	case got := <-result:
@@ -391,7 +402,7 @@ type protocolChurnTracer struct {
 func (c *protocolChurnTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(d.SQL, "SELECT kaname.authority_protocol_enter_") {
 		c.calls.Add(1)
-		_, err := c.admin.Exec(ctx, `UPDATE kaname.groups SET account_id=CASE account_id WHEN $1 THEN $2 ELSE $1 END WHERE id='grp-protocol-churn'`, c.a, c.b)
+		_, err := c.admin.Exec(ctx, `UPDATE kaname.groups SET account_id=CASE account_id WHEN $1 THEN $2 ELSE $1 END WHERE id='grp-protocol-churn--'`, c.a, c.b)
 		if err != nil {
 			select {
 			case c.failure <- err:
@@ -404,7 +415,7 @@ func (c *protocolChurnTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, 
 func (*protocolChurnTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 func TestWriterProtocolBoundedRestartAndCancellationReleaseSlots(t *testing.T) {
 	r := writerProtocolRig(t)
-	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.groups(id,account_id,name) VALUES('grp-protocol-churn',$1,'protocol-churn')`, r.a)
+	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.groups(id,account_id,name) VALUES('grp-protocol-churn--',$1,'protocol-churn')`, r.a)
 	require.NoError(t, err)
 	tracer := &protocolChurnTracer{admin: r.admin, a: r.a, b: r.b, failure: make(chan error, 3)}
 	config := r.runtime.Config()
@@ -413,7 +424,7 @@ func TestWriterProtocolBoundedRestartAndCancellationReleaseSlots(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 	in := r.intent(r.a)
-	in.Owners = []kaname.AuthorityOwnerRef{{Kind: "group", ID: "grp-protocol-churn"}}
+	in.Owners = []kaname.AuthorityOwnerRef{{Kind: "group", ID: "grp-protocol-churn--"}}
 	out, err := kanamepg.New(pool, nil).TransitionalAuthorityWriter(r.ctx, in)
 	require.ErrorIs(t, err, kaname.ErrAuthorityClassificationChanged)
 	require.Nil(t, out)

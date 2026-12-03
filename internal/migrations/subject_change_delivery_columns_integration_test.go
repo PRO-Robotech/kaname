@@ -62,7 +62,7 @@ func TestIntegration_SubjectChangeJournalCarriesNoDeliveryColumns(t *testing.T) 
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	columns := columnsOf(t, db, "kaname", "subject_change_outbox")
 
@@ -103,7 +103,7 @@ func TestIntegration_SubjectChangeJournalKeepsNoUnsentTailIndex(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	indexes := indexesOf(t, db, "kaname", "subject_change_outbox")
 

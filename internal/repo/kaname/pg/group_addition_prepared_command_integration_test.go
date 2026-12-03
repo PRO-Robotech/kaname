@@ -431,7 +431,8 @@ func TestGroupAdditionPreparedCommandReadinessABIAndACL(t *testing.T) {
 // Active FULL refusal уже независимо покрыт неизменённым исходным тестом.
 func TestGroupAdditionPreparedCommandGooseRoundTrip(t *testing.T) {
 	r := writerProtocolRig(t)
-	db, own, previous := sevenCRUDMigrationDB(t, r)
+	db, own, previous := sevenCRUDMigrationDB(t, &r)
+	r = fullMeasurementRigContext(t, r)
 	const stateSQL = `SELECT jsonb_build_object(
  'functions',(SELECT jsonb_agg(jsonb_build_object('name',proname,'definition',pg_get_functiondef(oid),'acl',proacl,'owner',proowner) ORDER BY proname) FROM pg_proc WHERE pronamespace='kaname'::regnamespace AND (proname LIKE '%group_add%v3' OR proname IN ('relation_fact_fold_row','authority_subject_change_id_guard_v2','authority_subject_change_applied_v2','authority_subject_change_statement_guard_v2','_authority_resource_subject_change_wait_v2'))),
  'default',(SELECT pg_get_expr(d.adbin,d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid=d.adrelid AND a.attnum=d.adnum WHERE a.attrelid='kaname.subject_change_outbox'::regclass AND a.attname='id'))::text`
@@ -439,6 +440,7 @@ func TestGroupAdditionPreparedCommandGooseRoundTrip(t *testing.T) {
 	require.NoError(t, r.admin.QueryRow(r.ctx, stateSQL).Scan(&before))
 	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", own)) })
 	require.NoError(t, goose.Down(db, "."))
+	r = fullMeasurementRigContext(t, r)
 	version, err := goose.GetDBVersion(db)
 	require.NoError(t, err)
 	require.Equal(t, previous, version)
@@ -452,6 +454,7 @@ func TestGroupAdditionPreparedCommandGooseRoundTrip(t *testing.T) {
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_full_contract_storage_v3()`).Scan(&ready))
 	require.True(t, ready, "Down вернул прежние transitive pins и исходные 5 bodies")
 	require.NoError(t, goose.UpTo(db, ".", own))
+	r = fullMeasurementRigContext(t, r)
 	require.NoError(t, r.admin.QueryRow(r.ctx, stateSQL).Scan(&after))
 	require.Equal(t, before, after)
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT kaname.authority_crud_storage_v3()`).Scan(&ready))

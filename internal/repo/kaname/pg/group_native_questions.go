@@ -14,7 +14,10 @@ import (
 
 // Полный вход добавления участника. CRUD/removal не имеют этого purpose и
 // сохраняют прежние participant ports, без заявления о закрытом native read.
-type groupAdditionNativeRequest struct{ member domain.GroupMember }
+type groupAdditionNativeRequest struct {
+	member        domain.GroupMember
+	admissionOnly bool
+}
 
 // Два keyset scan соответствуют primary pair OR дополнительному subjects set.
 // Повторный header начисляется повторно: это реально выполненное чтение.

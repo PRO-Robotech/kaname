@@ -347,3 +347,72 @@ func TestIAM2452_ServeAppliesModuleSeedAfterModuleRoles(t *testing.T) {
 			"чужого ограничения, называя не тот предмет (kacho#2452)", a.seedAt, a.rolesAt)
 	}
 }
+
+func TestParticipantStartupUsesOnlySignedSeedAfterPreflight(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "serve.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seedBranch *ast.IfStmt
+	calls := make(map[string][]*ast.CallExpr)
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.CallExpr:
+			name := agreementCallee(node)
+			calls[name] = append(calls[name], node)
+		case *ast.IfStmt:
+			cond, ok := node.Cond.(*ast.CallExpr)
+			if !ok || agreementCallee(cond) != "Participant" || node.Else == nil {
+				break
+			}
+			ast.Inspect(node.Body, func(child ast.Node) bool {
+				if call, ok := child.(*ast.CallExpr); ok && agreementCallee(call) == "applySignedModuleSeed" {
+					seedBranch = node
+				}
+				return true
+			})
+		}
+		return true
+	})
+	for _, name := range []string{"loadDeliveredManifests", "loadOwnManifest", "applyImageModuleRoles", "prepareSignedModuleSeedExecutor",
+		"applySignedModuleSeed", "applyModuleSeed", "RequireClusterAdmin", "InstallationAccounts", "NewGrantDelegationParticipant", "applyInstallationDelegations"} {
+		if len(calls[name]) != 1 {
+			t.Fatalf("serve.go должен вызывать %s ровно один раз, найдено %d", name, len(calls[name]))
+		}
+	}
+	signed := calls["applySignedModuleSeed"][0]
+	legacy := calls["applyModuleSeed"][0]
+	if seedBranch == nil || legacy.Pos() < seedBranch.Else.Pos() || legacy.End() > seedBranch.Else.End() {
+		t.Fatal("зарегистрированный участник должен вызывать только подписанный посев")
+	}
+	constructor := calls["prepareSignedModuleSeedExecutor"][0]
+	if constructor.Pos() < seedBranch.Body.Pos() || constructor.Pos() > signed.Pos() {
+		t.Fatal("участник должен открыть подписанного исполнителя до применения посева")
+	}
+	for _, name := range []string{"loadDeliveredManifests", "loadOwnManifest", "applyImageModuleRoles", "RequireClusterAdmin", "InstallationAccounts", "NewGrantDelegationParticipant"} {
+		if calls[name][0].Pos() > signed.Pos() {
+			t.Errorf("подписанный посев опережает %s", name)
+		}
+	}
+	delegations := calls["applyInstallationDelegations"][0]
+	if signed.Pos() > delegations.Pos() {
+		t.Fatal("делегирование установки опережает подписанный посев")
+	}
+	const delegationAuthorityArg = 12
+	if len(delegations.Args) <= delegationAuthorityArg {
+		t.Fatal("подписанный участник делегирования не доезжает до установщика")
+	}
+	if id, ok := delegations.Args[delegationAuthorityArg].(*ast.Ident); !ok || id.Name != "installationDelegationWriter" {
+		t.Fatal("установщик должен получить участника делегирования выбранного поколения")
+	}
+	if len(signed.Args) != 6 {
+		t.Fatalf("подписанный посев получил %d аргументов, нужны отдельно свой документ, выбранные манифесты и их байты", len(signed.Args))
+	}
+	for pos, name := range map[int]string{2: "seedExecutor", 3: "ownManifest", 4: "appliedManifests", 5: "deliveredDocuments"} {
+		id, ok := signed.Args[pos].(*ast.Ident)
+		if !ok || id.Name != name {
+			t.Errorf("довод %d подписанного посева должен получать %s", pos, name)
+		}
+	}
+}

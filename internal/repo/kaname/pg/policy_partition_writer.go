@@ -97,7 +97,7 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 			e = p.protectPolicyPlan(ctx, w, plan)
 		}
 		var groupStage *groupAdditionStage
-		if e == nil && p.repo.fullContract != nil && in.groupNative != nil {
+		if e == nil && p.repo.fullContract != nil && in.groupNative != nil && !in.groupNative.admissionOnly {
 			groupStage, e = prepareGroupAdditionStage(ctx, w, plan, in.groupNative.member)
 			if e == nil {
 				// Все ожидания подготовленного тела предшествуют последнему policy clock.

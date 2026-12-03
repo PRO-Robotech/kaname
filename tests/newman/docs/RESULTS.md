@@ -206,6 +206,11 @@ up`, `assert`, `seed-login-lane`, `seed-ceremony`, `seed-stored-value` — вс�
 разница сырых чисел — повторы опроса письма и срока испытания. Известных красных не
 заводится.
 
+При подписанной посадке kind init Job готовит отдельную личность для первого
+посева и по одной для каждого прогона `kaname-access-keys`.
+`KANAME_STAND_ACCESS_KEYS_RUNS` задаёт число прогонов при `stand-chart.sh up`
+и по умолчанию равно двум. Для следующих прогонов поднимается свежий стенд.
+
 ## Ф13-06 и Ф13-09 сквозными кейсами, ветвь «л» — уровнем I (kaname#468, 2026-10-16)
 
 §6.4 и §9 п. 9 приёмки `docs/engineering/acceptance/passwordless-login-with-access-key.md`

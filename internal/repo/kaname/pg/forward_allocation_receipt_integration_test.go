@@ -388,12 +388,14 @@ func TestForwardAllocationReceiptReadinessAndPrivateACL(t *testing.T) {
 
 func TestForwardAllocationReceiptGooseRoundTrip(t *testing.T) {
 	r := writerProtocolRig(t)
-	db, own, previous := sevenCRUDMigrationDB(t, r)
+	db, own, previous := sevenCRUDMigrationDB(t, &r)
+	r = fullMeasurementRigContext(t, r)
 	const state = `SELECT jsonb_build_object('functions',(SELECT jsonb_agg(jsonb_build_object('name',proname,'definition',pg_get_functiondef(oid),'acl',proacl,'owner',proowner) ORDER BY proname) FROM pg_proc WHERE pronamespace='kaname'::regnamespace AND proname LIKE '%forward%v4'),'anchor',(SELECT jsonb_build_object('owner',relowner,'acl',relacl) FROM pg_class WHERE oid='kaname.authority_forward_emit_anchor_v4'::regclass))::text`
 	var before, after string
 	require.NoError(t, r.admin.QueryRow(r.ctx, state).Scan(&before))
 	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", own)) })
 	require.NoError(t, goose.Down(db, "."))
+	r = fullMeasurementRigContext(t, r)
 	version, err := goose.GetDBVersion(db)
 	require.NoError(t, err)
 	require.Equal(t, previous, version)
@@ -401,6 +403,7 @@ func TestForwardAllocationReceiptGooseRoundTrip(t *testing.T) {
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT to_regclass('kaname.authority_forward_emit_anchor_v4') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_proc WHERE pronamespace='kaname'::regnamespace AND proname LIKE '%forward%v4')`).Scan(&absent))
 	require.True(t, absent)
 	require.NoError(t, goose.UpTo(db, ".", own))
+	r = fullMeasurementRigContext(t, r)
 	require.NoError(t, r.admin.QueryRow(r.ctx, state).Scan(&after))
 	require.Equal(t, before, after)
 }

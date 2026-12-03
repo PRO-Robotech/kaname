@@ -13,15 +13,16 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
 STEMS = (
-    'authz-deny', 'iam-account', 'iam-account-redesign', 'iam-membership-mine',
+    'iam-role-rights-stay-named', 'authz-deny', 'iam-account', 'iam-account-redesign', 'iam-membership-mine',
     'iam-membership-read', 'iam-read-authz-vget', 'iam-user', 'iam-whoami',
     'rbac-subject-channel-equivalence', 'rbac-visibility-set',
     'iam-access-binding-account-scope', 'iam-access-binding-include-revoked',
-    'iam-access-binding-revocation-reason', 'iam-role-rights-stay-named',
+    'iam-access-binding-revocation-reason',
     'iam-grant-delegation', 'iam-authz-grant-check-propagation',
     'iam-service-account', 'iam-service-account-creator', 'kaname-cluster-admins',
 )
@@ -29,15 +30,20 @@ WORKFLOW = '.github/workflows/e2e-newman.yml'
 SELF = '.github/scripts/preclean-execution-proof.py'
 VERIFIER = 'tests/newman/scripts/exec-coverage.py'
 STEP = 'коллекции волны церемонии гоняются (числовой вердикт)'
+SHARD_JOB = 'stand-ceremony-shards'
+AGGREGATE_JOB = 'stand-ceremony'
+LANES = ('identity', 'subjects', 'delegation')
+REPORT = 'ceremony-wave-newman-report'
+RECEIPT = 'preclean-execution-proof.json'
 ROW_KEYS = {'stem', 'sourceSHA256', 'originalReportSHA256', 'cleanedReportSHA256',
-            'rcFileSHA256', 'newmanActualRC', 'sourceFingerprint', 'reportFingerprint',
+            'cleanedCLISHA256', 'rcFileSHA256', 'newmanActualRC', 'sourceFingerprint', 'reportFingerprint',
             'leaves', 'executed', 'explainedSkips', 'requests', 'assertions',
             'failedAssertions', 'unanswered', 'failedScripts', 'skippedAssertions'}
 PROVENANCE_KEYS = {'repository', 'PR', 'headSHA', 'baseSHA', 'runID', 'runAttempt',
                    'jobKey', 'checkoutSHA', 'checkoutTree', 'checkoutParents', 'checkoutKind'}
 CENSUS_KEYS = {'matched', 'judged', 'notJudged', 'executed', 'declared',
                'recordedSkips', 'explainedSkips'}
-PUBLIC_KEYS = {'schema', 'accepted', 'provenance', 'helperSHA256', 'workflowSHA256',
+PUBLIC_KEYS = {'schema', 'accepted', 'provenance', 'lane', 'helperSHA256', 'workflowSHA256',
                'verifierSHA256', 'verifierActualRC', 'verifierStdoutSHA256',
                'verifierStderrSHA256', 'census', 'collections'}
 
@@ -74,7 +80,7 @@ def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args], timeout=30).decode().strip()
 
 
-def provenance(root):
+def provenance(root, job=SHARD_JOB):
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     pr = event.get('pull_request')
     head = pr['head']['sha'] if pr else os.environ['GITHUB_SHA']
@@ -87,13 +93,13 @@ def provenance(root):
              'runAttempt': int(os.environ['GITHUB_RUN_ATTEMPT']), 'jobKey': os.environ['GITHUB_JOB'],
              'checkoutSHA': checkout, 'checkoutTree': git(root, 'rev-parse', 'HEAD^{tree}'),
              'checkoutParents': parents, 'checkoutKind': kind}
-    validate_provenance(value)
+    validate_provenance(value, job)
     return value
 
 
-def validate_provenance(value):
+def validate_provenance(value, job):
     require(type(value) is dict and set(value) == PROVENANCE_KEYS)
-    require(value['repository'] == 'PRO-Robotech/kaname' and value['jobKey'] == 'stand-ceremony')
+    require(value['repository'] == 'PRO-Robotech/kaname' and value['jobKey'] == job)
     integer(value['PR']); integer(value['runID'], 1); integer(value['runAttempt'], 1)
     for key in ('headSHA', 'baseSHA', 'checkoutSHA', 'checkoutTree'):
         hex_value(value[key], 40)
@@ -107,17 +113,27 @@ def validate_provenance(value):
         require(value['checkoutParents'] == [value['baseSHA'], value['headSHA']])
 
 
-def declared_stems(root):
+def declared_lanes(root):
     import yaml
     workflow = yaml.safe_load((root / WORKFLOW).read_text())
-    steps = workflow['jobs']['stand-ceremony']['steps']
-    runs = [step['run'] for step in steps if step.get('name') == STEP]
-    require(len(runs) == 1)
-    argv = shlex.split(runs[0].replace('\\\n', ' '))
-    require('./scripts/run.sh' in argv and '--remint-bootstrap' in argv)
-    stems = [argv[index + 1] for index, arg in enumerate(argv) if arg == '--service']
-    require(tuple(stems) == STEMS and len(set(stems)) == 19)
-    return stems
+    job = workflow['jobs'][SHARD_JOB]
+    require(job['strategy'] == {'fail-fast': False, 'matrix': {'lane': list(LANES)}})
+    runs = [step for step in job['steps'] if './scripts/run.sh' in step.get('run', '')]
+    require(len(runs) == len(LANES))
+    lanes = {}
+    for lane in LANES:
+        steps = [step for step in runs if step.get('name') == f'{STEP} — {lane}']
+        require(len(steps) == 1)
+        step = steps[0]
+        require(step.get('if') == "${{ matrix.lane == '" + lane + "' }}")
+        argv = shlex.split(step['run'].replace('\\\n', ' '))
+        require(argv[:4] == ['cd', 'tests/newman', './scripts/run.sh', '--remint-bootstrap'])
+        stems = [argv[index + 1] for index, arg in enumerate(argv) if arg == '--service']
+        require(stems and stems == [stem for stem in STEMS if stem in stems])
+        lanes[lane] = stems
+    assigned = [stem for stems in lanes.values() for stem in stems]
+    require(len(assigned) == len(STEMS) == 19 and set(assigned) == set(STEMS))
+    return lanes
 
 
 def bound_sources(root, identity, stems):
@@ -217,20 +233,21 @@ def original_row(root, original, stem, module, executed):
     require(len(assertion_records) == assertions)
     require(not any(ex.get('requestError') for ex in executions))
     return {'stem': stem, 'sourceSHA256': file_sha(source_path), 'originalReportSHA256': file_sha(report_path),
-            'cleanedReportSHA256': None, 'rcFileSHA256': file_sha(rc_path), 'newmanActualRC': 0,
+            'cleanedReportSHA256': None, 'cleanedCLISHA256': None, 'rcFileSHA256': file_sha(rc_path), 'newmanActualRC': 0,
             'sourceFingerprint': source_fp, 'reportFingerprint': report_fp, 'leaves': leaves,
             'executed': executed[0], 'explainedSkips': leaves - executed[0], 'requests': requests,
             'assertions': assertions, 'failedAssertions': failed, 'unanswered': unanswered,
             'failedScripts': scripts, 'skippedAssertions': skipped}
 
 
-def prove(root, original, private):
+def prove(root, original, private, lane):
     private.mkdir(mode=0o700, parents=False, exist_ok=False)
     state = {'accepted': False, 'verifierActualRC': None}
     try:
-        identity = provenance(root); stems = declared_stems(root)
+        identity = provenance(root)
+        stems = declared_lanes(root)[lane]
         sources = bound_sources(root, identity, stems)
-        state.update(provenance=identity, sources=sources)
+        state.update(lane=lane, provenance=identity, sources=sources)
         # Hash исходного отчёта снимается ДО CLI, затем проверяется после него.
         originals = [original / (stem + suffix) for stem in stems for suffix in ('.json', '.rc')]
         state['originalPins'] = {path.name: file_sha(path) if path.is_file() and not path.is_symlink() else None for path in originals}
@@ -248,6 +265,7 @@ def prove(root, original, private):
         state['verifierStderrSHA256'] = file_sha(private / 'verifier.stderr')
         require(type(state['verifierActualRC']) is int and state['verifierActualRC'] == 0)
         require(all(value is not None for value in state['originalPins'].values()))
+        require({path.name for path in original.iterdir() if path.suffix in ('.json', '.rc')} == set(state['originalPins']))
         require(all(file_sha(original / name) == value for name, value in state['originalPins'].items()))
         require(provenance(root) == identity)
         census, per_stem = parse_census((private / 'verifier.stdout').read_text(), stems)
@@ -262,79 +280,156 @@ def prove(root, original, private):
     return state['accepted']
 
 
-def validate_receipt(receipt, cleaned=None):
+def validate_receipt(receipt, cleaned, lane, stems):
     require(type(receipt) is dict and set(receipt) == PUBLIC_KEYS)
-    require(receipt['schema'] == 'preclean-execution-v1' and receipt['accepted'] is True)
-    validate_provenance(receipt['provenance'])
+    require(receipt['schema'] == 'preclean-execution-shard-v1' and receipt['accepted'] is True)
+    require(lane in LANES and receipt['lane'] == lane)
+    validate_provenance(receipt['provenance'], SHARD_JOB)
     for key in ('helperSHA256', 'workflowSHA256', 'verifierSHA256', 'verifierStdoutSHA256', 'verifierStderrSHA256'):
         hex_value(receipt[key])
     require(integer(receipt['verifierActualRC']) == 0)
-    census = receipt['census']; require(type(census) is dict and set(census) == CENSUS_KEYS)
+    validate_reports(receipt['census'], receipt['collections'], stems, cleaned)
+
+
+def validate_reports(census, rows, stems, cleaned):
+    require(type(census) is dict and set(census) == CENSUS_KEYS)
     for value in census.values(): integer(value)
-    require(census['matched'] == census['judged'] == 19 and census['notJudged'] == census['recordedSkips'] == 0)
+    require(census['matched'] == census['judged'] == len(stems) and census['notJudged'] == census['recordedSkips'] == 0)
     require(census['executed'] > 0 and census['executed'] + census['explainedSkips'] == census['declared'])
-    rows = receipt['collections']; require(type(rows) is list and len(rows) == 19)
-    require([row.get('stem') for row in rows] == list(STEMS))
+    require(type(rows) is list and len(rows) == len(stems))
+    require([row.get('stem') for row in rows] == list(stems))
     for row in rows:
         require(type(row) is dict and set(row) == ROW_KEYS)
-        for key in ('sourceSHA256', 'originalReportSHA256', 'cleanedReportSHA256', 'rcFileSHA256'): hex_value(row[key])
+        for key in ('sourceSHA256', 'originalReportSHA256', 'cleanedReportSHA256', 'cleanedCLISHA256', 'rcFileSHA256'): hex_value(row[key])
         hex_value(row['sourceFingerprint'], 16); hex_value(row['reportFingerprint'], 16)
         require(row['sourceFingerprint'] == row['reportFingerprint'])
         for key in ('newmanActualRC', 'leaves', 'executed', 'explainedSkips', 'requests', 'assertions', 'failedAssertions', 'unanswered', 'failedScripts', 'skippedAssertions'): integer(row[key])
         require(row['leaves'] > 0 and row['requests'] > 0 and row['assertions'] > 0)
         require(row['executed'] + row['explainedSkips'] == row['leaves'])
         require(row['newmanActualRC'] == row['failedAssertions'] == row['unanswered'] == row['failedScripts'] == row['skippedAssertions'] == 0)
-        if cleaned is not None:
-            require(file_sha(cleaned / (row['stem'] + '.json')) == row['cleanedReportSHA256'])
+        require(file_sha(cleaned / (row['stem'] + '.json')) == row['cleanedReportSHA256'])
+        require(file_sha(cleaned / (row['stem'] + '.cli')) == row['cleanedCLISHA256'])
+        require(file_sha(cleaned / (row['stem'] + '.rc')) == row['rcFileSHA256'])
     require(sum(row['leaves'] for row in rows) == census['declared'])
     require(sum(row['executed'] for row in rows) == census['executed'])
     require(sum(row['explainedSkips'] for row in rows) == census['explainedSkips'])
 
 
-def seal(root, original, private, cleaned):
+def seal(root, original, private, cleaned, lane):
     state = json.loads((private / 'state.json').read_bytes())
-    require(state['accepted'] is True and 'rejectedType' not in state)
+    stems = declared_lanes(root)[lane]
+    require(state['accepted'] is True and state['lane'] == lane and 'rejectedType' not in state)
     require(state['provenance'] == provenance(root))
     require(all(value is not None and file_sha(original / name) == value for name, value in state['originalPins'].items()))
-    require(state['sources'] == bound_sources(root, state['provenance'], declared_stems(root)))
+    require(state['sources'] == bound_sources(root, state['provenance'], stems))
     for key, name in (('verifierStdoutSHA256', 'verifier.stdout'), ('verifierStderrSHA256', 'verifier.stderr')):
         require(file_sha(private / name) == state[key])
     require(integer(state['verifierActualRC']) == 0)
-    census, per_stem = parse_census((private / 'verifier.stdout').read_text(), list(STEMS))
+    census, per_stem = parse_census((private / 'verifier.stdout').read_text(), stems)
     require(state['census'] == census)
     receipt = {key: copy.deepcopy(state[key]) for key in ('provenance', 'verifierActualRC', 'verifierStdoutSHA256', 'verifierStderrSHA256', 'census', 'collections')}
-    receipt.update(schema='preclean-execution-v1', accepted=True, helperSHA256=state['sources'][SELF], workflowSHA256=state['sources'][WORKFLOW], verifierSHA256=state['sources'][VERIFIER])
+    receipt.update(schema='preclean-execution-shard-v1', accepted=True, lane=lane, helperSHA256=state['sources'][SELF], workflowSHA256=state['sources'][WORKFLOW], verifierSHA256=state['sources'][VERIFIER])
     module = canonical_module(root)
     for row in receipt['collections']:
         require(row == original_row(root, original, row['stem'], module, per_stem[row['stem']]))
         row['cleanedReportSHA256'] = file_sha(cleaned / (row['stem'] + '.json'))
-    validate_receipt(receipt, cleaned)
-    target = cleaned / 'preclean-execution-proof.json'
+        row['cleanedCLISHA256'] = file_sha(cleaned / (row['stem'] + '.cli'))
+    validate_receipt(receipt, cleaned, lane, stems)
+    target = cleaned / RECEIPT
     exclusive_json(target, receipt)
     try:
-        validate_receipt(receipt, cleaned)
+        validate_receipt(receipt, cleaned, lane, stems)
     except Exception:
         target.unlink()
         raise
     return receipt
 
 
+def aggregate(root, artifacts, output):
+    identity = provenance(root, AGGREGATE_JOB)
+    shard_identity = {**identity, 'jobKey': SHARD_JOB}
+    lanes = declared_lanes(root)
+    sources = bound_sources(root, identity, STEMS)
+    source_hashes = {'helperSHA256': sources[SELF], 'workflowSHA256': sources[WORKFLOW], 'verifierSHA256': sources[VERIFIER]}
+    directories = {lane: artifacts / f'{REPORT}-{lane}' for lane in lanes}
+    require({path.name for path in artifacts.iterdir()} == {path.name for path in directories.values()})
+    rows = {}
+    census = dict.fromkeys(CENSUS_KEYS, 0)
+    receipts = []
+    for lane, path in directories.items():
+        require(path.is_dir() and not path.is_symlink())
+        receipt_path = path / RECEIPT
+        digest = file_sha(receipt_path)
+        raw = receipt_path.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == digest)
+        receipt = json.loads(raw)
+        validate_receipt(receipt, path, lane, lanes[lane])
+        # Rerun failed jobs reuses passing jobs from this same run. The matrix
+        # verdict covers all lanes, and the previous receipts still bind the
+        # exact checkout and inputs used by the current aggregate.
+        observed = receipt['provenance']
+        require(observed['runAttempt'] <= identity['runAttempt'])
+        require({**observed, 'runAttempt': identity['runAttempt']} == shard_identity)
+        require(all(receipt[key] == value for key, value in source_hashes.items()))
+        for key in census:
+            census[key] += receipt['census'][key]
+        for row in receipt['collections']:
+            stem = row['stem']
+            require(stem not in rows and row['sourceSHA256'] == sources[f'tests/newman/collections/{stem}.postman_collection.json'])
+            rows[stem] = row
+        receipts.append((lane, digest, raw))
+
+    require(set(rows) == set(STEMS))
+    ordered = [rows[stem] for stem in STEMS]
+    output.mkdir(mode=0o700, exist_ok=False)
+    for lane, stems in lanes.items():
+        for stem in stems:
+            for suffix in ('.json', '.cli', '.rc'):
+                name = stem + suffix
+                shutil.copyfile(directories[lane] / name, output / name)
+    validate_reports(census, ordered, STEMS, output)
+    shards = output / 'shard-proof'
+    shards.mkdir(mode=0o700)
+    for lane, _, raw in receipts:
+        (shards / f'{lane}.json').write_bytes(raw)
+    result = {'schema': 'preclean-execution-aggregate-v1', 'accepted': True, 'provenance': identity,
+              **source_hashes, 'census': census, 'collections': ordered,
+              'shards': [{'lane': lane, 'receiptSHA256': digest} for lane, digest, _ in receipts]}
+    exclusive_json(output / RECEIPT, result)
+    summary = (f"TOTAL: {census['judged']}/{len(STEMS)} коллекций отчиталось. "
+               f"Запросов: {sum(row['requests'] for row in ordered)}. "
+               f"Утверждений: {sum(row['assertions'] for row in ordered)}. "
+               f"Исполнено: {census['executed']}/{census['declared']}. "
+               f"Объяснённых пропусков: {census['explainedSkips']}.")
+    (output / 'summary.txt').write_text(summary + '\n')
+    print(summary)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('prove', 'seal'))
+    parser.add_argument('action', choices=('prove', 'seal', 'aggregate'))
     parser.add_argument('--root', type=Path, required=True)
-    parser.add_argument('--original', type=Path, required=True)
-    parser.add_argument('--private', type=Path, required=True)
+    parser.add_argument('--lane', choices=LANES)
+    parser.add_argument('--original', type=Path)
+    parser.add_argument('--private', type=Path)
     parser.add_argument('--cleaned', type=Path)
+    parser.add_argument('--input', type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        if args.action == 'prove':
-            accepted = prove(args.root.resolve(), args.original.resolve(), args.private.resolve())
-        else:
-            require(args.cleaned is not None)
-            seal(args.root.resolve(), args.original.resolve(), args.private.resolve(), args.cleaned.resolve())
+        if args.action == 'aggregate':
+            require(args.input is not None and args.cleaned is not None)
+            aggregate(args.root.resolve(), args.input.resolve(), args.cleaned.resolve())
             accepted = True
+        else:
+            require(args.original is not None and args.private is not None and args.lane is not None)
+            if args.action == 'prove':
+                accepted = prove(args.root.resolve(), args.original.resolve(), args.private.resolve(), args.lane)
+            else:
+                require(args.cleaned is not None)
+                seal(args.root.resolve(), args.original.resolve(), args.private.resolve(), args.cleaned.resolve(), args.lane)
+                accepted = True
     except Exception:
         accepted = False
     # Ни исключения, ни canonical raw не печатаются: там могут быть исходные секреты.

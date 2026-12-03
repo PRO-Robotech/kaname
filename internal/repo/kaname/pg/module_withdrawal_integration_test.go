@@ -45,8 +45,8 @@ package pg_test
 // Приёмка называет «109 живых пар глаголов»; после kacho#1863 словарь имеет ДВЕ
 // половины и живых пар 135 (kacho#1866 — про устаревшее число в двух приёмках).
 // Выписать любое из них значило бы завести второе место об одном предмете,
-// которое устареет молча. Ожидаемое берётся у `authzmap.CatalogSeedVerbs()` —
-// того же производителя, из которого посеяна таблица.
+// которое устареет молча. Мощности сверяются с `authzmap.CatalogSeedModules()`,
+// `authzmap.CatalogSeedResources()` и `authzmap.CatalogSeedVerbs()`.
 
 import (
 	"context"
@@ -102,11 +102,7 @@ func (c catalogCensus) log(t *testing.T, when string) {
 // посева, а не выписанная числом. Число в тексте устарело бы молча (kacho#1866);
 // производитель — нет.
 func declaredCatalogSize() (modules, resources, verbs int) {
-	seen := map[string]bool{}
-	for _, e := range authzmap.Catalog() {
-		seen[e.Module+"."+e.Resource] = true
-	}
-	return len(authzmap.CatalogSeedModules()), len(seen), len(authzmap.CatalogSeedVerbs())
+	return len(authzmap.CatalogSeedModules()), len(authzmap.CatalogSeedResources()), len(authzmap.CatalogSeedVerbs())
 }
 
 // moduleResources — точечные имена ресурсов модуля, живых и снятых.

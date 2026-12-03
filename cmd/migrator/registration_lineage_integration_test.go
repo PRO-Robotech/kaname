@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -84,6 +85,12 @@ func registrationOriginDBTo(t *testing.T, origin, target string) (string, *sql.D
 		args = append(args, "--target", target)
 	}
 	_, _, err = runCommandFS(t, migrations.FS, args, nil)
+	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) {
+		// Goose includes whole statements in the error. Preserve the database
+		// verdict even when the assertion truncates a large migration.
+		t.Logf("migration SQLSTATE %s (%s): %s", postgresError.Code, postgresError.Routine, postgresError.Message)
+	}
 	require.NoError(t, err)
 	if target != "" {
 		version, err := goose.GetDBVersion(db)

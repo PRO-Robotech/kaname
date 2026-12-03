@@ -4,6 +4,7 @@ package access_binding
 
 import (
 	"context"
+	"errors"
 
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -61,5 +62,9 @@ func requireDelegatedBindingDecision(ctx context.Context, w kaname.SemanticAutho
 	creator := domain.Subject{Type: creatorType, ID: domain.SubjectID(d.DelegatedBy.ID)}
 	// Свежий owner/cluster-admin/source-backed admin, не один relation_fact и
 	// не собственные use-права делегата. Аудит и GrantedBy остаются caller.
-	return grantpolicy.RequireScopeAdministration(ctx, w, creator, domain.ScopeAnchor{Type: "account", ID: string(d.AccountID)})
+	err = grantpolicy.RequireScopeAdministration(ctx, w, creator, domain.ScopeAnchor{Type: "account", ID: string(d.AccountID)})
+	if errors.Is(err, kaname.ErrSourceActorMissing) {
+		return authzguard.PermissionDenied()
+	}
+	return err
 }

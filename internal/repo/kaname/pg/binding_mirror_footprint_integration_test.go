@@ -5,8 +5,7 @@ package pg_test
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,9 +14,12 @@ import (
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func mirrorLocalityFixture(t *testing.T) (protocolRig, domain.AccessBindingID, string, string) {
@@ -33,11 +35,11 @@ func mirrorLocalityFixture(t *testing.T) (protocolRig, domain.AccessBindingID, s
 	require.NoError(t, err)
 	binding := groupLifecycleBinding(t, setup, r.a, uid, "mirror_"+ids.NewID("rol"), domain.Rule{Module: "vpc", Resources: []string{"network"}, Verbs: []string{"get"}})
 	id := ids.NewID("net")
-	// Native grant ищет область в канонических рёбрах, а не в parent_account_id зеркала.
-	// Команда зеркала валидирует и записывает цепь project → account до FULL activation.
-	// Здесь нет relation outbox: исходный oracle требует пустой журнал команд привязки.
+	// Посев выполняет владелец схемы через каноническую команду зеркала.
+	// Native grant читает записанные командой рёбра project → account.
+	// Посев не создаёт событий для целевого объекта в FGA outbox.
 	project := seedProject(t, ctx, lifecycleOwner(setup), domain.AccountID(r.a), "mirror-locality")
-	tx, err := r.runtime.Begin(ctx)
+	tx, err := r.admin.Begin(ctx)
 	require.NoError(t, err)
 	defer mirrorLocalityRollback(t, tx)
 	applied, _, err := kanamepg.NewResourceMirrorEmitter().UpsertTx(ctx, tx, service.ResourceMirrorRow{
@@ -50,6 +52,9 @@ func mirrorLocalityFixture(t *testing.T) (protocolRig, domain.AccessBindingID, s
 	_, err = tx.Exec(ctx, `INSERT INTO kaname.resource_registration_scope(object_type,object_id,project_id,account_id) VALUES('vpc_network',$1,$2,$3)`, id, string(project.ID), r.a)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
+	var outboxes int
+	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT count(*) FROM kaname.fga_outbox WHERE payload->>'object'='vpc_network:'||$1`, id).Scan(&outboxes))
+	require.Zero(t, outboxes)
 	return r, binding, id, uid
 }
 
@@ -81,14 +86,16 @@ func TestBindingMirrorLocalityFullCurrentRetainedAndDeleted(t *testing.T) {
 			// OLD claims настоящие: создаются исходным runtime reconciler до move/delete.
 			require.NoError(t, engine.ReconcileBinding(ctx, binding))
 			require.True(t, ledgerHasTuple(t, ctx, r.runtime, binding, "user:"+uid, "v_get", "vpc_network:"+id))
+			// Владелец задаёт точные расхождения current/retained для проверки
+			// локальности. Сам reconcile и чтение результата идут через runtime.
 			var err error
 			switch shape {
 			case "retained_foreign":
-				_, err = r.runtime.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.b)
+				_, err = r.admin.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.b)
 			case "current_foreign":
-				_, err = r.runtime.Exec(ctx, `UPDATE kaname.resource_mirror SET parent_account_id=$2 WHERE object_type='vpc.network' AND object_id=$1`, id, r.b)
+				_, err = r.admin.Exec(ctx, `UPDATE kaname.resource_mirror SET parent_account_id=$2 WHERE object_type='vpc.network' AND object_id=$1`, id, r.b)
 			case "deleted_retained":
-				_, err = r.runtime.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
+				_, err = r.admin.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
 			}
 			require.NoError(t, err)
 			global := shape == "retained_foreign" || shape == "current_foreign"
@@ -123,54 +130,67 @@ func TestBindingMirrorLocalityFullCurrentRetainedAndDeleted(t *testing.T) {
 	}
 }
 
-func TestBindingMirrorLocalityUnsignedPhantomInvalidatesRoot(t *testing.T) {
+func TestBindingMirrorLocalityRetainedWritesCheckAdmissionAndInvalidateRoot(t *testing.T) {
 	for _, change := range []string{"insert_foreign", "delete_last", "move", "aba", "truncate"} {
 		t.Run(change, func(t *testing.T) {
 			r, binding, id, _ := mirrorLocalityFixture(t)
 			ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 			defer cancel()
-			kanamepg.BindingMirrorStageForTest(t, ctx, r.repo, r.bundle, binding, false, []string{r.a}, func() {
+			mutate := func(pool *pgxpool.Pool) error {
 				var err error
 				switch change {
 				case "insert_foreign":
-					_, err = r.runtime.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.b)
+					_, err = pool.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.b)
 				case "delete_last":
-					_, err = r.runtime.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
+					_, err = pool.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
 				case "move", "aba":
-					_, err = r.runtime.Exec(ctx, `UPDATE kaname.resource_registration_scope SET account_id=$2 WHERE object_type='vpc_network' AND object_id=$1`, id, r.b)
-					if change == "aba" {
-						require.NoError(t, err)
-						_, err = r.runtime.Exec(ctx, `UPDATE kaname.resource_registration_scope SET account_id=$2 WHERE object_type='vpc_network' AND object_id=$1`, id, r.a)
+					_, err = pool.Exec(ctx, `UPDATE kaname.resource_registration_scope SET account_id=$2 WHERE object_type='vpc_network' AND object_id=$1`, id, r.b)
+					if change == "aba" && err == nil {
+						_, err = pool.Exec(ctx, `UPDATE kaname.resource_registration_scope SET account_id=$2 WHERE object_type='vpc_network' AND object_id=$1`, id, r.a)
 					}
 				case "truncate":
-					_, err = r.admin.Exec(ctx, `TRUNCATE kaname.resource_registration_scope`)
+					// Truncate both sides of the custody FK so PostgreSQL can reach
+					// the authorization and retained-scope epoch checks.
+					_, err = pool.Exec(ctx, `TRUNCATE kaname.resource_registration_scope, kaname.authority_resource_withdrawal_custody`)
 				}
-				require.NoError(t, err)
+				return err
+			}
+			kanamepg.BindingMirrorStageForTest(t, ctx, r.repo, r.bundle, binding, false, []string{r.a}, func() {
+				mirrorLocalityError(t, mutate(r.runtime), "42501")
+			}, false)
+			kanamepg.BindingMirrorStageForTest(t, ctx, r.repo, r.bundle, binding, false, []string{r.a}, func() {
+				require.NoError(t, mutate(r.admin))
 			}, true)
 		})
 	}
 }
 
-func TestBindingMirrorLocalityUnsignedRRBeforeCompatibilityBarrier(t *testing.T) {
+func TestBindingMirrorLocalityUnsignedRRRemainsDeniedAfterBarrier(t *testing.T) {
 	r, binding, id, _ := mirrorLocalityFixture(t)
 	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 	defer cancel()
 	setup := r
 	setup.ctx = ctx
 	require.NoError(t, bindingStageEngine(t, setup, nil).ReconcileBinding(ctx, binding))
-	_, err := r.runtime.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
+	_, err := r.admin.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
 	require.NoError(t, err)
-	_, err = r.runtime.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
+	_, err = r.admin.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
 	require.NoError(t, err)
 	old, err := r.runtime.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	require.NoError(t, err)
 	defer mirrorLocalityRollback(t, old)
+	const countRetained = `SELECT count(*) FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`
 	var count int
-	require.NoError(t, old.QueryRow(ctx, `SELECT count(*) FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id).Scan(&count))
+	require.NoError(t, old.QueryRow(ctx, countRetained, id).Scan(&count))
 	require.Zero(t, count, "RR установлен до нового owner и compatibility barrier")
-	writer, err := r.runtime.Begin(ctx)
+	writer, err := r.admin.Begin(ctx)
 	require.NoError(t, err)
 	defer mirrorLocalityRollback(t, writer)
+	// Owner provisions the newer image under the actual admission barrier.
+	const stampSQL = `SELECT kaname.authority_binding_insert_stamp_v3($1)`
+	var ownerStamp *time.Time
+	require.NoError(t, writer.QueryRow(ctx, stampSQL, ids.NewID("acb")).Scan(&ownerStamp))
+	require.Nil(t, ownerStamp)
 	_, err = writer.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.a)
 	require.NoError(t, err)
 	// Только existing public NULL stamp получает настоящий unsigned barrier.
@@ -185,7 +205,7 @@ func TestBindingMirrorLocalityUnsignedRRBeforeCompatibilityBarrier(t *testing.T)
 	go func() {
 		defer close(joined)
 		var result stampResult
-		result.err = old.QueryRow(ctx, `SELECT kaname.authority_binding_insert_stamp_v3($1)`, ids.NewID("acb")).Scan(&result.stamp)
+		result.err = old.QueryRow(ctx, stampSQL, ids.NewID("acb")).Scan(&result.stamp)
 		done <- result
 	}()
 	defer func() {
@@ -218,11 +238,14 @@ func TestBindingMirrorLocalityUnsignedRRBeforeCompatibilityBarrier(t *testing.T)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	// Stage наблюдает нового retained A, пока старый RR уже получил barrier,
-	// но ещё не выполнил INSERT B. Root UPDATE обязан сериализовать stale RR.
+	require.NoError(t, old.QueryRow(ctx, countRetained, id).Scan(&count))
+	require.Zero(t, count, "старый RR сохраняет исходный снимок после коммита владельца")
+
+	// После barrier старый RR не получает права писать неподписанный образ.
+	// Отказ не меняет поколение, захваченное новым stage.
 	kanamepg.BindingMirrorStageForTest(t, ctx, r.repo, r.bundle, binding, false, []string{r.a}, func() {
 		_, err := old.Exec(ctx, `INSERT INTO kaname.resource_registration_scope VALUES('vpc_network',$1,'',$2)`, id, r.b)
-		mirrorLocalityError(t, err, "40001")
+		mirrorLocalityError(t, err, "42501")
 		mirrorLocalityRollback(t, old)
 	}, false)
 	var foreign int
@@ -247,7 +270,7 @@ func TestBindingMirrorLocalitySignedNonManifestRetainedDenied(t *testing.T) {
 	mirrorLocalityError(t, err, "42501")
 	var pgerr *pgconn.PgError
 	require.ErrorAs(t, err, &pgerr)
-	require.Equal(t, "signed retained write requires prepared resource manifest", pgerr.Message)
+	require.Equal(t, "registration storage requires a signed write program", pgerr.Message)
 	var count int
 	require.NoError(t, r.runtime.QueryRow(ctx, `SELECT count(*) FROM kaname.resource_registration_scope WHERE object_id=$1 AND account_id=$2`, id, r.b).Scan(&count))
 	require.Zero(t, count)
@@ -255,38 +278,90 @@ func TestBindingMirrorLocalitySignedNonManifestRetainedDenied(t *testing.T) {
 
 func TestBindingMirrorLocalityFullRegistrationInvalidatesPreparedFootprint(t *testing.T) {
 	trace := &fullMeasurementTrace{}
-	f := fullMeasurementResourceFixture(t, trace)
-	ctx, cancel := fullMeasurementContext(f.ctx, "mirror_initial")
+	f := fullMeasurementResourceFixture(t, trace, "registry", "registries")
+	ctx, cancel := fullMeasurementContext(f.ctx, "")
 	defer cancel()
-	id := ids.NewID("net")
-	version := time.Now().UTC()
-	require.NoError(t, f.uc.Register(ctx, f.request(0, id, version)))
-	var beforeRoot, afterRoot int64
-	require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT revision FROM kaname.authority_binding_epoch WHERE scope=''`).Scan(&beforeRoot))
-	kanamepg.BindingMirrorStageForTest(t, ctx, f.r.repo, f.r.bundle, f.bindings[0], false, []string{f.scenes[0].Account}, func() {
-		moveCtx, stop := fullMeasurementContext(f.ctx, "mirror_move")
+	a, b := f.scenes[0], f.scenes[1]
+	id, retainedID := ids.NewID("reg"), ids.NewID("reg")
+	version := time.Now().UTC().Truncate(time.Microsecond)
+	withdrawAt, registerBAt := version.Add(time.Microsecond), version.Add(2*time.Microsecond)
+	var permanent bool
+	require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT permanent_project FROM ONLY kaname.catalog_resource
+WHERE dotted=$1 AND object_type=$2 AND live`, f.dottedType, f.modelType).Scan(&permanent))
+	require.False(t, permanent, "the transfer requires a movable Registry type")
+
+	tracedMutation := func(label string, call func(context.Context) error) []*fullMeasurementAttempt {
+		t.Helper()
+		callCtx, stop := fullMeasurementContext(f.ctx, label)
 		defer stop()
-		require.NoError(t, f.uc.Register(moveCtx, f.request(1, id, version.Add(time.Second))))
-	}, true)
-	require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT revision FROM kaname.authority_binding_epoch WHERE scope=''`).Scan(&afterRoot))
-	require.Equal(t, beforeRoot, afterRoot, "FULL invalidation использует preheld accounts, не root fallback")
-	f.native(t, 0, id, false)
-	f.native(t, 1, id, true)
-	for _, label := range []string{"mirror_initial", "mirror_move"} {
-		entries := 0
-		for _, q := range trace.get(label) {
-			if fullMeasurementIsEntry(q.SQL) {
-				entries++
-				require.Equal(t, "accounts", fmt.Sprint(q.Args[0]))
-			}
-			if strings.Contains(q.SQL, "resource_registration_scope") && strings.HasPrefix(strings.TrimSpace(q.SQL), "SELECT") {
-				// Конкретное отсутствие late discovery проверяет обязательный
-				// existing final-clock suite; здесь сохраняем actual SQL trace.
-				t.Logf("retained source query label=%s pid=%d sql=%s", label, q.PID, q.SQL)
-			}
-		}
-		require.Greater(t, entries, 0)
+		began := time.Now()
+		err := call(callCtx)
+		attempts := fullMeasurementReport(t, trace, label, time.Since(began), err == nil)
+		require.NoError(t, err)
+		return attempts
 	}
+	registerA := tracedMutation("mirror_register_a", func(callCtx context.Context) error {
+		return f.uc.Register(callCtx, f.request(0, id, version))
+	})
+	fullMeasurementRequireSignedRegistration(t, registerA, fullMeasurementFirstRegistrationEntry, fullMeasurementFirstRegistrationApply)
+	// Keep a live A source in the staged binding after the tested Registry is withdrawn.
+	require.NoError(t, f.uc.Register(ctx, f.request(0, retainedID, version)))
+	engine := bindingStageEngine(t, f.r, nil)
+	require.NoError(t, engine.ReconcileBinding(ctx, f.bindings[0]))
+	f.native(t, ctx, 0, id, true)
+	f.native(t, ctx, 1, id, false)
+	f.native(t, ctx, 0, retainedID, true)
+
+	withdraw := tracedMutation("mirror_withdraw_a", func(callCtx context.Context) error {
+		return f.uc.Unregister(callCtx, &iamv1.UnregisterResourceRequest{
+			SubjectId: "project:" + a.Project, Relation: "project", Object: f.modelType + ":" + id,
+			ParentProjectId: a.Project, SourceVersion: timestamppb.New(withdrawAt),
+		})
+	})
+	require.True(t, slices.ContainsFunc(withdraw, func(attempt *fullMeasurementAttempt) bool {
+		return attempt.committedCall("kaname.authority_resource_finalize_v2(") &&
+			attempt.committedCall("DELETE FROM ONLY kaname.resource_mirror")
+	}), "withdrawal must commit the signed mirror deletion")
+	var liveMirror, custody bool
+	require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT
+ EXISTS(SELECT FROM ONLY kaname.resource_mirror WHERE (object_type,object_id)=($1,$3)),
+ EXISTS(SELECT FROM ONLY kaname.authority_resource_withdrawal_custody
+        WHERE (catalog_type,object_type,object_id,project_id,account_id,removed_version,delete_through)=($1,$2,$3,$4,$5,$6,$7))`,
+		f.dottedType, f.modelType, id, a.Project, a.Account, version, withdrawAt).Scan(&liveMirror, &custody))
+	require.False(t, liveMirror)
+	require.True(t, custody)
+	f.native(t, ctx, 0, id, false)
+	f.native(t, ctx, 1, id, false)
+
+	epoch := func(scope string) int64 {
+		t.Helper()
+		var revision int64
+		require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT revision FROM ONLY kaname.authority_binding_epoch WHERE scope=$1`, scope).Scan(&revision))
+		return revision
+	}
+	beforeRoot, beforeA, beforeB := epoch(""), epoch(a.Account), epoch(b.Account)
+	// The callback runs after local capture and before entry. Only signed
+	// re-registration runs here, so the stale 40001 tests its epoch writes.
+	kanamepg.BindingMirrorStageForTest(t, ctx, f.r.repo, f.r.bundle, f.bindings[0], false, []string{a.Account}, func() {
+		registerB := tracedMutation("mirror_register_b", func(callCtx context.Context) error {
+			return f.uc.Register(callCtx, f.request(1, id, registerBAt))
+		})
+		fullMeasurementRequireSignedRegistration(t, registerB, fullMeasurementOrdinaryRegistrationEntry, fullMeasurementOrdinaryRegistrationApply)
+	}, true)
+	require.Equal(t, beforeRoot, epoch(""), "signed output preserves the root binding epoch")
+	require.Greater(t, epoch(a.Account), beforeA, "the retired scope invalidates the source-account capture")
+	require.Greater(t, epoch(b.Account), beforeB, "the new scope invalidates the destination account")
+	require.NoError(t, f.r.admin.QueryRow(ctx, `SELECT
+ EXISTS(SELECT FROM ONLY kaname.resource_mirror
+        WHERE (object_type,object_id,parent_project_id,parent_account_id,source_version)=($1,$3,$4,$5,$6)),
+ EXISTS(SELECT FROM ONLY kaname.authority_resource_withdrawal_custody WHERE (object_type,object_id)=($2,$3))`,
+		f.dottedType, f.modelType, id, b.Project, b.Account, registerBAt).Scan(&liveMirror, &custody))
+	require.True(t, liveMirror)
+	require.False(t, custody)
+	require.NoError(t, engine.ReconcileBinding(ctx, f.bindings[1]))
+	f.native(t, ctx, 0, id, false)
+	f.native(t, ctx, 1, id, true)
+	f.native(t, ctx, 0, retainedID, true)
 }
 
 func TestBindingMirrorLocalityAbsentOwnerFailsBeforeEntry(t *testing.T) {
@@ -296,9 +371,10 @@ func TestBindingMirrorLocalityAbsentOwnerFailsBeforeEntry(t *testing.T) {
 	setup := r
 	setup.ctx = ctx
 	require.NoError(t, bindingStageEngine(t, setup, nil).ReconcileBinding(ctx, binding))
-	_, err := r.runtime.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
+	// Владелец удаляет записи current и retained. Проба runtime проверяет отказ при сохранённом ledger.
+	_, err := r.admin.Exec(ctx, `DELETE FROM kaname.resource_mirror WHERE object_type='vpc.network' AND object_id=$1`, id)
 	require.NoError(t, err)
-	_, err = r.runtime.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
+	_, err = r.admin.Exec(ctx, `DELETE FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=$1`, id)
 	require.NoError(t, err)
 	trace := &fullMeasurementTrace{}
 	r = fullMeasurementPool(t, r, trace)

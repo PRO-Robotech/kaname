@@ -44,10 +44,11 @@ func (h *Handler) WithListOperations(uc *shared.ListOperationsUseCase) *Handler 
 
 func (h *Handler) Create(ctx context.Context, req *iamv1.CreateProjectRequest) (*operationpb.Operation, error) {
 	p := domain.Project{
-		AccountID:   domain.AccountID(req.GetAccountId()),
-		Name:        domain.ProjectName(req.GetName()),
-		Description: domain.Description(req.GetDescription()),
-		Labels:      labelsFromProto(req.GetLabels()),
+		AccountID:    domain.AccountID(req.GetAccountId()),
+		Name:         domain.ProjectName(req.GetName()),
+		Description:  domain.Description(req.GetDescription()),
+		Labels:       labelsFromProto(req.GetLabels()),
+		AccessLabels: labelsFromProto(req.GetAccessLabels()),
 	}
 	op, err := h.create.Execute(ctx, p)
 	if err != nil {
@@ -57,6 +58,11 @@ func (h *Handler) Create(ctx context.Context, req *iamv1.CreateProjectRequest) (
 }
 
 func (h *Handler) Update(ctx context.Context, req *iamv1.UpdateProjectRequest) (*operationpb.Operation, error) {
+	if h.update.accessLabelsWriter() == nil {
+		if err := shared.RejectAccessLabelsWrite(req.GetAccessLabels(), req.GetUpdateMask().GetPaths()); err != nil {
+			return nil, err
+		}
+	}
 	in := UpdateProjectInput{
 		ID: domain.ProjectID(req.GetProjectId()),
 	}
@@ -70,6 +76,9 @@ func (h *Handler) Update(ctx context.Context, req *iamv1.UpdateProjectRequest) (
 	}
 	if labels := req.GetLabels(); labels != nil {
 		in.Labels = labelsFromProto(labels)
+	}
+	if labels := req.GetAccessLabels(); labels != nil {
+		in.AccessLabels = labelsFromProto(labels)
 	}
 	if mask := req.GetUpdateMask(); mask != nil {
 		in.UpdateMask = append([]string{}, mask.GetPaths()...)

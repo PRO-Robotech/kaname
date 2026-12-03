@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -51,9 +52,18 @@ func preparedEntryFailure(cause, cleanup error) error {
 	}
 	return &preparedCleanupFailure{cause, cleanup}
 }
-func preparedRetryable(err error, commitStarted bool) bool {
+func preparedCleanupFailed(err error) bool {
 	var cleanup interface{ PreparedCleanupFailed() bool }
-	if errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed() {
+	return errors.As(err, &cleanup) && cleanup.PreparedCleanupFailed()
+}
+
+func rawSerializationFailure(err error) bool {
+	failed, ok := err.(*pgconn.PgError)
+	return ok && failed.Code == "40001"
+}
+
+func preparedRetryable(err error, commitStarted bool) bool {
+	if preparedCleanupFailed(err) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -98,6 +108,20 @@ func preparedNil[T preparedTransaction](tx T) bool {
 // Один budget включает open/stage, body и Commit. Неизвестный исход Commit не
 // становится abort только потому, что следующая Rollback вернула ErrTxClosed.
 func executePreparedAttempts[T preparedTransaction](ctx context.Context, open func(context.Context) (T, error), action func(context.Context, T) error) error {
+	return runPreparedAttempts(ctx, open, action, true)
+}
+
+// checkPolicyAuthority always rolls back the held decision. A cleanup error
+// leaves the check incomplete even if the decision itself was a refusal.
+func checkPolicyAuthority[T preparedTransaction](ctx context.Context, open func(context.Context) (T, error), check func(context.Context, T) error) error {
+	err := runPreparedAttempts(ctx, open, check, false)
+	if preparedCleanupFailed(err) {
+		return iamerr.Wrapf(iamerr.ErrUnavailable, "%s", err)
+	}
+	return err
+}
+
+func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(context.Context) (T, error), action func(context.Context, T) error, commit bool) error {
 	if open == nil || action == nil || preparedSingleEntry(ctx) {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
@@ -142,6 +166,9 @@ func executePreparedAttempts[T preparedTransaction](ctx context.Context, open fu
 			if err = ctx.Err(); err != nil {
 				return err
 			}
+			if !commit {
+				return nil
+			}
 			commitStarted = true
 			if err = tx.Commit(attemptCtx); err != nil {
 				return err
@@ -157,6 +184,11 @@ func executePreparedAttempts[T preparedTransaction](ctx context.Context, open fu
 		}
 		if !preparedRetryable(last, commitStarted) {
 			return last
+		}
+		if attempt+1 < authorityEntryAttempts {
+			if err := shared.WaitSerializationRetry(ctx, last, attempt+1); err != nil {
+				return errors.Join(err, last)
+			}
 		}
 	}
 	return iamerr.Wrapf(iamerr.ErrAborted, "%w", preparedAttemptsExhausted{preparedConflict{cause: last}})

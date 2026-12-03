@@ -30,9 +30,9 @@
 //	          же объявил. Отказа нет ни одного: есть отсутствие строки, которое
 //	          читается как «такого ресурса у платформы нет».
 //
-// Витрина проецирует живые строки ТОЧНО — без добавлений и без изъятий, — и
-// второго чтения этим не заводит: снимок каталога уже собран и обновляется
-// фоном (`catalog.Snapshot`), поэтому вызов стоит разыменования указателя.
+// Витрина проецирует живые строки объектных типов. Строка `iam.accessLabel`
+// удостоверяет отдельное управляющее право на точное определение метки.
+// Снимок каталога уже собран и обновляется фоном (`catalog.Snapshot`).
 //
 // Что ОСТАЛОСЬ за сборкой и почему это законно: `hasListEndpoint` — свойство
 // КРАЯ, а не каталога (публичный ли у типа отфильтрованный список), и живой
@@ -50,6 +50,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/grantcapability"
 )
 
 // Catalog — the grantable taxonomy projection (use-case DTO; the handler maps
@@ -172,6 +173,11 @@ func (u *ListPermissionCatalogUseCase) Execute(ctx context.Context) (Catalog, er
 	var modules []Module
 	idxByModule := make(map[string]int)
 	for _, e := range facts.Resources() {
+		// Право apply выдаётся по точному определению защищённой метки.
+		// Его строку использует авторинг роли, у неё нет объектных глаголов.
+		if e.ObjectType == grantcapability.AccessLabelObjectType {
+			continue
+		}
 		dotted := e.Module + "." + e.Resource
 		// Набор ЭТОГО типа читается у живой строки. Пустой набор означает тип без
 		// пообъектных отношений действия (ярусный предок иерархии), и он законен:

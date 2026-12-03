@@ -21,7 +21,7 @@ import (
 // (TestPostCommitStepConstantsMatchTheDeclaredLabelSet).
 var (
 	RegisterPostCommitSteps = []string{
-		"forward_additive", "forward_guarded",
+		"forward_additive", "forward_guarded", "registry_removal",
 		"residual_read", "residual_withdraw",
 	}
 	RegisterPostCommitOutcomes = []string{"ok", "error"}

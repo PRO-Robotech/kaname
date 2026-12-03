@@ -185,6 +185,18 @@ class Wiring(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn("ci.yml:lint", found[0])
 
+    def test_pr_verdict_without_a_rid09_dependency_is_found(self):
+        wf = self._copy()
+        path = wf / "e2e-newman.yml"
+        text = path.read_text(encoding="utf-8")
+        dependencies = ", rid09-shards,"
+        self.assertIn(dependencies, text)
+        path.write_text(text.replace(dependencies, ",", 1), encoding="utf-8")
+        found = affected.check_wiring(MAP, wf)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("e2e-newman.yml:prverdict", found[0])
+        self.assertIn("отсутствуют rid09-shards", found[0])
+
     def test_job_missing_from_map_is_found(self):
         m = affected.load_map()
         for g in m.groups:

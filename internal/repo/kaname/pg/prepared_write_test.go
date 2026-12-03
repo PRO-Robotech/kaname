@@ -155,3 +155,45 @@ func TestPreparedAttemptsExhaustionPreservesLastCauseWithoutPublicLeak(t *testin
 	require.Equal(t, iamerr.SerializationConflictSyncText, iamerr.StripSentinel(err))
 	require.NotContains(t, err.Error(), last.Message)
 }
+
+func TestPolicyAuthorityAlwaysRollsBack(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		first    error
+		cleanup  error
+		want     error
+		attempts int
+	}{
+		{name: "success", attempts: 1},
+		{name: "confirmed conflict", first: &pgconn.PgError{Code: "40001"}, attempts: 2},
+		{name: "denial", first: iamerr.ErrPermissionDenied, want: iamerr.ErrPermissionDenied, attempts: 1},
+		{name: "cleanup failure", first: iamerr.ErrPermissionDenied, cleanup: io.ErrUnexpectedEOF, want: iamerr.ErrUnavailable, attempts: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			opened, rolledBack := 0, 0
+			err := checkPolicyAuthority(context.Background(), func(ctx context.Context) (*preparedControlTx, error) {
+				require.Equal(t, opened, rolledBack)
+				require.Equal(t, 1, authorityEntryLimit(ctx))
+				opened++
+				return &preparedControlTx{commit: func() error {
+					t.Fatal("an authorization check must not commit")
+					return nil
+				}, rollback: func(context.Context) error {
+					rolledBack++
+					return test.cleanup
+				}}, nil
+			}, func(context.Context, *preparedControlTx) error {
+				if opened == 1 {
+					return test.first
+				}
+				return nil
+			})
+			require.ErrorIs(t, err, test.want)
+			if test.cleanup != nil {
+				require.NotErrorIs(t, err, iamerr.ErrPermissionDenied)
+			}
+			require.Equal(t, test.attempts, opened)
+			require.Equal(t, test.attempts, rolledBack)
+		})
+	}
+}

@@ -52,6 +52,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
@@ -122,11 +123,18 @@ type OpsResponseRedactor interface {
 
 // ───────────────── Issue use-case ─────────────────
 
+// IssueWriter commits the credential, its federated trust and audit together.
+type IssueWriter interface {
+	IssueSAKey(context.Context, domain.Subject, domain.ServiceAccountOAuthClient) (domain.ServiceAccountOAuthClient, error)
+}
+
 // IssueSAKeyUseCase mints a new SA key + persists its row.
 type IssueSAKeyUseCase struct {
-	repo    SAClientRepo
-	tx      service.TxBeginner
-	opsRepo operations.Repo
+	repo                SAClientRepo
+	tx                  service.TxBeginner
+	opsRepo             operations.Repo
+	issueWriter         IssueWriter
+	requiresIssueWriter bool
 	// trustedIssuers — писатель нашего перечня доверенных издателей. Nil на
 	// федеративной выдаче — ОТКАЗ, а не «пропустить»: ключ, чей перечень не
 	// записан, не примет никого, и выдача ответила бы успехом на невыполнимое.
@@ -366,6 +374,10 @@ func (u *IssueSAKeyUseCase) Execute(ctx context.Context, in IssueInput) (*operat
 	// требует — его предъявляют как есть.
 	if kind != domain.CredentialKindSecret && !u.ownIssuance {
 		return nil, shared.ExchangeEndpointAbsent(kind)
+	}
+
+	if u.requiresIssueWriter && u.issueWriter == nil {
+		return nil, status.Error(codes.Unavailable, shared.UnavailableMessage)
 	}
 
 	// Resolve the owning account so the Operation metadata carries account_id —
@@ -752,7 +764,7 @@ func (u *IssueSAKeyUseCase) doIssueFederated(ctx context.Context, keyID domain.S
 	// Писатель перечня обязателен ЗДЕСЬ, до всякой записи. Ключ, чей перечень
 	// не записан, не примет никого, и выдача ответила бы успехом на
 	// невыполнимое — то есть объявила бы возможность, которой нет.
-	if u.trustedIssuers == nil {
+	if u.issueWriter == nil && u.trustedIssuers == nil {
 		return nil, status.Error(codes.Unavailable,
 			"trusted issuer list writer is not wired: a federated key without its list would trust nobody")
 	}
@@ -839,6 +851,17 @@ func (u *IssueSAKeyUseCase) commitMapping(ctx context.Context, row domain.Servic
 	// Подстановка стоит в ОДНОЙ точке — той, через которую проходит КАЖДЫЙ вид
 	// выпуска: рассыпанная по видам, она разошлась бы между ними молча.
 	row.Name = domain.OAuthClientName(corevalidate.NameOrDefault(string(row.Name), string(row.ID)))
+	if u.issueWriter != nil {
+		subject := grantpolicy.Actor(ctx)
+		if string(subject.ID) != actor {
+			return domain.ServiceAccountOAuthClient{}, authzguard.PermissionDenied()
+		}
+		persisted, err := u.issueWriter.IssueSAKey(ctx, subject, row)
+		return persisted, mapPGErrLogged(ctx, u.logger, "sa_keys.Issue.protectedWrite", err)
+	}
+	if u.requiresIssueWriter {
+		return domain.ServiceAccountOAuthClient{}, status.Error(codes.Unavailable, shared.UnavailableMessage)
+	}
 
 	tx, err := u.tx.Begin(ctx)
 	if err != nil {
@@ -1218,6 +1241,9 @@ func CredentialKindFromProto(k iamv1.CredentialKind) (domain.CredentialKind, err
 // всякий случай», у которой нет читателя, была бы ровно тем мёртвым глаголом,
 // который эта задача и снимает.
 func mapPGErrLogged(ctx context.Context, logger *slog.Logger, op string, err error) error {
+	if err == nil {
+		return nil
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}

@@ -82,7 +82,7 @@ func TestWrapPgErrClassifiesTheQuotaRefusal(t *testing.T) {
 		if !stderrors.Is(dup, iamerr.ErrAlreadyExists) {
 			t.Errorf("23505 перестал быть ErrAlreadyExists: %v", dup)
 		}
-		fk := wrapPgErr(mkPgErr("23503", "accounts_owner_fk"), "", "usr-1")
+		fk := wrapPgErr(mkPgErr("23503", "accounts_owner_fk"), "", "usr-1---------------")
 		if !stderrors.Is(fk, iamerr.ErrFailedPrecondition) {
 			t.Errorf("23503 перестал быть ErrFailedPrecondition: %v", fk)
 		}

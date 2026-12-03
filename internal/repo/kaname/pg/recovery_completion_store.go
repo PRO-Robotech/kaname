@@ -70,7 +70,7 @@ func (s *RecoveryCompletionStore) WithHumanAdmissionParticipant(p *HumanAdmissio
 
 // RecoveryCompletionWriter — см. порт.
 func (s *RecoveryCompletionStore) RecoveryCompletionWriter(ctx context.Context, userID domain.UserID) (humansession.RecoveryCompletionWriter, error) {
-	w, err := s.registration.beginAdmissionSession(ctx)
+	w, err := s.registration.beginPersonalAdmissionSession(ctx, "recovery", userID)
 	if err != nil {
 		if s.registration.participantConfigured {
 			return nil, err

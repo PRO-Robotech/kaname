@@ -255,9 +255,10 @@ type RepositoryConfig struct {
 //
 //	подстановки в URL и SlaveURL. По умолчанию — KANAME_DB_PASSWORD.
 type PostgresConfig struct {
-	URL      string `mapstructure:"url"`
-	SlaveURL string `mapstructure:"slave-url"`
-	MaxConns int    `mapstructure:"max-conns"`
+	RoleWriter RoleWriterConfig `mapstructure:"role-writer"`
+	URL        string           `mapstructure:"url"`
+	SlaveURL   string           `mapstructure:"slave-url"`
+	MaxConns   int              `mapstructure:"max-conns"`
 
 	// ReplicaBudget — сколько реплик этой посадки могут работать ОДНОВРЕМЕННО.
 	//

@@ -17,6 +17,16 @@ type GroupAdditionAuthorityWriterFactory interface {
 	GroupAdditionAuthorityWriter(context.Context, domain.GroupMember, domain.Subject) (SemanticAuthorityWriter, error)
 }
 
+// Admission checks the effect before an operation exists. The operation must
+// still authorize the effect against its own current state before mutation.
+type RoleUpdateAuthorityAdmission interface {
+	CheckRoleUpdateAuthority(context.Context, RoleMutationRequest, domain.Subject) error
+}
+
+type GroupAdditionAuthorityAdmission interface {
+	CheckGroupAdditionAuthority(context.Context, domain.GroupMember, domain.Subject) error
+}
+
 // RoleCapabilityPromoter вызывается после полной D3 проверки всех носителей.
 // Metadata-only update не вызывает этот порт.
 type RoleCapabilityPromoter interface {

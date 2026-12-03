@@ -27,6 +27,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -50,20 +51,8 @@ type inviteDecisionFixture struct {
 func newInviteDecisionFixture(t *testing.T) inviteDecisionFixture {
 	t.Helper()
 	r := identityLifecycleSingle(t, writerProtocolRig(t))
-	actor := seedMemberUser(t, r.ctx, r.admin, r.a, "invite-editor")
-	_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, actor)
-	require.NoError(t, err)
-	editor := groupLifecycleBinding(t, r, r.a, actor, "invite_editor", domain.Rule{Module: "iam", Resources: []string{"account"}, Verbs: []string{"update"}})
-	source := rolePolicyCatalog(t, r)
-	seedEngine := reconcile.New(kanamepg.NewReconcileAdapter(r.admin, source), slog.Default(), source)
-	require.NoError(t, seedEngine.ReconcileBinding(r.ctx, editor))
+	actor, editor := seedInviteEditor(t, r, "invite-editor", "invite_editor")
 	native := delegationNativeDoor{r: r}
-	yes, err := native.Check(r.ctx, "user:"+actor, "editor", "account:"+r.a)
-	require.NoError(t, err)
-	require.True(t, yes, "Дано: настоящий editor producer")
-	yes, err = native.Check(r.ctx, "user:"+actor, "admin", "account:"+r.a)
-	require.NoError(t, err)
-	require.False(t, yes, "Дано: нет admin bypass")
 	project := domain.ProjectID(kac127SeedProject(t, r.ctx, r.admin, r.a, "invite"))
 	// Обычная предлагаемая роль, реальные selectors/verbs, без capability.
 	targetHolder := groupLifecycleBinding(t, r, r.a, bindingPublicOwner(t, r), "invite_target", domain.Rule{Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}})
@@ -77,8 +66,76 @@ func newInviteDecisionFixture(t *testing.T) inviteDecisionFixture {
 	require.NoError(t, engine.WithStagedBindingReconciler(withdrawalParticipant(t, r, nil)))
 	ops := operations.NewRepo(r.runtime, "kaname")
 	uc := userapp.NewInviteUserUseCase(r.repo, ops, native).WithInviteDecisions(runner).WithInviteTTL(time.Hour).WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil).WithObjectReconciler(engine)
-	return inviteDecisionFixture{r, actor, editor, project, role, runner, uc, ops}
+	f := inviteDecisionFixture{r, actor, editor, project, role, runner, uc, ops}
+	seedInviteAccountHierarchy(t, f)
+	return f
 }
+
+func seedInviteEditor(t *testing.T, r protocolRig, userName, roleName string) (string, domain.AccessBindingID) {
+	t.Helper()
+	actor := seedMemberUser(t, r.ctx, r.admin, r.a, userName)
+	_, err := r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, actor)
+	require.NoError(t, err)
+	editor := groupLifecycleBinding(t, r, r.a, actor, roleName, domain.Rule{Module: "iam", Resources: []string{"account"}, Verbs: []string{"update"}})
+	source := rolePolicyCatalog(t, r)
+	seedEngine := reconcile.New(kanamepg.NewReconcileAdapter(r.admin, source), slog.Default(), source)
+	require.NoError(t, seedEngine.ReconcileBinding(r.ctx, editor))
+	native := delegationNativeDoor{r: r}
+	editorAllowed, err := native.Check(r.ctx, "user:"+actor, "editor", "account:"+r.a)
+	require.NoError(t, err)
+	require.True(t, editorAllowed)
+	adminAllowed, err := native.Check(r.ctx, "user:"+actor, "admin", "account:"+r.a)
+	require.NoError(t, err)
+	require.False(t, adminAllowed)
+	return actor, editor
+}
+
+// Invite captures both the destination and any prior membership ancestry.
+func seedInviteAccountHierarchy(t *testing.T, f inviteDecisionFixture) {
+	t.Helper()
+	r := f.r
+	owner := bindingPublicOwner(t, r)
+	require.NotEqual(t, owner, f.actor)
+	var foreignOwner string
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT owner_user_id FROM kaname.accounts WHERE id=$1`, r.b).Scan(&foreignOwner))
+	write, err := lifecycleOwner(r).Writer(r.ctx)
+	require.NoError(t, err)
+	defer policyFixtureRollback(write)
+	relations := []service.RelationTuple{
+		{User: "user:" + owner, Relation: "owner", Object: "account:" + r.a},
+		{User: "cluster:" + domain.ClusterSingletonID, Relation: "cluster", Object: "account:" + r.a},
+		{User: "user:" + foreignOwner, Relation: "owner", Object: "account:" + r.b},
+		{User: "cluster:" + domain.ClusterSingletonID, Relation: "cluster", Object: "account:" + r.b},
+	}
+	if f.project != "" {
+		project := "project:" + string(f.project)
+		relations = append(relations,
+			service.RelationTuple{User: "account:" + r.a, Relation: "account", Object: project},
+			service.RelationTuple{User: "cluster:" + domain.ClusterSingletonID, Relation: "cluster", Object: project},
+		)
+	}
+	require.NoError(t, write.EmitFGARelationWrite(r.ctx, relations))
+	require.NoError(t, write.Commit(r.ctx))
+}
+
+func grantInviteAccountAdmin(t *testing.T, f inviteDecisionFixture) domain.AccessBindingID {
+	t.Helper()
+	return grantInviteScopeAdmin(t, f, domain.ScopeAnchor{Type: "account", ID: f.r.a})
+}
+
+func grantInviteScopeAdmin(t *testing.T, f inviteDecisionFixture, scope domain.ScopeAnchor) domain.AccessBindingID {
+	t.Helper()
+	r := f.r
+	bid := scopedGroupLifecycleBinding(t, r, scope, f.actor, "invite_grant_"+scope.Type+"_admin", domain.Rule{Module: "iam", Resources: []string{scope.Type}, Verbs: []string{"*"}})
+	source := rolePolicyCatalog(t, r)
+	rec := reconcile.New(kanamepg.NewReconcileAdapter(r.admin, source), slog.Default(), source)
+	require.NoError(t, rec.ReconcileBinding(r.ctx, bid))
+	allowed, err := (delegationNativeDoor{r: r}).Check(r.ctx, "user:"+f.actor, "admin", scope.Type+":"+scope.ID)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	return bid
+}
+
 func (f inviteDecisionFixture) execute(t *testing.T, email domain.Email, membership, optional bool) *operations.Operation {
 	t.Helper()
 	ctx := declarerCtx(f.r.ctx, f.actor)
@@ -110,40 +167,71 @@ func inviteArtifacts(t *testing.T, r protocolRig, email domain.Email) string {
 func TestInviteDecisionPublicDoorsPreparedAndStrict(t *testing.T) {
 	for _, strict := range []bool{false, true} {
 		for _, membership := range []bool{false, true} {
-			t.Run(fmt.Sprintf("strict_%v_membership_%v", strict, membership), func(t *testing.T) {
-				f := newInviteDecisionFixture(t)
-				email := domain.Email("new-" + ids.NewID("tst") + "@example.invalid")
-				var foreign string
-				if membership {
-					foreign = seedMemberUser(t, f.r.ctx, f.r.admin, f.r.b, "invite-foreign")
-					require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT email FROM kaname.users WHERE id=$1`, foreign).Scan(&email))
-				}
-				if strict {
-					require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
-				}
-				op := f.execute(t, email, membership, false)
-				require.Nil(t, awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID).Error)
-				var uid, home, state string
-				var queued int
-				require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT u.id,u.account_id,m.state,(SELECT count(*) FROM kaname.invite_mail_outbox WHERE payload->>'user_id'=u.id) FROM kaname.users u JOIN kaname.memberships m ON m.user_id=u.id AND m.account_id=$2 WHERE lower(u.email)=lower($1)`, string(email), f.r.a).Scan(&uid, &home, &state, &queued))
-				if membership {
-					require.Equal(t, foreign, uid)
-					require.Equal(t, f.r.b, home)
-					require.Equal(t, "ACTIVE", state)
-					require.Zero(t, queued)
-				} else {
-					require.Equal(t, f.r.a, home)
-					require.Equal(t, "PENDING", state)
-					require.Equal(t, 1, queued)
-					var journal, fga, reconcileCount int
-					require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT (SELECT count(*) FROM kaname.resource_journal WHERE resource_id=$1),(SELECT count(*) FROM kaname.fga_outbox WHERE payload->>'object'='iam_user:'||$1),(SELECT count(*) FROM kaname.resource_reconcile_outbox WHERE object_type='iam.user' AND object_id=$1)`, uid).Scan(&journal, &fga, &reconcileCount))
-					require.Positive(t, journal)
-					require.Positive(t, fga)
-					require.Positive(t, reconcileCount)
-				}
-				authorityWaitReleased(t, f.r.runtime)
-			})
+			for _, optional := range []bool{false, true} {
+				t.Run(fmt.Sprintf("strict_%v_membership_%v_optional_%v", strict, membership, optional), func(t *testing.T) {
+					f := newInviteDecisionFixture(t)
+					editorOnly := f
+					editorOnly.actor, editorOnly.editor = seedInviteEditor(t, f.r, "invite-editor-only", "invite_editor_only")
+					email := domain.Email("new-" + ids.NewID("tst") + "@example.invalid")
+					var foreign string
+					if membership {
+						foreign = seedMemberUser(t, f.r.ctx, f.r.admin, f.r.b, "invite-foreign")
+						require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT email FROM kaname.users WHERE id=$1`, foreign).Scan(&email))
+					}
+					grantInviteAccountAdmin(t, f)
+					if optional {
+						grantInviteScopeAdmin(t, f, domain.ScopeAnchor{Type: "project", ID: string(f.project)})
+					}
+					if strict {
+						require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
+					}
+					requireInviteGrantDenied(t, editorOnly, email, membership, optional)
+					requireInviteGranted(t, f, email, foreign, membership, optional)
+					authorityWaitReleased(t, f.r.runtime)
+				})
+			}
 		}
+	}
+}
+
+func requireInviteGrantDenied(t *testing.T, f inviteDecisionFixture, email domain.Email, membership, optional bool) {
+	t.Helper()
+	before := inviteAllArtifacts(t, f.r)
+	op := f.execute(t, email, membership, optional)
+	done := awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID)
+	require.NotNil(t, done.Error)
+	require.EqualValues(t, codes.PermissionDenied, done.Error.Code, done.Error.Message)
+	require.Equal(t, before, inviteAllArtifacts(t, f.r))
+}
+
+func requireInviteGranted(t *testing.T, f inviteDecisionFixture, email domain.Email, foreign string, membership, optional bool) {
+	t.Helper()
+	op := f.execute(t, email, membership, optional)
+	done := awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID)
+	require.Nil(t, done.Error)
+	var uid, home, state string
+	var queued int
+	require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT u.id,u.account_id,m.state,(SELECT count(*) FROM kaname.invite_mail_outbox WHERE payload->>'user_id'=u.id) FROM kaname.users u JOIN kaname.memberships m ON m.user_id=u.id AND m.account_id=$2 WHERE lower(u.email)=lower($1)`, string(email), f.r.a).Scan(&uid, &home, &state, &queued))
+	require.NotEmpty(t, uid)
+	if membership {
+		require.Equal(t, foreign, uid)
+		require.Equal(t, f.r.b, home)
+		require.Equal(t, "ACTIVE", state)
+		require.Zero(t, queued)
+	} else {
+		require.Equal(t, f.r.a, home)
+		require.Equal(t, "PENDING", state)
+		require.Equal(t, 1, queued)
+		var journal, fga, reconcileCount int
+		require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT (SELECT count(*) FROM kaname.resource_journal WHERE resource_id=$1),(SELECT count(*) FROM kaname.fga_outbox WHERE payload->>'object'='iam_user:'||$1),(SELECT count(*) FROM kaname.resource_reconcile_outbox WHERE object_type='iam.user' AND object_id=$1)`, uid).Scan(&journal, &fga, &reconcileCount))
+		require.Positive(t, journal)
+		require.Positive(t, fga)
+		require.Positive(t, reconcileCount)
+	}
+	if optional {
+		var bindings int
+		require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT count(*) FROM kaname.access_bindings WHERE subject_type='user' AND subject_id=$1 AND role_id=$2 AND resource_id=$3 AND status='ACTIVE' AND grant_capability_version=1`, uid, f.role, f.project).Scan(&bindings))
+		require.Equal(t, 1, bindings)
 	}
 }
 
@@ -176,42 +264,66 @@ func inviteCoverageHolderFor(t *testing.T, f inviteDecisionFixture, actor domain
 	require.NoError(t, w.Commit(r.ctx))
 	return role.ID
 }
+
+func seedPendingInviteMembership(t *testing.T, r protocolRig, email domain.Email) {
+	t.Helper()
+	w, err := lifecycleOwner(r).Writer(r.ctx)
+	require.NoError(t, err)
+	defer policyFixtureRollback(w)
+	// A longer existing deadline keeps the optional binding independent
+	// of membership creation and renewal.
+	_, inserted, err := w.UsersW().InsertPending(r.ctx, domain.User{
+		ID: domain.UserID(ids.NewID(domain.PrefixUser)), AccountID: domain.AccountID(r.a),
+		Email: email, InviteStatus: domain.InviteStatusPending,
+	}, time.Now().Add(2*time.Hour))
+	require.NoError(t, err)
+	require.True(t, inserted)
+	require.NoError(t, w.Commit(r.ctx))
+}
+
 func TestInviteDecisionOptionalOldAuthorityAndCarrierVersion(t *testing.T) {
-	for _, mode := range []string{"prepared", "strict_denied", "strict_covered"} {
+	for _, mode := range []string{"prepared_denied", "strict_denied", "strict_covered"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newInviteDecisionFixture(t)
-			var capRole domain.RoleID
+			email := domain.Email("optional-" + ids.NewID("tst") + "@example.invalid")
+			var capRole, projectAdminRole domain.RoleID
+			scope := domain.ScopeAnchor{Type: "project", ID: string(f.project)}
+			grantor := f
+			grantor.actor = bindingPublicOwner(t, f.r)
 			if mode == "strict_covered" {
+				seedInviteRenewalTarget(t, f.r, email, time.Now().Add(2*time.Hour), f.actor, f.r.a)
 				capRole = inviteCoverageHolder(t, f)
+				projectAdminRole = bindingRow(t, f.r, grantInviteScopeAdmin(t, grantor, scope)).RoleID
+			} else {
+				seedPendingInviteMembership(t, f.r, email)
 			}
-			if mode != "prepared" {
+			if mode != "prepared_denied" {
 				require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
 			}
-			if capRole != "" {
-				writers, err := kanamepg.NewGrantPolicyWriters(f.r.ctx, f.r.repo, f.r.bundle)
-				require.NoError(t, err)
-				owner := bindingPublicOwner(t, f.r)
-				promoter, err := writers.RoleAuthorityWriter(declarerCtx(f.r.ctx, owner), domain.Role{ID: capRole, AccountID: domain.AccountID(f.r.a)}, false, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(owner)})
-				require.NoError(t, err)
-				defer policyFixtureRollback(promoter)
-				require.NoError(t, promoter.(kaname.RoleCapabilityPromoter).PromoteRoleCapabilities(f.r.ctx, capRole))
-				require.NoError(t, promoter.Commit(f.r.ctx))
-			}
-			email := domain.Email("optional-" + ids.NewID("tst") + "@example.invalid")
-			before := inviteArtifacts(t, f.r, email)
-			op := f.execute(t, email, false, true)
-			done := awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID)
-			if mode == "strict_denied" {
-				require.NotNil(t, done.Error)
-				require.EqualValues(t, 7, done.Error.Code)
-				require.Equal(t, before, inviteArtifacts(t, f.r, email))
+			if capRole == "" {
+				requireInviteGrantDenied(t, f, email, false, true)
+				authorityWaitReleased(t, f.r.runtime)
 				return
 			}
+			invitePromoteCoverage(t, f, capRole)
+			bindingID := domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding))
+			f.uc.WithInviteDecisions(inviteObservedRunner{base: f.runner, run: func(ctx context.Context, in userapp.InviteDecisionIntent, body func(context.Context, userapp.InviteMutationWriter, userapp.PreparedInvite) error) error {
+				in.BindingID = bindingID
+				return f.runner.RunInviteDecision(ctx, in, body)
+			}})
+			// The old CreateBinding + project.get holder lacks the access
+			// binding object's structural and inherited effects.
+			requireInviteGrantDenied(t, f, email, false, true)
+
+			grantStrictInviteProjectAdmin(t, f, grantor.actor, projectAdminRole)
+
+			op := f.execute(t, email, false, true)
+			done := awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID)
 			require.Nil(t, done.Error)
 			var version, subjects, ledger int
 			var uid string
-			require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT b.grant_capability_version,u.id,(SELECT count(*) FROM kaname.access_binding_subjects s WHERE s.binding_id=b.id),(SELECT count(*) FROM kaname.access_binding_emitted_tuples e WHERE e.binding_id=b.id) FROM kaname.access_bindings b JOIN kaname.users u ON u.id=b.subject_id WHERE lower(u.email)=lower($1)`, string(email)).Scan(&version, &uid, &subjects, &ledger))
-			require.Equal(t, map[bool]int{false: 0, true: 1}[mode == "strict_covered"], version)
+			require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT b.grant_capability_version,u.id,(SELECT count(*) FROM kaname.access_binding_subjects s WHERE s.binding_id=b.id),(SELECT count(*) FROM kaname.access_binding_emitted_tuples e WHERE e.binding_id=b.id) FROM kaname.access_bindings b JOIN kaname.users u ON u.id=b.subject_id WHERE lower(u.email)=lower($1) AND b.id=$2`, string(email), bindingID).Scan(&version, &uid, &subjects, &ledger))
+			require.Equal(t, 1, version)
 			require.Equal(t, 1, subjects)
 			require.Positive(t, ledger)
 			// Ordinary v_get получается из selectors, а не материализованного leaf.
@@ -231,11 +343,86 @@ func TestInviteDecisionOptionalOldAuthorityAndCarrierVersion(t *testing.T) {
 	}
 }
 
+// Publish exact project D3 through the strict binding writer and reconcile its
+// projection before a subsequent invite captures the actor's OLD authority.
+func grantStrictInviteProjectAdmin(t *testing.T, f inviteDecisionFixture, grantor string, projectAdminRole domain.RoleID) {
+	t.Helper()
+	r := f.r
+	writers, err := kanamepg.NewGrantPolicyWriters(r.ctx, r.repo, r.bundle)
+	require.NoError(t, err)
+	create := bindingapp.NewCreateAccessBindingUseCase(r.repo, f.ops, rolePolicyCatalog(t, r)).WithBindingDecisions(writers)
+	subject := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(f.actor)}
+	grant, err := create.Execute(declarerCtx(r.ctx, grantor), domain.AccessBinding{
+		RoleID: projectAdminRole, ResourceType: "project", ResourceID: string(f.project), Scope: domain.ScopeProject,
+		Subjects: []domain.Subject{subject},
+		Target:   domain.AccessTarget{AllInScope: true},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, grant)
+	require.Nil(t, awaitDelegatedOperation(t, r.ctx, f.ops, grant.ID).Error)
+	var bindingID domain.AccessBindingID
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM ONLY kaname.access_bindings
+		WHERE role_id=$1 AND subject_type='user' AND subject_id=$2 AND resource_type='project' AND resource_id=$3 AND status='ACTIVE'`,
+		projectAdminRole, f.actor, f.project).Scan(&bindingID))
+	require.Equal(t, []domain.Subject{subject}, bindingRow(t, r, bindingID).Subjects)
+	require.NoError(t, withdrawalParticipant(t, r, nil).ReconcileStagedBinding(r.ctx, bindingID, true, nil))
+	require.True(t, ledgerHasTuple(t, r.ctx, r.admin, bindingID, "user:"+f.actor, "admin", "project:"+string(f.project)))
+}
+
+func TestInviteDecisionAdditionalBindingRequiresGrantForItsOwnObject(t *testing.T) {
+	for _, membership := range []bool{false, true} {
+		for _, strict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("membership_%v_strict_%v", membership, strict), func(t *testing.T) {
+				f := newInviteDecisionFixture(t)
+				r := f.r
+				grantInviteScopeAdmin(t, f, domain.ScopeAnchor{Type: "project", ID: string(f.project)})
+				recipient := seedMemberUser(t, r.ctx, r.admin, r.a, "binding-object-reader")
+				namedID := domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding))
+				_ = groupLifecycleBinding(t, r, r.a, recipient, "invite_named_binding_reader", domain.Rule{
+					Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"get"}, ResourceNames: []string{string(namedID)},
+				})
+				email := domain.Email("binding-object-" + ids.NewID("tst") + "@example.invalid")
+				invitee := domain.UserID(ids.NewID(domain.PrefixUser))
+				w, err := lifecycleOwner(r).Writer(r.ctx)
+				require.NoError(t, err)
+				defer policyFixtureRollback(w)
+				_, inserted, err := w.UsersW().InsertPending(r.ctx, domain.User{
+					ID: invitee, AccountID: domain.AccountID(r.a), Email: email, InviteStatus: domain.InviteStatusPending,
+				}, time.Now().Add(2*time.Hour))
+				require.NoError(t, err)
+				require.True(t, inserted)
+				require.NoError(t, w.Commit(r.ctx))
+				if strict {
+					require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+				}
+				setBindingID := func(id domain.AccessBindingID) {
+					f.uc.WithInviteDecisions(inviteObservedRunner{base: f.runner, run: func(ctx context.Context, in userapp.InviteDecisionIntent, body func(context.Context, userapp.InviteMutationWriter, userapp.PreparedInvite) error) error {
+						in.BindingID = id
+						return f.runner.RunInviteDecision(ctx, in, body)
+					}})
+				}
+				setBindingID(namedID)
+				requireInviteGrantDenied(t, f, email, membership, true)
+
+				otherID := domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding))
+				setBindingID(otherID)
+				op := f.execute(t, email, membership, true)
+				require.Nil(t, awaitDelegatedOperation(t, r.ctx, f.ops, op.ID).Error)
+				var binding domain.AccessBindingID
+				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT id FROM ONLY kaname.access_bindings
+					WHERE subject_id=$1 AND role_id=$2 AND resource_type='project' AND resource_id=$3`, invitee, f.role, f.project).Scan(&binding))
+				require.Equal(t, otherID, binding)
+				authorityWaitReleased(t, r.runtime)
+			})
+		}
+	}
+}
+
 func inviteRunnerIntent(f inviteDecisionFixture, email domain.Email) userapp.InviteDecisionIntent {
-	return userapp.InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(f.actor)}, CandidateUserID: domain.UserID(ids.NewID(domain.PrefixUser)), AccountID: domain.AccountID(f.r.a), Email: email, InvitedBy: domain.UserID(f.actor), GrantedBy: domain.UserID(f.actor)}
+	return userapp.InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(f.actor)}, CandidateUserID: domain.UserID(ids.NewID(domain.PrefixUser)), AccountID: domain.AccountID(f.r.a), Email: email, InvitedBy: domain.UserID(f.actor), GrantedBy: domain.UserID(f.actor), InviteTTL: time.Hour}
 }
 func inviteRunnerInsert(ctx context.Context, w userapp.InviteMutationWriter, p userapp.PreparedInvite, in userapp.InviteDecisionIntent) error {
-	u, _, err := w.UsersW().InsertPending(ctx, domain.User{ID: in.CandidateUserID, AccountID: in.AccountID, Email: in.Email, InviteStatus: domain.InviteStatusPending, InvitedBy: in.InvitedBy}, p.DecisionAt().Add(time.Hour))
+	u, _, err := w.InsertPendingInvitee(ctx, domain.User{ID: in.CandidateUserID, AccountID: in.AccountID, Email: in.Email, InviteStatus: domain.InviteStatusPending, InvitedBy: in.InvitedBy})
 	if err != nil {
 		return err
 	}
@@ -246,6 +433,7 @@ func inviteRunnerInsert(ctx context.Context, w userapp.InviteMutationWriter, p u
 }
 func TestInviteDecisionProspectiveIdentityAndOrdinaryMissingSubject(t *testing.T) {
 	f := newInviteDecisionFixture(t)
+	grantInviteAccountAdmin(t, f)
 	capRole := inviteCoverageHolder(t, f)
 	require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
 	invitePromoteCoverage(t, f, capRole)
@@ -316,6 +504,7 @@ func TestInviteDecisionWholeAttemptRollbackAndCancellation(t *testing.T) {
 		for _, mode := range []string{"body_error", "retry_40001", "commit_40001", "exhaustion", "cancel_body", "duplicate_grant", "closed"} {
 			t.Run(fmt.Sprintf("membership_%v_%s", membership, mode), func(t *testing.T) {
 				f := newInviteDecisionFixture(t)
+				grantInviteAccountAdmin(t, f)
 				capRole := inviteCoverageHolder(t, f)
 				require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
 				invitePromoteCoverage(t, f, capRole)
@@ -433,6 +622,7 @@ func TestInviteDecisionWaitsBeforeFinalClock(t *testing.T) {
 		for _, expire := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s_expire_%v", barrier, expire), func(t *testing.T) {
 				f := newInviteDecisionFixture(t)
+				grant := grantInviteAccountAdmin(t, f)
 				optional := barrier == "optional_role_fk" || barrier == "optional_project_fk"
 				var capRole domain.RoleID
 				if optional {
@@ -448,7 +638,12 @@ func TestInviteDecisionWaitsBeforeFinalClock(t *testing.T) {
 					interval = "3 seconds"
 				}
 				var expires time.Time
-				require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `UPDATE kaname.access_bindings SET expires_at=clock_timestamp()+$2::interval WHERE id=$1 RETURNING expires_at`, string(f.editor), interval).Scan(&expires))
+				require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `WITH deadline AS MATERIALIZED (
+ SELECT clock_timestamp()+$2::interval AS at
+), updated AS (
+ UPDATE kaname.access_bindings SET expires_at=deadline.at FROM deadline
+ WHERE id=ANY($1::text[]) RETURNING expires_at
+) SELECT max(expires_at) FROM updated`, []string{string(f.editor), string(grant)}, interval).Scan(&expires))
 				require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
 				if optional {
 					invitePromoteCoverage(t, f, capRole)
@@ -571,6 +766,7 @@ func TestInviteDecisionPreflightRequiresActualEntry(t *testing.T) {
 
 func TestInviteDecisionCancelWhileGlobalWaitsAccountWriter(t *testing.T) {
 	f := newInviteDecisionFixture(t)
+	grantInviteAccountAdmin(t, f)
 	require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
 	// Blocker использует отдельную настоящую LOGIN connection; MaxConns=1 у UC.
 	other, err := pgxpool.NewWithConfig(f.r.ctx, f.r.runtime.Config())
@@ -615,7 +811,9 @@ func TestInviteDecisionGroupAndServiceAccountEditorSources(t *testing.T) {
 	for _, mode := range []string{"group_live", "group_removed", "service_account_live", "service_account_disabled"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newInviteDecisionFixture(t)
-			role := bindingRow(t, f.r, f.editor).RoleID
+			owner := f
+			owner.actor = bindingPublicOwner(t, f.r)
+			role := bindingRow(t, f.r, grantInviteAccountAdmin(t, owner)).RoleID
 			var actor domain.Subject
 			if mode == "service_account_live" || mode == "service_account_disabled" {
 				// Подготовка через другое соединение должна завершиться до Writer:
@@ -640,9 +838,8 @@ func TestInviteDecisionGroupAndServiceAccountEditorSources(t *testing.T) {
 			b, err := bindingset.Insert(f.r.ctx, w.AccessBindingsW(), domain.AccessBinding{ID: domain.AccessBindingID(ids.NewID("acb")), Subjects: []domain.Subject{holder}, SubjectType: holder.Type, SubjectID: holder.ID, RoleID: role, ResourceType: "account", ResourceID: f.r.a, Scope: domain.ScopeAccount, Target: domain.AccessTarget{AllInScope: true}})
 			require.NoError(t, err)
 			require.NoError(t, w.Commit(f.r.ctx))
-			// Снимается только прямой editor исходной user fixture. Его старый native
-			// факт может остаться, но живым producer после отзыва он не считается.
-			_, err = f.r.admin.Exec(f.r.ctx, `UPDATE kaname.access_bindings SET status='REVOKED',revoked_at=clock_timestamp() WHERE id=$1`, string(f.editor))
+			// Only the group or ServiceAccount carrier supplies method and Grant.
+			_, err = f.r.admin.Exec(f.r.ctx, `UPDATE kaname.access_bindings SET status='REVOKED',revoked_at=clock_timestamp() WHERE id=$1`, f.editor)
 			require.NoError(t, err)
 			source := rolePolicyCatalog(t, f.r)
 			engine := reconcile.New(kanamepg.NewReconcileAdapter(f.r.admin, source), slog.Default(), source)
@@ -700,6 +897,15 @@ func invitePromoteCoverage(t *testing.T, f inviteDecisionFixture, id domain.Role
 }
 func inviteActivateRecipient(t *testing.T, f inviteDecisionFixture, id domain.UserID, email domain.Email) {
 	t.Helper()
+	r, err := lifecycleOwner(f.r).Reader(f.r.ctx)
+	require.NoError(t, err)
+	pending, err := r.Users().Get(f.r.ctx, id)
+	policyFixtureRollback(r)
+	require.NoError(t, err)
+	require.Equal(t, domain.AccountID(f.r.a), pending.AccountID)
+	require.Equal(t, email, pending.Email)
+	require.Equal(t, domain.InviteStatusPending, pending.InviteStatus)
+	require.NotEmpty(t, pending.InvitedBy)
 	participant, err := kanamepg.NewHumanAdmissionParticipant(f.r.ctx, f.r.repo, f.r.bundle)
 	require.NoError(t, err)
 	store, err := kanamepg.NewRecoveryCompletionStore(f.r.runtime, userapp.ActivateInviteForLane)
@@ -716,7 +922,7 @@ func inviteActivateRecipient(t *testing.T, f inviteDecisionFixture, id domain.Us
 	marked, err := w.MarkEmailVerified(f.r.ctx, id, email, time.Now())
 	require.NoError(t, err)
 	require.True(t, marked)
-	_, err = w.ActivateInviteOnVerification(f.r.ctx, domain.User{ID: id, AccountID: domain.AccountID(f.r.a), Email: email, InviteStatus: domain.InviteStatusPending})
+	_, err = w.ActivateInviteOnVerification(f.r.ctx, pending)
 	require.NoError(t, err)
 	require.NoError(t, w.Commit(f.r.ctx))
 }
@@ -726,6 +932,7 @@ func TestInviteDecisionAdmissionIdentityRace(t *testing.T) {
 		for _, race := range []string{"deleted", "live_collision", "email_winner"} {
 			t.Run(fmt.Sprintf("strict_%v_%s", strict, race), func(t *testing.T) {
 				f := newInviteDecisionFixture(t)
+				grantInviteAccountAdmin(t, f)
 				email := domain.Email("identity-race-" + ids.NewID("tst") + "@example.invalid")
 				var selected string
 				if race == "deleted" {
@@ -771,7 +978,9 @@ func TestInviteDecisionAdmissionIdentityRace(t *testing.T) {
 						} else {
 							winner = domain.UserID(ids.NewID(domain.PrefixUser))
 						}
-						_, _, err = w.UsersW().InsertPending(ctx, domain.User{ID: winner, AccountID: domain.AccountID(f.r.b), Email: otherEmail, InviteStatus: domain.InviteStatusPending}, time.Now().Add(time.Hour))
+						// Leave the winner's deadline beyond the request TTL. This
+						// comparison is about identity arbitration, not renewal.
+						_, _, err = w.UsersW().InsertPending(ctx, domain.User{ID: winner, AccountID: domain.AccountID(f.r.b), Email: otherEmail, InviteStatus: domain.InviteStatusPending}, time.Now().Add(2*time.Hour))
 						if err != nil {
 							return err
 						}
@@ -815,9 +1024,12 @@ func TestInviteDecisionPostWaitSourceWithdrawal(t *testing.T) {
 		for _, withdraw := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s_withdraw_%v", sourceKind, withdraw), func(t *testing.T) {
 				f := newInviteDecisionFixture(t)
+				var grant domain.AccessBindingID
 				var group domain.GroupID
 				if sourceKind == "group_remove" {
-					role := bindingRow(t, f.r, f.editor).RoleID
+					owner := f
+					owner.actor = bindingPublicOwner(t, f.r)
+					role := bindingRow(t, f.r, grantInviteAccountAdmin(t, owner)).RoleID
 					w, err := lifecycleOwner(f.r).Writer(f.r.ctx)
 					require.NoError(t, err)
 					defer policyFixtureRollback(w)
@@ -828,11 +1040,11 @@ func TestInviteDecisionPostWaitSourceWithdrawal(t *testing.T) {
 					b, err := bindingset.Insert(f.r.ctx, w.AccessBindingsW(), domain.AccessBinding{ID: domain.AccessBindingID(ids.NewID("acb")), Subjects: []domain.Subject{{Type: domain.SubjectTypeGroup, ID: domain.SubjectID(group)}}, SubjectType: domain.SubjectTypeGroup, SubjectID: domain.SubjectID(group), RoleID: role, ResourceType: "account", ResourceID: f.r.a, Scope: domain.ScopeAccount, Target: domain.AccessTarget{AllInScope: true}})
 					require.NoError(t, err)
 					require.NoError(t, w.Commit(f.r.ctx))
-					_, err = f.r.admin.Exec(f.r.ctx, `UPDATE kaname.access_bindings SET status='REVOKED',revoked_at=clock_timestamp() WHERE id=$1`, string(f.editor))
-					require.NoError(t, err)
 					catalog := rolePolicyCatalog(t, f.r)
 					engine := reconcile.New(kanamepg.NewReconcileAdapter(f.r.admin, catalog), slog.Default(), catalog)
 					require.NoError(t, engine.ReconcileBinding(f.r.ctx, b.ID))
+				} else {
+					grant = grantInviteAccountAdmin(t, f)
 				}
 				require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
 				other, err := pgxpool.NewWithConfig(f.r.ctx, f.r.runtime.Config())
@@ -859,7 +1071,7 @@ func TestInviteDecisionPostWaitSourceWithdrawal(t *testing.T) {
 					keepSource := errors.New("контроль сохраняет живой источник")
 					go func() {
 						reachedBarrier := false
-						_, e := participant.WithdrawBinding(withdrawCtx, f.editor, kaname.BindingWithdrawalRevoke, owner, func(ctx context.Context, _ kaname.Writer, _ clients.RelationStore, _ domain.AccessBinding) error {
+						_, e := participant.WithdrawBinding(withdrawCtx, grant, kaname.BindingWithdrawalRevoke, owner, func(ctx context.Context, _ kaname.Writer, _ clients.RelationStore, _ domain.AccessBinding) error {
 							reachedBarrier = true
 							close(entered)
 							select {
@@ -933,7 +1145,7 @@ func TestInviteDecisionPostWaitSourceWithdrawal(t *testing.T) {
 				}
 				// Проверяем фактическую смену источника, а не один сигнал callback.
 				if sourceKind == "direct_revoke" {
-					binding := bindingRow(t, f.r, f.editor)
+					binding := bindingRow(t, f.r, grant)
 					if withdraw {
 						require.Equal(t, domain.AccessBindingStatusRevoked, binding.Status)
 						require.NotNil(t, binding.RevokedAt)
@@ -998,22 +1210,28 @@ func TestInviteDecisionSelfAndNewMembershipDoNotSupplyOldAuthority(t *testing.T)
 			}
 			var email domain.Email
 			require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT email FROM kaname.users WHERE id=$1`, recipient).Scan(&email))
-			var capRole domain.RoleID
+			var capRole, projectAdminRole domain.RoleID
+			grantor := f
 			if which == "self_old_covered" {
 				capRole = inviteCoverageHolder(t, f)
+				grantor.actor = bindingPublicOwner(t, f.r)
+				scope := domain.ScopeAnchor{Type: "project", ID: string(f.project)}
+				projectAdminRole = bindingRow(t, f.r, grantInviteScopeAdmin(t, grantor, scope)).RoleID
 			}
 			require.NoError(t, lifecycleOwner(f.r).ActivateAuthorityBundle(f.r.ctx, f.r.bundle))
-			if capRole != "" {
-				invitePromoteCoverage(t, f, capRole)
-			}
-			before := inviteAllArtifacts(t, f.r)
-			done := awaitDelegatedOperation(t, f.r.ctx, f.ops, f.execute(t, email, true, true).ID)
 			if which == "self_old_covered" {
+				invitePromoteCoverage(t, f, capRole)
+				requireInviteGrantDenied(t, f, email, true, true)
+				grantStrictInviteProjectAdmin(t, f, grantor.actor, projectAdminRole)
+				done := awaitDelegatedOperation(t, f.r.ctx, f.ops, f.execute(t, email, true, true).ID)
 				require.Nil(t, done.Error)
+				var bindingID domain.AccessBindingID
+				require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT id FROM ONLY kaname.access_bindings
+					WHERE role_id=$1 AND subject_type='user' AND subject_id=$2 AND resource_type='project' AND resource_id=$3
+						AND status='ACTIVE' AND grant_capability_version=1`, f.role, recipient, f.project).Scan(&bindingID))
+				require.Equal(t, []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(recipient)}}, bindingRow(t, f.r, bindingID).Subjects)
 			} else {
-				require.NotNil(t, done.Error)
-				require.EqualValues(t, codes.PermissionDenied, done.Error.Code)
-				require.Equal(t, before, inviteAllArtifacts(t, f.r))
+				requireInviteGrantDenied(t, f, email, true, true)
 			}
 			authorityWaitReleased(t, f.r.runtime)
 		})
@@ -1051,7 +1269,7 @@ func inviteAssertTypedAuthority(t *testing.T, f inviteDecisionFixture, actor dom
 	for _, q := range []struct {
 		object string
 		want   bool
-	}{{"account:" + f.r.a, owner}, {"project:" + string(f.project), true}} {
+	}{{"account:" + f.r.a, true}, {"project:" + string(f.project), true}} {
 		allowed, checkErr := w.SemanticRelationChecker().Check(f.r.ctx, string(actor.Type)+":"+string(actor.ID), "admin", q.object)
 		require.NoError(t, checkErr, "Дано: подтверждённый producer, не один native bool: %s", q.object)
 		require.Equal(t, q.want, allowed, q.object)
@@ -1064,10 +1282,14 @@ func TestInviteDecisionTypedOwnerAndServiceAccountOptional(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := newInviteDecisionFixture(t)
 			actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(bindingPublicOwner(t, f.r))}
+			email := domain.Email(mode + "@example.invalid")
 			var capRole, authorityRole domain.RoleID
 			if strings.HasPrefix(mode, "service_account") {
 				actor = domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(seedSAID(t, f.r.ctx, f.r.admin, f.r.a, "optional-sa"))}
 				role := bindingRow(t, f.r, f.editor).RoleID
+				if mode == "service_account_covered" {
+					role = bindingRow(t, f.r, grantInviteAccountAdmin(t, f)).RoleID
+				}
 				w, err := lifecycleOwner(f.r).Writer(f.r.ctx)
 				require.NoError(t, err)
 				defer policyFixtureRollback(w)
@@ -1079,6 +1301,18 @@ func TestInviteDecisionTypedOwnerAndServiceAccountOptional(t *testing.T) {
 				require.NoError(t, engine.ReconcileBinding(f.r.ctx, b.ID))
 				if mode == "service_account_covered" {
 					capRole = inviteCoverageHolderFor(t, f, actor)
+				} else {
+					seedPendingInviteMembership(t, f.r, email)
+					native := delegationNativeDoor{r: f.r}
+					subject := domain.FGASubjectRef(string(actor.Type), string(actor.ID))
+					for _, q := range []struct {
+						relation, object string
+						want             bool
+					}{{"editor", "account:" + f.r.a, true}, {"admin", "account:" + f.r.a, false}, {"admin", "project:" + string(f.project), false}, {"super_admin", "project:" + string(f.project), false}} {
+						allowed, err := native.Check(f.r.ctx, subject, q.relation, q.object)
+						require.NoError(t, err)
+						require.Equal(t, q.want, allowed, "%s %s", q.relation, q.object)
+					}
 				}
 			}
 			if mode == "owner" || mode == "admin" {
@@ -1086,6 +1320,7 @@ func TestInviteDecisionTypedOwnerAndServiceAccountOptional(t *testing.T) {
 				role := domain.RoleID(domain.OwnerRoleID)
 				scopeType, scopeID, scope := domain.ResourceType("account"), f.r.a, domain.ScopeAccount
 				if mode == "admin" {
+					grantInviteAccountAdmin(t, f)
 					actor = domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(f.actor)}
 					role = domain.RoleID(domain.ClusterAdminRoleID)
 					// В плоской модели account.admin не наследуется project.admin.
@@ -1135,7 +1370,7 @@ func TestInviteDecisionTypedOwnerAndServiceAccountOptional(t *testing.T) {
 				for _, q := range []struct {
 					relation, object string
 					want             bool
-				}{{"editor", "account:" + f.r.a, true}, {"admin", "account:" + f.r.a, mode == "owner"}, {"admin", "project:" + string(f.project), true}} {
+				}{{"editor", "account:" + f.r.a, true}, {"admin", "account:" + f.r.a, true}, {"admin", "project:" + string(f.project), true}} {
 					yes, err := native.Check(f.r.ctx, "user:"+string(actor.ID), q.relation, q.object)
 					require.NoError(t, err)
 					require.Equal(t, q.want, yes, "Дано: native %s(%s)", q.relation, q.object)
@@ -1151,6 +1386,13 @@ func TestInviteDecisionTypedOwnerAndServiceAccountOptional(t *testing.T) {
 			if authorityRole != "" {
 				inviteAssertTypedAuthority(t, f, actor, authorityRole, mode == "owner")
 			}
+			ctx := operations.WithPrincipal(f.r.ctx, operations.Principal{Type: string(actor.Type), ID: string(actor.ID)})
+			if mode == "service_account_denied" {
+				op, err := f.uc.Execute(ctx, userapp.InviteUserInput{AccountID: domain.AccountID(f.r.a), Email: email})
+				require.NoError(t, err)
+				require.NotNil(t, op)
+				require.Nil(t, awaitDelegatedOperation(t, f.r.ctx, f.ops, op.ID).Error, "account editor can invite without a project binding")
+			}
 			// Декоратор только сохраняет точную ошибку до публичного mapping;
 			// решение и общий UC body исполняет прежний настоящий runner.
 			rawResult := make(chan error, 1)
@@ -1159,9 +1401,7 @@ func TestInviteDecisionTypedOwnerAndServiceAccountOptional(t *testing.T) {
 				rawResult <- err
 				return err
 			}})
-			email := domain.Email(mode + "@example.invalid")
 			before := inviteAllArtifacts(t, f.r)
-			ctx := operations.WithPrincipal(f.r.ctx, operations.Principal{Type: string(actor.Type), ID: string(actor.ID)})
 			op, err := f.uc.Execute(ctx, userapp.InviteUserInput{AccountID: domain.AccountID(f.r.a), Email: email, ProjectID: f.project, RoleID: f.role})
 			require.NoError(t, err)
 			require.NotNil(t, op)
@@ -1173,7 +1413,9 @@ func TestInviteDecisionTypedOwnerAndServiceAccountOptional(t *testing.T) {
 				t.Fatal("Operation завершилась без возврата настоящего Invite runner")
 			}
 			if mode == "service_account_denied" {
+				require.ErrorIs(t, decisionErr, iamerr.ErrPermissionDenied)
 				require.NotNil(t, done.Error)
+				require.EqualValues(t, codes.PermissionDenied, done.Error.Code, done.Error.Message)
 				require.Equal(t, before, inviteAllArtifacts(t, f.r))
 			} else {
 				require.NoError(t, decisionErr, "Ошибка actual decision до Operation mapping")
@@ -1277,6 +1519,7 @@ func TestInviteDecisionTrustedPhaseRestagesAfterActivation(t *testing.T) {
 			f := newInviteDecisionFixture(t)
 			var capRole domain.RoleID
 			if covered {
+				grantInviteAccountAdmin(t, f)
 				capRole = inviteCoverageHolder(t, f)
 			}
 			barrier := &invitePhaseBarrier{entered: make(chan struct{}), release: make(chan struct{})}

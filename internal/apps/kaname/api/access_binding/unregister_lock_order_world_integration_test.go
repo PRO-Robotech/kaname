@@ -407,7 +407,7 @@ func (w *urxWorld) heldWithdraw(key string, reached, finished <-chan struct{}, r
 // F4 · проход создания выдачи, прочитавший правило роли с именем ключа до снятия, не
 // пишет член и факт по снятому ключу после него.
 func TestUnregisterVsCreateForward_RoleNameHeldForwardLeavesNoMember(t *testing.T) {
-	w := newURXWorld(t)
+	w := newURXRegistryRemovalWorld(t)
 	role := w.seedRole("f4_names_x", domain.Rules{namesRule(pcrX)})
 	hold := &forwardHold{TxRunner: kanamepg.NewReconcileAdapter(w.pool, catalog.Fixed{F: w.facts})}
 	h := w.forwardCreate(hold)
@@ -432,7 +432,7 @@ func TestUnregisterVsCreateForward_RoleNameHeldForwardLeavesNoMember(t *testing.
 // F4 · проход по объекту, прочитавший правило роли с именем ключа до снятия, не пишет
 // член и факт по снятому ключу после него.
 func TestUnregisterVsObjectForward_RoleNameHeldForwardLeavesNoMember(t *testing.T) {
-	w := newURXWorld(t)
+	w := newURXRegistryRemovalWorld(t)
 	key := raceKey(8000, 0)
 	w.registerRegistry(key)
 	role := w.seedRole("f4_names_key", domain.Rules{namesRule(key)})
@@ -455,7 +455,7 @@ func TestUnregisterVsObjectForward_RoleNameHeldForwardLeavesNoMember(t *testing.
 
 // F4 · близнец: проход по объекту закончился до снятия — член снимается снятием.
 func TestUnregisterVsObjectForward_RoleNameNoRaceLeavesNoMember(t *testing.T) {
-	w := newURXWorld(t)
+	w := newURXRegistryRemovalWorld(t)
 	key := raceKey(8100, 0)
 	w.registerRegistry(key)
 	role := w.seedRole("f4_names_key_twin", domain.Rules{namesRule(key)})

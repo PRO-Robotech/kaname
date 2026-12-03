@@ -111,15 +111,22 @@ type DeliveredDocument struct {
 // Согласованность байтов и Manifest обеспечивается одним чтением каждого файла;
 // атомарный снимок нескольких файлов при обновлении тома этот API не обещает.
 func LoadDeliveredDocuments(root string, opts ...LoadOption) ([]DeliveredDocument, error) {
+	documents, _, err := LoadDeliveredDocumentsWithReport(root, opts...)
+	return documents, err
+}
+
+// LoadDeliveredDocumentsWithReport keeps the original bytes and the census
+// of the same traversal. Rejected deliveries expose only the census.
+func LoadDeliveredDocumentsWithReport(root string, opts ...LoadOption) ([]DeliveredDocument, CheckReport, error) {
 	var documents []DeliveredDocument
 	report := readAndJudgeWithDocuments(root, listManifestsOnDisk(root, isDeliveredManifestName), ReferentShippedTable,
 		func(path string, data []byte, m *Manifest) {
 			documents = append(documents, DeliveredDocument{Manifest: m, Bytes: data, Path: path})
 		}, opts...)
 	if err := deliveredReportError(root, report); err != nil {
-		return nil, err
+		return nil, report, err
 	}
-	return documents, nil
+	return documents, report, nil
 }
 
 func deliveredReportError(root string, report CheckReport) error {

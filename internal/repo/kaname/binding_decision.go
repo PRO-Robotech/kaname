@@ -5,10 +5,15 @@ package kaname
 
 import (
 	"context"
+	"errors"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 )
+
+// ErrBindingStageEpochChanged reports that materialization must be restaged from
+// a new snapshot. The durable reconcile event stays pending while sources change.
+var ErrBindingStageEpochChanged = errors.New("binding materialization epoch changed")
 
 // BindingDecisionRunner держит полный OLD/NEW source footprint и принимает
 // решение до mutation. kaname#1034: callback не вызывает Commit/Rollback;
@@ -46,7 +51,16 @@ type BindingMetadataDecision struct {
 	DeletionProtection      bool
 	ApplyLabels             bool
 	Labels                  domain.Labels
+	ApplyAccessLabels       bool
+	AccessLabels            domain.Labels
 }
+
+// ProtectedBindingMetadataWriter applies the selected compound update inside
+// the same signed decision that checked the binding's ordinary method and Grant.
+type ProtectedBindingMetadataWriter interface {
+	UpdateProtectedBindingMetadata(context.Context, BindingMetadataDecision) (domain.AccessBinding, error)
+}
+
 type BindingMetadataDecisionRunner interface {
 	RunBindingMetadataDecision(context.Context, domain.Subject, BindingMetadataDecision,
 		func(context.Context, SemanticAuthorityWriter, domain.AccessBinding, domain.Role) error) error

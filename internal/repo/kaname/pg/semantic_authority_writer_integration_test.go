@@ -96,13 +96,13 @@ func semanticWaitIdentity(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 func TestSemanticAuthorityWriterRejectsInvalidBundleBeforeTransaction(t *testing.T) {
 	repo := kanamepg.New(nil, nil)
 	for _, b := range []*granteffect.Bundle{nil, {}} {
-		w, err := repo.PlannedSemanticAuthorityWriter(context.Background(), authorityAccounts("acc-one"), b, kaname.SemanticReadIntent{})
+		w, err := repo.PlannedSemanticAuthorityWriter(context.Background(), authorityAccounts("acc-one-------------"), b, kaname.SemanticReadIntent{})
 		require.ErrorIs(t, err, granteffect.ErrInvalidBundle)
 		require.Nil(t, w)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one"), nil, kaname.SemanticReadIntent{})
+	w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one-------------"), nil, kaname.SemanticReadIntent{})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, w)
 }
@@ -115,7 +115,7 @@ func TestSemanticAuthorityWriterDefaultsAndAllIdentityAxesDeny(t *testing.T) {
 	b := semanticBundleDB(t, ctx, pool)
 	deny := func(t *testing.T) {
 		t.Helper()
-		w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one"), b, kaname.SemanticReadIntent{})
+		w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one-------------"), b, kaname.SemanticReadIntent{})
 		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
 		require.Nil(t, w)
 		authorityWaitReleased(t, pool)
@@ -146,7 +146,7 @@ func TestSemanticAuthorityWriterDefaultsAndAllIdentityAxesDeny(t *testing.T) {
 		_, err := pool.Exec(ctx, sql)
 		require.Error(t, err, "schema должна отвергнуть неполную active identity")
 	}
-	w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one"), b, kaname.SemanticReadIntent{})
+	w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one-------------"), b, kaname.SemanticReadIntent{})
 	require.NoError(t, err)
 	require.Same(t, b, w.SemanticBundle())
 	require.NotNil(t, w.SemanticRelationChecker())
@@ -162,7 +162,7 @@ func TestSemanticAuthorityWriterReadsIdentityAfterFenceWait(t *testing.T) {
 	b := semanticBundleDB(t, ctx, pool)
 	semanticFixtureIdentity(t, ctx, pool, b)
 	holder := authorityOpen(t, ctx, repo, kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceGlobal})
-	pending := semanticStart(t, ctx, repo, authorityAccounts("acc-one"), b)
+	pending := semanticStart(t, ctx, repo, authorityAccounts("acc-one-------------"), b)
 	authorityWaitLock(t, ctx, pool)
 	_, err := pool.Exec(ctx, `UPDATE kaname.authority_semantic_identity SET phase='transition'`)
 	require.NoError(t, err)
@@ -181,7 +181,7 @@ func TestSemanticAuthorityWriterIdentityWaitCancellationReleasesTransaction(t *t
 	b := semanticBundleDB(t, ctx, pool)
 	semanticFixtureIdentity(t, ctx, pool, b)
 	holder, xid := semanticIdentityLock(t, ctx, pool)
-	pending := semanticStart(t, ctx, repo, authorityAccounts("acc-one"), b)
+	pending := semanticStart(t, ctx, repo, authorityAccounts("acc-one-------------"), b)
 	semanticWaitIdentity(t, ctx, pool, xid)
 	pending.cancel()
 	result := pending.take(t)
@@ -189,7 +189,7 @@ func TestSemanticAuthorityWriterIdentityWaitCancellationReleasesTransaction(t *t
 	require.Nil(t, result.w)
 	require.NoError(t, holder.Rollback(ctx))
 	authorityWaitReleased(t, pool)
-	next, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one"), b, kaname.SemanticReadIntent{})
+	next, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one-------------"), b, kaname.SemanticReadIntent{})
 	require.NoError(t, err)
 	require.NoError(t, next.Rollback(ctx))
 	authorityWaitReleased(t, pool)
@@ -204,7 +204,7 @@ func TestSemanticAuthorityWriterPostIdentityWaitExpiryUsesOneTime(t *testing.T) 
 	account := seedAccount(t, ctx, repo, "semantic-expiry-account", uid)
 	// Служебный субъект не получает owner/admin от seed пользователя. Оба Allow
 	// ниже обязаны прийти от носителя, срок которого затем пересечёт ожидание.
-	_, err := pool.Exec(ctx, `INSERT INTO kaname.service_accounts(id,account_id,name) VALUES ('sva-semantic',$1,'semantic')`, account.ID)
+	_, err := pool.Exec(ctx, `INSERT INTO kaname.service_accounts(id,account_id,name) VALUES ('sva-semantic--------',$1,'semantic')`, account.ID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO kaname.roles(id,account_id,name,permissions,rules) VALUES ('rol-semantic',$1,'semantic','[]','[{"module":"iam","resources":["account"],"verbs":["get"]},{"module":"iam","resources":["accessBinding"],"verbs":["create"]}]')`, account.ID)
 	require.NoError(t, err)
@@ -223,9 +223,9 @@ func TestSemanticAuthorityWriterPostIdentityWaitExpiryUsesOneTime(t *testing.T) 
 		defer cancel()
 		_ = fixtureTx.Rollback(cleanup)
 	})
-	_, err = fixtureTx.Exec(ctx, `INSERT INTO kaname.access_bindings(id,subject_type,subject_id,role_id,resource_type,resource_id,status,created_at,grant_capability_version) VALUES ('acb-semantic','service_account','sva-semantic','rol-semantic','account',$1,'ACTIVE','2000-01-01',1)`, account.ID)
+	_, err = fixtureTx.Exec(ctx, `INSERT INTO kaname.access_bindings(id,subject_type,subject_id,role_id,resource_type,resource_id,status,created_at,grant_capability_version) VALUES ('acb-semantic','service_account','sva-semantic--------','rol-semantic','account',$1,'ACTIVE','2000-01-01',1)`, account.ID)
 	require.NoError(t, err)
-	_, err = fixtureTx.Exec(ctx, `INSERT INTO kaname.access_binding_subjects(binding_id,subject_type,subject_id) VALUES ('acb-semantic','service_account','sva-semantic')`)
+	_, err = fixtureTx.Exec(ctx, `INSERT INTO kaname.access_binding_subjects(binding_id,subject_type,subject_id) VALUES ('acb-semantic','service_account','sva-semantic--------')`)
 	require.NoError(t, err)
 	require.NoError(t, fixtureTx.Commit(ctx))
 	ref, err := grantcapability.Encode(grantcapability.Coordinate{Kind: domain.GrantCapabilityCreateBinding, Anchor: domain.ScopeAnchor{Type: "account", ID: string(account.ID)}})
@@ -233,14 +233,14 @@ func TestSemanticAuthorityWriterPostIdentityWaitExpiryUsesOneTime(t *testing.T) 
 	b := semanticBundleDB(t, ctx, pool)
 	semanticFixtureIdentity(t, ctx, pool, b)
 	plan := authorityAccounts(string(account.ID))
-	read := kaname.SemanticReadIntent{Actor: domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-semantic"}, Native: []kaname.SemanticNativeQuestion{
+	read := kaname.SemanticReadIntent{Actor: domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-semantic--------"}, Native: []kaname.SemanticNativeQuestion{
 		{Relation: "v_get", Object: "account:" + string(account.ID)},
 		{Relation: ref.Relation, Object: ref.ObjectType + ":" + ref.ObjectID},
 	}}
 	check := func(w kaname.SemanticAuthorityWriter, want bool) {
 		t.Helper()
 		for _, q := range [][2]string{{"v_get", "account:" + string(account.ID)}, {ref.Relation, ref.ObjectType + ":" + ref.ObjectID}} {
-			allowed, err := w.SemanticRelationChecker().Check(ctx, "service_account:sva-semantic", q[0], q[1])
+			allowed, err := w.SemanticRelationChecker().Check(ctx, "service_account:sva-semantic--------", q[0], q[1])
 			require.NoError(t, err)
 			require.Equal(t, want, allowed, q[0])
 		}
@@ -262,7 +262,7 @@ func TestSemanticAuthorityWriterPostIdentityWaitExpiryUsesOneTime(t *testing.T) 
 	require.True(t, w.AuthorityFence().DecisionAt().After(expiredAt), "время BEGIN и время до row wait уже устарели")
 	check(w, false)
 	require.NoError(t, w.Rollback(ctx))
-	allowed, err := w.SemanticRelationChecker().Check(ctx, "service_account:sva-semantic", "v_get", "account:"+string(account.ID))
+	allowed, err := w.SemanticRelationChecker().Check(ctx, "service_account:sva-semantic--------", "v_get", "account:"+string(account.ID))
 	require.Error(t, err)
 	require.False(t, allowed, "закрытый writer не должен читать через pool")
 	authorityWaitReleased(t, pool)

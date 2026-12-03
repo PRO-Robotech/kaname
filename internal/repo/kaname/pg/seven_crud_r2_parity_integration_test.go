@@ -5,6 +5,7 @@ package pg_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	accountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -20,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestSevenCRUDAccountCreateBothIDOriginsHaveCompleteOwnerImage(t *testing.T) {
@@ -60,12 +63,21 @@ func TestSevenCRUDAccountCreateBothIDOriginsHaveCompleteOwnerImage(t *testing.T)
 }
 
 func TestSevenCRUDAccountDeleteGroupChildRefusalIsAtomic(t *testing.T) {
+	require.NoError(t, refusaldomain.Declare(refusaldomain.ProductSuffix))
 	var child string
 	w := sevenCRUDPublicFixture(t, "account.delete", "", func(w *sevenCRUDPublicWorld) { child = stageSeedGroups(t, w.r, w.r.a, 1, "child")[0] })
 	before := sevenCRUDSnapshot(t, w)
-	op, err := accountapp.NewDeleteAccountUseCase(w.full, w.ops).WithAccountDeleteWriter(w.factory).Execute(declarerCtx(w.ctx, w.actor), w.account.ID)
-	sevenCRUDResult(t, w, op, err, codes.FailedPrecondition)
-	require.Equal(t, before, sevenCRUDSnapshot(t, w), "child refusal откатывает owner binding, журнал, ledger и membership эффекты")
+	uc := accountapp.NewDeleteAccountUseCase(w.full, w.ops).WithAccountDeleteWriter(w.factory)
+	op, err := uc.Execute(declarerCtx(w.ctx, w.outsider), w.account.ID)
+	denied := sevenCRUDResult(t, w, op, err, codes.PermissionDenied)
+	require.NotContains(t, denied.Error.GetMessage(), child, "native authorization must precede the child refusal")
+	op, err = uc.Execute(declarerCtx(w.ctx, w.actor), w.account.ID)
+	done := sevenCRUDResult(t, w, op, err, codes.FailedPrecondition)
+	refusal, metadata := mappedRefusal(t, status.ErrorProto(done.Error))
+	require.Equal(t, fmt.Sprintf("Account %s contains groups and cannot be deleted: delete Group %s first (groups: 1)", w.account.ID, child), refusal.Message())
+	require.Equal(t, map[string]string{"resource_type": "group", "resource_id": child, "remaining": "1"}, metadata)
+	require.Zero(t, w.observer.crudClaims.Load(), "refused deletes do not claim any binding, journal or account mutations")
+	require.Equal(t, before, sevenCRUDSnapshot(t, w), "child refusal leaves owner binding, journal, ledger and membership intact")
 	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.groups WHERE id=$1 AND account_id=$2`, child, w.r.a))
 }
 
@@ -88,9 +100,18 @@ func TestBindingStageFullSharedProgramMatchesActualMultiEmitterAndTTL(t *testing
 			require.Equal(t, 1, stageCount(t, r, id))
 			_, err := r.admin.Exec(r.ctx, `UPDATE kaname.groups SET labels='{"tier":"red"}'::jsonb WHERE id=$1`, old)
 			require.NoError(t, err)
-			fresh := stageSeedGroups(t, r, r.a, 1, "new")[0]
-			_, err = r.admin.Exec(r.ctx, `UPDATE kaname.groups SET labels='{"tier":"blue"}'::jsonb WHERE id=$1`, fresh)
+			// Посев под владельцем задаёт новый blue-объект до захвата программы.
+			// Расширение метки через прямой UPDATE требует отдельного Grant.
+			fresh := ids.NewID(domain.PrefixGroup)
+			seed, err := lifecycleOwner(r).Writer(r.ctx)
 			require.NoError(t, err)
+			defer func() { _ = seed.Rollback(context.WithoutCancel(r.ctx)) }()
+			_, err = seed.GroupsW().Insert(r.ctx, domain.Group{
+				ID: domain.GroupID(fresh), AccountID: domain.AccountID(r.a),
+				Name: "stage-new-0", Labels: domain.Labels{"tier": "blue"},
+			})
+			require.NoError(t, err)
+			require.NoError(t, seed.Commit(r.ctx))
 			var expires time.Time
 			if variant == "expired-after-RR" {
 				require.NoError(t, r.admin.QueryRow(r.ctx, `UPDATE kaname.access_bindings SET expires_at=clock_timestamp()+interval '8 seconds' WHERE id=$1 RETURNING expires_at`, string(id)).Scan(&expires))
@@ -186,6 +207,8 @@ func TestBindingStageFullSharedProgramMatchesActualMultiEmitterAndTTL(t *testing
 func TestBindingStageFullEmptyMaximumKeepsExactNoEffects(t *testing.T) {
 	r := writerProtocolRig(t)
 	id := stageBinding(t, r, r.a, false)
+	selector := stageBinding(t, r, r.b, true)
+	stageSeedGroups(t, r, r.b, 1, "blue")
 	full, contract := fullContractActivate(t, r)
 	r.repo = full
 	r.ctx = contract.Context(r.ctx)
@@ -193,6 +216,24 @@ func TestBindingStageFullEmptyMaximumKeepsExactNoEffects(t *testing.T) {
 	require.NoError(t, bindingStageEngine(t, r, nil).ReconcileBinding(r.ctx, id))
 	require.Equal(t, before, sevenCRUDCommandSnapshot(t, r))
 	require.Zero(t, stageCount(t, r, id))
+
+	writeEntry := stageBarrier(t, "SELECT kaname.authority_protocol_enter_")
+	close(writeEntry.release)
+	require.NoError(t, bindingStageFullTraceEngine(t, r, writeEntry).SweepBinding(r.ctx, selector))
+	require.NotZero(t, writeEntry.pid.Load(), "a selector change requires signed writer admission")
+	require.Equal(t, 1, stageCount(t, r, selector))
+
+	beforeSweep := sevenCRUDCommandSnapshot(t, r)
+	stableEntry := stageBarrier(t, "SELECT kaname.authority_protocol_enter_")
+	close(stableEntry.release)
+	engine := bindingStageFullTraceEngine(t, r, stableEntry)
+	require.NoError(t, engine.SweepBinding(r.ctx, selector))
+	require.EqualValues(t, 1, stableEntry.captures.Load(), "the sweep must verify the full snapshot in PostgreSQL")
+	require.Zero(t, stableEntry.pid.Load(), "a stable global selector needs no signed writer admission")
+	require.Equal(t, beforeSweep, sevenCRUDCommandSnapshot(t, r))
+	require.NoError(t, engine.ReconcileBinding(r.ctx, selector))
+	require.NotZero(t, stableEntry.pid.Load(), "event reconciliation keeps signed writer admission")
+	require.Equal(t, beforeSweep, sevenCRUDCommandSnapshot(t, r))
 }
 
 func bindingStageFullTraceEngine(t *testing.T, r protocolRig, barrier *stageQueryBarrier) *reconcile.Reconciler {
@@ -220,20 +261,32 @@ func sevenR2DefaultConflictPolicy(t *testing.T, r protocolRig) {
 }
 
 // В отличие от пустого maximum при существующем selector, здесь candidate
-// census действительно пуст: permissions-only роль не задаёт ни одного типа,
-// а прежних target_members нет. Наблюдатель читает настоящий RR payload.
+// census действительно пуст: управляющее правило CreateBinding даёт capability
+// без пообъектного селектора, а прежних target_members нет.
 func TestBindingStageFullZeroCoordinateCaptureKeepsExactNoEffects(t *testing.T) {
 	for _, mode := range []string{"reconcile", "forward", "converge"} {
 		t.Run(mode, func(t *testing.T) {
 			r := writerProtocolRig(t)
 			uid := seedMemberUser(t, r.ctx, r.admin, r.a, "zero-coordinate-recipient")
 			stageSeedGroups(t, r, r.b, 1, "foreign-zero-coordinate")
+			rules := domain.Rules{{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"create"}}}
+			projection, err := rolePolicyCatalog(t, r).Facts().ProjectGrantRules(rules, domain.TenantPolicy())
+			require.NoError(t, err)
+			require.Empty(t, projection.Selectors)
+			require.Empty(t, projection.Verbs)
+			require.Len(t, projection.Capabilities, 1)
 			writer, err := lifecycleOwner(r).Writer(r.ctx)
 			require.NoError(t, err)
 			defer func() { _ = writer.Rollback(context.WithoutCancel(r.ctx)) }()
-			role, err := writer.RolesW().Insert(r.ctx, domain.Role{ID: domain.RoleID(ids.NewID("rol")), AccountID: domain.AccountID(r.a), Name: "zero_coordinate_role", Permissions: domain.Permissions{"iam.account.*.get"}})
+			role, err := writer.RolesW().Insert(r.ctx, domain.Role{
+				ID: domain.RoleID(ids.NewID("rol")), AccountID: domain.AccountID(r.a), Name: "zero_coordinate_role",
+				Rules: rules, Permissions: projection.Permissions,
+			})
 			require.NoError(t, err)
-			require.Empty(t, role.Rules.MaterializingSelectorsInScope(domain.ScopeAccount))
+			require.NoError(t, writer.RolesW().ReplaceRuleSelectors(r.ctx, role.ID, projection.Selectors))
+			require.NoError(t, writer.RolesW().ReplaceRoleVerbs(r.ctx, role.ID, projection.Verbs))
+			require.NoError(t, writer.RolesW().ReplaceGrantCapabilities(r.ctx, role.ID, projection.Capabilities))
+			require.NoError(t, writer.RolesW().ReplaceRuleRefs(r.ctx, role.ID, domain.RuleRefsOf(role.Rules)))
 			binding, err := bindingset.Insert(r.ctx, writer.AccessBindingsW(), domain.AccessBinding{ID: domain.AccessBindingID(ids.NewID("acb")), SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(uid), RoleID: role.ID, ResourceType: "account", ResourceID: r.a, Scope: domain.ScopeAccount, Status: domain.AccessBindingStatusActive})
 			require.NoError(t, err)
 			require.NoError(t, writer.Commit(r.ctx))

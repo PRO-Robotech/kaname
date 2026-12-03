@@ -28,6 +28,7 @@ import (
 func (c Config) Validate() error {
 	var errs error
 	errs = multierr.Append(errs, c.AuthorityProtocol.Validate())
+	errs = multierr.Append(errs, c.Repository.Postgres.RoleWriter.Validate())
 
 	errs = multierr.Append(errs, c.validateMode())
 

@@ -5,6 +5,8 @@ package kaname
 import (
 	"context"
 
+	"github.com/PRO-Robotech/corelib/ids"
+
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
@@ -15,6 +17,34 @@ type AccountCreateAuthority struct {
 	DefaultProjectID domain.ProjectID
 	OwnerBindingID   domain.AccessBindingID
 	IDSource         string
+	generatedID      domain.AccountID
+}
+
+// NewAccountCreateAuthority records how the public request acquired its ID.
+// Only the generator can provide the in-process witness for a generated ID.
+func NewAccountCreateAuthority(account domain.Account) AccountCreateAuthority {
+	r := AccountCreateAuthority{Account: account, IDSource: "supplied"}
+	if account.ID == "" {
+		r.generatedID = domain.AccountID(ids.NewID(domain.PrefixAccount))
+		r.Account.ID = r.generatedID
+		r.IDSource = "generated"
+	}
+	return r
+}
+
+// HasIssuedIDOrigin verifies the public ID before the command is serialized.
+func (r AccountCreateAuthority) HasIssuedIDOrigin() bool {
+	if !ids.IsValid(string(r.Account.ID), domain.PrefixAccount) {
+		return false
+	}
+	switch r.IDSource {
+	case "generated":
+		return r.generatedID == r.Account.ID
+	case "supplied":
+		return r.generatedID == ""
+	default:
+		return false
+	}
 }
 
 // AccountCreateWriterFactory — отдельное подготовленное публичное действие.

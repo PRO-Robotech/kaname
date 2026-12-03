@@ -39,6 +39,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/user"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/visibility"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // ── account_id required ────────────────────────────────────────────────────
@@ -95,6 +96,19 @@ func TestCreateProject_Sync_OK_OpReturned(t *testing.T) {
 	defer cancel()
 	require.NoError(t, operations.Wait(ctx))
 	assert.Equal(t, 1, repo.insertCalls())
+}
+
+func TestCreateProjectRejectsAccessLabelsWithoutProtectedWriter(t *testing.T) {
+	repo, ops := newFakeProjRepo(), newFakeOpsRepoProj()
+	handler := NewHandler(NewCreateProjectUseCase(repo, ops), nil, nil, nil, nil)
+	ctx := operations.WithPrincipal(context.Background(), operations.Principal{Type: "user", ID: "test-principal"})
+	op, err := handler.Create(ctx, &iamv1.CreateProjectRequest{
+		AccountId: "acc0000000000000abcd", Name: "project-protected", AccessLabels: map[string]string{"team": "managed"},
+	})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	require.Nil(t, op)
+	require.Empty(t, ops.ops)
+	require.Zero(t, repo.insertCalls())
 }
 
 // ── UpdateProject: immutable account_id в mask → InvalidArg ────────────────

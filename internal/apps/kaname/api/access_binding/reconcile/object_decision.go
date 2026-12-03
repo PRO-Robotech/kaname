@@ -11,7 +11,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 )
 
-// ObjectDecisionRoute сохраняет три существующих способа сведения объекта.
+// ObjectDecisionRoute выбирает способ сведения объекта.
 // Значение выбирает сценарий, но не передаёт доказательство допуска или тело TX.
 type ObjectDecisionRoute uint8
 
@@ -19,6 +19,7 @@ const (
 	ObjectDecisionFull ObjectDecisionRoute = iota + 1
 	ObjectDecisionForward
 	ObjectDecisionForwardNoStale
+	ObjectDecisionRegistryRemoval
 )
 
 // Размеры относятся к желаемому набору одной выдачи, а не к числу изменённых
@@ -27,6 +28,15 @@ type ObjectDecisionSize struct{ Objects, Tuples int }
 
 type ObjectDecisionRunner interface {
 	RunObjectDecision(context.Context, string, string, ObjectDecisionRoute) ([]ObjectDecisionSize, error)
+}
+
+// Участник FULL берёт событие группы только при открытом поколении самой группы.
+type groupGenerationRunner interface {
+	RunPendingGroupGeneration(context.Context, string) ([]ObjectDecisionSize, bool, error)
+}
+
+type roleOrBindingGenerationRunner interface {
+	RunPendingRoleOrBindingGeneration(context.Context, string, string) ([]ObjectDecisionSize, bool, error)
 }
 
 var errObjectDecisionOnly = errors.New("object decision runner rejects binding callbacks")
@@ -61,10 +71,14 @@ func (r *Reconciler) runObjectDecision(ctx context.Context, typ, id string, rout
 	if err != nil {
 		return err
 	}
+	recordObjectDecisionSizes(recorder, sizes)
+	return nil
+}
+
+func recordObjectDecisionSizes(recorder SizeRecorder, sizes []ObjectDecisionSize) {
 	if recorder != nil {
 		for _, size := range sizes {
 			recorder.ObserveBindingMaterialization(size.Objects, size.Tuples)
 		}
 	}
-	return nil
 }

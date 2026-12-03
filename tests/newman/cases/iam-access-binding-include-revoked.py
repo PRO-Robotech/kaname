@@ -53,6 +53,8 @@ CASES = []
 # роль, а флаг, поэтому у поверхности `accounts/{id}/accessBindings` берётся
 # готовая.
 SYS_VIEW = "rol1bda80f2be4d3658e"
+OPERATION_ID = ("typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && "
+                "typeof j.done === 'boolean' ? j.id : undefined")
 
 
 def _assert_iam_op():
@@ -72,31 +74,56 @@ def _ids_js(var):
 
 def _grant(name, role_id, scope_type, scope_id, save_var):
     """Выдать субъекту {{userNOBId}} названную роль в названной области."""
+    operation = save_var + "GrantOpId"
+    retry = save_var + "GrantUnapplied"
+    body = {"subjectType": "user", "subjectId": "{{userNOBId}}", "roleId": role_id,
+            "scopeType": scope_type, "scopeId": scope_id, "target": {"allInScope": {}}}
+    completion = assert_op_success(op_var=operation, retry_unapplied_to=name, retry_once_var=retry)
+    completion.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        "const bindingId = j.metadata && j.metadata.accessBindingId;",
+        "const committed = typeof bindingId === 'string' && /^acb[a-z0-9]+$/.test(bindingId) &&",
+        "  j.response.id === bindingId && j.response.status === 'ACTIVE';",
+        "pm.test('the created access binding matches its Operation and is ACTIVE', () =>",
+        "  pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(save_var)}, bindingId);",
+    ]
     return [
-        Step(name=name, method="POST", path="/iam/v1/accessBindings",
-             body={"subjectType": "user", "subjectId": "{{userNOBId}}",
-                   "roleId": role_id, "scopeType": scope_type, "scopeId": scope_id,
-                   "target": {"allInScope": {}}},
-             auth="jwtAccountAdminA",
-             test_script=[*assert_status(200), *_assert_iam_op(),
-                          *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)]),
-        poll_operation_until_done(),
-        assert_op_success(),
+        retry_binding_create_before_operation(
+            name, body, "jwtAccountAdminA",
+            [*assert_status(200), "if (pm.response.code !== 200) return;", *_assert_iam_op(),
+             *save_from_response(OPERATION_ID, operation)],
+            [f"pm.environment.unset({js_str(operation)});", f"pm.environment.unset({js_str(save_var)});"],
+            retry_cap=1, retry_once_var=retry),
+        completion,
     ]
 
 
 def _revoke(name, save_var):
     """Отзыв — мягкий: строка ОСТАЁТСЯ со статусом REVOKED, и это ровно то, что
     делает флаг наблюдаемым. Отзыв требует поднятого уровня аутентификации."""
+    operation = save_var + "RevokeOpId"
+    retry = save_var + "RevokeUnapplied"
+    pending = js_str(retry + "Pending")
+    completion = assert_op_success(op_var=operation, retry_unapplied_to=name, retry_once_var=retry)
+    completion.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        f"const bindingId = pm.environment.get({js_str(save_var)});",
+        "pm.test('the intended access binding is revoked by its Operation', () => {",
+        "  pm.expect(j.metadata && j.metadata.accessBindingId).to.eql(bindingId);",
+        "  pm.expect(j.response.id).to.eql(bindingId);",
+        "  pm.expect(j.response.status).to.eql('REVOKED');",
+        "});",
+    ]
     return [
         Step(name=name, method="POST",
              path="/iam/v1/accessBindings/{{" + save_var + "}}:revoke", body={},
              auth="jwtAccountAdminAStepUp",
-             test_script=[*assert_status(200), *_assert_iam_op(),
-                          *save_from_response("j.id", "opId")]),
-        poll_operation_until_done(auth="jwtAccountAdminAStepUp"),
-        assert_op_success(auth="jwtAccountAdminAStepUp"),
+             pre_script=[f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retry)});",
+                         f"pm.environment.unset({pending});", f"pm.environment.unset({js_str(operation)});"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;", *_assert_iam_op(),
+                          *save_from_response(OPERATION_ID, operation)]),
+        completion,
     ]
 
 

@@ -69,17 +69,11 @@ package seed
 // отсутствующего: он раздал бы доступ по выдуманной вложенности.
 //
 // ─────────────────────────────────────────────────────────────────────────────
-// ПОЧЕМУ ПЕРЕПИСЬ ПЕЧАТАЕТ ЧЕТЫРЕ ЧИСЛА, А НЕ ОДНО
+// ПЕРЕПИСЬ И ПУТЬ РЕМОНТА
 //
-// Задача требовала двух: «строк зеркала N, из них без родителя M». Одно число
-// скрывает ровно тот случай, ради которого проход заведён. Но и двух мало:
-// «без родителя M» не отличает починенное от того, что служба починить не
-// вправе, — а это разные действия оператора. Поэтому печатаются четыре:
-//
-//	строк зеркала N · без родителя M · починено цепью R · осталось владельцу M−R
-//
-// Ноль в третьем при ненулевом втором — законное состояние, а не поломка: оно
-// означает, что все сироты пришли вовсе без цепи.
+// Стартовый проход считает строки, которые ждут ремонта владельцем БД,
+// отдельно от строк без цепи, которым нужна повторная регистрация владельцем
+// ресурса. При явном запуске migrator перепись также показывает итог починки.
 
 import (
 	"context"
@@ -102,32 +96,18 @@ type OrphanMirrorRow struct {
 // String — координата строки для текста находки.
 func (r OrphanMirrorRow) String() string { return r.ObjectType + ":" + r.ObjectID }
 
-// OrphanMirrorStore — узкий порт прохода. Реализуется pg-адаптером.
+// OrphanMirrorStore holds the singleton lock on the census connection.
 type OrphanMirrorStore interface {
-	// TryAcquireSingletonOrphanMirrorLock берёт СЕССИОННЫЙ неблокирующий
-	// pg_advisory_lock по известному ключу. ok=false ⇒ проход ведёт другой
-	// процесс ⇒ этот прогон пропускается. Замыкание освобождения обязано быть
-	// вызвано.
-	TryAcquireSingletonOrphanMirrorLock(ctx context.Context) (ok bool, release func(context.Context), err error)
+	TryAcquireSingletonOrphanMirrorLock(context.Context) (OrphanMirrorSession, func(context.Context), error)
+}
 
-	// CountMirrorRows — сколько строк в зеркале ВСЕГО.
-	//
-	// Знаменатель переписи. Без него «сирот ноль» неотличимо от «зеркало
-	// пусто», а это разные ответы: первый — здоровье, второй — что registrar
-	// не доехал ни разу.
-	CountMirrorRows(ctx context.Context) (int, error)
+type OrphanMirrorSession interface {
+	CountMirrorRows(context.Context) (int, error)
+	ListOrphanMirrorRows(context.Context, int) ([]OrphanMirrorRow, error)
+}
 
-	// ListOrphanMirrorRows возвращает до `limit` строк зеркала, у которых пусты
-	// ВСЕ ТРИ носителя родителя, с признаком починимости по цепи предков.
-	ListOrphanMirrorRows(ctx context.Context, limit int) ([]OrphanMirrorRow, error)
-
-	// RepairMirrorParentFromChain выводит колонки родителя из цепи предков ОДНОЙ
-	// строки и записывает их. Идемпотентна: повтор на уже починенной строке
-	// меняет ноль строк и возвращает repaired=false.
-	//
-	// Возвращает repaired=false и БЕЗ ошибки, когда выводить не из чего, — это
-	// штатный исход для строки, пришедшей без цепи, а не отказ.
-	RepairMirrorParentFromChain(ctx context.Context, objectType, objectID string) (repaired bool, err error)
+type orphanMirrorRepairSession interface {
+	RepairMirrorParentFromChain(context.Context, string, string) (bool, error)
 }
 
 // OrphanMirrorConfig — настройки прохода.
@@ -140,7 +120,7 @@ type OrphanMirrorConfig struct {
 
 // OrphanMirrorResult — исход прогона.
 //
-// Все четыре величины печатаются ВСЕГДА и по отдельности: «ноль починенного»
+// Перепись и исход ремонта печатаются по отдельности. «Ноль починенного»
 // неотличимо от «ноль осмотренного» и от «чинить было нечем», а это три разных
 // ответа, требующих трёх разных действий.
 type OrphanMirrorResult struct {
@@ -148,14 +128,16 @@ type OrphanMirrorResult struct {
 	Executed bool
 	// MirrorRows — строк в зеркале ВСЕГО (знаменатель).
 	MirrorRows int
-	// Orphans — из них без родителя по всем трём носителям.
+	// Orphans — из них без родителя в колонках зеркала.
 	Orphans int
 	// Repaired — сколько починено выводом из цепи предков.
 	Repaired int
+	// NeedsOwnerRepair lists the mirrors with a stored parent that startup found.
+	NeedsOwnerRepair []OrphanMirrorRow
 	// LeftToOwner — сколько осталось владельцу: ни колонок, ни цепи, внутри
 	// службы родителя взять неоткуда.
 	LeftToOwner []OrphanMirrorRow
-	// Truncated — упёрлись в потолок прогона, остаток берёт следующий.
+	// Truncated — выборка достигла предела прогона.
 	Truncated bool
 }
 
@@ -163,8 +145,8 @@ type OrphanMirrorResult struct {
 func (r OrphanMirrorResult) Census() string {
 	return fmt.Sprintf(
 		"перепись зеркала: строк %d, из них без родителя %d, починено цепью предков %d, "+
-			"осталось владельцу %d",
-		r.MirrorRows, r.Orphans, r.Repaired, len(r.LeftToOwner))
+			"осталось владельцу %d, ждёт починки владельцем БД %d",
+		r.MirrorRows, r.Orphans, r.Repaired, len(r.LeftToOwner), len(r.NeedsOwnerRepair))
 }
 
 // OrphanMirrorSweeper — проход по зеркалу.
@@ -187,7 +169,8 @@ func NewOrphanMirrorSweeper(store OrphanMirrorStore, cfg OrphanMirrorConfig) *Or
 	return &OrphanMirrorSweeper{store: store, maxRows: maxRows, logger: logger}
 }
 
-// RunOnce исполняет проход ровно один раз на кластер.
+// RunOnce выполняет перепись под общим замком. Ремонт каждой строки
+// сериализует собственная транзакция глобального писателя.
 //
 // Повтор безопасен: починенная строка в следующую перепись не попадает (у неё
 // появился родитель), а непочинимая попадает снова и снова НАЗЫВАЕТСЯ — это не
@@ -198,33 +181,44 @@ func NewOrphanMirrorSweeper(store OrphanMirrorStore, cfg OrphanMirrorConfig) *Or
 // возвращается ошибкой в конце. Иначе одна неподатливая строка блокировала бы
 // все последующие на каждом прогоне.
 func (s *OrphanMirrorSweeper) RunOnce(ctx context.Context) (OrphanMirrorResult, error) {
-	ok, release, err := s.store.TryAcquireSingletonOrphanMirrorLock(ctx)
+	session, release, err := s.store.TryAcquireSingletonOrphanMirrorLock(ctx)
 	if err != nil {
 		return OrphanMirrorResult{}, fmt.Errorf("orphan-mirror sweep: acquire singleton lock: %w", err)
 	}
-	if !ok {
+	if session == nil {
 		s.logger.InfoContext(ctx, "orphan-mirror sweep: singleton lock held by another process — skipping")
 		return OrphanMirrorResult{Executed: false}, nil
 	}
-	defer release(ctx)
+	defer func() {
+		if release != nil {
+			release(ctx)
+		}
+	}()
 
 	res := OrphanMirrorResult{Executed: true}
 
 	// Знаменатель берётся ПЕРВЫМ и печатается даже при нуле сирот: без него
 	// «сирот ноль» не отличить от пустого зеркала.
-	total, err := s.store.CountMirrorRows(ctx)
+	total, err := session.CountMirrorRows(ctx)
 	if err != nil {
 		return res, fmt.Errorf("orphan-mirror sweep: count mirror rows: %w", err)
 	}
 	res.MirrorRows = total
 
-	rows, err := s.store.ListOrphanMirrorRows(ctx, s.maxRows)
+	rows, err := session.ListOrphanMirrorRows(ctx, s.maxRows)
 	if err != nil {
 		return res, fmt.Errorf("orphan-mirror sweep: list orphan rows: %w", err)
 	}
 	res.Orphans = len(rows)
 	res.Truncated = len(rows) >= s.maxRows
 
+	repair, canRepair := session.(orphanMirrorRepairSession)
+	if canRepair {
+		// The signed entry requires a session without advisory locks. Each
+		// repair holds its own global authority fence and rechecks the row.
+		release(ctx)
+		release = nil
+	}
 	var failures []string
 	for _, row := range rows {
 		if !row.RepairableFromChain {
@@ -233,7 +227,11 @@ func (s *OrphanMirrorSweeper) RunOnce(ctx context.Context) (OrphanMirrorResult, 
 			res.LeftToOwner = append(res.LeftToOwner, row)
 			continue
 		}
-		repaired, rerr := s.store.RepairMirrorParentFromChain(ctx, row.ObjectType, row.ObjectID)
+		if !canRepair {
+			res.NeedsOwnerRepair = append(res.NeedsOwnerRepair, row)
+			continue
+		}
+		repaired, rerr := repair.RepairMirrorParentFromChain(ctx, row.ObjectType, row.ObjectID)
 		if rerr != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", row, rerr))
 			continue
@@ -257,8 +255,13 @@ func (s *OrphanMirrorSweeper) RunOnce(ctx context.Context) (OrphanMirrorResult, 
 			slog.String("object_type", row.ObjectType),
 			slog.String("object_id", row.ObjectID))
 	}
+	if len(res.NeedsOwnerRepair) > 0 {
+		s.logger.WarnContext(ctx, "orphan-mirror sweep: owner repair available",
+			slog.Int("rows", len(res.NeedsOwnerRepair)),
+			slog.String("command", "kaname-migrator authority-bundle repair-orphan-mirrors"))
+	}
 	if res.Truncated {
-		s.logger.InfoContext(ctx, "orphan-mirror sweep: упёрлись в потолок прогона, остаток берёт следующий",
+		s.logger.InfoContext(ctx, "orphan-mirror sweep: достигнут предел выборки",
 			slog.Int("max_rows", s.maxRows))
 	}
 

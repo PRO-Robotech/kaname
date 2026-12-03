@@ -43,18 +43,18 @@ func stageIssuedKey(t *testing.T, ctx context.Context, pool *pgxpool.Pool, opsRe
 	t.Helper()
 	require.NoError(t, opsRepo.Create(ctx, operations.Operation{
 		ID:          opID,
-		Description: "Issue SA key for sva_test",
+		Description: "Issue SA key for sva_test------------",
 		CreatedAt:   time.Now().UTC().Truncate(time.Second),
 		ModifiedAt:  time.Now().UTC().Truncate(time.Second),
 		Principal:   operations.SystemPrincipal(),
 	}))
 	respAny, err := anypb.New(&iamv1.IssueSAKeyResponse{
 		Key: &iamv1.ServiceAccountOAuthClient{
-			Id:        "soc_sweeper_test01",
-			SvaId:     "sva_test",
+			Id:        "socsweepertest010000",
+			SvaId:     "sva_test------------",
 			CreatedAt: timestamppb.Now(),
 		},
-		ClientId:      "soc_sweeper_test01",
+		ClientId:      "socsweepertest010000",
 		PrivateKeyPem: pem,
 	})
 	require.NoError(t, err)
@@ -167,15 +167,15 @@ func TestSweepStrandedSecrets_ReadsOnlyCredentialBearingResponses(t *testing.T) 
 
 	// A done operation of an unrelated type, also outside the settle window.
 	require.NoError(t, opsRepo.Create(ctx, operations.Operation{
-		ID: "iop_sweep_other", Description: "unrelated",
+		ID: "iop_sweep_other-----", Description: "unrelated",
 		CreatedAt: time.Now().UTC(), ModifiedAt: time.Now().UTC(), Principal: operations.SystemPrincipal(),
 	}))
-	other, err := anypb.New(&iamv1.Account{Id: "acc_sweep_other"})
+	other, err := anypb.New(&iamv1.Account{Id: "acc_sweep_other-----"})
 	require.NoError(t, err)
-	require.NoError(t, opsRepo.MarkDone(ctx, "iop_sweep_other", other))
+	require.NoError(t, opsRepo.MarkDone(ctx, "iop_sweep_other-----", other))
 	_, err = pool.Exec(ctx,
 		`UPDATE kaname.operations SET modified_at = now() - interval '10 minutes' WHERE id = $1`,
-		"iop_sweep_other")
+		"iop_sweep_other-----")
 	require.NoError(t, err)
 
 	sw := kanamepg.NewOpsResponseRedactor(pool, "kaname")

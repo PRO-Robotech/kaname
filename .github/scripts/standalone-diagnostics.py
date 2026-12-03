@@ -577,6 +577,49 @@ def export(src, dst, max_bytes=MAX_BYTES):
         return 1
 
 
+def interrupted_package_progress(src):
+    """Report package events when the outer Go alarm cut off the capture."""
+    if not src.is_absolute() or src.resolve() != src or not src.is_dir():
+        return None
+    candidates = []
+    for directory in src.glob("target-*/producer-*"):
+        manifest_path = directory / "manifest.json"
+        stream_path = directory / "stdout.jsonl"
+        if (directory.resolve() != directory or manifest_path.is_symlink() or stream_path.is_symlink() or
+                not manifest_path.is_file() or not stream_path.is_file() or
+                manifest_path.stat().st_size > 8192 or stream_path.stat().st_size > MAX_BYTES):
+            continue
+        manifest = read_json(manifest_path)
+        if (isinstance(manifest, dict) and type(manifest.get("version")) is int and manifest["version"] == 1 and
+                manifest.get("kind") == "producer" and
+                manifest.get("target") == "test-standalone" and manifest.get("complete") is False and
+                manifest.get("captureStatus") == "incomplete" and manifest.get("goRC") is None):
+            candidates.append(stream_path)
+    if len(candidates) != 1:
+        return None
+    raw = candidates[0].read_bytes()
+    # The alarm can leave a partly written last event. Discard only that line.
+    events = partial_events(raw[:raw.rfind(b"\n") + 1])
+    active, completed = set(), set()
+    root = pathlib.Path(__file__).resolve().parents[2]
+    prefix = "github.com/PRO-Robotech/kaname/"
+    for event in events:
+        package = event.get("Package", "")
+        action = event["Action"]
+        if "Test" in event or action not in ("start", "pass", "fail", "skip") or not package.startswith(prefix):
+            continue
+        # A package name must also describe a Go directory in this checkout.
+        relative = package.removeprefix(prefix)
+        if " " in relative or not any((root / relative).glob("*.go")):
+            continue
+        if action == "start":
+            active.add(package)
+        else:
+            active.discard(package)
+            completed.add(package)
+    return len(completed), sorted(active)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=pathlib.Path)
@@ -588,6 +631,15 @@ def main():
             with open(output, "a", encoding="utf-8") as stream:
                 stream.write("ready=false\n")
         code = export(args.source, args.destination)
+        if code == 1:
+            try:
+                progress = interrupted_package_progress(args.source)
+            except (OSError, ValueError, TypeError, KeyError, UnicodeError):
+                progress = None
+            if progress is not None:
+                completed, active = progress
+                print(f"До прерывания завершилось пакетов {completed}. "
+                      f"Начатые пакеты без вердикта ({len(active)}) — {', '.join(active) or 'нет'}.", file=sys.stderr)
         if code in (0, 2) and output:
             with open(output, "a", encoding="utf-8") as stream:
                 stream.write("path=" + str(args.destination) + "\nready=true\n")

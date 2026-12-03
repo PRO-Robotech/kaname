@@ -38,26 +38,17 @@ func (b *fakeTxBeginner) Begin(context.Context) (service.Tx, error) {
 }
 
 type fakeStore struct {
-	existing  *domain.ServiceAccountOAuthClient
-	inserted  *domain.ServiceAccountOAuthClient
-	insertErr error
-	lockCalls int
+	existing    *domain.ServiceAccountOAuthClient
+	inserted    *domain.ServiceAccountOAuthClient
+	observedPEM string
 }
 
-func (s *fakeStore) LockAndGet(context.Context, service.Tx) (domain.ServiceAccountOAuthClient, bool, error) {
-	s.lockCalls++
-	if s.existing != nil {
-		return *s.existing, true, nil
+func (s *fakeStore) EnsureMapping(_ context.Context, _ service.Tx, c domain.ServiceAccountOAuthClient) error {
+	s.observedPEM = c.PublicKeyPEM
+	if s.existing == nil {
+		cp := c
+		s.inserted = &cp
 	}
-	return domain.ServiceAccountOAuthClient{}, false, nil
-}
-
-func (s *fakeStore) InsertMapping(_ context.Context, _ service.Tx, c domain.ServiceAccountOAuthClient) error {
-	if s.insertErr != nil {
-		return s.insertErr
-	}
-	cp := c
-	s.inserted = &cp
 	return nil
 }
 
@@ -244,6 +235,7 @@ func TestMintBootstrapToken_Idempotent_ReusesExistingMapping(t *testing.T) {
 	res, err := uc.Execute(context.Background())
 	require.NoError(t, err)
 	require.Nil(t, store.inserted, "новая строка соответствия не заводится")
+	require.Contains(t, store.observedPEM, "BEGIN PUBLIC KEY")
 	require.Equal(t, DeriveIdentity().SvaID, res.PrincipalID)
 }
 

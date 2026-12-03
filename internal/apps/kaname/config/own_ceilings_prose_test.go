@@ -98,6 +98,9 @@ var ownCeilingCountRe = regexp.MustCompile(`(?i)` + wordEdge + `(` +
 	numWord + gap + `(?:(?:её|ее|its)` + gap + `)?` + ownWord + gap + ceilWord +
 	`|` + ownWord + gap + numWord + gap + ceilWord + `)`)
 
+// Оба порядка требуют того же слова потолка с тем же регистронезависимым разбором.
+var ownCeilingWordRe = regexp.MustCompile(`(?i)` + ceilWord)
+
 type ownCeilingProseFinding struct {
 	Path string
 	Line int
@@ -146,15 +149,15 @@ func scanOwnCeilingProse(root string, exemptions []ownCeilingProseExemption) (ow
 		for sc.Scan() {
 			n++
 			c.Lines++
-			line := sc.Text()
-			if !ownCeilingCountRe.MatchString(line) {
+			line := sc.Bytes()
+			if !ownCeilingWordRe.Match(line) || !ownCeilingCountRe.Match(line) {
 				continue
 			}
 			if ex, ok := exemptionOf(rel, exemptions); ok {
 				c.Exempted[ex.Prefix]++
 				continue
 			}
-			c.Findings = append(c.Findings, ownCeilingProseFinding{Path: rel, Line: n, Text: strings.TrimSpace(line)})
+			c.Findings = append(c.Findings, ownCeilingProseFinding{Path: rel, Line: n, Text: strings.TrimSpace(string(line))})
 		}
 		return sc.Err()
 	})

@@ -42,7 +42,7 @@ func (w *semanticAuthorityWriteTx) AdmitSourceActor(ctx context.Context, actor d
 		return cost, err
 	}
 	if !exists {
-		return cost, kaname.ErrSourceUnconfirmed
+		return cost, kaname.ErrSourceActorMissing
 	}
 	cost.Rows++
 	// Тот же канонический допуск, что native checker, без независимой проверки
@@ -70,13 +70,13 @@ func (w *semanticAuthorityWriteTx) ProducerSources(ctx context.Context, f kaname
 }
 
 func (w *semanticAuthorityWriteTx) producerSourcesQuery(ctx context.Context, f kaname.CanonicalSourceFilter, captured []byte) (kaname.ProducerSourcePage, string, error) {
-	return readProducerSources(ctx, w.tx, w.bundle, w.canonicalCoverage, f, captured, nil)
+	return readProducerSources(ctx, w.tx, w.bundle, w.canonicalCoverage, f, captured, nil, true)
 }
 
 // Точный native leaf использует тот же typed producer proof, но не читает
 // остальные объекты actor. Полный actor census сохраняет прежний запрос.
 func readProducerSources(ctx context.Context, tx pgx.Tx, bundle *granteffect.Bundle, requireCoverage func(domain.AccountID) error,
-	f kaname.CanonicalSourceFilter, captured []byte, fact *relverdict.AdministrativeFact,
+	f kaname.CanonicalSourceFilter, captured []byte, fact *relverdict.AdministrativeFact, includePublic bool,
 ) (kaname.ProducerSourcePage, string, error) {
 	if _, err := canonicalPage(kaname.CanonicalSourceFilter{Actor: f.Actor, Limit: f.Limit}); err != nil {
 		return kaname.ProducerSourcePage{}, "", err
@@ -94,7 +94,7 @@ func readProducerSources(ctx context.Context, tx pgx.Tx, bundle *granteffect.Bun
 	if err := requireCoverage(""); err != nil {
 		return kaname.ProducerSourcePage{}, "", err
 	}
-	public := slices.Contains(domain.SpeakerClasses(string(f.Actor.Type)+":"+string(f.Actor.ID)), domain.SpeakerAnonymous)
+	public := includePublic && slices.Contains(domain.SpeakerClasses(string(f.Actor.Type)+":"+string(f.Actor.ID)), domain.SpeakerAnonymous)
 	query := producerSourcesSQL
 	args := []any{string(f.Actor.Type), string(f.Actor.ID), public, cursor[:], f.Limit}
 	if captured != nil {

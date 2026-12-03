@@ -23,6 +23,8 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 )
 
@@ -138,4 +140,88 @@ func TestUpdateRole_R2_UnwiredPortRefusesTheRulesChange(t *testing.T) {
 	assert.Equal(t, codes.Internal, st.Code(), "непровязанный порт: код")
 	assert.Equal(t, "internal error", st.Message(), "непровязанный порт: текст наружу фиксирован")
 	assert.Zero(t, ops.created, "непровязанный порт: операция не заведена")
+}
+
+type signedRoleAdmissionFunc func(context.Context, kaname.RoleMutationRequest, domain.Subject) error
+
+func (f signedRoleAdmissionFunc) CheckRoleUpdateAuthority(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) error {
+	return f(ctx, request, actor)
+}
+
+type signedRoleWorkerProbe struct {
+	kaname.RoleAuthorityWriterFactory
+	entered chan kaname.RoleMutationRequest
+}
+
+func (f *signedRoleWorkerProbe) RoleMutationWriter(_ context.Context, request kaname.RoleMutationRequest, _ domain.Subject) (kaname.SemanticAuthorityWriter, error) {
+	f.entered <- request
+	return nil, iamerr.ErrPermissionDenied
+}
+
+func TestUpdateRole_SignedRulesAdmissionBeforeOperation(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		deny bool
+	}{
+		{name: "refused before operation", deny: true},
+		{name: "admitted and checked again by worker"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			worker := &signedRoleWorkerProbe{entered: make(chan kaname.RoleMutationRequest, 1)}
+			ops := &countingOps{rlFakeOps: newRlFakeOps()}
+			in := r2RulesInput()
+			var admitted kaname.RoleMutationRequest
+			uc := NewUpdateRoleUseCase(newRlUpdRepo(nil), ops, catalogfixture.Source()).WithRoleAuthorityWriter(worker).
+				WithRoleUpdateAuthorityAdmission(signedRoleAdmissionFunc(func(_ context.Context, request kaname.RoleMutationRequest, actor domain.Subject) error {
+					require.Zero(t, ops.created)
+					require.Equal(t, domain.Subject{Type: domain.SubjectTypeUser, ID: rlUpdOwnerID}, actor)
+					require.Equal(t, in.ID, request.Role.ID)
+					require.Equal(t, in.Rules, request.Role.Rules)
+					require.Equal(t, in.UpdateMask, request.UpdateMask)
+					require.Equal(t, "v-fake", request.ExpectedVersion)
+					require.True(t, request.Update && request.Rules)
+					admitted = request
+					if test.deny {
+						return iamerr.Wrapf(iamerr.ErrPermissionDenied, "Grant authority denied")
+					}
+					return nil
+				}))
+			op, err := uc.Execute(ownerCtx(), in)
+			if test.deny {
+				require.Nil(t, op)
+				assert.Equal(t, status.Convert(authzguard.PermissionDenied()).Proto(), status.Convert(err).Proto())
+				assert.Zero(t, ops.created)
+				assert.Empty(t, worker.entered)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, op)
+			waitOps(t)
+			assert.Equal(t, 1, ops.created)
+			require.Len(t, worker.entered, 1)
+			assert.Equal(t, admitted, <-worker.entered)
+		})
+	}
+}
+
+func TestUpdateRole_ProtectedRulesRetainDedicatedAuthority(t *testing.T) {
+	uc := NewUpdateRoleUseCase(nil, nil, nil).WithRoleAuthorityWriter(&signedRoleWorkerProbe{}).
+		WithRoleUpdateAuthorityAdmission(signedRoleAdmissionFunc(func(context.Context, kaname.RoleMutationRequest, domain.Subject) error {
+			return iamerr.ErrInternal
+		}))
+	for _, test := range []struct {
+		name  string
+		rules domain.Rules
+		mask  []string
+		moves []domain.AccessLabelSelectorMove
+	}{
+		{name: "protected rule", rules: positiveRouteRules(), mask: []string{"rules"}},
+		{name: "protected map", rules: r2RulesInput().Rules, mask: []string{"rules", "access_labels"}},
+		{name: "selector move", rules: r2RulesInput().Rules, mask: []string{"rules"}, moves: []domain.AccessLabelSelectorMove{{}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			role := domain.Role{ID: rlUpdRoleID, Rules: test.rules}
+			require.NoError(t, uc.requireRulesUpdateAuthority(ownerCtx(), role, test.mask, "v-fake", test.moves))
+		})
+	}
 }

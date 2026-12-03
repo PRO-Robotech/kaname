@@ -99,6 +99,15 @@ func (r *ResourceDecisionRunner) runUserChildRegistrationOnce(ctx context.Contex
 	if !stage.parentRegistered {
 		return time.Time{}, childParentMissing
 	}
+	if !stage.childRegistered {
+		stage.grant, err = stage.captureGrantInventory(ctx)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if err = stage.grant.captureIssuer(ctx, r.repo); err != nil {
+			return time.Time{}, err
+		}
+	}
 	proposal, err := stage.proposal()
 	if err != nil {
 		return time.Time{}, err
@@ -131,6 +140,11 @@ func (r *ResourceDecisionRunner) runUserChildRegistrationOnce(ctx context.Contex
 	}
 	if err = proposal.recheckCatalogs(ctx, writer, stage.parents); err != nil {
 		return time.Time{}, err
+	}
+	if stage.grant != nil {
+		if err = stage.grant.hold(ctx, proposal, writer); err != nil {
+			return time.Time{}, err
+		}
 	}
 	if err = proposal.finalize(ctx, writer, lifetime, budget); err != nil {
 		return time.Time{}, err

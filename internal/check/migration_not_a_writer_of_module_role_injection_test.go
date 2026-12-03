@@ -184,3 +184,28 @@ func TestModuleRoleGate_FindingAndItsLawfulTwins(t *testing.T) {
 	t.Log("плечи молчания: историческая миграция · модуль без манифеста · имя без владельца · " +
 		"пустая популяция — находок 0 в каждом")
 }
+
+func TestModuleRoleGate_ReadsRoutineAndDynamicSQL(t *testing.T) {
+	t.Parallel()
+
+	const insert = `insert into "kaname"."roles" (id, name) values ('rol-demo', 'iam.demo')`
+	for _, fixture := range []struct {
+		name, body string
+		wantName   bool
+	}{
+		{"routine body", `DO $body$ BEGIN ` + insert + `; END $body$;`, true},
+		{"dynamic literal", `DO $body$ BEGIN EXECUTE $sql$` + insert + `$sql$; END $body$;`, true},
+		{"ambiguous dynamic target", `DO $body$ BEGIN EXECUTE format('INSERT INTO kaname.%I (id, name) SELECT $1, $2', t); END $body$;`, false},
+		{"ambiguous second tuple", `INSERT INTO kaname.roles (id, name) VALUES ('rol-demo', 'iam.demo'), ('rol-demo2', role_name);`, false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			sites, c := check.ScanMigrationRoleInserts("migration.sql", []byte("-- +goose Down\n"+fixture.body))
+			if c.Blocks != 1 || (c.Unreadable == 0) != fixture.wantName || (len(sites) == 1) != fixture.wantName {
+				t.Fatalf("sites=%v census=%+v", sites, c)
+			}
+			if fixture.wantName && sites[0].Name != "iam.demo" {
+				t.Fatalf("expected iam.demo, got %v", sites)
+			}
+		})
+	}
+}
