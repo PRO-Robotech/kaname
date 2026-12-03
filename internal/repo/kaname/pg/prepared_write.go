@@ -131,20 +131,20 @@ func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(c
 	if open == nil || action == nil || preparedSingleEntry(ctx) {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
-	attemptCtx := context.WithValue(ctx, preparedSingleEntryKey{}, true)
-	attemptCtx = context.WithValue(attemptCtx, preparedReadBudgetKey{}, &relverdict.AdministrativeReadBudget{})
+	preparedCtx := context.WithValue(ctx, preparedSingleEntryKey{}, true)
+	preparedCtx = context.WithValue(preparedCtx, preparedReadBudgetKey{}, &relverdict.AdministrativeReadBudget{})
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		openCtx := attemptCtx
+		attemptCtx := preparedCtx
 		if withdrawalSnapshotChanged(last) {
-			openCtx = context.WithValue(attemptCtx, preparedWithdrawalSnapshotRetryKey{}, true)
+			attemptCtx = context.WithValue(attemptCtx, preparedWithdrawalSnapshotRetryKey{}, true)
 		}
 		commitStarted := false
 		last = func() (err error) {
-			tx, err := open(openCtx)
+			tx, err := open(attemptCtx)
 			if err != nil {
 				// По контракту open уже очистил неудачный вход. Если он всё же
 				// вернул TX с ошибкой, исполнитель не оставляет её открытой.
