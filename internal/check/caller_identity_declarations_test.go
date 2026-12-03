@@ -74,6 +74,8 @@ var callerDeclaredConsumers = map[string][]string{
 	"github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1/InternalIAMService/CloseChildParent":            {"bound-5", "bound-8"},
 	"github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1/InternalIAMService/RegisterResource":            {"s5", "bound-4", "bound-5", "bound-6", "bound-7", "s8"},
 	"github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1/InternalIAMService/UnregisterResource":          {"s5", "bound-4", "bound-5", "bound-6", "bound-7", "s8"},
+	"github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1/ResourceMetadataService/Get":                    {"s7"},
+	"github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1/ResourceMetadataService/Update":                 {"s7"},
 	"github.com/PRO-Robotech/corelib/api/corelib/subscription/InternalSubscriptionService/Subscribe":            {"subscription-subject"},
 	"github.com/PRO-Robotech/corelib/api/corelib/operation/OperationService/Cancel":                             {"s1"},
 	"github.com/PRO-Robotech/corelib/api/corelib/operation/OperationService/Get":                                {"s1"},

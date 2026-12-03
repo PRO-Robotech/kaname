@@ -54,6 +54,41 @@ class ExportControls(unittest.TestCase):
     def published(self):
         return "\n".join(p.read_text() for p in self.dst.rglob("*") if p.is_file())
 
+    def test_scheduled_caller_split_preserves_exact_private_args(self):
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        argv = self.base / "argv"
+        fake_go = bin_dir / "go"
+        fake_go.write_text(
+            '#!/bin/sh\nset -eu\n'
+            'test -z "${KANAME_STANDALONE_SEPARATE_CALLER_PROOF+set}"\n'
+            'printf "%s\\n" "$@" > "$ARG_CAPTURE"\n'
+            'printf "%s\\n" \'{"Action":"start","Package":"example.test/diagnostics"}\' '
+            '\'{"Action":"pass","Package":"example.test/diagnostics"}\'\n',
+            encoding="utf-8",
+        )
+        fake_go.chmod(0o700)
+        env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                   ARG_CAPTURE=str(argv), STANDALONE_DIAGNOSTICS_DIR=str(self.src),
+                   KANAME_STANDALONE_SEPARATE_CALLER_PROOF="1")
+        command = ["bash", str(root / "scripts/test-standalone.sh"), "-short", "-p=2"]
+        narrowed = subprocess.run([*command, "-run", "^TestOther$"], cwd=root, env=env,
+                                  capture_output=True, text=True, timeout=15)
+        self.assertEqual(narrowed.returncode, 2, narrowed.stderr)
+        self.assertFalse(argv.exists(), "unapproved selection reached the Go child")
+        self.assertEqual(list(self.src.iterdir()), [])
+
+        result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        names = (root / "scripts/caller-identity-partition-tests.txt").read_text(encoding="utf-8").splitlines()
+        expected = ["test", "./...", "-short", "-p=2", "-skip", "^(" + "|".join(names) + ")$", "-count=1", "-json"]
+        self.assertEqual(argv.read_text(encoding="utf-8").splitlines(), expected)
+        manifest_path = next(self.src.glob("producer-*/manifest.json"))
+        self.assertEqual(json.loads(manifest_path.read_text(encoding="utf-8"))["args"], ["go", *expected])
+        self.assertEqual(exporter.export(self.src, self.dst), 0)
+        manifest_path = next(self.dst.glob("capture-*/manifest.json"))
+        self.assertNotIn("args", json.loads(manifest_path.read_text(encoding="utf-8")))
+
     def rejected(self, limit=exporter.MAX_BYTES):
         self.assertEqual(exporter.export(self.src, self.dst, limit), 1)
         self.assertEqual([p.name for p in self.dst.iterdir()], ["export.json"])

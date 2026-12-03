@@ -26,6 +26,8 @@ import (
 	"github.com/PRO-Robotech/kaname/tools/standalonetargets"
 )
 
+const standaloneSeparateCallerProofEnv = "KANAME_STANDALONE_SEPARATE_CALLER_PROOF"
+
 // Поток строится в форме настоящего go test -json; сам producer не подменяется.
 func diagnosticEvent(action, pkg, test, output string) string {
 	e := map[string]string{"Action": action, "Package": pkg}
@@ -81,7 +83,7 @@ func runDiagnosticProducer(t *testing.T, stdout, stderr string, goCode int, brok
 	cmd.Dir = fixture
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
-		if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_FIXTURE" {
+		if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_FIXTURE" && key != standaloneSeparateCallerProofEnv {
 			cmd.Env = append(cmd.Env, item)
 		}
 	}
@@ -137,7 +139,7 @@ func TestStandaloneDiagnosticPreservesCallerUmask(t *testing.T) {
 			cmd.Dir = fixture
 			for _, item := range os.Environ() {
 				key, _, _ := strings.Cut(item, "=")
-				if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_FIXTURE" {
+				if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_FIXTURE" && key != standaloneSeparateCallerProofEnv {
 					cmd.Env = append(cmd.Env, item)
 				}
 			}
@@ -411,6 +413,7 @@ func TestStandaloneDiagnosticRunnerProducerExportKeepsBothInvocations(t *testing
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("DIAGNOSTIC_EVENTS", filepath.Join(fixture, "events"))
 	t.Setenv("STANDALONE_DIAGNOSTICS_DIR", capture)
+	t.Setenv(standaloneSeparateCallerProofEnv, "")
 	for i := 0; i < 2; i++ {
 		code, out, err := makeRunner(t)(fixture, "test-standalone")
 		require.NoError(t, err)
@@ -461,7 +464,7 @@ func TestStandaloneDiagnosticInterruptionLeavesIncompleteRaw(t *testing.T) {
 	cmd.Dir = fixture
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
-		if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_EVENTS" {
+		if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_EVENTS" && key != standaloneSeparateCallerProofEnv {
 			cmd.Env = append(cmd.Env, item)
 		}
 	}

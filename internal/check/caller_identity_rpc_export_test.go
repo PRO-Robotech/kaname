@@ -57,7 +57,7 @@ type checkNarrowingFacts struct {
 }
 
 func collectCheckNarrowingFacts(ctx context.Context, p *surfaceProgram, listing *surfaceListing) (checkNarrowingFacts, error) {
-	scope := callerRegisteredWalk{rpc: checkNarrowingRPC}
+	scope := callerRegisteredWalk{rpcs: []string{checkNarrowingRPC}}
 	report := scope.collect(ctx, p, callerExternalLeafProof(listing), nil)
 	if report.Invalid != "" || scope.readSet == nil {
 		return checkNarrowingFacts{}, fmt.Errorf("обход Check не завершён: %s %v", report.Invalid, report.Findings)

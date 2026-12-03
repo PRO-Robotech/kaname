@@ -80,7 +80,7 @@ func callerIdentityScopedFindingsForTest(ctx context.Context, root string, decla
 		if rpc == "" || slices.Contains(result.rpcs, rpc) {
 			return empty, fmt.Errorf("пустой или повторный выбранный RPC: %q", rpc)
 		}
-		scope := callerRegisteredWalk{rpc: rpc}
+		scope := callerRegisteredWalk{rpcs: []string{rpc}}
 		report := scope.collect(ctx, program, proof, nil)
 		if report.Invalid != "" || scope.readSet == nil {
 			return empty, fmt.Errorf("обход %s не завершён: %s %v", rpc, report.Invalid, report.Findings)
