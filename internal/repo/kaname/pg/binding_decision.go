@@ -74,19 +74,19 @@ func (p *GrantPolicyWriters) runBindingDecision(ctx context.Context, actor domai
 		copy.Labels, copy.AccessLabels = maps.Clone(copy.Labels), maps.Clone(copy.AccessLabels)
 		metadata = &copy
 	}
-	return runBindingDecisionAttempts(ctx, create, func() error {
-		return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
+	return runBindingDecisionAttempts(ctx, create, func(previous error) error {
+		return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil, previous)
 	})
 }
 
-func runBindingDecisionAttempts(ctx context.Context, confirmCreateRollback bool, once func() error) error {
+func runBindingDecisionAttempts(ctx context.Context, confirmCreateRollback bool, once func(error) error) error {
 	allSerializationConflicts := confirmCreateRollback
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		last = once()
+		last = once(last)
 		if last == nil {
 			return nil
 		}
@@ -112,10 +112,18 @@ func runBindingDecisionAttempts(ctx context.Context, confirmCreateRollback bool,
 	}
 	return fmt.Errorf("binding decision retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
 }
+
+func bindingCreateSerializationSource(stage string, err error) string {
+	if stage != "hold-authority" && stage != "recheck-authority" {
+		return ""
+	}
+	return policyFenceSerializationSource(err)
+}
+
 func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor domain.Subject, proposed domain.AccessBinding, create bool,
 	captured *domain.GrantDelegationID, metadata *kaname.BindingMetadataDecision, checkOnly bool, tuples func(domain.AccessBinding, domain.Role) []ab.RelationTuple,
 	apply func(context.Context, kaname.SemanticAuthorityWriter, domain.AccessBinding, domain.Role) error,
-	enrolled *enrolledBindingCreateAttempt) (decisionErr error) {
+	enrolled *enrolledBindingCreateAttempt, previous error) (decisionErr error) {
 	stage := "acquire-connection"
 	if failure := kaname.BindingCreateFailureFromContext(ctx); failure != nil {
 		*failure = kaname.BindingCreateFailure{}
@@ -124,6 +132,9 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 			// before converting the repository error to a public status.
 			if decisionErr != nil && failure.Stage == "" {
 				failure.Record(stage, decisionErr)
+				if checkOnly && create {
+					failure.SerializationSource = bindingCreateSerializationSource(stage, decisionErr)
+				}
 			}
 		}()
 	}
@@ -132,6 +143,18 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		return mapErr(err, "", "")
 	}
 	defer conn.Release()
+
+	var reserved *reservedPolicyDiscovery
+	if create && enrolled == nil && len(proposed.AccessLabels) == 0 {
+		stage = "reserve-discovery"
+		reserved, err = p.reservePolicyDiscovery(ctx, conn, policyPopulationChanged(previous))
+		if reserved != nil {
+			defer reserved.close(ctx)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	stage = "open-discovery"
 	snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -223,7 +246,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 	// лежать вне scope. До полноценного typed target planner выбираем global
 	// перед locks, не присваивая им аккаунт якоря по имени.
 	protectedCreate := create && (!checkOnly || enrolled != nil) && len(b.AccessLabels) != 0
-	global := enrolled != nil || protectedCreate || captured != nil || !create || len(b.Target.Resources) > 0 || len(b.HeldTargets) > 0
+	global := reserved != nil || enrolled != nil || protectedCreate || captured != nil || !create || len(b.Target.Resources) > 0 || len(b.HeldTargets) > 0
 	switch string(b.ResourceType) {
 	case "account", "project":
 		owners = append(owners, kaname.AuthorityOwnerRef{Kind: string(b.ResourceType), ID: b.ResourceID})
@@ -346,6 +369,7 @@ func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor doma
 		}
 		return err
 	}
+	plan.reservedDiscovery = reserved
 	stage = "commit-discovery"
 	if err = snapshot.Commit(ctx); err != nil {
 		return err

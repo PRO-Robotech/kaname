@@ -313,8 +313,6 @@ ab_core = [
     "TestFullBind_FB34_AllDirectSARecipientsAreAtomicAndCreatorSpecific",
     "TestFullBind_GroupAdditionPreparedCommandPreservesRepeatedEffects",
     "TestFullBind_GroupAdditionPreparedCommandRefusesForeignBeforeRowLockRelease",
-    "TestGrantDelegation_GDU07_MaskIdentityAndAliases",
-    "TestGrantDelegation_GDU08_ActorAuthorityFirst"
 ]
 pg_heavy = [
     "TestBindingWithdrawalLastPageRollbackAndHeldFold",
@@ -368,6 +366,11 @@ pg_heavy = [
     # Эти два прогона Goose не успели начаться в том же дополнении PG.
     "TestSevenCRUDMigrationGooseDownRefusesActiveFullWithoutChanges",
     "TestSevenCRUDMigrationGooseRoundTripRestoresExactPreviousContract",
+    # CI 47064292663: дополнение PG заняло 1413,721 с, включая 32,21 с
+    # на проверку резерва. Шард 6 прошёл за 959,776 с. Все три TOP идут в нём.
+    "TestFullPolicyDiscoveryReservationOrdersWaitingWriter",
+    "TestSignedOrdinaryUserLabelsRetryWithReservedFullPolicyCensus",
+    "TestServiceAccountCreationRetriesWithReservedFullPolicyCensus",
 ]
 pg_expiry = [
     "TestBindingMetadataMutationPreflightWait",
@@ -547,7 +550,11 @@ pg_rebalanced_to_named_rights = [
     "TestExternalMetadataRuntimeExecuteBackfillAndRollback",
     "TestFullProtocolReconcileDeltaMeasurements",
 ]
-pg_rebalanced_to_fb21 = ["TestSubjectFilterPlan"]
+# CI 47064292663: шард 18 прошёл за 1191 с. Локальная проба резерва группы заняла 31,42 с.
+pg_rebalanced_to_fb21 = [
+    "TestGroupAdditionRetriesWithReservedFullPolicyCensus",
+    "TestSubjectFilterPlan",
+]
 # CI 46407945865, шард 8: 100 TOP PASS за 1017.97 с из 1500.15 с до таймаута.
 pg_additional = [
     "TestAccessKeyRegistrationSignedEnrollmentProfiles",
@@ -745,6 +752,11 @@ ab_delegations = [
     "TestGrantDelegation_GDU01_SingleAxisEffectiveAccess",
     "TestGrantDelegation_GDU02_AllAxesAtomic",
     "TestGrantDelegation_GDU05_SetsBoundsAndNoop",
+    # CI 47042098511 и 47053457148: шард 1 завершил GDU07 за 159,05/160,71 с
+    # и оборвался на GDU08. Прежняя часть шарда 4 прошла за 1194,737/737,122 с.
+    # В CI 46995335200 GDU08 прошёл за 45,91 с.
+    "TestGrantDelegation_GDU07_MaskIdentityAndAliases",
+    "TestGrantDelegation_GDU08_ActorAuthorityFirst",
     "TestGrantDelegation_GDU09_PublicDoorAndInvalidID",
     "TestGrantDelegation_GDU10_OriginalCreatorRechecked",
     "TestGrantDelegation_GDU11_RevokedAndExpiredBindings",

@@ -84,7 +84,12 @@ def provenance(root, job=SHARD_JOB):
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     pr = event.get('pull_request')
     head = pr['head']['sha'] if pr else os.environ['GITHUB_SHA']
-    base = pr['base']['sha'] if pr else event.get('before') or git(root, 'rev-parse', 'origin/main')
+    if pr:
+        base = pr['base']['sha']
+    elif os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch':
+        base = os.environ.get('KANAME_CEREMONY_MANUAL_BASE_SHA', '')
+    else:
+        base = event.get('before') or git(root, 'rev-parse', 'origin/main')
     checkout = git(root, 'rev-parse', 'HEAD')
     parents = git(root, 'rev-list', '--parents', '-n', '1', 'HEAD').split()[1:]
     kind = 'head' if checkout == head else 'pr-merge'

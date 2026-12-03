@@ -24,6 +24,7 @@ package access_binding
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -172,8 +173,69 @@ func TestCreatedBindingMembershipForward(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recordingReconciler{}
 			create := NewCreateAccessBindingUseCase(nil, nil, catalogfixture.Source()).WithReconciler(rec)
-			create.afterCreatedBinding(t.Context(), domain.AccessBinding{ID: id}, tc.role)
+			create.afterCreatedBinding(t.Context(), bindingCreationResult{binding: domain.AccessBinding{ID: id}, role: tc.role})
 			require.Equal(t, tc.want, rec.awaitTrace(objectForward, 2*time.Second))
+		})
+	}
+}
+
+type bindingCreationReceiptRepo struct {
+	Repo
+	read func(context.Context, domain.AccessBindingID, int64) (bool, error)
+}
+
+func (r bindingCreationReceiptRepo) BindingCreationReconcileSent(ctx context.Context, bindingID domain.AccessBindingID, eventID int64) (bool, error) {
+	return r.read(ctx, bindingID, eventID)
+}
+
+func TestCreateBindingMaterializationUsesExactEventReceipt(t *testing.T) {
+	bindingID := domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding))
+	const receiptID = int64(42)
+	forward := []string{"binding_forward:" + string(bindingID), "object_forward_new:iam.accessBinding:" + string(bindingID)}
+	for _, tt := range []struct {
+		name      string
+		eventID   int64
+		sent      bool
+		err       error
+		wait      bool
+		wantCalls []string
+	}{
+		{name: "completed", eventID: receiptID, sent: true, wantCalls: []string{}},
+		{name: "pending or missing", eventID: receiptID, wantCalls: forward},
+		{name: "lookup failure", eventID: receiptID, sent: true, err: errors.New("unavailable"), wantCalls: forward},
+		{name: "lookup deadline", eventID: receiptID, wait: true, wantCalls: forward},
+		{name: "no receipt", wantCalls: forward},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var reads int
+			repo := bindingCreationReceiptRepo{read: func(ctx context.Context, id domain.AccessBindingID, eventID int64) (bool, error) {
+				reads++
+				require.Equal(t, bindingID, id)
+				require.Equal(t, receiptID, eventID)
+				deadline, ok := ctx.Deadline()
+				require.True(t, ok)
+				require.LessOrEqual(t, time.Until(deadline), bindingCreationReceiptTimeout)
+				if tt.wait {
+					<-ctx.Done()
+					return false, ctx.Err()
+				}
+				return tt.sent, tt.err
+			}}
+			rec := &recordingReconciler{}
+			u := NewCreateAccessBindingUseCase(repo, nil, nil).WithReconciler(rec)
+			u.materializeCreatedBinding(t.Context(), bindingCreationResult{
+				binding: domain.AccessBinding{ID: bindingID},
+				role: domain.Role{Rules: domain.Rules{
+					{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"get"}},
+				}},
+				eventID: tt.eventID,
+			})
+			if tt.eventID == 0 {
+				require.Zero(t, reads)
+			} else {
+				require.Equal(t, 1, reads)
+			}
+			require.Equal(t, tt.wantCalls, rec.trace())
 		})
 	}
 }

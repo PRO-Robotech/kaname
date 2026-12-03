@@ -73,20 +73,31 @@ type Event struct {
 	EventType  string
 }
 
+const insertEvent = `INSERT INTO kaname.resource_reconcile_outbox (object_type, object_id, event_type)
+		 VALUES ($1, $2, $3)`
+
 // EmitTx enqueues a reconcile event on the caller tx (atomic co-commit with the
 // resource_mirror change). objectType/objectID identify the changed object.
 func EmitTx(ctx context.Context, tx pgx.Tx, eventType, objectType, objectID string) error {
 	if tx == nil {
 		return fmt.Errorf("reconcile_outbox: tx must not be nil")
 	}
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO kaname.resource_reconcile_outbox (object_type, object_id, event_type)
-		 VALUES ($1, $2, $3)`,
-		objectType, objectID, eventType,
-	); err != nil {
+	if _, err := tx.Exec(ctx, insertEvent, objectType, objectID, eventType); err != nil {
 		return fmt.Errorf("reconcile_outbox: emit %s: %w", eventType, err)
 	}
 	return nil
+}
+
+// EmitTxWithID enqueues the same event and identifies it for a post-commit check.
+func EmitTxWithID(ctx context.Context, tx pgx.Tx, eventType, objectType, objectID string) (int64, error) {
+	if tx == nil {
+		return 0, fmt.Errorf("reconcile_outbox: tx must not be nil")
+	}
+	var id int64
+	if err := tx.QueryRow(ctx, insertEvent+" RETURNING id", objectType, objectID, eventType).Scan(&id); err != nil {
+		return 0, fmt.Errorf("reconcile_outbox: emit %s: %w", eventType, err)
+	}
+	return id, nil
 }
 
 // querier — pool/tx surface for the claim scan.

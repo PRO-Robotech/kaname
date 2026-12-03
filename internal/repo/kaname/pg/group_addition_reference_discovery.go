@@ -5,6 +5,7 @@ package pg
 
 import (
 	"context"
+	"slices"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -19,6 +20,23 @@ import (
 // epoch lock для USER недостаточно. Поздний reference check сохраняется.
 type groupAdditionReferenceWitness struct {
 	member domain.Subject
+}
+
+func (p *policyPlan) matchesReservedGroupOwners(owners []kaname.AuthorityOwnerRef) bool {
+	request := p.request.groupNative
+	if request == nil || request.member.GroupID != p.request.groupID || request.member.Validate() != nil {
+		return false
+	}
+	member := request.member
+	expected := []kaname.AuthorityOwnerRef{{Kind: "group", ID: string(member.GroupID)}}
+	if !request.admissionOnly && member.MemberType == domain.SubjectTypeServiceAccount {
+		if p.groupReference == nil {
+			expected = append(expected, kaname.AuthorityOwnerRef{Kind: "service_account", ID: string(member.MemberID)})
+		} else if p.groupReference.member != (domain.Subject{Type: member.MemberType, ID: member.MemberID}) {
+			return false
+		}
+	}
+	return slices.Equal(owners, expected)
 }
 
 func discoverGroupAdditionReference(ctx context.Context, tx pgx.Tx, in policyWriteRequest, budget *relverdict.AdministrativeReadBudget) (policyWriteRequest, *groupAdditionReferenceWitness, int, error) {

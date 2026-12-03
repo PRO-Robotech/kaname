@@ -47,6 +47,9 @@ RID03_ANONYMOUS_REGISTRATION_MARKER = "RID03_ANONYMOUS_REGISTRATION"
 RID_LIFECYCLE_OPERATION_FAILURE_MARKER = "RID_LIFECYCLE_OPERATION_FAILURE"
 RID_LIFECYCLE_OPERATION_FAILURE_SOURCE = "cmd/kaname/installation_public_lifecycle_fixture_test.go"
 RID05_OPERATION_DELETE_FAMILIES = ("service-account-delete", "service-account-key-revoke")
+RID06_RECOVERY_CASE = "explicit_C_Create_recovery_preserves_revoked_history_and_new_issuer_grant_works"
+RID06_RECOVERY_LEAVES = frozenset(f"{RID06_RECOVERY_CASE}/{mode}" for mode in ("S1", "S2"))
+RID06_RECOVERY_FAMILIES = ("project-create", "service-account-create", "access-binding-create")
 RID07_OPERATION_REVOKE_FAMILY = "grant-delegation-revoke"
 RID05_PRIMARY_ROWS_MARKER = "RID05_PRIMARY_ROWS_FAILURE"
 RID05_PRIMARY_ROWS_SOURCE = "cmd/kaname/installation_newman_whole_projection_test.go"
@@ -139,7 +142,7 @@ CASES = {
         'apply_at_real_before-pair_barrier;_O_commits_revoke_before_release',
         'overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero',
         'no-revoke_overlap_twin_preserves_original_ID',
-        'explicit_C_Create_recovery_preserves_revoked_history_and_new_issuer_grant_works',
+        RID06_RECOVERY_CASE,
     }), 30),
     "registry-installation-rid01": ("TestRID_01_CleanInstallAndRenewal", frozenset({
         "real_standalone_F0_->_verified_O_->_standing_C_->_full_serve_delivery",
@@ -335,8 +338,7 @@ RID_MATRIX_NESTED = {
         'overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero/S2',
         'no-revoke_overlap_twin_preserves_original_ID/S1',
         'no-revoke_overlap_twin_preserves_original_ID/S2',
-        'explicit_C_Create_recovery_preserves_revoked_history_and_new_issuer_grant_works/S1',
-        'explicit_C_Create_recovery_preserves_revoked_history_and_new_issuer_grant_works/S2',
+        *RID06_RECOVERY_LEAVES,
     }),
     "TestRID_08_SnapshotPagesAndFutureAccount": frozenset({
         "actual_empty_census_success;_second-page_BeginTx_unknown_fault_INTERNAL_before_Operations/normal-delete-real-empty",
@@ -1155,11 +1157,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                             or (markers is not None and root_test == CASES["registry-installation-rid11"][0]))
     watch_rid03 = root_test == CASES["registry-installation-rid03"][0]
     watch_rid05 = root_test == CASES["registry-installation-rid05"][0]
+    watch_rid06 = root_test == CASES["registry-installation-rid06"][0]
     rid05_recovery_leaves = (
         {f"{root_test}/{RID05_RECOVERY_CASE}/{mode}" for mode in ("S1", "S2")}
         if watch_rid05 and RID05_RECOVERY_CASE in predicates else set()
     )
-    watch_lifecycle_operation = watch_rid03 or watch_rid05 or watch_rid07
+    watch_lifecycle_operation = watch_rid03 or watch_rid05 or watch_rid06 or watch_rid07
     rid03_anonymous_leaves = tuple(f"{root_test}/{RID03_ANONYMOUS_CASE}/{mode}"
                                   for mode in ("S1", "S2") if watch_rid03)
     watch_rid08 = root_test == CASES["registry-installation-rid08"][0]
@@ -1313,6 +1316,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     lifecycle_operation_leaves = {
         f"{root_test}/{name}" for name in RID_MATRIX_NESTED[root_test]
         if name.endswith(("/S1", "/S2")) and name.split("/", 1)[0] in predicates
+        and (not watch_rid06 or name in RID06_RECOVERY_LEAVES)
     } if watch_lifecycle_operation else set()
     old_operation_diffs, old_operation_counts = {}, {}
     rid05_cleanup, ambiguous_cleanup = {}, set()
@@ -1361,9 +1365,10 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         }
         bounded_leaves = rid04_boundary_phases_by_leaf.keys()
         bounded_kinds = (RID04_NATIVE_BOUNDARY_MARKER, "RID_PROJECTION", "RID_ROLE_DELTA")
-    elif root_test == CASES["registry-installation-rid06"][0]:
+    elif watch_rid06:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
-        bounded_kinds = ("RID_ROLE_DELTA", RID06_FAILED_STARTUP_MARKER, RID06_NATIVE_HISTORY_MARKER)
+        bounded_kinds = ("RID_ROLE_DELTA", RID06_FAILED_STARTUP_MARKER, RID06_NATIVE_HISTORY_MARKER,
+                         RID_LIFECYCLE_OPERATION_FAILURE_MARKER)
         rid06_failed_startup_leaves = {
             root_test + "/overlap_and_sequential_reinstall_refuse;_old_G_and_GD_revoked;_replacement_zero/" + mode
             for mode in ("S1", "S2")
@@ -1627,6 +1632,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 family = value["family"]
                 if (lifecycle_operation_failure_sites == (producer, site.get("line"))
                         and (watch_rid05 or family not in RID05_OPERATION_DELETE_FAMILIES)
+                        and (not watch_rid06 or family in RID06_RECOVERY_FAMILIES)
                         and (watch_rid07 or family != RID07_OPERATION_REVOKE_FAMILY)):
                     result["operationFailure"] = value
             for kind, (source, _, field, _) in fixture_failures.items():

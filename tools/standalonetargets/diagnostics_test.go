@@ -894,7 +894,34 @@ func TestStandaloneDiagnosticCriticalCIExecutesPythonNegativeControls(t *testing
 		require.NoError(t, os.MkdirAll(scripts, 0o700))
 		require.NoError(t, os.Mkdir(bin, 0o700))
 		// Исполняется настоящий run-step, но тяжёлый Go и публикация здесь не предмет.
-		goProbe := "#!/bin/sh\nset -eu\nif [ \"$1\" = test ]; then\n test \"${STANDALONE_DIAGNOSTICS_DIR-}\" = \"$RUNNER_TEMP/standalone-private\"\n printf '%s' \"$STANDALONE_DIAGNOSTICS_DIR\" > \"$RUNNER_TEMP/producer-path\"\nfi\n"
+		goProbe := `#!/bin/sh
+set -eu
+case "$1" in
+ install)
+  test "$#" -eq 2
+  case "$2" in
+   github.com/bufbuild/buf/cmd/buf@v*) version=${2#github.com/bufbuild/buf/cmd/buf@v} ;;
+   *) exit 1 ;;
+  esac
+  test "$GOBIN" = "$RUNNER_TEMP/buf-bin"
+  mkdir -p "$GOBIN"
+  printf '%s\n' "$version" > "$GOBIN/buf-version"
+  cat > "$GOBIN/buf" <<'BUF'
+#!/bin/sh
+set -eu
+test "$#" -eq 1
+test "$1" = --version
+cat "$(dirname "$0")/buf-version"
+BUF
+  chmod 700 "$GOBIN/buf"
+  ;;
+ test)
+  test "$(command -v buf)" = "$RUNNER_TEMP/buf-bin/buf"
+  test "${STANDALONE_DIAGNOSTICS_DIR-}" = "$RUNNER_TEMP/standalone-private"
+  printf '%s' "$STANDALONE_DIAGNOSTICS_DIR" > "$RUNNER_TEMP/producer-path"
+  ;;
+esac
+`
 		require.NoError(t, os.WriteFile(filepath.Join(bin, "go"), []byte(goProbe), 0o700))
 		exportProbe := "import os, pathlib, sys\nbase = pathlib.Path(os.environ['RUNNER_TEMP'])\nexpected = str(base / 'standalone-private')\nassert sys.argv[1:] == [expected, str(base / 'standalone-public')], 'неверные границы экспорта'\nassert os.environ.get('STANDALONE_DIAGNOSTICS_DIR') == expected, 'export не получил private env'\nassert (base / 'producer-path').read_text() == expected, 'producer и export используют разные capture'\n(base / 'export-path').write_text(expected)\n"
 		require.NoError(t, os.WriteFile(filepath.Join(scripts, "standalone-diagnostics.py"), []byte(exportProbe), 0o600))
@@ -920,6 +947,8 @@ func TestStandaloneDiagnosticCriticalCIExecutesPythonNegativeControls(t *testing
 		}
 		seen, failed, steps := false, false, 0
 		outcomes := map[string]string{}
+		path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
+		githubPath := filepath.Join(fixture, "github-path")
 		for _, step := range job.Steps {
 			if step.Run == "" {
 				continue
@@ -941,6 +970,7 @@ func TestStandaloneDiagnosticCriticalCIExecutesPythonNegativeControls(t *testing
 				}
 			}
 			steps++
+			require.NoError(t, os.WriteFile(githubPath, nil, 0o600))
 			script := strings.ReplaceAll(step.Run, "${{ runner.temp }}", fixture)
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			cmd := exec.CommandContext(ctx, "bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script)
@@ -958,17 +988,25 @@ func TestStandaloneDiagnosticCriticalCIExecutesPythonNegativeControls(t *testing
 			for _, item := range os.Environ() {
 				key, _, _ := strings.Cut(item, "=")
 				_, overridden := stepEnv[key]
-				if !overridden && key != "PATH" && key != "RUNNER_TEMP" && key != "STANDALONE_DIAGNOSTICS_DIR" {
+				if !overridden && key != "PATH" && key != "GITHUB_PATH" && key != "RUNNER_TEMP" && key != "STANDALONE_DIAGNOSTICS_DIR" {
 					cmd.Env = append(cmd.Env, item)
 				}
 			}
-			cmd.Env = append(cmd.Env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "RUNNER_TEMP="+fixture)
+			cmd.Env = append(cmd.Env, "PATH="+path, "GITHUB_PATH="+githubPath, "RUNNER_TEMP="+fixture)
 			for key, value := range stepEnv {
 				cmd.Env = append(cmd.Env, key+"="+value)
 			}
 			out, runErr := cmd.CombinedOutput()
 			require.NoError(t, ctx.Err(), "CI-step превысил срок: %s", out)
 			cancel()
+			added, err := os.ReadFile(githubPath)
+			require.NoError(t, err)
+			// Runner добавляет новые пути в начало PATH после завершения шага.
+			for _, entry := range strings.Split(string(added), "\n") {
+				if entry = strings.TrimSuffix(entry, "\r"); entry != "" {
+					path = entry + string(os.PathListSeparator) + path
+				}
+			}
 			outcomes[step.ID] = "success"
 			if runErr != nil {
 				outcomes[step.ID] = "failure"

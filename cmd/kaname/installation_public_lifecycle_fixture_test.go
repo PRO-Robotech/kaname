@@ -135,8 +135,10 @@ func (f *installationNativeWorld) requireLifecycleOperationSucceeded(t *testing.
 func reportRIDLifecycleOperationFailure(t *testing.T, method, path string, op ridLifecycleOperation) {
 	test := t.Name()
 	rid05 := strings.HasPrefix(test, "TestRID_05_CreatorDeletionAndNewID/")
+	const rid06Recovery = "TestRID_06_RevokeDuringApply/explicit_C_Create_recovery_preserves_revoked_history_and_new_issuer_grant_works/"
+	rid06 := test == rid06Recovery+"S1" || test == rid06Recovery+"S2"
 	rid07 := strings.HasPrefix(test, "TestRID_07_ExistingPairConflict/")
-	if !(rid05 || rid07 || strings.HasPrefix(test, "TestRID_03_DelegatedGrantAndIssuerBounds/")) ||
+	if !(rid05 || rid06 || rid07 || strings.HasPrefix(test, "TestRID_03_DelegatedGrantAndIssuerBounds/")) ||
 		!(strings.HasSuffix(test, "/S1") || strings.HasSuffix(test, "/S2")) ||
 		!op.Done || op.Error == nil {
 		return
@@ -179,7 +181,7 @@ func reportRIDLifecycleOperationFailure(t *testing.T, method, path string, op ri
 			family = "service-account-key-revoke"
 		}
 	}
-	if family == "" {
+	if family == "" || rid06 && !slices.Contains([]string{"project-create", "service-account-create", "access-binding-create"}, family) {
 		return
 	}
 	rollback := code == int(codes.Aborted) && len(op.Response) == 0 &&

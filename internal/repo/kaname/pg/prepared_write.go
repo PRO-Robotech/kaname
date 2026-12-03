@@ -18,6 +18,17 @@ import (
 
 type preparedSingleEntryKey struct{}
 type preparedReadBudgetKey struct{}
+type preparedWithdrawalSnapshotRetryKey struct{}
+type preparedPolicyPopulationRetryKey struct{}
+
+func preparedWithdrawalSnapshotRetry(ctx context.Context) bool {
+	retry, _ := ctx.Value(preparedWithdrawalSnapshotRetryKey{}).(bool)
+	return retry
+}
+
+func preparedPolicyPopulationRetry(ctx context.Context) bool {
+	return ctx.Value(preparedPolicyPopulationRetryKey{}) == true
+}
 
 func preparedAdministrativeReadBudget(ctx context.Context) *relverdict.AdministrativeReadBudget {
 	if budget, ok := ctx.Value(preparedReadBudgetKey{}).(*relverdict.AdministrativeReadBudget); ok {
@@ -125,12 +136,19 @@ func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(c
 	if open == nil || action == nil || preparedSingleEntry(ctx) {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
-	attemptCtx := context.WithValue(ctx, preparedSingleEntryKey{}, true)
-	attemptCtx = context.WithValue(attemptCtx, preparedReadBudgetKey{}, &relverdict.AdministrativeReadBudget{})
+	preparedCtx := context.WithValue(ctx, preparedSingleEntryKey{}, true)
+	preparedCtx = context.WithValue(preparedCtx, preparedReadBudgetKey{}, &relverdict.AdministrativeReadBudget{})
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		attemptCtx := preparedCtx
+		if policyPopulationChanged(last) {
+			attemptCtx = context.WithValue(attemptCtx, preparedPolicyPopulationRetryKey{}, true)
+		}
+		if withdrawalSnapshotChanged(last) {
+			attemptCtx = context.WithValue(attemptCtx, preparedWithdrawalSnapshotRetryKey{}, true)
 		}
 		commitStarted := false
 		last = func() (err error) {

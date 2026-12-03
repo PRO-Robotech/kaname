@@ -20,17 +20,21 @@ import (
 // Внешний API writer владеет lease до Commit/Rollback, включая ошибки Commit.
 type policyLeaseTx struct {
 	pgx.Tx
-	conn *pgxpool.Conn
-	once sync.Once
+	conn     *pgxpool.Conn
+	reserved *reservedPolicyDiscovery
+	once     sync.Once
 }
 
 func (t *policyLeaseTx) Commit(ctx context.Context) error {
-	defer t.once.Do(t.conn.Release)
+	defer t.release(ctx)
 	return t.Tx.Commit(ctx)
 }
 func (t *policyLeaseTx) Rollback(ctx context.Context) error {
-	defer t.once.Do(t.conn.Release)
+	defer t.release(ctx)
 	return t.Tx.Rollback(ctx)
+}
+func (t *policyLeaseTx) release(ctx context.Context) {
+	t.once.Do(func() { releasePolicyDiscoveryLease(ctx, t.conn, t.reserved) })
 }
 func policyRollback(ctx context.Context, tx pgx.Tx) error {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -50,20 +54,33 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 	if p == nil || p.repo == nil {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
+	in.groupNative.recordAdmissionStage("acquire")
 	conn, err := p.repo.master.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
 	transferred := false
+	var reserved *reservedPolicyDiscovery
 	defer func() {
 		if !transferred {
-			conn.Release()
+			releasePolicyDiscoveryLease(ctx, conn, reserved)
 		}
 	}()
+	if in.groupNative != nil && preparedPolicyPopulationRetry(ctx) {
+		in.groupNative.recordAdmissionStage("reserve")
+		reserved, err = p.reserveGroupPolicyDiscovery(ctx, conn)
+		if err != nil {
+			return nil, err
+		}
+		if reserved != nil {
+			in.global = true
+		}
+	}
 	for attempt := 0; attempt < authorityEntryLimit(ctx); attempt++ {
 		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
+		in.groupNative.recordAdmissionStage("discover")
 		snapshot, e := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if e != nil {
 			return nil, e
@@ -78,6 +95,7 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 			}
 			return nil, e
 		}
+		plan.reservedDiscovery = reserved
 		intent := plan.intent(p.bundle)
 		if e = validateAuthorityIntent(intent); e != nil {
 			return nil, e
@@ -86,6 +104,7 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 		if e != nil {
 			return nil, e
 		}
+		in.groupNative.recordAdmissionStage("enter")
 		tx, e := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		if e != nil {
 			return nil, e
@@ -94,6 +113,7 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 		// footprint. Любое изменение возвращает целую новую RR/RC попытку.
 		w, e := p.repo.enterAuthority(ctx, tx, intent, owners, intent.Plan.Mode, intent.Plan.Accounts, false, "decision", plan)
 		if e == nil {
+			in.groupNative.recordAdmissionStage("hold-policy")
 			e = p.protectPolicyPlan(ctx, w, plan)
 		}
 		var groupStage *groupAdditionStage
@@ -119,7 +139,7 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 			}
 			return nil, e
 		}
-		w.tx = &policyLeaseTx{Tx: tx, conn: conn}
+		w.tx = &policyLeaseTx{Tx: tx, conn: conn, reserved: reserved}
 		transferred = true
 		semantic := newSemanticAuthorityWriter(w, p.bundle)
 		if groupStage != nil {

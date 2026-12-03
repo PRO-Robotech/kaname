@@ -724,6 +724,9 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                  "service-account-delete"),
                 ("05", "old_creator_credentials_unauthenticated;_new_same-name_C2_does_not_resurrect_GD/S2",
                  "service-account-key-revoke"),
+                ("06", h.RID06_RECOVERY_CASE + "/S1", "project-create"),
+                ("06", h.RID06_RECOVERY_CASE + "/S1", "service-account-create"),
+                ("06", h.RID06_RECOVERY_CASE + "/S2", "access-binding-create"),
                 ("07", "independent_lawful_role_target_subject_creator_conflicts_each_FAILED_PRECONDITION/target/S2",
                  "grant-delegation-revoke"),
                 ("07", "one-axis-only_twin_for_each_conflict_is_idempotent_exact_match/role/S1",
@@ -763,6 +766,9 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                 variants += tuple(([line(delete_family)], {}) for delete_family in h.RID05_OPERATION_DELETE_FAMILIES)
             if rid != "07":
                 variants += (([line("grant-delegation-revoke")], {}),)
+            if rid == "06":
+                variants += (([good], {"case": "no-revoke_overlap_twin_preserves_original_ID/S1"}),
+                             ([line("grant-delegation-create")], {}))
             for output, changes in variants:
                 with self.subTest(suite=suite, case=case, output=output, changes=changes):
                     result = diagnose(output, **changes)

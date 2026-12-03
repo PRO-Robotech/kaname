@@ -16,6 +16,7 @@ import (
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -94,6 +95,29 @@ func (s *roleMutationStage) include(scopes groupMembershipScope) {
 	}
 }
 
+func roleMutationSerializationSource(phase string, err error) string {
+	switch phase {
+	case "hold-policy", "recheck-policy":
+		return policyFenceSerializationSource(err)
+	case "hold-binding-epoch", "recheck-binding-epoch":
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
+			return ""
+		}
+		switch pgErr.Message {
+		case "binding stage changed":
+			return "role-binding-stage-changed"
+		case "binding epoch disappeared":
+			return "role-binding-epoch-disappeared"
+		case "binding epochs are uninitialized":
+			return "role-binding-epoch-uninitialized"
+		case "binding epoch snapshot is absent":
+			return "role-binding-epoch-snapshot-absent"
+		}
+	}
+	return ""
+}
+
 func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) (out kaname.SemanticAuthorityWriter, err error) {
 	if p == nil || p.repo == nil || actor.Validate() != nil || request.Role.ID == "" || (request.Create && !request.Rules) || (!request.Create && !request.Update) {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
@@ -107,6 +131,15 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 		!slices.Equal(request.UpdateMask, []string{"rules"}) || request.Tuples == nil) {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
+	phase := "acquire-connection"
+	if conflict := kaname.RoleMutationConflictFromContext(ctx); conflict != nil && request.Create {
+		defer func() {
+			if err != nil {
+				conflict.Phase = phase
+				conflict.Source = roleMutationSerializationSource(phase, err)
+			}
+		}()
+	}
 	conn, err := p.repo.master.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -118,10 +151,12 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 			closeRoleStageConnection(conn)
 		}
 	}()
+	phase = "open-discovery"
 	snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, err
 	}
+	phase = "discover-role"
 	var stage *roleMutationStage
 	if move {
 		stage, err = p.stageRoleSelectorMove(ctx, snapshot, request.Role.ID, request.ExpectedVersion,
@@ -132,9 +167,11 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 	if err != nil {
 		return nil, errors.Join(err, policyRollback(ctx, snapshot))
 	}
+	phase = "commit-discovery"
 	if err = snapshot.Commit(ctx); err != nil {
 		return nil, err
 	}
+	phase = "open-writer"
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, err
@@ -152,21 +189,26 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 	if err != nil {
 		return nil, err
 	}
+	phase = "enter-writer"
 	w, err := p.repo.enterAuthority(ctx, tx, intent, owners, intent.Plan.Mode, intent.Plan.Accounts, false, "decision", stage.plan)
 	if err != nil {
 		return nil, err
 	}
+	phase = "hold-policy"
 	if err = p.protectPolicyPlan(ctx, w, stage.plan); err != nil {
 		return nil, err
 	}
 	// Signed role entry сначала держит closed DML table footprint, включая
 	// private epoch/deferred tables; row prelock один не покрывает SHARE blocker.
+	phase = "hold-binding-epoch"
 	if err = stage.recheck(ctx, w); err != nil {
 		return nil, err
 	}
+	phase = "hold-role"
 	if err = stage.lockMutation(ctx, w); err != nil {
 		return nil, err
 	}
+	phase = "prepare-sequence"
 	var authorization *roleSelectorMoveAuthorization
 	if stage.selectorMove != nil {
 		authorization, err = stage.holdSelectorMove(ctx, newSemanticAuthorityWriter(w, p.bundle))
@@ -176,19 +218,23 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 	if err != nil {
 		return nil, err
 	}
+	phase = "recheck-grant"
 	if stage.grant != nil {
 		if err = stage.grant.recheck(ctx, newSemanticAuthorityWriter(w, p.bundle), stage.plan); err != nil {
 			return nil, err
 		}
 	}
+	phase = "prepare-label-retention"
 	if err = stage.prepareOwnAccessLabelRetention(ctx, w.tx, p.bundle); err != nil {
 		return nil, err
 	}
 	// Ни одной записи роли/проекции ещё нет. После ВСЕХ legacy row waits
 	// сверяем оба снимка и берём final decision_at для исходного authority.
+	phase = "recheck-binding-epoch"
 	if err = stage.recheck(ctx, w); err != nil {
 		return nil, err
 	}
+	phase = "recheck-policy"
 	if err = p.protectPolicyPlan(ctx, w, stage.plan); err != nil {
 		return nil, err
 	}
@@ -208,9 +254,11 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 		transferred = true
 		return prepared, nil
 	}
+	phase = "finalize-sequence"
 	if _, err = w.tx.Exec(ctx, `SELECT kaname.authority_role_sequence_finalize_v3()`); err != nil {
 		return nil, err
 	}
+	phase = "bind-grant-source"
 	if stage.grant != nil {
 		if err = stage.grant.source.lifetime.bind(w); err != nil {
 			return nil, err

@@ -42,6 +42,24 @@ type RoleMutationWriterFactory interface {
 	RoleMutationWriter(context.Context, RoleMutationRequest, domain.Subject) (SemanticAuthorityWriter, error)
 }
 
+// RoleMutationConflict holds only fixed phase and source labels for a Create attempt.
+type RoleMutationConflict struct {
+	Phase  string `json:"phase,omitempty"`
+	Source string `json:"source,omitempty"`
+}
+
+type roleMutationConflictKey struct{}
+
+func WithRoleMutationConflict(ctx context.Context) (context.Context, *RoleMutationConflict) {
+	conflict := new(RoleMutationConflict)
+	return context.WithValue(ctx, roleMutationConflictKey{}, conflict), conflict
+}
+
+func RoleMutationConflictFromContext(ctx context.Context) *RoleMutationConflict {
+	conflict, _ := ctx.Value(roleMutationConflictKey{}).(*RoleMutationConflict)
+	return conflict
+}
+
 // RoleMutationCommand authorizes and commits one finite custom-role mutation.
 // It takes its actor from the authenticated context and returns only the committed role.
 type RoleMutationCommand interface {

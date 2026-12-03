@@ -119,6 +119,7 @@ jobs:
       full: ${{ steps.pick.outputs.full }}
       jobs: ${{ steps.pick.outputs.jobs }}
       runner_apt_cache_key: ${{ steps.runner-apt-cache-key.outputs.key }}
+      manual_main_sha: ${{ steps.manual-base.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -126,6 +127,14 @@ jobs:
             .github
             go.mod
           sparse-checkout-cone-mode: false
+      - name: зафиксировать ствол для ручной квитанции
+        if: github.event_name == 'workflow_dispatch'
+        id: manual-base
+        run: |
+          main_tip="$(git ls-remote --exit-code origin refs/heads/main)"
+          read -r sha ref <<< "$main_tip"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$ref" == refs/heads/main ]]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
       - name: вычислить ключ проверяемого APT-кэша
         id: runner-apt-cache-key
         run: |
@@ -1062,6 +1071,7 @@ jobs:
     env:
       KANAME_STAND_REGISTRY_WORLD: '1'
       CEREMONY_LANE: ${{ matrix.lane }}
+      KANAME_CEREMONY_MANUAL_BASE_SHA: ${{ needs.changes.outputs.manual_main_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -1427,6 +1437,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CEREMONY_SHARDS_RESULT: ${{ needs.stand-ceremony-shards.result }}
+          KANAME_CEREMONY_MANUAL_BASE_SHA: ${{ needs.changes.outputs.manual_main_sha }}
         run: |
           test "$CEREMONY_SHARDS_RESULT" = success
           python3 -m venv "$RUNNER_TEMP/ceremony-proof-venv"

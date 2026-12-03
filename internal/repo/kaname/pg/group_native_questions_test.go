@@ -13,8 +13,30 @@ import (
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGroupAdmissionConflictSourceIsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		state, message, want string
+	}{
+		{"40001", "full policy population changed", "full-policy-population-changed"},
+		{"40001", "policy source footprint changed", "policy-footprint-changed"},
+		{"40001", "full policy population changed: private data", "postgres-serialization"},
+		{"40P01", "private deadlock detail", "postgres-deadlock"},
+		{"P1034", "private source detail", "postgres-P1034"},
+	} {
+		cause := &pgconn.PgError{Code: tc.state, Message: tc.message, Detail: "private detail"}
+		require.Empty(t, groupAdmissionConflictSource(cause), "an individual retry did not exhaust admission")
+		exhausted := fmt.Errorf("wrapper: %w", preparedAttemptsExhausted{preparedConflict{cause: cause}})
+		require.Equal(t, tc.want, groupAdmissionConflictSource(exhausted))
+	}
+	require.Empty(t, groupAdmissionConflictSource(nil))
+	require.Equal(t, "classification-changed", groupAdmissionConflictSource(preparedAttemptsExhausted{
+		preparedConflict{cause: kaname.ErrAuthorityClassificationChanged},
+	}))
+}
 
 type groupQuestionTx struct {
 	pgx.Tx

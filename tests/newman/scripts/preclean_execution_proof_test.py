@@ -117,6 +117,26 @@ def test_original_names_proved_before_lossy_cleaning(world):
     assert CANARY not in json.dumps(receipt)
 
 
+def test_manual_dispatch_without_origin_main_uses_shared_base(world, monkeypatch):
+    root, original, private, cleaned = world
+    pr = helper.provenance(root)
+    write_json(Path(os.environ['GITHUB_EVENT_PATH']), {'ref': 'diagnostic'})
+    monkeypatch.setenv('GITHUB_EVENT_NAME', 'workflow_dispatch')
+    monkeypatch.setenv('KANAME_CEREMONY_MANUAL_BASE_SHA', pr['baseSHA'])
+    assert helper.git(root, 'for-each-ref', 'refs/remotes/origin/main') == ''
+    assert helper.prove(root, original, private, LANE)
+    receipt = helper.seal(root, original, private, cleaned, LANE)
+    observed = receipt['provenance']
+    assert observed['baseSHA'] == pr['baseSHA']
+    assert observed['headSHA'] == pr['checkoutSHA']
+    assert observed['checkoutKind'] == 'head' and observed['PR'] == 0
+    monkeypatch.setenv('GITHUB_JOB', helper.AGGREGATE_JOB)
+    assert helper.provenance(root, helper.AGGREGATE_JOB)['baseSHA'] == observed['baseSHA']
+    monkeypatch.delenv('KANAME_CEREMONY_MANUAL_BASE_SHA')
+    with pytest.raises(ValueError):
+        helper.provenance(root, helper.AGGREGATE_JOB)
+
+
 def test_alias_swap_same_request_and_scripts_is_unjudged(world):
     root, original, private, cleaned = world
     path = original / (helper.STEMS[0] + '.json'); doc = read_json(path)
@@ -237,6 +257,11 @@ def test_current_workflow_proves_then_redacts_then_seals():
     assert helper.SHARD_JOB in aggregate['needs']
     aggregate_step = next(step for step in aggregate['steps'] if 'preclean-execution-proof.py aggregate' in step.get('run', ''))
     assert aggregate_step['env']['CEREMONY_SHARDS_RESULT'] == '${{ needs.stand-ceremony-shards.result }}'
+    manual = workflow['jobs']['changes']
+    assert manual['outputs']['manual_main_sha'] == '${{ steps.manual-base.outputs.sha }}'
+    assert next(step['if'] for step in manual['steps'] if step.get('id') == 'manual-base') == "github.event_name == 'workflow_dispatch'"
+    for env in (producer['env'], aggregate_step['env']):
+        assert env['KANAME_CEREMONY_MANUAL_BASE_SHA'] == '${{ needs.changes.outputs.manual_main_sha }}'
     assert aggregate_step['run'].startswith('test "$CEREMONY_SHARDS_RESULT" = success\n')
     assert '"$proof_python" -m pip install --quiet pyyaml==6.0.3' in aggregate_step['run']
     for role in (producer, aggregate):

@@ -314,12 +314,19 @@ func (w *userAccessLabelsWriter) open(ctx context.Context, op userMetadataOperat
 	if err != nil {
 		return nil, err
 	}
+	var reserved *reservedPolicyDiscovery
 	transferred := false
 	defer func() {
 		if !transferred {
-			conn.Release()
+			releasePolicyDiscoveryLease(ctx, conn, reserved)
 		}
 	}()
+	if w.gen1 == nil && patch.Labels != nil && !op.protectedLabels && preparedPolicyPopulationRetry(ctx) {
+		reserved, err = w.factory.policy.reserveResourcePolicyDiscovery(ctx, conn)
+		if err != nil {
+			return nil, err
+		}
+	}
 	rr, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
@@ -333,6 +340,7 @@ func (w *userAccessLabelsWriter) open(ctx context.Context, op userMetadataOperat
 	if err = preparedEntryFailure(err, policyRollback(ctx, rr)); err != nil {
 		return nil, err
 	}
+	stage.plan.reservedDiscovery = reserved
 	intent := stage.plan.intent(w.factory.policy.bundle)
 	if intent.Plan.Mode != kaname.AuthorityFenceGlobal || len(intent.Owners) != 0 {
 		return nil, kaname.ErrInvalidAuthorityFencePlan
@@ -354,7 +362,7 @@ func (w *userAccessLabelsWriter) open(ctx context.Context, op userMetadataOperat
 		return nil, preparedEntryFailure(err, policyRollback(ctx, rc))
 	}
 	transferred = true
-	return &userMetadataAttempt{policyLeaseTx: &policyLeaseTx{Tx: rc, conn: conn}, userMetadataStage: stage, writer: writer}, nil
+	return &userMetadataAttempt{policyLeaseTx: &policyLeaseTx{Tx: rc, conn: conn, reserved: reserved}, userMetadataStage: stage, writer: writer}, nil
 }
 
 func (a *userMetadataAttempt) execute(ctx context.Context, p *MetadataMutationWriters, op userMetadataOperation, patch json.RawMessage, work *int) (operations.Operation, error) {

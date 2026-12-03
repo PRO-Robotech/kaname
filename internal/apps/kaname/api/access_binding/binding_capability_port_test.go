@@ -74,7 +74,7 @@ func TestBindingCapabilityActualPortAndLegacySelection(t *testing.T) {
 				Writer: &abFakeWriter{abFakeReader: abFakeReader{repo: repo}},
 				port:   port,
 			}
-			_, _, err := (&CreateAccessBindingUseCase{}).writeCreatedBinding(context.Background(), writer,
+			_, err := (&CreateAccessBindingUseCase{}).writeCreatedBinding(context.Background(), writer,
 				domain.AccessBinding{ID: "acb00000000000000001", RoleID: "rol00000000000000001"}, "usr_owner", tc.capability)
 			require.Error(t, err)
 			if tc.wantInsert {
@@ -122,7 +122,7 @@ func TestBindingCapabilityInsertRetriesOnlyKnownConflicts(t *testing.T) {
 				port:   port,
 			}
 			ctx, diagnosis := kaname.WithBindingCreateFailure(t.Context())
-			_, _, err := (&CreateAccessBindingUseCase{}).writeCreatedBinding(ctx, writer,
+			_, err := (&CreateAccessBindingUseCase{}).writeCreatedBinding(ctx, writer,
 				domain.AccessBinding{ID: "acb00000000000000001", RoleID: "rol00000000000000001"}, "usr_owner", tc.capability)
 			require.Equal(t, 1, probe.calls)
 			require.Equal(t, "insert-binding", diagnosis.Stage)
