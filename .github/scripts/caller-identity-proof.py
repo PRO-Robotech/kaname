@@ -64,6 +64,13 @@ def git_revision(revision):
     return subprocess.check_output(["git", "rev-parse", revision], text=True).strip()
 
 
+def require_clean_checkout():
+    status = subprocess.check_output(["git", "--no-optional-locks", "status",
+                                      "--porcelain=v1", "--untracked-files=all"])
+    if status:
+        raise ValueError("proof requires a clean source checkout")
+
+
 def registry_digest(registry):
     return hashlib.sha256(("\n".join(registry) + "\n").encode()).hexdigest()
 
@@ -226,6 +233,7 @@ def seal(plan, index, events):
 def run_partition(plan, index, directory):
     if directory.resolve().is_relative_to(Path(git_revision("--show-toplevel")).resolve()):
         raise ValueError("partition evidence directory must be outside the checkout")
+    require_clean_checkout()
     directory.mkdir(parents=True, exist_ok=True)
     manifest = directory / "manifest.json"
     save(manifest, partition_manifest(plan, index))
@@ -245,6 +253,7 @@ def run_partition(plan, index, directory):
                         "-json", "./internal/check"], check=True, stdout=events, stderr=subprocess.STDOUT,
                        env=environment)
     validate_plan(plan, source())
+    require_clean_checkout()
     return seal(plan, index, directory / "events.jsonl")
 
 def main():
