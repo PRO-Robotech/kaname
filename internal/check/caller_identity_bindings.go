@@ -453,6 +453,11 @@ func (g *callerGraph) resolveRawOwned(src valueSrc, receiver bool, seen map[call
 	}
 	if v := callerVariable(sp, e); v != nil {
 		refs := g.sources(v)
+		if receiver && len(g.live[v.Origin()]) == 0 {
+			if ref, ok := g.deferredCaptureSources[key.source]; ok {
+				refs = []valueSrc{ref}
+			}
+		}
 		if len(refs) == 0 {
 			if _, zero := g.zeroVars[v.Origin()]; zero || g.emptyVariadic[v.Origin()] {
 				return []callerOrigin{{nilValue: true}}, g.callerVariableLifetimeUnknown(src, v)

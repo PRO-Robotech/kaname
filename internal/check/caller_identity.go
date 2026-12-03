@@ -136,6 +136,7 @@ type callerGraph struct {
 	fieldQueryIndexedDepth int                        // -1 сохраняет линейный поиск до полного снятия синтетического стека.
 	nilReturnPrefixes      map[*valueSrc]int          // Префиксы в неизменяемых срезах index.returns.
 	embeddedLiterals       callerEmbeddedLiteralIndex // Неизменяемый синтаксис; общий для копий графа.
+	deferredCaptureSources map[valueSrc]valueSrc      // Только точные синтаксические чтения; общий для копий графа.
 
 	copiedStringFields map[*ast.SelectorExpr]*surfaceSrcPkg
 }
@@ -212,6 +213,7 @@ func newCallerGraph(p *surfaceProgram) *callerGraph {
 		g.bodies[callerNode{lit: lit}] = callerBody{sp, lit.Body, "closure@" + p.fset.Position(lit.Pos()).String()}
 	}
 	g.indexCallerClosureOwners()
+	g.indexCallerDeferredCaptures(flow.litOwner)
 	g.indexDirectCallerMethods()
 	// go/types даёт отдельный объект каждой ветви type switch. Индекс
 	// общих присваиваний его не содержит; источник у него — operand switch.
