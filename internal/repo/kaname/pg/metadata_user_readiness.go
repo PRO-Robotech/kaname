@@ -25,6 +25,17 @@ WITH root AS (
     END
     FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
     WHERE p.oid=pg_catalog.to_regprocedure('kaname.relation_fact_from_journal()')
+), policy_reservation(installed) AS (
+    SELECT CASE
+        WHEN count(*)=0 THEN false
+        WHEN count(*)=1 AND bool_and(
+            p.oid=pg_catalog.to_regprocedure('` + reservedPolicyEnterSignature + `') AND p.proowner=r.relowner
+            AND p.prokind='f' AND p.prosecdef
+            AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')
+                ='217051decdc4f1cebbbc005a54c064aca81bfd2bc3b74a275d1ced3fa7f6bcd9') THEN true
+    END
+    FROM root r JOIN pg_catalog.pg_proc p ON p.pronamespace=r.namespace
+    WHERE p.proname='authority_policy_reserved_enter_v1'
 ), expected(signature,digest,result,argnames,definer,volatility) AS (
     VALUES
         ('kaname.authority_metadata_user_access_label_ready_v1()',
@@ -33,7 +44,9 @@ WITH root AS (
         ('kaname._authority_metadata_user_exports_v1(oid,boolean)',
          CASE (` + inviteServiceOriginSchemaSQL + `)
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
-               WHEN true THEN 'b1f2b5b2f2a2915ebe3c1e30544d5ca6151f26d336bf6ff23c7fe5ccc40a2a0d'
+               WHEN true THEN CASE (SELECT installed FROM policy_reservation)
+                   WHEN true THEN '7048e153f4a5df007c53886e5c4389ab679851be663b2d75fe4451465e4fbcce'
+                   WHEN false THEN 'b1f2b5b2f2a2915ebe3c1e30544d5ca6151f26d336bf6ff23c7fe5ccc40a2a0d' END
                WHEN false THEN '81d48cff30ff4843f6865d12bf9335794b7d75fa3357328245aec803f5751baa' END
            WHEN false THEN CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
                THEN '2b35d95648cba83180ca794303de9709df1854062cdcc8941862dfab6a0896b6'
@@ -43,7 +56,9 @@ WITH root AS (
         ('kaname.authority_metadata_user_install_v1(regrole,regrole,boolean)',
          CASE (` + inviteServiceOriginSchemaSQL + `)
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
-               WHEN true THEN '71605dc97b426f23b5c57ac521bf2bf3e8729d8636edfd2efc22e0a479b8c83c'
+               WHEN true THEN CASE (SELECT installed FROM policy_reservation)
+                   WHEN true THEN '0dbb5a83230a1192206cda3662c8b6cbeb242237b7715262e96542fa0db562e9'
+                   WHEN false THEN '71605dc97b426f23b5c57ac521bf2bf3e8729d8636edfd2efc22e0a479b8c83c' END
                WHEN false THEN '8a0e4e691063501602a69338a7081777ab551cbd1155e1eefc5a5a89223ea017' END
            WHEN false THEN CASE WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL
                THEN 'ebcc0a59e5c89a8981d14c63f13b4d99c024c123b2272025a3c1a9de920887d8'

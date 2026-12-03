@@ -11,6 +11,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,13 +21,34 @@ func TestFullPolicyDiscoveryReservationOrdersWaitingWriter(t *testing.T) {
 	stage, previous := historicalMigrationStage(t, "_authority_policy_discovery_reservation.sql")
 	r := writerProtocolRig(t, stage)
 	full, _ := fullContractActivate(t, r)
+	seat, name, _ := roleActorFiniteLogin(t, r)
+	enrolled := r
+	enrolled.runtime, enrolled.repo = seat, kanamepg.New(seat, nil)
+	seatFull, _ := fullContractRepository(t, enrolled)
+	roles, err := kanamepg.NewRolePolicyWriters(r.ctx, full, seatFull, r.bundle)
+	require.NoError(t, err)
+	_, err = r.admin.Exec(r.ctx, `SELECT kaname.authority_metadata_user_install_v1($1::regrole,$2::regrole,true)`, r.role, name)
+	require.NoError(t, err)
+	assertUserMetadataReady := func() {
+		t.Helper()
+		writer, err := roles.InstalledUserAccessLabels(r.ctx)
+		require.NoError(t, err)
+		require.NotNil(t, writer)
+		var installer bool
+		require.NoError(t, seat.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,
+			'kaname.authority_metadata_user_install_v1(regrole,regrole,boolean)','EXECUTE')`).Scan(&installer))
+		require.False(t, installer)
+	}
+	assertUserMetadataReady()
 	provider := historicalMigrationProvider(t, r, stage)
-	_, err := provider.DownTo(r.ctx, previous)
+	_, err = provider.DownTo(r.ctx, previous)
 	require.NoError(t, err)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
+	assertUserMetadataReady()
 	_, err = provider.UpTo(r.ctx, stage.version)
 	require.NoError(t, err)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
+	assertUserMetadataReady()
 
 	for _, kind := range []string{"binding", "identity", "delegation"} {
 		t.Run(kind, func(t *testing.T) {
