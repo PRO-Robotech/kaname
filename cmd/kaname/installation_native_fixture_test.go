@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -25,6 +26,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/status"
 )
 
 // installationNativeWorld — настоящий путь F0→O→C→полная поставка. Его единственный
@@ -50,10 +52,16 @@ type installationNativeWorld struct {
 	stockLegacyGroup   json.RawMessage
 	stockCatalog       json.RawMessage
 	consumerAdmission  *rid11ConsumerAdmissionWatch
+	protectedAuthority *nativeRIDProtectedAuthority
 }
 
 func newInstallationNativeWorld(t *testing.T) *installationNativeWorld {
 	return newInstallationNativeWorldLifetimes(t, 7200, "")
+}
+
+func newRID02NativeWorld(t *testing.T) *installationNativeWorld {
+	t.Helper()
+	return newInstallationNativeWorldConfigured(t, 7200, "", false, false, nativeWorldOptions{rid02Diagnostics: true})
 }
 
 // Различаются только штатные заявленные сроки удостоверяющего материала; все политики допуска и полномочий
@@ -89,13 +97,19 @@ func newInstallationNativeWorldAccountCapacity(t *testing.T, keyTTL int64, acces
 type nativeWorldOptions struct {
 	accountCapacity     int64
 	settleIssuedKeys    bool
+	settleBaseBindings  bool
 	boundedPostgres     bool
+	operatorOnly        bool
 	watchRID11Admission bool
+	accessLabelGiven    *nativeAccessLabelGiven
+	rid02Diagnostics    bool
 }
 
 func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL string, moduleWriter, earlyLifecycle bool, options nativeWorldOptions) *installationNativeWorld {
 	t.Helper()
 	accountCapacity := options.accountCapacity
+	protectedBase := options.accessLabelGiven == nil && !options.operatorOnly
+	checkStockBase := moduleWriter || protectedBase
 	require.True(t, accountCapacity == 0 || accountCapacity == 4, "only the explicit RID08 N4 count profile is permitted")
 	// Объявляем согласованный краткоживущий производственный профиль до создания фикстуры PG.
 	// Считыватель отзывов остаётся включённым; его штатное окно кеша
@@ -135,7 +149,7 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	stand := installruntime.PrepareNativeStandWithOptions(t, ctx, root, evidence, moduleWriter,
 		installruntime.NativeStandOptions{BoundedPostgres: options.boundedPostgres})
 	f := &installationNativeWorld{stand: stand, writerPlan: installruntime.EmptyRegistrationWriterPlan(), settleIssuedKeys: options.settleIssuedKeys}
-	if earlyLifecycle {
+	if earlyLifecycle && !protectedBase {
 		// Регистрируем до любого нативного Start, начальной настройки или выдачи ключа.
 		// Замыкание допускает любой частично инициализированный мир и никогда не вызывает Fatal.
 		t.Cleanup(func() { f.ridLifecycleCleanup(t) })
@@ -150,7 +164,11 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	require.NoError(t, os.WriteFile(filepath.Join(evidence, "test-identity.json"), identity, 0600))
 	environment, err := stand.Environment(nil)
 	require.NoError(t, err)
-	require.NoError(t, stand.RunMigrator(ctx, os.Getenv("KANAME_RID_MIGRATOR"), environment))
+	migrator := os.Getenv("KANAME_RID_MIGRATOR")
+	if protectedBase {
+		f.protectedAuthority = &nativeRIDProtectedAuthority{migrator: migrator, migratorSHA256: publicationNativeDigest(t, migrator)}
+	}
+	require.NoError(t, stand.RunMigrator(ctx, migrator, environment))
 	fixtureDSN := fmt.Sprintf("postgres://kaname:stand@127.0.0.1:%s/kaname?sslmode=require&options=-c%%20search_path%%3Dkaname%%2Cpublic&pool_max_conns=2", stand.PGPort)
 	if options.watchRID11Admission {
 		fixtureDSN += "&application_name=" + rid11AdmissionFixtureApplication
@@ -163,7 +181,7 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	// внутрипроцессный интерфейс токенов, подписант, модель разрешений или начального администратора.
 	w := &ceremonyWorld{t: t, id: "RID-NATIVE-F0", ctx: ctx, pool: pool, logs: &lockedBuffer{}, clientAudiences: []string{"https://kaname.local"}}
 	w.requireStorePremise()
-	if moduleWriter {
+	if checkStockBase {
 		stock := readRIDStockPremise(t, w)
 		writeRIDStockPremise(t, evidence, "after-migrations", stock, nil)
 		requireRIDNoDeliveredIdentities(t, stock, 0)
@@ -208,6 +226,28 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	f.given, f.session, f.wire = w, session, wire
 	f.baseline, f.tenantID = baseline, tenantID
 	f.secrets = append(f.secrets, w.ic1.secret, w.session.bearer.CookieValue())
+	if checkStockBase {
+		beforeBase := readRIDStockPremise(t, w)
+		f.stockLegacyGroup = append(json.RawMessage{}, beforeBase.LegacyGroup...)
+		writeRIDStockPremise(t, evidence, "before-base", beforeBase, nil)
+		require.JSONEq(t, string(f.stockCatalog), string(beforeBase.Catalog), "Given must preserve the migration catalog")
+		requireRIDNoDeliveredIdentities(t, beforeBase, 0)
+		require.Equal(t, 1, beforeBase.AdminGrants, "O not bootstrapped before base")
+	}
+	givenWriters := 0
+	if options.accessLabelGiven != nil {
+		options.accessLabelGiven.prepare(t, f)
+		if options.accessLabelGiven.nested {
+			givenWriters = 1
+		}
+	}
+	if f.protectedAuthority != nil {
+		f.protectedAuthority.enrollBase(t, f)
+	}
+	if earlyLifecycle && protectedBase {
+		// Stop serve before removing the enrolled LOGINs and their grants.
+		t.Cleanup(func() { f.ridLifecycleCleanup(t) })
+	}
 	if !earlyLifecycle {
 		t.Cleanup(func() {
 			stop, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -220,15 +260,15 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 			}
 		})
 	}
-	if moduleWriter {
-		beforeBase := readRIDStockPremise(t, w)
-		f.stockLegacyGroup = append(json.RawMessage{}, beforeBase.LegacyGroup...)
-		writeRIDStockPremise(t, evidence, "before-base", beforeBase, nil)
-		require.JSONEq(t, string(f.stockCatalog), string(beforeBase.Catalog), "Given must preserve the migration catalog")
-		requireRIDNoDeliveredIdentities(t, beforeBase, 0)
-		require.Equal(t, 1, beforeBase.AdminGrants, "O not bootstrapped before base")
+	var base *installruntime.Process
+	switch {
+	case f.protectedAuthority != nil:
+		base, err = f.protectedAuthority.startBase(t, f)
+	case options.accessLabelGiven != nil:
+		base, err = options.accessLabelGiven.authority.startBase(t, f)
+	default:
+		base, err = session.StartBase(ctx, f.writerPlan)
 	}
-	base, err := session.StartBase(ctx, f.writerPlan)
 	require.NoError(t, err)
 	require.NoError(t, base.OwnsListeners(9090, 9091, 9095, 9096, 9097, 9098, 9099, 9100))
 	f.base = base
@@ -238,15 +278,49 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	cancelAuthority()
 	require.NoError(t, err, "actual asynchronous bootstrap must grant O before provisioning C")
 	requireNativeAuthority(t, w, "user", string(w.user), 1)
-	baseline.requirePreserved(t, w, 0, 1)
+	baseline.requirePreserved(t, w, givenWriters, 1)
 	requireNativeNoDelivery(t, w)
-	if moduleWriter {
-		f.requireRIDBasePremise(t, "base-before-C", 0)
+	if checkStockBase {
+		f.requireRIDBasePremise(t, "base-before-C", 0, givenWriters)
+	}
+	if options.operatorOnly {
+		// The publication scenario uses the operator bootstrapped by native serve.
+		return f
+	}
+	if options.settleBaseBindings {
+		// In a fresh world the first sweep starts with the bootstrap and Given owner
+		// bindings. Finish it before fixture mutations add new identities or accounts.
+		convergence, cancelConvergence := context.WithTimeout(ctx, 30*time.Second)
+		defer cancelConvergence()
+		requireRIDBindingConvergence(t, convergence, base, "before-fixture")
+	}
+	if options.accessLabelGiven != nil {
+		// The signed writer verifies these structural account inputs before it can
+		// provision the standing service account on the native base.
+		var owner, parent bool
+		require.NoError(t, pool.QueryRow(ctx, `SELECT
+			count(*) FILTER (WHERE f.relation='owner' AND f.subject='user:'||a.owner_user_id
+				AND f.condition_name='' AND f.condition_params='{}'::jsonb)=1,
+			count(*) FILTER (WHERE f.relation='cluster' AND f.subject='cluster:'||$2
+				AND f.condition_name='' AND f.condition_params='{}'::jsonb)=1
+			FROM ONLY kaname.accounts a LEFT JOIN ONLY kaname.relation_fact f
+				ON f.object_type='account' AND f.object_id=a.id
+			WHERE a.id=$1`, system, domain.ClusterSingletonID).Scan(&owner, &parent))
+		t.Logf("standing creator system-account structural facts: canonical owner=%t, cluster pointer=%t", owner, parent)
 	}
 	if earlyLifecycle {
 		f.creator, err = wire.ProvisionStandingCreatorWithKeyTTL(ctx, f.operator, string(system), filepath.Join(evidence, "standing-creator.json"), keyTTL, func(secret string) { f.secrets = append(f.secrets, secret) })
 	} else {
 		f.creator, err = wire.ProvisionStandingCreatorWithKeyTTL(ctx, f.operator, string(system), filepath.Join(evidence, "standing-creator.json"), keyTTL)
+	}
+	if options.rid02Diagnostics && err != nil {
+		reportRID02StandingCreatorFailure(t, f, err)
+		require.FailNow(t, "RID02 standing creator provisioning failed")
+	}
+	if options.settleBaseBindings && err != nil {
+		stage, kind, code := nativeStandingCreatorFailure(err)
+		t.Logf("RID_STANDING_CREATOR stage=%s class=%s code=%d", stage, kind, code)
+		require.FailNow(t, "native standing creator provisioning failed")
 	}
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT expires_at FROM kaname.service_account_oauth_clients WHERE id=$1 AND sva_id=$2`, f.creator.KeyID, f.creator.ID).Scan(&f.creator.ExpiresAt))
@@ -265,8 +339,11 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	require.NotEqual(t, string(w.user), f.creator.ID)
 	require.NotContains(t, baseline.ServiceAccounts, f.creator.ID)
 	require.Equal(t, baseline.SystemID, f.creator.AccountID)
+	if protectedBase {
+		requireRIDProtectedStandingCredential(t, f, credential)
+	}
 	requireNativeAuthority(t, w, "service_account", f.creator.ID, 1)
-	baseline.requirePreserved(t, w, 1, 2)
+	baseline.requirePreserved(t, w, 1+givenWriters, 2)
 	requireNativeNoDelivery(t, w)
 	operations := []installruntime.Operation{f.creator.CreateOperation, f.creator.GrantOperation, f.creator.KeyOperation}
 	seen := map[string]bool{}
@@ -277,10 +354,79 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 		require.True(t, op.Done)
 		require.Nil(t, op.Error)
 	}
-	if moduleWriter {
-		f.requireRIDBasePremise(t, "base-after-C", 1)
+	if checkStockBase {
+		f.requireRIDBasePremise(t, "base-after-C", 1, givenWriters)
 	}
 	return f
+}
+
+func nativeStandingCreatorFailure(err error) (string, string, int) {
+	stage := "other"
+	cause := err.Error()
+	switch {
+	case strings.HasPrefix(cause, "standing creator ServiceAccount.Create: "):
+		stage = "service-account-create"
+	case strings.HasPrefix(cause, "normal gateway GrantAdmin failed: "),
+		strings.HasPrefix(cause, "standing creator Cluster.GrantAdmin: "):
+		stage = "grant-admin"
+	case strings.HasPrefix(cause, "standing creator SAKey.Issue: "):
+		stage = "sa-key-issue"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return stage, "deadline", 0
+	}
+	if errors.Is(err, context.Canceled) {
+		return stage, "canceled", 0
+	}
+	if _, rest, wrapped := strings.Cut(cause, ": "); wrapped && stage != "other" {
+		if value, ok := strings.CutPrefix(rest, "ordinary creation API returned HTTP "); ok {
+			if code, err := strconv.Atoi(value); err == nil && code >= 100 && code <= 599 {
+				return stage, "http", code
+			}
+		}
+		if value, ok := strings.CutPrefix(rest, "normal Operation completed with code "); ok {
+			if code, err := strconv.Atoi(value); err == nil && code >= 1 && code <= 16 {
+				return stage, "operation", code
+			}
+		}
+	}
+	if st, ok := status.FromError(err); ok && stage == "grant-admin" && st.Code() > 0 && st.Code() <= 16 {
+		return stage, "grpc", int(st.Code())
+	}
+	return stage, "other", 0
+}
+
+// The collector uses the source of the log record. Keep this function visible
+// to testing.T so the marker carries this fixture's filename.
+func reportRID02StandingCreatorFailure(t *testing.T, f *installationNativeWorld, provisioningErr error) {
+	ctx, cancel := context.WithTimeout(f.given.ctx, 2*time.Second)
+	defer cancel()
+	guard := "unavailable"
+	if active, err := kanamepg.New(f.given.pool, nil).SAKeyIssueAdmissionActive(ctx); err == nil {
+		guard = "inactive"
+		if active {
+			guard = "active"
+		}
+	}
+	stage, httpStatus := "other", 0
+	for _, known := range []struct{ prefix, stage string }{
+		{"standing creator ServiceAccount.Create: ", "service-account-create"},
+		{"standing creator Cluster.GrantAdmin: ", "grant-admin"},
+		{"standing creator SAKey.Issue: ", "sa-key-issue"},
+	} {
+		cause, matches := strings.CutPrefix(provisioningErr.Error(), known.prefix)
+		if !matches {
+			continue
+		}
+		stage = known.stage
+		if code, ok := strings.CutPrefix(cause, "ordinary creation API returned HTTP "); ok {
+			if number, err := strconv.Atoi(code); err == nil && number >= 100 && number <= 599 && strconv.Itoa(number) == code {
+				httpStatus = number
+			}
+		}
+		break
+	}
+	t.Logf("RID02_STANDING_CREATOR stage=%s key_guard=%s http_status=%d", stage, guard, httpStatus)
 }
 
 // nativeSessionEnvironment отделяет профиль подготовленного стенда от typed config Session.
@@ -334,16 +480,34 @@ func (f *installationNativeWorld) renewOperator(t *testing.T, ctx context.Contex
 
 func (f *installationNativeWorld) apply(t *testing.T, input installruntime.DeliveryInput) *installruntime.Process {
 	t.Helper()
+	return f.applyDelivery(t, input, "")
+}
+
+func (f *installationNativeWorld) applyDelivery(t *testing.T, input installruntime.DeliveryInput, manifestDir string) *installruntime.Process {
+	t.Helper()
 	stop, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	require.NoError(t, f.session.Stop(stop))
 	cancel()
 	require.NoError(t, f.base.CheckSecretAbsence(append(f.creator.SecretMaterial(), f.operator.Bearer(), f.given.ic1.secret, f.given.session.bearer.CookieValue())...))
-	process, err := f.startInitialDelivery(t, input)
+	var process *installruntime.Process
+	var err error
+	if manifestDir == "" {
+		process, err = f.startInitialDelivery(t, input)
+	} else {
+		process, err = f.session.StartMountedDelivery(f.given.ctx, input, manifestDir)
+	}
 	require.NoError(t, err)
 	ready, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	require.NoError(t, process.AwaitReady(ready, f.wire.ProductionReady))
 	require.NoError(t, process.OwnsListeners(9090, 9091, 9095, 9096, 9097, 9098, 9099, 9100))
+	if f.protectedAuthority != nil {
+		appName := "rid-protected-base"
+		if f.consumerAdmission != nil {
+			appName = rid11AdmissionServeApplication
+		}
+		f.protectedAuthority.requireProcessLogins(t, f, appName)
+	}
 	require.NoError(t, process.CheckSecretAbsence(append(f.creator.SecretMaterial(), f.operator.Bearer())...))
 	f.writerPlan = installruntime.CloneRegistrationWriterPlan(input.RegistrationWriters)
 	f.requireRegistrationWriterPlan(t, input.RegistrationWriters)

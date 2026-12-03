@@ -20,7 +20,7 @@
 //
 // Близнец, полученный из дефекта заменой имени, доказывает лишь то, что предикат
 // различает две строки. Поэтому близнецов ТРИ, и каждый читается СВОИМ источником:
-// `iam_user#token_issuer` — каталогом, `iam_service_account#admin` — выводом самой
+// `account#member_remover` — каталогом, `iam_service_account#admin` — выводом самой
 // модели, `compute_instance#ssh` — литералом прод-кода. Все три остаются немы на
 // том же прогоне, где инъекция краснеет.
 //
@@ -51,7 +51,7 @@ var injectedPair = relPair{Type: "iam_service_account", Relation: "token_creator
 // legitimateTwins — отношения, читаемые СВОИМ источником. Ни одно не является
 // переименованием инъекции: у каждого свой тип, своё имя и свой читатель.
 var legitimateTwins = map[relPair]string{
-	{Type: "iam_user", Relation: "token_issuer"}:     "каталог (UserTokenService.Issue/Revoke требуют его)",
+	{Type: "account", Relation: "member_remover"}:    "каталог (UserService.RemoveFromAccount требует его)",
 	{Type: "iam_service_account", Relation: "admin"}: "вывод модели (`editor: … or admin` того же типа)",
 	{Type: "compute_instance", Relation: "ssh"}:      "литерал прод-кода (приведение глагола запроса к отношению в iam)",
 }
@@ -126,7 +126,7 @@ func TestNonVerbReaderGate_EverySourceIsLoadBearing(t *testing.T) {
 
 	// Источник «каталог»: без него отношение, которое требует только каталог,
 	// становится мёртвым.
-	catalogTwin := relPair{Type: "iam_user", Relation: "token_issuer"}
+	catalogTwin := relPair{Type: "account", Relation: "member_remover"}
 	blindCatalog, _ := nonVerbDeadRelations(model, emptyCatalog, codeLits)
 	require.Containsf(t, deadPairNames(blindCatalog), catalogTwin.String(),
 		"источник «каталог» не несущий: он ослеплён, а %q всё равно числится читаемым", catalogTwin)

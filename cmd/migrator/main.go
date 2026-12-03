@@ -394,8 +394,8 @@ func validatedMigrationDSN(opts *rootOptions) (string, error) {
 	// должен — накат их не употребляет. Позвав его, мы уронили бы ШТАТНУЮ
 	// установку.
 	if !config.DSNNamesAHost(dsn) {
-		return "", fmt.Errorf("database address %q names no host: it is not set, and waiting for "+
-			"the database would never converge; set --dsn, ENV %s, or the chart's db.host", config.RedactDSN(dsn), envDSN)
+		return "", fmt.Errorf("database address names no host: it is not set, and waiting for "+
+			"the database would never converge; set --dsn, ENV %s, or the chart's db.host", envDSN)
 	}
 
 	return dsn, nil

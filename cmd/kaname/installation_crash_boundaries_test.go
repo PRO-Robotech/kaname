@@ -12,6 +12,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"google.golang.org/protobuf/types/known/anypb"
 )
@@ -53,11 +54,12 @@ func (s *rid02ObservedOperation) terminalAttempts() []rid02TerminalAttempt {
 
 type rid02CrashRepo struct {
 	kanamerepo.Repository
+	factory   kanamerepo.GrantDelegationWriterFactory
 	operation *rid02ObservedOperation
 	boundary  rid02Boundary
 }
 
-func (r *rid02CrashRepo) Writer(ctx context.Context) (kanamerepo.Writer, error) {
+func (r *rid02CrashRepo) GrantDelegationWriter(ctx context.Context, mutation kanamerepo.GrantDelegationMutation, proposed domain.GrantDelegation) (kanamerepo.Writer, error) {
 	id := r.operation.get()
 	if id == "" {
 		return nil, fmt.Errorf("crash fixture has no ordinary persisted Operation")
@@ -65,14 +67,14 @@ func (r *rid02CrashRepo) Writer(ctx context.Context) (kanamerepo.Writer, error) 
 	if err := r.boundary(ctx, "before-writer", id); err != nil {
 		return nil, err
 	}
-	w, err := r.Repository.Writer(ctx)
+	w, err := r.factory.GrantDelegationWriter(ctx, mutation, proposed)
 	if err != nil {
 		return nil, err
 	}
-	cap, ok := w.(installationTransactionControl)
+	cap, ok := w.(rid02ProtectedTransaction)
 	if !ok {
 		_ = w.Rollback(ctx)
-		return nil, fmt.Errorf("actual writer lacks installation transaction capability")
+		return nil, fmt.Errorf("actual protected writer lacks installation transaction capability")
 	}
 	return &rid02CrashWriter{Writer: w, installation: cap, operation: id, boundary: r.boundary}, nil
 }
@@ -91,9 +93,22 @@ func (r *rid02CrashRepo) ReaderFromPrimary(ctx context.Context) (kanamerepo.Read
 
 type rid02CrashWriter struct {
 	kanamerepo.Writer
-	installation installationTransactionControl
+	installation rid02ProtectedTransaction
 	operation    string
 	boundary     rid02Boundary
+}
+
+type rid02ProtectedTransaction interface {
+	installationTransactionControl
+	AuthorityFence() kanamerepo.AuthorityFence
+	RefreshGrantDelegationDecision(context.Context) error
+}
+
+func (w *rid02CrashWriter) AuthorityFence() kanamerepo.AuthorityFence {
+	return w.installation.AuthorityFence()
+}
+func (w *rid02CrashWriter) RefreshGrantDelegationDecision(ctx context.Context) error {
+	return w.installation.RefreshGrantDelegationDecision(ctx)
 }
 
 func (w *rid02CrashWriter) LockPendingInstallationOperation(ctx context.Context, id, account, proposed string) error {

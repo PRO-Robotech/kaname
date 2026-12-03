@@ -22,7 +22,16 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
-const rid06OperationColumns = "id description created_at created_by principal_type principal_id principal_display_name modified_at done metadata_type metadata_data resource_id error_code error_message error_details response_type response_data account_id"
+const rid06OperationColumns = "id description created_at created_by principal_type principal_id principal_display_name modified_at done " +
+	"metadata_type metadata_data resource_id error_code error_message error_details response_type response_data account_id " +
+	"user_access_labels signed_second_factor_reset second_factor_reset_audit_id second_factor_reset_full_pin"
+
+func rid06OrdinaryOperationFields(row rid09PrimaryRow) bool {
+	return rid03SameCell(row, "user_access_labels", false) &&
+		rid03SameCell(row, "signed_second_factor_reset", false) &&
+		rid03SameCell(row, "second_factor_reset_audit_id", nil) &&
+		rid03SameCell(row, "second_factor_reset_full_pin", nil)
+}
 
 type rid06FailedStartupExpected struct {
 	CaseID               string    `json:"caseId"`
@@ -365,7 +374,9 @@ func rid06BuildFailedStartupWithReason(caseID, runID, executableSHA string, e ri
 		}
 		account, resource := rid03S(row, "account_id"), rid03S(row, "resource_id")
 		done, ok := rid03Cell[bool](row, "done")
-		if !ok || !done || !wanted[account] || seen[account] || resource == "" || resource == e.OldDelegationID || rid03S(row, "principal_type") != "service_account" || rid03S(row, "principal_id") != e.CreatorID || rid03S(row, "principal_display_name") != e.CreatorID {
+		if !ok || !done || !wanted[account] || seen[account] || resource == "" || resource == e.OldDelegationID ||
+			rid03S(row, "principal_type") != "service_account" || rid03S(row, "principal_id") != e.CreatorID || rid03S(row, "principal_display_name") != e.CreatorID ||
+			!rid06OrdinaryOperationFields(row) {
 			return fail("RID06_NEW_OPERATION_IDENTITY")
 		}
 		seen[account] = true

@@ -24,7 +24,8 @@ import (
 
 func childQuotaRuntimeFixture(t *testing.T, rule catalog.ChildRegistrationRule) (protocolRig, *kanamepg.ResourceDecisionRunner, context.Context, operations.Principal) {
 	t.Helper()
-	r, owner, _, principal := childStageFixtureWithPolicy(t, rule, "container-one", "container-two")
+	r, owner, scene, principal := childStageFixtureWithPolicy(t, rule, "container-one", "container-two")
+	allowChildFixtureGrant(t, r, scene, principal)
 	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivate(t, r)
 	ctx := operations.WithPrincipal(r.ctx, principal)

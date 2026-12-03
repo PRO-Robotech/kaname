@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Тестовое объявление: network родитель subnet, оба типа допускают метки.
+apiVersion: iam/v1
+module: vpc
+resources:
+  - name: network
+    objectType: vpc_network
+    parents: [project]
+    producer: derived
+    verbs: [get, list, update]
+  - name: subnet
+    objectType: vpc_subnet
+    parents: [{name: network, type: vpc_network}]
+    producer: derived
+    verbs: [get, list, update]
+roles:
+  - id: vpc.protected_reader
+    description: Чтение сетей и их подсетей по защищённым меткам.
+    tier: {tierType: iam.cluster, tierId: cluster_root}
+    rules:
+      - module: vpc
+        resources: [network]
+        classes: [get, list]
+        matchAccessLabels: {team: parent}
+        children:
+          - resources: [subnet]
+            classes: [get, list]
+            matchAccessLabels: {team: child}

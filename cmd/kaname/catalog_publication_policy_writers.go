@@ -7,8 +7,10 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -17,6 +19,12 @@ import (
 
 // Все порты поколения используют один tagged repository и один semantic bundle.
 // Withdrawal строится из того же membership, что обслуживает групповые мутации.
+type publishedRoleWriters interface {
+	kaname.RoleAuthorityWriterFactory
+	kaname.RoleMutationWriterFactory
+	kaname.RoleUpdateAuthorityAdmission
+}
+
 type publishedPolicyParticipants struct {
 	membership *kanamepg.GroupMembershipParticipant
 	stages     *kanamepg.BindingStageParticipant
@@ -54,7 +62,7 @@ func (r *publishedWriterGenerations) RoleAuthorityWriter(ctx context.Context, ro
 	if err != nil {
 		return nil, err
 	}
-	return generation.policy.writers.RoleAuthorityWriter(pinned, role, create, actor)
+	return generation.roles.RoleAuthorityWriter(pinned, role, create, actor)
 }
 
 func (r *publishedWriterGenerations) RoleMutationWriter(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) (kaname.SemanticAuthorityWriter, error) {
@@ -62,7 +70,19 @@ func (r *publishedWriterGenerations) RoleMutationWriter(ctx context.Context, req
 	if err != nil {
 		return nil, err
 	}
-	return generation.policy.writers.RoleMutationWriter(pinned, request, actor)
+	return generation.roles.RoleMutationWriter(pinned, request, actor)
+}
+
+func (r *publishedWriterGenerations) CheckRoleUpdateAuthority(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) error {
+	pinned, generation, err := r.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	return generation.roles.CheckRoleUpdateAuthority(pinned, request, actor)
+}
+
+func (r *publishedWriterGenerations) SupportsRoleAccessLabels() bool {
+	return r != nil && r.rolePool != nil
 }
 
 func (r *publishedWriterGenerations) GroupAdditionAuthorityWriter(ctx context.Context, member domain.GroupMember, actor domain.Subject) (kaname.SemanticAuthorityWriter, error) {
@@ -73,12 +93,45 @@ func (r *publishedWriterGenerations) GroupAdditionAuthorityWriter(ctx context.Co
 	return generation.policy.writers.GroupAdditionAuthorityWriter(pinned, member, actor)
 }
 
+func (r *publishedWriterGenerations) CheckGroupAdditionAuthority(ctx context.Context, member domain.GroupMember, actor domain.Subject) error {
+	pinned, generation, err := r.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	return generation.policy.writers.CheckGroupAdditionAuthority(pinned, member, actor)
+}
+
 func (r *publishedWriterGenerations) GroupMembershipWriter(ctx context.Context, member domain.GroupMember) (kaname.Writer, error) {
 	pinned, generation, err := r.resolve(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return generation.policy.membership.GroupMembershipWriter(pinned, member)
+}
+
+func (r *publishedWriterGenerations) CreateGroup(ctx context.Context, group domain.Group, actor domain.Subject) (domain.Group, error) {
+	pinned, generation, err := r.resolve(ctx)
+	if err != nil {
+		return domain.Group{}, err
+	}
+	if generation.groupCreation == nil {
+		return domain.Group{}, iamerr.Wrapf(iamerr.ErrUnavailable, "group creation writer unavailable")
+	}
+	return generation.groupCreation.CreateGroup(pinned, group, actor)
+}
+
+func (r *publishedWriterGenerations) CreateServiceAccount(ctx context.Context, target domain.ServiceAccount, actor domain.Subject) (domain.ServiceAccount, error) {
+	if _, ok := authzsnapshot.FromContext(ctx); !ok {
+		return domain.ServiceAccount{}, iamerr.Wrapf(iamerr.ErrUnavailable, "service account creation requires a publication pin")
+	}
+	pinned, generation, err := r.resolve(ctx)
+	if err != nil {
+		return domain.ServiceAccount{}, err
+	}
+	if generation.serviceAccountCreation == nil {
+		return domain.ServiceAccount{}, iamerr.Wrapf(iamerr.ErrUnavailable, "service account creation executor unavailable")
+	}
+	return generation.serviceAccountCreation.CreateServiceAccount(pinned, target, actor)
 }
 
 func (r *publishedWriterGenerations) GroupLifecycleWriter(ctx context.Context, mutation kaname.GroupMutation, group domain.Group) (kaname.Writer, error) {

@@ -29,6 +29,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/listfilter"
 	reporole "github.com/PRO-Robotech/kaname/internal/repo/kaname/role"
 )
 
@@ -165,7 +166,8 @@ func (h *Handler) Create(ctx context.Context, req *iamv1.CreateAccessBindingRequ
 		DeletionProtection: req.GetDeletionProtection(),
 		// labels — own-resource tenant-facing метки самого binding-ресурса,
 		// делают AccessBinding label-selectable (catalog-видимость).
-		Labels: labelsFromProto(req.GetLabels()),
+		Labels:       labelsFromProto(req.GetLabels()),
+		AccessLabels: labelsFromProto(req.GetAccessLabels()),
 		// F8: object-selection under the anchor (allInScope | per-object resources).
 		Target: tgt,
 		// Lifetime. Optional; when set the binding is eager-revoked by the
@@ -213,8 +215,12 @@ func (h *Handler) Update(ctx context.Context, req *iamv1.UpdateAccessBindingRequ
 	if l := req.GetLabels(); l != nil {
 		labels = labelsFromProto(l)
 	}
-	op, err := h.update.Execute(ctx,
-		domain.AccessBindingID(req.GetAccessBindingId()), mask, req.GetDeletionProtection(), labels)
+	var accessLabels domain.Labels
+	if req.GetAccessLabels() != nil {
+		accessLabels = labelsFromProto(req.GetAccessLabels())
+	}
+	op, err := h.update.execute(ctx,
+		domain.AccessBindingID(req.GetAccessBindingId()), mask, req.GetDeletionProtection(), labels, accessLabels)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +257,7 @@ func (h *Handler) List(ctx context.Context, req *iamv1.ListAccessBindingsRequest
 	if _, err := shared.DecodeVisiblePageToken("page_token", req.GetPageToken()); err != nil {
 		return nil, err
 	}
-	// (3) whitelist filter: subject/role/scope/scopeId; unknown key → InvalidArgument.
+	// (3) Разбираем сравнение по разрешённому полю или по обычной метке.
 	f, err := parseABListFilter(req.GetFilter())
 	if err != nil {
 		return nil, err
@@ -290,13 +296,17 @@ var abListFilterFields = []string{"subject", "role", "scope", "scopeId"}
 // (iam.account|iam.project|iam.cluster), mapped to the bare within-service anchor
 // kind; an unknown dotted scope → INVALID_ARGUMENT.
 func parseABListFilter(expr string) (repoab.ListFilter, error) {
-	ast, err := filter.Parse(expr, abListFilterFields)
+	ast, err := listfilter.Parse(expr, abListFilterFields)
 	if err != nil {
 		return repoab.ListFilter{}, shared.InvalidArg("filter", err.Error())
 	}
 	var f repoab.ListFilter
 	if ast == nil {
 		return f, nil // empty filter → no predicate
+	}
+	if ast.Label != nil {
+		f.Label = ast.Label
+		return f, nil
 	}
 	// The operator is part of the expression, not decoration. All four keys hold
 	// exact identifiers — a subject id, a role id, a scope kind, a scope id — and a

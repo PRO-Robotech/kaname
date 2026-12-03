@@ -12,11 +12,17 @@ func ListNecessaryRootCountsSQLForTest(labelTable string, nesting bool) string {
 	if err != nil {
 		panic(err)
 	}
-	const tail = "SELECT c.object_id, COALESCE(a.allowed, false) AS allowed\n"
-	if strings.Count(sql, tail) != 1 {
+	const tail = `
+SELECT c.object_id, CASE WHEN a.object_id IS NULL THEN false ELSE a.allowed END AS allowed
+  FROM candidate c
+  LEFT JOIN adjudicated a ON a.object_id = c.object_id
+ ORDER BY c.object_id`
+	ctes, ok := strings.CutSuffix(sql, tail)
+	if !ok {
 		panic("List necessary-root diagnostic anchor changed")
 	}
-	return sql[:strings.Index(sql, tail)] + `SELECT
+	return ctes + `
+SELECT
     (SELECT count(*) FROM candidate),
     (SELECT count(*) FROM needed_candidate),
     (SELECT count(*) FROM adjudicated),

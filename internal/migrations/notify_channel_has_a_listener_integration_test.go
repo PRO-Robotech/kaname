@@ -47,13 +47,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/corelib/treecorpus"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 // TestIntegration_SessionRevokedChannelHasNoProducerLeft — регрессия на снятие
@@ -66,7 +63,7 @@ func TestIntegration_SessionRevokedChannelHasNoProducerLeft(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	channels := notifyChannelsProducedBy(t, db)
 
@@ -113,7 +110,7 @@ func TestIntegration_AuditEventChannelHasNoProducerLeft(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	channels := notifyChannelsProducedBy(t, db)
 
@@ -158,20 +155,6 @@ func TestIntegration_AuditEventChannelHasNoProducerLeft(t *testing.T) {
 		Scan(&exists))
 	assert.True(t, exists,
 		"журнал аудита обязан остаться: снималось объявление уведомления, а не таблица")
-}
-
-// freshIamSchema — пустая БД с целиком накатанной цепью миграций iam.
-func freshIamSchema(t *testing.T) *sql.DB {
-	t.Helper()
-	db, err := sql.Open("pgx", pgtest.NewEmptyDB(t))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
-	goose.SetLogger(goose.NopLogger())
-	require.NoError(t, goose.Up(db, "."), "цепь миграций обязана накатиться целиком")
-	return db
 }
 
 // notifyChannelsProducedBy — каналы, которые шлёт хоть одна функция ЖИВОГО
@@ -254,7 +237,7 @@ func TestIntegration_SubjectChangeChannelHasNoProducerLeft(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	channels := notifyChannelsProducedBy(t, db)
 
@@ -350,7 +333,7 @@ func TestIntegration_EveryProducedNotifyChannelIsNamedByAConsumer(t *testing.T) 
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	produced := uniqueSorted(notifyChannelsProducedBy(t, db))
 	named, files, literals := notifyChannelNamesInProdGo(t)

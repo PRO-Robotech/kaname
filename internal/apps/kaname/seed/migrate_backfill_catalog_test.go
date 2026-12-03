@@ -5,7 +5,6 @@ package seed
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/catalog"
@@ -94,9 +93,7 @@ func assertSelectorBackfillWrites(t *testing.T, tx *selectorBackfillCapture, sel
 		if labels == nil {
 			labels = map[string]string{}
 		}
-		raw, err := json.Marshal(labels)
-		require.NoError(t, err)
-		require.JSONEq(t, string(raw), string(write.args[5].([]byte)))
+		require.Equal(t, labels, write.args[5])
 	}
 }
 
@@ -155,3 +152,39 @@ func (r *selectorBackfillRows) Scan(dest ...any) error {
 
 func (r *selectorBackfillRows) Close()     { r.closed = true }
 func (r *selectorBackfillRows) Err() error { return nil }
+
+func TestSystemRoleSelectorBackfillWritesProtectedAndOrdinaryAxes(t *testing.T) {
+	rules := domain.Rules{{
+		Module: "vpc", Resources: []string{"network"}, Verbs: []string{"get"}, MatchAccessLabels: map[string]string{"team": "ops"},
+		Children: []domain.Rule{{Resources: []string{"subnet"}, Verbs: []string{"get"}, MatchLabels: map[string]string{"zone": "west"}}},
+	}}
+	tx := newSelectorBackfillCapture(t, rules)
+	require.NoError(t, syncAllSystemRoleSelectorsTx(t.Context(), tx))
+	require.Len(t, tx.writes, 3)
+	direct, child := tx.writes[1], tx.writes[2]
+	require.Equal(t, "access_labels", direct.args[2])
+	require.Equal(t, map[string]string{"team": "ops"}, direct.args[11])
+	require.Equal(t, map[string]string{}, direct.args[12])
+	require.Equal(t, "labels", child.args[2])
+	require.Equal(t, map[string]string{"zone": "west"}, child.args[5])
+	require.Equal(t, "access_labels", *child.args[7].(*string))
+	require.Equal(t, map[string]string{}, child.args[9])
+	require.Equal(t, map[string]string{}, child.args[11])
+	require.Equal(t, map[string]string{"team": "ops"}, child.args[12])
+	for _, column := range []string{"match_access_labels", "container_match_access_labels"} {
+		require.Contains(t, child.sql, "= EXCLUDED."+column)
+	}
+}
+
+func TestSystemRoleSelectorBackfillRejectsUnknownArms(t *testing.T) {
+	const unknown = domain.Arm(99)
+	for _, selector := range []domain.RuleSelector{
+		{Arm: unknown},
+		{Arm: domain.ArmAccessLabels, Container: &domain.ContainerSelector{Arm: unknown}},
+	} {
+		tx := &selectorBackfillCapture{t: t, rows: &selectorBackfillRows{closed: true}}
+		err := upsertRoleSelectorTx(t.Context(), tx, "role", selector)
+		require.ErrorContains(t, err, "unknown")
+		require.Empty(t, tx.writes)
+	}
+}

@@ -18,13 +18,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -32,16 +36,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type ridLifecycleOperation struct {
-	ID    string `json:"id"`
-	Done  bool   `json:"done"`
-	Error *struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	} `json:"error"`
-	Response json.RawMessage `json:"response"`
-	Metadata json.RawMessage `json:"metadata"`
-}
+type ridLifecycleOperation = installruntime.Operation
 type ridLifecycleWorld struct {
 	f                                       *installationNativeWorld
 	delivery                                installruntime.DeliveryInput
@@ -55,6 +50,11 @@ type ridLifecycleWorld struct {
 
 func ridLifecycleDelivery(t *testing.T, systemClass bool) installruntime.RIDDeliveryFixture {
 	t.Helper()
+	return ridLifecycleDeliveryWithReaderBinding(t, systemClass, true)
+}
+
+func ridLifecycleDeliveryWithReaderBinding(t *testing.T, systemClass, readerBinding bool) installruntime.RIDDeliveryFixture {
+	t.Helper()
 	raw, err := os.ReadFile("../../internal/manifest/testdata/registry.delegation-fixture.yaml")
 	require.NoError(t, err)
 	raw, err = publicreadfixture.WithWrites(raw)
@@ -65,13 +65,16 @@ func ridLifecycleDelivery(t *testing.T, systemClass bool) installruntime.RIDDeli
 	if systemClass {
 		subjects = append(subjects, "SUBJECT_TYPE_SYSTEM_CLASS")
 	}
-	doc["seed"] = map[string]any{
+	seed := map[string]any{
 		"serviceAccounts":  []any{map[string]any{"account": "system", "name": "rid-public-issuer", "description": "Generic RID issuer exercises only its explicitly installed grant delegation"}, map[string]any{"account": "system", "name": "kacho-registry", "description": "Existing module writer identity registers lawful resource targets for generic RID tests"}},
-		"groups":           []any{map[string]any{"account": "system", "name": "rid-public-readers", "description": "Fixture reader group receives the delivered read role without granting issuer admin authority"}},
-		"accessBindings":   []any{map[string]any{"subjects": []any{map[string]any{"type": "group", "name": "rid-public-readers"}}, "roleId": "registry.puller", "scopeType": "iam.cluster", "scopeId": "cluster_root", "target": "allInScope"}},
 		"joins":            []any{map[string]any{"serviceAccount": map[string]any{"account": "system", "name": "kacho-registry"}, "group": map[string]any{"account": "system", "name": "module-relation-writers"}, "why": "Generic RID fixture uses the existing module writer mechanism"}},
 		"grantDelegations": []any{map[string]any{"delegate": map[string]any{"account": "system", "name": "rid-public-issuer"}, "roleIds": []string{"registry.puller"}, "targetTypes": []string{"registry.registries"}, "subjectTypes": subjects}},
 	}
+	if readerBinding {
+		seed["groups"] = []any{map[string]any{"account": "system", "name": "rid-public-readers", "description": "Fixture reader group receives the delivered read role without granting issuer admin authority"}}
+		seed["accessBindings"] = []any{map[string]any{"subjects": []any{map[string]any{"type": "group", "name": "rid-public-readers"}}, "roleId": "registry.puller", "scopeType": "iam.cluster", "scopeId": "cluster_root", "target": "allInScope"}}
+	}
+	doc["seed"] = seed
 	raw, err = yaml.Marshal(doc)
 	require.NoError(t, err)
 	// Проверяем точный порождённый вход штатным производственным парсером до
@@ -109,14 +112,81 @@ func (f *installationNativeWorld) ridOperation(t *testing.T, method, path, beare
 		require.Equal(t, previous, op.ID)
 	}
 	if wantCode == 0 {
-		require.Nil(t, op.Error)
-		require.NotEmpty(t, op.Response)
+		f.requireLifecycleOperationSucceeded(t, method, path, op)
 	} else {
 		require.NotNil(t, op.Error)
 		require.Equal(t, wantCode, op.Error.Code)
 	}
 	return op
 }
+
+func (f *installationNativeWorld) requireLifecycleOperationSucceeded(t *testing.T, method, path string, op ridLifecycleOperation) {
+	t.Helper()
+	if op.Error != nil {
+		reportRIDLifecycleOperationFailure(t, method, path, op)
+		recordNativeAccessLabelMutationFailure(t, f, method+" "+path, op.ID)
+	}
+	require.Nil(t, op.Error)
+	require.NotEmpty(t, op.Response)
+}
+
+// Keep this logger visible to testing.T so the collector can bind the marker
+// to its exact source line and the terminal assertion in ridOperation.
+func reportRIDLifecycleOperationFailure(t *testing.T, method, path string, op ridLifecycleOperation) {
+	test := t.Name()
+	rid05 := strings.HasPrefix(test, "TestRID_05_CreatorDeletionAndNewID/")
+	rid07 := strings.HasPrefix(test, "TestRID_07_ExistingPairConflict/")
+	if !(rid05 || rid07 || strings.HasPrefix(test, "TestRID_03_DelegatedGrantAndIssuerBounds/")) ||
+		!(strings.HasSuffix(test, "/S1") || strings.HasSuffix(test, "/S2")) ||
+		!op.Done || op.Error == nil {
+		return
+	}
+	code := op.Error.Code
+	if code < int(codes.Canceled) || code > int(codes.Unauthenticated) {
+		return
+	}
+	var family string
+	switch method {
+	case http.MethodPost:
+		switch path {
+		case "/iam/v1/accounts":
+			family = "account-create"
+		case "/iam/v1/projects":
+			family = "project-create"
+		case "/iam/v1/serviceAccounts":
+			family = "service-account-create"
+		case "/iam/v1/accessBindings":
+			family = "access-binding-create"
+		case "/iam/v1/grantDelegations":
+			family = "grant-delegation-create"
+		default:
+			id, hasPrefix := strings.CutPrefix(path, "/iam/v1/grantDelegations/")
+			id, hasSuffix := strings.CutSuffix(id, ":revoke")
+			if rid07 && hasPrefix && hasSuffix && ids.IsValid(id, domain.PrefixGrantDelegation) {
+				family = "grant-delegation-revoke"
+			}
+		}
+	case http.MethodDelete:
+		suffix, ok := strings.CutPrefix(path, "/iam/v1/serviceAccounts/")
+		parts := strings.Split(suffix, "/")
+		if !rid05 || !ok || !ids.IsValid(parts[0], domain.PrefixServiceAccount) {
+			return
+		}
+		switch {
+		case len(parts) == 1:
+			family = "service-account-delete"
+		case len(parts) == 3 && parts[1] == "keys" && domain.SAOAuthClientID(parts[2]).Validate() == nil:
+			family = "service-account-key-revoke"
+		}
+	}
+	if family == "" {
+		return
+	}
+	rollback := code == int(codes.Aborted) && len(op.Response) == 0 &&
+		op.Error.Message == iamerr.SerializationConflictTerminalText
+	t.Logf("RID_LIFECYCLE_OPERATION_FAILURE family=%s code=%d rollback=%t", family, code, rollback)
+}
+
 func ridResponseID(t *testing.T, op ridLifecycleOperation) string {
 	t.Helper()
 	var out struct {
@@ -128,6 +198,16 @@ func ridResponseID(t *testing.T, op ridLifecycleOperation) string {
 }
 func (f *installationNativeWorld) ridSA(t *testing.T, account, name string) string {
 	return ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/serviceAccounts", f.operator.Bearer(), map[string]any{"accountId": account, "name": name}, 0))
+}
+
+func (f *installationNativeWorld) prepareRIDGrantee(t *testing.T, account, name string) string {
+	t.Helper()
+	op, err := f.wire.PrepareLifecycleGrantee(f.given.ctx, f.operator, account, name)
+	if op.Error != nil {
+		f.requireLifecycleOperationSucceeded(t, http.MethodPost, "/iam/v1/serviceAccounts", op)
+	}
+	require.NoError(t, err)
+	return ridResponseID(t, op)
 }
 func (f *installationNativeWorld) ridList(t *testing.T, path, field string, query url.Values) []json.RawMessage {
 	t.Helper()
@@ -239,9 +319,20 @@ func newRIDLifecycleWorldAccounts(t *testing.T, mode string, systemClass bool, s
 	return newRIDLifecycleWorldConfigured(t, mode, systemClass, setup, nativeWorldOptions{})
 }
 
+func (f *installationNativeWorld) useFullLifecycleDelivery(t *testing.T) {
+	t.Helper()
+	require.NotNil(t, f.protectedAuthority)
+	f.protectedAuthority.fullDelivery = true
+	f.session.Environment = nativeAccessLabelEnvironment(f.session.Environment, map[string]string{
+		"KANAME_AUTHORITY_PROTOCOL__FULL_SEMANTICS": "true",
+	})
+}
+
 func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool, setup func(*testing.T, *installationNativeWorld) []string, options nativeWorldOptions) *ridLifecycleWorld {
 	t.Helper()
-	manifests := ridLifecycleDelivery(t, systemClass)
+	// Registration can expand the effects of a cluster-wide reader binding.
+	// This world gives W Grant only in the tenant that owns the test project.
+	manifests := ridLifecycleDeliveryWithReaderBinding(t, systemClass, false)
 	f := newInstallationNativeWorldConfigured(t, 7200, "", true, true, options)
 
 	// Конструктор уже сравнил полный штатный каталог до/после базы,
@@ -260,8 +351,17 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	if mode == "S1" {
 		in.TenantAccountID = &f.tenantID
 	}
+	// The initial installation still authenticates C and installs its delegation.
+	// The later ordinary and delegated Binding.Create calls use the FULL writer.
+	f.useFullLifecycleDelivery(t)
 	deliveryProcess := f.apply(t, in)
 	requireNativeOK(t, deliveryProcess, len(accounts))
+	convergenceCtx, cancelConvergence := context.WithTimeout(f.given.ctx, 30*time.Second)
+	convergenceErr := deliveryProcess.AwaitReady(convergenceCtx, func(ctx context.Context) error {
+		return rid01BindingConvergenceReady(ctx, deliveryProcess.StdoutPath)
+	})
+	cancelConvergence()
+	require.NoError(t, convergenceErr, "delivery serve must finish binding convergence before lifecycle operations")
 	f.renewOperator(t, f.given.ctx)
 	w := &ridLifecycleWorld{f: f, delivery: in, deliveryProcess: deliveryProcess, accounts: accounts}
 	var issuerID, writerID string
@@ -318,14 +418,19 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	require.True(t, writerGroupFound)
 	require.NotEqual(t, f.creator.ID, issuerID)
 	requireNativeAuthority(t, f.given, "service_account", issuerID, 0)
+	var tenantAdminRole string
 	for _, raw := range f.ridList(t, "/iam/v1/roles", "roles", nil) {
 		var role iamv1.Role
 		require.NoError(t, protojson.Unmarshal(raw, &role))
-		if role.Name == "registry.puller" {
+		switch role.Name {
+		case "registry.puller":
 			w.pull = role.Id
-		}
-		if role.Name == "registry.pusher" {
+		case "registry.pusher":
 			w.push = role.Id
+		case "iam.account.admin":
+			require.Empty(t, tenantAdminRole)
+			require.Equal(t, domain.ClusterSingletonID, role.GetClusterId())
+			tenantAdminRole = role.Id
 		}
 	}
 	require.NotEmpty(t, w.pull)
@@ -357,6 +462,8 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	f.publicRead(t, "/iam/v1/projects/"+w.project, &project)
 	require.Equal(t, w.project, project.Id)
 	require.Equal(t, f.tenantID, project.AccountId, "actual project belongs to the grant scope")
+	require.NotEmpty(t, tenantAdminRole)
+	grantNativeRegistryAccountAdmin(t, f, f.tenantID, tenantAdminRole, writerID)
 	w.object = "rid-native-registry"
 	w.repository = "rid-native-repository"
 	conn, err := f.wire.ModuleWriter(filepath.Join(f.session.Root, "pki"))
@@ -407,6 +514,9 @@ func newRIDLifecycleWorldConfigured(t *testing.T, mode string, systemClass bool,
 	}
 
 	for _, account := range accounts {
+		writerAdmin, e := module.Check(f.given.ctx, &iamv1.CheckRequest{SubjectId: "service_account:" + writerID, Relation: "admin", Object: "account:" + account, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY})
+		require.NoError(t, e)
+		require.Equal(t, account == f.tenantID, writerAdmin.Allowed, "W has Grant only in the fixture tenant")
 		for _, subject := range []string{issuerID, f.creator.ID} {
 			judged, e := module.Check(f.given.ctx, &iamv1.CheckRequest{SubjectId: "service_account:" + subject, Relation: "admin", Object: "account:" + account, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY})
 			require.NoError(t, e)
@@ -634,7 +744,9 @@ func (w *ridLifecycleWorld) catalogOnly(t *testing.T) {
 	delete(seed, "grantDelegations")
 	raw, err := yaml.Marshal(doc)
 	require.NoError(t, err)
-	p, err := w.f.session.StartCatalogOnly(w.f.given.ctx, installruntime.RIDDeliveryFixture{First: raw}, w.delivery.RegistrationWriters)
+	input := installruntime.RIDDeliveryFixture{First: raw}
+	dir := w.f.prepareDeliveryMount(t, input, false)
+	p, err := w.f.session.StartMountedCatalogOnly(w.f.given.ctx, input, w.delivery.RegistrationWriters, dir)
 	require.NoError(t, err)
 	require.NoError(t, p.OwnsListeners(9090, 9091, 9095, 9096, 9097, 9098, 9099, 9100))
 	results, err := p.Results()

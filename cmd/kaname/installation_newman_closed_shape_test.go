@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,18 +57,51 @@ func rid12ReadNewmanSnapshot(t *testing.T, f *installationNativeWorld) rid12Newm
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 	defer cancel()
-	require.NoError(t, ctx.Err(), "aggregate RID12 snapshot deadline before read")
-	p := rid09ReadNewmanProjectionContext(t, ctx, f)
-	readWorld, readGiven := *f, *f.given
-	readGiven.ctx = ctx
-	readWorld.given = &readGiven
-	whole := ridReadWholeDelivery(t, &readWorld)
-	require.Equal(t, p, rid09ReadNewmanProjectionContext(t, ctx, f), "fixture NOT_ACCEPTED: full primary projection moved while composing whole raw history")
-	require.NoError(t, ctx.Err(), "aggregate RID12 snapshot deadline before success return")
-	return rid12NewmanSnapshot{Projection: p, Whole: whole}
+	return rid12ReadNewmanSnapshotContext(t, ctx, f)
 }
-func rid12RequireNewmanStable(t *testing.T, a, b rid12NewmanSnapshot) {
+
+func rid12ReadNewmanSnapshotContext(t *testing.T, ctx context.Context, f *installationNativeWorld) rid12NewmanSnapshot {
 	t.Helper()
+	require.NoError(t, ctx.Err(), "aggregate RID12 snapshot deadline before read")
+	tx, err := f.given.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	require.NoError(t, err)
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = tx.Rollback(closeCtx)
+	}()
+	// Общий снимок PRIMARY связывает проекцию и все исходные таблицы с одним
+	// состоянием. Сравнение полных снимков до и после Newman остаётся внешней проверкой.
+	projection := rid09ReadNewmanProjectionTx(t, ctx, tx)
+	wholeCtx, cancelWhole := context.WithTimeout(ctx, ridWholeDeliverySnapshotBudget)
+	defer cancelWhole()
+	whole := ridReadWholeDeliveryTx(t, wholeCtx, tx)
+	require.NoError(t, wholeCtx.Err())
+	require.NoError(t, tx.Commit(ctx))
+	require.NoError(t, ctx.Err(), "aggregate RID12 snapshot deadline before success return")
+	return rid12NewmanSnapshot{Projection: projection, Whole: whole}
+}
+
+func rid12ReadNewmanBaseline(t *testing.T, f *installationNativeWorld, phase string) rid12NewmanSnapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
+	defer cancel()
+	// Account setup and startup can queue work covered by the full projection.
+	ridAwaitNewmanMaterialization(t, ctx, f, "RID12 "+phase)
+	return rid12ReadNewmanSnapshotContext(t, ctx, f)
+}
+
+// Без t.Helper, чтобы сборщик мог проверить строку источника метки.
+func rid12LogNewmanPhase(t *testing.T, phase string) {
+	t.Logf("RID12_NEWMAN_PHASE phase=%s", phase)
+}
+
+func rid12RequireNewmanStable(t *testing.T, a, b rid12NewmanSnapshot, phase string) {
+	t.Helper()
+	if !reflect.DeepEqual(a.Projection, b.Projection) {
+		rid12LogNewmanPhase(t, phase)
+		rid09LogProjectionDelta(t, a.Projection, b.Projection)
+	}
 	require.Equal(t, a.Projection, b.Projection, "complete public projection/materializedAt unchanged")
 	require.Equal(t, a.Whole.Delivery, b.Whole.Delivery, "all raw delivery/history rows unchanged during one read-only phase")
 	require.Equal(t, a.Whole.OwnCeilings, b.Whole.OwnCeilings)
@@ -121,7 +155,7 @@ func rid12DefaultNewmanConsumer(t *testing.T, f *installationNativeWorld, in rid
 		require.Equal(t, phases[calls], phase)
 		calls++
 		id := rid12NewmanCaseID(t, in, phase)
-		e := rid12NewmanExpectation{CaseID: id, Phase: phase, Name: in.Name, Kind: rid12NewmanKind(in), Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, Snapshot: rid12ReadNewmanSnapshot(t, f)}
+		e := rid12NewmanExpectation{CaseID: id, Phase: phase, Name: in.Name, Kind: rid12NewmanKind(in), Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, Snapshot: rid12ReadNewmanBaseline(t, f, phase)}
 		rid12RequireNewmanPremise(t, f, in, &e)
 		if phase != "before" {
 			require.NotNil(t, before)
@@ -152,7 +186,7 @@ func rid12DefaultNewmanConsumer(t *testing.T, f *installationNativeWorld, in rid
 				after := rid12ReadNewmanSnapshot(t, f)
 				stable := reflect.DeepEqual(e.Snapshot.Projection, after.Projection) && reflect.DeepEqual(e.Snapshot.Whole.Delivery, after.Whole.Delivery) && reflect.DeepEqual(e.Snapshot.Whole.OwnCeilings, after.Whole.OwnCeilings) && reflect.DeepEqual(e.Snapshot.Whole.Bookkeeping["operations"], after.Whole.Bookkeeping["operations"])
 				rid08Write(t, f.session.Root, "newman-"+strings.ToLower(id)+"-primary-bracket", map[string]any{"caseId": id, "fullPrimarySnapshotUnchangedDuringPhase": stable, "wholeDoDAccepted": false})
-				rid12RequireNewmanStable(t, e.Snapshot, after)
+				rid12RequireNewmanStable(t, e.Snapshot, after, phase)
 			}()
 			receipt := ridRunNewmanPhase(t, f, "registry-installation-rid12", id, strings.ToLower(id), map[string]any{"rid12Expected": e})
 			require.True(t, receipt.OK)

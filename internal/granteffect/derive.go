@@ -5,6 +5,7 @@ package granteffect
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
@@ -17,18 +18,15 @@ func (c *Compiler) derive(s *Set, typ, rel string, region []Constraint, conditio
 	if s.limited {
 		return
 	}
-	found := false
-	for _, d := range c.derivations {
+	matches := c.derivationIndex[derivationSource{typ, rel}]
+	for _, i := range matches {
 		s.steps++
 		if s.steps > MaxSteps {
 			s.limited = true
 			s.obligations = append(s.obligations, Obligation{"work_limit", "reverse derivation", p})
 			return
 		}
-		if d.SourceType != typ || d.SourceRelation != rel {
-			continue
-		}
-		found = true
+		d := c.derivations[i]
 		constraints := cloneConstraints(region)
 		for i := range constraints {
 			constraints[i].Path = append(append([]authzmodel.EffectHop(nil), d.Path...), constraints[i].Path...)
@@ -46,12 +44,12 @@ func (c *Compiler) derive(s *Set, typ, rel string, region []Constraint, conditio
 			c.append(s, Effect{Kind: ScopeAdmin, Type: d.ObjectType, Constraints: constraints, Condition: condition, Provenance: ep})
 		}
 	}
-	if !found {
+	if len(matches) == 0 {
 		s.obligations = append(s.obligations, Obligation{"emitted_relation", typ + "." + rel, p})
 	}
 }
 
-func selectorRegion(arm domain.Arm, ids []string, labels map[string]string) (grantcoverage.Region, error) {
+func selectorRegion(arm domain.Arm, ids []string, labels, accessLabels map[string]string) (grantcoverage.Region, error) {
 	r := universe()
 	switch arm {
 	case domain.ArmAnchor:
@@ -64,10 +62,12 @@ func selectorRegion(arm domain.Arm, ids []string, labels map[string]string) (gra
 		if len(labels) == 0 {
 			return r, fmt.Errorf("empty label selector")
 		}
-		r.Labels = map[string]string{}
-		for k, v := range labels {
-			r.Labels[k] = v
+		r.Labels = maps.Clone(labels)
+	case domain.ArmAccessLabels:
+		if len(accessLabels) == 0 {
+			return r, fmt.Errorf("empty access label selector")
 		}
+		r.AccessLabels = maps.Clone(accessLabels)
 	default:
 		return r, fmt.Errorf("unknown selector arm")
 	}
@@ -92,7 +92,7 @@ func intersectTarget(r grantcoverage.Region, dotted string, t domain.AccessTarge
 }
 
 func (c *Compiler) selectorRegions(sel domain.RuleSelector, dotted, typ string, b Binding) ([][]Constraint, error) {
-	r, err := selectorRegion(sel.Arm, sel.ResourceNames, sel.MatchLabels)
+	r, err := selectorRegion(sel.Arm, sel.ResourceNames, sel.MatchLabels, sel.MatchAccessLabels)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func (c *Compiler) selectorRegions(sel domain.RuleSelector, dotted, typ string, 
 	if !ok {
 		return nil, fmt.Errorf("unknown parent type %s", sel.Container.Type)
 	}
-	cr, err := selectorRegion(sel.Container.Arm, sel.Container.ResourceNames, sel.Container.MatchLabels)
+	cr, err := selectorRegion(sel.Container.Arm, sel.Container.ResourceNames, sel.Container.MatchLabels, sel.Container.MatchAccessLabels)
 	if err != nil {
 		return nil, err
 	}

@@ -60,6 +60,13 @@ type rid10NewmanContext struct {
 
 func rid10ReadNewmanSnapshot(t *testing.T, ctx context.Context, f *installationNativeWorld) rid10NewmanSnapshot {
 	t.Helper()
+	s, composed := rid10CaptureNewmanSnapshot(t, ctx, f)
+	require.True(t, composed, "fixture NOT_ACCEPTED: primary public projection moved while composing rawGD/G/Operation snapshot; no phase retry")
+	return s
+}
+
+func rid10CaptureNewmanSnapshot(t *testing.T, ctx context.Context, f *installationNativeWorld) (rid10NewmanSnapshot, bool) {
+	t.Helper()
 	require.NoError(t, ctx.Err(), "midrun snapshot caller context expired")
 	s := rid10NewmanSnapshot{Projection: rid09ReadNewmanProjectionContext(t, ctx, f), Operations: []map[string]any{}, GDRows: map[string]json.RawMessage{}, BindingRows: map[string]json.RawMessage{}, OperationRows: map[string]json.RawMessage{}}
 	tx, err := f.given.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -158,9 +165,8 @@ func rid10ReadNewmanSnapshot(t *testing.T, ctx context.Context, f *installationN
 	rows.Close()
 	require.NoError(t, tx.Commit(ctx))
 	after := rid09ReadNewmanProjectionContext(t, ctx, f)
-	require.Equal(t, s.Projection, after, "fixture NOT_ACCEPTED: primary public projection moved while composing rawGD/G/Operation snapshot; no admission")
 	require.NoError(t, ctx.Err(), "midrun snapshot caller context expired before return")
-	return s
+	return s, reflect.DeepEqual(s.Projection, after)
 }
 
 // Захватываем лишь независимую первичную базу, без дополнительной публичной фазы.
@@ -177,6 +183,13 @@ func rid10NewmanBaseline(t *testing.T, x *rid10World, p *rid10Proof) *rid10Newma
 	var previous *rid09NewmanProjection
 	for {
 		require.NoError(t, ctx.Err(), "aggregate midrun baseline budget expired")
+		// The worker acknowledges this event only after reconciling the grant
+		// and the new binding object. A holder can gain membership on that
+		// object after G's own materializedAt first appears.
+		var converged bool
+		require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT count(*)=1 AND count(sent_at)=1
+ FROM kaname.resource_reconcile_outbox
+ WHERE object_type='iam.accessBinding' AND object_id=$1 AND event_type='mirror.upsert'`, p.FirstG).Scan(&converged))
 		projection := rid09ReadNewmanProjectionContext(t, ctx, f)
 		require.Len(t, projection.Delegations, 1)
 		first := projection.Delegations[0]["id"].(string)
@@ -191,7 +204,7 @@ func rid10NewmanBaseline(t *testing.T, x *rid10World, p *rid10Proof) *rid10Newma
 			}
 		}
 		require.NotEmpty(t, old)
-		if materialized && previous != nil && reflect.DeepEqual(*previous, projection) {
+		if converged && materialized && previous != nil && reflect.DeepEqual(*previous, projection) {
 			s := rid10ReadNewmanSnapshot(t, ctx, f)
 			require.Equal(t, projection, s.Projection)
 			require.Len(t, s.GDRows, 1)
@@ -200,13 +213,72 @@ func rid10NewmanBaseline(t *testing.T, x *rid10World, p *rid10Proof) *rid10Newma
 			require.Equal(t, p.FirstG, old)
 			out := &rid10NewmanContext{Baseline: s, FirstGD: first, OldG: old, Calls: map[string]bool{}}
 			require.NoError(t, ctx.Err(), "aggregate midrun baseline budget expired before success return")
+			t.Log("RID10 first grant and binding object reconciliation acknowledged before fault")
 			return out
 		}
-		previous = &projection
+		previous = nil
+		if converged && materialized {
+			previous = &projection
+		}
 		select {
 		case <-ctx.Done():
-			t.Fatal("fixture NOT_ACCEPTED: aggregate20s midrun baseline expired/canceled before stable first-G history")
+			t.Fatal("fixture NOT_ACCEPTED: aggregate20s midrun baseline expired before acknowledged first-G reconciliation and stable history")
 		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func ridAwaitNewmanMaterialization(t *testing.T, ctx context.Context, f *installationNativeWorld, phase string) {
+	t.Helper()
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		var ready bool
+		require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT
+			NOT EXISTS (SELECT FROM kaname.resource_reconcile_outbox WHERE sent_at IS NULL)
+			AND NOT EXISTS (SELECT FROM kaname.access_binding_target_members WHERE verification_status = 'PENDING_VERIFICATION')`).Scan(&ready))
+		if ready {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("fixture NOT_ACCEPTED: %s materialization did not converge before the Newman phase", phase)
+		case <-poll.C:
+		}
+	}
+}
+
+func rid10NewmanPhaseBaseline(t *testing.T, f *installationNativeWorld, phase string) rid10NewmanSnapshot {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
+	defer cancel()
+	// Readiness can precede binding convergence on the serve that answers Newman.
+	history := f.session.History
+	require.NotEmpty(t, history, "RID10 phase requires an owned serve")
+	process := history[len(history)-1]
+	require.NotNil(t, process)
+	require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
+		return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
+	}), "fixture NOT_ACCEPTED: RID10 phase requires current serve binding convergence")
+
+	var previous *rid10NewmanSnapshot
+	for {
+		// An acknowledged outbox does not include in-flight detached reconciliation.
+		// Compare two complete primary snapshots before admitting the single phase.
+		ridAwaitNewmanMaterialization(t, ctx, f, "RID10 "+phase)
+		snapshot, composed := rid10CaptureNewmanSnapshot(t, ctx, f)
+		if composed && previous != nil && reflect.DeepEqual(*previous, snapshot) {
+			require.NoError(t, ctx.Err(), "aggregate RID10 phase baseline budget expired before admission")
+			return snapshot
+		}
+		previous = nil
+		if composed {
+			previous = &snapshot
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("fixture NOT_ACCEPTED: aggregate30s RID10 phase baseline expired before stable full primary history")
+		case <-time.After(time.Second):
 		}
 	}
 }
@@ -237,11 +309,7 @@ func rid10NewmanPhase(t *testing.T, x *rid10World, p *rid10Proof, history *rid10
 	// явный C /me Newman доказывает владение субъектом этой фазы.
 	// Node никогда не получает адрес выдачи или закрытый ключ C.
 	creatorToken := f.ridToken(t, f.creator)
-	snapshot := func() rid10NewmanSnapshot {
-		snapshotCtx, snapshotCancel := context.WithTimeout(f.given.ctx, 30*time.Second)
-		defer snapshotCancel()
-		return rid10ReadNewmanSnapshot(t, snapshotCtx, f)
-	}()
+	snapshot := rid10NewmanPhaseBaseline(t, f, phase)
 	e := rid10NewmanExpectation{CaseID: caseID, Mode: p.Mode, Phase: phase, Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, FirstGD: history.FirstGD, OldG: history.OldG, Snapshot: snapshot, Previous: history.Partial}
 	rid10RequireNewmanPremise(t, x, p, history, &e)
 	func() {
@@ -260,6 +328,7 @@ func rid10NewmanPhase(t *testing.T, x *rid10World, p *rid10Proof, history *rid10
 					!reflect.DeepEqual(e.Snapshot.GDRows, after.GDRows),
 					!reflect.DeepEqual(e.Snapshot.BindingRows, after.BindingRows),
 					!reflect.DeepEqual(e.Snapshot.OperationRows, after.OperationRows))
+				t.Logf("RID10_PHASE phase=%s", phase)
 			}
 			rid08Write(t, f.session.Root, "newman-"+label+"-primary-bracket", map[string]any{"state": state, "caseId": caseID, "fullPrimarySnapshotUnchangedDuringPhase": stable, "wholeDoDAccepted": false})
 			require.Equal(t, e.Snapshot, after, "fixture NOT_ACCEPTED: full primary snapshot/materialization/Operation ledger moved during single Newman phase; no retry")

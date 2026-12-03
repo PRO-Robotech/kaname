@@ -59,9 +59,9 @@ func TestAccountWriter_PrivateWriterBranchesCannotBypassAuthority(t *testing.T) 
 	uc := &RegisterResourceUseCase{} // Без портов полномочий, транзакции и записи.
 	ctx := context.Background()
 	tu := tupleIntent{subject: "project:P", relation: "project", object: "registry_registry:object"}
-	_, _, _, err := uc.emit(ctx, tu, service.ResourceMirrorRow{}, true)
+	_, _, _, err := uc.emit(ctx, tu, service.ResourceMirrorRow{}, true, nil)
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
-	_, _, _, err = uc.emit(ctx, tu, service.ResourceMirrorRow{}, false)
+	_, _, _, err = uc.emit(ctx, tu, service.ResourceMirrorRow{}, false, nil)
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 	tu = tupleIntent{subject: "system_class:anonymous", relation: "v_get", object: "registry_repository:object/app"}
 	for _, published := range []bool{true, false} {

@@ -58,7 +58,10 @@ func (p *BindingStageParticipant) stageWithdrawal(ctx context.Context, selection
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = tx.Rollback(cleanup)
+		rollbackErr := tx.Rollback(cleanup)
+		if err != nil {
+			err = preparedEntryFailure(err, rollbackErr)
+		}
 	}()
 	if _, err = tx.Exec(ctx, `CREATE TEMP TABLE kaname_binding_withdrawal_headers(binding_id text PRIMARY KEY,body jsonb NOT NULL) ON COMMIT PRESERVE ROWS;
  CREATE TEMP TABLE kaname_binding_withdrawal_tuples(seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,body jsonb NOT NULL) ON COMMIT PRESERVE ROWS`); err != nil {
@@ -329,8 +332,7 @@ func (s *bindingWithdrawalStage) open(ctx context.Context, owner *GroupMembershi
 	if err = s.recheck(ctx, w); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = w.Rollback(cleanup)
-		return nil, err
+		return nil, preparedEntryFailure(err, w.Rollback(cleanup))
 	}
 	return w, nil
 }

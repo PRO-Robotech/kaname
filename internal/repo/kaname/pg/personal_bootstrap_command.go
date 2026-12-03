@@ -1,0 +1,225 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/project"
+)
+
+const personalBootstrapIssuerReadinessSQL = `
+SELECT current_user=session_user AND EXISTS (
+    SELECT FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace AND n.nspowner=p.proowner
+    JOIN pg_catalog.pg_language l ON l.oid=p.prolang AND l.lanname='plpgsql'
+    WHERE n.nspname='kaname' AND p.oid=to_regprocedure('kaname.authority_personal_bootstrap_ready_v1()')
+    AND p.prokind='f' AND p.prosecdef AND p.prorettype='boolean'::regtype AND p.provolatile='s' AND p.proparallel='u'
+    AND NOT (p.proretset OR p.proisstrict OR p.proleakproof) AND p.pronargs=0 AND p.proargnames IS NULL
+    AND p.proargmodes IS NULL AND p.proallargtypes IS NULL AND p.pronargdefaults=0 AND p.provariadic=0 AND p.prosupport=0
+    AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=CASE (` + inviteServiceOriginSchemaSQL + `)
+        WHEN false THEN 'a06e60c9feddbdeafaa9ac1ba4561055030e376966ec843d8d48193a2a655faa'
+        WHEN true THEN '40349832220541d5fb562442d4a2f3a7ebb61c934dd4fd1b7210c5a98a093240'
+    END
+    AND has_function_privilege(p.oid,'EXECUTE')
+    AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc a WHERE a.pronamespace=n.oid AND a.proname=p.proname AND a.oid<>p.oid)
+    AND NOT EXISTS(SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee<>p.proowner
+        AND (a.grantee<>current_user::regrole OR a.is_grantable OR a.privilege_type<>'EXECUTE'))
+)`
+
+type personalBootstrapAttempt struct {
+	participant *HumanAdmissionParticipant
+	branch      string
+	user        domain.UserID
+	id          string
+	key         []byte
+	credential  domain.CodeDigest
+	decisionAt  time.Time
+	used        bool
+}
+
+func (a *personalBootstrapAttempt) close() {
+	if a != nil {
+		clear(a.key)
+		a.key = nil
+		a.credential = ""
+	}
+}
+
+type personalBootstrapMirror struct {
+	*writeTx
+	attempt *personalBootstrapAttempt
+}
+
+func (w *personalBootstrapMirror) ProjectsW() project.WriterIface {
+	return &personalBootstrapProjectWriter{
+		projectWriter: projectWriter{projectReader: projectReader{tx: w.tx}},
+		decisionAt:    w.attempt.decisionAt,
+	}
+}
+
+type personalBootstrapProjectWriter struct {
+	projectWriter
+	decisionAt time.Time
+}
+
+func (w *personalBootstrapProjectWriter) Insert(ctx context.Context, p domain.Project) (domain.Project, error) {
+	if w.decisionAt.IsZero() {
+		return domain.Project{}, kaname.ErrSourceUnconfirmed
+	}
+	return w.insertAt(ctx, p, w.decisionAt)
+}
+
+// WithPersonalBootstrapExecutor verifies the independently authenticated issuer
+// once at startup. Every issued ticket is also checked against live enrollment.
+func (p *HumanAdmissionParticipant) WithPersonalBootstrapExecutor(ctx context.Context, seat *Repository) (*HumanAdmissionParticipant, error) {
+	if p == nil || p.repo == nil {
+		return nil, kaname.ErrSemanticIdentityUnavailable
+	}
+	active, err := p.repo.accountCreationActive(ctx)
+	if err != nil || !active {
+		return p, err
+	}
+	if seat == nil || seat.master == nil || seat.master == p.repo.master || !sameAuthorityEndpoint(p.repo, seat) {
+		return nil, kaname.ErrSemanticIdentityUnavailable
+	}
+	command, err := NewStagedAccountCreation(ctx, p.repo, seat, p.bundle)
+	if err != nil || command == nil {
+		return nil, errors.Join(kaname.ErrSemanticIdentityUnavailable, err)
+	}
+	err = pgx.BeginTxFunc(ctx, seat.master, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := lockMetadataAuthority(ctx, tx); err != nil {
+			return err
+		}
+		var ready bool
+		if err := tx.QueryRow(ctx, personalBootstrapIssuerReadinessSQL).Scan(&ready); err != nil || !ready {
+			return errors.Join(kaname.ErrSemanticIdentityUnavailable, err)
+		}
+		if err := tx.QueryRow(ctx, `SELECT kaname.authority_personal_bootstrap_ready_v1()`).Scan(&ready); err != nil || !ready {
+			return errors.Join(kaname.ErrSemanticIdentityUnavailable, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	copy := *p
+	copy.personal = seat
+	return &copy, nil
+}
+
+func (s *RegistrationStore) beginPersonalAdmissionSession(ctx context.Context, branch string, user domain.UserID) (*humanSessionWriter, error) {
+	if s == nil || !s.participantConfigured || s.participant == nil || s.participant.personal == nil {
+		return s.beginAdmissionSession(ctx)
+	}
+	ticketUser := user
+	if branch == "recovery" && user == "" {
+		// В обеих полосах до проверки кода нужен одинаковый вызов executor.
+		// Служебный ID исключён из формы личности для активации.
+		ticketUser = "usr-recovery-no-row-"
+	}
+	ticket := &personalBootstrapAttempt{participant: s.participant, branch: branch, user: user}
+	// Autocommit releases the finite executor connection before the primary
+	// connection is requested. No ceremony lock or transaction spans both.
+	err := s.participant.personal.master.QueryRow(ctx,
+		`SELECT ticket_id::text,secret FROM kaname.authority_personal_bootstrap_ticket_issue_v1($1,nullif($2,''))`,
+		branch, string(ticketUser)).Scan(&ticket.id, &ticket.key)
+	if err != nil || len(ticket.key) != sha256.Size || ticket.id == "" {
+		ticket.close()
+		return nil, errors.Join(kaname.ErrSemanticIdentityUnavailable, err)
+	}
+	w, err := s.beginAdmissionSession(ctx)
+	if err != nil {
+		ticket.close()
+		return nil, err
+	}
+	if ticketUser != user {
+		ticket.close()
+		return w, nil
+	}
+	w.personal = ticket
+	return w, nil
+}
+
+func (w *personalBootstrapMirror) PreparePersonalBootstrap(ctx context.Context, in kaname.PersonalBootstrapIntent) (result error) {
+	defer func() {
+		var pe *pgconn.PgError
+		if errors.As(result, &pe) && pe.Code == "55P03" {
+			result = errors.Join(kaname.ErrAuthorityClassificationChanged, result)
+		}
+	}()
+	a := w.attempt
+	if a == nil || a.used || len(a.key) != sha256.Size || in.Fresh != (a.branch == "fresh") ||
+		(!in.Fresh && (a.user != in.UserID || a.credential == "" || in.PreviousAccount == "" || in.Actor != string(in.UserID))) ||
+		(in.Fresh && (a.user != "" || a.credential != "" || in.PreviousAccount != "" || in.Actor != "system")) {
+		return iamerr.ErrPermissionDenied
+	}
+	a.used = true
+	defer a.close()
+	encoded, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	budget := preparedAdministrativeReadBudget(ctx)
+	if err = chargeNativePolicyBudget(budget, 1, 1); err != nil {
+		return err
+	}
+	_, err = w.tx.Exec(ctx, `SELECT kaname.authority_personal_bootstrap_prepare_v1($1::uuid,$2,$3::jsonb,$4)`, a.id, a.branch, encoded, string(a.credential))
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if in.Fresh && errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "users_email_unique" {
+			return iamerr.ErrAlreadyExists
+		}
+		return fmt.Errorf("prepare personal bootstrap ticket: %w", err)
+	}
+	grant, err := preparePersonalBootstrapGrant(ctx, w.tx, a.participant.bundle, in, budget)
+	if err != nil {
+		return fmt.Errorf("capture personal bootstrap grant sources: %w", err)
+	}
+	if err = grant.Recheck(ctx, w.tx); err != nil {
+		return fmt.Errorf("recheck personal bootstrap grant sources: %w", err)
+	}
+	if err = chargeNativePolicyBudget(budget, 1, 1); err != nil {
+		return err
+	}
+	var at time.Time
+	var digest []byte
+	if err = w.tx.QueryRow(ctx, `SELECT decision_at,digest FROM kaname.authority_personal_bootstrap_clock_v1($1::uuid)`, a.id).Scan(&at, &digest); err != nil {
+		return fmt.Errorf("read personal bootstrap decision clock: %w", err)
+	}
+	if len(digest) != sha256.Size || at.IsZero() {
+		return kaname.ErrSourceUnconfirmed
+	}
+	if err = grant.Authorize(ctx, w.tx, at.UTC()); err != nil {
+		return fmt.Errorf("authorize personal bootstrap grant: %w", err)
+	}
+	tag := hmac.New(sha256.New, a.key)
+	_, _ = tag.Write(digest)
+	sig := tag.Sum(nil)
+	defer clear(sig)
+	if err = chargeNativePolicyBudget(budget, 0, 1); err != nil {
+		return err
+	}
+	_, err = w.tx.Exec(ctx, `SELECT kaname.authority_personal_bootstrap_accept_v1($1::uuid,$2::bytea)`, a.id, sig)
+	if err != nil {
+		return fmt.Errorf("accept personal bootstrap ticket: %w", err)
+	}
+	a.decisionAt = at.UTC()
+	return nil
+}
+
+var _ kaname.PersonalBootstrapWriter = (*personalBootstrapMirror)(nil)

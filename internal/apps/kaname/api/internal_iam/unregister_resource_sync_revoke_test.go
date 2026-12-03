@@ -29,11 +29,58 @@ import (
 	"errors"
 	"testing"
 
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type registryRemovalPostCommit struct {
+	smObjectReconciler
+	decisions   []kaname.ResourceDecisionAction
+	result      kaname.ResourceDecisionResult
+	decisionErr error
+	removed     [][2]string
+}
+
+func (r *registryRemovalPostCommit) RunResourceDecision(_ context.Context, in kaname.ResourceDecisionIntent) (kaname.ResourceDecisionResult, error) {
+	r.decisions = append(r.decisions, in.Action)
+	return r.result, r.decisionErr
+}
+
+func (r *registryRemovalPostCommit) ReconcileRegistryRemoval(ctx context.Context, typ, id string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	r.removed = append(r.removed, [2]string{typ, id})
+	return r.err
+}
+
+func TestUnregisterResourceRegistryRemovalUsesThePostCommitRemoveOnlyPass(t *testing.T) {
+	rec := &registryRemovalPostCommit{smObjectReconciler: smObjectReconciler{err: errors.New("retry from outbox")}}
+	uc := (&RegisterResourceUseCase{}).WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "registry"}).
+		WithObjectReconciler(rec, nil)
+	require.NoError(t, uc.WithResourceWithdrawalDecisionRunner(rec))
+
+	in := &unregReq{subject: "registry_registry:reg-one", relation: "parent", object: "registry_repository:reg-one/team/app"}
+	for _, changed := range []bool{false, true} {
+		rec.result = kaname.ResourceDecisionResult{CatalogType: "registry.repositories", Changed: changed}
+		require.NoError(t, uc.Unregister(t.Context(), in), "the decision committed before the optional pass")
+	}
+	require.Equal(t, [][2]string{{"registry.repositories", "reg-one/team/app"}, {"registry.repositories", "reg-one/team/app"}}, rec.removed)
+	require.Equal(t, []kaname.ResourceDecisionAction{kaname.ResourceDecisionUnregister, kaname.ResourceDecisionUnregister}, rec.decisions)
+
+	require.NoError(t, uc.Unregister(t.Context(), &unregReq{
+		subject: "system_class:anonymous", relation: "v_get", object: in.object,
+	}))
+	require.Equal(t, kaname.ResourceDecisionUnpublish, rec.decisions[2])
+
+	rec.decisionErr = errors.New("withdrawal did not commit")
+	require.ErrorIs(t, uc.Unregister(t.Context(), in), rec.decisionErr)
+	require.Len(t, rec.removed, 2)
+	require.Empty(t, rec.snapshot())
+}
 
 // TestUnregisterResource_DrivesTheRevokeInTheSameRequest — снятие начинает
 // материализацию в процессе точно так же, как регистрация.

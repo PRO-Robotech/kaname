@@ -5,11 +5,18 @@ package kaname
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 )
+
+// ErrAccessLabelReconcilePending означает, что наблюдаемое поколение отзыва ещё открыто.
+// Очередь повторяет работу отдельной попыткой и сохраняет неснятое событие.
+var ErrAccessLabelReconcilePending = fmt.Errorf("access label generation still pending: %w", iamerr.ErrUnavailable)
 
 // ResourceDecisionAction задаёт закрытый сценарий, а не произвольный TX callback.
 // Все prepared rows, источники и effect footprint вычисляет доверенный runner.
@@ -40,6 +47,9 @@ type ResourceDecisionIntent struct {
 	Mirror            outboxtypes.ResourceMirrorRow
 	RefusalOutcome    ResourceRefusalOutcome
 	RefusalUnregister bool
+	// InitialAccessLabels задаёт защищённые метки при первой версии объекта.
+	// Пустая карта сохраняет прежний JSON намерения регистрации.
+	InitialAccessLabels domain.Labels `json:",omitempty"`
 }
 
 // Snapshot отделяет повторяемую попытку от изменяемых slice/map входа.
@@ -47,6 +57,7 @@ type ResourceDecisionIntent struct {
 func (in ResourceDecisionIntent) Snapshot() ResourceDecisionIntent {
 	in.Mirror.ParentChain = slices.Clone(in.Mirror.ParentChain)
 	in.Mirror.Labels = maps.Clone(in.Mirror.Labels)
+	in.InitialAccessLabels = maps.Clone(in.InitialAccessLabels)
 	return in
 }
 

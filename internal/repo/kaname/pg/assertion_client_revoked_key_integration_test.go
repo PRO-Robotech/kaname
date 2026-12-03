@@ -49,10 +49,10 @@ func TestF2_31_RevokedRegisteredKeyGetsNoToken(t *testing.T) {
 			var clientID string
 			switch kind {
 			case domain.AssertionClientUser:
-				clientID = "uoc_kkkkkkkkkkkkkkkkk"
+				clientID = "uockkkkkkkkkkkkkkkkk"
 				f.seedUserClient(t, clientID, testPublicKeyPEM, "ES256", nil)
 			case domain.AssertionClientServiceAccount:
-				clientID = "soc_kkkkkkkkkkkkkkkkk"
+				clientID = "sockkkkkkkkkkkkkkkkk"
 				f.seedSAClient(t, clientID, testPublicKeyPEM, "ES256")
 			}
 

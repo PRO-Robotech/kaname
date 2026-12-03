@@ -138,6 +138,7 @@ func TestServiceAccountCreator_SAC12_CreatorManagesHisAccountTheWholeCycle(t *te
 	require.NoError(t, err, "SAC-12 шаг 4: список")
 	require.Equal(t, []string{k2}, keys, "SAC-12 шаг 4: остался K2")
 	// 5) метки.
+	w.installSACMetadataUpdate()
 	requireSACDone(t, w.saUpdateLabels(iss, cr1, map[string]string{"k": "v"}), "SAC-12 шаг 5")
 	got, err = w.saGet(iss, cr1)
 	require.NoError(t, err)
@@ -180,6 +181,7 @@ func TestServiceAccountCreator_SAC13_ForeignAccountsAreOutOfReach(t *testing.T) 
 	requireSyncRefusal(t, err, codes.NotFound, fmt.Sprintf("ServiceAccount %s not found", w.sacA2),
 		"SAC-13 c: Get sva-A2")
 	requireSACDenied(t, w.keyIssue(iss, w.sacA2), "SAC-13 d: Issue sva-A2")
+	w.installSACMetadataUpdate()
 	requireSACDenied(t, w.saUpdateLabels(iss, w.sacA2, map[string]string{"k": "v"}), "SAC-13 e: Update sva-A2")
 	for _, id := range []string{w.svaA, w.sacA2} {
 		_, gerr := w.saGet(asUser(w.ctx, w.usrA), id)

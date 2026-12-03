@@ -14,13 +14,17 @@ import (
 
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
+	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	saapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/service_account"
+	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
-	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -38,9 +42,27 @@ type saStateWorld struct {
 	binding         domain.AccessBindingID
 	selfBinding     domain.AccessBindingID
 	ops             operations.Repo
+	clusterAdmin    string
 }
 
 func saStateFixture(t *testing.T, expiry bool) saStateWorld {
+	t.Helper()
+	return saStateFixtureWithDirectClusterGrant(t, expiry, false)
+}
+
+func saStateFixtureWithDirectClusterGrant(t *testing.T, expiry, directClusterGrant bool) saStateWorld {
+	t.Helper()
+	return saStateFixtureWithCarrier(t, expiry, directClusterGrant, directClusterGrant, "")
+}
+
+func saStateFixtureWithCarrier(t *testing.T, expiry, grantClusterToTarget, grantClusterToIssuer bool, carrierType domain.SubjectType) saStateWorld {
+	t.Helper()
+	w := prepareSAStateFixtureWithCarrier(t, expiry, grantClusterToTarget, grantClusterToIssuer, carrierType)
+	w.activate(t)
+	return w
+}
+
+func prepareSAStateFixtureWithCarrier(t *testing.T, expiry, grantClusterToTarget, grantClusterToIssuer bool, carrierType domain.SubjectType) saStateWorld {
 	t.Helper()
 	r := writerProtocolRig(t)
 	actor := seedMemberUser(t, r.ctx, r.admin, r.a, "state-editor")
@@ -49,27 +71,92 @@ func saStateFixture(t *testing.T, expiry bool) saStateWorld {
 	require.NoError(t, err)
 	sa := seedSA(t, r.ctx, lifecycleOwner(r), domain.AccountID(r.a), "state-service-account")
 	binding := groupLifecycleBinding(t, r, r.a, actor, "state_editor_role", domain.Rule{Module: "iam", Resources: []string{"serviceAccount"}, Verbs: []string{"update"}})
-	var role domain.RoleID
-	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT role_id FROM kaname.access_bindings WHERE id=$1`, string(binding)).Scan(&role))
-	seed, err := lifecycleOwner(r).Writer(r.ctx)
-	require.NoError(t, err)
-	defer func() { _ = seed.Rollback(context.WithoutCancel(r.ctx)) }()
-	self, err := bindingset.Insert(r.ctx, seed.AccessBindingsW(), domain.AccessBinding{ID: domain.AccessBindingID(ids.NewID("acb")), RoleID: role, SubjectType: domain.SubjectTypeServiceAccount, SubjectID: domain.SubjectID(sa.ID), ResourceType: "account", ResourceID: r.a, Scope: domain.ScopeAccount, Status: domain.AccessBindingStatusActive})
-	require.NoError(t, err)
-	require.NoError(t, seed.Commit(r.ctx))
 	source := rolePolicyCatalog(t, r)
 	engine := reconcile.New(kanamepg.NewReconcileAdapter(r.admin, source), slog.Default(), source)
 	require.NoError(t, engine.ReconcileBinding(r.ctx, binding))
-	require.NoError(t, engine.ReconcileBinding(r.ctx, self.ID))
+	var restoredBinding domain.AccessBindingID
+	if carrierType != "" {
+		restoredBinding = seedServiceAccountStateCarrier(t, r, sa, binding, carrierType)
+		require.NoError(t, engine.ReconcileBinding(r.ctx, restoredBinding))
+	}
+	var admin string
+	if grantClusterToIssuer {
+		admin = seedMemberUser(t, r.ctx, r.admin, r.a, "state-cluster-admin")
+		_, err = r.admin.Exec(r.ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, admin)
+		require.NoError(t, err)
+		// Both actors have the same local method permission. The second also
+		// holds a current cluster grant from its independent canonical source.
+		adminEditor := groupLifecycleBinding(t, r, r.a, admin, "state_cluster_admin_editor",
+			domain.Rule{Module: "iam", Resources: []string{"serviceAccount"}, Verbs: []string{"update"}})
+		require.NoError(t, engine.ReconcileBinding(r.ctx, adminEditor))
+		tx, err := r.admin.Begin(r.ctx)
+		require.NoError(t, err)
+		lifecycleRollback(t, tx)
+		owner := bindingPublicOwner(t, r)
+		cluster := kanamepg.NewClusterAdminGrantWriter(r.admin)
+		subjects := []domain.Subject{{Type: domain.SubjectTypeUser, ID: domain.SubjectID(admin)}}
+		if grantClusterToTarget {
+			subjects = append(subjects, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(sa.ID)})
+		}
+		tuples := make([]service.RelationTuple, 0, len(subjects))
+		for _, subject := range subjects {
+			_, created, err := cluster.Grant(r.ctx, tx, domain.GrantSubjectType(subject.Type), subject.ID, owner)
+			require.NoError(t, err)
+			require.True(t, created)
+			tuples = append(tuples, service.RelationTuple{
+				User: domain.FGASubjectRef(string(subject.Type), string(subject.ID)), Relation: "system_admin",
+				Object: "cluster:" + domain.ClusterSingletonID,
+			})
+		}
+		require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(r.ctx, tx, tuples))
+		require.NoError(t, tx.Commit(r.ctx))
+	}
 	if expiry {
 		_, err = r.admin.Exec(r.ctx, `UPDATE kaname.access_bindings SET expires_at=clock_timestamp()+interval '5 seconds' WHERE id=$1`, string(binding))
 		require.NoError(t, err)
 	}
-	full, _ := fullContractActivate(t, r)
-	factory, err := kanamepg.NewServiceAccountStateWriters(r.ctx, full, r.bundle)
-	require.NoError(t, err)
-	return saStateWorld{r, full, factory, sa, actor, outsider, binding, self.ID, operations.NewRepo(r.runtime, "kaname")}
+	return saStateWorld{
+		r: r, sa: sa, actor: actor, outsider: outsider, binding: binding,
+		selfBinding: restoredBinding, ops: operations.NewRepo(r.runtime, "kaname"), clusterAdmin: admin,
+	}
 }
+
+func (w *saStateWorld) activate(t *testing.T) {
+	t.Helper()
+	full, _ := fullContractActivate(t, w.r)
+	factory, err := kanamepg.NewServiceAccountStateWriters(w.r.ctx, full, w.r.bundle)
+	require.NoError(t, err)
+	w.full, w.factory = full, factory
+}
+
+func seedServiceAccountStateCarrier(t *testing.T, r protocolRig, sa domain.ServiceAccount, editorBinding domain.AccessBindingID, carrierType domain.SubjectType) domain.AccessBindingID {
+	t.Helper()
+	var role domain.RoleID
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT role_id FROM kaname.access_bindings WHERE id=$1`, string(editorBinding)).Scan(&role))
+	holderID := domain.SubjectID(sa.ID)
+	if carrierType == domain.SubjectTypeGroup {
+		holderID = domain.SubjectID(seedGroup(t, r.ctx, lifecycleOwner(r), domain.AccountID(r.a), "state-service-account-holders").ID)
+	}
+	seed, err := lifecycleOwner(r).Writer(r.ctx)
+	require.NoError(t, err)
+	defer func() { _ = seed.Rollback(context.WithoutCancel(r.ctx)) }()
+	if carrierType == domain.SubjectTypeGroup {
+		require.NoError(t, seed.GroupsW().AddMember(r.ctx, domain.GroupMember{
+			GroupID: domain.GroupID(holderID), MemberType: domain.SubjectTypeServiceAccount, MemberID: domain.SubjectID(sa.ID),
+		}))
+		tuple := groupMemberFGATuple(string(domain.SubjectTypeServiceAccount), string(sa.ID), string(holderID))
+		require.NoError(t, seed.EmitFGARelationWrite(r.ctx, []service.RelationTuple{tuple}))
+	}
+	binding, err := bindingset.Insert(r.ctx, seed.AccessBindingsW(), domain.AccessBinding{
+		ID: domain.AccessBindingID(ids.NewID("acb")), RoleID: role, SubjectType: carrierType,
+		SubjectID: holderID, ResourceType: "account", ResourceID: r.a, Scope: domain.ScopeAccount,
+		Status: domain.AccessBindingStatusActive,
+	})
+	require.NoError(t, err)
+	require.NoError(t, seed.Commit(r.ctx))
+	return binding.ID
+}
+
 func (w saStateWorld) actorSubject() domain.Subject {
 	return domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.actor)}
 }
@@ -135,6 +222,80 @@ func TestFullServiceAccountStateActualEnableDisableNoopAuditAndDenied(t *testing
 	require.Equal(t, before, saStateSnapshot(t, w))
 }
 
+func TestFullServiceAccountEnableRequiresAuthorityForDirectClusterGrant(t *testing.T) {
+	w := saStateFixtureWithDirectClusterGrant(t, false, true)
+
+	disable, err := w.execute(declarerCtx(w.r.ctx, w.actor), false)
+	require.NoError(t, err)
+	require.Nil(t, awaitOperation(t, w.r.ctx, w.ops, disable.ID).Error)
+	require.False(t, saStateEnabled(t, w))
+	before := saStateSnapshot(t, w)
+
+	enable, err := w.execute(declarerCtx(w.r.ctx, w.actor), true)
+	require.NoError(t, err)
+	denied := awaitOperation(t, w.r.ctx, w.ops, enable.ID)
+	require.NotNil(t, denied.Error)
+	require.EqualValues(t, 7, denied.Error.Code)
+	require.Equal(t, before, saStateSnapshot(t, w), "absence of Grant must leave row, cutoff and outputs untouched")
+
+	enable, err = w.execute(declarerCtx(w.r.ctx, w.clusterAdmin), true)
+	require.NoError(t, err)
+	require.Nil(t, awaitOperation(t, w.r.ctx, w.ops, enable.ID).Error)
+	require.True(t, saStateEnabled(t, w))
+
+	// Enable on an already enabled service account restores no authority.
+	enable, err = w.execute(declarerCtx(w.r.ctx, w.actor), true)
+	require.NoError(t, err)
+	require.Nil(t, awaitOperation(t, w.r.ctx, w.ops, enable.ID).Error)
+	require.True(t, saStateEnabled(t, w))
+}
+
+func TestFullServiceAccountEnableRequiresGrantForHeldBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		holder domain.SubjectType
+	}{
+		{"direct", domain.SubjectTypeServiceAccount},
+		{"group", domain.SubjectTypeGroup},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := saStateFixtureWithCarrier(t, false, false, true, tc.holder)
+			var holderType, status string
+			require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT subject_type,status FROM ONLY kaname.access_bindings WHERE id=$1`,
+				string(w.selfBinding)).Scan(&holderType, &status))
+			require.Equal(t, string(tc.holder), holderType)
+			require.Equal(t, string(domain.AccessBindingStatusActive), status)
+			var directClusterGrant bool
+			require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT EXISTS(
+				SELECT FROM ONLY kaname.cluster_admin_grants WHERE subject_type='service_account' AND subject_id=$1)`, string(w.sa.ID)).Scan(&directClusterGrant))
+			require.False(t, directClusterGrant)
+
+			editor := declarerCtx(w.r.ctx, w.actor)
+			disable, err := w.execute(editor, false)
+			require.NoError(t, err)
+			require.Nil(t, awaitOperation(t, w.r.ctx, w.ops, disable.ID).Error)
+			require.False(t, saStateEnabled(t, w))
+			before := saStateSnapshot(t, w)
+
+			enable, err := w.execute(editor, true)
+			require.NoError(t, err)
+			denied := awaitOperation(t, w.r.ctx, w.ops, enable.ID)
+			require.NotNil(t, denied.Error)
+			require.EqualValues(t, 7, denied.Error.Code)
+			require.Equal(t, before, saStateSnapshot(t, w), "denied restoration preserves state, cutoff and outputs")
+
+			enable, err = w.execute(declarerCtx(w.r.ctx, w.clusterAdmin), true)
+			require.NoError(t, err)
+			require.Nil(t, awaitOperation(t, w.r.ctx, w.ops, enable.ID).Error)
+			require.True(t, saStateEnabled(t, w))
+
+			noOp, err := w.execute(editor, true)
+			require.NoError(t, err)
+			require.Nil(t, awaitOperation(t, w.r.ctx, w.ops, noOp.ID).Error)
+		})
+	}
+}
+
 func TestFullServiceAccountStateExpiryAfterRealRowAndCutoffWaits(t *testing.T) {
 	for _, kind := range []string{"sa-row", "missing-cutoff", "existing-cutoff"} {
 		for _, enabled := range []bool{false, true} {
@@ -197,7 +358,35 @@ func TestFullServiceAccountStateExpiryAfterRealRowAndCutoffWaits(t *testing.T) {
 }
 
 func TestFullServiceAccountStateActorIsTargetAndRevokedSource(t *testing.T) {
-	w := saStateFixture(t, false)
+	w := saStateFixtureWithCarrier(t, false, false, true, domain.SubjectTypeServiceAccount)
+	r := w.r
+	r.repo = w.full
+	plans, err := authzmodel.New(r.bundle.ModelSource())
+	require.NoError(t, err)
+	checker := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
+	revoke := bindingapp.NewRevokeAccessBindingUseCase(w.full, w.ops).
+		WithRelationStore(checker, slog.Default()).WithBindingWithdrawal(withdrawalParticipant(t, r, nil))
+	withdraw := func(id domain.AccessBindingID, subject domain.Subject) {
+		t.Helper()
+		ref := domain.FGASubjectRef(string(subject.Type), string(subject.ID))
+		assertSource := func(wantFact bool) {
+			t.Helper()
+			var ledger, fact bool
+			require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT
+ EXISTS(SELECT FROM ONLY kaname.access_binding_emitted_tuples WHERE binding_id=$1 AND fga_user=$3
+     AND object='iam_service_account:'||$2 AND relation='editor'),
+ EXISTS(SELECT FROM ONLY kaname.relation_fact WHERE object_type='iam_service_account' AND object_id=$2
+     AND subject=$3 AND relation='editor')`, id, w.sa.ID, ref).Scan(&ledger, &fact))
+			require.True(t, ledger, "the binding retains its editor emission history")
+			require.Equal(t, wantFact, fact, "withdrawal must fold away the persisted fact")
+		}
+		assertSource(true)
+		op, err := revoke.Execute(declarerCtx(r.ctx, w.clusterAdmin), id)
+		require.NoError(t, err)
+		require.Nil(t, awaitOperation(t, r.ctx, w.ops, op.ID).Error)
+		require.Equal(t, domain.AccessBindingStatusRevoked, bindingRow(t, r, id).Status)
+		assertSource(false)
+	}
 	// Прямой UC тест подставляет typed principal и не проходит authentication.
 	// Здесь проверяются native v_update и отзыв источника; запрет аутентификации
 	// отключённого SA проверяет отдельная authentication полоса, не этот тест.
@@ -209,16 +398,7 @@ func TestFullServiceAccountStateActorIsTargetAndRevokedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, w.r.ctx, w.ops, op.ID).Error)
 	require.False(t, saStateEnabled(t, w), "OLD разрешает субъекту отключить самого себя")
-	// Отзываем точно self binding настоящим full participant и коммитим до
-	// отрицательного вопроса; enabled сам по себе не удаляет выдачу v_update.
-	selfIntent := w.r.intent(w.r.a)
-	selfIntent.Kind = kaname.AuthorityBinding
-	selfRevoke, err := w.full.ParticipantAuthorityWriter(w.r.ctx, selfIntent)
-	require.NoError(t, err)
-	lifecycleWriterCleanup(t, selfRevoke)
-	_, err = selfRevoke.AccessBindingsW().RevokeGuarded(w.r.ctx, w.selfBinding, domain.UserID(w.actor))
-	require.NoError(t, err)
-	require.NoError(t, selfRevoke.Commit(w.r.ctx))
+	withdraw(w.selfBinding, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(w.sa.ID)})
 	before := saStateSnapshot(t, w)
 	op, err = w.execute(self, true)
 	require.NoError(t, err)
@@ -229,18 +409,11 @@ func TestFullServiceAccountStateActorIsTargetAndRevokedSource(t *testing.T) {
 	op, err = w.execute(declarerCtx(w.r.ctx, w.actor), true)
 	require.NoError(t, err)
 	require.Nil(t, awaitOperation(t, w.r.ctx, w.ops, op.ID).Error)
+	require.True(t, saStateEnabled(t, w))
 	var selfAudits int
 	require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.audit_outbox WHERE event_payload->>'actor'=$1 AND event_payload->>'resource_id'=$1`, string(w.sa.ID)).Scan(&selfAudits))
 	require.Equal(t, 2, selfAudits, "typed principal проходит через operations.Run и audit")
-	// Реальная committed смена источника, не подмена checker отрицательным stub.
-	intent := w.r.intent(w.r.a)
-	intent.Kind = kaname.AuthorityBinding
-	revoke, err := w.full.ParticipantAuthorityWriter(w.r.ctx, intent)
-	require.NoError(t, err)
-	lifecycleWriterCleanup(t, revoke)
-	_, err = revoke.AccessBindingsW().RevokeGuarded(w.r.ctx, w.binding, domain.UserID(w.actor))
-	require.NoError(t, err)
-	require.NoError(t, revoke.Commit(w.r.ctx))
+	withdraw(w.binding, w.actorSubject())
 	before = saStateSnapshot(t, w)
 	op, err = w.execute(declarerCtx(w.r.ctx, w.actor), false)
 	require.NoError(t, err)
@@ -407,11 +580,11 @@ func TestFullServiceAccountStateReadinessPinsSharedCutoffGuard(t *testing.T) {
 }
 
 // Goose исполняет настоящую latest migration; предыдущая версия берётся из FS.
-func saStateMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
+func saStateMigrationDB(t *testing.T, r *protocolRig) (*sql.DB, int64, int64) {
 	t.Helper()
 	entries, err := fs.ReadDir(migrations.FS, ".")
 	require.NoError(t, err)
-	var own, previous, latest int64
+	var own, previous int64
 	var versions []int64
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".sql") {
@@ -422,16 +595,12 @@ func saStateMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
 		n, e := strconv.ParseInt(head, 10, 64)
 		require.NoError(t, e)
 		versions = append(versions, n)
-		if n > latest {
-			latest = n
-		}
 		if strings.HasSuffix(entry.Name(), "_service_account_state_prepares_all_cutoff_waits.sql") {
 			require.Zero(t, own)
 			own = n
 		}
 	}
 	require.NotZero(t, own)
-	require.GreaterOrEqual(t, latest, own)
 	for _, n := range versions {
 		if n < own && n > previous {
 			previous = n
@@ -442,20 +611,30 @@ func saStateMigrationDB(t *testing.T, r protocolRig) (*sql.DB, int64, int64) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	goose.SetBaseFS(migrations.FS)
 	require.NoError(t, goose.SetDialect("postgres"))
-	// Новые append снимаются только в nonfull GIVEN; cleanup возвращает всю цепь.
-	require.NoError(t, goose.DownTo(db, ".", own))
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", latest)) })
-	version, err := goose.GetDBVersion(db)
+	// Проверяемая версия остаётся в отдельной БД до её удаления фикстурой.
+	setup, stopSetup := context.WithTimeout(t.Context(), 90*time.Second)
+	defer stopSetup()
+	require.NoError(t, goose.DownToContext(setup, db, ".", own))
+	version, err := goose.GetDBVersionContext(setup, db)
 	require.NoError(t, err)
 	require.Equal(t, own, version)
+
+	// Подготовка исторической версии не расходует время самих проверок.
+	assertions, stopAssertions := context.WithTimeout(t.Context(), 30*time.Second)
+	r.ctx = assertions
+	t.Cleanup(stopAssertions)
 	return db, own, previous
 }
 func TestServiceAccountStateMigrationGooseDownUpRestoresExact24(t *testing.T) {
 	r, _ := writerProtocolRigBeforePreparation(t)
-	db, own, previous := saStateMigrationDB(t, r)
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", own)) })
-	require.NoError(t, goose.Down(db, "."))
-	version, err := goose.GetDBVersion(db)
+	db, own, previous := saStateMigrationDB(t, &r)
+	t.Cleanup(func() {
+		restore, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
+		require.NoError(t, goose.UpToContext(restore, db, ".", own))
+	})
+	require.NoError(t, goose.DownContext(r.ctx, db, "."))
+	version, err := goose.GetDBVersionContext(r.ctx, db)
 	require.NoError(t, err)
 	require.Equal(t, previous, version)
 	var readiness, grant string
@@ -471,28 +650,34 @@ func TestServiceAccountStateMigrationGooseDownUpRestoresExact24(t *testing.T) {
 	require.Equal(t, "4b5037c020ac6314ccb6e335658c8ec82ec21829a8e0c4b1d5806b6a2c355eb7", grant)
 	require.True(t, absent)
 	require.True(t, ready)
-	require.NoError(t, goose.UpTo(db, ".", own))
+	require.NoError(t, goose.UpToContext(r.ctx, db, ".", own))
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_full_contract_storage_v3()`).Scan(&ready))
 	require.True(t, ready)
 	var public, private bool
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,'kaname.authority_sa_state_preflight_v3(text,boolean,text)','EXECUTE'),has_function_privilege(current_user,'kaname._authority_minted_cutoff_key_v3(text)','EXECUTE')`).Scan(&public, &private))
 	require.True(t, public)
 	require.False(t, private)
+	currentCatalogID := r.bundle.Identity().CatalogID
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
+	require.NotEqual(t, currentCatalogID, r.bundle.Identity().CatalogID)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
 }
 func TestServiceAccountStateMigrationGooseDownRefusesFullWithoutChanges(t *testing.T) {
 	r, _ := writerProtocolRigBeforePreparation(t)
-	db, own, _ := saStateMigrationDB(t, r)
+	db, own, _ := saStateMigrationDB(t, &r)
+	currentCatalogID := r.bundle.Identity().CatalogID
+	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
+	require.NotEqual(t, currentCatalogID, r.bundle.Identity().CatalogID)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	before := rolePrelockMigrationSnapshot(t, r)
-	err := goose.Down(db, ".")
+	err := goose.DownContext(r.ctx, db, ".")
 	var pe *pgconn.PgError
 	require.ErrorAs(t, err, &pe)
 	require.Equal(t, "P1036", pe.Code)
-	version, err := goose.GetDBVersion(db)
+	version, err := goose.GetDBVersionContext(r.ctx, db)
 	require.NoError(t, err)
 	require.Equal(t, own, version)
 	require.Equal(t, before, rolePrelockMigrationSnapshot(t, r))

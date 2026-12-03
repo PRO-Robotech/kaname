@@ -94,6 +94,8 @@
 //     по идентификатору, и `ALTER FUNCTION … RENAME` привязки не меняет —
 //     разбор этого не прослеживает; триггер, снятый позже (`DROP TRIGGER`),
 //     привязку не отзывает — лишняя находка, не пропуск.
+//     У триггера свежести меток на строках людей отдельно проверяется
+//     единственное подтверждённое объявление его подпрограммы в ходе Up.
 //  2. Подпрограмма, которую миграция ЗОВЁТ, судится там, где объявлено её тело;
 //     тело, объявленное вне корпуса, не видно (у подпрограммы триггера над
 //     строками людей это не молчание, а «не решается» — выше).
@@ -115,6 +117,8 @@ package check
 import (
 	"fmt"
 	"strings"
+
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 // peoplePLpgSQL — язык тел, которые разбор читает как PL/pgSQL.
@@ -227,6 +231,10 @@ type peopleScan struct {
 	assigns  []peoplePendingAssign
 	triggers []peoplePendingTrigger
 	declared map[string]bool
+
+	freshnessCreates   int
+	freshnessInstallAt int
+	freshnessUpEnd     int
 }
 
 // collect — итог разбора одного текста: места с координатой и перепись.
@@ -257,6 +265,10 @@ func (sc *peopleScan) collect(p *peopleText, half *PeopleAddressHalf, rel string
 	}
 	for _, name := range p.declared {
 		sc.declared[name] = true
+	}
+	if migration {
+		// Only definitions in migrations can compete with the staged Up body.
+		sc.freshnessCreates += len(p.freshnessCreates)
 	}
 	half.add(p)
 }
@@ -299,6 +311,15 @@ func (sc *peopleScan) resolveRowAssignments() {
 		sc.sites = append(sc.sites, s)
 	}
 	for _, tr := range sc.triggers {
+		if tr.table == tablePeople && tr.function == peopleFreshnessFunction &&
+			tr.label == peopleFreshnessRoutine && !sc.hasPeopleFreshnessProof(tr) {
+			s := tr.site
+			s.kind = siteUndecided
+			s.why = fmt.Sprintf("триггер над строками людей зовёт %s, а единственное подтверждённое объявление "+
+				"его тела в прямом ходе сводной миграции до триггера не установлено", tr.label)
+			sc.sites = append(sc.sites, s)
+			continue
+		}
 		if sc.declared[tr.function] || tr.table != tablePeople && tr.table != tableHole {
 			continue
 		}
@@ -314,6 +335,11 @@ func (sc *peopleScan) resolveRowAssignments() {
 	}
 }
 
+func (sc *peopleScan) hasPeopleFreshnessProof(tr peoplePendingTrigger) bool {
+	return sc.freshnessCreates == 1 && sc.freshnessInstallAt > 0 && tr.site.rel == peopleFreshnessMigration &&
+		tr.at > sc.freshnessInstallAt && tr.at < sc.freshnessUpEnd
+}
+
 // scanPeopleMigration — текст миграции: один текст SQL, место — строка файла.
 func scanPeopleMigration(rel, src string, half *PeopleAddressHalf, sc *peopleScan) {
 	half.Texts++
@@ -321,14 +347,37 @@ func scanPeopleMigration(rel, src string, half *PeopleAddressHalf, sc *peopleSca
 	// Звено — осколок, который приставляют во время исполнения; файл миграции
 	// осколком не бывает. Вложенные строки (динамический SQL) звеньями судятся.
 	p.noPieces = true
-	judgePeopleText(src, 0, p)
-	sc.collect(p, half, rel, true, func(at int) (int, string) {
+	toks := sqlTokens(src)
+	judgePeopleTokens(toks, 0, p)
+	locate := func(at int) (int, string) {
 		if at > len(src) {
 			at = len(src)
 		}
 		line := 1 + strings.Count(src[:at], "\n")
 		return line, fmt.Sprintf("%s:%d (миграция)", rel, line)
-	})
+	}
+	sc.collect(p, half, rel, true, locate)
+	if rel != peopleFreshnessMigration {
+		return
+	}
+	at, definition, ok := installedPeopleFreshness(src, toks)
+	if !ok {
+		return
+	}
+	recovered := newPeopleText(peopleMigrationSubject)
+	judgeNestedPeopleText(sqlTok{at: at, readings: []string{definition}}, 1, recovered, peopleRoutine{})
+	// The generated CREATE header represents the original template. Any
+	// further definitions discovered inside its body remain candidates.
+	if len(recovered.freshnessCreates) > 0 {
+		recovered.freshnessCreates = recovered.freshnessCreates[1:]
+		template := at + len(peopleFreshnessExecute)
+		if len(p.freshnessCreates) == 1 && p.freshnessCreates[0] == template &&
+			len(recovered.declared) > 0 && recovered.declared[0] == peopleFreshnessFunction {
+			sc.freshnessInstallAt = at
+			sc.freshnessUpEnd = len(migrations.MigrationUpText(src))
+		}
+	}
+	sc.collect(recovered, half, rel, true, locate)
 }
 
 // isWordAt — в k стоит слово word без кавычек.
@@ -362,6 +411,10 @@ func (p *peopleText) judgeCreateAt(toks []sqlTok, dep []int, i int, bodies map[i
 		routine, k, ok := readRoutineName(toks, j+1)
 		if !ok {
 			return
+		}
+		if routine.name == peopleFreshnessFunction &&
+			(routine.label == peopleFreshnessFunction || routine.label == peopleFreshnessRoutine) {
+			p.freshnessCreates = append(p.freshnessCreates, toks[i].at)
 		}
 		body := -1
 		for ; k < len(toks) && dep[k] >= d && (dep[k] != d || !isOp(toks[k], ';')); k++ {

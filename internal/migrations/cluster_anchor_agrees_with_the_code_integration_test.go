@@ -44,8 +44,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/PRO-Robotech/corelib/pgtest"
-
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
@@ -64,8 +62,7 @@ func TestClusterAnchor_SchemaEndsOnTheDeclaredAnchor(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	var anchor string
 	require.NoError(t, db.QueryRow(`SELECT kaname.cluster_anchor()`).Scan(&anchor))
@@ -104,8 +101,7 @@ func TestClusterAnchor_NoResidueOfTheRetiredSpelling(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	live, lookedLive := anchorResidue(t, db, domain.ClusterSingletonID)
 	require.Positive(t, lookedLive, "перепись осмотрела ноль мест — её молчание ничего не значит")

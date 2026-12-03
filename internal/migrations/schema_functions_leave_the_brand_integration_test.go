@@ -148,8 +148,7 @@ func TestSchemaFunctions_CarryNoForeignBrandAfterTheChain(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	names := schemaFunctionNames(t, db)
 	census, findings := supplyhygiene.JudgeSchemaFunctionNames(names, schemaFunctionsDecidedToStay)
@@ -176,8 +175,7 @@ func TestSchemaFunctions_DependentsFollowTheRenamedFunction(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	for _, tr := range schemaFunctionTransitions {
 		deps := dependentsOf(t, db, tr.declared)
@@ -205,8 +203,7 @@ func TestSchemaFunctions_RenamedFunctionsStillDecide(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	// Проверка меток по-прежнему ОТВЕРГАЕТ — и по-прежнему принимает; одностороннее
 	// утверждение зеленело бы на функции, отвергающей всё.

@@ -44,13 +44,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
+	"github.com/PRO-Robotech/kaname/internal/grantcapability"
 )
 
 // edgeObjectTypeDictionaryConstraint — ограничение, которым держится граница.
 const edgeObjectTypeDictionaryConstraint = "resource_parent_edge_object_type_model_dictionary"
 
 // TestIntegration_BuildTypeDictionaryAgreesWithTheSeededCatalog — согласие двух
-// переводов на ЖИВЫХ строках посеянного каталога.
+// переводов на живых типах ресурсов посеянного каталога.
 //
 // Перепись печатается ВСЕГДА и до всякого вердикта: без неё «ноль расхождений»
 // неотличимо от «ноль прочитанного».
@@ -58,7 +59,7 @@ func TestIntegration_BuildTypeDictionaryAgreesWithTheSeededCatalog(t *testing.T)
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	rows, err := db.Query(`
 		SELECT dotted, object_type, live
@@ -81,7 +82,7 @@ func TestIntegration_BuildTypeDictionaryAgreesWithTheSeededCatalog(t *testing.T)
 	require.NoError(t, rows.Err())
 
 	var total, live, agree int
-	var retiredDivergent []string
+	var retiredDivergent, authorityCoordinates []string
 	for _, e := range catalog {
 		total++
 		got := authzmap.ModelTypeName(e.dotted)
@@ -89,6 +90,12 @@ func TestIntegration_BuildTypeDictionaryAgreesWithTheSeededCatalog(t *testing.T)
 			if got != e.objectType {
 				retiredDivergent = append(retiredDivergent, e.dotted)
 			}
+			continue
+		}
+		// Управляющие координаты присутствуют в каталоге для выдачи полномочий.
+		// У них нет экземпляров, попадающих в зеркало ресурсов.
+		if grantcapability.IsInternalObjectType(e.objectType) {
+			authorityCoordinates = append(authorityCoordinates, e.dotted)
 			continue
 		}
 		live++
@@ -115,9 +122,10 @@ func TestIntegration_BuildTypeDictionaryAgreesWithTheSeededCatalog(t *testing.T)
 		"живых строк каталога НОЛЬ при %d прочитанных: посевщик не смог бы посеять "+
 			"ни одного объекта, и согласие двух словарей здесь вакуумно", total)
 
-	t.Logf("перепись: строк каталога %d · живых %d · совпало на живых %d · "+
+	t.Logf("перепись: строк каталога %d · живых типов ресурсов %d · совпало %d · "+
+		"управляющих координат %d %v · "+
 		"разошлось на СНЯТЫХ %d %v",
-		total, live, agree, len(retiredDivergent), retiredDivergent)
+		total, live, agree, len(authorityCoordinates), authorityCoordinates, len(retiredDivergent), retiredDivergent)
 	t.Logf("расхождение на снятой строке находкой НЕ является: вставка зеркала " +
 		"обусловлена живой строкой каталога (scalegrid/seed.go, CTE live_type), " +
 		"поэтому до снятых типов посевщик не доходит by construction")
@@ -153,7 +161,7 @@ func TestIntegration_UnknownDottedTypeIsRefusedByTheSchemaNotMeasuredQuietly(t *
 	}
 
 	t.Run("тип С ТОЧКОЙ отвергается ограничением по имени", func(t *testing.T) {
-		db := freshIamSchema(t)
+		db := openMigratedIAM(t)
 
 		err := insertEdge(t, db, runtimeDotted)
 		require.Error(t, err,
@@ -168,7 +176,7 @@ func TestIntegration_UnknownDottedTypeIsRefusedByTheSchemaNotMeasuredQuietly(t *
 	})
 
 	t.Run("ЗАКОННЫЙ БЛИЗНЕЦ: то же ребро без точки — проходит", func(t *testing.T) {
-		db := freshIamSchema(t)
+		db := openMigratedIAM(t)
 
 		require.NoError(t, insertEdge(t, db, "probe1995_thing"),
 			"имя словаря модели обязано проходить: без этой половины отрицание выше "+

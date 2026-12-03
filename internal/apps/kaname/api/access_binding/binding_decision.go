@@ -12,7 +12,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
-	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -33,10 +32,54 @@ func (u *UpdateAccessBindingUseCase) WithBindingDecisions(p kaname.BindingDecisi
 // WithBindingDecisions подключает оба уже созданных use-case; режим выбирает
 // композиционный корень отдельно от ordinary participant и только явно.
 func (h *Handler) WithBindingDecisions(p kaname.BindingDecisionRunner) *Handler {
-	h.create.WithBindingDecisions(p)
+	h.WithBindingCreateDecisions(p)
 	h.update.WithBindingDecisions(p)
 	return h
 }
+
+// WithBindingCreateDecisions installs the signed Create path for Gen1.
+func (h *Handler) WithBindingCreateDecisions(p kaname.BindingDecisionRunner) {
+	h.create.WithBindingDecisions(p)
+}
+
+func (h *Handler) WithEnrolledBindingMetadata(writer EnrolledBindingMetadata) {
+	h.update.WithEnrolledBindingMetadata(writer)
+}
+
+// ProtectedBindingCreation is the closed signed command provided by the Gen1 seat.
+type ProtectedBindingCreation interface {
+	CheckProtectedBindingCreation(context.Context, domain.Subject, domain.AccessBinding,
+		func(domain.AccessBinding, domain.Role) []ab.RelationTuple) error
+	CreateProtectedBinding(context.Context, domain.Subject, domain.AccessBinding,
+		func(domain.AccessBinding, domain.Role) []ab.RelationTuple,
+		func(context.Context, kaname.Reader, domain.Role, domain.AccessBinding) error) (domain.AccessBinding, domain.Role, error)
+}
+
+func (u *CreateAccessBindingUseCase) WithEnrolledBindingCreation(writer ProtectedBindingCreation) *CreateAccessBindingUseCase {
+	u.enrolled = writer
+	return u
+}
+
+func (h *Handler) WithEnrolledBindingCreation(writer ProtectedBindingCreation) {
+	h.create.WithEnrolledBindingCreation(writer)
+}
+
+func (u *CreateAccessBindingUseCase) doEnrolledCreate(ctx context.Context, b domain.AccessBinding) (*anypb.Any, error) {
+	actor, err := bindingDecisionActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	created, role, err := u.enrolled.CreateProtectedBinding(ctx, actor, b, buildSubjectsDecisionTuples,
+		func(ctx context.Context, r kaname.Reader, role domain.Role, binding domain.AccessBinding) error {
+			return u.validateStructuralGatesIn(ctx, r, role, binding)
+		})
+	if err != nil {
+		return nil, bindingDecisionError(err)
+	}
+	u.afterCreatedBinding(ctx, created, role)
+	return marshalAB(created)
+}
+
 func bindingDecisionActor(ctx context.Context) (domain.Subject, error) {
 	s, ok := authzguard.PrincipalSubject(ctx)
 	if !ok {
@@ -48,14 +91,23 @@ func bindingDecisionActor(ctx context.Context) (domain.Subject, error) {
 	}
 	return domain.Subject{Type: domain.SubjectType(typ), ID: domain.SubjectID(id)}, nil
 }
-func proposedBinding(b domain.AccessBinding, r domain.Role) granteffect.Binding {
-	return granteffect.Binding{SourceID: string(b.ID), Role: r, Scope: domain.ScopeAnchor{Type: string(b.ResourceType), ID: b.ResourceID}, Target: b.Target, Subjects: b.Subjects, CapabilityVersion: 1}
-}
+
+// bindingCreateWriteConflict asks the worker to retry without carrying backend
+// text. The sanitized public status is retained in case the budget is exhausted.
+type bindingCreateWriteConflict struct{ public error }
+
+func (e bindingCreateWriteConflict) Error() string        { return "access binding write conflict" }
+func (e bindingCreateWriteConflict) Is(target error) bool { return target == iamerr.ErrAborted }
+
 func bindingDecisionError(err error) error {
 	// Отказ не раскрывает путь решения: публичный контракт одинаков для
 	// отсутствующего источника и недостаточной authority (приёмка kaname#1034).
 	if errors.Is(err, iamerr.ErrNotFound) || errors.Is(err, iamerr.ErrPermissionDenied) || isPermissionDenied(err) {
 		return authzguard.PermissionDenied()
+	}
+	var conflict bindingCreateWriteConflict
+	if errors.As(err, &conflict) {
+		return conflict.public
 	}
 	return shared.MapRepoErr(err)
 }
@@ -69,13 +121,13 @@ func (u *CreateAccessBindingUseCase) checkBindingDecision(ctx context.Context, b
 		return "", authzguard.PermissionDenied()
 	}
 	err = checker.RunBindingAuthorizationDecision(ctx, actor, b, true, false, buildSubjectsDecisionTuples, func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, r domain.Role) error {
-		return grantpolicy.RequireBinding(ctx, w, actor, proposedBinding(current, r))
+		return createGrantPolicy.Direct.Admission.Require(ctx, w, actor, current, r)
 	})
 	if err == nil {
 		return "", nil
 	}
 	// Только отказ в праве; ошибка backend/admission/budget не превращается в D5.
-	if !errors.Is(err, iamerr.ErrPermissionDenied) && !isPermissionDenied(err) {
+	if len(b.AccessLabels) != 0 || (!errors.Is(err, iamerr.ErrPermissionDenied) && !isPermissionDenied(err)) {
 		return "", bindingDecisionError(err)
 	}
 	runner, ok := u.decisions.(kaname.BindingAuthorizationDecisionRunner)
@@ -84,7 +136,7 @@ func (u *CreateAccessBindingUseCase) checkBindingDecision(ctx context.Context, b
 	}
 	var captured domain.GrantDelegationID
 	err = runner.RunBindingAuthorizationDecision(ctx, actor, b, true, true, buildSubjectsDecisionTuples, func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, r domain.Role) error {
-		if err := requireDelegatedBindingDecision(ctx, w, actor, current, r); err != nil {
+		if err := createGrantPolicy.Delegated.Admission.Require(ctx, w, actor, current, r); err != nil {
 			return err
 		}
 		captured = current.DelegationID
@@ -110,14 +162,14 @@ func (u *CreateAccessBindingUseCase) doCreateDecision(ctx context.Context, b dom
 			if current.DelegationID != b.DelegationID || u.delegated == nil {
 				return authzguard.PermissionDenied()
 			}
-			if err := requireDelegatedBindingDecision(ctx, w, actor, current, r); err != nil {
+			if err := createGrantPolicy.Delegated.Write.Require(ctx, w, actor, current, r); err != nil {
 				return err
 			}
 		} else {
 			if current.DelegationID != "" {
 				return authzguard.PermissionDenied()
 			}
-			if err := grantpolicy.RequireBinding(ctx, w, actor, proposedBinding(current, r)); err != nil {
+			if err := createGrantPolicy.Direct.Write.Require(ctx, w, actor, current, r); err != nil {
 				return err
 			}
 		}
@@ -161,24 +213,22 @@ func (u *UpdateAccessBindingUseCase) checkUpdateDecision(ctx context.Context, b 
 	})
 	return bindingDecisionError(err)
 }
-func (u *UpdateAccessBindingUseCase) updateDecision(ctx context.Context, id domain.AccessBindingID, applyDP, deletionProtection, labelsChanged bool, labels domain.Labels) (domain.AccessBinding, error) {
+func (u *UpdateAccessBindingUseCase) updateDecision(ctx context.Context, request kaname.BindingMetadataDecision) (bindingMetadataUpdate, error) {
 	actor, err := bindingDecisionActor(ctx)
 	if err != nil {
-		return domain.AccessBinding{}, err
+		return bindingMetadataUpdate{}, err
 	}
-	var updated domain.AccessBinding
+	var updated bindingMetadataUpdate
 	runner, ok := u.decisions.(kaname.BindingMetadataDecisionRunner)
 	if !ok {
-		return domain.AccessBinding{}, authzguard.PermissionDenied()
+		return bindingMetadataUpdate{}, authzguard.PermissionDenied()
 	}
-	request := kaname.BindingMetadataDecision{ID: id, ApplyDeletionProtection: applyDP,
-		DeletionProtection: deletionProtection, ApplyLabels: labelsChanged, Labels: labels}
 	err = runner.RunBindingMetadataDecision(ctx, actor, request, func(ctx context.Context, w kaname.SemanticAuthorityWriter, current domain.AccessBinding, _ domain.Role) error {
 		if err := grantpolicy.RequireScopeAdministration(ctx, w, actor, domain.ScopeAnchor{Type: string(current.ResourceType), ID: current.ResourceID}); err != nil {
 			return err
 		}
 		var err error
-		updated, err = u.writeBindingMetadata(ctx, w, id, applyDP, deletionProtection, labelsChanged, labels)
+		updated, err = u.writeBindingMetadata(ctx, w, current, request)
 		return err
 	})
 	return updated, bindingDecisionError(err)

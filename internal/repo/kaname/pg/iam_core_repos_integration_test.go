@@ -76,6 +76,11 @@ func mustBeginTx(t *testing.T, ctx context.Context, pool *pgxpool.Pool) pgx.Tx {
 // Возвращает (userID, accountID). Suffix должен быть длиной 1..10 chars.
 func kac127SeedUserAndAccount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suffix string) (string, string) {
 	t.Helper()
+	return kac127SeedUserAndAccountWithLabels(t, ctx, pool, suffix, domain.Labels{})
+}
+
+func kac127SeedUserAndAccountWithLabels(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suffix string, labels domain.Labels) (string, string) {
+	t.Helper()
 	uid := padOrTrim20("usr_kac127" + suffix)
 	accID := padOrTrim20("acc_kac127" + suffix)
 
@@ -83,9 +88,9 @@ func kac127SeedUserAndAccount(t *testing.T, ctx context.Context, pool *pgxpool.P
 	_, err := tx.Exec(ctx, "SET CONSTRAINTS ALL DEFERRED")
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx,
-		`INSERT INTO accounts (id, name, owner_user_id)
-		 VALUES ($1, $2, $3)`,
-		accID, "kac127-"+suffix, uid)
+		`INSERT INTO accounts (id, name, owner_user_id, labels)
+		 VALUES ($1, $2, $3, $4)`,
+		accID, "kac127-"+suffix, uid, labels)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx,
 		`INSERT INTO users (id, external_id, email, account_id, invite_status, email_verified_at)

@@ -6,6 +6,8 @@ package user
 // iface.go — re-export CQRS-типов под коротким именем (parity с account/iface.go).
 
 import (
+	"context"
+
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
@@ -14,3 +16,7 @@ type (
 	Reader = kanamerepo.Reader
 	Writer = kanamerepo.Writer
 )
+
+type primaryUserReader interface {
+	ReaderFromPrimary(context.Context) (Reader, error)
+}

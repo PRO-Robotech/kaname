@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/modelrender"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/platformtree"
 	"github.com/PRO-Robotech/kaname/internal/treeposture"
 )
@@ -66,9 +67,8 @@ func runCheck(t *testing.T, args ...string) (int, string) {
 	return code, string(out)
 }
 
-// syntheticTree — дерево с каноном из двух блоков модуля vpc и манифестами всех
-// шести модулей набора. vpcResources называет ресурсы, которые манифест vpc
-// объявляет.
+// syntheticTree содержит два блока модуля vpc, внутренние координаты выдачи
+// и манифесты шести модулей. vpcResources называет ресурсы манифеста vpc.
 func syntheticTree(t *testing.T, vpcResources ...string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -97,7 +97,7 @@ type vpc_subnet
     define viewer: [user, service_account, group#member] or editor
     define v_get: [user, service_account, group#member] or super_admin
 `
-	if err := os.WriteFile(filepath.Join(dir, "fga_model.fga"), []byte(canon), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "fga_model.fga"), canonWithNativeCapabilities(canon), 0o600); err != nil {
 		t.Fatalf("запись канона: %v", err)
 	}
 	for _, m := range []string{"iam", "vpc", "compute", "loadbalancer", "registry", "storage"} {
@@ -131,6 +131,15 @@ type vpc_subnet
 		t.Fatalf("дом манифестов соседей: %v", err)
 	}
 	return root
+}
+
+func canonWithNativeCapabilities(canon string) []byte {
+	dsl := []byte(canon)
+	for _, block := range modelrender.NativeGrantCapabilityBlocks() {
+		dsl = append(dsl, '\n')
+		dsl = append(dsl, block.Body...)
+	}
+	return dsl
 }
 
 // TestModelCanonCheckOnTheRealTreeComparesEveryOwnedBlock — дерево продукта:

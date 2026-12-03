@@ -207,7 +207,7 @@ func seedVerdictTenant(t *testing.T, ctx context.Context, pool *pgxpool.Pool) ve
 	tn := verdictTenant{
 		accountID: ids.NewID(domain.PrefixAccount),
 		userID:    ids.NewID(domain.PrefixUser),
-		projectID: "prj-dod1",
+		projectID: "prj-dod1------------",
 		granted:   "sva-dod1-granted",
 		bare:      "sva-dod1-bare",
 	}

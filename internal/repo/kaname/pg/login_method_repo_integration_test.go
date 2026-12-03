@@ -198,11 +198,11 @@ func TestLoginMethodRepo_MethodOfAMissingPersonIsFailedPrecondition(t *testing.T
 	repo := pg.NewLoginMethodRepo(pool)
 
 	_, err := repo.Create(context.Background(), domain.LoginMethod{
-		UserID: "usr0000000000000nobody", Kind: domain.LoginMethodPassword, Verifier: lmVerifier(t, "$2a$12$lmfk.ghost"), State: domain.LoginMethodStateActive,
+		UserID: "usr0000000000000nobo", Kind: domain.LoginMethodPassword, Verifier: lmVerifier(t, "$2a$12$lmfk.ghost"), State: domain.LoginMethodStateActive,
 	})
 	require.ErrorIs(t, err, iamerr.ErrFailedPrecondition)
 	require.ErrorIs(t, err, iamerr.ErrReferenceMissing)
-	require.Equal(t, "User usr0000000000000nobody not found", iamerr.StripSentinel(err))
+	require.Equal(t, "User usr0000000000000nobo not found", iamerr.StripSentinel(err))
 }
 
 // TestLoginMethodRepo_InvalidInputIsRefusedBeforeTheBase — тип судит вход, база
@@ -334,9 +334,9 @@ func TestLoginMethodRepo_VerificationLandsOnlyOnTheVerifiedValue(t *testing.T) {
 	require.True(t, at.Equal(gotAt), "момент подтверждения хранится тем, что записали: %v против %v", at, gotAt)
 
 	// Несуществующий человек — своя полоса.
-	err = repo.MarkEmailVerified(ctx, "usr0000000000000nobody", current, time.Now())
+	err = repo.MarkEmailVerified(ctx, "usr0000000000000nobo", current, time.Now())
 	require.ErrorIs(t, err, iamerr.ErrNotFound)
-	_, _, err = repo.EmailVerification(ctx, "usr0000000000000nobody")
+	_, _, err = repo.EmailVerification(ctx, "usr0000000000000nobo")
 	require.ErrorIs(t, err, iamerr.ErrNotFound)
 
 	// Нулевой момент — не «подтверждено в первом году», а отсутствие значения.

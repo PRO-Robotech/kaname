@@ -116,6 +116,11 @@ func bindingPairGoProofs(file *ast.File, info *types.Info, pairFields map[types.
 		return info.ObjectOf(id)
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
+		if fn, ok := n.(*ast.FuncDecl); ok {
+			for _, pos := range bindingPairProjectionCheck(fn, info, subjectT, field) {
+				out[pos] = BindingPairProjectionCheck
+			}
+		}
 		// Новая singleton выдача: обе projection fields и единственный член
 		// Subjects получены из того же typed Subject в том же struct literal.
 		if lit, ok := n.(*ast.CompositeLit); ok && types.Identical(info.TypeOf(lit), bindingT) {
@@ -263,6 +268,56 @@ func bindingPairGoProofs(file *ast.File, info *types.Info, pairFields map[types.
 		return true
 	})
 	return out
+}
+
+// The two fields can only contribute to the result of Contains on the same
+// binding's complete typed set. This shape has no alternate return or writes.
+func bindingPairProjectionCheck(fn *ast.FuncDecl, info *types.Info, subjectT types.Type,
+	field func(ast.Expr, string) (*types.Var, token.Pos),
+) []token.Pos {
+	if fn.Body == nil || len(fn.Body.List) != 1 {
+		return nil
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return nil
+	}
+	call, ok := ret.Results[0].(*ast.CallExpr)
+	if !ok || len(call.Args) != 2 || call.Ellipsis.IsValid() {
+		return nil
+	}
+	callee, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	method, ok := info.Uses[callee.Sel].(*types.Func)
+	if !ok || method.Name() != "Contains" || method.Pkg() == nil || method.Pkg().Path() != "slices" {
+		return nil
+	}
+	binding, _ := field(call.Args[0], "Subjects")
+	needle, ok := call.Args[1].(*ast.CompositeLit)
+	if binding == nil || !ok || !types.Identical(info.TypeOf(needle), subjectT) || len(needle.Elts) != 2 {
+		return nil
+	}
+	validKeys := map[string]string{"Type": "SubjectType", "ID": "SubjectID"}
+	positions := make([]token.Pos, 0, len(needle.Elts))
+	for _, element := range needle.Elts {
+		pair, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			return nil
+		}
+		key, ok := pair.Key.(*ast.Ident)
+		if !ok || validKeys[key.Name] == "" {
+			return nil
+		}
+		receiver, pos := field(pair.Value, validKeys[key.Name])
+		if receiver != binding || !pos.IsValid() {
+			return nil
+		}
+		delete(validKeys, key.Name)
+		positions = append(positions, pos)
+	}
+	return positions
 }
 
 func bindingPairOnlyErrorGuard(statement ast.Stmt, info *types.Info) bool {

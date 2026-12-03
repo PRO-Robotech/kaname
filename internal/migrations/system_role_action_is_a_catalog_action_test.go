@@ -24,12 +24,11 @@ package migrations_test
 //
 // # Формы записи названы, и незнакомая — НАХОДКА, а не молчание
 //
-// Распознаватель знает две формы присвоения (вставка строки роли и присвоение
-// массива прав правкой), и обе объявлены ниже. Форма, о которой он не знает, не
-// даёт ни красного, ни зелёного — она даёт МОЛЧАНИЕ, и предмет уходит из-под
-// наблюдения, ничего не нарушив (`testing.md` §«Гейт на класс» п. 7). Поэтому
-// оператор вставки либо правки, называющий таблицу ролей и столбец прав и НЕ
-// разобранный ни одной из двух форм, объявляется находкой прямо.
+// Распознаватель складывает вставку строки роли и присвоение массива прав
+// правкой. Два аттестованных FULL-писателя копируют удержанный образ строки
+// при вызове сервиса. Они входят в перепись операторов, а состояние посева
+// определяют миграционные присвоения. Остальные неразобранные формы записи
+// прав объявляются находками (`testing.md` §«Гейт на класс» п. 7).
 //
 // # Источник действий — та же встроенная копия каталога, которую грузит сервис
 //
@@ -38,6 +37,8 @@ package migrations_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"regexp"
 	"sort"
@@ -47,6 +48,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 // reRoleInsert — ПЕРВАЯ законная форма присвоения: вставка строки роли.
@@ -59,9 +61,45 @@ var reRoleInsert = regexp.MustCompile(
 var reRolePermsUpdate = regexp.MustCompile(
 	`(?is)^UPDATE\s+kaname\.roles\s+SET\s+permissions\s*=\s*'(\[.*?\])'\s*::\s*jsonb\s+WHERE\s+id\s*=\s*'([^']+)'$`)
 
-// reLineComment — построчный комментарий SQL. Снимается ОБЯЗАТЕЛЬНО: без этого
-// разбор считает собственное объяснение предмета за предмет.
-var reLineComment = regexp.MustCompile(`--.*`)
+// Отпечатки prosrc совпадают с предшественниками в 20261130130400. Оба тела
+// материализуют r из expected, привязанного к NEW в удержанном resource_journal,
+// и передают r.permissions без преобразования. Проверка тела целиком покрывает
+// происхождение expected и все присвоения до записи.
+var attestedRoleWriters = map[string]struct {
+	declaration *regexp.Regexp
+	digest      string
+}{
+	"20261130130200_role_full_initial_access_labels.sql": {
+		declaration: roleWriterDeclaration("insert"),
+		digest:      "bbb788d1dec1fd305e037b8708ac315f655e2836002bd5222b2485c7d9a8820e",
+	},
+	"20261130130300_role_access_labels_update.sql": {
+		declaration: roleWriterDeclaration("update"),
+		digest:      "d721b649ccc254991c1b63387cda43e90846e3a6284ebeb2c74954830829a102",
+	},
+}
+
+func roleWriterDeclaration(operation string) *regexp.Regexp {
+	return regexp.MustCompile(`(?ms)^CREATE FUNCTION kaname\._authority_role_own_label_full_` + operation +
+		`_v1\(p_program jsonb,p_budget jsonb\)\s+RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER` +
+		`\s+SET search_path=pg_catalog,pg_temp AS \$` + operation + `\$(.*?)\$` + operation + `\$;`)
+}
+
+func attestedRoleWriterBody(name, up string) (start, end int) {
+	writer, ok := attestedRoleWriters[name]
+	if !ok {
+		return 0, 0
+	}
+	match := writer.declaration.FindStringSubmatchIndex(up)
+	if match == nil {
+		return 0, 0
+	}
+	digest := sha256.Sum256([]byte(up[match[2]:match[3]]))
+	if hex.EncodeToString(digest[:]) != writer.digest {
+		return 0, 0
+	}
+	return match[2], match[3]
+}
 
 // roleAssignment — последнее присвоение прав одной роли и файл, который его дал.
 type roleAssignment struct {
@@ -78,8 +116,13 @@ func foldRolePermissions(ordered []string, bodies map[string]string) (
 ) {
 	state = map[string]roleAssignment{}
 	for _, name := range ordered {
-		code := reLineComment.ReplaceAllString(upSection(bodies[name]), "")
-		for _, raw := range strings.Split(code, ";") {
+		up := migrations.MigrationUpText(bodies[name])
+		writerStart, writerEnd := attestedRoleWriterBody(name, up)
+		code := migrations.SQLBlankComments(up) // сохраняет смещения в исходном SQL
+		var offset int
+		for raw := range strings.SplitSeq(code, ";") {
+			start := offset
+			offset += len(raw) + 1
 			stmt := strings.TrimSpace(reSpaceRun.ReplaceAllString(raw, " "))
 			if stmt == "" || !strings.Contains(stmt, "kaname.roles") ||
 				!strings.Contains(stmt, "permissions") {
@@ -104,6 +147,9 @@ func foldRolePermissions(ordered []string, bodies map[string]string) (
 					continue
 				}
 			}
+			if writerStart <= start && offset <= writerEnd {
+				continue // этот оператор принадлежит проверенному телу FULL-писателя
+			}
 			unknownForms = append(unknownForms,
 				name+": оператор пишет права роли формой, которой разбор не знает: "+head(stmt))
 		}
@@ -112,19 +158,6 @@ func foldRolePermissions(ordered []string, bodies map[string]string) (
 }
 
 var reSpaceRun = regexp.MustCompile(`\s+`)
-
-// upSection — ПРЯМОЙ ход миграции и только он.
-//
-// Обратный ход возвращает снятое, то есть несёт негодное присвоение НАМЕРЕННО.
-// Читая файл целиком, свод взял бы его как последнее — и объявил бы починку
-// несостоявшейся. Разрез делается ДО снятия комментариев: разделитель goose сам
-// записан комментарием.
-func upSection(body string) string {
-	if i := strings.Index(body, "-- +goose Down"); i >= 0 {
-		return body[:i]
-	}
-	return body
-}
 
 func head(s string) string {
 	if len(s) > 120 {
@@ -240,11 +273,32 @@ func catalogActions(t *testing.T) map[string]bool {
 // ни одной строки прав с действием вне каталога.
 func TestSystemRolePermissionActionExistsInTheCatalog(t *testing.T) {
 	bodies, read := iamMigrationCorpus(t)
-	ordered := make([]string, 0, len(bodies))
+	files := make([]string, 0, len(bodies))
 	for name := range bodies {
-		ordered = append(ordered, name)
+		files = append(files, name)
 	}
-	sort.Strings(ordered) // порядок применения goose = лексикографический порядок имён
+	sort.Strings(files)
+	ordered := make([]string, 0, len(files))
+	for _, name := range files {
+		if name != migrations.RegistryDeliveryFile {
+			ordered = append(ordered, name)
+			continue
+		}
+		sections := migrations.RegistryDeliverySections([]byte(bodies[name]), true)
+		require.Greater(t, len(sections), 2)
+		for i, section := range sections {
+			source := section.Name
+			if source == "" {
+				source = name + "#header"
+				if i == len(sections)-1 {
+					source = name + "#footer"
+				}
+			}
+			require.NotContains(t, bodies, source)
+			bodies[source] = string(section.Body)
+			ordered = append(ordered, source)
+		}
+	}
 
 	state, unknown, stmts := foldRolePermissions(ordered, bodies)
 	actions := catalogActions(t)

@@ -33,6 +33,23 @@ func NewHandler(issue *IssueUserTokenUseCase, revoke *RevokeUserTokenUseCase, li
 	return &Handler{issue: issue, revoke: revoke, list: list}
 }
 
+// WithIssueWriter returns the startup composition for a protected issuance
+// lane while preserving the same revoke, list and credential-response wiring.
+func (h *Handler) WithIssueWriter(writer IssueWriter) (*Handler, error) {
+	if h == nil || h.issue == nil || writer == nil {
+		return nil, status.Error(codes.FailedPrecondition, "user token issue writer is unavailable")
+	}
+	issue := *h.issue
+	return NewHandler(issue.WithIssueWriter(writer), h.revoke, h.list), nil
+}
+
+// RequireIssueWriter closes issuance until the protected command is enrolled.
+func (h *Handler) RequireIssueWriter() *Handler {
+	issue := *h.issue
+	issue.requiresIssueWriter = true
+	return NewHandler(&issue, h.revoke, h.list)
+}
+
 // Issue implements UserTokenService.Issue.
 //
 // Identity-spoofing guard: `created_by_user_id` ОБЯЗАН приходить из
@@ -131,7 +148,7 @@ func (h *Handler) Issue(ctx context.Context, req *iamv1.IssueUserTokenRequest) (
 	if err != nil {
 		return nil, err
 	}
-	return shared.OperationToProto(op), nil
+	return shared.InlineOperationToProto(op), nil
 }
 
 // Revoke implements UserTokenService.Revoke.

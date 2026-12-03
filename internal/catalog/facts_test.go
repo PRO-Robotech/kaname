@@ -20,6 +20,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/grantcapability"
 )
 
 func literalFacts(t *testing.T) *catalog.Facts {
@@ -31,15 +32,14 @@ func literalFacts(t *testing.T) *catalog.Facts {
 	return f
 }
 
-// modelTypes — имена типов МОДЕЛИ, по которым спрашивают наборы глаголов.
-// Выводятся из перечня литерала переходником, а не выписываются.
+// modelTypes — имена обычных объектных типов, чьи глаголы сверяются с литералом.
 func modelTypes(t *testing.T) []string {
 	t.Helper()
 	var out []string
-	for _, r := range authzmap.CatalogSeedResources() {
-		fgaType, ok := authzmap.FGAObjectType(r.Dotted)
+	for _, r := range authzmap.Catalog() {
+		fgaType, ok := authzmap.ObjectType(r.Module, r.Resource)
 		if !ok {
-			t.Fatalf("переходник не знает %q — перечень посева и словарь разошлись", r.Dotted)
+			t.Fatalf("переходник не знает %s.%s", r.Module, r.Resource)
 		}
 		out = append(out, fgaType)
 	}
@@ -87,13 +87,39 @@ func TestIAMCT2_05_FactsFromRowsAnswerAsTheLiteral(t *testing.T) {
 		}
 	}
 
-	// RoleVerbsFromSelectors — по КАЖДОЙ грантуемой паре, подстановкой.
-	for _, r := range authzmap.CatalogSeedResources() {
-		sel := []domain.RuleSelector{{ObjectTypes: []string{r.Dotted}, Verbs: []string{"*"}}}
+	// RoleVerbsFromSelectors — по каждой обычной объектной паре, подстановкой.
+	for _, r := range authzmap.Catalog() {
+		dotted := r.Module + "." + r.Resource
+		sel := []domain.RuleSelector{{ObjectTypes: []string{dotted}, Verbs: []string{"*"}}}
 		want := authzmap.RoleVerbsFromSelectors(sel, domain.TenantPolicy())
 		got := f.RoleVerbsFromSelectors(sel, domain.TenantPolicy())
 		if pairsKey(want) != pairsKey(got) {
-			t.Errorf("RoleVerbsFromSelectors(%q): литерал %v, строки %v", r.Dotted, want, got)
+			t.Errorf("RoleVerbsFromSelectors(%q): литерал %v, строки %v", dotted, want, got)
+		}
+	}
+}
+
+func TestFactsKeepExactAccessLabelApplyForGrantAuthoring(t *testing.T) {
+	f := literalFacts(t)
+	apply, _ := domain.GrantCapabilityApplyAccessLabel.RuleRef()
+	dotted := apply.Dotted()
+	typ, ok := f.FGAObjectType(dotted)
+	if !ok || typ != grantcapability.AccessLabelObjectType {
+		t.Fatalf("авторинг %s потерял точную координату, получено (%q, %v)", dotted, typ, ok)
+	}
+	if !f.GrantVerb(dotted, apply.Verb) || f.GrantVerb(dotted, "*") || f.GrantVerb(dotted, "get") {
+		t.Error("словарь авторинга права на защищённую метку должен знать только apply")
+	}
+	if verbs := f.VerbsOfType(typ); len(verbs) != 0 {
+		t.Errorf("VerbsOfType(%q): найдено %v, ожидалось ноль объектных глаголов", typ, verbs)
+	}
+	if f.HasObjectVerb(dotted, apply.Verb) {
+		t.Errorf("%s.%s ошибочно объявлен объектным глаголом", dotted, apply.Verb)
+	}
+	for _, verb := range []string{apply.Verb, "*"} {
+		selector := []domain.RuleSelector{{ObjectTypes: []string{dotted}, Verbs: []string{verb}}}
+		if effects := f.RoleVerbsFromSelectors(selector, domain.TenantPolicy()); len(effects) != 0 {
+			t.Errorf("обычная проекция %s с глаголом %s произвела %v", dotted, verb, effects)
 		}
 	}
 }

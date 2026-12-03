@@ -84,6 +84,9 @@ func (s *roleMutationStage) stageRows(ctx context.Context, tx pgx.Tx, kind, owne
 func (s *roleMutationStage) lockStagedRows(ctx context.Context, w *authorityWriteTx) error {
 	var after int64
 	for {
+		if err := s.chargeEnrolledLockWork(0, 1); err != nil {
+			return err
+		}
 		rows, err := w.tx.Query(ctx, `SELECT seq,kind,owner_id,row_tid,row_xmin FROM pg_temp.kaname_role_stage_rows WHERE seq>$1 ORDER BY seq LIMIT $2`, after, policyDiscoveryPage)
 		if err != nil {
 			return err
@@ -104,6 +107,9 @@ func (s *roleMutationStage) lockStagedRows(ctx context.Context, w *authorityWrit
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
+			return err
+		}
+		if err := s.chargeEnrolledLockWork(2*len(page), len(page)); err != nil {
 			return err
 		}
 		for _, row := range page {

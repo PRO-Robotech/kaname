@@ -85,6 +85,10 @@ func registerPublicServices(srv grpc.ServiceRegistrar, svcs *services, opsRepo o
 	if svcs != nil && svcs.childRegistrationHandler != nil {
 		iamv1.RegisterChildRegistrationServiceServer(srv, svcs.childRegistrationHandler)
 	}
+	// Метки зеркала: только публичный слушатель, право решается по объекту.
+	if svcs != nil && svcs.resourceMetadata != nil {
+		iamv1.RegisterResourceMetadataServiceServer(srv, svcs.resourceMetadata)
+	}
 	// AuthZ — public RPCs.
 	if svcs != nil && svcs.authorizeHandler != nil {
 		iamv1.RegisterAuthorizeServiceServer(srv, svcs.authorizeHandler)
@@ -206,7 +210,8 @@ func registerInternalServices(srv grpc.ServiceRegistrar, svcs *services, pool *p
 	// signs in through (IAM-INT-1). Internal-only (ban #6): NEVER registered on
 	// the external listener. Gateway-fronted admin surface — the caller policy
 	// admits only the api-gateway SA, the read floor covers Get/List, and the
-	// catalog carries the step-up floor acr=2 on the three mutations.
+	// catalog carries the step-up floor acr=2 on the three mutations. Each
+	// mutation checks the forwarded principal's system_admin at the singleton.
 	if svcs != nil && svcs.interactiveClientHandler != nil {
 		iamv1.RegisterInternalInteractiveClientServiceServer(srv, svcs.interactiveClientHandler)
 	}

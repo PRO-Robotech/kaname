@@ -54,8 +54,8 @@ import (
 // Значения отличимы от настоящих намеренно: правдоподобный крокфордов
 // идентификатор совпал бы с чужим, и проба разбиралась бы как дефект применения.
 var ledgerAuthorProbeSubjects = [2]operations.Principal{
-	{Type: "user", ID: "usr-probe-ledger-author-first", DisplayName: "первый инициатор снятия"},
-	{Type: "user", ID: "usr-probe-ledger-author-second", DisplayName: "второй инициатор снятия"},
+	{Type: "user", ID: "usr-probe-ledger-001", DisplayName: "первый инициатор снятия"},
+	{Type: "user", ID: "usr-probe-ledger-002", DisplayName: "второй инициатор снятия"},
 }
 
 // orphanAuthorsOf — авторы строк ведомости ПЕРЕСЕЛЕНИЯ у одной роли, по типу

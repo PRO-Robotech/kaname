@@ -45,7 +45,7 @@ func TestResourceCarrierFootprintProjectUsesCapturedCurrentAccount(t *testing.T)
 	require.Empty(t, plan.registration)
 	require.Contains(t, plan.owners, kaname.AuthorityOwnerRef{Kind: "project", ID: "project"})
 	// Прежний аккаунт роли не подменяет ownership после переноса проекта.
-	require.ErrorIs(t, p.addRoleMutationFootprint(context.Background(), f, domain.Role{ID: "role", ProjectID: "project", AccountID: "old-account"}), kaname.ErrSourceUnconfirmed)
+	require.ErrorIs(t, p.addRoleMutationFootprint(context.Background(), f, domain.Role{ID: "role----------------", ProjectID: "project", AccountID: "old-account"}), kaname.ErrSourceUnconfirmed)
 }
 
 func TestResourceCarrierFootprintUnknownDoesNotEscalateToGlobal(t *testing.T) {

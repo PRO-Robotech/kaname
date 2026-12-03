@@ -126,7 +126,7 @@ func TestProject_11_Create_FKMissingAccount(t *testing.T) {
 
 	p := domain.Project{
 		ID:        domain.ProjectID(ids.NewID(domain.PrefixProject)),
-		AccountID: "acc00000000000000ghst", // не существует
+		AccountID: "acc00000000000000ghs", // не существует
 		Name:      "ghost-acc-prj",
 		Labels:    domain.Labels{},
 	}

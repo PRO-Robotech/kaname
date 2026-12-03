@@ -114,14 +114,86 @@ def _done_ok():
     ]
 
 
-def create_ok(name, body, id_var, auth="jwtAccountAdminA"):
+def _create_operation(name, body, op_var, auth):
+    return retry_binding_create_before_operation(name, body, auth, [*assert_status(200), *save_from_response("j.id", op_var)])
+
+
+def create_ok(name, body, id_var, auth="jwtAccountAdminA", *, retry_unapplied=False):
     """Выдача заводится: 200 + Operation, опрос до done без error, id выдачи."""
     op_var = js_name(f"{id_var}OpId", where=f"iam-system-class-subjects/create_ok/{id_var}")
+    if retry_unapplied:
+        retry_var = op_var + "Resubmitted"
+        request = retry_binding_create_before_operation(
+            name, body, auth,
+            [*assert_status(200), "if (pm.response.code !== 200) return;", *save_from_response("j.id", op_var)],
+            pre_script=[f"pm.environment.unset({js_str(op_var)});", f"pm.environment.unset({js_str(id_var)});"],
+            retry_cap=1, retry_once_var=retry_var,
+        )
+        completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=name,
+                                       retry_once_var=retry_var)
+        completion.name = f"{name}-poll"
+        completion.test_script += [
+            "if (!(j.done === true && !j.error && j.response)) return;",
+            *save_from_response("j.response.id", id_var),
+        ]
+        return [request, completion]
     return [
-        Step(name=name, method="POST", path="/iam/v1/accessBindings", body=body, auth=auth,
-             test_script=[*assert_status(200), *save_from_response("j.id", op_var)]),
+        _create_operation(name, body, op_var, auth),
         _poll(op_var, auth, f"{name}-poll", capture=id_var, extra=_done_ok()),
     ]
+
+
+def _create_sc17_binding(name, body, id_var):
+    """Prepare a list fixture only from the committed, typed Create Operation."""
+    op_var = id_var + "OpId"
+    accepted_var = op_var + "BindingId"
+    retry_var = op_var + "Resubmitted"
+    metadata_type = js_str("type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata")
+    auth = "jwtAccountAdminA"
+    request = retry_binding_create_before_operation(
+        name, body, auth,
+        [
+            *assert_status(200), "if (pm.response.code !== 200) return;",
+            "const j = pm.response.json();",
+            f"const typedCreate = j?.metadata?.['@type'] === {metadata_type} &&",
+            "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+            "  typeof j.metadata.accessBindingId === 'string' && /^acb[a-z0-9]+$/.test(j.metadata.accessBindingId);",
+            "pm.test('response is a typed CreateAccessBinding Operation', "
+            "() => pm.expect(typedCreate).to.eql(true));",
+            "if (typedCreate) {",
+            f"  pm.environment.set({js_str(op_var)}, j.id);",
+            f"  pm.environment.set({js_str(accepted_var)}, j.metadata.accessBindingId);",
+            "}",
+        ],
+        pre_script=[f"pm.environment.unset({js_str(op_var)});",
+                    f"pm.environment.unset({js_str(accepted_var)});",
+                    f"pm.environment.unset({js_str(id_var)});"],
+        retry_cap=1, retry_once_var=retry_var, reject_operation_metadata=True,
+    )
+    completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=name,
+                                   poll_cap=POLL_CAP, retry_once_var=retry_var)
+    completion.name = f"{name}-poll"
+    # Keep the shared identity, budget and replay checks. Narrow their JSON input
+    # to the same typed metadata and resource identity as the accepted POST.
+    parse_operation, *terminal_checks = completion.test_script
+    assert parse_operation.startswith("const j = ")
+    completion.test_script = [
+        "const j = (() => { try { const candidate = pm.response.json(); "
+        f"const matches = candidate?.metadata?.['@type'] === {metadata_type} && "
+        f"candidate.metadata.accessBindingId === pm.environment.get({js_str(accepted_var)}); "
+        "return matches ? candidate : undefined; } catch { return undefined; } })();",
+        *terminal_checks,
+        f"pm.environment.unset({js_str(accepted_var)});",
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        "const committedId = j.response.id;",
+        "const bindingMatches = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
+        "  typeof committedId === 'string' && /^acb[a-z0-9]+$/.test(committedId) &&",
+        "  committedId === j.metadata.accessBindingId;",
+        "pm.test('committed AccessBinding matches the Create Operation metadata', "
+        "() => pm.expect(bindingMatches).to.eql(true));",
+        f"if (bindingMatches) pm.environment.set({js_str(id_var)}, committedId);",
+    ]
+    return [request, completion]
 
 
 def create_refused(name, body, status, code, text, auth="jwtAccountAdminA", field=None):
@@ -141,7 +213,7 @@ def create_refused(name, body, status, code, text, auth="jwtAccountAdminA", fiel
             f"  pm.expect(f, JSON.stringify(j)).to.include({js_str(field)});",
             "});",
         ]
-    return Step(name=name, method="POST", path="/iam/v1/accessBindings", body=body, auth=auth, test_script=script)
+    return retry_binding_create_before_operation(name, body, auth, script)
 
 
 def revoke(id_var, auth="jwtAccountAdminA"):
@@ -237,8 +309,7 @@ _case("SC05-DUPLICATE-CLASS", "SC-05: повтор класса в одной в
 
 _case("SC06-SECOND-ACTIVE-ALREADY-EXISTS", "SC-06: вторая такая же активная выдача → done с ALREADY_EXISTS", ["IDM", "NEG"], [
     *create_ok("sc06-first", _body([_klass("authenticated")]), "sc06AcbId"),
-    Step(name="sc06-second", method="POST", path="/iam/v1/accessBindings", body=_body([_klass("authenticated")]),
-         auth="jwtAccountAdminA", test_script=[*assert_status(200), *save_from_response("j.id", "sc06DupOpId")]),
+    _create_operation("sc06-second", _body([_klass("authenticated")]), "sc06DupOpId", "jwtAccountAdminA"),
     _poll("sc06DupOpId", "jwtAccountAdminA", "sc06-second-poll", extra=[
         "pm.test('done с error ALREADY_EXISTS (6)', () => { pm.expect(j.done).to.eql(true); pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6); });",
     ]),
@@ -264,15 +335,30 @@ _case("SC07-LEGACY-PAIR-ACCEPTS-CLASS", "SC-07: устаревшая пара sy
           *revoke("sc07AcbId"),
       ])
 
+_sc08_group = assert_op_success(auth="jwtAccountAdminA", op_var="sc08GrpOpId", poll_cap=POLL_CAP,
+    retry_unapplied_to="SC08-CLASS-NOT-GROUP-MEMBER :: sc08-group")
+_sc08_group.name = "sc08-group-poll"
+_sc08_group.test_script += [
+    "if (!(j.done === true && j.response && !j.error)) return;",
+    *save_from_response("j.response.id", "sc08GrpId"),
+]
+
 _case("SC08-CLASS-NOT-GROUP-MEMBER", "SC-08: класс не становится членом группы (member_type); близнец — человек",
       ["VAL", "NEG"], [
           Step(name="sc08-group", method="POST", path="/iam/v1/groups", auth="jwtAccountAdminA",
                body={"accountId": "{{accountAId}}", "name": "sc08-grp-{{runId}}"},
-               test_script=[*assert_status(200), *save_from_response("j.id", "sc08GrpOpId")]),
-          _poll("sc08GrpOpId", "jwtAccountAdminA", "sc08-group-poll", capture="sc08GrpId", extra=_done_ok()),
-          Step(name="sc08-twin-user", method="POST", path="/iam/v1/groups/{{sc08GrpId}}:addMember", auth="jwtAccountAdminA",
-               body={"memberType": "user", "memberId": "{{groupMemberAUserId}}"},
-               test_script=[*assert_status(200), *save_from_response("j.id", "sc08AddOpId")]),
+               pre_script=["pm.environment.unset('sc08GrpOpId'); pm.environment.unset('sc08GrpId');"],
+               test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                            *save_from_response("j.id", "sc08GrpOpId")]),
+          _sc08_group,
+          retry_post_before_operation(
+              "sc08-twin-user", "/iam/v1/groups/{{sc08GrpId}}:addMember",
+              {"memberType": "user", "memberId": "{{groupMemberAUserId}}"}, "jwtAccountAdminA",
+              [*assert_status(200), "if (pm.response.code !== 200) return;",
+               *save_from_response("j.id", "sc08AddOpId")],
+              pre_script=["pm.environment.unset('sc08AddOpId');"],
+              retry_cap=1, reject_operation_metadata=True, wait_for_fresh_target=True,
+          ),
           _poll("sc08AddOpId", "jwtAccountAdminA", "sc08-twin-poll", extra=_done_ok()),
           Step(name="sc08-class-refused", method="POST", path="/iam/v1/groups/{{sc08GrpId}}:addMember", auth="jwtAccountAdminA",
                body={"memberType": "system_class", "memberId": "authenticated"},
@@ -348,8 +434,8 @@ def _list_by_class(name, auth, klass, want_js=None, wait_for=None):
 
 _case("SC17-LIST-BY-CLASS", "SC-17: перечень выдач классу сужен по праву на область; чужой арендатор — пустая страница; кластерный администратор — без сужения",
       ["FILTER", "AUTHZ"], [
-          *create_ok("sc17-auth", _body([_klass("authenticated")]), "sc17AuthId"),
-          *create_ok("sc17-anon", _body([_klass("anonymous")]), "sc17AnonId"),
+          *_create_sc17_binding("sc17-auth", _body([_klass("authenticated")]), "sc17AuthId"),
+          *_create_sc17_binding("sc17-anon", _body([_klass("anonymous")]), "sc17AnonId"),
           _list_by_class("sc17-own-anonymous", "jwtAccountAdminA", "anonymous",
                          want_js="[pm.environment.get('sc17AnonId')]", wait_for="sc17AnonId"),
           # Отрицательный близнец: тот же вызов от вызывающего ДРУГОГО арендатора без
@@ -390,20 +476,34 @@ _case("SC19-AUTHENTICATED-ALL-IN-SCOPE-REFUSED", "SC-19: authenticated + allInSc
           *revoke("sc19TwinId"),
       ])
 
+_sc20_refusal = [
+    *assert_status(403),
+    "const j = pm.response.json();",
+    "pm.test('code 7', () => pm.expect(j.code).to.eql(7));",
+    "const noOperation = j.id === undefined && j.done === undefined && j.response === undefined;",
+    "pm.test('отказ без Operation', () => pm.expect(noOperation).to.eql(true));",
+]
+
 _case("SC20-NO-AUTHORITY-NO-CLASS-GRANT", "SC-20: без права выдать — 403 тем же текстом, что человеку", ["AUTHZ", "NEG"], [
-    Step(name="sc20-twin-user-refused", method="POST", path="/iam/v1/accessBindings", auth="jwtNoBindings",
-         body=_body([_user("userNOBId")]),
-         test_script=[*assert_status(403), "pm.environment.set('sc20UserRefusal', pm.response.json().message);"]),
-    Step(name="sc20-class-refused", method="POST", path="/iam/v1/accessBindings", auth="jwtNoBindings",
-         body=_body([_klass("authenticated")]),
-         test_script=[*assert_status(403), "const j = pm.response.json();",
-                      "pm.test('code 7', () => pm.expect(j.code).to.eql(7));",
-                      "pm.test('тот же текст, что у выдачи человеку', () => pm.expect(j.message).to.eql(pm.environment.get('sc20UserRefusal')));",
-                      "pm.environment.unset('sc20UserRefusal');"]),
+    retry_binding_create_before_operation(
+        "sc20-twin-user-refused", _body([_user("userNOBId")]), "jwtNoBindings",
+        [*_sc20_refusal,
+         "if (pm.response.code === 403 && j.code === 7 && noOperation) "
+         "pm.environment.set('sc20UserRefusal', pm.response.text());"],
+        pre_script=["pm.environment.unset('sc20UserRefusal');"], retry_cap=1,
+    ),
+    retry_binding_create_before_operation(
+        "sc20-class-refused", _body([_klass("authenticated")]), "jwtNoBindings",
+        [*_sc20_refusal,
+         "pm.test('тот же текст, что у выдачи человеку', () => "
+         "pm.expect(pm.response.text()).to.eql(pm.environment.get('sc20UserRefusal')));",
+         "pm.environment.unset('sc20UserRefusal');"],
+        retry_cap=1,
+    ),
 ])
 
 _case("SC21-WRITE-ROLE-REFUSED", "SC-21: роль с пишущим глаголом классу → 400 FAILED_PRECONDITION", ["VAL", "NEG"], [
-    *create_ok("sc21-twin", _body([_klass("authenticated")]), "sc21TwinId"),
+    *create_ok("sc21-twin", _body([_klass("authenticated")]), "sc21TwinId", retry_unapplied=True),
     create_refused("sc21-refused", _body([_klass("authenticated")], role=ROLE_EDIT), 400, 9,
                    f"Role {ROLE_EDIT} grants verbs beyond get and list; a system class subject accepts read-only roles"),
     *revoke("sc21TwinId"),
@@ -416,8 +516,13 @@ _case("SC22-BOUND-ROLE-REFUSES-WRITE-VERB", "SC-22: роль, выданная �
          test_script=[*assert_status(200), *save_from_response("j.id", "sc22RoleOpId")]),
     _poll("sc22RoleOpId", "jwtAccountAdminA", "sc22-role-poll", capture="sc22RoleId", extra=_done_ok()),
     *create_ok("sc22-given", _body([_klass("authenticated")], role="{{sc22RoleId}}"), "sc22AcbId"),
-    Step(name="sc22-refused", method="PATCH", path="/iam/v1/roles/{{sc22RoleId}}", auth="jwtAccountAdminA",
+    poll_request_until_status(name="sc22-refused", method="PATCH", path="/iam/v1/roles/{{sc22RoleId}}", auth="jwtAccountAdminA",
          body={"updateMask": "rules", "rules": [{"module": "vpc", "resources": ["network"], "verbs": ["get", "list", "update"]}]},
+         expect_code=400, retry_on=(409,), retry_cap=1,
+         retry_guard=("(() => { try { const j = pm.response.json(); return j.code === 10"
+                      " && j.id === undefined && j.done === undefined"
+                      " && j.message === 'conflicting concurrent change, retry the request';"
+                      " } catch { return false; } })()"),
          test_script=[*assert_status(400), "const j = pm.response.json();",
                       "pm.test('code 9', () => pm.expect(j.code).to.eql(9));",
                       "pm.test('текст дословно', () => pm.expect(j.message).to.eql('Role ' + pm.environment.get('sc22RoleId') + ' is bound to a system class subject; it accepts read verbs only'));"]),
@@ -439,11 +544,16 @@ _SVA_A = {"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": "{{svaAId}}"}
 _case("SC27-SERVICE-ACCOUNT-GRANTS-TO-CLASS", "SC-27: учётка с admin на проекте выдаёт классу; grantedByUserId пуст; близнец без admin — 403", ["AUTHZ", "CRUD", "NEG"], [
     # Близнец (SC-20): посев выдач учётке A не заводит, и без admin на проекте
     # она выдать классу не вправе. Отличие от предмета — один факт: выдача admin.
-    Step(name="sc27-twin-no-admin-refused", method="POST", path="/iam/v1/accessBindings", auth="jwtSAA",
-         body=_body([_klass("authenticated")]),
-         test_script=[*assert_status(403), "const j = pm.response.json();",
-                      "pm.test('code 7', () => pm.expect(j.code, JSON.stringify(j)).to.eql(7));",
-                      "pm.test('Operation не создана', () => pm.expect(j.done, JSON.stringify(j)).to.not.exist);"]),
+    retry_binding_create_before_operation(
+        "sc27-twin-no-admin-refused", _body([_klass("authenticated")]), "jwtSAA",
+        [*assert_status(403), "const j = pm.response.json();",
+         "pm.test('code 7', () => pm.expect(j.code, JSON.stringify(j)).to.eql(7));",
+         "pm.test('Operation не создана', () => {",
+         "  const fields = ['id', 'done', 'metadata', 'response'].filter(k => Object.prototype.hasOwnProperty.call(j, k));",
+         "  pm.expect(fields, JSON.stringify(j)).to.eql([]);",
+         "});"],
+        retry_cap=1, reject_operation_metadata=True,
+    ),
     # Дано SC-27: у sva-A есть admin на prj-A — выдаёт распорядитель аккаунта A.
     *create_ok("sc27-given-admin", _body([_SVA_A], role=ROLE_CLUSTER_ADMIN, target=_ALL), "sc27AdminAcbId"),
     # Operation подтверждает коммит; перед выдачей от учётки ждём именно её

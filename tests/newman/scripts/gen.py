@@ -1162,7 +1162,10 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
                               retry_on=(403, 404),
                               retry_predicate: Optional[str] = None,
                               body: Optional[Dict] = None,
-                              pre_script: Optional[List[str]] = None) -> Step:
+                              pre_script: Optional[List[str]] = None,
+                              retry_guard: Optional[str] = None,
+                              retry_cap: int = POLL_CAP, *,
+                              retry_once_var: Optional[str] = None) -> Step:
     """Reusable poll-for-propagation step for read-after-WRITE on a fresh resource.
 
     flat-RBAC is eventually-consistent on grant→access: an
@@ -1197,6 +1200,12 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
     b.id === id); })()". It must converge (the row is guaranteed to appear), so a
     real never-appears bug still fails at the cap — it is NOT masked.
 
+    retry_guard narrows retry_on to responses satisfying a JS expression. For
+    mutations, use it only for a documented abort before the server creates an
+    Operation or changes state. retry_cap bounds repeats for that endpoint.
+    retry_once_var shares one resubmission with assert_op_success when both
+    the pre-Operation and terminal response can confirm rollback.
+
     A per-step counter (`_poll200_<name>`) + first-entry flag (request-name-scoped)
     isolate this loop from the Operation-poll / gone-poll loops and from other
     poll-200 steps (no cross-case / cross-step bleed; same per-case reset discipline).
@@ -1213,6 +1222,14 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
     counter_var = f"_poll200_{safe}"
     started_var = f"_poll200_started_{safe}"
     retry_set = ",".join(str(c) for c in retry_on)
+    retry_code = f"[{retry_set}].includes(pm.response.code)"
+    if retry_guard is not None:
+        retry_code += f" && ({retry_guard})"
+    once_guard = f" && !pm.environment.get({js_str(retry_once_var)})" if retry_once_var else ""
+    once_mark = [
+        f"  pm.environment.set({js_str(retry_once_var)}, '1');",
+        f"  pm.environment.set({js_str(retry_once_var + 'Pending')}, '1');",
+    ] if retry_once_var else []
     return Step(
         name=name,
         method=method,
@@ -1230,12 +1247,15 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
         ],
         test_script=[
             f"const _p200c = parseInt(pm.environment.get({js_str(counter_var)}) || '0', 10);",
-            f"const _p200retryCode = [{retry_set}].includes(pm.response.code);",
+            f"const _p200retryCode = {retry_code};",
             (f"const _p200retryPred = (pm.response.code === {expect_code}) && ({retry_predicate});"
              if retry_predicate is not None else "const _p200retryPred = false;"),
-            f"if ((_p200retryCode || _p200retryPred) && _p200c < {POLL_CAP}) {{",
-            "  // access not yet visible at the authz gate (grant→FGA propagation window) — retry.",
+            f"if ((_p200retryCode || _p200retryPred) && _p200c < {retry_cap}{once_guard}) {{",
+            ("  // the response confirms the request is safe to repeat."
+             if retry_guard is not None
+             else "  // access not yet visible at the authz gate (grant→FGA propagation window) — retry."),
             f"  pm.environment.set({js_str(counter_var)}, String(_p200c + 1));",
+            *once_mark,
             # Real inter-poll delay (~500ms) between retries (Koren #1). newman fires
             # setNextRequest before any setTimeout, so a busy-wait is the only way to
             # actually space out the retries; without it POLL_CAP retries fire
@@ -1251,6 +1271,56 @@ def poll_request_until_status(name: str, method: str, path: str, test_script: Li
             # Terminal response: the case's real assertions run exactly once.
             *test_script,
         ],
+    )
+
+
+def retry_post_before_operation(name: str, path: str, body: Dict, auth: str, test_script: List[str],
+                                pre_script: Optional[List[str]] = None, *, retry_cap: int = 1,
+                                retry_once_var: Optional[str] = None,
+                                reject_operation_metadata: bool = False,
+                                wait_for_fresh_target: bool = False) -> Step:
+    """Retry only the public KN-RTX-02 sync conflict before an Operation exists."""
+    if retry_once_var:
+        # A retry dispatch is consumed once. An independent submission starts fresh.
+        pending = js_str(retry_once_var + "Pending")
+        pre_script = [
+            f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retry_once_var)});",
+            f"pm.environment.unset({pending});",
+            *(pre_script or []),
+        ]
+    guard = ("(() => { try { const j = pm.response.json(); "
+             "return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined")
+    if reject_operation_metadata:
+        guard += " && j.metadata === undefined"
+    guard += (" && j.message === 'conflicting concurrent change, retry the request'; "
+              "} catch { return false; } })()")
+    step = poll_request_until_status(name, "POST", path, test_script,
+                                       auth=auth, body=body, pre_script=pre_script,
+                                       retry_on=(409,), retry_guard=guard, retry_cap=retry_cap,
+                                       retry_once_var=retry_once_var)
+    if wait_for_fresh_target:
+        # A self-loop opts out of the automatic fresh-target wrapper. Run both
+        # retry conditions before either counter is cleared, so an interleaved
+        # 403/404 and 409 cannot refill the other condition's allowance.
+        readiness = _rya(step, retry_on=(403, 404))
+        readiness_prefix = readiness.test_script[:len(readiness.test_script) - len(step.test_script)]
+        readiness_checks, cleanup = readiness_prefix[:-2], readiness_prefix[-2:]
+        assert cleanup == ["pm.environment.unset('_authRetryCount');",
+                           "pm.environment.unset('_authRetryStarted');"]
+        conflict_checks = step.test_script[:len(step.test_script) - len(test_script)]
+        step.test_script = [*readiness_checks, *conflict_checks, *cleanup, *test_script]
+    return step
+
+
+def retry_binding_create_before_operation(name: str, body: Dict, auth: str, test_script: List[str],
+                                          pre_script: Optional[List[str]] = None, *, retry_cap: int = 2,
+                                          retry_once_var: Optional[str] = None,
+                                          reject_operation_metadata: bool = False) -> Step:
+    """Apply the pre-Operation conflict contract to AccessBinding.Create."""
+    return retry_post_before_operation(
+        name, "/iam/v1/accessBindings", body, auth, test_script, pre_script,
+        retry_cap=retry_cap, retry_once_var=retry_once_var,
+        reject_operation_metadata=reject_operation_metadata,
     )
 
 
@@ -1333,7 +1403,9 @@ def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
                 auth=auth, op_var=op_var, pre_script=_op_id_guard(op_var, True), test_script=body)
 
 
-def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId") -> Step:
+def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
+                      retry_unapplied_to: Optional[str] = None, *, poll_cap: int = POLL_CAP,
+                      poll_delay_ms: int = 500, retry_once_var: Optional[str] = None) -> Step:
     """Опрашивает /operations/{op_var} до done и утверждает успех: response есть, error нет.
 
     The auth parameter ensures the step carries a valid Bearer token; by default
@@ -1349,19 +1421,67 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId") -> Step
     Форма та же, что у `assert_op_error`: самоповтор шага (setNextRequest на себя,
     предел POLL_CAP) с настоящей паузой между опросами и счётчиком, сбрасываемым по
     имени шага. Перед шагом стоит опрос — первый же ответ уже done, повтора нет.
+
+    KN-RTX-01 permits a new request only after the exact terminal refusal of
+    this operation. An opted-in step keeps its polling budget across both IDs.
+    retry_once_var shares the same allowance and dispatch with the create request.
     """
+    identity, retry, before_poll = [], [], []
+    read_response = "const j = pm.response.json();"
+    if retry_unapplied_to is not None:
+        retired = js_str(retry_once_var or f"_{op_var}Unapplied")
+        clear_retired = [f"pm.environment.unset({retired});"]
+        dispatch = []
+        if retry_once_var:
+            pending = js_str(retry_once_var + "Pending")
+            dispatch = [f"  pm.environment.set({pending}, '1');"]
+            clear_retired.append(f"pm.environment.unset({pending});")
+            before_poll = [
+                f"if (!pm.environment.get({js_str(op_var)})) {{",
+                *("  " + line for line in clear_retired),
+                "  pm.environment.unset('_opOkCount');",
+                "  pm.environment.unset('_opOkStarted');",
+                "}",
+            ]
+            read_response = "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();"
+        identity = [
+            f"const retired = pm.environment.get({retired});",
+            f"const expected = pm.environment.get({js_str(op_var)});",
+            "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+            "if (!matches) {",
+            "  pm.environment.unset('_opOkCount');",
+            "  pm.environment.unset('_opOkStarted');",
+            *("  " + line for line in clear_retired),
+            "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+            "  return;",
+            "}",
+        ]
+        retry = [
+            f"if (!retired && pc < {poll_cap} && j.done === true && j.response === undefined && j.error &&",
+            "    j.error.code === 10 && j.error.message === "
+            "'conflicting concurrent change, the operation was not applied; submit a new request') {",
+            f"  pm.environment.set({retired}, j.id);",
+            *dispatch,
+            f"  pm.execution.setNextRequest({js_str(retry_unapplied_to)});",
+            "  return;",
+            "}",
+            *clear_retired,
+        ]
     return Step(name="assert-op-success", method="GET", path="/operations/{{" + op_var + "}}",
-                auth=auth, op_var=op_var, pre_script=_op_id_guard(op_var, True),
+                auth=auth, op_var=op_var, pre_script=[*before_poll, *_op_id_guard(op_var, True)],
                 test_script=[
-                    "const j = pm.response.json();",
+                    read_response,
+                    *identity,
                     "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                     "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
-                    f"if (!j.done && pc < {POLL_CAP}) {{",
+                    f"if (!j.done && pc < {poll_cap}) {{",
                     "  pm.environment.set('_opOkCount', String(pc + 1));",
-                    "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 50 x 500ms ~= 25s budget (testing.md) */",
+                    f"  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < {poll_delay_ms}) void 0; "
+                    f"/* real inter-poll delay: cap {poll_cap} x {poll_delay_ms}ms ~= {poll_cap * poll_delay_ms // 1000}s budget (testing.md) */",
                     "  pm.execution.setNextRequest(pm.info.requestName);",
                     "  return;",
                     "}",
+                    *retry,
                     "pm.environment.unset('_opOkCount');",
                     "pm.environment.unset('_opOkStarted');",
                     "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
@@ -2089,6 +2209,8 @@ _INJECTED = {
     "retry_until_present": _rup,
     "get_until_gone": get_until_gone,
     "poll_request_until_status": poll_request_until_status,
+    "retry_post_before_operation": retry_post_before_operation,
+    "retry_binding_create_before_operation": retry_binding_create_before_operation,
     "reliable_delete": reliable_delete,
     "POLL_CAP": POLL_CAP,
     "assert_op_error": assert_op_error,

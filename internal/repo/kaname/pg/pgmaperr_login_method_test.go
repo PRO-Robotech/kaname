@@ -58,12 +58,12 @@ func TestWrapPgErr_LoginMethodDuplicateIsAlreadyExistsInContractTone(t *testing.
 }
 
 func TestWrapPgErr_LoginMethodOfAMissingPersonIsReferenceMissing(t *testing.T) {
-	hint := loginMethodHint("usr0000000000000nobody", domain.LoginMethodPassword)
+	hint := loginMethodHint("usr0000000000000nobo", domain.LoginMethodPassword)
 	err := wrapPgErr(lmPgErr("23503", "user_login_methods_user_fk"), "LoginMethod.Create", hint)
 	if !stderrors.Is(err, iamerr.ErrReferenceMissing) || !stderrors.Is(err, iamerr.ErrFailedPrecondition) {
 		t.Fatalf("способ несуществующего человека обязан отвечать полосой ссылки (FAILED_PRECONDITION), получено %v", err)
 	}
-	if got := iamerr.StripSentinel(err); got != "User usr0000000000000nobody not found" {
+	if got := iamerr.StripSentinel(err); got != "User usr0000000000000nobo not found" {
 		t.Fatalf("текст обязан называть человека, а не подсказку целиком: %q", got)
 	}
 	requireNoMaterial(t, err)

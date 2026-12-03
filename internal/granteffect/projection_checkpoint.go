@@ -6,10 +6,13 @@ package granteffect
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"slices"
 	"sort"
 
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/grantcapability"
 )
 
 // ProjectionCheckpoint описывает вычисление проекции, а не её присутствие в БД.
@@ -55,11 +58,18 @@ func (b *Bundle) Projection(role domain.Role) (RoleProjection, error) {
 		return RoleProjection{}, err
 	}
 	for _, cap := range caps {
-		dotted, verb := "iam.accessBinding", "create"
-		if cap.Kind == domain.GrantCapabilityBindRole {
-			dotted, verb = "iam.role", "bind"
+		switch cap.Kind {
+		case domain.GrantCapabilityCreateBinding, domain.GrantCapabilityBindRole:
+		case domain.GrantCapabilityApplyAccessLabel:
+			// Строка каталога сама по себе не доказывает точный native-план.
+			if err := b.GrantCapabilityPlan(grantcapability.AccessLabelObjectType, grantcapability.ApplyAccessLabelRelation); err != nil {
+				return RoleProjection{}, err
+			}
+		default:
+			return RoleProjection{}, fmt.Errorf("grant catalog axis unavailable")
 		}
-		if !b.compiler.facts.GrantVerb(dotted, verb) {
+		ref, _ := cap.Kind.RuleRef()
+		if !b.compiler.facts.GrantVerb(ref.Module+"."+ref.Resource, ref.Verb) {
 			return RoleProjection{}, fmt.Errorf("grant catalog axis unavailable")
 		}
 	}
@@ -163,18 +173,22 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 		Container    *domain.ContainerSelector
 		Creator      bool
 		Grants       map[string][]string
+		AccessLabels map[string]string `json:",omitempty"`
 	}
 	rows := []row{}
 	for _, s := range selectors {
-		if len(s.ObjectTypes) == 0 {
-			continue
-		}
-		arm := "anchor"
-		if s.Arm == domain.ArmNames {
+		var arm string
+		switch s.Arm {
+		case domain.ArmAnchor:
+			arm = "anchor"
+		case domain.ArmNames:
 			arm = "names"
-		}
-		if s.Arm == domain.ArmLabels {
+		case domain.ArmLabels:
 			arm = "labels"
+		case domain.ArmAccessLabels:
+			arm = "access_labels"
+		default:
+			return nil, fmt.Errorf("неподдерживаемая ветвь проекции роли: %d", s.Arm)
 		}
 		types := append([]string{}, s.ObjectTypes...)
 		names := append([]string{}, s.ResourceNames...)
@@ -184,13 +198,21 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 		if labels == nil {
 			labels = map[string]string{}
 		}
-		grants := map[string][]string{}
-		for k, v := range s.Grants {
-			grants[k] = append([]string{}, v...)
-			sort.Strings(grants[k])
+		var grants map[string][]string
+		if s.Grants != nil {
+			grants = make(map[string][]string, len(s.Grants))
+			for k, v := range s.Grants {
+				grants[k] = append([]string{}, v...)
+				sort.Strings(grants[k])
+			}
 		}
 		var container *domain.ContainerSelector
 		if s.Container != nil {
+			switch s.Container.Arm {
+			case domain.ArmAnchor, domain.ArmNames, domain.ArmLabels, domain.ArmAccessLabels:
+			default:
+				return nil, fmt.Errorf("неподдерживаемая ветвь проекции контейнера: %d", s.Container.Arm)
+			}
 			copy := *s.Container
 			copy.OwnerFP = ""
 			copy.ResourceNames = append([]string{}, copy.ResourceNames...)
@@ -198,11 +220,52 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 			if copy.MatchLabels == nil {
 				copy.MatchLabels = map[string]string{}
 			}
+			if len(copy.MatchAccessLabels) == 0 {
+				copy.MatchAccessLabels = nil
+			}
 			container = &copy
 		}
-		rows = append(rows, row{s.RuleFP, arm, types, names, labels, container, s.CreatedBySubject, grants})
+		// Only the protected arm introduces the optional field. A malformed ordinary
+		// selector must not erase a protected predicate from its checkpoint.
+		if err := validateProjectionAccessLabels(s.Arm, s.MatchAccessLabels, s.MatchLabels, s.ResourceNames, s.CreatedBySubject); err != nil {
+			return nil, err
+		}
+		if s.Container != nil {
+			if err := validateProjectionAccessLabels(s.Container.Arm, s.Container.MatchAccessLabels, s.Container.MatchLabels, s.Container.ResourceNames, false); err != nil {
+				return nil, err
+			}
+		}
+		if len(types) == 0 {
+			continue
+		}
+		accessLabels := s.MatchAccessLabels
+		if len(accessLabels) == 0 {
+			accessLabels = nil
+		}
+		rows = append(rows, row{s.RuleFP, arm, types, names, labels, container, s.CreatedBySubject, grants, accessLabels})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].FP < rows[j].FP })
+	// role_rule_selectors stores one row per (role_id, rule_fp). Compare all
+	// canonical stored fields before collapsing repeated fingerprints.
+	stored := rows[:0]
+	var prior row
+	for _, r := range rows {
+		if len(stored) > 0 && prior.FP == r.FP {
+			if !validDuplicateProjectionGrants(prior.Types, prior.Grants) || !validDuplicateProjectionGrants(r.Types, r.Grants) {
+				return nil, fmt.Errorf("invalid grants in duplicate selector projection rows for fingerprint %q", r.FP)
+			}
+			if !reflect.DeepEqual(prior, r) {
+				return nil, fmt.Errorf("conflicting selector projection rows for fingerprint %q", r.FP)
+			}
+			continue
+		}
+		prior = r
+		// Preserve the JSON encoding for a selector without a repeated fingerprint.
+		if r.Grants == nil {
+			r.Grants = map[string][]string{}
+		}
+		stored = append(stored, r)
+	}
 	vv := append([]domain.RoleVerb{}, verbs...)
 	sort.Slice(vv, func(i, j int) bool {
 		a, _ := json.Marshal(vv[i])
@@ -213,6 +276,28 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 	for _, batch := range capabilities {
 		caps = append(caps, batch...)
 	}
+	// Проекция роли не содержит scope: он принадлежит носителю. Идентификаторы
+	// разных управляющих осей не должны подменять друг друга в сохранённой строке.
+	for _, cap := range caps {
+		switch cap.Kind {
+		case domain.GrantCapabilityCreateBinding:
+			if cap.BoundRoleID != "" || cap.DefinitionID != "" {
+				return nil, fmt.Errorf("invalid create binding projection payload")
+			}
+		case domain.GrantCapabilityBindRole:
+			if cap.BoundRoleID == "" || cap.BoundRoleID == "*" || cap.DefinitionID != "" {
+				return nil, fmt.Errorf("invalid bind role projection payload")
+			}
+		case domain.GrantCapabilityApplyAccessLabel:
+			if cap.BoundRoleID != "" || cap.DefinitionID.Validate() != nil {
+				return nil, fmt.Errorf("invalid access label projection payload")
+			}
+		default:
+			return nil, fmt.Errorf("unsupported grant projection kind")
+		}
+	}
+	// DefinitionID уже входит в JSON и порядок сравнения. omitempty сохраняет
+	// байты прежних create/bind и потому их контрольные суммы без изменений.
 	sort.Slice(caps, func(i, j int) bool {
 		a, _ := json.Marshal(caps[i])
 		z, _ := json.Marshal(caps[j])
@@ -222,5 +307,42 @@ func ProjectionJSON(selectors []domain.RuleSelector, verbs []domain.RoleVerb, ca
 		Capabilities []domain.GrantCapabilityRule
 		Selectors    []row
 		Verbs        []domain.RoleVerb
-	}{caps, rows, vv})
+	}{caps, stored, vv})
+}
+
+// The writer requires computed grants. role_selector_verbs_valid allows an
+// empty map and requires a nonempty verb list for each key in the sorted types.
+func validDuplicateProjectionGrants(types []string, grants map[string][]string) bool {
+	if grants == nil {
+		return false
+	}
+	for typ, verbs := range grants {
+		if _, found := slices.BinarySearch(types, typ); !found || len(verbs) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Optional JSON keeps the previous field order and bytes for every old selector.
+// Protected restrictions must never be dropped while building a checkpoint.
+func validateProjectionAccessLabels(arm domain.Arm, protected, ordinary map[string]string, names []string, creator bool) error {
+	if arm != domain.ArmAccessLabels {
+		if len(protected) != 0 {
+			return fmt.Errorf("access labels on a different selector arm")
+		}
+		return nil
+	}
+	if len(protected) == 0 || len(protected) > 16 || len(ordinary) != 0 || len(names) != 0 || creator {
+		return fmt.Errorf("invalid access label projection shape")
+	}
+	for key, value := range protected {
+		if err := domain.LabelKey(key).Validate(); err != nil {
+			return err
+		}
+		if err := domain.LabelVal(value).Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

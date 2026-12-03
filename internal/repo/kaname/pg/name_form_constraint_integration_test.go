@@ -165,7 +165,7 @@ func TestIntegration_IAM_NameFormConstraintIsEnforced(t *testing.T) {
 // seedNameFormAccount заводит аккаунт-носитель для дочерних таблиц.
 func seedNameFormAccount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, owner domain.UserID) string {
 	t.Helper()
-	const id = "acc00000000000nmfrm"
+	const id = "acc00000000000nmfrm-"
 	_, err := pool.Exec(ctx,
 		`INSERT INTO kaname.accounts (id, name, owner_user_id) VALUES ($1, $2, $3)`,
 		id, "nameform-carrier", string(owner))

@@ -55,9 +55,10 @@ func rid04RetireObserved(t *testing.T, w *ridLifecycleWorld, public *rid04Public
 	var memberships int
 	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT count(*) FROM kaname.group_members WHERE member_type='service_account' AND member_id=$1`, f.creator.ID).Scan(&memberships))
 	require.Zero(t, memberships, "C has no group-derived tenant role")
-	u := f.ridSA(t, f.tenantID, "rid-before-retirement")
+	// Prepare both recipients before the first binding changes authority.
+	u := f.prepareRIDGrantee(t, f.tenantID, "rid-before-retirement")
+	u2 := f.prepareRIDGrantee(t, f.tenantID, "rid-after-retirement")
 	g := w.grant(t, w.bindingInput("service_account", u, w.pull, "registry.registries", w.object))
-	u2 := f.ridSA(t, f.tenantID, "rid-after-retirement")
 	body := w.bindingInput("service_account", u2, w.pull, "registry.registries", w.object)
 	public.prepare(t, w, g)
 	// До отзыва фиксируем полную привязку после штатной материализации.
@@ -137,8 +138,10 @@ func ridNativeRetirementExplicitTwin(t *testing.T) {
 		public.restoredGrant(t, w)
 		next := w.grant(t, body)
 		require.Equal(t, w.gd.Id, next.DelegationId)
-		public.beforeReapply(t, w)
-		requireNativeOK(t, w.f.apply(t, w.delivery), len(w.accounts))
+		public.beforeReapply(t, w, next)
+		process := w.f.apply(t, w.delivery)
+		requireNativeOK(t, process, len(w.accounts))
+		rid04AwaitReapplyConvergence(t, w.f.given.ctx, process, "after reapply")
 		w.f.renewOperator(t, w.f.given.ctx)
 		w.unchangedActive(t, g)
 		public.afterReapply(t, w)

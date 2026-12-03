@@ -1285,6 +1285,30 @@ CASES.append(Case(
 # Create a fresh custom role to list its operations.
 # ---------------------------------------------------------------------------
 
+_lsop_create = assert_op_success(
+    auth="jwtAccountAdminA", op_var="lsopCreateOpId", poll_cap=30,
+    retry_unapplied_to="create-for-lsop", retry_once_var="lsopCreateOpUnapplied",
+)
+_lsop_create.name = "poll-create-lsop"
+_lsop_parse, *_lsop_checks = _lsop_create.test_script
+assert _lsop_parse.startswith("const j = ")
+_lsop_create.test_script = [
+    "const j = (() => { try { const candidate = pm.response.json();",
+    "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+    "    candidate.metadata.roleId === pm.environment.get('lsopAcceptedRoleId');",
+    "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+    *_lsop_checks,
+    "pm.environment.unset('lsopAcceptedRoleId');",
+    "if (!(j.done === true && !j.error && j.response)) return;",
+    "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
+    "  j.response.id === j.metadata.roleId && j.response.accountId === pm.environment.get('accountAId');",
+    "pm.test('committed Role matches the Create Operation metadata and account', () => pm.expect(committed).to.eql(true));",
+    "if (committed) {",
+    "  pm.environment.set('lsopOpId', j.id);",
+    "  pm.environment.set('lsopRoleId', j.response.id);",
+    "}",
+]
+
 CASES.append(Case(
     id="IAM-ROL-LSOP-CRUD-OK",
     title="ListOperations for a custom role → 200, returns the create Operation (not an empty no-op list)",
@@ -1298,36 +1322,28 @@ CASES.append(Case(
             path="/iam/v1/roles",
             body={"accountId": "{{accountAId}}", "name": "lsop_role_{{runId}}", "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}]},
             auth="jwtAccountAdminA",
+            pre_script=[
+                "if (pm.environment.get('lsopCreateOpUnappliedPending') !== '1') pm.environment.unset('lsopCreateOpUnapplied');",
+                "pm.environment.unset('lsopCreateOpUnappliedPending');",
+                "pm.environment.unset('lsopCreateOpId'); pm.environment.unset('lsopAcceptedRoleId');",
+                "pm.environment.unset('lsopOpId'); pm.environment.unset('lsopRoleId');",
+            ],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.id", "lsopOpId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "lsopRoleId"),
-            ],
-        ),
-        Step(
-            name="poll-create-lsop",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
                 "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd4 = Date.now(); while (Date.now() - _ipd4 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "if (j.response && j.response.id && !pm.environment.get('lsopRoleId')) {",
-                "  pm.environment.set('lsopRoleId', j.response.id);",
+                "const typed = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+                "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
+                "pm.test('response is a typed CreateRole Operation', () => pm.expect(typed).to.eql(true));",
+                "if (typed) {",
+                "  pm.environment.set('lsopCreateOpId', j.id);",
+                "  pm.environment.set('lsopAcceptedRoleId', j.metadata.roleId);",
                 "}",
             ],
         ),
+        _lsop_create,
         Step(
             name="list-ops",
             method="GET",

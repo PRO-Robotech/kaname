@@ -790,10 +790,8 @@ CASES.append(Case(
     classes=["AUTHZ", "AUTHORITY"],
     priority="P0",
     steps=[
-        Step(
+        retry_binding_create_before_operation(
             name="aaa-creates-binding-for-nob",
-            method="POST",
-            path="/iam/v1/accessBindings",
             body={
                 "subjectType": "user",
                 "subjectId": "{{userNOBId}}",
@@ -808,8 +806,12 @@ CASES.append(Case(
                 "target": {"allInScope": {}},
             },
             auth="jwtAccountAdminA",
+            pre_script=["pm.environment.unset('_adminDel_opId');",
+                        "pm.environment.unset('_adminDel_abId');"],
+            retry_cap=1,
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *save_from_response("j.id", "_adminDel_opId"),
             ],
         ),
@@ -880,10 +882,8 @@ CASES.append(Case(
     classes=["AUTHZ", "AUTHORITY"],
     priority="P0",
     steps=[
-        Step(
+        retry_binding_create_before_operation(
             name="aaa-creates",
-            method="POST",
-            path="/iam/v1/accessBindings",
             body={
                 "subjectType": "user",
                 "subjectId": "{{userNOBId}}",
@@ -893,8 +893,12 @@ CASES.append(Case(
                 "target": {"allInScope": {}},
             },
             auth="jwtAccountAdminA",
+            pre_script=["pm.environment.unset('_strangerDel_opId');",
+                        "pm.environment.unset('_strangerDel_abId');"],
+            retry_cap=1,
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *save_from_response("j.id", "_strangerDel_opId"),
             ],
         ),
@@ -1108,10 +1112,8 @@ CASES.append(Case(
     priority="P0",
     steps=[
         # Pre-step: ensure a binding exists (same as the create case).
-        Step(
+        retry_binding_create_before_operation(
             name="seed-binding",
-            method="POST",
-            path="/iam/v1/accessBindings",
             body={
                 "subjectType": "user",
                 "subjectId": "{{userNOBId}}",

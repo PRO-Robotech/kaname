@@ -102,9 +102,12 @@ func rid08FutureWorld(t *testing.T) *rid08FutureProof {
 	ids, namedSystem, initial, full := rid08SetupN3(t, f)
 	proof := &rid08FutureProof{Initial: initial, Full: full, AccountsN3: ids, TenantNamedSystem: namedSystem, System: f.baseline.SystemID, Operator: string(f.given.user)}
 	rid08RequireAccountCapacity(t, f, 3)
+	t.Log("RID08_PHASE initial-accounts")
 	// Во время этого ожидания по штатным часам нет потомка, транзакции переписи или записи.
 	proof.Expired = rid08WaitRealWindow(t, f, full)
-	rid08Stage(t, f)
+	t.Log("RID08_PHASE window-elapsed")
+	staged := rid08Stage(t, f)
+	rid08AwaitStagingConvergence(t, f.given.ctx, staged)
 	require.Equal(t, ids, rid08NonSystemIDs(t, rid08PrimaryAccounts(t, f), f.baseline.SystemID))
 	before := rid08GDOperations(t, f)
 	require.Empty(t, before)
@@ -118,6 +121,7 @@ func rid08FutureWorld(t *testing.T) *rid08FutureProof {
 	require.False(t, proof.Snapshot.CompletedAt.Before(proof.Expired.DBNow))
 	require.JSONEq(t, "[]", rid08PrimaryGD(t, f))
 	require.Equal(t, before, rid08GDOperations(t, f))
+	t.Log("RID08_PHASE snapshot-frozen")
 	// Состав учётных записей теперь зафиксирован НАСТОЯЩИМ возвращённым каноническим снимком.
 	// D создаётся через ТОГО ЖЕ заново проверенного O до первого освобождения GD.
 	proof.D = rid08CreateAccount(t, f, "rid-d")
@@ -135,13 +139,16 @@ func rid08FutureWorld(t *testing.T) *rid08FutureProof {
 	all := append(append([]string{}, ids...), proof.D)
 	sort.Strings(all)
 	require.Equal(t, all, rid08NonSystemIDs(t, rid08PrimaryAccounts(t, f), f.baseline.SystemID))
+	t.Log("RID08_PHASE future-account")
 	proof.Released = time.Now().UTC()
 	child.release(t, "continue")
+	t.Log("RID08_PHASE delivery-released")
 	rid08Ready(t, f, child, wire, 6)
 	proof.First = rid08PublicCensus(t, f, ids)
 	proof.FirstRaw = rid08RawRows(t, f)
 	firstNewman := rid08NewmanPhase(t, f, "first-n3", ids, nil, namedSystem, proof.D, "")
 	rid08NewOperations(t, f, before, 6)
+	t.Log("RID08_PHASE first-delivery")
 	rid06GracefulStop(t, child)
 	repeatBefore := rid08GDOperations(t, f)
 	repeat := rid08Start(t, f, "rid08-future-repeat", false, false)
@@ -162,6 +169,7 @@ func rid08FutureWorld(t *testing.T) *rid08FutureProof {
 		require.Equal(t, proof.FirstRaw[id], proof.RepeatRaw[id])
 	}
 	f.requireSameCredential(t)
+	t.Log("RID08_PHASE repeated-delivery")
 	rid08Write(t, f.session.Root, "future-account-proof", proof)
 	return proof
 }
@@ -171,6 +179,9 @@ func rid08EmptyWorld(t *testing.T) *rid08EmptyProof {
 	before := rid08PrimaryAccounts(t, f)
 	require.Equal(t, []string{f.tenantID}, rid08NonSystemIDs(t, before, f.baseline.SystemID))
 	requireNativeNoDelivery(t, f.given)
+	require.NotNil(t, f.protectedAuthority)
+	f.protectedAuthority.promoteStockFull(t, f)
+	require.Equal(t, before, rid08PrimaryAccounts(t, f), "stock FULL handoff preserves the initial account census")
 	// Account.Delete — штатная операция владельца. Она не удаляет человека и должна
 	// оставить независимого O живым, без домашней записи и всё ещё текущим кластерным администратором.
 	var projects, sas, groups, roles int

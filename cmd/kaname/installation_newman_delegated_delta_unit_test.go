@@ -207,11 +207,14 @@ func TestRID03BusinessMultiplicityStaysStrict(t *testing.T) {
 		{"duplicate-subject-event", "subject_change_outbox"},
 		{"duplicate-reconcile-event", "resource_reconcile_outbox"},
 		{"duplicate-business-journal", "resource_journal"},
+		{"duplicate-journal-update", "journal-UPDATED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			counts := map[string]int{"access_bindings": 1, "access_binding_subjects": 1, "subject_change_outbox": 1, "resource_reconcile_outbox": 1, "resource_journal": 2, "journal-CREATED": 1, "journal-UPDATED": 1}
+			counts := map[string]int{"access_bindings": 1, "access_binding_subjects": 1, "subject_change_outbox": 1, "resource_reconcile_outbox": 1, "resource_journal": 3, "journal-CREATED": 1, "journal-UPDATED": 2}
 			require.True(t, rid03BusinessCountsValid(counts))
 			counts[tc.table]++
+			require.False(t, rid03BusinessCountsValid(counts))
+			counts[tc.table] -= 2
 			require.False(t, rid03BusinessCountsValid(counts))
 		})
 	}

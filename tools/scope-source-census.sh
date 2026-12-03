@@ -183,7 +183,11 @@ declared=$(grep -c . "$TYPES_FILE" || true)
   || die_precond "перечень выводимых типов ПУСТ — сторожить нечего, и «ноль находок» здесь означало бы «ноль прочитанного»"
 
 echo "── перепись источников звена цепи ────────────────────────────────────────"
-echo "  база ${PSQL_DSN:+прямое подключение}${PSQL_DSN:-$PG_POD/$DB}, снято $(date -u '+%Y-%m-%d %H:%M:%SZ')"
+database_label="$PG_POD/$DB"
+if [ -n "$PSQL_DSN" ]; then
+  database_label="прямое подключение"
+fi
+echo "  база $database_label, снято $(date -u '+%Y-%m-%d %H:%M:%SZ')"
 echo "  перечень типов выведен из authzcascade.DerivableTypes через $GEN"
 
 # ── 1. Объём осмотренного — ОТДЕЛЬНЫМ утверждением ───────────────────────────

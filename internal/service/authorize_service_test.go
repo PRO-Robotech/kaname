@@ -370,49 +370,6 @@ func TestAuthorize_RelationStoreUnavailable_ReturnsUnavailable(t *testing.T) {
 	}
 }
 
-func TestResolveActionToRelation(t *testing.T) {
-	cases := map[string]string{
-		"vpc.networks.list":   "viewer",
-		"vpc.networks.create": "editor",
-		// Удаление ярусом не разрешается (kaname#1035): «кто может удалить»
-		// спрашивается глаголом типа (listSubjectsRelation,
-		// list_subjects_delete_relation_test.go).
-		"vpc.networks.delete":   "",
-		"compute.instances.ssh": "ssh",
-		"":                      "",
-		"just-one-part":         "",
-		// M2: an unknown/typo'd verb must NOT default to "viewer"
-		// (over-permissive — a read-only subject already holds viewer, so a
-		// typo'd MUTATING verb would be wrongly allowed). Unknown → "" (deny).
-		"vpc.networks.frobnicate": "",
-		"compute.instances.nuke":  "",
-		// Regression guard (M2 verb-case bug): action verbs carry camelCase
-		// (Get→get but ListByScope→listByScope), and the case labels are
-		// lower-cased — the resolver must fold the verb to lower-case, else these
-		// multi-word verbs miss every case and fall through to unknown→deny,
-		// which broke AccessBindingService.ListByScope (403) in e2e.
-		"iam.access_bindings_by_resources.listByScope": "viewer",
-		"iam.access_bindings.listBySubject":            "viewer",
-		"iam.authorize.batchCheck":                     "viewer",
-		"vpc.subnets.addCidrBlocks":                    "editor",
-		"vpc.subnets.removeCidrBlocks":                 "editor",
-		// SAKey credential lifecycle — issuing/revoking SA OAuth keys. The
-		// permission catalog gives required_relation=editor; when the relation
-		// is not supplied the verb-fallback must map issue/revoke to editor
-		// instead of unknown→deny (which 403'd SAKeyService.Issue in the
-		// grant-check-propagation e2e — the verb-fold M2 follow-up added the
-		// multi-word read verbs but missed these credential-mutation verbs).
-		"iam.issue_s_a_keies.issue":   "editor",
-		"iam.revoke_s_a_keies.revoke": "editor",
-	}
-	for in, want := range cases {
-		got := resolveActionToRelation(in)
-		if got != want {
-			t.Errorf("resolveActionToRelation(%q) = %q; want %q", in, got, want)
-		}
-	}
-}
-
 // TestAuthorize_Check_UnknownVerb_DeniesEvenForViewerSubject — M2: a subject
 // который хранилище отношений разрешило бы (checkResp:true), всё равно должен получать отказ
 // для глагола, не объявленного типом объекта в каталоге модуля. Закрыто при отказе:

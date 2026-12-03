@@ -95,6 +95,19 @@ func (s *Session) StartBase(ctx context.Context, plan *RegistrationWriterPlan) (
 // случаев отказа. Вызывающий решает, ждать готовности или выхода процесса;
 // переживший запуск процесс сам по себе не доказывает приём.
 func (s *Session) StartDelivery(ctx context.Context, in DeliveryInput) (*Process, error) {
+	return s.startDelivery(ctx, in, "")
+}
+
+// StartMountedDelivery starts the service with the private manifest directory
+// already used by the owner to approve this exact delivery.
+func (s *Session) StartMountedDelivery(ctx context.Context, in DeliveryInput, manifestDir string) (*Process, error) {
+	if !filepath.IsAbs(manifestDir) {
+		return nil, fmt.Errorf("mounted manifest directory must be absolute")
+	}
+	return s.startDelivery(ctx, in, manifestDir)
+}
+
+func (s *Session) startDelivery(ctx context.Context, in DeliveryInput, dir string) (*Process, error) {
 	if err := s.checkEnvironment(); err != nil {
 		return nil, err
 	}
@@ -108,9 +121,11 @@ func (s *Session) StartDelivery(ctx context.Context, in DeliveryInput) (*Process
 		}
 		doc[k] = v
 	}
-	dir := filepath.Join(s.Root, fmt.Sprintf("delivery-%03d", s.sequence+1))
-	if _, err := in.Manifests.Write(dir, in.Reverse); err != nil {
-		return nil, err
+	if dir == "" {
+		dir = filepath.Join(s.Root, fmt.Sprintf("delivery-%03d", s.sequence+1))
+		if _, err := in.Manifests.Write(dir, in.Reverse); err != nil {
+			return nil, err
+		}
 	}
 	doc["manifests"] = map[string]any{"dir": dir, "required": true}
 	installer := map[string]any{"credentialFile": in.CredentialFile}

@@ -200,6 +200,8 @@ SELECT r.event_type,r.payload,r.created_at FROM jsonb_array_elements($1::jsonb->
 CROSS JOIN LATERAL jsonb_to_record(x.v) AS r(event_type text,payload jsonb,created_at timestamptz)
 ORDER BY x.n`, c.Encoded)
 		return err
+	case "withdrawal_registry_members", "withdrawal_registry_ledger":
+		return applyResourceWithdrawalRegistrySubtraction(ctx, tx, c)
 	case "withdrawal_role", "withdrawal_projection_delete", "withdrawal_projection_insert":
 		return applyResourceWithdrawalProjection(ctx, tx, c)
 	case "withdrawal_binding":

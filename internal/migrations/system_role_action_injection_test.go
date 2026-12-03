@@ -29,6 +29,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 // catalogActionsFixture — словарь действий фикстуры. Живой каталог здесь не
@@ -144,4 +146,55 @@ func TestGateJudgesOnlyTheForwardHalfOfAMigration(t *testing.T) {
 	// именно обратный ход, а не «всё, что после первого оператора».
 	flat, _, _ := judge(t, [2]string{"20260101000000_fix.sql", updateGood + ";\n" + updateBad})
 	require.Len(t, flat, 1, "без разделителя goose позднее присвоение обязано судиться")
+}
+
+func TestGateDistinguishesAttestedFullRoleWritersFromSeedAssignments(t *testing.T) {
+	body, err := migrations.FS.ReadFile(migrations.RegistryDeliveryFile)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		file       string
+		function   string
+		origin     string
+		otherValue string
+	}{
+		{
+			file:       "20261130130200_role_full_initial_access_labels.sql",
+			function:   "kaname._authority_role_own_label_full_insert_v1",
+			origin:     "SELECT e.origin->'new' INTO expected",
+			otherValue: "SELECT e.origin->'old' INTO expected",
+		},
+		{
+			file:       "20261130130300_role_access_labels_update.sql",
+			function:   "kaname._authority_role_own_label_full_update_v1",
+			origin:     "expected jsonb:=command#>'{own_label_rows,new}'",
+			otherValue: "expected jsonb:=command#>'{own_label_rows,old}'",
+		},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			up := string(migrations.RegistryDeliveryUpSection(body, tc.file))
+			require.NotEmpty(t, up)
+			fold := func(sql string) (map[string]roleAssignment, []string, int) {
+				return foldRolePermissions([]string{tc.file}, map[string]string{tc.file: sql})
+			}
+
+			state, unknown, touched := fold(up)
+			require.Empty(t, state, "FULL-писатель не меняет свод посева")
+			require.Empty(t, unknown)
+			require.Equal(t, 1, touched, "оператор FULL-писателя остаётся в переписи")
+
+			require.Contains(t, up, tc.origin)
+			_, changedOrigin, _ := fold(strings.Replace(up, tc.origin, tc.otherValue, 1))
+			require.Len(t, changedOrigin, 1, "другой источник expected требует разбора")
+
+			declaration := "CREATE FUNCTION " + tc.function + "("
+			require.Contains(t, up, declaration)
+			_, neighbor, _ := fold(strings.Replace(up, declaration, "CREATE FUNCTION "+tc.function+"_other(", 1))
+			require.Len(t, neighbor, 1, "такое же тело другого писателя требует разбора")
+
+			_, outside, touched := fold(up + "\n" + updateUnknownForm + ";")
+			require.Len(t, outside, 1, "оператор в том же файле за пределами тела требует разбора")
+			require.Contains(t, outside[0], updateUnknownForm)
+			require.Equal(t, 2, touched)
+		})
+	}
 }

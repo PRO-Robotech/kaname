@@ -95,7 +95,7 @@ func basicCredLanesUnderTest() []basicCredLane {
 		{
 			table:         "user_oauth_clients",
 			name:          "личность",
-			credID:        "uoc_0000000000000cx01",
+			credID:        "uoc0000000000000cx01",
 			ownerID:       "usr0000000000000bat1",
 			mint:          mintUserCredential,
 			ownerTable:    "users",
@@ -108,7 +108,7 @@ func basicCredLanesUnderTest() []basicCredLane {
 		{
 			table:         "service_account_oauth_clients",
 			name:          "служебная учётка",
-			credID:        "soc_0000000000000cx11",
+			credID:        "soc0000000000000cx11",
 			ownerID:       "sva0000000000000bat1",
 			mint:          mintSACredential,
 			ownerTable:    "service_accounts",
@@ -357,7 +357,7 @@ func TestBCL1450_PresentedStringIsNotAcceptedAsAnIdentifier(t *testing.T) {
 	repo := newBasicAuthority(t, pool)
 	ctx := context.Background()
 
-	const credID = "uoc_0000000000000cx08"
+	const credID = "uoc0000000000000cx08"
 	secret := mintUserCredential(t, pool, credID, "usr0000000000000bat1")
 	p, err := credsecret.Parse(secret)
 	require.NoError(t, err)

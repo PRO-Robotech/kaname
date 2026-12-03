@@ -78,32 +78,32 @@ func newScopeCarrierFixture(t *testing.T, ctx context.Context) *scopeCarrierFixt
 	}
 	exec(`INSERT INTO kaname.clusters (id, name) VALUES ('cluster_root', 'kacho')
 	      ON CONFLICT DO NOTHING`)
-	exec(`INSERT INTO kaname.accounts (id, name, owner_user_id) VALUES ('acc-1', 'carrier', 'usr-1')`)
+	exec(`INSERT INTO kaname.accounts (id, name, owner_user_id) VALUES ('acc-1', 'carrier', 'usr-1---------------')`)
 	// ДВА пользователя, и второй здесь не для полноты. Строка субъекта проходит
 	// ещё и стража существования субъекта (0049); назови проба несуществующего,
 	// отказ пришёл бы ОТ НЕГО, и «чужая область отвергнута» стало бы зелёным,
 	// не сказав об области ничего.
 	exec(`INSERT INTO kaname.users (id, external_id, email, account_id)
-	      VALUES ('usr-0', 'ext-0', 'usr-0@kacho.local', 'acc-1'),
-	             ('usr-1', 'ext-1', 'usr-1@kacho.local', 'acc-1'),
+	      VALUES ('usr-0---------------', 'ext-0', 'usr-0@kacho.local', 'acc-1'),
+	             ('usr-1---------------', 'ext-1', 'usr-1@kacho.local', 'acc-1'),
 	             ('usr-2', 'ext-2', 'usr-2@kacho.local', 'acc-1')`)
 	exec(`INSERT INTO kaname.projects (id, account_id, name)
-	      VALUES ('prj-home', 'acc-1', 'home'), ('prj-other', 'acc-1', 'other')`)
+	      VALUES ('prj-home', 'acc-1', 'home'), ('prj-other-----------', 'acc-1', 'other')`)
 	// Пустой набор разрешений законен только при непустых правилах — так велит
 	// проверка схемы, и фикстура ей подчиняется, а не обходит её.
 	exec(`INSERT INTO kaname.roles (id, name, permissions, rules, cluster_id)
-	      VALUES ('rol-1', 'probe.carrier', '[]'::jsonb,
+	      VALUES ('rol-1---------------', 'probe.carrier', '[]'::jsonb,
 	              jsonb_build_array(jsonb_build_object(
 	                  'module', 'probe', 'resources', jsonb_build_array('*'),
 	                  'verbs',  jsonb_build_array('get'))),
 	              'cluster_root')`)
-	// Субъект пары выдачи — usr-0, и его строку набора фикстура пишет той же
+	// Субъект пары выдачи — usr-0---------------, и его строку набора фикстура пишет той же
 	// транзакцией: выдачу без набора база на фиксации отвергает (kaname#902).
-	// Строки субъектов usr-1 и usr-2 — предмет проб ниже, поэтому парой они не
+	// Строки субъектов usr-1--------------- и usr-2 — предмет проб ниже, поэтому парой они не
 	// служат.
 	exec(`INSERT INTO kaname.access_bindings
 	        (id, subject_type, subject_id, role_id, resource_type, resource_id, status)
-	      VALUES ('acb-1', 'user', 'usr-0', 'rol-1', 'project', 'prj-home', 'ACTIVE')`)
+	      VALUES ('acb-1---------------', 'user', 'usr-0---------------', 'rol-1---------------', 'project', 'prj-home', 'ACTIVE')`)
 	bindingset.Seed(t, ctx, tx)
 	activewayin.Seed(t, ctx, tx)
 	require.NoError(t, tx.Commit(ctx))
@@ -138,14 +138,14 @@ func TestBindingSubjectScopeCarrier_LyingIsUnrepresentable(t *testing.T) {
 	_, err := f.pool.Exec(ctx,
 		`INSERT INTO kaname.access_binding_subjects
 		   (binding_id, subject_type, subject_id, resource_type, resource_id)
-		 VALUES ('acb-1', 'user', 'usr-1', 'project', 'prj-home')`)
+		 VALUES ('acb-1---------------', 'user', 'usr-1---------------', 'project', 'prj-home')`)
 	require.NoError(t, err, "вставка с ВЕРНОЙ областью обязана проходить: иначе отказ ниже "+
 		"ничего не доказывает — он был бы отказом на любой вставке")
 
 	_, err = f.pool.Exec(ctx,
 		`INSERT INTO kaname.access_binding_subjects
 		   (binding_id, subject_type, subject_id, resource_type, resource_id)
-		 VALUES ('acb-1', 'user', 'usr-2', 'project', 'prj-other')`)
+		 VALUES ('acb-1---------------', 'user', 'usr-2', 'project', 'prj-other-----------')`)
 	require.Error(t, err, "строка субъекта с ЧУЖОЙ областью принята: значит согласованность "+
 		"держится не базой, и её обязан был бы держать код — то есть software check-then-act")
 	require.Equal(t, "access_binding_subjects_scope_fk", constraintOf(t, err),
@@ -168,11 +168,11 @@ func TestBindingSubjectScopeCarrier_ScopeIsTakenFromTheParent(t *testing.T) {
 
 	_, err := f.pool.Exec(ctx,
 		`INSERT INTO kaname.access_binding_subjects (binding_id, subject_type, subject_id)
-		 VALUES ('acb-1', 'user', 'usr-1')`)
+		 VALUES ('acb-1---------------', 'user', 'usr-1---------------')`)
 	require.NoError(t, err, "вставка без области отвергнута: писателю пришлось бы знать область, "+
 		"то есть менялся бы каждый писатель строки субъекта")
 
-	rt, ri := f.scopeOf(t, ctx, "acb-1", "usr-1")
+	rt, ri := f.scopeOf(t, ctx, "acb-1---------------", "usr-1---------------")
 	require.Equal(t, "project", rt)
 	require.Equal(t, "prj-home", ri)
 	t.Logf("(б) область взята у родителя: %s/%s", rt, ri)
@@ -193,7 +193,7 @@ func TestBindingSubjectScopeCarrier_MissingParentIsRefusedByName(t *testing.T) {
 
 	_, err := f.pool.Exec(ctx,
 		`INSERT INTO kaname.access_binding_subjects (binding_id, subject_type, subject_id)
-		 VALUES ('acb-нет-такой', 'user', 'usr-1')`)
+		 VALUES ('acb-нет-такой', 'user', 'usr-1---------------')`)
 	require.Error(t, err, "строка субъекта несуществующей выдачи принята — она осталась бы "+
 		"без области и выпала бы из вердикта молча")
 	// Имя ограничения читается из СТРУКТУРНОГО поля ответа, а не из текста
@@ -226,7 +226,7 @@ func TestBindingSubjectScopeCarrier_ParentScopeUpdateCascades(t *testing.T) {
 
 	_, err := f.pool.Exec(ctx,
 		`INSERT INTO kaname.access_binding_subjects (binding_id, subject_type, subject_id)
-		 VALUES ('acb-1', 'user', 'usr-1')`)
+		 VALUES ('acb-1---------------', 'user', 'usr-1---------------')`)
 	require.NoError(t, err)
 
 	// ПРЕДПОСЫЛКА, названная числом: путей продукта, меняющих область выдачи,
@@ -235,13 +235,13 @@ func TestBindingSubjectScopeCarrier_ParentScopeUpdateCascades(t *testing.T) {
 		"каскад здесь проверяется прямым оператором к базе, а не вызовом продукта")
 
 	_, err = f.pool.Exec(ctx,
-		`UPDATE kaname.access_bindings SET resource_id = 'prj-other' WHERE id = 'acb-1'`)
+		`UPDATE kaname.access_bindings SET resource_id = 'prj-other-----------' WHERE id = 'acb-1---------------'`)
 	require.NoError(t, err, "правка области у родителя отвергнута: значит копия удерживает "+
 		"родителя, а не следует за ним")
 
-	rt, ri := f.scopeOf(t, ctx, "acb-1", "usr-1")
+	rt, ri := f.scopeOf(t, ctx, "acb-1---------------", "usr-1---------------")
 	require.Equal(t, "project", rt)
-	require.Equal(t, "prj-other", ri,
+	require.Equal(t, "prj-other-----------", ri,
 		"копия осталась на прежней области: каскад правки не доехал, и две стороны разошлись")
 	t.Logf("(г) каскад доехал: копия стала %s/%s вслед за родителем", rt, ri)
 }

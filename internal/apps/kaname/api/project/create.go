@@ -20,6 +20,8 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -58,10 +60,12 @@ type ObjectReconciler interface {
 }
 
 type CreateProjectUseCase struct {
-	crudConfigured bool
-	crudFactory    kanamerepo.ProjectCreateWriterFactory
-	repo           Repo
-	opsRepo        operations.Repo
+	creationAuthorityRequired bool
+	commandFor                func(context.Context) (kanamerepo.ProjectCreationWriter, error)
+	crudConfigured            bool
+	crudFactory               kanamerepo.ProjectCreateWriterFactory
+	repo                      Repo
+	opsRepo                   operations.Repo
 	// Optional hook into the rights model. When wired, a freshly-created Project also
 	// gets its `project:<id>#account@account:<account_id>` hierarchy tuple written
 	// so the `from account` cascades resolve — without it
@@ -74,6 +78,31 @@ type CreateProjectUseCase struct {
 
 func NewCreateProjectUseCase(r Repo, opsRepo operations.Repo) *CreateProjectUseCase {
 	return &CreateProjectUseCase{repo: r, opsRepo: opsRepo}
+}
+
+// RequireProjectCreationAuthority closes the RPC until a protected writer is wired.
+func (u *CreateProjectUseCase) RequireProjectCreationAuthority() *CreateProjectUseCase {
+	u.creationAuthorityRequired = true
+	return u
+}
+
+// WithProjectCreateCommand wires the enrolled Gen1 owner command. A missing
+// enrolled command makes the configured route unavailable.
+func (u *CreateProjectUseCase) WithProjectCreateCommand(command kanamerepo.ProjectCreationWriter) *CreateProjectUseCase {
+	return u.WithProjectCreateCommandLoader(func(context.Context) (kanamerepo.ProjectCreationWriter, error) {
+		return command, nil
+	})
+}
+
+// WithProjectCreateCommandLoader selects and verifies the Gen1 executor before creating an operation.
+func (u *CreateProjectUseCase) WithProjectCreateCommandLoader(load func(context.Context) (kanamerepo.ProjectCreationWriter, error)) *CreateProjectUseCase {
+	u.commandFor = func(ctx context.Context) (kanamerepo.ProjectCreationWriter, error) {
+		if load == nil {
+			return nil, iamerr.ErrUnavailable
+		}
+		return load(ctx)
+	}
+	return u
 }
 
 // WithRelationStore wires the project→account hierarchy-tuple writer.
@@ -95,6 +124,11 @@ func (u *CreateProjectUseCase) Execute(ctx context.Context, p domain.Project) (*
 	if err := authzguard.RequireAuthenticated(ctx); err != nil {
 		return nil, err
 	}
+	if u.commandFor == nil && u.crudFactory == nil {
+		if err := shared.RejectAccessLabelsWrite(p.AccessLabels, nil); err != nil {
+			return nil, err
+		}
+	}
 	if p.AccountID == "" {
 		return nil, shared.InvalidArg("account_id", "account_id required")
 	}
@@ -110,6 +144,18 @@ func (u *CreateProjectUseCase) Execute(ctx context.Context, p domain.Project) (*
 
 	if err := p.Validate(); err != nil {
 		return nil, shared.MapValidationErr(err)
+	}
+
+	var command kanamerepo.ProjectCreationWriter
+	if u.commandFor != nil {
+		var err error
+		command, err = u.commandFor(ctx)
+		if err != nil || command == nil {
+			return nil, shared.MapRepoErrAt(ctx, iamerr.ErrUnavailable)
+		}
+	}
+	if u.creationAuthorityRequired && command == nil && u.crudFactory == nil {
+		return nil, shared.MapRepoErrAt(ctx, iamerr.ErrUnavailable)
 	}
 
 	op, err := operations.NewFromContext(ctx,
@@ -132,29 +178,72 @@ func (u *CreateProjectUseCase) Execute(ctx context.Context, p domain.Project) (*
 	crudPrincipal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, crudPrincipal)
-		return u.doCreate(ctx, p, actor)
+		return u.doCreate(ctx, p, actor, command)
 	})
 	return &op, nil
 }
 
-func (u *CreateProjectUseCase) doCreate(ctx context.Context, p domain.Project, actor string) (*anypb.Any, error) {
-	created, err := shared.DoWithWriteTx(ctx, u.crudRepo(p),
+func (u *CreateProjectUseCase) doCreate(ctx context.Context, p domain.Project, actor string, command kanamerepo.ProjectCreationWriter) (*anypb.Any, error) {
+	var created domain.Project
+	var err error
+	if command != nil {
+		created, err = command.CreateProject(ctx, p, grantpolicy.Actor(ctx))
+		err = shared.MapRepoErrAt(ctx, err)
+	} else {
+		created, err = u.createWithWriter(ctx, p, actor)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	// rbac-contract-a-fix (forward-mat, C-01b / issue kacho-iam#232): SYNCHRONOUSLY materialize
+	// the per-object access on the just-committed project so the owner / account-admin
+	// per-object admin/v_* tuple is observable when the Operation reports done — closing
+	// the GET-after-create race the async event drain would otherwise lose under the flat
+	// model (iam-project newman `get-confirms` 403). The owner `*.*` ARM_ANCHOR over
+	// iam.project finds this brand-new project (IAMDirectSelectorBindingsMatchingObject,
+	// arm='anchor') and emits the admin tuple into the journal, out of which a trigger
+	// folds the direct fact in the same transaction — so the grant is a fact before this
+	// returns, with nothing to catch up on. Best-effort/non-fatal: the project is durably
+	// created and the co-committed reconcile event + periodic sweep are the at-least-once
+	// backstop. nil-safe.
+	//
+	// IAM-FMB throughput fix: the sync post-commit materialization takes the ADDITIVE
+	// forward (ReconcileObjectForward, NO advisory lock at all, single-object — the project is
+	// brand-new so there is NOTHING stale to delete) instead of the FULL EXCLUSIVE
+	// ReconcileObject, whose per-binding advisory lock + O(scope) recompute serialized on
+	// the SINGLE owner/account binding every project of an account shares → the owner-tuple
+	// materialization lagged past the client read-your-writes retry budget under a parallel
+	// project-create burst. The forward delegates to the FULL path on a re-materialization
+	// with existing members (delete-stale guard); the FULL ReconcileObject REMAINS the
+	// async at-least-once backstop, driven by the co-committed reconcile event.
+	u.reconcileObject(ctx, "iam.project", string(created.ID))
+
+	return marshalProject(created)
+}
+
+func (u *CreateProjectUseCase) createWithWriter(ctx context.Context, p domain.Project, actor string) (domain.Project, error) {
+	return shared.DoWithWriteTx(ctx, u.crudRepo(p),
 		func(ctx context.Context, w Writer) (domain.Project, error) {
 			inserted, ierr := w.ProjectsW().Insert(ctx, p)
 			if ierr != nil {
 				return domain.Project{}, ierr
 			}
 			// Durable audit_outbox row atomic with the INSERT (запрет #10).
+			payload := map[string]any{
+				"actor":         actor,
+				"resource_type": "project",
+				"resource_id":   string(inserted.ID),
+				"account_id":    string(inserted.AccountID),
+				"name":          string(inserted.Name),
+			}
+			if len(inserted.AccessLabels) != 0 {
+				payload["access_labels"] = inserted.AccessLabels
+			}
 			if aerr := w.EmitAuditEvent(ctx, service.AuditEvent{
 				EventType:       auditEventProjectCreated,
 				TenantAccountID: string(inserted.AccountID),
-				Payload: map[string]any{
-					"actor":         actor,
-					"resource_type": "project",
-					"resource_id":   string(inserted.ID),
-					"account_id":    string(inserted.AccountID),
-					"name":          string(inserted.Name),
-				},
+				Payload:         payload,
 			}); aerr != nil {
 				return domain.Project{}, aerr
 			}
@@ -186,34 +275,6 @@ func (u *CreateProjectUseCase) doCreate(ctx context.Context, p domain.Project, a
 			}
 			return inserted, nil
 		})
-	if err != nil {
-		return nil, err
-	}
-
-	// rbac-contract-a-fix (forward-mat, C-01b / issue kacho-iam#232): SYNCHRONOUSLY materialize
-	// the per-object access on the just-committed project so the owner / account-admin
-	// per-object admin/v_* tuple is observable when the Operation reports done — closing
-	// the GET-after-create race the async event drain would otherwise lose under the flat
-	// model (iam-project newman `get-confirms` 403). The owner `*.*` ARM_ANCHOR over
-	// iam.project finds this brand-new project (IAMDirectSelectorBindingsMatchingObject,
-	// arm='anchor') and emits the admin tuple into the journal, out of which a trigger
-	// folds the direct fact in the same transaction — so the grant is a fact before this
-	// returns, with nothing to catch up on. Best-effort/non-fatal: the project is durably
-	// created and the co-committed reconcile event + periodic sweep are the at-least-once
-	// backstop. nil-safe.
-	//
-	// IAM-FMB throughput fix: the sync post-commit materialization takes the ADDITIVE
-	// forward (ReconcileObjectForward, NO advisory lock at all, single-object — the project is
-	// brand-new so there is NOTHING stale to delete) instead of the FULL EXCLUSIVE
-	// ReconcileObject, whose per-binding advisory lock + O(scope) recompute serialized on
-	// the SINGLE owner/account binding every project of an account shares → the owner-tuple
-	// materialization lagged past the client read-your-writes retry budget under a parallel
-	// project-create burst. The forward delegates to the FULL path on a re-materialization
-	// with existing members (delete-stale guard); the FULL ReconcileObject REMAINS the
-	// async at-least-once backstop, driven by the co-committed reconcile event.
-	u.reconcileObject(ctx, "iam.project", string(created.ID))
-
-	return marshalProject(created)
 }
 
 // reconcileObject runs the post-commit synchronous per-object materialization via the

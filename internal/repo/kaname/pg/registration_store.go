@@ -58,7 +58,7 @@ func NewRegistrationStore(pool *pgxpool.Pool) *RegistrationStore {
 // отзывом выданного в ней этой транзакции представимо, и уровень её назван
 // там же, где у остальных дверей писателя сессии (kaname#316).
 func (s *RegistrationStore) Writer(ctx context.Context) (*RegistrationWriter, error) {
-	w, err := s.beginAdmissionSession(ctx)
+	w, err := s.beginPersonalAdmissionSession(ctx, "fresh", "")
 	if err != nil {
 		if s != nil && s.participantConfigured {
 			return nil, err
@@ -79,7 +79,7 @@ func (s *RegistrationStore) Writer(ctx context.Context) (*RegistrationWriter, er
 // подтверждение снимает прочие сессии человека, а запрос письма судит предел
 // писем, и одновременные обращения одного человека сериализованы этим замком.
 func (s *RegistrationStore) VerificationWriter(ctx context.Context, userID domain.UserID) (*RegistrationWriter, error) {
-	w, err := s.beginAdmissionSession(ctx)
+	w, err := s.beginPersonalAdmissionSession(ctx, "verification", userID)
 	if err != nil {
 		if s != nil && s.participantConfigured {
 			return nil, err
@@ -120,6 +120,7 @@ func (s *RegistrationStore) EmailChangeWriter(ctx context.Context, userID domain
 // той же `pgx.Tx`. Отказ замка откатывает транзакцию.
 func holdPersonOf(ctx context.Context, w *humanSessionWriter, userID domain.UserID) (*RegistrationWriter, error) {
 	if err := w.holdPersonForSessionSet(ctx, userID); err != nil {
+		w.personal.close()
 		return nil, preparedEntryFailure(err, policyRollback(ctx, w.tx))
 	}
 	return &RegistrationWriter{
@@ -140,14 +141,25 @@ type RegistrationWriter struct {
 
 // MirrorWriter — писатель зеркала над той же транзакцией (порт зеркала —
 // корневой `kaname.Writer`).
-func (w *RegistrationWriter) MirrorWriter() kaname.Writer { return w.mirror }
+func (w *RegistrationWriter) MirrorWriter() kaname.Writer {
+	if w.personal == nil {
+		return w.mirror
+	}
+	return &personalBootstrapMirror{writeTx: w.mirror, attempt: w.personal}
+}
 
 // Commit — фиксация ОДНОЙ транзакции; отказы, приходящие на фиксации
 // (отложенные ограничения и триггеры), переводит мост корневого писателя.
-func (w *RegistrationWriter) Commit(ctx context.Context) error { return w.mirror.Commit(ctx) }
+func (w *RegistrationWriter) Commit(ctx context.Context) error {
+	defer w.personal.close()
+	return w.mirror.Commit(ctx)
+}
 
 // Rollback — откат той же транзакции.
-func (w *RegistrationWriter) Rollback(ctx context.Context) error { return policyRollback(ctx, w.tx) }
+func (w *RegistrationWriter) Rollback(ctx context.Context) error {
+	defer w.personal.close()
+	return policyRollback(ctx, w.tx)
+}
 
 func (s *RegistrationStore) RunRegistrationWrite(ctx context.Context, body func(context.Context, *RegistrationWriter) error) error {
 	return s.runAdmissionWrite(ctx, s.Writer, body)

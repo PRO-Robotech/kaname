@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/PRO-Robotech/corelib/operations"
@@ -24,27 +25,27 @@ import (
 func TestInviteDecisionIntentIsBoundToAuthenticatedActor(t *testing.T) {
 	for _, typ := range []string{"user", "service_account"} {
 		t.Run(typ, func(t *testing.T) {
-			id := "usr_actor"
+			id := "usr_actor-----------"
 			if typ == "service_account" {
-				id = "sva_actor"
+				id = "sva_actor-----------"
 			}
 			ctx := operations.WithPrincipal(context.Background(), operations.Principal{Type: typ, ID: id})
-			in := kaname.InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectType(typ), ID: domain.SubjectID(id)}, CandidateUserID: "usr_candidate", AccountID: "acc_account", Email: "new@example.invalid", GrantedBy: domain.UserID(id)}
+			in := kaname.InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectType(typ), ID: domain.SubjectID(id)}, CandidateUserID: "usr_candidate-------", AccountID: "acc_account---------", Email: "new@example.invalid", GrantedBy: domain.UserID(id)}
 			if typ == "user" {
 				in.InvitedBy = domain.UserID(id)
 			}
 			require.NoError(t, validateInviteIntent(ctx, in))
 			forged := in
-			forged.Actor.ID = "usr_other"
+			forged.Actor.ID = "usr_other-----------"
 			require.ErrorIs(t, validateInviteIntent(ctx, forged), iamerr.ErrPermissionDenied)
 			forged = in
-			forged.GrantedBy = "usr_other"
+			forged.GrantedBy = "usr_other-----------"
 			require.ErrorIs(t, validateInviteIntent(ctx, forged), iamerr.ErrPermissionDenied)
 			forged = in
-			forged.ProjectID = "prj_project"
+			forged.ProjectID = "prj_project---------"
 			require.ErrorIs(t, validateInviteIntent(ctx, forged), kaname.ErrInvalidAuthorityFencePlan)
 			forged = in
-			forged.CandidateUserID = "sva_wrong_kind"
+			forged.CandidateUserID = "sva_wrong_kind------"
 			require.ErrorIs(t, validateInviteIntent(ctx, forged), kaname.ErrInvalidAuthorityFencePlan)
 			canceled, cancel := context.WithCancel(ctx)
 			cancel()
@@ -52,21 +53,91 @@ func TestInviteDecisionIntentIsBoundToAuthenticatedActor(t *testing.T) {
 		})
 	}
 }
+
+func TestInviteeWriteUsesPreparedIdentityAndAccount(t *testing.T) {
+	ctx := context.Background()
+	intent := kaname.InviteDecisionIntent{
+		CandidateUserID: "usr_candidate-------",
+		AccountID:       "acc_invitation------",
+		Email:           "new@example.invalid",
+		InvitedBy:       "usr_inviter",
+	}
+	candidate := domain.User{
+		ID: intent.CandidateUserID, AccountID: intent.AccountID, Email: intent.Email,
+		InvitedBy: intent.InvitedBy, InviteStatus: domain.InviteStatusPending,
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*domain.User)
+	}{
+		{"другая личность", func(u *domain.User) { u.ID = "usr_other-----------" }},
+		{"другой аккаунт", func(u *domain.User) { u.AccountID = "acc_other-----------" }},
+		{"другая почта", func(u *domain.User) { u.Email = "other@example.invalid" }},
+		{"другой приглашающий", func(u *domain.User) { u.InvitedBy = "usr_other-----------" }},
+		{"иной статус", func(u *domain.User) { u.InviteStatus = domain.InviteStatusActive }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := inviteMutationFacade{intent: intent, insertPending: func(context.Context, domain.User, time.Time) (domain.User, bool, error) {
+				t.Fatal("запись вне подготовленного приглашения не дошла бы до writer")
+				return domain.User{}, false, nil
+			}}
+			request := candidate
+			tc.change(&request)
+			_, _, err := w.InsertPendingInvitee(ctx, request)
+			require.ErrorIs(t, err, kaname.ErrInvalidAuthorityFencePlan)
+			_, _, err = w.InsertPendingInvitee(ctx, candidate)
+			require.ErrorIs(t, err, kaname.ErrInvalidAuthorityFencePlan)
+		})
+	}
+	for _, tc := range []struct {
+		name        string
+		plan        inviteIdentityPlan
+		returnedID  domain.UserID
+		inserted    bool
+		wantRestage bool
+	}{
+		{"новая личность", inviteIdentityPlan{recipient: candidate.ID}, candidate.ID, true, false},
+		{"существующая глобальная личность", inviteIdentityPlan{recipient: "usr_existing", existing: true, status: domain.InviteStatusActive}, "usr_existing", false, false},
+		{"идентичность изменилась", inviteIdentityPlan{recipient: candidate.ID}, "usr_other-----------", true, true},
+		{"глобальная строка появилась", inviteIdentityPlan{recipient: candidate.ID}, candidate.ID, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deadline := time.Unix(1800000000, 0)
+			w := inviteMutationFacade{intent: intent, identity: tc.plan, expiresAt: deadline, insertPending: func(_ context.Context, in domain.User, expiry time.Time) (domain.User, bool, error) {
+				require.Equal(t, candidate, in)
+				require.Equal(t, deadline, expiry)
+				out := tc.plan.postimage(deadline)
+				return domain.User{ID: tc.returnedID, InviteStatus: out.status, InviteExpiresAt: out.expiresAt}, tc.inserted, nil
+			}}
+			user, inserted, err := w.InsertPendingInvitee(ctx, candidate)
+			if tc.wantRestage {
+				require.ErrorIs(t, err, kaname.ErrAuthorityClassificationChanged)
+				require.ErrorIs(t, w.inviteeErr, kaname.ErrAuthorityClassificationChanged)
+				require.Empty(t, user.ID)
+				require.False(t, inserted)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.returnedID, user.ID)
+			require.Equal(t, tc.inserted, inserted)
+		})
+	}
+}
 func TestInviteDecisionRootsDeclareOptionalCapabilityBeforeDiscovery(t *testing.T) {
-	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor"}
+	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor-----------"}
 	q := newNativePolicyQuestions()
-	require.NoError(t, q.invite(actor, "acc_account", "prj_project", "rol_role"))
+	require.NoError(t, q.invite(actor, "acc_account---------", "prj_project---------", "rol_role------------"))
 	roots, err := q.ordered(context.Background())
 	require.NoError(t, err)
 	require.Len(t, roots, 7)
 	for _, rel := range []string{"editor", "admin", "owner"} {
-		_, found := q.roots[nativePolicyQuestion{"user:usr_actor", rel, "account", "acc_account"}]
+		_, found := q.roots[nativePolicyQuestion{"user:usr_actor-----------", rel, "account", "acc_account---------"}]
 		require.True(t, found)
 	}
-	_, found := q.roots[nativePolicyQuestion{"user:usr_actor", "admin", "project", "prj_project"}]
+	_, found := q.roots[nativePolicyQuestion{"user:usr_actor-----------", "admin", "project", "prj_project---------"}]
 	require.True(t, found)
 	base := newNativePolicyQuestions()
-	require.NoError(t, base.invite(actor, "acc_account", "", ""))
+	require.NoError(t, base.invite(actor, "acc_account---------", "", ""))
 	require.Len(t, base.roots, 4)
 }
 func TestInviteEditorUnknownProvenanceDoesNotBecomeOrdinaryAllow(t *testing.T) {
@@ -91,10 +162,10 @@ func TestInviteDecisionMissingRunnerAndPrivateBindingCopy(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.False(t, called)
-	p := &preparedInvite{binding: domain.AccessBinding{Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "usr_recipient"}}}}
+	p := &preparedInvite{binding: domain.AccessBinding{Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "usr_recipient-------"}}}}
 	copy := p.Binding()
-	copy.Subjects[0].ID = "usr_actor"
-	require.Equal(t, domain.SubjectID("usr_recipient"), p.Binding().Subjects[0].ID)
+	copy.Subjects[0].ID = "usr_actor-----------"
+	require.Equal(t, domain.SubjectID("usr_recipient-------"), p.Binding().Subjects[0].ID)
 	err = &inviteCleanupError{context.Canceled}
 	require.ErrorIs(t, err, context.Canceled)
 }
@@ -183,6 +254,53 @@ func TestInviteDecisionUnknownCommitIsNotRetried(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
+func TestInviteDecisionReportsConfirmedSerializationRollback(t *testing.T) {
+	conflict := &pgconn.PgError{Code: "40001", Message: "full policy population changed"}
+	for _, tc := range []struct {
+		name      string
+		first     error
+		canonical bool
+	}{
+		{"all rolled back", conflict, true},
+		{"mixed outcomes", kaname.ErrAuthorityClassificationChanged, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				err := runInviteAttempts(t.Context(), func() error {
+					attempts++
+					if attempts == 1 {
+						return tc.first
+					}
+					return conflict
+				})
+				require.Equal(t, authorityEntryAttempts, attempts)
+				require.ErrorIs(t, err, iamerr.ErrAborted)
+				require.ErrorIs(t, err, conflict)
+				var proved preparedAttemptsExhausted
+				require.Equal(t, tc.canonical, errors.As(err, &proved))
+				if tc.canonical {
+					require.Equal(t, iamerr.SerializationConflictSyncText, proved.Error())
+				}
+			})
+		})
+	}
+}
+
+func TestInviteDecisionDeadlineDuringSerializationBackoffStopsRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
+		calls := 0
+		err := runInviteAttempts(ctx, func() error {
+			calls++
+			return &pgconn.PgError{Code: "40001"}
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 1, calls)
+	})
+}
+
 type inviteSourceRow func(...any) error
 
 func (r inviteSourceRow) Scan(dest ...any) error { return r(dest...) }
@@ -198,7 +316,7 @@ func (r *inviteSourceRows) Next() bool { r.at++; return r.at <= len(r.keys) }
 func (r *inviteSourceRows) Scan(dest ...any) error {
 	if r.subjects {
 		*dest[0].(*domain.SubjectType) = domain.SubjectTypeUser
-		*dest[1].(*domain.SubjectID) = "usr_actor"
+		*dest[1].(*domain.SubjectID) = "usr_actor-----------"
 		return nil
 	}
 	for i := range dest {
@@ -230,9 +348,9 @@ func (tx *inviteSourceTx) QueryRow(_ context.Context, query string, args ...any)
 		}
 		*dest[0].(*string) = string(args[0].(domain.AccessBindingID))
 		*dest[1].(*string) = "user"
-		*dest[2].(*string) = "usr_actor"
+		*dest[2].(*string) = "usr_actor-----------"
 		*dest[4].(*string) = "account"
-		*dest[5].(*string) = "acc_account"
+		*dest[5].(*string) = "acc_account---------"
 		*dest[6].(*string) = "ACTIVE"
 		*dest[14].(*[]byte) = []byte(`{}`)
 		*dest[15].(*[]byte) = []byte(`{"allInScope":true}`)
@@ -255,7 +373,7 @@ func (tx *inviteSourceTx) Query(_ context.Context, query string, _ ...any) (pgx.
 	}
 	keys := make([][3]string, 256)
 	for i := range keys {
-		keys[i] = [3]string{fmt.Sprintf("acb_%04d", i), "account", "acc_account"}
+		keys[i] = [3]string{fmt.Sprintf("acb_%04d", i), "account", "acc_account---------"}
 	}
 	return &inviteSourceRows{keys: keys}, nil
 }
@@ -272,7 +390,7 @@ func TestInviteAccountEditorCompleteTailAndSharedBudget(t *testing.T) {
 			if mode == "tail_cancel" {
 				tx.cancel = cancel
 			}
-			s := &inviteAccountSources{nativeAdministrativeSources: nativeAdministrativeSources{w: &authorityWriteTx{writeTx: &writeTx{readTx: readTx{tx: tx}}, fence: authorityFence{mode: kaname.AuthorityFenceGlobal, decisionAt: time.Now()}}}, actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor"}}
+			s := &inviteAccountSources{nativeAdministrativeSources: nativeAdministrativeSources{w: &authorityWriteTx{writeTx: &writeTx{readTx: readTx{tx: tx}}, fence: authorityFence{mode: kaname.AuthorityFenceGlobal, decisionAt: time.Now()}}}, actor: domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor-----------"}}
 			budget := &relverdict.AdministrativeReadBudget{}
 			if mode == "shared_exhausted" {
 				require.NoError(t, budget.Charge(0, 4096-514))
@@ -280,7 +398,7 @@ func TestInviteAccountEditorCompleteTailAndSharedBudget(t *testing.T) {
 			if mode == "already_exhausted" {
 				require.NoError(t, budget.Charge(0, 4096))
 			}
-			allowed, err := s.verify(ctx, relverdict.AdministrativeFact{ObjectType: "account", ObjectID: "acc_account", Relation: "editor", Subject: "user:usr_actor"}, budget)
+			allowed, err := s.verify(ctx, relverdict.AdministrativeFact{ObjectType: "account", ObjectID: "acc_account---------", Relation: "editor", Subject: "user:usr_actor-----------"}, budget)
 			switch mode {
 			case "complete":
 				require.NoError(t, err)
@@ -309,28 +427,77 @@ func TestInviteAccountEditorCompleteTailAndSharedBudget(t *testing.T) {
 }
 
 func TestInviteDecisionPreparedBindingCannotChangeAxes(t *testing.T) {
-	in := kaname.InviteDecisionIntent{AccountID: "acc_account", ProjectID: "prj_project", RoleID: "rol_role", BindingID: "acb_binding", GrantedBy: "usr_actor"}
-	p := &preparedInvite{recipient: "usr_recipient", binding: inviteBinding(in, "usr_recipient")}
+	in := kaname.InviteDecisionIntent{AccountID: "acc_account---------", ProjectID: "prj_project---------", RoleID: "rol_role------------", BindingID: "acb_binding---------", GrantedBy: "usr_actor-----------"}
+	p := &preparedInvite{recipient: "usr_recipient-------", binding: inviteBinding(in, "usr_recipient-------")}
 	writer := &inviteBindingWriter{prepared: p}
 	for _, axis := range []string{"binding", "role", "project", "subject", "target", "audit"} {
 		t.Run(axis, func(t *testing.T) {
 			b := p.Binding()
 			switch axis {
 			case "binding":
-				b.ID = "acb_other"
+				b.ID = "acb_other-----------"
 			case "role":
-				b.RoleID = "rol_other"
+				b.RoleID = "rol_other-----------"
 			case "project":
-				b.ResourceID = "prj_other"
+				b.ResourceID = "prj_other-----------"
 			case "subject":
-				b.Subjects[0].ID = "usr_other"
+				b.Subjects[0].ID = "usr_other-----------"
 			case "target":
 				b.Target.AllInScope = false
 			case "audit":
-				b.GrantedByUserID = "usr_other"
+				b.GrantedByUserID = "usr_other-----------"
 			}
 			_, err := writer.Insert(context.Background(), b)
 			require.ErrorIs(t, err, kaname.ErrInvalidAuthorityFencePlan)
+		})
+	}
+}
+
+func TestInvitePostimagePreservesGlobalStatusAndDeadline(t *testing.T) {
+	clock := time.Date(2026, 11, 26, 12, 0, 0, 123456000, time.UTC)
+	deadline := clock.Add(time.Hour)
+	later := deadline.Add(time.Hour)
+	require.True(t, inviteExpiryAt(clock, 0).IsZero())
+	require.Equal(t, deadline, inviteExpiryAt(clock, time.Hour+time.Nanosecond))
+	for _, tc := range []struct {
+		name string
+		old  inviteIdentityPlan
+		want invitePostimage
+	}{
+		{"new", inviteIdentityPlan{}, invitePostimage{domain.InviteStatusPending, deadline, domain.MembershipStatePending}},
+		{"pending renewal", inviteIdentityPlan{existing: true, status: domain.InviteStatusPending, expiresAt: clock, membership: domain.MembershipStatePending}, invitePostimage{domain.InviteStatusPending, deadline, domain.MembershipStatePending}},
+		{"pending longer", inviteIdentityPlan{existing: true, status: domain.InviteStatusPending, expiresAt: later}, invitePostimage{domain.InviteStatusPending, later, domain.MembershipStatePending}},
+		{"active", inviteIdentityPlan{existing: true, status: domain.InviteStatusActive, expiresAt: clock}, invitePostimage{domain.InviteStatusActive, clock, domain.MembershipStateActive}},
+		{"blocked", inviteIdentityPlan{existing: true, status: domain.InviteStatusBlocked}, invitePostimage{domain.InviteStatusBlocked, time.Time{}, domain.MembershipStateActive}},
+		{"stored membership", inviteIdentityPlan{existing: true, status: domain.InviteStatusActive, membership: domain.MembershipStatePending}, invitePostimage{domain.InviteStatusActive, time.Time{}, domain.MembershipStatePending}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, tc.old.postimage(deadline))
+		})
+	}
+}
+
+func TestInviteFiniteDeadlineExtension(t *testing.T) {
+	deadline := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	pending := inviteIdentityPlan{existing: true, status: domain.InviteStatusPending, expiresAt: deadline, hasDeadline: true}
+	for _, tc := range []struct {
+		name     string
+		old      inviteIdentityPlan
+		proposed time.Time
+		extends  bool
+	}{
+		{"later", pending, deadline.Add(time.Microsecond), true},
+		{"same", pending, deadline, false},
+		{"shorter", pending, deadline.Add(-time.Microsecond), false},
+		{"null proposed", pending, time.Time{}, false},
+		{"null old", inviteIdentityPlan{existing: true, status: domain.InviteStatusPending}, deadline, false},
+		{"new", inviteIdentityPlan{}, deadline, false},
+		{"active", inviteIdentityPlan{existing: true, status: domain.InviteStatusActive, expiresAt: deadline, hasDeadline: true}, deadline.Add(time.Hour), false},
+		{"blocked", inviteIdentityPlan{existing: true, status: domain.InviteStatusBlocked, expiresAt: deadline, hasDeadline: true}, deadline.Add(time.Hour), false},
+		{"finite zero timestamp", inviteIdentityPlan{existing: true, status: domain.InviteStatusPending, hasDeadline: true}, deadline, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.extends, tc.old.extendsFiniteDeadline(tc.proposed))
 		})
 	}
 }

@@ -368,13 +368,15 @@ func TestFullBind_FB22_ForeignAndMissingMemberHaveTheSameReferenceRefusal(t *tes
 	}
 }
 
-// FB32a и FB32b — разные shape-сценарии. Actor умеет обычный Role.Create и
-// передаёт точное bind-полномочие; ни owner, ни admin здесь не исследуются.
+// FB32a проверяет конечный ID с обычным Role.Create и полным покрытием;
+// FB32b проверяет синхронный отказ на селектор меток в обоих ярусах.
 func TestFullBind_FB32_BindRuleNeedsFiniteRoleIDsNotLabels(t *testing.T) {
 	w := newFBRemainingWorld(t)
+	rw := &fbRoleMutationWorld{fullBindWorld: w.fullBindWorld, callbacks: w.callbacks}
 	target := w.role("fb32_named_role", fullBindBoxRule("get"))
 	finite := &iamv1.Rule{Module: "iam", Resources: []string{"role"}, Verbs: []string{"bind"}, ResourceNames: []string{string(target)}}
 	source := w.role("fb32_bind_source", finite)
+	rw.assertRules(source, []*iamv1.Rule{finite})
 	w.grant(fbStructuredRequest(userSubject(w.usrD), source, "account", string(w.accA)))
 	method := w.role("fb32_method", &iamv1.Rule{Module: "iam", Resources: []string{"account"}, Verbs: []string{"update"}})
 	w.grant(fbStructuredRequest(userSubject(w.usrD), method, "account", string(w.accA)))
@@ -387,6 +389,9 @@ func TestFullBind_FB32_BindRuleNeedsFiniteRoleIDsNotLabels(t *testing.T) {
 	reads := roleapp.NewHandler(nil, nil, nil,
 		roleapp.NewGetRoleUseCase(w.repo, catalog.Fixed{F: w.facts}).WithRelationStore(w.door), nil)
 	getRequest := &iamv1.GetRoleRequest{RoleId: string(target)}
+	ownerView, readErr := reads.Get(asUser(w.ctx, w.usrA), getRequest)
+	require.NoError(t, readErr)
+	require.Equal(t, string(target), ownerView.GetId())
 	hidden, readErr := reads.Get(asUser(w.ctx, w.usrD), getRequest)
 	require.Nil(t, hidden)
 	require.Equal(t, codes.NotFound, status.Code(readErr))
@@ -398,9 +403,67 @@ func TestFullBind_FB32_BindRuleNeedsFiniteRoleIDsNotLabels(t *testing.T) {
 	visible, readErr := reads.Get(asUser(w.ctx, w.usrD), getRequest)
 	require.NoError(t, readErr)
 	require.Equal(t, string(target), visible.GetId())
-	valid := &iamv1.CreateRoleRequest{Name: "fb32_finite", DefinitionTier: &iamv1.DefinitionTier{TierType: "iam.account", TierId: string(w.accA)}, Rules: []*iamv1.Rule{finite}}
-	fixed := proto.Clone(valid)
-	op, err := w.roles.Create(asUser(w.ctx, w.usrD), valid)
+	actorCtx := asUser(w.ctx, w.usrD)
+	accountTier := &iamv1.DefinitionTier{TierType: "iam.account", TierId: string(w.accA)}
+	projectTier := &iamv1.DefinitionTier{TierType: "iam.project", TierId: string(w.prjA)}
+	rejectLabels := func(name string, tier *iamv1.DefinitionTier) {
+		t.Helper()
+		invalid := &iamv1.CreateRoleRequest{Name: name, DefinitionTier: tier,
+			Rules: []*iamv1.Rule{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"bind"}, MatchLabels: map[string]string{"env": "prod"}}}}
+		before, fixed := w.artifacts(), proto.Clone(invalid)
+		op, err := w.roles.Create(actorCtx, invalid)
+		require.Nil(t, op)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		require.Contains(t, status.Convert(err).Message(), "grant capabilities do not accept children, matchLabels")
+		require.Equal(t, before, w.artifacts())
+		require.True(t, proto.Equal(fixed, invalid))
+	}
+
+	// Конечный ID проходит проверку формы и видимости, но имеющихся прав
+	// недостаточно для полного эффекта новой роли на уровне аккаунта.
+	accountRequest := &iamv1.CreateRoleRequest{Name: "fb32_finite", DefinitionTier: accountTier, Rules: []*iamv1.Rule{finite}}
+	before, fixed := w.business(), proto.Clone(accountRequest)
+	op, err := w.roles.Create(actorCtx, accountRequest)
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	failed := awaitOp(t, w.ctx, w.ops, op.GetId()).Error
+	require.NotNil(t, failed)
+	require.EqualValues(t, codes.PermissionDenied, failed.GetCode())
+	require.Equal(t, "Grant authority denied", failed.GetMessage())
+	var rejected iamv1.CreateRoleMetadata
+	require.NoError(t, op.GetMetadata().UnmarshalTo(&rejected))
+	require.NotEmpty(t, rejected.GetRoleId())
+	var persisted bool
+	require.NoError(t, w.observer.QueryRow(w.ctx, `SELECT EXISTS(SELECT 1 FROM kaname.roles WHERE id=$1)`, rejected.GetRoleId()).Scan(&persisted))
+	require.False(t, persisted)
+	require.Equal(t, before, w.business())
+	require.True(t, proto.Equal(fixed, accountRequest))
+	rejectLabels("fb32_labels", accountTier)
+
+	w.capability(actor, target, "project", string(w.prjA), relverdict.Deny)
+	w.grant(fbStructuredRequest(userSubject(w.usrD), source, "project", string(w.prjA)))
+	w.capability(actor, target, "project", string(w.prjA), relverdict.Allow)
+	projectEditor := w.role("fb32_project_editor", &iamv1.Rule{Module: "iam", Resources: []string{"project"}, Verbs: []string{"update"}})
+	w.grant(fbStructuredRequest(userSubject(w.usrD), projectEditor, "project", string(w.prjA)))
+	w.native(actor, "editor", "project", string(w.prjA), relverdict.Allow)
+	w.native(actor, "editor", "project", string(w.prjB), relverdict.Deny)
+
+	// Существующая выдача владельца отбирает и будущий объект iam.role в
+	// своём аккаунте. Для её эффекта нужны CreateBinding на её точном якоре
+	// и покрытие wildcard по iam.role, включая ярус admin самого объекта.
+	roleObjectCoverage := w.role("fb32_role_object_coverage",
+		&iamv1.Rule{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"create"}},
+		&iamv1.Rule{Module: "iam", Resources: []string{"role"}, Verbs: []string{"*"}},
+	)
+	w.grant(fbStructuredRequest(userSubject(w.usrD), roleObjectCoverage, "account", string(w.accA)))
+	w.capability(actor, "", "account", string(w.accA), relverdict.Allow)
+	w.capability(actor, "", "project", string(w.prjA), relverdict.Deny)
+	w.capability(actor, target, "project", string(w.prjB), relverdict.Deny)
+	w.noScopeAdmin(actor)
+
+	valid := &iamv1.CreateRoleRequest{Name: "fb32_finite_project", DefinitionTier: projectTier, Rules: []*iamv1.Rule{finite}}
+	fixed = proto.Clone(valid)
+	op, err = w.roles.Create(actorCtx, valid)
 	require.NoError(t, err)
 	require.NotNil(t, op)
 	require.Nil(t, awaitOp(t, w.ctx, w.ops, op.GetId()).Error)
@@ -408,20 +471,10 @@ func TestFullBind_FB32_BindRuleNeedsFiniteRoleIDsNotLabels(t *testing.T) {
 	require.NoError(t, op.GetMetadata().UnmarshalTo(&md))
 	require.NotEmpty(t, md.GetRoleId())
 	require.NoError(t, w.callbacks.awaitSetup(w.ctx, "iam.role", md.GetRoleId()))
-	rw := &fbRoleMutationWorld{fullBindWorld: w.fullBindWorld, callbacks: w.callbacks}
-	rw.assertRules(domain.RoleID(md.GetRoleId()), valid.GetRules())
+	rw.assertRulesAtTier(domain.RoleID(md.GetRoleId()), valid.GetRules(), "", w.prjA)
+	w.native("user:"+string(w.usrA), "admin", "iam_role", md.GetRoleId(), relverdict.Allow)
 	require.True(t, proto.Equal(fixed, valid))
-	// Shape-отказ происходит до Operation; финальные строки первого сценария
-	// остаются неизменными. Селектор не выдаётся за альтернативное имя роли.
-	invalid := &iamv1.CreateRoleRequest{Name: "fb32_labels", DefinitionTier: valid.DefinitionTier,
-		Rules: []*iamv1.Rule{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"bind"}, MatchLabels: map[string]string{"env": "prod"}}}}
-	before := w.artifacts()
-	fixedInvalid := proto.Clone(invalid)
-	op, err = w.roles.Create(asUser(w.ctx, w.usrD), invalid)
-	require.Nil(t, op)
-	require.Equal(t, codes.InvalidArgument, status.Code(err))
-	require.Equal(t, before, w.artifacts())
-	require.True(t, proto.Equal(fixedInvalid, invalid))
+	rejectLabels("fb32_labels_project", projectTier)
 	w.noScopeAdmin(actor)
 	w.capability(actor, target, "account", string(w.accA), relverdict.Allow)
 }

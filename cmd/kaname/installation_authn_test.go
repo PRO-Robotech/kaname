@@ -167,7 +167,7 @@ func (r installationCensusError) InstallationAccounts(context.Context, string, i
 }
 func TestInstallationCensusFailureCoordinatesBeforeOperation(t *testing.T) {
 	cause := errors.New("driver secret-value")
-	err := applyInstallationDelegations(context.Background(), quietLogger(), nil, nil, installationCensusError{cause: cause}, nil, nil, nil, nil, "", 2, []*manifest.Manifest{{Seed: &manifest.Seed{GrantDelegations: []manifest.GrantDelegation{{}}}}})
+	err := applyInstallationDelegations(context.Background(), quietLogger(), nil, nil, installationCensusError{cause: cause}, nil, nil, nil, nil, "", 2, []*manifest.Manifest{{Seed: &manifest.Seed{GrantDelegations: []manifest.GrantDelegation{{}}}}}, nil)
 	var failed *installationFailure
 	if !errors.As(err, &failed) {
 		t.Fatalf("result: %v", err)

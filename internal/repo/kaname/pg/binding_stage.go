@@ -22,6 +22,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/target_members"
+	"github.com/PRO-Robotech/kaname/internal/resourceeffect"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -70,7 +71,28 @@ func (p *GroupMembershipParticipant) NewBindingStageParticipant(ctx context.Cont
 	return &BindingStageParticipant{owner: p, facts: facts, engine: reconcile.New(nil, logger, catalog.Fixed{F: facts})}, nil
 }
 
+type bindingStageMode uint8
+
+const (
+	bindingStageReconcile bindingStageMode = iota
+	bindingStageConverge
+	bindingStageSweep
+)
+
 func (p *BindingStageParticipant) ReconcileStagedBinding(ctx context.Context, id domain.AccessBindingID, converge bool, recorder reconcile.SizeRecorder) error {
+	mode := bindingStageReconcile
+	if converge {
+		mode = bindingStageConverge
+	}
+	return p.reconcileStagedBinding(ctx, id, mode, recorder)
+}
+
+// SweepStagedBinding checks the current selector membership using a bound snapshot.
+func (p *BindingStageParticipant) SweepStagedBinding(ctx context.Context, id domain.AccessBindingID, recorder reconcile.SizeRecorder) error {
+	return p.reconcileStagedBinding(ctx, id, bindingStageSweep, recorder)
+}
+
+func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder) error {
 	if p == nil || p.owner == nil || id == "" {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
@@ -79,7 +101,7 @@ func (p *BindingStageParticipant) ReconcileStagedBinding(ctx context.Context, id
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		last = p.once(ctx, id, converge, recorder)
+		last = p.once(ctx, id, mode, recorder)
 		if last == nil {
 			return nil
 		}
@@ -92,14 +114,15 @@ func (p *BindingStageParticipant) ReconcileStagedBinding(ctx context.Context, id
 }
 
 type bindingStage struct {
-	conn     *pgxpool.Conn
-	binding  domain.AccessBinding
-	epochs   map[string]json.RawMessage
-	accounts map[string]bool
-	global   bool
-	objects  int
-	tuples   int
-	sequence *bindingSequenceCapture
+	conn        *pgxpool.Conn
+	binding     domain.AccessBinding
+	epochs      map[string]json.RawMessage
+	accounts    map[string]bool
+	global      bool
+	hasCommands bool
+	objects     int
+	tuples      int
+	sequence    *bindingSequenceCapture
 }
 
 func (s *bindingStage) ObserveBindingMaterialization(objects, tuples int) {
@@ -119,13 +142,25 @@ func (s *bindingStage) close() {
 	_ = c.Close(ctx)
 }
 
-func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, converge bool, recorder reconcile.SizeRecorder) error {
-	stage, err := p.stage(ctx, id, converge)
+func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder) error {
+	stage, err := p.stage(ctx, id, mode == bindingStageConverge)
 	if err != nil {
 		return err
 	}
 	defer stage.close()
 	if stage.binding.ID == "" || stage.binding.Status != domain.AccessBindingStatusActive {
+		return nil
+	}
+	// The completed snapshot includes the SQL owner's verification of the full
+	// program. A global sweep with an empty program has no rows to apply. Local
+	// mirror programs can still initialize policy epochs during writer admission.
+	if mode == bindingStageSweep && stage.global && stage.sequence != nil && !stage.hasCommands {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if recorder != nil {
+			recorder.ObserveBindingMaterialization(stage.objects, stage.tuples)
+		}
 		return nil
 	}
 	in := kaname.AuthorityWriteIntent{Kind: kaname.AuthorityBinding, Bundle: p.owner.bundle, Plan: kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceGlobal}}
@@ -170,8 +205,8 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	}()
 	// Epoch locks закрывают legacy source writes даже в prepared/compatibility.
 	// Время решения берётся ПОСЛЕ их ожидания, не из snapshot либо начала TX.
-	var at time.Time
-	if err = w.tx.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_lock($1::text[],$2::jsonb)`, accounts, encoded).Scan(&at); err != nil {
+	at, err := lockBindingStageEpoch(ctx, w.tx, accounts, encoded)
+	if err != nil {
 		return err
 	}
 	store := &reconcileStore{tx: w.tx, cat: p.facts, decisionAt: at}
@@ -206,7 +241,8 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 	if err = stage.sequence.prepare(ctx, w.tx, id, accounts, encoded); err != nil {
 		return err
 	}
-	if err = w.tx.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_lock($1::text[],$2::jsonb)`, accounts, encoded).Scan(&at); err != nil {
+	at, err = lockBindingStageEpoch(ctx, w.tx, accounts, encoded)
+	if err != nil {
 		return err
 	}
 	w.fence.decisionAt = at.UTC()
@@ -267,6 +303,16 @@ func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBind
 		recorder.ObserveBindingMaterialization(stage.objects, stage.tuples)
 	}
 	return nil
+}
+
+func lockBindingStageEpoch(ctx context.Context, tx pgx.Tx, accounts []string, expected []byte) (time.Time, error) {
+	var at time.Time
+	err := tx.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_lock($1::text[],$2::jsonb)`, accounts, expected).Scan(&at)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "40001" && pgErr.Message == "binding stage changed" {
+		err = errors.Join(kaname.ErrBindingStageEpochChanged, err)
+	}
+	return at, err
 }
 
 func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBindingID, converge bool) (result *bindingStage, err error) {
@@ -376,6 +422,7 @@ func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBin
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		stage.hasCommands = true
 		data, e := json.Marshal(command)
 		if e != nil {
 			return e
@@ -398,6 +445,7 @@ func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBin
 		bytes += len(data)
 		return nil
 	}
+	projectUnderAccount, protectedProjectUnderAccount := bindingProjectSelectors(bs.Selectors)
 	types := map[string]bool{}
 	for _, sel := range bs.Selectors {
 		for _, typ := range sel.ObjectTypes {
@@ -452,10 +500,6 @@ func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBin
 				if e != nil {
 					return nil, e
 				}
-				ancestors, e := store.AncestorObjects(ctx, typ, oid)
-				if e != nil {
-					return nil, e
-				}
 				if !stage.global && typ == "iam.group" {
 					var scopes groupMembershipScope
 					e = tx.QueryRow(ctx, `SELECT accounts,global_scope FROM kaname.authority_group_object_scopes($1)`, oid).Scan(&scopes.accounts, &scopes.global)
@@ -470,7 +514,32 @@ func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBin
 						stage.global = true
 					}
 				}
-				input, e := p.engine.CaptureStagedBindingCoordinate(ctx, coordinateStore, bs, reconcile.MemberCoord{ObjectType: typ, ObjectID: oid}, obj, present, ancestors)
+				var input reconcile.CapturedObjectDiff
+				projectCoordinate := projectUnderAccount && present && typ == domain.ScopeTypeProjectDotted
+				if projectCoordinate && bindingCanSelectNativeOwner(bs, obj) {
+					graph, err := parents.captureProjectObjectGraph(ctx, oid)
+					if err != nil {
+						return nil, err
+					}
+					if err = retainBindingProjectOwner(obj, &graph); err != nil {
+						return nil, err
+					}
+					if protectedProjectUnderAccount && len(graph.Ancestors) != 0 {
+						if err = parents.confirmBindingProjectOwnerEdge(ctx, obj, graph); err != nil {
+							return nil, err
+						}
+					}
+					input, e = p.engine.CaptureStagedProjectCoordinate(ctx, coordinateStore, bs, obj, graph)
+				} else {
+					var ancestors []domain.MirrorObject
+					if !projectCoordinate {
+						ancestors, e = store.AncestorObjects(ctx, typ, oid)
+						if e != nil {
+							return nil, e
+						}
+					}
+					input, e = p.engine.CaptureStagedBindingCoordinate(ctx, coordinateStore, bs, reconcile.MemberCoord{ObjectType: typ, ObjectID: oid}, obj, present, ancestors)
+				}
 				if e != nil {
 					return nil, e
 				}
@@ -586,6 +655,106 @@ func bindingCoordinatePage(ctx context.Context, tx pgx.Tx, bs reconcile.BindingS
 	return ids, rows.Err()
 }
 
+func bindingProjectSelectors(selectors []domain.RuleSelector) (nested, protected bool) {
+	for _, sel := range selectors {
+		if sel.Container != nil && sel.Container.Type == domain.ScopeTypeAccountDotted && slices.Contains(sel.ObjectTypes, domain.ScopeTypeProjectDotted) {
+			nested = true
+			protected = protected || sel.Arm == domain.ArmAccessLabels || sel.Container.Arm == domain.ArmAccessLabels
+		}
+	}
+	return nested, protected
+}
+
+// В пообъектной выдаче целью вложенной ветви служит выбранный аккаунт.
+func bindingCanSelectNativeOwner(bs reconcile.BindingScope, project domain.MirrorObject) bool {
+	if len(project.ParentAccountIDs) != 1 {
+		return false
+	}
+	owner := project.ParentAccountIDs[0]
+	if bs.Scope.Type != "cluster" && (bs.Scope.Type != "account" || bs.Scope.ID != owner) {
+		return false
+	}
+	return len(bs.Target.Resources) == 0 || bs.Target.Contains(domain.ScopeTypeAccountDotted, owner)
+}
+
+// Для защищённой ветви проверяем исходные строки: свёртка ancestors теряет
+// глубину, повторы аккаунта и рёбра прочих типов. Это тот же RR capture.
+func (p *resourceParentCapture) confirmBindingProjectOwnerEdge(ctx context.Context, project domain.MirrorObject, graph resourceeffect.ProjectGraphProjection) error {
+	child, err := p.catalog(ctx, domain.ScopeTypeProjectDotted)
+	if err != nil {
+		return err
+	}
+	parent, err := p.catalog(ctx, domain.ScopeTypeAccountDotted)
+	if err != nil {
+		return err
+	}
+	childModel, childOK := child.selected()
+	parentModel, parentOK := parent.selected()
+	if !childOK || !childModel.live || childModel.identity.Dotted != domain.ScopeTypeProjectDotted ||
+		!parentOK || !parentModel.live || parentModel.identity.Dotted != domain.ScopeTypeAccountDotted {
+		return kaname.ErrSourceUnconfirmed
+	}
+	rows, err := p.source.read(ctx, p.tx, resourceSourceKey{kind: resourceSourceParentEdges, typ: childModel.identity.ObjectType, id: project.ObjectID})
+	if err != nil {
+		return err
+	}
+	if err = p.source.budget.Charge(len(rows), 0); err != nil {
+		return err
+	}
+	return verifyBindingProjectOwnerEdge(project, graph, childModel.identity.ObjectType, parentModel.identity.ObjectType, rows)
+}
+
+func verifyBindingProjectOwnerEdge(project domain.MirrorObject, graph resourceeffect.ProjectGraphProjection, childModel, parentModel string, rows []resourceSourceRow) error {
+	if len(project.ParentAccountIDs) != 1 || len(graph.Ancestors) != 1 ||
+		graph.Ancestors[0].ObjectType != domain.ScopeTypeAccountDotted || graph.Ancestors[0].ObjectID != project.ParentAccountIDs[0] {
+		return kaname.ErrSourceUnconfirmed
+	}
+	// Обычное согласование допускает посторонние рёбра. Право на нативные
+	// метки подтверждает единственное прямое ребро именно его владельца.
+	ownerEdges := 0
+	for _, row := range rows {
+		var edge struct {
+			ObjectType string `json:"object_type"`
+			ObjectID   string `json:"object_id"`
+			ParentType string `json:"parent_type"`
+			ParentID   string `json:"parent_id"`
+			Depth      int    `json:"depth"`
+		}
+		if json.Unmarshal(row.value, &edge) != nil || edge.ObjectType != childModel || edge.ObjectID != project.ObjectID {
+			return kaname.ErrSourceUnconfirmed
+		}
+		if edge.ParentType != parentModel || edge.ParentID != project.ParentAccountIDs[0] {
+			continue
+		}
+		if edge.Depth != 1 {
+			return kaname.ErrSourceUnconfirmed
+		}
+		ownerEdges++
+	}
+	if ownerEdges != 1 {
+		return kaname.ErrSourceUnconfirmed
+	}
+	return nil
+}
+
+// Вложенная выдача на нативный проект требует совпадения владельца в
+// собственной строке, в зеркале и в типизированном наборе рёбер проекта.
+func retainBindingProjectOwner(project domain.MirrorObject, graph *resourceeffect.ProjectGraphProjection) error {
+	if graph.Object == nil {
+		return nil
+	}
+	if len(project.ParentAccountIDs) != 1 {
+		return kaname.ErrSourceUnconfirmed
+	}
+	graph.Ancestors = slices.DeleteFunc(graph.Ancestors, func(a domain.MirrorObject) bool {
+		return a.ObjectType != domain.ScopeTypeAccountDotted || a.ObjectID != project.ParentAccountIDs[0]
+	})
+	if len(graph.Ancestors) > 0 && !slices.Equal(graph.Object.ParentAccountIDs, project.ParentAccountIDs) {
+		return kaname.ErrSourceUnconfirmed
+	}
+	return nil
+}
+
 type bindingSnapshotStore struct{ *reconcileStore }
 
 func (s *bindingSnapshotStore) LockMirrorObjects(ctx context.Context, coords []reconcile.MemberCoord) (map[reconcile.MemberCoord]struct{}, error) {
@@ -654,6 +823,9 @@ func applyBindingCommand(ctx context.Context, store *preparedBindingStageStore, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if command.Kind == "audit" {
+		return applyBindingAuditCommand(ctx, store, command)
+	}
 	if tracer := store.tx.Conn().Config().Tracer; tracer != nil {
 		if _, supported := tracer.(pgx.BatchTracer); !supported {
 			return command.Apply(ctx, store)
@@ -693,8 +865,38 @@ func applyBindingCommand(ctx context.Context, store *preparedBindingStageStore, 
 	return nil
 }
 
-// SQL дословно повторяет исходные stores. За пределами одного bounded body
-// остаётся literal Apply: в частности FGA, audit и chunked members не меняются.
+func applyBindingAuditCommand(ctx context.Context, store *preparedBindingStageStore, command reconcile.BindingCommand) error {
+	encoded, err := json.Marshal(command)
+	if err != nil {
+		return err
+	}
+	var active, auditAllowed bool
+	if err = store.tx.QueryRow(ctx, `SELECT kaname.authority_binding_command_begin_v3($1::jsonb),
+        coalesce(pg_catalog.has_function_privilege(pg_catalog.to_regprocedure('kaname.authority_binding_command_audit_v3(jsonb)'), 'EXECUTE'), false)`,
+		encoded).Scan(&active, &auditAllowed); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	member := command.Member
+	if !active && auditAllowed {
+		// Begin checked the owner snapshot's identity and established that no
+		// mirror program is present. Use the same fallback audit body without
+		// serializing the entire snapshot again for this coordinate.
+		return store.reconcileStore.EmitContainmentAudit(ctx, command.Binding, member.ObjectType, member.ObjectID, command.Scope)
+	}
+	if err = store.EmitContainmentAudit(ctx, command.Binding, member.ObjectType, member.ObjectID, command.Scope); err != nil {
+		return err
+	}
+	if active {
+		return store.EndBindingCommand(ctx, command)
+	}
+	return nil
+}
+
+// SQL дословно повторяет исходные stores. FGA и chunked members остаются
+// в обычном Apply, а audit проверяет EXECUTE вместе с Begin отдельно выше.
 func bindingCommandBatchBody(command reconcile.BindingCommand) (string, []any, string, bool, error) {
 	switch command.Kind {
 	case "members":

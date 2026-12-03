@@ -77,7 +77,7 @@ func GroupAdditionProbeForTest(ctx context.Context, writer kaname.SemanticAuthor
 		query = `SELECT * FROM kaname.authority_group_add_finalize_v3($1::jsonb,100000,4096)`
 		args = []any{w.stage.request}
 	case "finalize-mismatch":
-		query = `SELECT * FROM kaname.authority_group_add_finalize_v3($1::jsonb||'{"member_id":"usr_foreign"}'::jsonb,100000,4096)`
+		query = `SELECT * FROM kaname.authority_group_add_finalize_v3($1::jsonb||'{"member_id":"usr_foreign---------"}'::jsonb,100000,4096)`
 		args = []any{w.stage.request}
 	case "private-state-write":
 		query = `UPDATE pg_temp.kaname_group_add_command SET member_attempted=true,fold_done=true,subject_done=true`

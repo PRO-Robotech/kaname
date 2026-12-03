@@ -26,8 +26,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/PRO-Robotech/corelib/pgtest"
-
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
@@ -49,8 +47,7 @@ func TestClusterName_SeedNoLongerNamesThePlatform(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	var rows int
 	require.NoError(t, db.QueryRow(`SELECT count(*) FROM kaname.clusters`).Scan(&rows))
@@ -74,8 +71,7 @@ func TestClusterName_AnchorDoesNotMoveWithTheName(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	var id string
 	require.NoError(t, db.QueryRow(`SELECT id FROM kaname.clusters`).Scan(&id))
@@ -93,8 +89,7 @@ func TestClusterName_IsAcceptedByItsOwnConstraint(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	var ok bool
 	require.NoError(t, db.QueryRow(

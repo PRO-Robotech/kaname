@@ -123,6 +123,10 @@ type ResetSecondFactorUseCase struct {
 	sessions SecondFactorResetStore
 }
 
+type secondFactorResetExecutor interface {
+	Execute(context.Context, domain.UserID) (*operations.Operation, error)
+}
+
 // NewResetSecondFactorUseCase — построение. Момент отсечки даёт писатель сброса
 // (шапка файла, «Момент отсечки»): своего источника у глагола нет.
 func NewResetSecondFactorUseCase(r Repo, opsRepo operations.Repo, methods LoginMethodReader, sessions SecondFactorResetStore) *ResetSecondFactorUseCase {
@@ -158,11 +162,7 @@ func (u *ResetSecondFactorUseCase) Execute(ctx context.Context, id domain.UserID
 		return nil, notEnrolledRefusal()
 	}
 
-	op, err := operations.NewFromContext(ctx,
-		domain.PrefixOperationIAM,
-		fmt.Sprintf("Reset second factor of user %s", id),
-		&iamv1.ResetSecondFactorMetadata{UserId: string(id), AccountId: string(current.AccountID)},
-	)
+	op, err := newResetSecondFactorOperation(ctx, id, current.AccountID)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +174,13 @@ func (u *ResetSecondFactorUseCase) Execute(ctx context.Context, id domain.UserID
 		return u.doReset(ctx, current, actor)
 	})
 	return &op, nil
+}
+
+func newResetSecondFactorOperation(ctx context.Context, target domain.UserID, account domain.AccountID) (operations.Operation, error) {
+	return operations.NewFromContext(ctx, domain.PrefixOperationIAM,
+		fmt.Sprintf("Reset second factor of user %s", target),
+		&iamv1.ResetSecondFactorMetadata{UserId: string(target), AccountId: string(account)},
+	)
 }
 
 // enrolled — есть ли у человека строка `totp` в состоянии `active` (Р1).

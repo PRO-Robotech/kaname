@@ -377,6 +377,8 @@
               "additionalProperties": false,
               "required": ["module", "resources"],
               "not": {"required": ["resourceNames"]},
+              "if": {"required": ["matchAccessLabels"]},
+              "then": {"not": {"anyOf": [{"required": ["matchLabels"]}, {"required": ["createdBySubject"]}]}},
               "oneOf": [
                 {"required": ["classes"], "description": "Форма КЛАССОВ."},
                 {"required": ["verbs"], "description": "Форма ПОИМЁННАЯ."}
@@ -415,6 +417,13 @@
                   "items": {"type": "string"},
                   "description": "Сужение по идентификаторам объектов — В МАНИФЕСТЕ НЕДОПУСТИМО. Манифест модуля конкретных объектов НЕ НАЗЫВАЕТ (kaname#965): идентификатор объекта присваивает запись, и снимается он вместе с регистрацией объекта, а манифест применяется на каждом старте и вернул бы ссылку снова. Загрузчик отвергает ключ по НАЛИЧИЮ, пустой перечень — тоже (manifest.ErrObjectRefInManifest); это же выражает \"not\" у элемента правила. Ключ остаётся объявленным, потому что форма правила изоморфна domain.Rule: роли арендатора, создаваемые через API, сужаются именами законно — запрет о манифесте, а не о домене. Сузить правило манифеста можно метками (matchLabels)."
                 },
+                "matchAccessLabels": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "maxProperties": 16,
+                  "additionalProperties": {"type": "string"},
+                  "description": "Каждая пара должна совпасть с защищёнными метками доступа самого объекта."
+                },
                 "matchLabels": {
                   "type": "object",
                   "maxProperties": 16,
@@ -435,6 +444,8 @@
                     "additionalProperties": false,
                     "required": ["resources"],
                     "not": {"required": ["resourceNames"]},
+                    "if": {"required": ["matchAccessLabels"]},
+                    "then": {"not": {"required": ["matchLabels"]}},
                     "oneOf": [
                       {"required": ["classes"], "description": "Форма КЛАССОВ."},
                       {"required": ["verbs"], "description": "Форма ПОИМЁННАЯ."}
@@ -466,6 +477,13 @@
                         "maxItems": 256,
                         "items": {"type": "string"},
                         "description": "Сужение по идентификаторам объектов вложенного типа — В МАНИФЕСТЕ НЕДОПУСТИМО, та же причина, что у resourceNames правила-владельца (kaname#965, manifest.ErrObjectRefInManifest). Сузить вложенное правило манифеста можно метками (matchLabels)."
+                      },
+                      "matchAccessLabels": {
+                        "type": "object",
+                        "minProperties": 1,
+                        "maxProperties": 16,
+                        "additionalProperties": {"type": "string"},
+                        "description": "Каждая пара должна совпасть с защищёнными метками доступа самого объекта."
                       },
                       "matchLabels": {
                         "type": "object",

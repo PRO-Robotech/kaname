@@ -169,10 +169,11 @@ func (r *routeReq) GetObject() string    { return r.object }
 func (r *routeReq) GetSourceVersion() *timestamppb.Timestamp {
 	return timestamppb.New(r.version)
 }
-func (r *routeReq) GetLabels() map[string]string { return r.labels }
-func (r *routeReq) GetParentProjectId() string   { return r.project }
-func (r *routeReq) GetParentAccountId() string   { return r.account }
-func (r *routeReq) GetParentChain() []string     { return nil }
+func (r *routeReq) GetLabels() map[string]string       { return r.labels }
+func (r *routeReq) GetAccessLabels() map[string]string { return nil }
+func (r *routeReq) GetParentProjectId() string         { return r.project }
+func (r *routeReq) GetParentAccountId() string         { return r.account }
+func (r *routeReq) GetParentChain() []string           { return nil }
 
 // TestRegisterResource_DrainerWonTheRace_StaysOnAdditivePath — ГОНКА, из-за которой
 // окно материализации выходило за клиентский бюджет чтения-своих-записей.

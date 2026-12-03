@@ -90,6 +90,36 @@ func TestResolve_NilMetadata(t *testing.T) {
 	require.Equal(t, operations.OutcomeSkip, res.Outcome)
 }
 
+func TestUserUnblockRecoveryInterruptsPendingOperationWithoutReader(t *testing.T) {
+	metadata, err := anypb.New(&iamv1.UnblockUserMetadata{
+		UserId: "usr00000000000000001", AccountId: "acc00000000000000001",
+	})
+	require.NoError(t, err)
+	repo := &primaryRouteProbe{cause: context.DeadlineExceeded}
+	resolver := New(repo, nil, nil)
+	result, err := resolver.Resolve(t.Context(), operations.Operation{ID: "iop00000000000000001", Metadata: metadata})
+	require.NoError(t, err)
+	require.Equal(t, operations.OutcomeInterrupted, result.Outcome)
+	require.Nil(t, result.Response)
+	require.Zero(t, repo.primary)
+	require.Zero(t, repo.ordinary)
+}
+
+func TestResourceMetadataRecoveryInterruptsPendingOperationWithoutReader(t *testing.T) {
+	metadata, err := anypb.New(&iamv1.UpdateResourceMetadataMetadata{
+		ResourceType: "vpc.network", ResourceId: "net00000000000000001",
+	})
+	require.NoError(t, err)
+	repo := &primaryRouteProbe{cause: context.DeadlineExceeded}
+	resolver := New(repo, nil, nil)
+	result, err := resolver.Resolve(t.Context(), operations.Operation{ID: "iop00000000000000001", Metadata: metadata})
+	require.NoError(t, err)
+	require.Equal(t, operations.OutcomeInterrupted, result.Outcome)
+	require.Nil(t, result.Response)
+	require.Zero(t, repo.primary)
+	require.Zero(t, repo.ordinary)
+}
+
 // TestResolveMembershipPair — kaname#181: осиротевшее создание членства
 // разрешается ПАРОЙ «человек × аккаунт» из метаданных, а не одним
 // идентификатором: пара есть → работа закоммичена, ответ — членство той же

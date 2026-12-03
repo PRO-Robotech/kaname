@@ -53,8 +53,8 @@ func TestBasicLane_EachRefusalCarriesItsOwnReasonAndItsOwnCell(t *testing.T) {
 		WithBasicCredentialResolver(authority)
 
 	const (
-		revokedID = "uoc_rsnr0000000000001"
-		liveID    = "uoc_rsnr0000000000002"
+		revokedID = "uocrsnr0000000000001"
+		liveID    = "uocrsnr0000000000002"
 		foreignID = "xyz_rsnr0000000000003"
 	)
 	// Отзываемый секрет выдан первым; отсечка — ровно в момент его выдачи.

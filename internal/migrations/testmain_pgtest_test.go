@@ -4,26 +4,49 @@
 package migrations_test
 
 import (
+	"context"
+	"database/sql"
 	"os"
 	"testing"
 
+	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
+
 	"github.com/PRO-Robotech/corelib/pgtest"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
-// TestMain hands this package one Postgres instead of one per dropguard run.
-//
-// There is NO Migrate on purpose, and it is the whole point: the drop guard replays
-// iam's chain itself, pausing at the version immediately before each drop to count the
-// rows. It has to start from before the first migration, so the template stays empty and
-// every call takes its own empty database. A migrated template would leave the guard
-// nothing to walk and the census nothing to count.
-//
-// Each call still gets a genuinely separate database — separate catalog, separate rows,
-// separate advisory-lock space — so nothing crosses between two runs that did not cross
-// between two containers. See pkg/pgtest.
-//
-// The container starts lazily, so under -short — where the guard reports every drop as
-// uncounted and skips — none is started.
+// TestMain runs one Postgres per test binary. Tests that inspect the current
+// schema take isolated copies of a template migrated once in this container.
+// Tests that exercise migration history use NewEmptyDB to replay the chain
+// and stop at the exact versions under test.
 func TestMain(m *testing.M) {
-	os.Exit(pgtest.Run(m, pgtest.Config{Name: "iamdrop"}))
+	os.Exit(pgtest.Run(m, pgtest.Config{
+		Name:    "iamdrop",
+		Migrate: migrateIAMTemplate,
+	}))
+}
+
+func migrateIAMTemplate(ctx context.Context, dsn string) error {
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS,
+		goose.WithTableName("public.goose_db_version"), goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		return err
+	}
+	_, err = provider.Up(ctx)
+	return err
+}
+
+func openMigratedIAM(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("pgx", pgtest.NewDB(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }

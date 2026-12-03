@@ -25,7 +25,7 @@ func discoverGroupAdditionReference(ctx context.Context, tx pgx.Tx, in policyWri
 	if err := ctx.Err(); err != nil {
 		return in, nil, 0, err
 	}
-	if in.groupNative == nil || (in.groupNative.member.MemberType != domain.SubjectTypeServiceAccount && in.groupNative.member.MemberType != domain.SubjectTypeUser) {
+	if in.groupNative == nil || in.groupNative.admissionOnly || (in.groupNative.member.MemberType != domain.SubjectTypeServiceAccount && in.groupNative.member.MemberType != domain.SubjectTypeUser) {
 		return in, nil, 0, nil
 	}
 	m := in.groupNative.member

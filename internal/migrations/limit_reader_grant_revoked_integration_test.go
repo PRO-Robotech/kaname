@@ -45,12 +45,7 @@ func TestLimitReaderGrant_IsRevokedAndLeavesATrace(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration")
 	}
-	db, err := sql.Open("pgx", pgtest.NewEmptyDB(t))
-	require.NoError(t, err)
-	defer db.Close()
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
-	require.NoError(t, goose.Up(db, "."))
+	db := openMigratedIAM(t)
 
 	// ── ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ ──────────────────────────────────────────────
 	// Без него отрицания ниже зеленеют на базе, где системной поверхности нет

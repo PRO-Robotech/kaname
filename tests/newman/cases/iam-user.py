@@ -130,7 +130,8 @@ def assert_iam_operation_envelope():
 # РАДИ доступа, и снятие роли сменило бы предмет их кейсов. Сам страж при этом
 # покрытия не теряет — он утверждается через край отдельным кейсом
 # IAM-USR-EXCL-NEG-LIVE-GRANT, где живая выдача и есть предмет.
-def _invite_probe(var: str, email_tag: str, with_grant: bool = True, email: str = ""):
+def _invite_probe(var: str, email_tag: str, with_grant: bool = True, email: str = "",
+                  *, retry_unapplied: bool = False):
     # `email` — адрес уже заведённого человека (волна церемонии); пусто — свежий
     # адрес прогона, то есть строка в положении приглашения.
     body = {
@@ -142,28 +143,26 @@ def _invite_probe(var: str, email_tag: str, with_grant: bool = True, email: str 
         # (см. InviteUserInput): половина пары — синхронный INVALID_ARGUMENT.
         body["projectId"] = "{{projectA1Id}}"
         body["roleId"] = ROLE_VIEW
-    return [
-        Step(
-            name=f"invite-{email_tag}",
-            method="POST",
-            path="/iam/v1/users:invite",
-            body=body,
-            auth="jwtAccountAdminAStepUp",
-            test_script=[
-                *assert_answered(f"invite-{email_tag}"),
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.userId", var),
-            ],
-        ),
-        poll_operation_until_done(auth="jwtAccountAdminA"),
-        # Приглашение обязано РЕАЛЬНО состояться: отказ, снятый с несозданной
-        # строки, доказывает только то, что строки нет. Kachō кладёт
-        # предвыделенный id в metadata даже у операции, завершившейся ошибкой,
-        # поэтому без этой проверки дальше поехал бы фантом.
-        assert_op_success(auth="jwtAccountAdminA"),
+    name = f"invite-{email_tag}"
+    op_var = f"{var}OpId" if retry_unapplied else "opId"
+    initial = [*assert_answered(name), *assert_status(200)]
+    if retry_unapplied:
+        initial.append("if (pm.response.code !== 200) return;")
+    initial.extend([*assert_iam_operation_envelope(), *save_from_response("j.id", op_var)])
+    request = Step(name=name, method="POST", path="/iam/v1/users:invite", body=body,
+                   auth="jwtAccountAdminAStepUp", test_script=initial)
+    # Приглашение должно завершиться до проверки доступа. В metadata находится
+    # предварительно назначенный идентификатор даже у отклонённой операции.
+    if not retry_unapplied:
+        request.test_script += save_from_response("j.metadata && j.metadata.userId", var)
+        return [request, poll_operation_until_done(auth="jwtAccountAdminA"), assert_op_success(auth="jwtAccountAdminA")]
+    request.pre_script = [f"pm.environment.unset({js_str(op_var)});", f"pm.environment.unset({js_str(var)});"]
+    completed = assert_op_success(auth="jwtAccountAdminA", op_var=op_var, retry_unapplied_to=name)
+    completed.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        *save_from_response("j.response.id", var),
     ]
+    return [request, completed]
 
 
 # Адрес пробы модели прав. `/iam/v1/internal/*` обслуживает ТОЛЬКО
@@ -2018,7 +2017,7 @@ CASES.append(Case(
     classes=["NEG", "VAL"],
     priority="P0",
     steps=[
-        *_invite_probe("blkPendingId", "blockprobe"),
+        *_invite_probe("blkPendingId", "blockprobe", retry_unapplied=True),
         # ОКНО ПРАВ НА СВЕЖЕМ ПРИГЛАШЕНИИ ЗАКРЫВАЕТ ЧТЕНИЕ, а не повтор отрицания
         # (kaname#393): цель проверки прав — сам человек, и до материализации его
         # связи с аккаунтом шлюз ответил бы 403 вместо отказа состоянием. Отказ
@@ -2408,7 +2407,7 @@ CASES.append(Case(
         # права, потом участие», к его предмету отношения не имеющем. Сам
         # порядок утверждается там, где он и есть предмет:
         # IAM-USR-EXCL-NEG-LIVE-GRANT.
-        *_invite_probe("exclVictimId", "exclprobe", with_grant=False),
+        *_invite_probe("exclVictimId", "exclprobe", with_grant=False, retry_unapplied=True),
         # ПРЕДПОСЫЛКА: он ДЕЙСТВИТЕЛЬНО в списке аккаунта. Без неё «его нет»
         # ниже истинно и на дереве, где список сломан целиком.
         Step(
@@ -3096,6 +3095,18 @@ CASES.append(Case(
 ))
 
 
+def _assert_self_token_issue():
+    step = assert_op_success(op_var="actAsSelfIssueOpId", retry_unapplied_to="self-issues-own-token")
+    step.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        "const keyId = j.metadata && j.metadata.keyId;",
+        "const validKey = typeof keyId === 'string' && keyId.startsWith('uoc');",
+        "pm.test('успешная операция содержит ключ выпущенного токена', () => pm.expect(validKey).to.eql(true));",
+        "if (validKey) pm.environment.set('actAsSelfTokenId', keyId);",
+    ]
+    return step
+
+
 CASES.append(Case(
     id="IAM-USR-TOK-ACTAS-POS-SELF",
     title="Сам человек выпускает и отзывает СВОЙ персональный токен "
@@ -3108,6 +3119,7 @@ CASES.append(Case(
             method="POST",
             path="/iam/v1/users/{{ceremonyUserId}}/tokens",
             auth="jwtHumanCeremonyStepUp",
+            pre_script=["pm.environment.unset('actAsSelfTokenId');"],
             body={
                 "userId": "{{ceremonyUserId}}",
                 "createdByUserId": "{{ceremonyUserId}}",
@@ -3119,16 +3131,12 @@ CASES.append(Case(
                 "pm.test('человек выпускает СВОЙ токен: удостоверение принадлежит ему, "
                 "и запрет на чужой выпуск не имеет права отнимать собственный', "
                 "() => pm.expect(pm.response.code, pm.response.text()).to.equal(200));",
+                "if (pm.response.code !== 200) { pm.environment.unset('actAsSelfIssueOpId'); return; }",
                 *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                # Идентификатор берётся из metadata, где он предвыделен ДО
-                # асинхронного исхода, — поэтому ниже стоит проверка самого исхода,
-                # а не только `done`.
-                *save_from_response("j.metadata && j.metadata.keyId", "actAsSelfTokenId"),
+                *save_from_response("j.id", "actAsSelfIssueOpId"),
             ],
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
+        _assert_self_token_issue(),
         Step(
             name="self-revokes-own-token",
             method="DELETE",
@@ -3344,7 +3352,7 @@ CASES.append(Case(
     classes=["AUTHZ", "NEG"],
     priority="P0",
     steps=[
-        *_invite_probe("readTenantTargetUserId", "read-tenant-target"),
+        *_invite_probe("readTenantTargetUserId", "read-tenant-target", retry_unapplied=True),
         # КОНТРОЛЬ. Предъявитель арендатора жив и имеет настоящий доступ ВНУТРИ
         # того же аккаунта — он редактор проекта A1. Без этого шага отказ ниже
         # неотличим от «этому предъявителю вообще ничего не выдано», а такое

@@ -37,6 +37,7 @@ import (
 	moduleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/module"
 	permissioncatalogapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/permission_catalog"
 	projectapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
+	resourcemetadataapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/resource_metadata"
 	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
 	sakeysapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/sa_keys"
 	serviceaccountapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/service_account"
@@ -113,8 +114,9 @@ type services struct {
 	// перехватчика аутентификации api-gateway; Check делегирует AuthorizeService).
 	internalIAMHandler *internaliamapp.Handler
 	// Тот же UC регистрации, который уже передан обработчику и модулю.
-	resourceRegistrar *internaliamapp.RegisterResourceUseCase
-	resourceGate      *authzguard.RelationWriteGate
+	resourceRegistrar     *internaliamapp.RegisterResourceUseCase
+	resourceGate          *authzguard.RelationWriteGate
+	gen1ResourceDecisions *kanamepg.ResourceDecisionRunner
 	// Создаётся только после успешной FULL composition с тем же runner.
 	childRegistrationHandler *childregistrationapp.Handler
 	// Единственный recorder запроса: новые object engines получают тот же instance.
@@ -128,6 +130,7 @@ type services struct {
 	// таксономии назначаемых правил ролей. Метаданные платформы (без чувствительных
 	// инфраструктурных сведений — G-D3); доступны аутентифицированным на публичном слушателе.
 	permissionCatalogHandler *permissioncatalogapp.Handler
+	resourceMetadata         *resourcemetadataapp.Handler
 
 	// Обработчик SAKey — публичный.
 	saKeysHandler *sakeysapp.Handler
@@ -286,6 +289,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// в работающем процессе — снятием строки, — и читатель на литерале
 	// продолжил бы считать снятый тип живым до следующего перезапуска.
 	catalogSource catalog.Source,
+	listSubjectsAliases map[string]service.ListSubjectsActionTarget,
 	// catalogRows — ЧИТАТЕЛЬ строк каталога, тот же экземпляр, что прочитал их
 	// страж паритета на старте. Приходит параметром, а не собирается здесь
 	// заново: читатель живого множества в дереве ОДИН, и второй его экземпляр
@@ -386,6 +390,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 
 	// AccountService.
 	accountCreate := accountapp.NewCreateAccountUseCase(kanameRepo, opsRepo).
+		RequireAccountCreationAuthority().
 		WithRelationStore(relationStore, logger).
 		WithReconciler(rsabReconciler)
 	accountUpdate := accountapp.NewUpdateAccountUseCase(kanameRepo, opsRepo).
@@ -415,6 +420,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 
 	// ProjectService.
 	projectCreate := projectapp.NewCreateProjectUseCase(kanameRepo, opsRepo).
+		RequireProjectCreationAuthority().
 		WithRelationStore(relationStore, logger).
 		// rbac-contract-a-flat: синхронно материализовать кортеж владельца
 		// admin/v_* на только что созданном проекте (синхронный ReconcileObject
@@ -451,6 +457,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithObjectReconciler(rsabReconciler, logger)
 	userDelete := userapp.NewDeleteUserUseCase(kanameRepo, opsRepo)
 	userInvite := userapp.NewInviteUserUseCase(kanameRepo, opsRepo, relationStore).
+		// Both public entry points require the selected profile's signed runner.
+		WithInviteDecisions(nil).
 		WithRelationStore(relationStore, logger).
 		WithObjectReconciler(rsabReconciler).
 		// Срок строки приглашения (приёмка ID-MAIL-1, §10 п. 22). Величина
@@ -463,11 +471,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		// намерения — тоже один. Величину судит страж старта: непозитивную он
 		// не пропускает, поэтому здесь читается уже проверенное.
 		WithInviteMailRateLimit(inviteMailRateLimit(cfg), metricsReg.InviteMailIntentRecorder())
-	// Block/Unblock — административный запрет участию и его снятие. Два РАЗНЫХ
-	// типа, поэтому перестановка их здесь — ошибка компиляции, а не контроль,
-	// тихо ставший своей противоположностью.
 	userBlock := userapp.NewBlockUserUseCase(kanameRepo, opsRepo)
-	userUnblock := userapp.NewUnblockUserUseCase(kanameRepo, opsRepo)
 	// Исключение из аккаунта — пара к приглашению: тот вводит человека в
 	// аккаунт, этот выводит (kacho#1127). Строку личности не трогает.
 	userRemoveFromAccount := userapp.NewRemoveFromAccountUseCase(kanameRepo, opsRepo)
@@ -476,8 +480,9 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	// же клиента, что у Invite; ограничение частоты и счётчик — те же.
 	userResendInvite := userapp.NewResendInviteUseCase(kanameRepo, opsRepo, relationStore,
 		inviteMailRateLimit(cfg), metricsReg.InviteMailIntentRecorder())
+	// Unblock доступен после подключения подписанной команды выбранного профиля.
 	userHandler := userapp.NewHandler(userGet, userList, userUpdate, userDelete, userInvite,
-		userBlock, userUnblock, userRemoveFromAccount).
+		userBlock, nil, userRemoveFromAccount).
 		WithResendInvite(userResendInvite).
 		WithListOperations(shared.NewListOperationsUseCase(opsRepo))
 	internalUserHandler := userapp.NewInternalHandler(userGet)
@@ -613,6 +618,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	roleList := roleapp.NewListRolesUseCase(kanameRepo, catalogSource).WithRelationStore(relationStore).
 		WithListScanRecorder(listScanRec)
 	roleHandler := roleapp.NewHandler(roleCreate, roleUpdate, roleDelete, roleGet, roleList).
+		RequireRoleMutationAuthority().
 		WithListOperations(shared.NewListOperationsUseCase(opsRepo))
 
 	// AccessBindingService. (rsabReconciler создан выше — общий с
@@ -743,7 +749,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 
 	// ── Провязка ядра авторизации ─────────────────────────────────────────────────
 	authzServices := buildAuthZServices(kanameRepo, relationStore, kanamepg.NewHumanSessionRepo(pool),
-		catalogSource, metricsReg, cfg.AuthN.Mode.IsProduction(), moduleRoster)
+		catalogSource, listSubjectsAliases, metricsReg, cfg.AuthN.Mode.IsProduction(), moduleRoster)
 	// InternalIAMService — LookupSubject (для перехватчика аутентификации
 	// api-gateway) и Check (делегирует AuthorizeService.CheckRelation
 	// в тот же конвейер FGA + OPA). Только внутренний слушатель, порт 9091: никогда
@@ -791,6 +797,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		// него регистрация верила бы модулю.
 		kanamepg.NewRegistrationScopeReader(),
 	).
+		RequireSignedResourceDecisions().
 		WithReconcile(kanamepg.NewReconcileEventEmitter()).
 		WithAccountResolver(kanamepg.NewProjectAccountResolver()).
 		// Мгновенная видимость Design-B (VBC-15): после совместного коммита кортежа владельца и зеркала
@@ -965,7 +972,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	clusterGrantUC := clusterapp.NewGrantAdminUseCase(
 		clusterGrantWriter, clusterGrantReader, clusterRelEmitter, clusterTxb, opsRepo,
 	).WithSubjectStateReader(clusterSubjectState).WithAdminChecker(relationStore).
-		WithAuditEmitter(clusterAuditEmitter)
+		WithAuditEmitter(clusterAuditEmitter).RequireAdminDecision()
 	clusterRevokeUC := clusterapp.NewRevokeAdminUseCase(
 		clusterGrantWriter, clusterRelEmitter, clusterTxb, opsRepo,
 	).WithAdminChecker(relationStore).
@@ -1001,6 +1008,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		interactiveCreate,
 		interactiveclientapp.NewUpdateUseCase(interactiveRepo, opsRepo, logger),
 		interactiveclientapp.NewDeleteUseCase(interactiveRepo, interactiveProvider, opsRepo, logger),
+		relationStore,
 	)
 
 	// ── InternalOperationsService — административная лента операций всего кластера ────────────────
@@ -1140,6 +1148,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 
 		// Модель правил RBAC G — публичный каталог назначаемых правил ролей.
 		permissionCatalogHandler: permissionCatalogHandler,
+		resourceMetadata:         resourcemetadataapp.NewHandler(kanamepg.NewResourceMetadataRepo(pool, rolePlans)),
 
 		// SAKey (статические ключи класса A; токен чеканит наш подписант).
 		saKeysHandler: saKeysH,
@@ -1357,8 +1366,8 @@ type authzServiceBundle struct {
 // catalogSource — каталог модулей из живых строк, тот же экземпляр, что у ролей и
 // выдач: из него вопрос анонимной самопроверки берёт глагол типа (kaname#994).
 func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade.Client,
-	sessions service.SessionRecords, catalogSource catalog.Source, metricsReg *metrics.Registry, prodMode bool,
-	modules moduleidentity.Roster) authzServiceBundle {
+	sessions service.SessionRecords, catalogSource catalog.Source, listSubjectsAliases map[string]service.ListSubjectsActionTarget,
+	metricsReg *metrics.Registry, prodMode bool, modules moduleidentity.Roster) authzServiceBundle {
 
 	// ClusterAdminChecker — плоский надзор администратора облака. Он спрашивает о
 	// типе `cluster`, то есть о ДРУГОМ объекте, чем тот, о котором идёт вопрос, —
@@ -1369,6 +1378,7 @@ func buildAuthZServices(kanameRepo kanamerepo.Repository, ownGates *authzcascade
 		ClusterAdminChecker: ownGates,
 		SessionRecords:      sessions,
 		Catalog:             catalogSource,
+		ListSubjectsAliases: listSubjectsAliases,
 	})
 	whoAmIUC := authorizeapp.NewWhoAmIUseCase(kanameRepo, ownGates)
 	// WithCallerAuthority провязывает страж полномочий вызывающего (субъект арендатора может

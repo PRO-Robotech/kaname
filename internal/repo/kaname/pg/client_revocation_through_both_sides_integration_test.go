@@ -231,11 +231,11 @@ func seedAssertionClientOfKind(t *testing.T, f assertionFixture, kind domain.Ass
 	t.Helper()
 	switch kind {
 	case domain.AssertionClientUser:
-		clientID = "uoc_mmmmmmmmmmmmmmmmm"
+		clientID = "uocmmmmmmmmmmmmmmmmm"
 		f.seedUserClient(t, clientID, testPublicKeyPEM, "ES256", nil)
 		return clientID, f.user
 	case domain.AssertionClientServiceAccount:
-		clientID = "soc_mmmmmmmmmmmmmmmmm"
+		clientID = "socmmmmmmmmmmmmmmmmm"
 		f.seedSAClient(t, clientID, testPublicKeyPEM, "ES256")
 		return clientID, f.sva
 	default:

@@ -55,12 +55,17 @@ func writeRIDStockPremise(t *testing.T, root, phase string, p ridStockPremise, s
 }
 func requireRIDNoDeliveredIdentities(t *testing.T, p ridStockPremise, creators int) {
 	t.Helper()
+	requireRIDBaseIdentities(t, p, creators, 0)
+}
+
+func requireRIDBaseIdentities(t *testing.T, p ridStockPremise, creators, givenWriters int) {
+	t.Helper()
 	// Вся квитанция координат записана ДО любого из этих утверждений.
 	require.Zero(t, p.Issuers, "no delivered I before full serve")
-	require.Zero(t, p.Writers, "W is introduced by first full delivery, not F0")
+	require.Equal(t, givenWriters, p.Writers, "only the explicitly declared module identity may precede delivery")
 	require.Zero(t, p.Delegations, "no GD before full serve")
 	require.Equal(t, creators, p.Creators, "explicit C provisioning phase")
-	require.Equal(t, 2+creators, p.ServiceAccounts, "only stock SAs and explicitly provisioned C")
+	require.Equal(t, 2+creators+givenWriters, p.ServiceAccounts, "stock SAs and explicitly declared fixture identities")
 }
 
 // Сохраняются только эти сообщения/поля производителя запуска; никакая произвольная запись журнала
@@ -103,7 +108,7 @@ func readRIDBaseReceipts(t *testing.T, path string) map[string][]map[string]json
 	}
 	return out
 }
-func (f *installationNativeWorld) requireRIDBasePremise(t *testing.T, phase string, creators int) {
+func (f *installationNativeWorld) requireRIDBasePremise(t *testing.T, phase string, creators, givenWriters int) {
 	t.Helper()
 	p := readRIDStockPremise(t, f.given)
 	receipts := readRIDBaseReceipts(t, f.base.StdoutPath)
@@ -112,7 +117,7 @@ func (f *installationNativeWorld) requireRIDBasePremise(t *testing.T, phase stri
 	require.NotEmpty(t, p.LegacyGroup, "retained group is witnessed from the migration ledger independently of own seed")
 	require.JSONEq(t, string(f.stockLegacyGroup), string(p.LegacyGroup), "entire migration group and identity rows survive base startup unchanged")
 	require.JSONEq(t, string(f.stockCatalog), string(p.Catalog), "full live+retired stock catalog preserved without delivery")
-	requireRIDNoDeliveredIdentities(t, p, creators)
+	requireRIDBaseIdentities(t, p, creators, givenWriters)
 	// Существующие проверки сохранения штатных строк идентичности/администратора остаются
 	// в конструкторе. Здесь явно записываем фазу: штатное состояние + O [+ C].
 	require.Equal(t, 2+creators, p.AdminGrants)

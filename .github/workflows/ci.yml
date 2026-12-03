@@ -536,9 +536,8 @@ jobs:
   # предпосылку обязана создать job, иначе гейт назовёт находкой о продукте
   # отсутствие инструмента на ранере.
   #
-  # helm здесь НЕ ставится, и это тоже решение: `deploy/render-guard.sh` без
-  # ручки полосы считает отсутствие helm третьим исходом и выходит нулём —
-  # то есть предпосылку он назначает сам, и подменять её установкой не надо.
+  # Самостоятельный клон исполняет и `helm-render-guard`. Для него задание
+  # ставит ту же версию Helm, что и отдельная полоса рендера в `chart.yml`.
   standalone:
     if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'standalone') }}
     needs: [changes]
@@ -559,6 +558,9 @@ jobs:
         with:
           version: 1.72.0
           github_token: ${{ github.token }}
+      - uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112  # v4.3.0
+        with:
+          version: v3.22.1
 
       - run: go mod download
 
@@ -604,8 +606,24 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # v2.28.0 передаёт каждый файл отдельным аргументом в go/packages.
+      # При сумме длин свыше 16 383 байт загрузчик делит список и теряет
+      # объявления между частями пакета. Патч запрашивает пакет целиком.
       - name: установка gosec
-        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.28.0
+        run: |
+          gosec_dir="$(mktemp -d "$RUNNER_TEMP/gosec.XXXXXXXX")"
+          gosec_module="$(go mod download -json github.com/securego/gosec/v2@v2.28.0)"
+          cp -R "$(jq -er .Dir <<<"$gosec_module")" "$gosec_dir/src"
+          chmod u+w "$gosec_dir/src" "$gosec_dir/src/analyzer.go"
+          (
+            cd "$gosec_dir/src"
+            echo 'df3096c17b1e67b376375149036f69970aefaa182962600744b2ea492f1c0db8  analyzer.go' | sha256sum --check
+          )
+          patch --batch --forward --fuzz=0 --directory "$gosec_dir/src" --strip=1 \
+            < .github/scripts/gosec-v2.28.0-package-loading.patch
+          mkdir "$gosec_dir/bin"
+          (cd "$gosec_dir/src" && go build -mod=readonly -trimpath -o "$gosec_dir/bin/gosec" ./cmd/gosec)
+          echo "$gosec_dir/bin" >> "$GITHUB_PATH"
 
       - name: гейт gosec способен упасть (самопроба инъекцией)
         run: .github/scripts/gosec-gate.sh --self-test
@@ -688,13 +706,17 @@ jobs:
   #
   # ШАРДЫ, А НЕ ПОДНЯТЫЙ ПРЕДЕЛ (kaname#840, kaname#990, kaname#1020).
   # Пакеты идут по одному (-p 1), раскладка использует измеренные веса и их
-  # provenance из integration-shard-weights.txt. Тринадцать независимых частей
+  # provenance из integration-shard-weights.txt. Независимые части
   # сохраняют предел 30 мин и ресурсы каждого задания; отбор пакетов по импортам.
   # Исторические замеры и плановые резервы не означают PASS или гарантию срока.
   # Число частей передаёт сама матрица через strategy.job-total.
-  # Migrations исполняется отдельно в двух взаимодополняющих заданиях,
-  # AccessBinding и PG — по четырём частям. Неизвестные будущие пробы остаются
-  # в дополнениях. Остальные пакеты получают одного владельца по LPT.
+  # Migrations исполняется отдельно в трёх взаимодополняющих заданиях,
+  # AccessBinding — в шести частях, PG — в семи, cmd/migrator — в двух.
+  # Три долгие пробы PG из шарда 12 идут отдельными вызовами в существующих
+  # шардах 2 и 18. Число заданий и их бюджеты не меняются.
+  # Неизвестные будущие пробы остаются в дополнениях. Остальные пакеты
+  # получают одного владельца по LPT. У дополнения PG (шард 8) один вызов;
+  # обычные пакеты оттуда уходят в существующие вызовы шардов 1 и 12.
   # План проверяет всех владельцев и все единицы исполнения без потерь/дублей;
   # выбранные TOP требуют точного RUN→PASS, дополнения сохраняют полный хвост.
 
@@ -709,9 +731,12 @@ jobs:
       # первом упавшем.
       fail-fast: false
       matrix:
-        # kaname#1153: отдельное дополнение migrations после таймаута пакета.
+        # В рамках kaname#1043 FB31, S1P8 и пробы ServiceAccountCreator
+        # вынесены из перегруженных частей AccessBinding в отдельный шард.
+        # Пробы истории cmd/migrator идут отдельно после отмены задания 11.
+        # FB21 идёт отдельно после отмены задания 2.
         # Прежние job30m и Go25m сохранены; полный план проверяет каждый шард.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:

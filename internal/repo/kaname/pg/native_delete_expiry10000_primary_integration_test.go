@@ -31,8 +31,8 @@ func TestNativeDeleteExpiry10000_OriginalPrimaryConverges(t *testing.T) {
 	require.Zero(t, r.census.LedgerRows)
 	require.Equal(t, int64(point.Objects), r.census.MirrorObjects)
 	require.Zero(t, r.census.LockFPCollisions)
-	// Прежняя фикстура даёт пять bootstrap events, по одному write и delete на
-	// каждый объект. R381 до отката удаления оставлял ровно 10005 outbox rows.
-	require.Equal(t, int64(2*point.Objects+5), r.census.FGAOutbox)
+	// Считаем изменения после посева: bootstrap аккаунта также пишет в outbox.
+	require.Equal(t, int64(2*point.Objects), r.census.FGAOutbox-r.expiryOutboxBefore)
+	require.Equal(t, int64(point.Objects), r.expiryOutboxPairs, "каждый объект получил ровно по одному write и delete")
 	t.Logf("ORIGINAL_EXPIRY10000_GREEN elapsed=%s statements=%d census=%+v; full18reportNOTPROVEN", r.elapsed, r.stmts, r.census)
 }

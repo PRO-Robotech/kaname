@@ -17,10 +17,11 @@ import (
 // не выполняют UPDATE/INSERT постоянной строки каталога или общего fence.
 // Защиту shared catalog admission обязан получить runner до этого recheck.
 type resourceCatalogRow struct {
-	identity domain.CatalogTypeIdentity
-	live     bool
-	policy   domain.WritePolicy
-	state    string
+	identity            domain.CatalogTypeIdentity
+	live                bool
+	policy              domain.WritePolicy
+	projectBindingsHeld bool
+	state               string
 }
 type resourceCatalogCapture struct {
 	input string
@@ -31,7 +32,7 @@ type resourceCatalogCapture struct {
 // Третья строка — sentinel повреждённой/неподдержанной dictionary формы, не
 // разрешение выбрать произвольную первую строку. OR соответствует штатному reader.
 const resourceCatalogCaptureSQL = `SELECT c.dotted,c.module,c.object_type,c.live,
- c.parent_names,c.parent_types,c.writes,c.permanent_project,
+ c.parent_names,c.parent_types,c.writes,c.permanent_project,c.project_bindings_held,
  jsonb_build_array(c.xmin::text,c.ctid::text,to_jsonb(c))::text
  FROM kaname.catalog_resource c WHERE c.object_type=$1 OR c.dotted=$1
  ORDER BY c.live DESC,c.dotted COLLATE "C" LIMIT $2`
@@ -63,7 +64,8 @@ func readResourceCatalog(ctx context.Context, tx pgx.Tx, input string, budget *r
 	for rows.Next() {
 		var row resourceCatalogRow
 		var names, types, writes []string
-		if err = rows.Scan(&row.identity.Dotted, &row.identity.Module, &row.identity.ObjectType, &row.live, &names, &types, &writes, &row.policy.PermanentProject, &row.state); err != nil {
+		if err = rows.Scan(&row.identity.Dotted, &row.identity.Module, &row.identity.ObjectType, &row.live, &names, &types, &writes,
+			&row.policy.PermanentProject, &row.projectBindingsHeld, &row.state); err != nil {
 			return nil, err
 		}
 		if err = chargeNativePolicyBudget(budget, 1, 0); err != nil {

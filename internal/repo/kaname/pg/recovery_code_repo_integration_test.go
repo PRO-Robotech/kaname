@@ -72,7 +72,7 @@ func TestRecoveryCodes_F5_09_MailIntentIsAtomicWithTheCodeRow(t *testing.T) {
 	user := lmPeople(t, pool, "rc09", 1)[0]
 	code, value := rcCode(t, "rcv-09a", user, hsBase)
 	intent := humansession.RecoveryMailIntent{
-		UserID: user, AccountID: "acc-rc09", To: "rc09-00@example.invalid", Code: value, ValidFor: rcTTL,
+		UserID: user, AccountID: "acc-rc09------------", To: "rc09-00@example.invalid", Code: value, ValidFor: rcTTL,
 		Limit: outboxtypes.InviteMailRateLimit{MaxPerWindow: 1000, Window: time.Hour},
 	}
 

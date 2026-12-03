@@ -84,7 +84,7 @@ func TestAccountCountByOwner_RC5(t *testing.T) {
 	require.Equal(t, 0, nZero, "zeroOwner owns no account")
 
 	// a totally unknown user owns none (no error).
-	nUnknown, err := rd.Accounts().CountAccountsByOwner(ctx, domain.UserID("usr00000000000unknown"))
+	nUnknown, err := rd.Accounts().CountAccountsByOwner(ctx, domain.UserID("usr00000000000unknow"))
 	require.NoError(t, err)
 	require.Equal(t, 0, nUnknown, "unknown user owns no account")
 }

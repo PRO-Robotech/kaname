@@ -129,12 +129,15 @@ func applyModuleSeed(
 	own *manifest.Manifest,
 	delivered []*manifest.Manifest,
 ) error {
-	if len(delivered) == 0 {
+	census, err := applier.Apply(ctx, own, delivered)
+	return reportModuleSeedApplication(logger, census, err)
+}
+
+func reportModuleSeedApplication(logger *slog.Logger, census moduleseed.Census, err error) error {
+	if census.Manifests == 0 {
 		logger.Info("посев модулей: доставленных манифестов нет — самостоятельная установка, " +
 			"служебных учёток модулей платформы не заводится; свой манифест службы применяется")
 	}
-
-	census, err := applier.Apply(ctx, own, delivered)
 	declared, written := census.Totals()
 	logger.Info("перепись применения посева",
 		slog.Bool("own_applied", census.Own != nil),

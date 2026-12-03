@@ -53,7 +53,7 @@ func rid02Recovery(t *testing.T, f *installationNativeWorld) (*operations.Reconc
 }
 func rid02StageCrashWorld(t *testing.T) (*installationNativeWorld, []rid02ChildInput) {
 	t.Helper()
-	f := newInstallationNativeWorld(t)
+	f := newRID02NativeWorld(t)
 	accounts := f.createRID02Accounts(t)
 	full := installruntime.NewRIDDeliveryFixture()
 	f.apply(t, installruntime.DeliveryInput{RegistrationWriters: f.writerPlan, Manifests: nativeWithoutDelegations(t, full), CredentialFile: f.creator.CredentialFile})

@@ -33,7 +33,7 @@ func TestPostCommitStepConstantsMatchTheDeclaredLabelSet(t *testing.T) {
 	t.Parallel()
 
 	produced := []string{
-		stepForwardAdditive, stepForwardGuarded,
+		stepForwardAdditive, stepForwardGuarded, stepRegistryRemoval,
 		stepResidualRead, stepResidualWithdraw,
 	}
 	declared := append([]string(nil), metrics.RegisterPostCommitSteps...)

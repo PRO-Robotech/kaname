@@ -119,6 +119,14 @@ func (b *Bundle) ChildRegistrationParentDotted(parentType, action string) (strin
 	return b.compiler.facts.ChildRegistrationParentDotted(parentType, action)
 }
 
+// ContainerVerb reads the container action from the catalogue sealed by this bundle.
+func (b *Bundle) ContainerVerb(dotted, verb string) (catalog.ContainerGrant, bool) {
+	if b.Validate() != nil {
+		return catalog.ContainerGrant{}, false
+	}
+	return b.compiler.facts.ContainerVerb(dotted, verb)
+}
+
 func (b *Bundle) Compile(in Binding) Set {
 	if b.Validate() != nil {
 		return Set{}

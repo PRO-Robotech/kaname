@@ -3,13 +3,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -27,7 +30,7 @@ type rid10World struct {
 
 func rid10Prepare(t *testing.T) *rid10World {
 	t.Helper()
-	full := ridLifecycleDelivery(t, false)
+	full := ridLifecycleDeliveryWithReaderBinding(t, false, false)
 	// Проверяем точные полные/подготовительные байты до любого PG. Только объявления GD
 	// удаляются для штатной подготовки каталога/I/W; GD и привязки не засеиваются через SQL.
 	var doc map[string]any
@@ -43,10 +46,20 @@ func rid10Prepare(t *testing.T) *rid10World {
 	accounts, namedSystem, _, _ := rid08SetupN3(t, f)
 	f.writerPlan = installruntime.RegistryRegistrationWriterPlan(accounts)
 	before := rid08PrimaryAccounts(t, f)
+	// The staged serve needs the ordinary Binding.Create writer for W and the
+	// delegated writer for I at the first-pair barrier. The child uses the same profile.
+	f.useFullLifecycleDelivery(t)
 	p := f.apply(t, installruntime.DeliveryInput{RegistrationWriters: f.writerPlan, Manifests: installruntime.RIDDeliveryFixture{First: staged}, CredentialFile: f.creator.CredentialFile})
 	results, err := p.Results()
 	require.NoError(t, err)
 	require.Empty(t, results)
+	ridAwaitRoleProjectionsAt(t, f.given.ctx, p, "rid10-no-gd-staging")
+	ready, cancel := context.WithTimeout(f.given.ctx, 45*time.Second)
+	err = p.AwaitReady(ready, func(ctx context.Context) error {
+		return rid01BindingConvergenceReady(ctx, p.StdoutPath)
+	})
+	cancel()
+	require.NoError(t, err, "RID10 staging must converge before creating the module writer binding")
 	require.Equal(t, before, rid08PrimaryAccounts(t, f))
 	require.JSONEq(t, "[]", rid08PrimaryGD(t, f))
 	require.Empty(t, rid08GDOperations(t, f))
@@ -109,14 +122,19 @@ func rid10Prepare(t *testing.T) *rid10World {
 	require.True(t, writerGroupFound)
 	require.NotEqual(t, f.creator.ID, issuerID)
 	requireNativeAuthority(t, f.given, "service_account", issuerID, 0)
+	var tenantAdminRole string
 	for _, raw := range f.ridList(t, "/iam/v1/roles", "roles", nil) {
 		var role iamv1.Role
 		require.NoError(t, protojson.Unmarshal(raw, &role))
-		if role.Name == "registry.puller" {
+		switch role.Name {
+		case "registry.puller":
 			w.pull = role.Id
-		}
-		if role.Name == "registry.pusher" {
+		case "registry.pusher":
 			w.push = role.Id
+		case "iam.account.admin":
+			require.Empty(t, tenantAdminRole)
+			require.Equal(t, domain.ClusterSingletonID, role.GetClusterId())
+			tenantAdminRole = role.Id
 		}
 	}
 	require.NotEmpty(t, w.pull)
@@ -129,6 +147,8 @@ func rid10Prepare(t *testing.T) *rid10World {
 	f.publicRead(t, "/iam/v1/projects/"+w.project, &project)
 	require.Equal(t, w.project, project.Id)
 	require.Equal(t, accounts[0], project.AccountId, "actual project belongs to the grant scope")
+	require.NotEmpty(t, tenantAdminRole)
+	grantNativeRegistryAccountAdmin(t, f, accounts[0], tenantAdminRole, writerID)
 	w.object = "rid-native-registry"
 	w.repository = "rid-native-repository"
 	conn, err := f.wire.ModuleWriter(filepath.Join(f.session.Root, "pki"))

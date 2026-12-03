@@ -1,3 +1,6 @@
+# CI 46407945865 @dd27fab: три terminal PASS для размещения обычных
+# пакетов: relverdict 1117.002 с, kaname 694.147 с, subscriptionjournal 137.008 с.
+#
 # Текущая раскладка12: CI 44217406803 @16055617b, actual checkout e801b6a83.
 # 26 строк обновлены только terminal package PASS (округление вверх).
 # AB/PG timeout и internal_iam RED не являются весами успеха; прежние строки
@@ -45,8 +48,8 @@
 1205 github.com/PRO-Robotech/kaname/internal/migrations
 688 github.com/PRO-Robotech/kaname/internal/repo/kaname/pg
 435 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession
-836 github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict
-343 github.com/PRO-Robotech/kaname/cmd/kaname
+1118 github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict
+695 github.com/PRO-Robotech/kaname/cmd/kaname
 34 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/listvisibility
 49 github.com/PRO-Robotech/kaname/internal/scopesourcecensus
 19 github.com/PRO-Robotech/kaname/internal/service
@@ -67,7 +70,7 @@
 20 github.com/PRO-Robotech/kaname/internal/observability/metrics
 10 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user
 21 github.com/PRO-Robotech/kaname/internal/testsupport/accesssnapshot
-33 github.com/PRO-Robotech/kaname/internal/subscriptionjournal
+138 github.com/PRO-Robotech/kaname/internal/subscriptionjournal
 10 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/readauthz
 8 github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/fga_outbox
 6 github.com/PRO-Robotech/kaname/internal/moduleroleparity

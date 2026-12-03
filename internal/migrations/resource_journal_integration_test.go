@@ -60,7 +60,7 @@ func TestIntegration_JournalRowCommitsWithTheResourceRow(t *testing.T) {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
 	ctx := context.Background()
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	_, accountID := seedAccountWithOwner(t, db, "gwt1")
 
 	tx, err := db.BeginTx(ctx, nil)
@@ -94,7 +94,7 @@ func TestIntegration_JournalHasNoRowWhenTheMutationRollsBack(t *testing.T) {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
 	ctx := context.Background()
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	_, accountID := seedAccountWithOwner(t, db, "gwt2")
 
 	tx, err := db.BeginTx(ctx, nil)
@@ -118,7 +118,7 @@ func TestIntegration_JournalIgnoresAnUpdateThatChangesNothing(t *testing.T) {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
 	ctx := context.Background()
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	_, accountID := seedAccountWithOwner(t, db, "gwt3")
 
 	_, err := db.ExecContext(ctx,
@@ -150,7 +150,7 @@ func TestIntegration_JournalDictionariesAreClosed(t *testing.T) {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
 	ctx := context.Background()
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	// ПОЛОЖИТЕЛЬНЫЙ БЛИЗНЕЦ первым: годная тройка вставляется.
 	_, err := db.ExecContext(ctx,
@@ -191,7 +191,7 @@ func TestIntegration_RemovalCapturesEveryScopeOfTheSubject(t *testing.T) {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
 	ctx := context.Background()
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	_, accountOne := seedAccountWithOwner(t, db, "one")
 	_, accountTwo := seedAccountWithOwner(t, db, "two")
 

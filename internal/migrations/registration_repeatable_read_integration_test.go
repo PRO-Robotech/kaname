@@ -20,22 +20,33 @@ import (
 
 func registrationRRDB(t *testing.T) (context.Context, *pgx.Conn, *pgx.Conn, *pgx.Conn) {
 	t.Helper()
+	return registrationRRDBAt(t, "")
+}
+
+func registrationRRDBAt(t *testing.T, target string) (context.Context, *pgx.Conn, *pgx.Conn, *pgx.Conn) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
-	dsn := pgtest.NewEmptyDB(t)
-	runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
-	require.NoError(t, err)
-	require.NoError(t, runner.Up(ctx, ""))
+	var dsn string
+	if target == "" {
+		dsn = pgtest.NewDB(t)
+	} else {
+		// Историческая схема требует отдельного наката до точной версии.
+		dsn = pgtest.NewEmptyDB(t)
+		runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
+		require.NoError(t, err)
+		require.NoError(t, runner.Up(ctx, target))
+	}
 	conns := make([]*pgx.Conn, 3)
 	for i := range conns {
-		conns[i], err = pgx.Connect(ctx, dsn)
+		c, err := pgx.Connect(ctx, dsn)
 		require.NoError(t, err)
-		c := conns[i]
+		conns[i] = c
 		t.Cleanup(func() { c.Close(context.Background()) })
 		_, err = c.Exec(ctx, "SET deadlock_timeout='200ms'")
 		require.NoError(t, err)
 	}
-	_, err = conns[0].Exec(ctx, `UPDATE kaname.catalog_resource SET permanent_project=true WHERE dotted='registry.registries' AND live`)
+	_, err := conns[0].Exec(ctx, `UPDATE kaname.catalog_resource SET permanent_project=true WHERE dotted='registry.registries' AND live`)
 	require.NoError(t, err)
 	return ctx, conns[0], conns[1], conns[2]
 }
@@ -187,7 +198,7 @@ func TestRegistrationRepeatableRead_CatalogGateHasNoSemanticEffects(t *testing.T
 	ctx, observer, raw, _ := registrationRRDB(t)
 	authoritycallbacks.AssertReviewedGraph(t, ctx, observer)
 	var before, after string
-	const snapshot = `SELECT jsonb_build_object('catalog',(SELECT to_jsonb(cr) FROM kaname.catalog_resource cr WHERE dotted='registry.registries'),'audit',(SELECT count(*) FROM kaname.audit_outbox),'reconcile',(SELECT count(*) FROM kaname.resource_reconcile_outbox),'authority',(SELECT to_jsonb(a) FROM kaname.authority_semantic_identity a),'protocol',(SELECT to_jsonb(p) FROM kaname.authority_writer_protocol p),'handoff',(SELECT count(*) FROM kaname.authority_bundle_handoff),'receipts',(SELECT count(*) FROM kaname.producer_source_receipt),'journal',(SELECT count(*) FROM kaname.fga_outbox))::text`
+	const snapshot = `SELECT jsonb_build_object('catalog',(SELECT to_jsonb(cr) FROM kaname.catalog_resource cr WHERE dotted='registry.registries'),'audit',(SELECT count(*) FROM kaname.audit_outbox),'reconcile',(SELECT count(*) FROM kaname.resource_reconcile_outbox),'authority',(SELECT to_jsonb(a) FROM kaname.authority_semantic_identity a),'protocol',(SELECT to_jsonb(p) FROM kaname.authority_writer_protocol p),'handoff',(SELECT count(*) FROM kaname.authority_bundle_handoff),'receipts',(SELECT count(*) FROM kaname.producer_source_receipt),'journal',(SELECT count(*) FROM kaname.fga_outbox),'binding_deletion',(SELECT count(*) FROM ONLY kaname.authority_binding_generation_deletion))::text`
 	require.NoError(t, observer.QueryRow(ctx, snapshot).Scan(&before))
 	_, err := raw.Exec(ctx, registrationRREdge, "rr-catalog-only", "registrationRR-P")
 	require.NoError(t, err)

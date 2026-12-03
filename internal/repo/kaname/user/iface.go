@@ -12,6 +12,18 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/visibility"
 )
 
+// InviteServiceOriginReader checks the private origin of a pending invite for
+// its original account. A missing origin cannot substitute for a human inviter.
+type InviteServiceOriginReader interface {
+	InviteServiceOriginMatches(ctx context.Context, userID domain.UserID, accountID domain.AccountID) (bool, error)
+}
+
+// ScopedInviteActivationWriter guards the transition by the account read by the
+// verification or recovery ceremony.
+type ScopedInviteActivationWriter interface {
+	ActivateInviteInAccount(ctx context.Context, userID domain.UserID, accountID domain.AccountID, externalID domain.ExternalSubject, displayName domain.DisplayName) (domain.User, error)
+}
+
 type ReaderIface interface {
 	Get(ctx context.Context, id domain.UserID) (domain.User, error)
 	GetByEmail(ctx context.Context, email domain.Email) (domain.User, error)

@@ -15,12 +15,32 @@ import (
 // Переписываемая роль затрагивает все прежние носители, включая PENDING и
 // истёкшие строки со стоящим materialized ledger. Их объекты добавляют OLD
 // effect scopes и fold holders до выбора coordinator, не D1/installation.
-func (c *resourceWithdrawalCapture) captureOutputs(ctx context.Context, p *resourceParentCapture, f *resourceFootprint) ([]*resourceOutputCapture, error) {
+func (c *resourceWithdrawalCapture) captureOutputs(ctx context.Context, p *resourceParentCapture, f *resourceFootprint, removed []domain.ResourceRef) ([]*resourceOutputCapture, error) {
 	if c == nil || p == nil || c.source != p.source || c.source.sealed || f == nil {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
 	coordinates := map[domain.ResourceRef]bool{}
 	factTargets := map[string]bool{}
+	for _, key := range removed {
+		coordinates[key] = true
+		rows, err := p.source.read(ctx, p.tx, resourceSourceKey{kind: resourceSourceObjectLedger, typ: key.Type, id: key.ID})
+		if err != nil {
+			return nil, err
+		}
+		claims, err := resourceDecodeRows[registryRemovalLedgerRow](rows)
+		if err != nil {
+			return nil, err
+		}
+		for _, claim := range claims {
+			if claim.Source != "member" {
+				continue
+			}
+			if _, _, ok := resourceFoldCoordinate(claim.Object); !ok {
+				return nil, kaname.ErrSourceUnconfirmed
+			}
+			factTargets[claim.Object] = true
+		}
+	}
 	for id := range c.bindings {
 		members, ok := c.source.entries[resourceSourceKey{kind: resourceSourceBindingMembers, typ: "binding", id: id}]
 		if !ok {

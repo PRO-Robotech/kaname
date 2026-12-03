@@ -307,4 +307,20 @@ func TestSystemClass_CE21_MoveFollowsARenamedClusterAnchor(t *testing.T) {
 	require.NoError(t, p.db.QueryRow(`SELECT subject_type, subject_id, resource_id FROM kaname.access_bindings WHERE id = $1`,
 		scSystemGrant).Scan(&st, &sid, &rid))
 	assert.Equal(t, []string{"system_class", "authenticated", renamed}, []string{st, sid, rid}, "CE-21: системная выдача")
+
+	const frontierStorage = `SELECT kaname._authority_metadata_access_label_frontier_storage_v1()`
+	var ready bool
+	require.NoError(t, p.db.QueryRow(frontierStorage).Scan(&ready))
+	require.True(t, ready)
+
+	// Единственная строка сейчас не доказывает, что вторая строка запрещена.
+	tx, err := p.db.Begin()
+	require.NoError(t, err)
+	defer tx.Rollback()
+	_, err = tx.Exec(`ALTER TABLE kaname.clusters DROP CONSTRAINT clusters_id_singleton_ck,
+		ADD CONSTRAINT clusters_id_singleton_ck CHECK (id IN ('cluster_ce21_elsewhere', 'cluster_ce21_other'))`)
+	require.NoError(t, err)
+	require.NoError(t, tx.QueryRow(frontierStorage).Scan(&ready))
+	require.False(t, ready)
+	require.NoError(t, tx.Rollback())
 }

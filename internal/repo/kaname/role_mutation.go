@@ -5,6 +5,7 @@ package kaname
 
 import (
 	"context"
+	"slices"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
@@ -27,10 +28,24 @@ type RoleMutationRequest struct {
 	Update          bool
 	UpdateMask      []string
 	ExpectedVersion string
+	// SelectorMoves указывает позиции в прочитанной версии. Предложенные
+	// правила и эффекты определяет writer из удержанного исходного образа.
+	SelectorMoves []domain.AccessLabelSelectorMove
+}
+
+// WritesAccessLabels identifies the protected map on the role's own row.
+func (r RoleMutationRequest) WritesAccessLabels() bool {
+	return (r.Create && len(r.Role.AccessLabels) != 0) || (r.Update && slices.Contains(r.UpdateMask, "access_labels"))
 }
 
 type RoleMutationWriterFactory interface {
 	RoleMutationWriter(context.Context, RoleMutationRequest, domain.Subject) (SemanticAuthorityWriter, error)
+}
+
+// RoleMutationCommand authorizes and commits one finite custom-role mutation.
+// It takes its actor from the authenticated context and returns only the committed role.
+type RoleMutationCommand interface {
+	ApplyRoleMutation(context.Context, RoleMutationRequest) (domain.Role, error)
 }
 
 // PreparedRoleTupleWriter применяет только сохранённый OLD/NEW diff той роли,

@@ -150,3 +150,15 @@ func TestResourceSourceCaptureRejectsDifferentRRTxOnSameConnection(t *testing.T)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 	require.Empty(t, other.limits)
 }
+
+func TestGroupCreationSourceByteBudgetSpansRRAndRC(t *testing.T) {
+	capture, tx, key := resourceSourceFixture(t)
+	row := resourceSourceRow{state: "generation-1", value: json.RawMessage(`{"id":"project-a"}`)}
+	remaining := 2*(len(row.state)+len(row.value)) - 1
+	capture.remainingBytes = &remaining
+	tx.rows = []resourceSourceRow{row}
+	_, err := capture.read(t.Context(), tx, key)
+	require.NoError(t, err)
+	require.NoError(t, capture.seal())
+	require.ErrorIs(t, capture.recheck(t.Context(), resourceSourceWriter(t, capture, tx)), kaname.ErrSourceReadLimit)
+}

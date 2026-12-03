@@ -287,7 +287,7 @@ func personBlockScene(t *testing.T, tag string, standing time.Duration) (context
 	before := time.Now().UTC().Add(standing)
 	require.NoError(t, kanamepg.NewUserTokenRevocationRepo(pool).UpsertRevokeAll(ctx, domain.UserTokenRevocation{
 		UserID: domain.UserID(user), RevokeBefore: before, Reason: domain.RevokeReasonAdminForceLogout,
-	}, domain.UserID("usr-admin-z")))
+	}, domain.UserID("usr-admin-z---------")))
 	blockPerson(t, ctx, pool, user)
 	return ctx, pool, user, before
 }
@@ -296,10 +296,10 @@ func personBlockScene(t *testing.T, tag string, standing time.Duration) (context
 func TestSubjectCutoff_KN_SCL_06_LosingPersonBlockKeepsTheStandingRecord(t *testing.T) {
 	ctx, pool, user, before := personBlockScene(t, "scl06", time.Hour)
 	requireRowEqual(t, readSecondRecord(t, ctx, pool, user),
-		before, domain.RevokeReasonAdminForceLogout, "usr-admin-z",
+		before, domain.RevokeReasonAdminForceLogout, "usr-admin-z---------",
 		"проигравшая блокировка переписала вторую запись")
 	requireRowEqual(t, readFirstRecord(t, ctx, pool, user),
-		before, domain.RevokeReasonAdminForceLogout, "usr-admin-z",
+		before, domain.RevokeReasonAdminForceLogout, "usr-admin-z---------",
 		"первая запись тронута блокировкой")
 }
 
@@ -312,6 +312,6 @@ func TestSubjectCutoff_KN_SCL_19_WinningPersonBlockTakesItsOwnValues(t *testing.
 	require.Equal(t, ownerGoneReason, got.Reason)
 	require.Equal(t, ownerGoneDecider, got.Decider)
 	requireRowEqual(t, readFirstRecord(t, ctx, pool, user),
-		before, domain.RevokeReasonAdminForceLogout, "usr-admin-z",
+		before, domain.RevokeReasonAdminForceLogout, "usr-admin-z---------",
 		"первая запись тронута блокировкой")
 }

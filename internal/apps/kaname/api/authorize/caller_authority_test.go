@@ -17,6 +17,7 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 )
 
 // authorityStub — configurable authzguard.RelationChecker for the inner
@@ -39,6 +40,7 @@ func newHandlerWithAuthority(svcCheck bool, auth *authorityStub) *Handler {
 	stub := &stubVerdict{check: svcCheck}
 	svc := service.NewAuthorizeService(service.AuthorizeServiceConfig{
 		Relations: stub,
+		Catalog:   catalogfixture.Source(),
 	})
 	return NewHandler(svc, NewWhoAmIUseCase(nil, nil)).WithModuleRoster(testModuleRoster()).WithCallerAuthority(auth)
 }
@@ -255,7 +257,7 @@ func TestCallerAuthority_ListSubjects_ResourceAdmin_Allowed(t *testing.T) {
 	h := newHandlerWithAuthority(true, auth)
 	_, err := h.ListSubjects(userCtx("usr_alice"), &iamv1.ListSubjectsRequest{
 		Resource: &iamv1.ResourceRef{Type: "account", Id: "acc_a"},
-		Action:   "iam.accounts.listAccessBindings",
+		Action:   "iam.account.get",
 	})
 	if err != nil {
 		t.Fatalf("resource-admin ListSubjects must pass the gate: %v", err)

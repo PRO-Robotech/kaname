@@ -55,22 +55,22 @@ func parentCaptureProject(t *testing.T, c *resourceParentCapture, id, account st
 func TestResourceParentCaptureOmittedProjectionKeepsCanonicalAuthority(t *testing.T) {
 	c := parentCaptureFixture(t)
 	parentCaptureObject(t, c, "folder", "container", "", domain.WritePolicy{})
-	parentCaptureProject(t, c, "project-a", "account-a")
+	parentCaptureProject(t, c, "project-a", "account-a-----------")
 	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourceRegistrationScopes, typ: "folder", id: "container"}, map[string]any{"project_id": "project-a", "account_id": "old-account-claim"})
 	policy := domain.WritePolicy{ObjectType: "object", Pointers: []domain.ParentPointer{{Name: "folder", Type: "folder"}}}
 	hs, scopes, err := c.derive(context.Background(), "folder:container", "folder", "object:key", policy, domain.ParentClaim{})
 	require.NoError(t, err)
 	require.Equal(t, []domain.ParentHierarchy{{Links: []string{"folder:container"}}}, hs, "saved authority не дописывает пропущенную иерархию")
-	require.Equal(t, []domain.ContainerScope{{Registered: true, ProjectID: "project-a", AccountID: "account-a"}}, scopes, "аккаунт берётся из текущей строки проекта, не сохранённой claim колонки")
+	require.Equal(t, []domain.ContainerScope{{Registered: true, ProjectID: "project-a", AccountID: "account-a-----------"}}, scopes, "аккаунт берётся из текущей строки проекта, не сохранённой claim колонки")
 	_, _, err = c.derive(context.Background(), "folder:container", "folder", "object:key", policy, domain.ParentClaim{ProjectID: "project-a"})
 	require.Error(t, err, "пустая проекция контейнера не принимает утверждение о проекте")
 }
 func TestResourceParentCaptureKeepsOldAndNewOwnerAccounts(t *testing.T) {
 	c := parentCaptureFixture(t)
 	parentCaptureObject(t, c, "object", "key", "project-old", domain.WritePolicy{})
-	parentCaptureProject(t, c, "project-old", "account-old")
+	parentCaptureProject(t, c, "project-old", "account-old---------")
 	parentCaptureProject(t, c, "project-new", "account-new")
-	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourceRegistrationScopes, typ: "object", id: "key"}, map[string]any{"project_id": "project-old", "account_id": "account-old"})
+	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourceRegistrationScopes, typ: "object", id: "key"}, map[string]any{"project_id": "project-old", "account_id": "account-old---------"})
 	old, err := c.savedScopes(context.Background(), "object", "key")
 	require.NoError(t, err)
 	policy := domain.WritePolicy{ObjectType: "object", Pointers: []domain.ParentPointer{{Name: "parent", Type: "project"}}}
@@ -83,26 +83,26 @@ func TestResourceParentCaptureKeepsOldAndNewOwnerAccounts(t *testing.T) {
 	require.NoError(t, footprint.addCarrier("binding", "binding-foreign", []domain.AccountID{"account-carrier"}))
 	frozen, err := footprint.local()
 	require.NoError(t, err)
-	require.Equal(t, []domain.AccountID{"account-new", "account-old"}, frozen.registration)
-	require.Equal(t, []domain.AccountID{"account-carrier", "account-new", "account-old"}, frozen.plan.Accounts)
+	require.Equal(t, []domain.AccountID{"account-new", "account-old---------"}, frozen.registration)
+	require.Equal(t, []domain.AccountID{"account-carrier", "account-new", "account-old---------"}, frozen.plan.Accounts)
 }
 func TestResourceParentCaptureLegacyCycleRetainsReachableProject(t *testing.T) {
 	c := parentCaptureFixture(t)
 	policy := domain.WritePolicy{Pointers: []domain.ParentPointer{{Name: "parent", Type: "folder"}, {Name: "project", Type: "project"}}}
 	parentCaptureObject(t, c, "folder", "one", "", policy)
 	parentCaptureObject(t, c, "folder", "two", "", policy)
-	parentCaptureProject(t, c, "project-a", "account-a")
+	parentCaptureProject(t, c, "project-a", "account-a-----------")
 	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourcePointerFacts, typ: "folder", id: "one"}, map[string]any{"subject": "folder:two", "relation": "parent"})
 	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourcePointerFacts, typ: "folder", id: "two"}, map[string]any{"subject": "folder:one", "relation": "parent"}, map[string]any{"subject": "project:project-a", "relation": "project"}, map[string]any{"subject": "project:foreign", "relation": "parent"})
 	scopes, err := c.savedScopes(context.Background(), "folder", "one")
 	require.NoError(t, err)
-	require.Equal(t, []domain.ContainerScope{{Registered: true, ProjectID: "project-a", AccountID: "account-a"}}, scopes)
+	require.Equal(t, []domain.ContainerScope{{Registered: true, ProjectID: "project-a", AccountID: "account-a-----------"}}, scopes)
 	_, readForeign := c.source.entries[resourceSourceKey{kind: resourceSourceProject, typ: "project", id: "foreign"}]
 	require.False(t, readForeign, "тип указателя обязан совпасть с каталогом; foreign claim не читается как authority")
 }
 func TestResourceParentCaptureMissingProjectNeverBorrowsStoredAccount(t *testing.T) {
 	c := parentCaptureFixture(t)
-	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourceRegistrationScopes, typ: "object", id: "key"}, map[string]any{"project_id": "gone", "account_id": "account-a"})
+	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourceRegistrationScopes, typ: "object", id: "key"}, map[string]any{"project_id": "gone", "account_id": "account-a-----------"})
 	parentCaptureRows(t, c, resourceSourceKey{kind: resourceSourceProject, typ: "project", id: "gone"})
 	scopes, err := c.savedScopes(context.Background(), "object", "key")
 	require.NoError(t, err)

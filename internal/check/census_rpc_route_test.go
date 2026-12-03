@@ -19,6 +19,7 @@ import (
 )
 
 func TestCensusRPCProducerRouteControls(t *testing.T) {
+	var census check.ProducerSourceCache
 	root, prefix := platformtree.RequireCorpus(t)
 	root = filepath.Join(root, filepath.FromSlash(prefix))
 	paths, err := treecorpus.UnderWithSuffix(root, ".go")
@@ -31,15 +32,15 @@ func TestCensusRPCProducerRouteControls(t *testing.T) {
 		require.NoError(t, err)
 		corpus[filepath.ToSlash(rel)] = src
 	}
-	_, baselineCount, err := check.CensusRPCProducers(corpus)
+	_, baselineCount, err := census.RPC(corpus)
 	require.NoError(t, err)
 	require.Positive(t, baselineCount)
 	for _, tc := range []struct{ name, file, old, replacement string }{
 		{"сервер не зарегистрирован", "cmd/kaname/grpc_register.go", "iamv1.RegisterInternalIAMServiceServer(srv, svcs.internalIAMHandler)", "iamv1.RegisterDifferentServer(srv, svcs.internalIAMHandler)"},
 		{"регистратор не wired", "cmd/kaname/wiring.go", "WithResourceRegistrar(registerResourceUC, regGate)", "WithResourceRegistrar(otherUseCase, regGate)"},
-		{"подменён adapter", "cmd/kaname/wiring.go", "kanamepg.NewResourceMirrorEmitter()", "kanamepg.NewOtherEmitter()"},
+		{"подменён adapter", "internal/repo/kaname/pg/resource_registration_executor.go", "NewResourceMirrorEmitter().UpsertTx(ctx, tx, p.row)", "NewOtherEmitter().UpsertTx(ctx, tx, p.row)"},
 		{"adapter не зовёт mirror", "internal/repo/kaname/pg/resource_mirror_emitter.go", "resource_mirror.UpsertTx(ctx,", "resource_mirror.Other(ctx,"},
-		{"usecase не зовёт adapter", "internal/apps/kaname/api/internal_iam/register_resource.go", "uc.mirror.UpsertTx(ctx,", "uc.other.UpsertTx(ctx,"},
+		{"usecase не зовёт signed runner", "internal/apps/kaname/api/internal_iam/resource_decision.go", "r.runner.RunResourceDecision(ctx,", "r.runner.RunOtherDecision(ctx,"},
 		{"не вызван helper", "internal/apps/kaname/api/internal_iam/register_resource.go", "uc.emit(ctx,", "uc.otherEmit(ctx,"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,7 +50,7 @@ func TestCensusRPCProducerRouteControls(t *testing.T) {
 			}
 			require.Contains(t, string(copy[tc.file]), tc.old)
 			copy[tc.file] = []byte(strings.ReplaceAll(string(copy[tc.file]), tc.old, tc.replacement))
-			_, count, err := check.CensusRPCProducers(copy)
+			_, count, err := census.RPC(copy)
 			require.NoError(t, err)
 			require.Zero(t, count)
 		})
@@ -76,7 +77,7 @@ func TestCensusRPCProducerRouteControls(t *testing.T) {
 import api "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 import realapi "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 func probe(){ ` + tc.body + ` }`)
-			_, count, err := check.CensusRPCProducers(copy)
+			_, count, err := census.RPC(copy)
 			require.NoError(t, err)
 			if tc.red {
 				require.Zero(t, count)
@@ -108,7 +109,7 @@ func probe(){ ` + tc.body + ` }`)
 					copy[p] = b
 				}
 			}
-			_, count, err := check.CensusRPCProducers(copy)
+			_, count, err := census.RPC(copy)
 			require.NoError(t, err)
 			require.Less(t, count, baselineCount)
 		})
@@ -118,6 +119,7 @@ func probe(){ ` + tc.body + ` }`)
 // Все новые production counterexamples опираются на тот же настоящий source
 // route; отдельный client fixture исключает случайное доказательство соседним RPC.
 func TestCensusRPCProductionBindingCounterexamples(t *testing.T) {
+	var census check.ProducerSourceCache
 	root, prefix := platformtree.RequireCorpus(t)
 	root = filepath.Join(root, filepath.FromSlash(prefix))
 	paths, err := treecorpus.UnderWithSuffix(root, ".go")
@@ -136,14 +138,16 @@ func TestCensusRPCProductionBindingCounterexamples(t *testing.T) {
 	corpus["fixture/route_test.go"] = []byte(`package fixture
 import rpc "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterResource(ctx,&rpc.RegisterResourceRequest{})}`)
-	_, count, err := check.CensusRPCProducers(corpus)
+	_, count, err := census.RPC(corpus)
 	require.NoError(t, err)
 	require.Equal(t, 1, count, "реальная registration/wiring, включая WithMetrics, обязана оставаться доказанной")
 	const app = "internal/apps/kaname/api/internal_iam/"
 	const wire = "cmd/kaname/wiring.go"
 	const handler = app + "handler.go"
 	const uc = app + "register_resource.go"
-	const adapter = "internal/repo/kaname/pg/resource_mirror_emitter.go"
+	const appDecision = app + "resource_decision.go"
+	const pg = "internal/repo/kaname/pg/"
+	const adapter = pg + "resource_mirror_emitter.go"
 	negativeCasesExecuted := 0
 	for _, tc := range []struct{ name, path, receiver, function, body, old, replacement, appendSource string }{
 		{"F03 registration только в decoy", "cmd/kaname/grpc_register.go", "", "registerInternalServices", "", "iamv1.RegisterInternalIAMServiceServer(srv, svcs.internalIAMHandler)", "iamv1.RegisterDifferentServer(srv, svcs.internalIAMHandler)", `func neverCalled(srv grpc.ServiceRegistrar,svcs *services){iamv1.RegisterInternalIAMServiceServer(srv,svcs.internalIAMHandler)}`},
@@ -170,6 +174,18 @@ func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterReso
 		{"F05 method value скрывает mutation", handler, "Handler", "RegisterResource", `clear:=h.clearRegistrar;clear();h.registrar.Register(ctx,req);return &iamv1.RegisterResourceResponse{},nil`, "", "", `func(h *Handler)clearRegistrar(){h.registrar=nil}`},
 		{"F03 observer callback меняет registrar", "cmd/kaname/basic_credential_lane.go", "", "basicCredentialOutcomeReader", `return func() map[metrics.BasicCredentialCell]uint64 {h.WithResourceRegistrar(nil,nil);return nil}`, "", "", ""},
 		{"F05 receiver passed to helper", handler, "Handler", "RegisterResource", `clearRegistrar(h);h.registrar.Register(ctx,req);return &iamv1.RegisterResourceResponse{},nil`, "", "", `func clearRegistrar(h *Handler){h.registrar=nil}`},
+		{"signed requirement is not applied", wire, "", "buildServices", "", "RequireSignedResourceDecisions().", "", ""},
+		{"signed requirement returns another registrar", appDecision, "RegisterResourceUseCase", "RequireSignedResourceDecisions", "", "return uc", "return &RegisterResourceUseCase{}", ""},
+		{"handler and startup have different registrars", wire, "", "buildServices", "", "resourceRegistrar:            registerResourceUC,", "resourceRegistrar: anotherRegistrar,", ""},
+		{"Gen1 runner attached only in decoy", "cmd/kaname/resource_gen1_startup.go", "services", "wireGen1ResourceRegistration", "", "s.resourceRegistrar.WithResourceDecisionRunner(runner)", "s.resourceRegistrar.WithResourceDecisionRunner(nil)", `func neverBinds(s *services,runner *kanamepg.ResourceDecisionRunner){_=s.resourceRegistrar.WithResourceDecisionRunner(runner)}`},
+		{"FULL static wiring binds a different runner", "cmd/kaname/full_startup.go", "", "wireFullStartupServices", "", "WithResourceDecisionRunner(resourceDecisions)", "WithResourceDecisionRunner(otherRunner)", ""},
+		{"published runner leaves pinned generation", "cmd/kaname/catalog_publication_reconcile.go", "publishedWriterGenerations", "RunResourceDecision", "", "generation.resource.RunResourceDecision(pinned, in)", "generation.resource.RunResourceDecision(ctx, in)", ""},
+		{"missing signed runner falls through to raw mutation", appDecision, "RegisterResourceUseCase", "resourceDecisionFor", "", "return &resourceDecisionRoute{}", "return nil", ""},
+		{"selected action does not reach Register", uc, "RegisterResourceUseCase", "emit", "", "action = kanamerepo.ResourceDecisionRegister", "action = kanamerepo.ResourceDecisionPublish", ""},
+		{"prepared Register skips the held source recheck", pg + "resource_decision_run.go", "ResourceDecisionRunner", "runResourceDecisionOnce", "", "source.recheck(ctx, writer)", "source.readOnlyProbe(ctx, writer)", ""},
+		{"prepared Register skips owner body admission", pg + "resource_registration_body.go", "resourceRegistrationPreparation", "applyRegister", "", "p.assertBody(ctx, tx)", "p.otherCheck(ctx, tx)", ""},
+		{"prepared mirror uses a different transaction", pg + "resource_registration_executor.go", "resourceRegistrationPreparation", "applyDirectCommand", "", "NewResourceMirrorEmitter().UpsertTx(ctx, tx, p.row)", "NewResourceMirrorEmitter().UpsertTx(ctx, other, p.row)", ""},
+		{"mirror skips the canonical owner command", pg + "resource_mirror/emitter.go", "", "UpsertTx", "", "tx.QueryRow(ctx, StmtRegistrationCommand,", "tx.QueryRow(ctx, anotherCommand,", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			copy := map[string][]byte{}
@@ -188,13 +204,13 @@ func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterReso
 				return declaration
 			})
 			copy[tc.path] = []byte(src + "\n" + tc.appendSource + "\n")
-			_, count, err := check.CensusRPCProducers(copy)
+			_, count, err := census.RPC(copy)
 			require.NoError(t, err)
 			require.Zero(t, count, "неподдержанная форма не является доказательством production route")
 			negativeCasesExecuted++
 		})
 	}
-	require.Equal(t, 24, negativeCasesExecuted, "все прежние24negative controls должны завершиться после positive baseline")
+	require.Equal(t, 36, negativeCasesExecuted, "все отрицательные пробы должны завершиться после положительного контроля")
 	t.Logf("production negative controls завершено: %d", negativeCasesExecuted)
 	t.Run("F05 реальные receiver aliases", func(t *testing.T) {
 		copy := map[string][]byte{}
@@ -207,7 +223,19 @@ func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterReso
 				return strings.ReplaceAll(declaration, change.old+".", change.new+".")
 			}))
 		}
-		_, count, err := check.CensusRPCProducers(copy)
+		_, count, err := census.RPC(copy)
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+	})
+	t.Run("legacy raw adapter cannot prove or disprove the signed route", func(t *testing.T) {
+		copy := map[string][]byte{}
+		for p, b := range corpus {
+			copy[p] = b
+		}
+		s := string(copy[uc])
+		require.Contains(t, s, "uc.mirror.UpsertTx(ctx,")
+		copy[uc] = []byte(strings.ReplaceAll(s, "uc.mirror.UpsertTx(ctx,", "uc.other.UpsertTx(ctx,"))
+		_, count, err := census.RPC(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, count)
 	})
@@ -227,7 +255,7 @@ func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterReso
 			src = strings.ReplaceAll(src, change.old+".", change.new+".")
 			copy[change.file] = []byte(src)
 		}
-		_, count, err := check.CensusRPCProducers(copy)
+		_, count, err := census.RPC(copy)
 		require.NoError(t, err)
 		require.Equal(t, 1, count)
 	})
@@ -279,6 +307,7 @@ func replaceRouteBody(t *testing.T, declaration, body string) string {
 // R2: результат доказанного nested observer отделён от самого receiver;
 // binding observer и скобки проверяются тем же production predicate.
 func TestCensusRPCObserverAndParenthesesControls(t *testing.T) {
+	var census check.ProducerSourceCache
 	root, prefix := platformtree.RequireCorpus(t)
 	root = filepath.Join(root, filepath.FromSlash(prefix))
 	paths, err := treecorpus.UnderWithSuffix(root, ".go")
@@ -297,7 +326,7 @@ func TestCensusRPCObserverAndParenthesesControls(t *testing.T) {
 	corpus["fixture/route_test.go"] = []byte(`package fixture
 import rpc "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterResource(ctx,&rpc.RegisterResourceRequest{})}`)
-	_, count, err := check.CensusRPCProducers(corpus)
+	_, count, err := census.RPC(corpus)
 	require.NoError(t, err)
 	require.Equal(t, 1, count, "полный production source с реальным nested observer — обязательная premise")
 	const wire = "cmd/kaname/wiring.go"
@@ -343,7 +372,7 @@ func fixture(){client:=rpc.NewInternalIAMServiceClient(conn);client.RegisterReso
 				}
 				return declaration
 			}) + "\n" + tc.appendSource + "\n")
-			_, count, err := check.CensusRPCProducers(copy)
+			_, count, err := census.RPC(copy)
 			require.NoError(t, err)
 			if tc.green {
 				require.Equal(t, 1, count)

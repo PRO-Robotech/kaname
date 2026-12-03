@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -302,11 +303,39 @@ func rid06RequireNativeBoundary(t *testing.T, w *ridLifecycleWorld, a, b rid03Ne
 	rid07CheckApplyOperations(t, w, ids, success)
 	ridRequireOwnCeilingsPreserved(t, a.Whole, b.Whole)
 	if success {
-		require.True(t, rid04GDGHistoryEqual(a, b))
+		historyEqual := rid04GDGHistoryEqual(a, b)
+		if !historyEqual {
+			t.Logf("RID06_NATIVE_HISTORY_DELTA fields=%s", strings.Join(rid06NativeHistoryChanges(a, b), ","))
+		}
+		require.True(t, historyEqual, "full primary GD/G history must survive successful startup")
 		require.True(t, reflect.DeepEqual(a.Projection, b.Projection))
 		require.True(t, reflect.DeepEqual(a.BusinessAudit, b.BusinessAudit))
 	}
 }
+
+// The hosted summary permits only these category names.
+func rid06NativeHistoryChanges(a, b rid03NewmanSnapshot) []string {
+	var fields []string
+	if !reflect.DeepEqual(a.Projection.Bindings, b.Projection.Bindings) {
+		fields = append(fields, "binding_projection")
+	}
+	if !reflect.DeepEqual(a.Projection.Delegations, b.Projection.Delegations) {
+		fields = append(fields, "delegation_projection")
+	}
+	for _, table := range []string{"access_bindings", "access_binding_subjects", "access_binding_target_members", "access_binding_emitted_tuples", "grant_delegations"} {
+		before, had := a.Raw[table]
+		after, has := b.Raw[table]
+		if had != has || !reflect.DeepEqual(before, after) {
+			fields = append(fields, table)
+		}
+	}
+	if len(fields) == 0 {
+		fields = append(fields, "other_binding_history")
+	}
+	sort.Strings(fields)
+	return fields
+}
+
 func (p *rid06PublicContext) create(t *testing.T, w *ridLifecycleWorld, token string) ridLifecycleOperation {
 	e := p.actionPair(t, w, "EXPLICIT-CREATE", w.gdCreateBody(w.f.tenantID, w.issuer.ID), token, true)
 	var op ridLifecycleOperation

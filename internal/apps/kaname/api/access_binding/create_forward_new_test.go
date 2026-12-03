@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -153,4 +154,26 @@ func TestCreateAccessBinding_ObjectPass_UsesProvenNewEntryPoint(t *testing.T) {
 	assert.NotContains(t, calls, "object_full:iam.accessBinding:"+id,
 		"the create hot-path must never call the FULL EXCLUSIVE object recompute synchronously "+
 			"— it is the async at-least-once backstop")
+}
+
+func TestCreatedBindingMembershipForward(t *testing.T) {
+	id := domain.AccessBindingID(ids.NewID(domain.PrefixAccessBinding))
+	objectForward := "object_forward_new:iam.accessBinding:" + string(id)
+	bindingForward := "binding_forward:" + string(id)
+
+	for _, tc := range []struct {
+		name string
+		role domain.Role
+		want []string
+	}{
+		{"materializing rule", domain.Role{Rules: domain.Rules{{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"get"}}}}, []string{bindingForward, objectForward}},
+		{"permissions only", domain.Role{Permissions: domain.Permissions{"iam.access_bindings.get"}}, []string{objectForward}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recordingReconciler{}
+			create := NewCreateAccessBindingUseCase(nil, nil, catalogfixture.Source()).WithReconciler(rec)
+			create.afterCreatedBinding(t.Context(), domain.AccessBinding{ID: id}, tc.role)
+			require.Equal(t, tc.want, rec.awaitTrace(objectForward, 2*time.Second))
+		})
+	}
 }

@@ -176,7 +176,7 @@ func TestWithdrawnGrantsAskedOnceForThePage(t *testing.T) {
 
 	ids := make([]domain.RoleID, 0, 64)
 	for i := 0; i < 64; i++ {
-		ids = append(ids, domain.RoleID("rolabsent0000000000"))
+		ids = append(ids, domain.RoleID("rolabsent0000000000-"))
 	}
 	got, err = rd.Roles().WithdrawnGrants(ctx, ids)
 	require.NoError(t, err, "страница из несуществующих ролей обязана читаться без отказа")

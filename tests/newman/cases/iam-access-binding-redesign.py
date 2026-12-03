@@ -71,24 +71,27 @@ def assert_iam_op():
     ]
 
 
-def _seed_role(suffix, save_var, tier_type="iam.account", tier_id="{{accountAId}}",
-               rules=None):
-    """Self-seed a custom Role (run-unique name) at the given definitionTier; saves its
-    id into save_var. Default rules cover compute.instance (assignable+covers for target
-    positives). Returns [create, poll, assert_op_success]."""
+def _seed_role(suffix, save_var, tier_type="iam.account", tier_id="{{accountAId}}", rules=None):
+    """Create a fixture role and capture its committed id after at most one confirmed rollback."""
     if rules is None:
         rules = [{"module": "compute", "resources": ["instance"], "verbs": ["get", "list", "update"]}]
-    return [
-        Step(name=f"seed-role-{suffix}", method="POST", path="/iam/v1/roles",
+    create_name = f"seed-role-{suffix}"
+    op_var = save_var + "OpId"
+    create = Step(name=create_name, method="POST", path="/iam/v1/roles",
              body={"name": f"rdacbr{suffix}{{{{runId}}}}",
                    "definitionTier": {"tierType": tier_type, "tierId": tier_id},
                    "rules": rules},
              auth="jwtAccountAdminA",
-             test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.roleId", save_var)]),
-        poll_operation_until_done(),
-        assert_op_success(),
+             pre_script=[f"pm.environment.unset({js_str(op_var)});",
+                         f"pm.environment.unset({js_str(save_var)});"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          *assert_iam_op(), *save_from_response("j.id", op_var)])
+    completion = assert_op_success(op_var=op_var, retry_unapplied_to=create_name)
+    completion.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        *save_from_response("j.response.id", save_var),
     ]
+    return [create, completion]
 
 
 def _cleanup_role(save_var, name="cleanup-role"):
@@ -113,15 +116,21 @@ def _acb_body(role_var, target, scope_type="iam.account", scope_id="{{accountAId
     return b
 
 
-def _create_binding(name, body, save_var):
-    return [
-        Step(name=name, method="POST", path="/iam/v1/accessBindings", body=body,
-             auth="jwtAccountAdminA",
-             test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)]),
-        poll_operation_until_done(),
-        assert_op_success(),
-    ]
+def _create_binding(name, body, save_var, *, retry_before_operation=False):
+    assertions = [*assert_iam_op(), *save_from_response("j.id", "opId"),
+                  *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)]
+    if retry_before_operation:
+        # A fixture for a later operation may replay KN-RTX-02 before acceptance.
+        create = retry_binding_create_before_operation(
+            name, body, "jwtAccountAdminA",
+            [*assert_status(200), "if (pm.response.code !== 200) return;", *assertions],
+            pre_script=["pm.environment.unset('opId');", f"pm.environment.unset({js_str(save_var)});"],
+            retry_cap=1,
+        )
+    else:
+        create = Step(name=name, method="POST", path="/iam/v1/accessBindings", body=body,
+                      auth="jwtAccountAdminA", test_script=[*assert_status(200), *assertions])
+    return [create, poll_operation_until_done(), assert_op_success()]
 
 
 def _cleanup_binding(save_var, name="cleanup-binding"):
@@ -457,7 +466,8 @@ CASES.append(Case(
     priority="P1",
     steps=[
         *_seed_role("im", "rdRoleIm"),
-        *_create_binding("cr-for-immutable", _acb_body("rdRoleIm", {"allInScope": {}}), "rdAcbIm"),
+        *_create_binding("cr-for-immutable", _acb_body("rdRoleIm", {"allInScope": {}}), "rdAcbIm",
+                         retry_before_operation=True),
         # ОКНО ПРАВ НА СВЕЖЕЙ ВЫДАЧЕ ЗАКРЫВАЕТ ЧТЕНИЕ, А НЕ ПОВТОР ОТРИЦАНИЯ
         # (kaname#393): у правки цель проверки прав — сама выдача, и до
         # материализации её прав владельца шлюз ответил бы 403 вместо 400
@@ -618,7 +628,8 @@ CASES.append(Case(
     priority="P0",
     steps=[
         *_seed_role("dh", "rdRoleDh"),
-        *_create_binding("cr-for-delete", _acb_body("rdRoleDh", {"allInScope": {}}), "rdAcbDh"),
+        *_create_binding("cr-for-delete", _acb_body("rdRoleDh", {"allInScope": {}}), "rdAcbDh",
+                         retry_before_operation=True),
         retry_until_authorized(Step(
             name="delete-hard",
             method="DELETE",
@@ -634,6 +645,17 @@ CASES.append(Case(
 ))
 
 
+_soft_revoke = retry_until_authorized(Step(
+    name="revoke-soft",
+    method="POST",
+    path="/iam/v1/accessBindings/{{rdAcbRv}}:revoke",
+    body={},
+    auth="jwtAccountAdminA",
+    pre_script=["pm.environment.unset('rdSoftRevokeOpId');"],
+    test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                 *assert_iam_op(), *save_from_response("j.id", "rdSoftRevokeOpId")],
+))
+
 CASES.append(Case(
     id="IAM-ACB-RD-REVOKE-SOFT-OK",
     title="IAM-1-28: :revoke = soft-revoke (POST …:revoke → Operation) → Get ВСЁ ЕЩЁ возвращает row "
@@ -642,17 +664,11 @@ CASES.append(Case(
     priority="P0",
     steps=[
         *_seed_role("rv", "rdRoleRv"),
-        *_create_binding("cr-for-revoke", _acb_body("rdRoleRv", {"allInScope": {}}), "rdAcbRv"),
-        retry_until_authorized(Step(
-            name="revoke-soft",
-            method="POST",
-            path="/iam/v1/accessBindings/{{rdAcbRv}}:revoke",
-            body={},
-            auth="jwtAccountAdminA",
-            test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId")],
-        )),
-        poll_operation_until_done(),
-        assert_op_success(),
+        *_create_binding("cr-for-revoke", _acb_body("rdRoleRv", {"allInScope": {}}), "rdAcbRv",
+                         retry_before_operation=True),
+        _soft_revoke,
+        assert_op_success(auth="jwtAccountAdminA", op_var="rdSoftRevokeOpId",
+            retry_unapplied_to=f"IAM-ACB-RD-REVOKE-SOFT-OK :: {_soft_revoke.name}"),
         # Row RETAINED with status REVOKED + revokedAt set (Get still returns it, unlike hard-delete).
         retry_until_authorized(Step(
             name="get-revoked-row",
@@ -671,6 +687,59 @@ CASES.append(Case(
 ))
 
 
+def _rg_receipt(op_var, operation_type, expected_var, receipt_var, status):
+    """Record the exact binding from the matching terminal Operation."""
+    finish = assert_op_success(op_var=op_var)
+    finish.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        f"const expected = pm.environment.get({js_str(expected_var)});",
+        "const committed = pm.response.code === 200 &&",
+        f"  j.id === pm.environment.get({js_str(op_var)}) && /^acb[a-z0-9]+$/.test(expected || '') &&",
+        f"  j.metadata && j.metadata['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.{operation_type}Metadata' &&",
+        "  j.metadata.accessBindingId === expected &&",
+        "  j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
+        f"  j.response.id === expected && j.response.status === {js_str(status)};",
+        f"pm.test({js_str('RG: matching committed binding is ' + status)}, () => pm.expect(Boolean(committed)).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(receipt_var)}, expected);",
+    ]
+    return [poll_operation_until_done(op_var=op_var), finish]
+
+
+def _rg_create(name, save_var, *, after_revoke=False):
+    body = _acb_body("rdRoleRg", {"allInScope": {}})
+    op_var = save_var + "OpId"
+    candidate_var = save_var + "Candidate"
+    pre = [f"pm.environment.unset({js_str(var)});" for var in (op_var, candidate_var, save_var)]
+    accepted = [
+        *assert_status(200), "if (pm.response.code !== 200) return;",
+        *assert_iam_op(), *save_from_response("j.id", op_var),
+        *save_from_response("j.metadata && j.metadata.accessBindingId", candidate_var),
+    ]
+    if after_revoke:
+        pre += [
+            "const first = pm.environment.get('rdAcbRg1');",
+            "if (!first || first !== pm.environment.get('rdAcbRgRevoked')) {",
+            *report_then_skip("re-grant follows the committed revoke of the first binding",
+                              "RG must revoke its original binding before submitting the same tuple again.",
+                              indent="  "),
+            "}",
+        ]
+        create = Step(name=name, method="POST", path="/iam/v1/accessBindings", body=body,
+                      auth="jwtAccountAdminA", pre_script=pre, test_script=accepted)
+    else:
+        create = retry_binding_create_before_operation(
+            name, body, "jwtAccountAdminA", accepted,
+            pre_script=pre, retry_cap=1, reject_operation_metadata=True,
+        )
+    return [create, *_rg_receipt(op_var, "CreateAccessBinding", candidate_var, save_var, "ACTIVE")]
+
+
+rg_cleanup_first = _cleanup_binding("rdAcbRg1", name="cleanup-binding-revoked")
+rg_cleanup_second = _cleanup_binding("rdAcbRg2")
+for cleanup in (rg_cleanup_first, rg_cleanup_second):
+    cleanup[0].pre_script.append("pm.environment.unset('opId');")
+
+
 CASES.append(Case(
     id="IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK",
     title="IAM-1-29: после :revoke идентичный Create → новая ACTIVE-строка (новый acb-id; REVOKED слот "
@@ -680,7 +749,7 @@ CASES.append(Case(
     priority="P1",
     steps=[
         *_seed_role("rg", "rdRoleRg"),
-        *_create_binding("rg-cr1", _acb_body("rdRoleRg", {"allInScope": {}}), "rdAcbRg1"),
+        *_rg_create("rg-cr1", "rdAcbRg1"),
         # revoke the first grant → frees the active-grant UNIQUE slot.
         retry_until_authorized(Step(
             name="rg-revoke",
@@ -688,12 +757,13 @@ CASES.append(Case(
             path="/iam/v1/accessBindings/{{rdAcbRg1}}:revoke",
             body={},
             auth="jwtAccountAdminA",
-            test_script=[*assert_status(200), *save_from_response("j.id", "opId")],
+            pre_script=["pm.environment.unset('rdAcbRgRevokeOpId');",
+                        "pm.environment.unset('rdAcbRgRevoked');"],
+            test_script=[*assert_status(200), *save_from_response("j.id", "rdAcbRgRevokeOpId")],
         )),
-        poll_operation_until_done(),
-        assert_op_success(),
+        *_rg_receipt("rdAcbRgRevokeOpId", "RevokeAccessBinding", "rdAcbRg1", "rdAcbRgRevoked", "REVOKED"),
         # re-grant identical (subject,role,scope,target) → NEW ACTIVE row, new id.
-        *_create_binding("rg-cr2", _acb_body("rdRoleRg", {"allInScope": {}}), "rdAcbRg2"),
+        *_rg_create("rg-cr2", "rdAcbRg2", after_revoke=True),
         Step(
             name="rg-assert-new-id",
             method="GET",
@@ -722,6 +792,16 @@ CASES.append(Case(
             path="/iam/v1/accessBindings",
             body=_acb_body("rdRoleRg", {"allInScope": {}}),
             auth="jwtAccountAdminA",
+            pre_script=[
+                "pm.environment.unset('opId');",
+                "const first = pm.environment.get('rdAcbRg1');",
+                "const second = pm.environment.get('rdAcbRg2');",
+                "if (!first || !second || second === first) {",
+                *report_then_skip("duplicate follows a committed distinct re-grant",
+                                  "RG must commit a new active binding before testing the duplicate request.",
+                                  indent="  "),
+                "}",
+            ],
             test_script=[*assert_status(200), *save_from_response("j.id", "opId")],
         ),
         # Вхождением, а не равенством: хвост зависит от того, разобралась ли
@@ -737,8 +817,8 @@ CASES.append(Case(
         # поэтому «отозвал» здесь не заменяет «убрал»: без этого шага удаление роли
         # получает законный отказ «role is in use by access bindings», а роль
         # переживает прогон. Свойство держит deploy/scripts/assert-teardown-frees-parent.py.
-        *_cleanup_binding("rdAcbRg1", name="cleanup-binding-revoked"),
-        *_cleanup_binding("rdAcbRg2"),
+        *rg_cleanup_first,
+        *rg_cleanup_second,
         *_cleanup_role("rdRoleRg"),
     ],
 ))
@@ -860,7 +940,8 @@ CASES.append(Case(
     priority="P1",
     steps=[
         *_seed_role("lf", "rdRoleLf"),
-        *_create_binding("cr-for-list", _acb_body("rdRoleLf", {"allInScope": {}}), "rdAcbLf"),
+        *_create_binding("cr-for-list", _acb_body("rdRoleLf", {"allInScope": {}}), "rdAcbLf",
+                         retry_before_operation=True),
         poll_request_until_status(
             name="ls-filter-scopeid",
             method="GET",

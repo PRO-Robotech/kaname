@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/check"
+	"github.com/PRO-Robotech/kaname/internal/check/internal/testtree"
 )
 
 const bindingPairCompletePkg = "internal/repo/kaname/pg"
@@ -28,6 +29,9 @@ func TestBindingSubjectPairCompleteProductionControls(t *testing.T) {
 		class  check.BindingPairClass
 	}{
 		{"invite_preparation.go::inviteBinding", check.BindingPairSingleton},
+		{"resource_object_binding.go::bindingProjectionInSubjects", check.BindingPairProjectionCheck},
+		{"access_label_initial_owner_apply.go::issueInitialAccessLabelApplyTx", check.BindingPairSingleton},
+		{"access_label_initial_cluster_apply.go::issueInitialClusterAccessLabelApplyTx", check.BindingPairSingleton},
 		{"grant_delegation_revoke_stage.go::grantDelegationRevokeTx.WithdrawGrantDelegation", check.BindingPairGuardedFanout},
 		{"role_mutation_stage.go::roleMutationStage.stageBinding", check.BindingPairStagedSet},
 		{"group_native_questions.go::var groupNativeCarrierQueries", check.BindingPairCompleteSetSQL},
@@ -121,7 +125,7 @@ func bindingPairCompleteMutate(t *testing.T, source, before, after string) strin
 }
 
 func TestBindingSubjectPairCompleteSameCountInjections(t *testing.T) {
-	root := ceremonyModuleRoot(t)
+	root := testtree.ModuleRoot(t)
 	dir := t.TempDir()
 	if err := bindingPairCopy(root, bindingPairCompletePkg, dir); err != nil {
 		t.Fatal(err)
@@ -137,7 +141,6 @@ import (
  "strings"
  "time"
  "github.com/PRO-Robotech/kaname/internal/domain"
- "github.com/PRO-Robotech/kaname/internal/granteffect"
  kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
  abrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
  "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
@@ -154,20 +157,44 @@ import (
 		fixture.WriteString(body)
 		expectations = append(expectations, expectation{name, check.BindingPairEntry{Go: goN, SQL: sqlN, Class: class, Why: "paired actual SOURCE structural injection"}, ok})
 	}
+	for _, constructor := range []struct {
+		file, original, probe, member string
+	}{
+		{"invite_preparation.go", "inviteBinding", "probePairInvite", "sub"},
+		{"access_label_initial_owner_apply.go", "issueInitialAccessLabelApplyTx", "probePairInitialOwner", "subject"},
+		{"access_label_initial_cluster_apply.go", "issueInitialClusterAccessLabelApplyTx", "probePairInitialCluster", "subject"},
+	} {
+		member := "Subjects: []domain.Subject{" + constructor.member + "}"
+		for _, c := range []struct {
+			suffix, after string
+			ok            bool
+		}{
+			{"Control", "", true},
+			{"NilSet", "Subjects: nil", false},
+			{"ForeignMember", "Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: \"other\"}}", false},
+		} {
+			name := constructor.probe + c.suffix
+			body := bindingPairCompleteClone(t, root, constructor.file, constructor.original, name)
+			if !c.ok {
+				body = bindingPairCompleteMutate(t, body, member, c.after)
+			}
+			add(name, body, check.BindingPairSingleton, 2, 0, c.ok)
+		}
+	}
 	for _, c := range []struct {
 		suffix, before, after string
 		ok                    bool
 	}{
 		{"Control", "", "", true},
-		{"NilSet", "Subjects: []domain.Subject{sub}", "Subjects: nil", false},
-		{"ForeignMember", "Subjects: []domain.Subject{sub}", "Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: \"other\"}}", false},
+		{"Truncated", "binding.Subjects,", "binding.Subjects[:1],", false},
+		{"ExtraEffect", "return slices.Contains", "binding.Subjects = nil; return slices.Contains", false},
 	} {
-		name := "probePairInvite" + c.suffix
-		body := bindingPairCompleteClone(t, root, "invite_preparation.go", "inviteBinding", name)
+		name := "probePairProjection" + c.suffix
+		body := bindingPairCompleteClone(t, root, "resource_object_binding.go", "bindingProjectionInSubjects", name)
 		if !c.ok {
 			body = bindingPairCompleteMutate(t, body, c.before, c.after)
 		}
-		add(name, body, check.BindingPairSingleton, 2, 0, c.ok)
+		add(name, body, check.BindingPairProjectionCheck, 2, 0, c.ok)
 	}
 	for _, c := range []struct {
 		suffix, before, after string
@@ -318,6 +345,7 @@ import (
 	}
 	// Реальная цепочка из четырёх const и двух typed Query consumers: состояние
 	// содержит to_jsonb(r), а ключ повторяется в SELECT/cursor/ORDER BY/EXISTS.
+	// Копируется посетитель, которому текущий сборщик поручает фактический Query.
 	// Меняется источник лишь одного terminal use — остальные не дают ему waiver.
 	captured := []struct {
 		suffix, target, before, after string
@@ -329,7 +357,7 @@ import (
 		{"ShadowRow", "capturedProducerStateSQL", "to_jsonb(r)", "(SELECT to_jsonb(r) FROM kaname.access_bindings r LIMIT 1)", true},
 		{"OtherRowFunction", "capturedProducerStateSQL", "to_jsonb(r)", "row_to_json(r)", true},
 		{"QualifiedRowFunction", "capturedProducerStateSQL", "to_jsonb(r)", "custom.to_jsonb(r)", true},
-		{"DynamicTerminal", "captureProducerPopulation", "tx.Query(ctx, captureProducerPopulationSQL,", "tx.Query(ctx, captureProducerPopulationSQL+cursor,", true},
+		{"DynamicTerminal", "visitActorReceiptPopulation", "tx.Query(ctx, captureProducerPopulationSQL,", "tx.Query(ctx, captureProducerPopulationSQL+cursor,", true},
 	}
 	for _, c := range captured {
 		keyName := "probePairCapturedKey" + c.suffix
@@ -338,7 +366,7 @@ import (
 			{"capturedProducerStateSQL", "probePairCapturedState" + c.suffix},
 			{"captureProducerPopulationSQL", "probePairCapturedPopulationSQL" + c.suffix},
 			{"rereadCapturedProducerSQL", "probePairCapturedRereadSQL" + c.suffix},
-			{"captureProducerPopulation", "probePairCapture" + c.suffix},
+			{"visitActorReceiptPopulation", "probePairCapture" + c.suffix},
 			{"rereadCapturedProducerState", "probePairReread" + c.suffix},
 		}
 		for _, name := range names {
@@ -359,7 +387,7 @@ import (
 	if err := os.WriteFile(path, []byte(fixture.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	census, err := check.CollectBindingSubjectPair(t.Context(), check.BindingPairSpec{ModuleRoot: root, Overlay: map[string]string{ceremonyModulePath(t, root) + "/" + bindingPairCompletePkg: dir}})
+	census, err := check.CollectBindingSubjectPair(t.Context(), check.BindingPairSpec{ModuleRoot: root, Overlay: map[string]string{testtree.ModulePath(t, root) + "/" + bindingPairCompletePkg: dir}})
 	if err != nil {
 		t.Fatalf("гейт НЕ ИСПОЛНИЛСЯ на typed injection: %v", err)
 	}

@@ -307,12 +307,26 @@ var catalogPendingEntries = []CatalogPendingEntry{
 		Removal: "копия края содержит этот RPC после обновления пина Kaname и генерации каталога",
 		Refs:    "PRO-Robotech/kaname#1045",
 	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.ResourceMetadataService/Get",
+		Why:     resourceMetadataPendingWhy,
+		Removal: "копия края содержит ResourceMetadataService/Get после обновления пина Kaname и генерации каталога",
+		Refs:    "PRO-Robotech/kaname#1043",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.ResourceMetadataService/Update",
+		Why:     resourceMetadataPendingWhy,
+		Removal: "копия края содержит ResourceMetadataService/Update после обновления пина Kaname и генерации каталога",
+		Refs:    "PRO-Robotech/kaname#1043",
+	},
 }
 
 const (
 	catalogPublicationPendingWhy = "публичная регистрация живого каталога добавила два RPC службы (kaname#1142); " +
 		"наша копия содержит строки из дескриптора текущего контракта, а край порождает " +
 		"свою копию по пину службы; до подъёма пина отсутствующая строка закрывает вызов на краю"
+	resourceMetadataPendingWhy = "чтение и защищённая запись метаданных внешнего ресурса объявлены контрактом Kaname (kaname#1043); " +
+		"копия края получит эти RPC из того же дескриптора после подъёма пина службы"
 
 	// grantDelegationPendingWhy — общая причина четырёх записей одного предмета.
 	grantDelegationPendingWhy = "глагол службы делегированных выдач заведён контрактом службы (kaname#986); " +

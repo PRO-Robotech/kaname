@@ -67,6 +67,136 @@ func TestProjectionCheckpointUsesRelevantInputsAndCopies(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestProjectionCheckpointDuplicateAuthoredRulesShareStoredProjection(t *testing.T) {
+	b := bundleCanon(t)
+	rule := domain.Rule{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}}
+	single, err := b.Projection(domain.Role{Rules: domain.Rules{rule}})
+	require.NoError(t, err)
+	require.Len(t, single.Selectors, 1)
+	require.NotEmpty(t, single.Selectors[0].ObjectTypes)
+
+	duplicate, err := b.Projection(domain.Role{Rules: domain.Rules{rule, rule}})
+	require.NoError(t, err)
+	require.Equal(t, []domain.RuleSelector{single.Selectors[0], single.Selectors[0]}, duplicate.Selectors)
+	require.NotEqual(t, single.Checkpoint.AuthoredID, duplicate.Checkpoint.AuthoredID)
+
+	stored := single.Selectors[0]
+	stored.Verbs = nil
+	physical, err := ProjectionJSON([]domain.RuleSelector{stored}, single.Verbs, single.Capabilities)
+	require.NoError(t, err)
+	require.Equal(t, digest(physical), single.Checkpoint.ProjectionID)
+	require.Equal(t, digest(physical), duplicate.Checkpoint.ProjectionID)
+}
+
+func TestProjectionJSONDeduplicatesCanonicalSelectorRows(t *testing.T) {
+	first := domain.RuleSelector{
+		RuleFP: "a", Arm: domain.ArmNames,
+		ObjectTypes: []string{"iam.project", "iam.serviceAccount"}, ResourceNames: []string{"a", "z"},
+		Grants: map[string][]string{"iam.project": {"get"}, "iam.serviceAccount": {"get", "list"}},
+		Container: &domain.ContainerSelector{
+			Type: "iam.account", Arm: domain.ArmNames, ResourceNames: []string{"a", "z"},
+		},
+	}
+	reordered := domain.RuleSelector{
+		RuleFP: "a", Arm: domain.ArmNames,
+		ObjectTypes: []string{"iam.serviceAccount", "iam.project"}, ResourceNames: []string{"z", "a"},
+		MatchLabels: map[string]string{}, MatchAccessLabels: map[string]string{},
+		Grants: map[string][]string{"iam.serviceAccount": {"list", "get"}, "iam.project": {"get"}},
+		Container: &domain.ContainerSelector{
+			Type: "iam.account", Arm: domain.ArmNames, ResourceNames: []string{"z", "a"},
+			MatchLabels: map[string]string{}, MatchAccessLabels: map[string]string{}, OwnerFP: "authoring-only",
+		},
+	}
+	last := first
+	last.RuleFP = "z"
+	want, err := ProjectionJSON([]domain.RuleSelector{first, last}, nil)
+	require.NoError(t, err)
+	var physical struct{ Selectors []json.RawMessage }
+	require.NoError(t, json.Unmarshal(want, &physical))
+	require.Len(t, physical.Selectors, 2)
+	for _, input := range [][]domain.RuleSelector{{last, reordered, first}, {first, last, reordered}} {
+		got, err := ProjectionJSON(input, nil)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
+func TestProjectionJSONRejectsConflictingSelectorRows(t *testing.T) {
+	first := domain.RuleSelector{
+		RuleFP: "same", Arm: domain.ArmAccessLabels, ObjectTypes: []string{"iam.project"},
+		MatchAccessLabels: map[string]string{"team": "blue"},
+		Grants:            map[string][]string{"iam.project": {"get"}},
+		Container:         &domain.ContainerSelector{Type: "iam.account", Arm: domain.ArmAnchor},
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*domain.RuleSelector)
+	}{
+		{"grants", func(s *domain.RuleSelector) { s.Grants = map[string][]string{"iam.project": {"get", "list"}} }},
+		{"access labels", func(s *domain.RuleSelector) { s.MatchAccessLabels = map[string]string{"team": "red"} }},
+		{"container", func(s *domain.RuleSelector) { s.Container = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := first
+			tc.change(&other)
+			for _, input := range [][]domain.RuleSelector{{first, other}, {other, first}} {
+				encoded, err := ProjectionJSON(input, nil)
+				require.ErrorContains(t, err, `conflicting selector projection rows for fingerprint "same"`)
+				require.Nil(t, encoded)
+			}
+		})
+	}
+}
+
+func TestProjectionJSONRejectsUnstorableGrantsInDuplicateRows(t *testing.T) {
+	computed := domain.RuleSelector{
+		RuleFP: "same", Arm: domain.ArmAnchor, ObjectTypes: []string{"iam.project"}, Grants: map[string][]string{},
+	}
+	single, err := ProjectionJSON([]domain.RuleSelector{computed}, nil)
+	require.NoError(t, err)
+	duplicate, err := ProjectionJSON([]domain.RuleSelector{computed, computed}, nil)
+	require.NoError(t, err)
+	require.Equal(t, single, duplicate)
+
+	uncomputed := computed
+	uncomputed.Grants = nil
+	encodedUncomputed, err := ProjectionJSON([]domain.RuleSelector{uncomputed}, nil)
+	require.NoError(t, err)
+	require.Equal(t, single, encodedUncomputed)
+
+	for _, tc := range []struct {
+		name   string
+		grants map[string][]string
+	}{
+		{"uncomputed", nil},
+		{"nil verb list", map[string][]string{"iam.project": nil}},
+		{"empty verb list", map[string][]string{"iam.project": {}}},
+		{"type outside selector", map[string][]string{"iam.account": {"get"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			malformed := computed
+			malformed.Grants = tc.grants
+			for _, input := range [][]domain.RuleSelector{{computed, malformed}, {malformed, computed}, {malformed, malformed}} {
+				encoded, err := ProjectionJSON(input, nil)
+				require.ErrorContains(t, err, `invalid grants in duplicate selector projection rows for fingerprint "same"`)
+				require.Nil(t, encoded)
+			}
+		})
+	}
+}
+
+func TestProjectionJSONValidatesRepeatedSelectorBeforeDeduplication(t *testing.T) {
+	first := domain.RuleSelector{RuleFP: "same", Arm: domain.ArmAnchor, ObjectTypes: []string{"iam.project"}}
+	malformed := first
+	malformed.MatchAccessLabels = map[string]string{"team": "blue"}
+	for _, types := range [][]string{first.ObjectTypes, nil} {
+		malformed.ObjectTypes = types
+		encoded, err := ProjectionJSON([]domain.RuleSelector{first, malformed}, nil)
+		require.ErrorContains(t, err, "access labels on a different selector arm")
+		require.Nil(t, encoded)
+	}
+}
+
 func TestProjectionCanonicalFormKeepsCreatorAndStoredContainer(t *testing.T) {
 	s := domain.RuleSelector{RuleFP: "one", Arm: domain.ArmAnchor, ObjectTypes: []string{"iam.serviceAccount"}, CreatedBySubject: true, Grants: map[string][]string{"iam.serviceAccount": {"get", "list"}}, Container: &domain.ContainerSelector{Type: "iam.account", OwnerFP: "authored-only", Arm: domain.ArmNames, ResourceNames: []string{"b", "a"}}}
 	first, err := ProjectionJSON([]domain.RuleSelector{s}, []domain.RoleVerb{{ObjectType: "iam.serviceAccount", Verb: "list"}, {ObjectType: "iam.serviceAccount", Verb: "get"}})
@@ -82,6 +212,16 @@ func TestProjectionCanonicalFormKeepsCreatorAndStoredContainer(t *testing.T) {
 	third, err := ProjectionJSON([]domain.RuleSelector{s}, nil)
 	require.NoError(t, err)
 	require.NotEqual(t, string(first), string(third))
+}
+
+func TestProjectionCheckpointRequiresAuthoredRules(t *testing.T) {
+	b, err := NewBundle(context.Background(), authzmodel.DSL, bundleRows(), ProjectorVersion)
+	require.NoError(t, err)
+	for _, rules := range []domain.Rules{nil, {}} {
+		projection, err := b.Projection(domain.Role{Rules: rules, Permissions: domain.Permissions{"iam.account.*.get"}})
+		require.ErrorContains(t, err, "rules (must be non-empty)")
+		require.Zero(t, projection)
+	}
 }
 
 func TestProjectionCheckpointIncludesAllMetaRowsAndCopies(t *testing.T) {

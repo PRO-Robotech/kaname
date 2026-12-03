@@ -17,7 +17,6 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
-	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -138,41 +137,41 @@ func TestRID10OwnedMidrunStartupChild(t *testing.T) {
 		}
 		return recordControl(pause(ctx, "first-pair-done", pair.OperationID))
 	}
-	decorator := func(real kanamerepo.Repository) kanamerepo.Repository {
-		r := &rid06FullStartupRepo{ridBoundaryRepo: &ridBoundaryRepo{Repository: real}}
-		r.beforeWriter = func(ctx context.Context, ordinal int64) error {
-			mu.Lock()
-			writers = ordinal
-			mu.Unlock()
-			if ordinal != 2 || input.Mode != "fault" {
-				return nil
-			}
-			principal, ok := operations.PrincipalFromContextOK(ctx)
-			if !ok || principal.Type != "service_account" || principal.ID != input.Creator {
-				return recordControl(fmt.Errorf("actual creator mismatch"))
-			}
-			if ctx.Err() != nil {
-				return recordControl(fmt.Errorf("writer context not live"))
-			}
-			if e := recordControl(pause(ctx, "second-writer-before-begin", "")); e != nil {
-				return e
-			}
-			if ctx.Err() != nil {
-				return recordControl(fmt.Errorf("writer context expired before injection"))
-			}
-			mu.Lock()
-			live = true
-			injected = true
-			mu.Unlock()
-			if e := write("fresh-writer-fault", map[string]any{"ordinal": ordinal, "contextLive": true, "creator": principal.ID, "freshUnknown": true, "sentinel": false}); e != nil {
-				return recordControl(e)
-			}
-			// Свежая непрозрачная ошибка, без сигнального значения отмены/срока/недоступности.
-			return errors.New("RID10 owned fresh second writer begin fault")
+	beforeWriter := func(ctx context.Context, ordinal int64) error {
+		mu.Lock()
+		writers = ordinal
+		mu.Unlock()
+		if ordinal != 2 || input.Mode != "fault" {
+			return nil
 		}
-		return r
+		principal, ok := operations.PrincipalFromContextOK(ctx)
+		if !ok || principal.Type != "service_account" || principal.ID != input.Creator {
+			return recordControl(fmt.Errorf("actual creator mismatch"))
+		}
+		if ctx.Err() != nil {
+			return recordControl(fmt.Errorf("writer context not live"))
+		}
+		if e := recordControl(pause(ctx, "second-writer-before-begin", "")); e != nil {
+			return e
+		}
+		if ctx.Err() != nil {
+			return recordControl(fmt.Errorf("writer context expired before injection"))
+		}
+		mu.Lock()
+		live = true
+		injected = true
+		mu.Unlock()
+		if e := write("fresh-writer-fault", map[string]any{"ordinal": ordinal, "contextLive": true, "creator": principal.ID, "freshUnknown": true, "sentinel": false}); e != nil {
+			return recordControl(e)
+		}
+		// Свежая непрозрачная ошибка, без сигнального значения отмены/срока/недоступности.
+		return errors.New("RID10 owned fresh second writer begin fault")
 	}
-	err = runServe(cfg, installationServeDependencies{decorateInstallationRepository: decorator, observeCredential: observe, afterCompletedInstallationPair: after})
+	err = runServe(cfg, installationServeDependencies{
+		beforeInstallationDelegationWriter: observeRIDWriterArrivals(beforeWriter),
+		observeCredential:                  observe,
+		afterCompletedInstallationPair:     after,
+	})
 	code := status.Code(err)
 	wantCode := codes.OK
 	wantMessage := ""

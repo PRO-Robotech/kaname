@@ -27,8 +27,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/PRO-Robotech/corelib/pgtest"
-
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
@@ -56,8 +54,7 @@ func TestSystemRoleNames_SeedNoLongerNamesThePlatform(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	for _, tr := range systemRoleTransitions {
 		var name string
@@ -84,8 +81,7 @@ func TestSystemRoleNames_GrantsDoNotMoveWithTheName(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	for _, tr := range systemRoleTransitions {
 		var systemFlag bool
@@ -114,8 +110,7 @@ func TestSystemRoleNames_AreAcceptedByTheirOwnConstraints(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	db := upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
-	defer func() { _ = db.Close() }()
+	db := openMigratedIAM(t)
 
 	for _, tr := range systemRoleTransitions {
 		// Форма НЕсистемной роли объявленное имя отвергает — точку она не

@@ -1,0 +1,32 @@
+--- a/analyzer.go
++++ b/analyzer.go
+@@ -432,2 +432 @@
+-	basePackage, err := buildD.ImportDir(pkgPath, build.ImportComment)
+-	if err != nil {
++	if _, err := buildD.ImportDir(pkgPath, build.ImportComment); err != nil {
+@@ -435,17 +433,0 @@
+-	}
+-
+-	var packageFiles []string
+-	for _, filename := range basePackage.GoFiles {
+-		packageFiles = append(packageFiles, path.Join(pkgPath, filename))
+-	}
+-	for _, filename := range basePackage.CgoFiles {
+-		packageFiles = append(packageFiles, path.Join(pkgPath, filename))
+-	}
+-
+-	if gosec.tests {
+-		testsFiles := make([]string, 0)
+-		testsFiles = append(testsFiles, basePackage.TestGoFiles...)
+-		testsFiles = append(testsFiles, basePackage.XTestGoFiles...)
+-		for _, filename := range testsFiles {
+-			packageFiles = append(packageFiles, path.Join(pkgPath, filename))
+-		}
+@@ -464 +446,3 @@
+-	pkgs, err := packages.Load(conf, packageFiles...)
++	// A directory pattern keeps the entire package in one go list request.
++	// x/tools can split a long list of filenames into independent partial packages.
++	pkgs, err := packages.Load(conf, abspath)
+@@ -466 +450 @@
+-		return []*packages.Package{}, fmt.Errorf("loading files from package %q: %w", pkgPath, err)
++		return []*packages.Package{}, fmt.Errorf("loading package %q: %w", pkgPath, err)

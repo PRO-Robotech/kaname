@@ -76,7 +76,7 @@ func TestIntegration_ND04_RulesGuardJudgesTheNesting(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	ndSeedTenant(t, db)
 	require.NoError(t, ndInsertRole(db, "rol-ndok", ndWholeRule), "близнец: годная вложенность")
 	bad := 0
@@ -103,7 +103,13 @@ func TestIntegration_ND04_RulesGuardJudgesTheNesting(t *testing.T) {
 			err := ndInsertRole(db, id, rules)
 			code, cons := ndPgCode(err)
 			require.Equalf(t, "23514", code, "ждали отказ CHECK, получено %v", err)
-			require.Equal(t, "roles_rules_valid", cons)
+			if name == "пустой перечень" {
+				// Пустой список отвергают оба CHECK. Проверяем форму отказа,
+				// не привязывая сценарий к порядку проверки ограничений.
+				require.Contains(t, []string{"roles_rules_valid", "roles_access_label_rules_valid"}, cons)
+			} else {
+				require.Equal(t, "roles_rules_valid", cons)
+			}
 		})
 	}
 }
@@ -113,7 +119,7 @@ func TestIntegration_ND05_ClassReadsOnlyGuardReadsNestedRules(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	ndSeedTenant(t, db)
 	require.NoError(t, ndInsertRole(db, "rol-ndrd", ndWholeRule))
 	require.NoError(t, ndInsertRole(db, "rol-ndwr", `[{"module":"registry","resources":["registries"],"verbs":["get","list"],
@@ -140,7 +146,7 @@ func TestIntegration_ND02_SelectorContainerIsGuarded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	ndSeedTenant(t, db)
 	require.NoError(t, ndInsertRole(db, "rol-ndsel", ndWholeRule))
 	ins := func(fp, ctype, carm, cnames, clabels string) error {

@@ -120,6 +120,15 @@ func TestGrantAdmin_DeniesWhenCheckerNil(t *testing.T) {
 		"nil checker must fail closed (never silently allow an unwired gate)")
 }
 
+func TestGrantAdmin_RequiresHeldAdminDecision(t *testing.T) {
+	uc := clusterapp.NewGrantAdminUseCase(nil, nil, nil, nil, nil).
+		WithAdminChecker(&fakeAdminChecker{allow: true}).RequireAdminDecision()
+
+	op, err := uc.Execute(ctxUser(validUserA), iamv1.ClusterGrantSubjectType_USER, validUserB)
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.Nil(t, op)
+}
+
 // ── RevokeAdmin authZ ─────────────────────────────────────────────────────────
 
 func TestRevokeAdmin_DeniesWhenPrincipalEmpty(t *testing.T) {

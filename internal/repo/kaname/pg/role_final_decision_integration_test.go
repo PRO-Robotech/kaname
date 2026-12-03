@@ -16,7 +16,9 @@ import (
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
 	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
@@ -99,7 +101,7 @@ FROM (SELECT pid,state,wait_event_type,wait_event,pg_blocking_pids(pid) AS block
 	t.Logf("role queue diagnostic: op=%s database_snapshot_limit=16 activity=%s", id, snapshot)
 }
 
-func roleFinalCreate(t *testing.T, w delegationUCWorld, writers *kanamepg.GrantPolicyWriters, name string) domain.Role {
+func roleFinalCreate(t *testing.T, w delegationUCWorld, writers kaname.RoleAuthorityWriterFactory, name string) domain.Role {
 	t.Helper()
 	uc := roleapp.NewCreateRoleUseCase(w.r.repo, w.ops, w.source)
 	if writers != nil {
@@ -161,26 +163,6 @@ func roleFinalAdmin(t *testing.T, w delegationUCWorld) domain.AccessBindingID {
 	return b.ID
 }
 
-// Мигрированная permissions-only роль — допустимый OLD источник. Исторический
-// viewer строится production builder и writer, а не вставкой relation_fact.
-func roleFinalLegacy(t *testing.T, w delegationUCWorld, r domain.Role) domain.Role {
-	t.Helper()
-	r.Rules = nil
-	r.Permissions = domain.Permissions{"iam.account.*.get"}
-	tx, err := lifecycleOwner(w.r).Writer(w.r.ctx)
-	if tx != nil {
-		roleFinalCleanup(t, tx)
-	}
-	require.NoError(t, err)
-	r, err = tx.RolesW().Update(w.r.ctx, r, []string{"rules", "permissions"})
-	require.NoError(t, err)
-	require.NoError(t, tx.RolesW().ReplaceRuleSelectors(w.r.ctx, r.ID, nil))
-	require.NoError(t, tx.RolesW().ReplaceRoleVerbs(w.r.ctx, r.ID, nil))
-	require.NoError(t, tx.RolesW().ReplaceRuleRefs(w.r.ctx, r.ID, nil))
-	require.NoError(t, tx.Commit(w.r.ctx))
-	return r
-}
-
 func roleFinalSnapshot(t *testing.T, w delegationUCWorld, roleID domain.RoleID, carrier domain.AccessBindingID) string {
 	t.Helper()
 	var state string
@@ -201,24 +183,16 @@ func roleFinalTableWait(t *testing.T, w delegationUCWorld, table string, blocker
 // ROW SHARE prelock, но несовместим с actual DML: ошибка воспроизводится без
 // изменения epoch/xmin и без невозможного compatibility+strict конкурента.
 func TestRoleActualUpdateFinalDecisionAfterLegacyWait(t *testing.T) {
-	for _, surface := range []string{"role_metadata", "role_rules", "catalog_rules", "table_metadata", "table_projection", "table_fold", "sequence_metadata"} {
+	for _, surface := range []string{"role_metadata", "role_rules", "catalog_rules", "table_metadata", "table_projection", "sequence_metadata"} {
 		for _, expired := range []bool{false, true} {
 			t.Run(surface+map[bool]string{false: "_live", true: "_expired"}[expired], func(t *testing.T) {
 				w := delegationUCFixture(t)
 				// Все business seeds и native materialization — в разрешённой prepared фазе.
 				r := roleFinalCreate(t, w, nil, "final_clock_role")
-				if surface == "table_fold" {
-					r = roleFinalLegacy(t, w, r)
-				}
 				recipient := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(w.input.DelegateID)}
 				carrier := roleFinalCarrier(t, w, r, recipient)
 				authority := roleFinalAdmin(t, w)
 				before := roleFinalSnapshot(t, w, r.ID, carrier)
-				if surface == "table_fold" {
-					var n int
-					require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.relation_fact WHERE object_type='account' AND object_id=$1 AND relation='viewer' AND subject=$2`, w.r.a, "service_account:"+w.input.DelegateID).Scan(&n))
-					require.Equal(t, 1, n, "Дано: OLD viewer существует до nonempty tuple diff")
-				}
 				writers, err := kanamepg.NewGrantPolicyWriters(w.r.ctx, w.r.repo, w.r.bundle)
 				require.NoError(t, err)
 				interval := "1 hour"
@@ -241,8 +215,6 @@ func TestRoleActualUpdateFinalDecisionAfterLegacyWait(t *testing.T) {
 					table = "kaname.roles"
 				case "table_projection":
 					table = "kaname.role_verb"
-				case "table_fold":
-					table = "kaname.relation_fact"
 				case "sequence_metadata":
 					table = "kaname.resource_journal_sequence_no_seq"
 				}
@@ -309,17 +281,6 @@ func TestRoleActualUpdateFinalDecisionAfterLegacyWait(t *testing.T) {
 						require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.role_verb WHERE role_id=$1 AND verb='update'`, r.ID).Scan(&n))
 						require.Positive(t, n)
 					}
-				}
-				if surface == "table_fold" {
-					var fact, ledger int
-					require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.relation_fact WHERE object_type='account' AND object_id=$1 AND relation='viewer' AND subject=$2`, w.r.a, "service_account:"+w.input.DelegateID).Scan(&fact))
-					require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.access_binding_emitted_tuples WHERE binding_id=$1 AND source='binding' AND relation='viewer'`, carrier).Scan(&ledger))
-					expected := 0
-					if expired {
-						expected = 1
-					}
-					require.Equal(t, expected, fact)
-					require.Equal(t, expected, ledger, "nonempty OLD viewer удаляется только с успешной ролью")
 				}
 				authorityWaitReleased(t, w.r.runtime)
 			})
@@ -417,7 +378,7 @@ func roleFinalForeignAccount(t *testing.T, w delegationUCWorld, suffix string) d
 func TestRoleMutationForeignRecipientAccountBoundary(t *testing.T) {
 	for _, accounts := range []int{255, 256, 257} {
 		t.Run(fmt.Sprint(accounts), func(t *testing.T) {
-			w := delegationUCFixture(t)
+			w := delegationUCFixture(t, true)
 			r := roleFinalCreate(t, w, nil, "wide_recipient_role")
 			carriers := make([]domain.AccessBindingID, 0, accounts-1)
 			for i := 0; i < accounts-1; i++ {
@@ -443,7 +404,10 @@ func TestRoleMutationForeignRecipientAccountBoundary(t *testing.T) {
 			require.NoError(t, rd.Rollback(w.r.ctx))
 			proposed := current
 			proposed.Rules = domain.Rules{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"list", "update"}}}
-			prepared, err := writers.RoleMutationWriter(w.r.ctx, kaname.RoleMutationRequest{Role: proposed, Update: true, UpdateMask: []string{"rules"}, ExpectedVersion: version, Rules: true, Tuples: bindingapp.NewRoleTupleReconciler()}, domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.owner)})
+			actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(w.owner)}
+			rulesMask := []string{"rules"}
+			actorCtx := declarerCtx(w.r.ctx, w.owner)
+			prepared, err := writers.RoleMutationWriter(actorCtx, kaname.RoleMutationRequest{Role: proposed, Update: true, UpdateMask: rulesMask, ExpectedVersion: version, Rules: true, Tuples: bindingapp.NewRoleTupleReconciler()}, actor)
 			if prepared != nil {
 				roleFinalCleanup(t, prepared)
 			}
@@ -456,11 +420,28 @@ func TestRoleMutationForeignRecipientAccountBoundary(t *testing.T) {
 				require.Equal(t, kaname.AuthorityFenceGlobal, fence.Mode())
 				require.Empty(t, fence.Accounts())
 			}
+			// The Operation masks backend errors. Check the same held content and
+			// role-row write on this already-prepared transaction before rollback.
+			require.NoError(t, grantpolicy.RequireRole(actorCtx, prepared, actor, proposed, false), "held role content")
+			approval, ok := prepared.(interface{ RecordRoleContentApproval(context.Context) error })
+			require.True(t, ok)
+			require.NoError(t, approval.RecordRoleContentApproval(actorCtx), "held content approval")
+			projector, ok := prepared.(interface {
+				ProjectRoleMutationRules(context.Context, domain.Role) (catalog.GrantProjection, error)
+			})
+			require.True(t, ok)
+			projection, err := projector.ProjectRoleMutationRules(actorCtx, proposed)
+			require.NoError(t, err, "held role projection")
+			proposed.Permissions = projection.Permissions
+			require.NoError(t, prepared.RolesW().GuardSystemClassReads(actorCtx, r.ID, proposed.GrantsReadsOnly()), "held system-class guard")
+			_, err = prepared.RolesW().UpdateCAS(actorCtx, proposed, rulesMask, version)
+			require.NoError(t, err, "held role row update")
 			require.NoError(t, prepared.Rollback(w.r.ctx))
-			update := roleapp.NewUpdateRoleUseCase(w.r.repo, w.ops, w.source).WithRoleAuthorityWriter(writers).WithTupleReconciler(bindingapp.NewRoleTupleReconciler())
-			op, err := update.Execute(declarerCtx(w.r.ctx, w.owner), roleapp.UpdateRoleInput{ID: r.ID, Rules: proposed.Rules, UpdateMask: []string{"rules"}})
+			observed, diagnostic := newRoleMutationDiagnosticFactory(t, w)
+			update := roleapp.NewUpdateRoleUseCase(w.r.repo, w.ops, w.source).WithRoleAuthorityWriter(observed).WithTupleReconciler(bindingapp.NewRoleTupleReconciler())
+			op, err := update.Execute(actorCtx, roleapp.UpdateRoleInput{ID: r.ID, Rules: proposed.Rules, UpdateMask: rulesMask})
 			require.NoError(t, err)
-			require.Nil(t, roleFinalAwaitOperation(t, w, op.ID).Error)
+			require.Nil(t, roleFinalAwaitOperation(t, w, op.ID).Error, "role writer SQL diagnostics: %s", diagnostic.snapshot())
 			require.NoError(t, w.r.admin.QueryRow(w.r.ctx, `SELECT count(*) FROM kaname.access_bindings WHERE role_id=$1 AND grant_capability_version=1`, r.ID).Scan(&count))
 			require.Equal(t, len(carriers), count, "полный stage, включая последнюю страницу, не усечён")
 			var tail int

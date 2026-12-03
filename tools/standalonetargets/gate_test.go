@@ -133,7 +133,9 @@ func TestStandaloneTargetsWorkInAStandaloneClone(t *testing.T) {
 		"записи ведомости, которым больше нечего прощать: %v — послабление живёт, пока у него есть предмет",
 		census.StaleWaiv)
 
-	findings, unmet, err := standalonetargets.RunTargetsWithCapture(clone, judged, makeCaptureRunner(t, "-short", "-p=1"))
+	// У каждого пакета коротких проб свои фикстуры. Пока один пакет ждёт
+	// сборки или ввода-вывода, второй продолжает исполняться.
+	findings, unmet, err := standalonetargets.RunTargetsWithCapture(clone, judged, makeCaptureRunner(t, "-short", "-p=2"))
 	require.NoError(t, err, "проверка НЕ ИСПОЛНЯЛАСЬ")
 	for name, before := range moduleFiles {
 		after, err := os.ReadFile(filepath.Join(clone, name))
@@ -304,8 +306,7 @@ func makeRunnerOwned(t *testing.T, captureRoot **os.Root, standaloneArgs ...stri
 			return 0, "", err
 		}
 		argv := []string{target}
-		// Только реальный гейт задаёт последовательный запуск пакетов вложенной
-		// цели; обычный make и соседние цели сохраняют свои аргументы.
+		// Аргументы вложенного прогона принадлежат только этой цели.
 		if target == "test-standalone" && len(standaloneArgs) != 0 {
 			argv = append(argv, "ARGS="+strings.Join(standaloneArgs, " "))
 		}

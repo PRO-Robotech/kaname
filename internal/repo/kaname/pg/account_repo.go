@@ -37,7 +37,7 @@ type accountReader struct {
 	tx pgx.Tx
 }
 
-const accountCols = "id, name, description, labels, owner_user_id, created_at"
+const accountCols = "id, name, description, labels, owner_user_id, created_at, access_labels"
 
 // accountUpdateQ — оператор записи аккаунта. СТАТИЧЕСКИЙ: набор колонок известен
 // компилятору, применимость поля приезжает параметром (kacho#2065; разбор —
@@ -60,6 +60,26 @@ func (r *accountReader) Get(ctx context.Context, id domain.AccountID) (domain.Ac
 	return a, nil
 }
 
+// AccountCreationCompletion checks the account and its operation-generated
+// default project in one primary snapshot. The signed create stamps both rows
+// with the same transaction time.
+func (r *Repository) AccountCreationCompletion(ctx context.Context, accountID domain.AccountID, projectID domain.ProjectID, ownerID domain.UserID) (domain.Account, error) {
+	const query = `SELECT ` + accountCols + ` FROM ONLY kaname.accounts a
+		WHERE a.id = $1 AND a.owner_user_id = $3
+		AND EXISTS (
+			SELECT 1 FROM ONLY kaname.projects p
+			WHERE p.id = $2 AND p.account_id = a.id AND p.created_at = a.created_at
+		)`
+	a, err := scanAccount(r.master.QueryRow(ctx, query, string(accountID), string(projectID), string(ownerID)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Account{}, iamerr.ErrNotFound
+	}
+	if err != nil {
+		return domain.Account{}, mapErr(err, "", string(accountID))
+	}
+	return a, nil
+}
+
 // List — cursor-based pagination + опционально filter по name (минимальный фильтр).
 // Простой List без полного filter-парсера (он живет в corelib и нужен для
 // API-уровня; здесь — внутренняя CQRS-iface).
@@ -73,16 +93,12 @@ func (r *accountReader) List(ctx context.Context, f account.ListFilter) ([]domai
 	args := []any{}
 	argIdx := 1
 	if f.Filter != "" {
-		// Whitelist `name="value"`; anything else is refused by name, never
-		// accepted-and-ignored (kacho#445). The predicate is built from the parsed
-		// expression, so the column follows the whitelist instead of being
-		// restated here and drifting from it.
 		ast, ferr := parseListFilter(f.Filter, "name")
 		if ferr != nil {
 			return nil, "", ferr
 		}
 		if ast != nil {
-			frag, fargs := ast.ToSQL(argIdx)
+			frag, fargs := listFilterSQL(ast, argIdx)
 			conditions = append(conditions, frag)
 			args = append(args, fargs...)
 			argIdx += len(fargs)
@@ -231,6 +247,9 @@ func (w *accountWriter) Insert(ctx context.Context, a domain.Account) (domain.Ac
 
 // Prepared CRUD передаёт время из закрытой программы. Старый Insert сохраняет свои часы.
 func (w *accountWriter) insertAt(ctx context.Context, a domain.Account, now time.Time) (domain.Account, error) {
+	if len(a.AccessLabels) != 0 {
+		return domain.Account{}, iamerr.Wrapf(iamerr.ErrInvalidArg, "Account use of accessLabels requires the signed creation writer")
+	}
 	labelsJSON, err := marshalLabels(a.Labels)
 	if err != nil {
 		return domain.Account{}, iamerr.Wrapf(iamerr.ErrInvalidArg, "Illegal argument labels: %s", err.Error())
@@ -349,6 +368,14 @@ func (w *accountWriter) Update(ctx context.Context, a domain.Account, updateMask
 	return out, nil
 }
 
+const accountDeletionHoldSQL = `CASE
+  WHEN EXISTS (SELECT 1 FROM projects         WHERE account_id = $1) THEN '` + string(iamerr.HoldProjects) + `'
+  WHEN EXISTS (SELECT 1 FROM service_accounts WHERE account_id = $1) THEN '` + string(iamerr.HoldServiceAccounts) + `'
+  WHEN EXISTS (SELECT 1 FROM groups           WHERE account_id = $1) THEN '` + string(iamerr.HoldGroups) + `'
+  WHEN EXISTS (SELECT 1 FROM roles            WHERE account_id = $1) THEN '` + string(iamerr.HoldCustomRoles) + `'
+  ELSE ''
+END`
+
 // Delete — атомарный DELETE-WHERE-NOT-EXISTS (запрет #10 — within-service refs
 // обязаны держаться на DB-уровне).
 //
@@ -381,22 +408,20 @@ func (w *accountWriter) Delete(ctx context.Context, id domain.AccountID) error {
 		)
 		SELECT
 		  (SELECT count(*) FROM del)::int AS deleted,
-		  EXISTS(SELECT 1 FROM accounts        WHERE id = $1)        AS account_exists,
-		  EXISTS(SELECT 1 FROM projects        WHERE account_id = $1) AS has_projects,
-		  EXISTS(SELECT 1 FROM service_accounts WHERE account_id = $1) AS has_sas,
-		  EXISTS(SELECT 1 FROM groups          WHERE account_id = $1)  AS has_groups,
-		  EXISTS(SELECT 1 FROM roles           WHERE account_id = $1)  AS has_roles
+		  EXISTS(SELECT 1 FROM accounts WHERE id = $1) AS account_exists,
+		  ` + accountDeletionHoldSQL + ` AS holds
 	`
 	var (
-		deleted                                                 int
-		accountExists, hasProjects, hasSAs, hasGroups, hasRoles bool
+		deleted       int
+		accountExists bool
+		hold          iamerr.HoldKind
 	)
 	// Оператор — под точкой сохранения: отказ ключа `*_account_fk` (держащий
 	// зафиксирован после снимка охраны) отменяется до точки, и остаток
 	// дочитывается той же формой, что у охраны (kaname#725, Р2).
 	return deleteUnderSavepoint(ctx, w.tx, "Account.Delete", string(id), func(sp pgx.Tx) error {
 		err := sp.QueryRow(ctx, q, string(id)).
-			Scan(&deleted, &accountExists, &hasProjects, &hasSAs, &hasGroups, &hasRoles)
+			Scan(&deleted, &accountExists, &hold)
 		if err != nil {
 			return mapErr(err, "Account.Delete", string(id))
 		}
@@ -410,15 +435,8 @@ func (w *accountWriter) Delete(ctx context.Context, id domain.AccountID) error {
 		// Полоса — «ещё ссылаются» с видом держащего, как у ветвей ключей в
 		// `fkText`: признак `REFERENCE_IN_USE` у отказа охраны и у отказа гонки
 		// один (kaname#725, Р3). Порядок видов — прежний.
-		switch {
-		case hasProjects:
-			return heldRefusal(iamerr.HoldProjects, string(id))
-		case hasSAs:
-			return heldRefusal(iamerr.HoldServiceAccounts, string(id))
-		case hasGroups:
-			return heldRefusal(iamerr.HoldGroups, string(id))
-		case hasRoles:
-			return heldRefusal(iamerr.HoldCustomRoles, string(id))
+		if hold != "" {
+			return heldRefusal(hold, string(id))
 		}
 		// Race: row исчез между DELETE-step и probe-SELECT (другой коммит). NotFound.
 		return iamerr.Wrapf(iamerr.ErrNotFound, "Account %s not found", id)
@@ -441,6 +459,16 @@ func (w *accountWriter) LockForRemoval(ctx context.Context, id domain.AccountID)
 	}
 	if err != nil {
 		return nil, mapErr(err, "Account.Delete", string(id))
+	}
+	// The new statement sees children committed before the account lock was
+	// acquired. Refuse before draining the account's bindings and tuple ledger.
+	// The final DELETE still checks the children and retains its FK backstop.
+	var hold iamerr.HoldKind
+	if err = w.tx.QueryRow(ctx, `SELECT `+accountDeletionHoldSQL, string(id)).Scan(&hold); err != nil {
+		return nil, mapErr(err, "Account.Delete", string(id))
+	}
+	if hold != "" {
+		return nil, nameHold(ctx, w.tx, heldRefusal(hold, string(id)), string(id))
 	}
 	rows, err := w.tx.Query(ctx,
 		`SELECT user_id FROM memberships WHERE account_id = $1 ORDER BY user_id`, string(id))
@@ -490,8 +518,8 @@ type scanner interface {
 
 func scanAccount(row scanner) (domain.Account, error) {
 	var (
-		a          domain.Account
-		labelsJSON []byte
+		a                            domain.Account
+		labelsJSON, accessLabelsJSON []byte
 	)
 	err := row.Scan(
 		(*string)(&a.ID),
@@ -500,11 +528,16 @@ func scanAccount(row scanner) (domain.Account, error) {
 		&labelsJSON,
 		(*string)(&a.OwnerUserID),
 		&a.CreatedAt,
+		&accessLabelsJSON,
 	)
 	if err != nil {
 		return domain.Account{}, err
 	}
 	a.Labels, err = unmarshalLabels(labelsJSON)
+	if err != nil {
+		return domain.Account{}, err
+	}
+	a.AccessLabels, err = unmarshalLabels(accessLabelsJSON)
 	if err != nil {
 		return domain.Account{}, err
 	}

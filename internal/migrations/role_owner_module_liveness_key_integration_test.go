@@ -146,7 +146,7 @@ func TestIntegration_RoleOwnerModuleLivenessKeyHasItsForm(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	t.Run("составляющая живости обращается в NULL у снятой строки", func(t *testing.T) {
 		var genExpr sql.NullString
@@ -258,7 +258,7 @@ func TestIntegration_RoleOwnerModuleLivenessKeyHoldsBothDirections(t *testing.T)
 	}
 
 	t.Run("путь вниз: снять модуль при ЖИВОЙ роли", func(t *testing.T) {
-		db := freshIamSchema(t)
+		db := openMigratedIAM(t)
 		seedModuleWithLiveRole(t, db)
 
 		err := retireModuleRow(db, "проба IAM-OM-2-02(а)")
@@ -279,7 +279,7 @@ func TestIntegration_RoleOwnerModuleLivenessKeyHoldsBothDirections(t *testing.T)
 	})
 
 	t.Run("путь вверх: оживить роль при СНЯТОМ модуле", func(t *testing.T) {
-		db := freshIamSchema(t)
+		db := openMigratedIAM(t)
 		seedModuleWithLiveRole(t, db)
 		withdrawRole(t, db)
 		require.NoError(t, retireModuleRow(db, "проба IAM-OM-2-02(в)"))
@@ -320,7 +320,7 @@ func TestIntegration_ModuleWithAllRolesWithdrawnIsRetired(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 	seedModuleWithLiveRole(t, db)
 
 	withdrawRole(t, db)
@@ -365,7 +365,7 @@ func TestIntegration_PlatformRoleIsUntouchedByTheLivenessKey(t *testing.T) {
 	if testing.Short() {
 		t.Skip("пропуск интеграционной пробы (нужен Docker)")
 	}
-	db := freshIamSchema(t)
+	db := openMigratedIAM(t)
 
 	// Предпосылка: платформенные роли в схеме ЕСТЬ, и их снятие ключом не
 	// судится — пара `(NULL, …)` под MATCH SIMPLE выполнена by construction.

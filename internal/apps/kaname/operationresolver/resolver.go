@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/anypb"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 
 	"github.com/PRO-Robotech/kaname/internal/catalog"
@@ -100,8 +101,35 @@ func (r *Resolver) Resolve(ctx context.Context, op operations.Operation) (operat
 		return skip(), nil
 	}
 
-	// Ветки без CQRS-читателя: неопределимый Update и свой адаптер ключей (Ф7).
+	// Ветки со своим доказательством коммита или без CQRS-читателя.
 	switch m := msg.(type) {
+	case *iamv1.CreateAccountMetadata:
+		return r.resolveAccountCreation(ctx, op, m)
+	case *iamv1.ResetSecondFactorMetadata:
+		// The reset leaves the User row in place. Only its operation-bound,
+		// atomic completion can attest that the factor was removed.
+		custody, ok := r.repo.(interface {
+			ResetSecondFactorCompletion(context.Context, operations.Operation) (*anypb.Any, error)
+		})
+		if !ok {
+			return interrupted(), nil
+		}
+		response, err := custody.ResetSecondFactorCompletion(ctx, op)
+		if err != nil {
+			return operations.ResolverResult{}, fmt.Errorf("operationresolver: read second-factor reset completion: %w", err)
+		}
+		if response == nil {
+			return interrupted(), nil
+		}
+		return done(response), nil
+	case *iamv1.UnblockUserMetadata:
+		// The signed effect commits its receipt together with the audit and state.
+		// A pending row proves no completion, even if the target is already ACTIVE.
+		return interrupted(), nil
+	case *iamv1.UpdateResourceMetadataMetadata:
+		// The writer commits the mirror change and this operation's response in
+		// one transaction. A pending operation can be interrupted safely.
+		return interrupted(), nil
 	case *iamv1.UpdateGrantDelegationMetadata:
 		// Метаданные содержат только ID делегирования и аккаунта, без целевых
 		// осей или версии. Строка есть и ДО Update: даже primary не доказывает
@@ -142,8 +170,6 @@ func (r *Resolver) Resolve(ctx context.Context, op operations.Operation) (operat
 	defer func() { _ = rd.Rollback(ctx) }()
 
 	switch m := msg.(type) {
-	case *iamv1.CreateAccountMetadata:
-		return resolveExistence(ctx, kindCreate, m.GetAccountId(), rd.Accounts().Get, marshalAccount)
 	case *iamv1.UpdateAccountMetadata:
 		return resolveExistence(ctx, kindUpdate, m.GetAccountId(), rd.Accounts().Get, marshalAccount)
 	case *iamv1.DeleteAccountMetadata:
@@ -159,25 +185,8 @@ func (r *Resolver) Resolve(ctx context.Context, op operations.Operation) (operat
 	case *iamv1.UpdateUserMetadata:
 		return resolveExistence(ctx, kindUpdate, m.GetUserId(), rd.Users().Get, marshalUser)
 	case *iamv1.BlockUserMetadata:
-		// Block/Unblock RETAIN the membership row and change its state, so both
-		// resolve like an Update (resource present afterwards → response = the
-		// user), never like a Delete. Without these two cases an ORPHANED block —
-		// the worker died between minting the Operation and committing — falls to
-		// the default arm, is skipped forever, and the Operation stays `done=false`
-		// while being re-claimed on every sweep. The administrator who suspended
-		// someone during an incident would be left polling an answer that never
-		// comes.
-		return resolveExistence(ctx, kindUpdate, m.GetUserId(), rd.Users().Get, marshalUser)
-	case *iamv1.UnblockUserMetadata:
-		return resolveExistence(ctx, kindUpdate, m.GetUserId(), rd.Users().Get, marshalUser)
-	case *iamv1.ResetSecondFactorMetadata:
-		// Сброс второго фактора администратором облака (Ф12 Р10, kacho#1281) строку
-		// человека не меняет — его предмет в хранилище способов и сессий, куда
-		// этот читатель не смотрит. Осиротевшая операция разрешается как Update:
-		// строка есть ⇒ ответ — она же, тот же, что даёт состоявшийся вызов;
-		// строки нет ⇒ операция прервана. Снят ли фактор на самом деле, резолвер
-		// не утверждает: администратор повторяет вызов — он либо снимает, либо
-		// отвечает «не заведён», и оба исхода терминальны.
+		// Block retains the target row and changes its state. Resolve the same
+		// way as Update, using the target as the response if it still exists.
 		return resolveExistence(ctx, kindUpdate, m.GetUserId(), rd.Users().Get, marshalUser)
 	case *iamv1.ResetAccessKeysMetadata:
 		// Сброс ключей доступа администратором облака (kaname#638) строку человека
@@ -364,6 +373,28 @@ func resolveAccessKey(
 		return operations.ResolverResult{}, fmt.Errorf("operationresolver: marshal access key %q: %w", keyID, err)
 	}
 	return done(resp), nil
+}
+
+func (r *Resolver) resolveAccountCreation(ctx context.Context, op operations.Operation, m *iamv1.CreateAccountMetadata) (operations.ResolverResult, error) {
+	principal := op.Principal
+	if principal.Type != string(domain.SubjectTypeUser) || principal.IsAnonymous() || principal.ID != op.CreatedBy {
+		return interrupted(), nil
+	}
+	// Account.Create allocates a fresh default project ID for this operation.
+	// Each other public creation path allocates its own project ID.
+	accountID, projectID := m.GetAccountId(), m.GetDefaultProjectId()
+	if !ids.IsValid(accountID, domain.PrefixAccount) || !ids.IsValid(projectID, domain.PrefixProject) {
+		return interrupted(), nil
+	}
+	proof, ok := r.repo.(interface {
+		AccountCreationCompletion(context.Context, domain.AccountID, domain.ProjectID, domain.UserID) (domain.Account, error)
+	})
+	if !ok {
+		return operations.ResolverResult{}, errors.New("operationresolver: account creation primary proof reader is not wired")
+	}
+	return resolveExistence(ctx, kindCreate, accountID, func(ctx context.Context, id domain.AccountID) (domain.Account, error) {
+		return proof.AccountCreationCompletion(ctx, id, domain.ProjectID(projectID), domain.UserID(principal.ID))
+	}, marshalAccount)
 }
 
 // resolveExistence — общая логика «существование ресурса → терминальный исход».

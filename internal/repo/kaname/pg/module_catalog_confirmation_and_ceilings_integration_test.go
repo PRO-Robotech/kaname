@@ -66,7 +66,7 @@ import (
 // крокфордов идентификатор совпал бы с чужим.
 var verbCallerPrincipal = operations.Principal{
 	Type:        "user",
-	ID:          "usr-probe-module-catalog-verb",
+	ID:          "usr-probe-module-vrb",
 	DisplayName: "проба глагола применения каталога",
 }
 

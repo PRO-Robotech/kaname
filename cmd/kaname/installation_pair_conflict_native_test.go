@@ -37,7 +37,7 @@ func rid07MatrixWithPublic(t *testing.T, exact bool, consumer rid07LivePublicCon
 	for _, axis := range []string{"role", "target", "subject", "creator"} {
 		for _, mode := range []string{"S1", "S2"} {
 			t.Run(axis+"/"+mode, func(t *testing.T) {
-				w := newRIDLifecycleWorld(t, mode, false)
+				w := newRIDLifecycleWorldConfigured(t, mode, false, nil, nativeWorldOptions{settleIssuedKeys: true})
 				f := w.f
 				oldPair := proto.Clone(w.gd).(*iamv1.GrantDelegation)
 				firstSubject := f.ridSA(t, f.tenantID, "rid07-old-grantee")

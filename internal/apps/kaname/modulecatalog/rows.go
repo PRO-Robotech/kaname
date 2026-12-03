@@ -48,6 +48,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/grantcapability"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 )
 
@@ -87,6 +88,8 @@ type Declared struct {
 	// Verbs — пары «ресурс × действие» ОБЕИХ половин словаря: сначала
 	// пообъектные ресурса (отсортированно), затем ярусные.
 	Verbs []catalog.VerbRow
+	// TierOnlyVerbs — автоматически выведенные ярусные строки из Verbs.
+	TierOnlyVerbs []catalog.VerbRow `json:"-"`
 	// InternalExcluded — действий ВНУТРЕННЕЙ плоскости, не давших строки.
 	//
 	// Число печатается рядом с выведенным, а не подразумевается: без него
@@ -107,6 +110,7 @@ func RowsOf(m *manifest.Manifest) (Declared, error) {
 		return Declared{}, errors.Join(faults...)
 	}
 	out := Declared{Module: m.Module}
+	apply, _ := domain.GrantCapabilityApplyAccessLabel.RuleRef()
 
 	resources := make([]manifest.Resource, len(m.Resources))
 	copy(resources, m.Resources)
@@ -116,6 +120,9 @@ func RowsOf(m *manifest.Manifest) (Declared, error) {
 
 	for i := range resources {
 		r := &resources[i]
+		if r.ObjectType == grantcapability.AccessLabelObjectType || (m.Module == apply.Module && r.Name == apply.Resource) {
+			return Declared{}, fmt.Errorf("зарезервированная координата каталога %s.%s", m.Module, r.Name)
+		}
 		if strings.TrimSpace(r.Name) == "" {
 			return Declared{}, fmt.Errorf("%w: модуль %s", ErrResourceNameEmpty, m.Module)
 		}
@@ -154,7 +161,7 @@ func RowsOf(m *manifest.Manifest) (Declared, error) {
 		}
 		if child := r.ChildRegistration; child != nil {
 			row.ChildRegistration = &catalog.ChildRegistrationRule{
-				Verb: canonicalVerb(child.Verb), ParentSegments: child.ParentSegments, MaxChildren: child.MaxChildren,
+				Verb: CanonicalVerbToken(child.Verb), ParentSegments: child.ParentSegments, MaxChildren: child.MaxChildren,
 				MaxCreates: child.MaxCreates, WindowSeconds: child.WindowSeconds,
 			}
 		}
@@ -186,7 +193,7 @@ func RowsOf(m *manifest.Manifest) (Declared, error) {
 				out.InternalExcluded++
 				continue
 			}
-			token := canonicalVerb(v.Name)
+			token := CanonicalVerbToken(v.Name)
 			if token == "" {
 				return Declared{}, fmt.Errorf("%w: %s.%s", ErrVerbNameEmpty, m.Module, r.Name)
 			}
@@ -209,7 +216,7 @@ func RowsOf(m *manifest.Manifest) (Declared, error) {
 		// ярусная строка класса им уступает (первичный ключ у тройки один).
 		container := make(map[string]bool, len(r.ContainerVerbs))
 		for _, cv := range r.ContainerVerbs {
-			token := canonicalVerb(cv.Name)
+			token := CanonicalVerbToken(cv.Name)
 			if token == "" {
 				return Declared{}, fmt.Errorf("%w: %s.%s (контейнерное действие)", ErrVerbNameEmpty, m.Module, r.Name)
 			}
@@ -225,7 +232,7 @@ func RowsOf(m *manifest.Manifest) (Declared, error) {
 		}
 		// kaname#1034: metadata пары не входят в tokens/пообъектный словарь.
 		for _, verb := range r.GrantVerbs {
-			token := canonicalVerb(verb)
+			token := CanonicalVerbToken(verb)
 			if _, dup := declaredBy[token]; dup || container[token] {
 				return Declared{}, fmt.Errorf("%w: grant verb %s.%s.%s", ErrVerbTokenCollision, m.Module, r.Name, token)
 			}
@@ -248,18 +255,26 @@ func RowsOf(m *manifest.Manifest) (Declared, error) {
 			if container[class] {
 				continue
 			}
-			out.Verbs = append(out.Verbs, catalog.VerbRow{
-				Module: m.Module, Resource: r.Name, Verb: class,
-			})
+			row := catalog.VerbRow{Module: m.Module, Resource: r.Name, Verb: class}
+			out.Verbs = append(out.Verbs, row)
+			out.TierOnlyVerbs = append(out.TierOnlyVerbs, row)
 		}
+	}
+	if m.Module == apply.Module {
+		// Нативная координата остаётся в каталоге при повторном применении IAM.
+		// Манифест ресурса не может объявлять её как объект или добавлять ярусы.
+		out.Resources = append(out.Resources, catalog.ResourceRow{Module: apply.Module, Resource: apply.Resource, ObjectType: grantcapability.AccessLabelObjectType})
+		out.Verbs = append(out.Verbs, catalog.VerbRow{Module: apply.Module, Resource: apply.Resource, Verb: apply.Verb})
+		sort.SliceStable(out.Resources, func(i, j int) bool { return out.Resources[i].Resource < out.Resources[j].Resource })
+		sort.SliceStable(out.Verbs, func(i, j int) bool { return out.Verbs[i].Resource < out.Verbs[j].Resource })
 	}
 	return out, nil
 }
 
-// canonicalVerb — переход из словаря МАНИФЕСТА в словарь КАТАЛОГА.
+// CanonicalVerbToken — переход из словаря манифеста в словарь каталога.
 //
 // Выражение то же, каким его выражает схема (`lower(btrim(verb))`), и записано
 // оно здесь ровно один раз: второе место разошлось бы с первым молча — и
 // разошлось бы там, где расхождение невидимо, потому что на 107 действиях из 109
 // обе формы совпадают.
-func canonicalVerb(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+func CanonicalVerbToken(name string) string { return strings.ToLower(strings.TrimSpace(name)) }

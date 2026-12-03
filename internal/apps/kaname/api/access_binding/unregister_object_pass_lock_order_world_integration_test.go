@@ -223,7 +223,7 @@ func awaitStalledOrDone(t *testing.T, ctx context.Context, pool *pgxpool.Pool, d
 // паузу. После отпускания обе стороны завершаются без отказа, исход — тот же,
 // что при последовательном выполнении.
 func TestUnregisterVsObjectPass_HeldPassNoDeadlock(t *testing.T) {
-	w := newURXWorld(t)
+	w := newURXRegistryRemovalWorld(t)
 	fx := w.orderedRingFixture(9000)
 	hold := &objectPassHold{TxRunner: kanamepg.NewReconcileAdapter(w.pool, catalog.Fixed{F: w.facts})}
 	rec := reconcile.New(hold, nil, catalog.Fixed{F: w.facts})
@@ -257,7 +257,7 @@ func TestUnregisterVsObjectPass_HeldPassNoDeadlock(t *testing.T) {
 // TestUnregisterVsObjectPass_SequentialTwin — законный близнец: та же фикстура,
 // проход по объекту закончился до снятия.
 func TestUnregisterVsObjectPass_SequentialTwin(t *testing.T) {
-	w := newURXWorld(t)
+	w := newURXRegistryRemovalWorld(t)
 	fx := w.orderedRingFixture(9100)
 	require.NoError(t, w.rec.ReconcileObject(w.ctx, pcrRegTgt, fx.key), "974 близнец: проход по объекту")
 	require.NotZero(t, w.membersOn(fx.b2, fx.key), "974 близнец контроль: проход записал член B2 на K")
@@ -270,7 +270,7 @@ func TestUnregisterVsObjectPass_SequentialTwin(t *testing.T) {
 // на своём ключе: отказов взаимной блокировки ноль, исход каждого повтора — как у
 // последовательного выполнения.
 func TestUnregisterVsObjectPass_ConcurrentNoDeadlock(t *testing.T) {
-	w := newURXWorld(t)
+	w := newURXRegistryRemovalWorld(t)
 	var deadlocks int
 	for i := 0; i < uoRaceIterations; i++ {
 		fx := w.ringFixtureOn(raceKey(9200, i))

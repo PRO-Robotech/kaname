@@ -82,7 +82,7 @@ func TestGroupListMemberCandidatesPagesAndTypedIdentity(t *testing.T) {
 	wrongType := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: member.ID}
 	require.Empty(t, collect(repogroup.ListFilter{Member: &wrongType}), "одинаковый id другого вида не даёт членства")
 	require.ElementsMatch(t, []domain.GroupID{groups[0].ID, groups[1].ID}, collect(repogroup.ListFilter{AccountID: a.ID}), "nil сохраняет обычный List")
-	for _, invalid := range []domain.Subject{{}, {Type: domain.SubjectTypeUser}, {Type: domain.SubjectTypeGroup, ID: "grp-any"}, {Type: domain.SubjectTypeSystemClass, ID: "authenticated"}} {
+	for _, invalid := range []domain.Subject{{}, {Type: domain.SubjectTypeUser}, {Type: domain.SubjectTypeGroup, ID: "grp-any-------------"}, {Type: domain.SubjectTypeSystemClass, ID: "authenticated"}} {
 		_, _, err = rd.Groups().List(ctx, repogroup.ListFilter{Member: &invalid})
 		require.ErrorIs(t, err, iamerr.ErrInvalidArg)
 	}

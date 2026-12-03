@@ -13,8 +13,8 @@ import (
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
-// WithAccountMetadataWriter explicitly selects the prepared UPDATE port.
-// A configured nil port fails closed; the default constructor remains staged.
+// WithAccountMetadataWriter выбирает подготовленный порт для всех правок.
+// Явный nil означает отказ, а не возврат к обычному writer.
 func (u *UpdateAccountUseCase) WithAccountMetadataWriter(f kaname.AccountMetadataWriterFactory) *UpdateAccountUseCase {
 	u.metadataConfigured, u.metadataFactory = true, f
 	return u
@@ -27,15 +27,41 @@ type metadataUpdateRepo struct {
 }
 
 func (r metadataUpdateRepo) Writer(ctx context.Context) (Writer, error) { return r.open(ctx) }
+
+// Отдельный порт обязателен даже при наличии обычного metadata writer.
+func (u *UpdateAccountUseCase) accessLabelsWriter() kaname.AccountAccessLabelsWriterFactory {
+	if u == nil || !u.metadataConfigured {
+		return nil
+	}
+	writer, _ := u.metadataFactory.(kaname.AccountAccessLabelsWriterFactory)
+	return writer
+}
+
+// Один предикат выбирает защищённый порт и обязательность его фактической дельты.
+func (u *UpdateAccountUseCase) metadataRequired(mask []string) bool {
+	return u.metadataConfigured || shared.AccessLabelsMaskRequested(mask)
+}
+
 func (u *UpdateAccountUseCase) metadataRepo(target domain.Account, mask []string) Repo {
-	if !u.metadataConfigured {
+	if !u.metadataRequired(mask) {
 		return u.repo
 	}
 	return metadataUpdateRepo{Repo: u.repo, factory: u.metadataFactory, open: func(ctx context.Context) (Writer, error) {
 		if u.metadataFactory == nil {
 			return nil, iamerr.Wrapf(iamerr.ErrUnavailable, "Metadata authority writer unavailable")
 		}
-		w, err := u.metadataFactory.AccountMetadataWriter(ctx, target, mask, grantpolicy.Actor(ctx))
+		actor := grantpolicy.Actor(ctx)
+		var w kaname.SemanticAuthorityWriter
+		var err error
+		if shared.AccessLabelsMaskRequested(mask) {
+			writer := u.accessLabelsWriter()
+			if writer == nil {
+				return nil, iamerr.Wrapf(iamerr.ErrUnavailable, "Protected accessLabels writer unavailable")
+			}
+			w, err = writer.AccountAccessLabelsWriter(ctx, target, mask, actor)
+		} else {
+			w, err = u.metadataFactory.AccountMetadataWriter(ctx, target, mask, actor)
+		}
 		if err != nil {
 			return nil, err
 		}

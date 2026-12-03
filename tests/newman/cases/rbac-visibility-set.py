@@ -380,7 +380,8 @@ def create_suite_account(acc_var, op_var, auth=_HUMAN, def_prj_var=None):
     ]
 
 
-def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jwtAccountAdminA"):
+def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jwtAccountAdminA", *,
+               retry_unapplied=False):
     """ProjectService.Create (+ op-poll) capturing the new project id. label_key None → no
     labels (M−); 'foo'/'baz' → labels={key: <runId>} (per-run unique value). acct_var selects the
     parent account (default shared accountAId; the exact-set case passes a fresh suite-private
@@ -393,21 +394,93 @@ def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jw
     body = {"accountId": "{{" + acct_var + "}}", "name": short + "-{{runId}}", "description": "newman exact-set project"}
     if label_key:
         body["labels"] = {label_key: "{{runId}}"}
+    create_name = "create-" + short
+    pre = []
+    checks = assert_status(200)
+    if retry_unapplied:
+        # A terminal rollback leaves a provisional resource ID in metadata.
+        # Capture the project only from the successful operation's response.
+        pre = [f"pm.environment.unset({js_str(id_var)});"]
+        checks.append(f"if (pm.response.code !== 200) {{ pm.environment.unset({js_str(op_var)}); return; }}")
+        completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=create_name)
+        completion.name = f"poll-{op_var}"
+        completion.test_script += [
+            "if (!(j.done === true && j.response && !j.error)) return;",
+            "const projectId = j.response.id;",
+            "const validProject = typeof projectId === 'string' && projectId.startsWith('prj');",
+            "pm.test('successful creation identifies the project', () => pm.expect(validProject).to.eql(true));",
+            f"if (validProject) pm.environment.set({js_str(id_var)}, projectId);",
+        ]
+    else:
+        checks += save_from_response("j.metadata && j.metadata.projectId", id_var)
+        completion = poll_op(op_var, out_id_var=id_var, auth=auth)
     return [
         Step(
-            name="create-" + short,
+            name=create_name,
             method="POST",
             path="/iam/v1/projects",
             body=body,
             auth=auth,
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.metadata && j.metadata.projectId", id_var),
-                *save_from_response("j.id", op_var),
-            ],
+            pre_script=pre,
+            test_script=[*checks, *save_from_response("j.id", op_var)],
         ),
-        poll_op(op_var, out_id_var=id_var, auth=auth),
+        completion,
     ]
+
+
+def _create_bylabel_role(role_var, role_op, body, auth):
+    create_name = f"create-{role_var}"
+    retired = role_op + "Unapplied"
+    pending = js_str(retired + "Pending")
+    metadata_type = js_str("type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata")
+    completion = assert_op_success(auth=auth, op_var=role_op, retry_unapplied_to=create_name,
+                                   retry_once_var=retired, poll_cap=POLL_CAP)
+    completion.name = f"poll-{role_op}"
+    completion.test_script += [
+        "if (!(j.done === true && j.response && !j.error)) return;",
+        "const id = j.metadata && j.metadata.roleId;",
+        f"const committed = j.metadata && j.metadata['@type'] === {metadata_type} && "
+        "typeof id === 'string' && /^rol[a-z0-9]+$/.test(id) && j.response.id === id;",
+        "pm.test('created role matches the Operation metadata', () => pm.expect(Boolean(committed)).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(role_var)}, id);",
+    ]
+    return [
+        Step(name=create_name, method="POST", path="/iam/v1/roles", body=body, auth=auth,
+             pre_script=[f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
+                         f"pm.environment.unset({pending});", f"pm.environment.unset({js_str(role_var)});"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
+                          *assert_operation_envelope(),
+                          "const j = pm.response.json();",
+                          "const accepted = typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && "
+                          f"typeof j.done === 'boolean' && j.metadata && j.metadata['@type'] === {metadata_type};",
+                          "pm.test('Role.Create returned its Operation metadata', () => pm.expect(Boolean(accepted)).to.eql(true));",
+                          f"if (accepted) pm.environment.set({js_str(role_op)}, j.id);"]),
+        completion,
+    ]
+
+
+def _grant_bylabel_binding(role_var, acb_var, bind_op, acct_var, auth):
+    # jwtInvitee is the service account, so the grant must name svaInviteeId.
+    return retry_binding_create_before_operation(
+        "grant-bylabel",
+        body={"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": "{{svaInviteeId}}"}],
+              "roleId": "{{" + role_var + "}}",
+              "scopeType": "iam.account",
+              "scopeId": "{{" + acct_var + "}}",
+              "target": {"allInScope": {}}},
+        auth=auth,
+        pre_script=[f"pm.environment.unset({js_str(bind_op)});",
+                    f"pm.environment.unset({js_str(acb_var)});"],
+        test_script=[
+            "pm.test('grant accepted (200 Operation)', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
+            "if (pm.response.code !== 200) return;",
+            "const j = pm.response.json();",
+            "pm.test('IAM Operation envelope (iop)', () => pm.expect(j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
+            *save_from_response("j.id", bind_op),
+            *save_from_response("j.metadata && j.metadata.accessBindingId", acb_var),
+        ],
+        retry_cap=1,
+    )
 
 
 def grant_bylabel_role(role_var, acb_var, role_op, bind_op, verbs, role_name, acct_var="accountAId",
@@ -424,10 +497,9 @@ def grant_bylabel_role(role_var, acb_var, role_op, bind_op, verbs, role_name, ac
     обычный шаг перестал бы проверять, что поднятого уровня ему НЕ требуется."""
     auth_stepup = auth_stepup or auth
     return [
-        Step(
-            name="create-role",
-            method="POST",
-            path="/iam/v1/roles",
+        *_create_bylabel_role(
+            role_var, role_op,
+            auth=auth,
             body={
                 # Role.Create name enforces ^[a-z][a-z0-9_]{0,40}$ (underscores, NOT hyphens
                 # — stricter than the proto annotation), so the run-suffix is `_`-joined.
@@ -446,44 +518,8 @@ def grant_bylabel_role(role_var, acb_var, role_op, bind_op, verbs, role_name, ac
                      "matchLabels": {match_key: "{{runId}}"}},
                 ],
             },
-            auth=auth,
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.metadata && j.metadata.roleId", role_var),
-                *save_from_response("j.id", role_op),
-            ],
         ),
-        poll_op(role_op, out_id_var=role_var, auth=auth),
-        Step(
-            name="grant-bylabel",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                # СУБЪЕКТ ВЫДАЧИ ОБЯЗАН БЫТЬ ТЕМ, ЧЕМ АУТЕНТИФИЦИРУЕТСЯ ЧИТАТЕЛЬ.
-                # Читает этот набор `jwtInvitee`, а это предъявитель СЛУЖЕБНОЙ УЧЁТКИ
-                # (`svaInviteeId` — объявленная пара, tests/authz-fixtures/principal_pairings.py).
-                # Прежняя выдача называла субъектом `userINVId` — ряд пользователя, которым
-                # НИ ОДИН запрос не аутентифицируется, поэтому отношение не резолвилось ни при
-                # каком бюджете. Изнутри кейса это неотличимо от «материализация не доехала»:
-                # предъявлялось как истечение ожидания на шаге чтения, а не как ошибка выдачи.
-                # Замер на стенде (2026-08-04): выдача на служебную учётку → чтение видит
-                # объект за 2 с; та же выдача на `userINVId` → 404 и через 26 с (50 попыток).
-                "subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": "{{svaInviteeId}}"}],
-                "roleId": "{{" + role_var + "}}",
-                "scopeType": "iam.account",
-                "scopeId": "{{" + acct_var + "}}",
-                "target": {"allInScope": {}},
-            },
-            # Выдача прав — чувствительная ручка (acr≥2): нужен поднятый вход.
-            auth=auth_stepup,
-            test_script=[
-                "const j = pm.response.json();",
-                "pm.test('grant accepted (200 Operation)', () => pm.expect(pm.response.code, JSON.stringify(j)).to.eql(200));",
-                "pm.test('IAM Operation envelope (iop)', () => pm.expect(j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
-                *save_from_response("j.id", bind_op),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", acb_var),
-            ],
-        ),
+        _grant_bylabel_binding(role_var, acb_var, bind_op, acct_var, auth_stepup),
         poll_op(bind_op, auth=auth),
     ]
 
@@ -666,9 +702,9 @@ CASES.append(Case(
         # `pageRelations`), то есть ровно то отношение, которым гейтится одиночный Get;
         # принятое следствие «роль с одним лишь `list` больше не показывает объект»
         # записано в решении. Разбор — в докстроке `list_read_parity_case_steps`.
-        *mk_project("setvl", "foo", "visVlProj", "visVlProjOp"),
+        *mk_project("setvl", "foo", "visVlProj", "visVlProjOp", retry_unapplied=True),
         *mk_project("setvc", "ctl", "visVcProj", "visVcProjOp"),
-        *preclean_account_loop("visVl", "create-role"),
+        *preclean_account_loop("visVl", "create-visVlRole"),
         # отрицательное плечо — только `list`
         *grant_bylabel_role("visVlRole", "visVlAcb", "visVlRoleOp", "visVlBindOp",
                             ["list"], "setvllistonly"),
@@ -823,8 +859,7 @@ def grant_bylabel_generic(spec, role_var, acb_var, role_op, bind_op, verbs, role
     В первой паре аккаунт держался постоянным, во второй — субъект. Значит причина в
     СУБЪЕКТЕ выдачи, а не в остатке чужих данных общего аккаунта и не в типе ресурса
     (те же клетки на serviceAccount и role сходятся за 0.0-0.1 с)."""
-    return [
-        Step(name="create-role", method="POST", path="/iam/v1/roles",
+    create_role = _create_bylabel_role(role_var, role_op,
              body={"accountId": "{{accountAId}}", "name": role_name + "_{{runId}}",
                    "description": "newman exact-set by-label selector role",
                    # serviceAccount/role List have always been <exempt>; group/project List are
@@ -837,26 +872,12 @@ def grant_bylabel_generic(spec, role_var, acb_var, role_op, bind_op, verbs, role
                    "rules": [{"module": "iam", "resources": [spec["rule_res"]],
                               "verbs": verbs,
                               "matchLabels": {match_key: "{{runId}}"}}]},
-             auth="jwtAccountAdminA",
-             test_script=[*assert_status(200),
-                          *save_from_response("j.metadata && j.metadata.roleId", role_var),
-                          *save_from_response("j.id", role_op)]),
-        poll_op(role_op, out_id_var=role_var),
-        Step(name="grant-bylabel", method="POST", path="/iam/v1/accessBindings",
-             body={"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT",
-                                 "id": "{{svaInviteeId}}"}],
-                   "roleId": "{{" + role_var + "}}",
-                   "scopeType": "iam.account",
-                   "scopeId": "{{accountAId}}",
-                   "target": {"allInScope": {}}},
-             auth="jwtAccountAdminA",
-             test_script=["const j = pm.response.json();",
-                          "pm.test('grant accepted (200 Operation)', () => pm.expect(pm.response.code, JSON.stringify(j)).to.eql(200));",
-                          "pm.test('IAM Operation envelope (iop)', () => pm.expect(j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
-                          *save_from_response("j.id", bind_op),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", acb_var)]),
+             auth="jwtAccountAdminA")
+    grant = [
+        _grant_bylabel_binding(role_var, acb_var, bind_op, "accountAId", "jwtAccountAdminA"),
         poll_op(bind_op),
     ]
+    return create_role, grant
 
 
 def _id_list_js(env_vars):
@@ -914,11 +935,12 @@ def exact_set_case_steps(kind, pfx, role_name):
                  *teardown("teardown-role", "/iam/v1/roles/{{" + pfx + "Role}}")]
     for v in pp + mm + bq:
         teardowns.extend(teardown("teardown-" + v, spec["path"] + "/{{" + v + "}}"))
+    role, grant = grant_bylabel_generic(spec, pfx + "Role", pfx + "Acb", pfx + "RoleOp", pfx + "BindOp",
+                                       spec["grant_verbs"], role_name)
     return [
         *objs,
-        *preclean_account_loop(pfx + "Set", "create-role"),
-        *grant_bylabel_generic(spec, pfx + "Role", pfx + "Acb", pfx + "RoleOp", pfx + "BindOp",
-                               spec["grant_verbs"], role_name),
+        *preclean_account_loop(pfx + "Set", role[0].name),
+        *role, *grant,
         read,
         *teardowns,
     ]
@@ -959,17 +981,18 @@ def list_read_parity_case_steps(kind, pfx, role_name):
     spec = TYPE_SPECS[kind]
     neg = pfx + "Vl"          # плечо list-only: не должен быть виден и не должен читаться
     ctl = pfx + "VlCtl"       # положительный контроль: get+list → виден и читается
+    list_role, list_grant = grant_bylabel_generic(spec, pfx + "VlRole", pfx + "VlAcb", pfx + "VlRoleOp",
+                                                 pfx + "VlBindOp", ["list"], role_name, match_key="foo")
+    control_role, control_grant = grant_bylabel_generic(spec, pfx + "VcRole", pfx + "VcAcb", pfx + "VcRoleOp",
+                                                       pfx + "VcBindOp", ["get", "list"], role_name + "c",
+                                                       match_key="ctl")
     return [
         *mk_obj(spec, f"{spec['stem']}vl", "foo", neg, neg + "Op"),
         *mk_obj(spec, f"{spec['stem']}vc", "ctl", ctl, ctl + "Op"),
-        *preclean_account_loop(pfx + "Vl", "create-role"),
-        # отрицательное плечо — только `list`
-        *grant_bylabel_generic(spec, pfx + "VlRole", pfx + "VlAcb", pfx + "VlRoleOp",
-                               pfx + "VlBindOp", ["list"], role_name, match_key="foo"),
-        # положительный контроль — `get` + `list` на ДРУГОМ ключе метки
-        *grant_bylabel_generic(spec, pfx + "VcRole", pfx + "VcAcb", pfx + "VcRoleOp",
-                               pfx + "VcBindOp", ["get", "list"], role_name + "c",
-                               match_key="ctl"),
+        *preclean_account_loop(pfx + "Vl", list_role[0].name),
+        # Both signed role preparations finish before the first binding changes authority.
+        *list_role, *control_role,
+        *list_grant, *control_grant,
         # Ждём СХОЖДЕНИЯ контроля: пока он не виден, про отрицательное плечо ничего
         # утверждать нельзя — «не виден» было бы неотличимо от «ещё не материализовано».
         poll_request_until_status(

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -24,36 +25,23 @@ func ridLifecycleBothModes(t *testing.T, systemClass bool, options nativeWorldOp
 }
 func ridNativeDelegatedGrant(t *testing.T) {
 	ridBothModesWithSettledKeys(t, false, func(t *testing.T, w *ridLifecycleWorld) {
-		u := w.f.ridSA(t, w.f.tenantID, "rid-grantee")
+		u := w.f.prepareRIDGrantee(t, w.f.tenantID, "rid-grantee")
 		g := w.grant(t, w.bindingInput("service_account", u, w.pull, "registry.registries", w.object))
 		require.Equal(t, w.gd.Id, g.DelegationId)
 		require.NotEqual(t, w.issuer.ID, w.f.creator.ID)
 		rid03PublicDelegatedGrant(t, w)
 	})
 }
-func ridNativeDelegatedAxes(t *testing.T) {
+func ridNativeDelegatedAxis(t *testing.T, axis string) {
+	t.Helper()
+	// Each pair owns a fresh installation. Its exact journal comparisons
+	// must not inherit aging subject-change records from two other axes.
 	ridBothModesWithSettledKeys(t, false, func(t *testing.T, w *ridLifecycleWorld) {
-		// Обе роли законно поставлены и покрывают оба целевых типа. Единственное
-		// изменение роли между отрицательным/положительным запросами — роль вне оси.
-		u := w.f.ridSA(t, w.f.tenantID, "rid-role-twin")
-		body := w.bindingInput("service_account", u, w.push, "registry.registries", w.object)
+		u := w.f.ridSA(t, w.f.tenantID, "rid-"+strings.ToLower(axis)+"-twin")
+		body := rid03OutsideAxisRequest(t, w, axis, u)
 		w.denied(t, "/iam/v1/accessBindings", w.issuerToken, body)
-		body["roleId"] = w.pull
-		w.grant(t, body)
-		// Зарегистрированный допустимый репозиторий с покрывающей ролью; отличается только целевая ось.
-		u = w.f.ridSA(t, w.f.tenantID, "rid-target-twin")
-		body = w.bindingInput("service_account", u, w.pull, "registry.repositories", w.repository)
-		w.denied(t, "/iam/v1/accessBindings", w.issuerToken, body)
-		body["target"] = w.bindingInput("service_account", u, w.pull, "registry.registries", w.object)["target"]
-		w.grant(t, body)
-		// Настоящий существующий пользователь — допустимый вид субъекта, но вне этого делегирования.
-		u = w.f.ridSA(t, w.f.tenantID, "rid-subject-twin")
-		body = w.bindingInput("user", w.f.operator.UserID(), w.pull, "registry.registries", w.object)
-		w.denied(t, "/iam/v1/accessBindings", w.issuerToken, body)
-		body["subjectType"] = "service_account"
-		body["subjectId"] = u
-		w.grant(t, body)
-		rid03PublicDelegatedAxes(t, w)
+		w.grant(t, w.bindingInput("service_account", u, w.pull, "registry.registries", w.object))
+		rid03PublicDelegatedAxis(t, w, axis)
 	})
 }
 func ridNativeIssuerCannotDelegate(t *testing.T) {
@@ -94,12 +82,15 @@ func ridNativeIssuerCannotDelegate(t *testing.T) {
 }
 func ridNativeAnonymousClass(t *testing.T) {
 	ridBothModesWithSettledKeys(t, true, func(t *testing.T, w *ridLifecycleWorld) {
+		publicTargetReady := rid03PreparePublicAnonymousTarget(t, w)
 		// Та же допустимая ось SYSTEM_CLASS, цель, роль, область и вызывающий. Меняется только
 		// имя существующего класса. Издатель аутентифицирован в обоих запросах.
 		body := w.bindingInput("system_class", "authenticated", w.pull, "registry.registries", w.object)
 		w.denied(t, "/iam/v1/accessBindings", w.issuerToken, body)
 		body["subjectId"] = "anonymous"
 		w.grant(t, body)
-		rid03PublicAnonymousClass(t, w)
+		if publicTargetReady {
+			rid03PublicAnonymousClass(t, w)
+		}
 	})
 }

@@ -40,6 +40,7 @@ import (
 //
 // member состоит в team и не состоит в other; outsider не назван нигде.
 type secondSubjectFixture struct {
+	pool      *pgxpool.Pool
 	repo      *kanamepg.Repository
 	acc       domain.Account
 	owner     domain.UserID
@@ -55,7 +56,7 @@ type secondSubjectFixture struct {
 func seedSecondSubjectFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) secondSubjectFixture {
 	t.Helper()
 	repo := kanamepg.New(pool, nil)
-	f := secondSubjectFixture{repo: repo}
+	f := secondSubjectFixture{pool: pool, repo: repo}
 
 	f.owner = mustSeedUser(t, ctx, pool, "ss2o")
 	f.acc = seedAccount(t, ctx, repo, "acc-ss2", f.owner)
@@ -255,4 +256,28 @@ func TestSecondSubject_ListAccountsForUserFindsTheAccount(t *testing.T) {
 	none, err := rd.Users().ListAccountsForUser(ctx, f.outsider)
 	require.NoError(t, err)
 	assert.NotContains(t, none, f.acc.ID)
+
+	// Для снимка профиля имеет значение статус выдачи. Вторая строка
+	// субъекта продолжает давать аккаунт после истечения срока до отзыва.
+	tag, err := f.pool.Exec(ctx, `
+		UPDATE ONLY kaname.access_bindings
+		   SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'
+		 WHERE id = $1 AND status = 'ACTIVE'`, f.multi.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+	got, err = reader().Users().ListAccountsForUser(ctx, f.second)
+	require.NoError(t, err)
+	require.Contains(t, got, f.acc.ID)
+
+	w, err := f.repo.Writer(ctx)
+	require.NoError(t, err)
+	defer func() { _ = w.Rollback(ctx) }()
+	revoked, err := w.AccessBindingsW().RevokeGuarded(ctx, f.multi.ID, f.owner)
+	require.NoError(t, err)
+	require.Equal(t, domain.AccessBindingStatusRevoked, revoked.Status)
+	require.NoError(t, w.Commit(ctx))
+
+	got, err = reader().Users().ListAccountsForUser(ctx, f.second)
+	require.NoError(t, err)
+	require.NotContains(t, got, f.acc.ID)
 }

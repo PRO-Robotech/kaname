@@ -10,19 +10,25 @@ package access_binding_test
 // обязательством, а наличие этого файла не означает их исполнения.
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	accessbindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 
@@ -41,6 +47,16 @@ type fullBindWorld struct {
 
 func newFullBindWorld(t *testing.T, observers ...fullBindSelectorObserverFactory) *fullBindWorld {
 	t.Helper()
+	return newFullBindWorldWithRegistration(t, false, observers...)
+}
+
+func newFullBindWorldWithRegistration(t *testing.T, firstRegistration bool, observers ...fullBindSelectorObserverFactory) *fullBindWorld {
+	t.Helper()
+	return newFullBindWorldWithGiven(t, firstRegistration, nil, observers...)
+}
+
+func newFullBindWorldWithGiven(t *testing.T, firstRegistration bool, given func(*atcWorld), observers ...fullBindSelectorObserverFactory) *fullBindWorld {
+	t.Helper()
 	a := newATCWorld(t)
 	// Личности и членство — общая фикстура. Исследуемые права ниже выдаются API.
 	gdSeedMembership(t, a.ctx, a.pool, a.usrD, a.accA, "ACTIVE")
@@ -50,7 +66,10 @@ func newFullBindWorld(t *testing.T, observers ...fullBindSelectorObserverFactory
 	w := &fullBindWorld{atcWorld: a, plans: plans, observer: a.pool}
 	a.registerBox(atcB1)
 	a.registerBox(atcB2)
-	w.installFullBindParticipants(observers...)
+	if given != nil {
+		given(a)
+	}
+	w.installFullBindParticipantsWithRegistration(nil, firstRegistration, observers...)
 	w.native("user:"+string(a.usrD), "v_get", atcBoxType, atcB1, relverdict.Deny)
 	w.native("user:"+string(a.usrE), "v_get", atcBoxType, atcB1, relverdict.Deny)
 	return w
@@ -337,7 +356,7 @@ func TestFullBind_FB09_CurrentObjectsDoNotCoverTheWholeScope(t *testing.T) {
 	const futureBox = "box0000000000000003"
 	for _, allow := range []bool{true, false} {
 		t.Run(map[bool]string{true: "symbolic_scope", false: "current_inventory"}[allow], func(t *testing.T) {
-			w := newFullBindWorld(t)
+			w := newFullBindWorldWithRegistration(t, true)
 			treska := w.role("fb_treska", fullBindBoxRule("get"))
 			osetr := w.role("fb_osetr", fullBindBoxRule("get"))
 			sourceTarget := resourcesTarget(rr(atcBoxes, atcB1), rr(atcBoxes, atcB2))
@@ -350,10 +369,52 @@ func TestFullBind_FB09_CurrentObjectsDoNotCoverTheWholeScope(t *testing.T) {
 				w.native("user:"+string(w.usrD), "v_get", atcBoxType, id, relverdict.Allow)
 			}
 			w.actorHasNoScopeAdminBypass()
+			var exists bool
+			require.NoError(t, w.observer.QueryRow(w.ctx, `
+				SELECT EXISTS (SELECT FROM kaname.resource_mirror WHERE object_type=$1 AND object_id=$2)
+			`, atcBoxes, futureBox).Scan(&exists))
+			require.False(t, exists, "FB09: будущий объект отсутствует при принятии решения")
 			w.ordinary(w.request(w.usrE, osetr, allInScopeTarget()), allow)
 			// Будущий объект появляется после решения: перечисление прежнего
 			// инвентаря не может служить доказательством всеобщей области.
-			w.registerBox(futureBox)
+			version := time.Now().UTC().Truncate(time.Microsecond)
+			hierarchy := domain.ProjectHierarchy(string(w.prjA), string(w.accA))
+			err := w.reg.Register(w.fullResourceRegistrationContext, &iamv1.RegisterResourceRequest{
+				SubjectId: hierarchy.Links[0], Relation: "project", Object: atcBoxType + ":" + futureBox,
+				ParentProjectId: hierarchy.ProjectID, ParentAccountId: hierarchy.AccountID, ParentChain: hierarchy.Links,
+				SourceVersion: timestamppb.New(version),
+			})
+			if err != nil {
+				t.Logf("FB09 Register: source_unconfirmed=%t source_read_limit=%t classification_changed=%t captured_producer_insufficient=%t permission_denied=%t parent_scope_mismatch=%t aborted=%t",
+					errors.Is(err, kanamerepo.ErrSourceUnconfirmed), errors.Is(err, kanamerepo.ErrSourceReadLimit),
+					errors.Is(err, kanamerepo.ErrAuthorityClassificationChanged), errors.Is(err, kanamerepo.ErrCapturedProducerInsufficient),
+					errors.Is(err, iamerr.ErrPermissionDenied), errors.Is(err, iamerr.ErrParentScopeMismatch), errors.Is(err, iamerr.ErrAborted))
+				var pgErr *pgconn.PgError
+				if errors.As(err, &pgErr) {
+					t.Logf("FB09 Register: sqlstate=%s constraint=%q", pgErr.SQLState(), pgErr.ConstraintName)
+				}
+			}
+			require.NoError(t, err)
+			var exact bool
+			require.NoError(t, w.observer.QueryRow(w.ctx, `
+				SELECT m.parent_project_id=$3 AND m.parent_account_id=$4 AND m.source_version=$5
+					AND m.labels='{}'::jsonb AND m.access_labels='{}'::jsonb
+					AND EXISTS (SELECT FROM kaname.resource_registration_scope s
+						WHERE s.object_type=$6 AND s.object_id=m.object_id AND s.project_id=$3 AND s.account_id=$4)
+					AND EXISTS (SELECT FROM kaname.relation_fact f
+						WHERE f.object_type=$6 AND f.object_id=m.object_id AND f.relation='project'
+							AND f.subject=$7 AND f.source_version=$5)
+					AND (SELECT count(*)=1 AND count(*) FILTER (WHERE a.tenant_account_id=$4
+						AND a.event_payload->>'outcome'='registered'
+						AND a.event_payload->'object'=jsonb_build_object('type',m.object_type,'id',m.object_id)
+						AND a.event_payload->>'module'='probemod' AND a.event_payload->>'actor'=$8
+						AND a.event_payload->'parent_chain'=to_jsonb($9::text[]))=1
+						FROM kaname.audit_outbox a WHERE a.event_type='iam.resource_registration.registered'
+							AND a.event_payload#>>'{object,id}'=m.object_id)
+				FROM kaname.resource_mirror m WHERE m.object_type=$1 AND m.object_id=$2
+			`, atcBoxes, futureBox, hierarchy.ProjectID, hierarchy.AccountID, version, atcBoxType, hierarchy.Links[0],
+				"service_account:"+authzguard.ServiceAccountIDForService("probemod"), hierarchy.Links).Scan(&exact))
+			require.True(t, exact, "FB09: первая регистрация сохранила зеркало, область, версию связи и цепочку в аудите")
 			want := relverdict.Deny
 			if allow {
 				want = relverdict.Allow

@@ -135,7 +135,7 @@ func TestReconcileForward_07_DoesNotQueueBehindInFlightFullPass(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test (requires Docker)")
 	}
-	f := newResourcePublicFixture(t, 2)
+	f := newResourcePublicFixtureWithRegistrationGrant(t, 2)
 	base, cancelBase := context.WithCancel(context.WithoutCancel(f.ctx))
 	t.Cleanup(cancelBase)
 	freeID, heldID := ids.NewID("net"), ids.NewID("net")

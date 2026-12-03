@@ -209,6 +209,7 @@ type materializationRecorder interface {
 const (
 	stepForwardAdditive = "forward_additive" // доказано отсутствие устаревшего → защита пропущена
 	stepForwardGuarded  = "forward_guarded"  // защита сохранена → возможен переход к полному проходу
+	stepRegistryRemoval = "registry_removal"
 	// Двух шагов прямого применения кортежей здесь больше нет: их предметом было
 	// ускорение доставки в чужое хранилище, а доставка стала тождеством коммита.
 	// stepResidualRead — чтение отношений объекта при снятии, чтобы назвать то,
@@ -298,8 +299,10 @@ func admitsPublication(modelType string) bool {
 // общий коммит resource_mirror (метки и родительская область объекта владельца),
 // постановку события согласования и заполнение parent_account_id.
 type RegisterResourceUseCase struct {
-	resourceDecisionConfigured bool
-	resourceDecision           ResourceDecisionRunner
+	signedResourceDecisionsRequired bool
+
+	resourceDecision           *resourceDecisionRoute
+	resourceWithdrawalDecision *resourceDecisionRoute
 	authority                  registrationAuthority
 	emitter                    relationOutboxEmitter
 	mirror                     resourceMirrorEmitter
@@ -487,12 +490,29 @@ func (uc *RegisterResourceUseCase) Register(ctx context.Context, in registerInpu
 	if err := corevalidate.Labels("labels", labels); err != nil {
 		return err
 	}
+	version := sourceVersion(in)
+	var initialAccessLabels domain.Labels
+	if values := in.GetAccessLabels(); len(values) != 0 {
+		initialAccessLabels = make(domain.Labels, len(values))
+		for key, value := range values {
+			initialAccessLabels[domain.LabelKey(key)] = domain.LabelVal(value)
+		}
+		if err := initialAccessLabels.Validate(); err != nil {
+			return shared.InvalidArg("access_labels", err.Error())
+		}
+		if t.isPureGrant() {
+			return shared.InvalidArg("access_labels", "requires resource registration")
+		}
+		if version.IsZero() || in.GetSourceVersion().CheckValid() != nil {
+			return shared.InvalidArg("source_version", "valid timestamp required for protected resource registration")
+		}
+	}
 	fgaType, objID := t.splitObject()
 	if t.isPureGrant() {
 		// Только публикация: нет записи проекции и обхода привязок для запуска;
 		// желаемый набор ни одной привязки не зависит от кортежа с wildcard. Повторную доставку
 		// отсекает сама публикация: хранилище сравнивает версию владельца.
-		return uc.publish(ctx, t, true, sourceVersion(in))
+		return uc.publish(ctx, t, true, version)
 	}
 	objType, changed, projectionUnchanged, err := uc.emit(ctx, t, service.ResourceMirrorRow{
 		ObjectType:      fgaType,
@@ -501,8 +521,8 @@ func (uc *RegisterResourceUseCase) Register(ctx context.Context, in registerInpu
 		ParentAccountID: in.GetParentAccountId(),
 		ParentChain:     in.GetParentChain(),
 		Labels:          labels,
-		SourceVersion:   sourceVersion(in),
-	}, true)
+		SourceVersion:   version,
+	}, true, initialAccessLabels)
 	if err != nil {
 		return err
 	}
@@ -533,7 +553,7 @@ func (uc *RegisterResourceUseCase) Register(ctx context.Context, in registerInpu
 	// попадала в асинхронную очередь: окно чтения своих записей расширялось бы без экономии.
 	// Поэтому отсечке нужно положительное доказательство повторной доставки — сравнимая версия;
 	// без него она разрешает выполнить работу (fail-open).
-	if !changed && !sourceVersion(in).IsZero() {
+	if !changed && !version.IsZero() {
 		return nil
 	}
 	// Немедленная видимость: после КОММИТА кортежа владельца, зеркала и события согласования запускаем
@@ -640,6 +660,23 @@ func (uc *RegisterResourceUseCase) syncReconcile(ctx context.Context, objType, o
 	}
 }
 
+func (uc *RegisterResourceUseCase) syncRegistryRemoval(ctx context.Context, objectType, objectID string) {
+	if uc.objRecon == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitForwardBudget)
+	defer cancel()
+	err := shared.ErrRegistryRemovalReconcilerAbsent
+	if removal, ok := uc.objRecon.(shared.RegistryRemovalReconciler); ok {
+		err = removal.ReconcileRegistryRemoval(ctx, objectType, objectID)
+	}
+	uc.observe(stepRegistryRemoval, err)
+	if err != nil && uc.logger != nil {
+		uc.logger.WarnContext(ctx, "unregister resource: post-commit Registry removal reconcile failed",
+			slog.String("object_type", objectType), slog.String("object_id", objectID), slog.Any("err", err))
+	}
+}
+
 // sourceVersion извлекает поставленную владельцем монотонную версию из запроса.
 // Пустой или нулевой proto Timestamp → нулевой time.Time, который запись
 // зеркала нормализует в '-infinity' (старый производитель, применяется безусловно).
@@ -683,7 +720,8 @@ func (uc *RegisterResourceUseCase) Unregister(ctx context.Context, in unregister
 	// подействовало. Читаем ДО транзакции: это внешний вызов, нельзя удерживать
 	// соединение базы во время его выполнения.
 	var residual []service.RelationTuple
-	if !uc.resourceDecisionConfigured {
+	signed := uc.resourceDecisionFor(kanamerepo.ResourceDecisionUnregister, false) != nil
+	if !signed {
 		residual, err = uc.residualTuples(ctx, t)
 		if err != nil {
 			return err
@@ -703,9 +741,20 @@ func (uc *RegisterResourceUseCase) Unregister(ctx context.Context, in unregister
 		ObjectType:    fgaType,
 		ObjectID:      objID,
 		SourceVersion: sourceVersion(in),
-	}, false, residual...)
+	}, false, nil, residual...)
 	if err != nil {
 		return err
+	}
+	if shared.IsRegistryRemovalType(objType) {
+		// Changed can also mean that a stale withdrawal retired older tuples.
+		// The removal pass checks the current mirror under the GLOBAL writer.
+		uc.syncRegistryRemoval(ctx, objType, objID)
+		return nil
+	}
+	if signed {
+		// The signed transaction folds the lost member claims before commit.
+		// Its durable event uses the exact absent-coordinate removal route.
+		return nil
 	}
 	// СИММЕТРИЯ С Register. Регистрация запускает материализацию в процессе сразу
 	// после коммита; снятие прежде полностью передавало материализацию
@@ -827,6 +876,7 @@ type registerInput interface {
 	tupleInput
 	versionedInput
 	GetLabels() map[string]string
+	GetAccessLabels() map[string]string
 	GetParentProjectId() string
 	GetParentAccountId() string
 	// GetParentChain — цепь предков произвольной формы. Пусто у вызывающего,
@@ -913,13 +963,13 @@ func validateRelationString(field, v string) error {
 // одинаково для каждого производителя; второй писатель здесь создал бы второе
 // место об одном предмете.
 func (uc *RegisterResourceUseCase) publish(ctx context.Context, t tupleIntent, published bool, version time.Time) error {
-	if uc.resourceDecisionConfigured {
-		action := kanamerepo.ResourceDecisionUnpublish
-		if published {
-			action = kanamerepo.ResourceDecisionPublish
-		}
+	action := kanamerepo.ResourceDecisionUnpublish
+	if published {
+		action = kanamerepo.ResourceDecisionPublish
+	}
+	if decision := uc.resourceDecisionFor(action, false); decision != nil {
 		typ, id := t.splitObject()
-		_, err := uc.runResourceDecision(ctx, kanamerepo.ResourceDecisionIntent{Action: action,
+		_, err := decision.run(ctx, kanamerepo.ResourceDecisionIntent{Action: action,
 			Tuple:  service.RelationTuple{User: t.subject, Relation: t.relation, Object: t.object},
 			Mirror: service.ResourceMirrorRow{ObjectType: typ, ObjectID: id, SourceVersion: version}})
 		return err
@@ -989,14 +1039,18 @@ type descendantClosureExpanded struct {
 
 func (*descendantClosureExpanded) Error() string { return "unregistration descendant closure expanded" }
 
-func (uc *RegisterResourceUseCase) emit(ctx context.Context, t tupleIntent, row service.ResourceMirrorRow, write bool, extra ...service.RelationTuple) (string, bool, bool, error) {
-	if uc.resourceDecisionConfigured {
-		action := kanamerepo.ResourceDecisionUnregister
-		if write {
-			action = kanamerepo.ResourceDecisionRegister
-		}
-		result, err := uc.runResourceDecision(ctx, kanamerepo.ResourceDecisionIntent{Action: action,
-			Tuple: service.RelationTuple{User: t.subject, Relation: t.relation, Object: t.object}, Mirror: row})
+func (uc *RegisterResourceUseCase) emit(ctx context.Context, t tupleIntent, row service.ResourceMirrorRow, write bool, initialAccessLabels domain.Labels, extra ...service.RelationTuple) (string, bool, bool, error) {
+	if len(initialAccessLabels) != 0 && (!write || !uc.CanRegisterInitialAccessLabels()) {
+		return "", false, false, iamerr.Wrapf(iamerr.ErrFailedPrecondition, "Protected accessLabels writer unavailable")
+	}
+	action := kanamerepo.ResourceDecisionUnregister
+	if write {
+		action = kanamerepo.ResourceDecisionRegister
+	}
+	if decision := uc.resourceDecisionFor(action, false); decision != nil {
+		result, err := decision.run(ctx, kanamerepo.ResourceDecisionIntent{Action: action,
+			Tuple:  service.RelationTuple{User: t.subject, Relation: t.relation, Object: t.object},
+			Mirror: row, InitialAccessLabels: initialAccessLabels})
 		return result.CatalogType, result.Changed, result.ProjectionUnchanged, err
 	}
 	hints := make(map[domain.ResourceRef]struct{})

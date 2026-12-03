@@ -57,7 +57,7 @@ import (
 
 // basicLaneStrangerID — идентификатор нашей формы, строки которого нет. Отказ
 // ему — эталон, с которым сличается всякий другой отказ полосы.
-const basicLaneStrangerID = "uoc_rvkb0000000000099"
+const basicLaneStrangerID = "uocrvkb0000000000099"
 
 // basicLaneHandler — обработчик полосы над НАСТОЯЩИМ авторитетом, так, как его
 // провязывает композиционный корень.
@@ -150,8 +150,8 @@ func basicLaneAcrossCutoff(t *testing.T, f assertionFixture, subject string, wri
 	ctx := context.Background()
 	h := basicLaneHandler(t, f.pool)
 	const (
-		beforeID = "uoc_rvkb0000000000001"
-		afterID  = "uoc_rvkb0000000000002"
+		beforeID = "uocrvkb0000000000001"
+		afterID  = "uocrvkb0000000000002"
 		machine  = "soc_rvkb0000000000003"
 	)
 	before := f.mintUserSecret(t, beforeID)
@@ -245,7 +245,7 @@ func (basicLaneAdmin) Check(context.Context, string, string, string) (bool, erro
 
 func basicLaneAdminCtx() context.Context {
 	return operations.WithPrincipal(context.Background(),
-		operations.Principal{Type: "user", ID: "usr0000000000000admin"})
+		operations.Principal{Type: "user", ID: "usr0000000000000admi"})
 }
 
 // TestBasicLane_LogoutVerbsReachThePresentedSecret — настоящие глаголы
@@ -308,8 +308,8 @@ func TestBasicLane_CutoffThatCannotBeReadIsNotAGrant(t *testing.T) {
 	h := basicLaneHandler(t, f.pool)
 	ctx := context.Background()
 	const (
-		humanID   = "uoc_rvkd0000000000001"
-		machineID = "soc_rvkd0000000000002"
+		humanID   = "uocrvkd0000000000001"
+		machineID = "socrvkd0000000000002"
 	)
 	human := f.mintUserSecret(t, humanID)
 	machine := f.mintSASecret(t, machineID)
@@ -390,10 +390,10 @@ func TestRevokeAllCutoff_BasicSecretLaneAgreesWithTheKeyLane(t *testing.T) {
 	h := basicLaneHandler(t, f.pool)
 
 	const (
-		userKeyID    = "uoc_rvkc0000000000001"
-		userSecretID = "uoc_rvkc0000000000002"
-		saKeyID      = "soc_rvkc0000000000003"
-		saSecretID   = "soc_rvkc0000000000004"
+		userKeyID    = "uocrvkc0000000000001"
+		userSecretID = "uocrvkc0000000000002"
+		saKeyID      = "socrvkc0000000000003"
+		saSecretID   = "socrvkc0000000000004"
 	)
 	userKey := ctNewKey(t)
 	f.seedUserClient(t, userKeyID, userKey.publicPEM, tokenpolicy.AlgES256, nil)

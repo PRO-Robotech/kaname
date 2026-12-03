@@ -328,7 +328,7 @@ def teardown_group(group_var, member_vars=(), auth="jwtAccountAdminA"):
     return steps
 
 
-def mint_user(env_var, ext, auth="jwtAccountAdminA"):
+def mint_user(env_var, ext, auth="jwtAccountAdminA", *, retry_unapplied=False):
     """Mint a fresh REAL user via the PUBLIC invite flow (UserService.Invite,
     POST /iam/v1/users:invite), wait for the user row to COMMIT, and stash its id —
     so it can be an AccessBinding subject.
@@ -362,24 +362,40 @@ def mint_user(env_var, ext, auth="jwtAccountAdminA"):
     is set synchronously (pre-allocated candidate id) and is stable for a fresh
     runId-scoped email."""
     op_var = f"{env_var}MintOp"
+    name = f"mint-{env_var}"
+    prefix_assertion = (f"pm.test('minted {env_var} has usr prefix', () => "
+                        f"pm.expect(pm.environment.get('{env_var}') || '', 'minted user id').to.match(/^usr[a-z0-9]+$/));")
+    request = Step(
+        name=name,
+        method="POST",
+        path="/iam/v1/users:invite",
+        body={
+            "accountId": "{{accountAId}}",
+            "email": f"{ext}-{{{{runId}}}}@kacho.local",
+            "displayName": f"rbac-subjects {ext} {{{{runId}}}}",
+        },
+        auth=auth,
+        test_script=[*assert_status(200)],
+    )
+    if retry_unapplied:
+        request.pre_script = [f"pm.environment.unset({js_str(op_var)});",
+                              f"pm.environment.unset({js_str(env_var)});"]
+        request.test_script += ["if (pm.response.code !== 200) return;", *save_from_response("j.id", op_var)]
+        completion = assert_op_success(auth=auth, op_var=op_var, poll_cap=POLL_CAP, retry_unapplied_to=name)
+        completion.name = f"mint-poll-{env_var}"
+        completion.test_script += [
+            "if (!(j.done === true && j.response && !j.error)) return;",
+            *save_from_response("j.response.id", env_var),
+            prefix_assertion,
+        ]
+        return [request, completion]
+    request.test_script += [
+        *save_from_response("j.id", op_var),
+        *save_from_response("(j.metadata && j.metadata.userId) || (j.user && j.user.id) || j.id", env_var),
+        prefix_assertion,
+    ]
     return [
-        Step(
-            name=f"mint-{env_var}",
-            method="POST",
-            path="/iam/v1/users:invite",
-            body={
-                "accountId": "{{accountAId}}",
-                "email": f"{ext}-{{{{runId}}}}@kacho.local",
-                "displayName": f"rbac-subjects {ext} {{{{runId}}}}",
-            },
-            auth=auth,
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", op_var),
-                *save_from_response("(j.metadata && j.metadata.userId) || (j.user && j.user.id) || j.id", env_var),
-                f"pm.test('minted {env_var} has usr prefix', () => pm.expect(pm.environment.get('{env_var}') || '', 'minted user id').to.match(/^usr[a-z0-9]+$/));",
-            ],
-        ),
+        request,
         Step(
             name=f"mint-poll-{env_var}",
             method="GET",
@@ -413,6 +429,14 @@ def mint_user(env_var, ext, auth="jwtAccountAdminA"):
 # subjects[] of length 2, each subject preserved. (R-5 — subjects independence.)
 # ---------------------------------------------------------------------------
 
+_e30_group = assert_op_success(auth="jwtAccountAdminA", op_var="e30GrpOpId", poll_cap=POLL_CAP,
+    retry_unapplied_to="RBACSUBJ-CR-MULTI-OK :: create-e30-group")
+_e30_group.name = "poll-e30GrpOpId"
+_e30_group.test_script += [
+    "if (!(j.done === true && j.response && !j.error)) return;",
+    *save_from_response("j.response.id", "e30GroupId"),
+]
+
 CASES.append(Case(
     id="RBACSUBJ-CR-MULTI-OK",
     title="Create AccessBinding with subjects[]=[user, group] → Operation done; Get carries subjects[] of length 2, each independent",
@@ -422,7 +446,7 @@ CASES.append(Case(
         # verifies (subjects[] independence — no double-grant anomaly)
         # Both subjects must be REAL principals (migration 0049 subject_ref_exists):
         # mint a fresh user and create a fresh group, then bind BOTH.
-        *mint_user("e30UserId", "usr-e30"),
+        *mint_user("e30UserId", "usr-e30", retry_unapplied=True),
         Step(
             name="create-e30-group",
             method="POST",
@@ -433,13 +457,14 @@ CASES.append(Case(
                 "description": "newman multi-subject probe group",
             },
             auth="jwtAccountAdminA",
+            pre_script=["pm.environment.unset('e30GrpOpId'); pm.environment.unset('e30GroupId');"],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *save_from_response("j.id", "e30GrpOpId"),
-                *save_from_response("j.metadata && j.metadata.groupId", "e30GroupId"),
             ],
         ),
-        poll_op_done("e30GrpOpId", out_id_var="e30GroupId"),
+        _e30_group,
         Step(
             name="create-multi-subject",
             method="POST",
@@ -606,9 +631,8 @@ CASES.append(Case(
         # verifies (new-author → legacy-fields-filled)
         # subject must be a REAL user (migration 0049) — mint one for this run.
         *mint_user("e34NewUserId", "usr-e34-new"),
-        Step(
+        retry_post_before_operation(
             name="create-new-form",
-            method="POST",
             path="/iam/v1/accessBindings",
             body={
                 # Canonical NEW input ONLY — no legacy subjectType/subjectId,
@@ -622,12 +646,17 @@ CASES.append(Case(
                 "target": {"allInScope": {}},
             },
             auth="jwtAccountAdminA",
+            pre_script=["pm.environment.unset('e34NewOpId'); pm.environment.unset('e34NewAcbId');"],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *assert_iam_operation_envelope(),
                 *save_from_response("j.id", "e34NewOpId"),
                 *save_from_response("j.metadata && j.metadata.accessBindingId", "e34NewAcbId"),
             ],
+            retry_cap=1,
+            reject_operation_metadata=True,
+            wait_for_fresh_target=True,
         ),
         poll_capture_acb("e34NewOpId", "e34NewAcbId"),
         # Read-after-write on the fresh binding OBJECT: the author's v_get on it

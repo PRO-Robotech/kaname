@@ -82,6 +82,11 @@ func rid07ReadNewmanSnapshot(t *testing.T, f *installationNativeWorld) rid07Newm
 	t.Helper()
 	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
 	defer cancel()
+	return rid07ReadNewmanSnapshotContext(t, ctx, f)
+}
+
+func rid07ReadNewmanSnapshotContext(t *testing.T, ctx context.Context, f *installationNativeWorld) rid07NewmanSnapshot {
+	t.Helper()
 	snapshot, stable := rid07CaptureNewmanSnapshotContext(t, ctx, f)
 	require.True(t, stable, "fixture NOT_ACCEPTED: primary moved while composing full raw history; no phase retry")
 	require.NoError(t, ctx.Err(), "aggregate RID07 phase snapshot budget expired before success return")
@@ -92,13 +97,11 @@ func rid07ReadNewmanSnapshot(t *testing.T, f *installationNativeWorld) rid07Newm
 // без повтора настоящей фазы Newman. w.grant может возвращать стабильный nil
 // materializedAt, поэтому требуем настоящего обогащения активного G и стабильности полного
 // журнала проекций/необработанной истории/Operation между двумя полными чтениями.
-func rid07NewmanBaseline(t *testing.T, w *ridLifecycleWorld, in rid07NewmanInput) rid07NewmanSnapshot {
+func rid07NewmanBaseline(t *testing.T, ctx context.Context, w *ridLifecycleWorld, in rid07NewmanInput, phase string) rid07NewmanSnapshot {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
-	defer cancel()
 	var previous *rid07NewmanSnapshot
 	for {
-		require.NoError(t, ctx.Err(), "fixture NOT_ACCEPTED: aggregate RID07 baseline budget expired")
+		ridAwaitNewmanMaterialization(t, ctx, w.f, "RID07 "+phase)
 		snapshot, composed := rid07CaptureNewmanSnapshotContext(t, ctx, w.f)
 		materialized := false
 		for _, binding := range snapshot.Projection.Bindings {
@@ -108,7 +111,8 @@ func rid07NewmanBaseline(t *testing.T, w *ridLifecycleWorld, in rid07NewmanInput
 				materialized = binding["materializedAt"] != nil
 			}
 		}
-		if materialized && composed && previous != nil &&
+		ready := materialized && composed
+		if ready && previous != nil &&
 			reflect.DeepEqual(previous.Projection, snapshot.Projection) &&
 			reflect.DeepEqual(previous.Whole.Delivery, snapshot.Whole.Delivery) &&
 			reflect.DeepEqual(previous.Whole.OwnCeilings, snapshot.Whole.OwnCeilings) &&
@@ -117,18 +121,43 @@ func rid07NewmanBaseline(t *testing.T, w *ridLifecycleWorld, in rid07NewmanInput
 			return snapshot
 		}
 		previous = nil
-		if materialized && composed {
+		if ready {
 			previous = &snapshot
 		}
+		// Отдельный проход после коммита может ещё выполняться при пустой очереди.
 		select {
 		case <-ctx.Done():
-			t.Fatal("fixture NOT_ACCEPTED: aggregate30s RID07 baseline expired before materialized active G and stable full primary history")
-		case <-time.After(100 * time.Millisecond):
+			t.Fatal("fixture NOT_ACCEPTED: aggregate30s RID07 baseline expired before materialized active G, reconcile convergence and stable full primary history")
+		case <-time.After(time.Second):
 		}
 	}
 }
+
+func rid07NewmanPhaseBaseline(t *testing.T, w *ridLifecycleWorld, in rid07NewmanInput, phase string) rid07NewmanSnapshot {
+	t.Helper()
+	f := w.f
+	ctx, cancel := context.WithTimeout(f.given.ctx, 30*time.Second)
+	defer cancel()
+	// Сведение выдач текущего процесса должно завершиться в том же бюджете,
+	// что и чтение базы, в обеих публичных фазах.
+	history := f.session.History
+	require.NotEmpty(t, history, "RID07 baseline requires an owned serve")
+	process := history[len(history)-1]
+	require.NotNil(t, process)
+	require.NoError(t, process.AwaitReady(ctx, func(probeCtx context.Context) error {
+		return rid01BindingConvergenceReady(probeCtx, process.StdoutPath)
+	}), "fixture NOT_ACCEPTED: RID07 baseline requires current serve binding convergence")
+	return rid07NewmanBaseline(t, ctx, w, in, phase)
+}
+
+// Без t.Helper, чтобы сборщик проверил строку источника метки.
+func rid07LogNewmanPhase(t *testing.T, phase string) {
+	t.Logf("RID07_NEWMAN_PHASE phase=%s", phase)
+}
+
 func rid07RequireNewmanPhaseStable(t *testing.T, a, b rid07NewmanSnapshot) {
 	t.Helper()
+	rid09LogProjectionDelta(t, a.Projection, b.Projection)
 	require.Equal(t, a.Projection, b.Projection, "complete projection and materializedAt preserved during one public phase")
 	require.Equal(t, a.Whole.Delivery, b.Whole.Delivery, "all physical delivery/history rows unchanged during read-only phase")
 	require.Equal(t, a.Whole.OwnCeilings, b.Whole.OwnCeilings)
@@ -155,13 +184,7 @@ func rid07DefaultNewmanConsumer(t *testing.T, w *ridLifecycleWorld, in rid07Newm
 		require.Equal(t, calls == 0, phase == "before")
 		calls++
 		id := rid07NewmanCaseID(t, in, phase)
-		var snapshot rid07NewmanSnapshot
-		// После успешной повторной установки принимаем новую устойчивую базу до Newman.
-		if phase == "before" || in.Exact {
-			snapshot = rid07NewmanBaseline(t, w, in)
-		} else {
-			snapshot = rid07ReadNewmanSnapshot(t, f)
-		}
+		snapshot := rid07NewmanPhaseBaseline(t, w, in, phase)
 		e := rid07NewmanExpectation{CaseID: id, Axis: rid07NewmanAxis(t, in.Axis), Mode: in.Mode, Twin: in.Exact, Phase: phase, Operator: string(f.given.user), Creator: f.creator.ID, System: f.baseline.SystemID, Tenant: f.tenantID, OldPair: in.OldPair, ActivePair: in.ActivePair, OldGrant: in.OldGrant, ActiveGrant: in.ActiveGrant, Snapshot: snapshot}
 		rid07RequireNewmanPremise(t, w, in, &e)
 		if phase == "after" {
@@ -198,6 +221,9 @@ func rid07DefaultNewmanConsumer(t *testing.T, w *ridLifecycleWorld, in rid07Newm
 			defer func() {
 				after := rid07ReadNewmanSnapshot(t, f)
 				stable := reflect.DeepEqual(e.Snapshot.Projection, after.Projection) && reflect.DeepEqual(e.Snapshot.Whole.Delivery, after.Whole.Delivery) && reflect.DeepEqual(e.Snapshot.Whole.OwnCeilings, after.Whole.OwnCeilings) && reflect.DeepEqual(e.Snapshot.Whole.Bookkeeping["operations"], after.Whole.Bookkeeping["operations"])
+				if !stable {
+					rid07LogNewmanPhase(t, phase)
+				}
 				rid08Write(t, f.session.Root, "newman-"+strings.ToLower(id)+"-primary-bracket", map[string]any{"caseId": id, "fullPrimarySnapshotUnchangedDuringPhase": stable, "wholeDoDAccepted": false})
 				rid07RequireNewmanPhaseStable(t, e.Snapshot, after)
 			}()

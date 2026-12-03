@@ -456,6 +456,9 @@ func uniqueText(pgErr *pgconn.PgError, kindHint, idHint string) string {
 		// вид и НИЧЕГО сверх: материал в текст отказа не доезжает by construction.
 		user, kind := splitLoginMethodHint(idHint)
 		return fmt.Sprintf("Login method %s of user %s already exists", kind, user)
+	case "user_access_keys_credential_id_key":
+		// The global WebAuthn credential conflict has the same response for every owner (F7-05).
+		return "access key credential is already registered"
 	case "users_account_email_unique",
 		// users_identity_email_uniq — глобальный ключ почты (миграция
 		// 20260823050000). Пер-аккаунтный лежит рядом и остаётся законным
@@ -492,7 +495,7 @@ func uniqueText(pgErr *pgconn.PgError, kindHint, idHint string) string {
 		// СВОЁ поле: одна подсказка, три потребителя, каждый со своим слотом.
 		if idHint != "" {
 			if subj, scope, _ := splitBindingHint(idHint); scope != "" {
-				return fmt.Sprintf("these permissions are already granted to %s on %s", subj, scope)
+				return duplicateBindingGrantText(subj, scope)
 			}
 			return fmt.Sprintf("these permissions are already granted to %s", idHint)
 		}
@@ -504,6 +507,10 @@ func uniqueText(pgErr *pgconn.PgError, kindHint, idHint string) string {
 	// Unmapped UNIQUE constraint — generic text; never leak pgErr.Message
 	// (it embeds the constraint name → schema reconnaissance).
 	return "resource with these attributes already exists"
+}
+
+func duplicateBindingGrantText(subject, scope string) string {
+	return fmt.Sprintf("these permissions are already granted to %s on %s", subject, scope)
 }
 
 // fkText — текст И ПРИЗНАК ПОЛОСЫ нарушения внешнего ключа.

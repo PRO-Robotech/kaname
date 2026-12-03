@@ -493,7 +493,7 @@ def revoke_outcome(grant_op_var=None):
     ]
 
 
-def revoke_await(name_prefix, acb_var, rev_op_var, grant_op_var=None):
+def revoke_await(name_prefix, acb_var, rev_op_var, grant_op_var=None, *, retry_unapplied=False):
     """Revoke the binding DETERMINISTICALLY via the cluster-admin principal, then poll the revoke
     Operation to done.
 
@@ -514,7 +514,7 @@ def revoke_await(name_prefix, acb_var, rev_op_var, grant_op_var=None):
     rev_op_var = js_name(
         rev_op_var,
         where="iam/rbac-subject-channel-equivalence/revoke_await/rev_op_var")
-    return [
+    steps = [
         Step(
             name=f"{name_prefix}-revoke",
             method="DELETE",
@@ -551,9 +551,15 @@ def revoke_await(name_prefix, acb_var, rev_op_var, grant_op_var=None):
             ],
         ),
     ]
+    if retry_unapplied:
+        completion = assert_op_success(auth="jwtBootstrap", op_var=rev_op_var,
+                                       retry_unapplied_to=steps[0].name, poll_cap=POLL_CAP, poll_delay_ms=100)
+        completion.name = steps[-1].name
+        steps[-1] = completion
+    return steps
 
 
-def revoke_then_gone(name_prefix, acb_var, fga_subject, claim, rev_op_var, grant_op_var=None):
+def revoke_then_gone(name_prefix, acb_var, fga_subject, claim, rev_op_var, grant_op_var=None, *, retry_unapplied=False):
     """Revoke the binding (awaiting the revoke Operation), then assert the subject's access is
     GONE via an FGA Check-poll-until-deny on the `v_get` verb relation the ROLE_VIEW@ACCOUNT
     binding emitted (`account:<id>#v_get@<subject>` — the exact relation the account Get
@@ -561,7 +567,7 @@ def revoke_then_gone(name_prefix, acb_var, fga_subject, claim, rev_op_var, grant
     the access-removed assertion AND a clean-slate teardown (the binding is removed so a
     later case reading as the same principal starts clean)."""
     return [
-        *revoke_await(name_prefix, acb_var, rev_op_var, grant_op_var),
+        *revoke_await(name_prefix, acb_var, rev_op_var, grant_op_var, retry_unapplied=retry_unapplied),
         check_until_deny(f"{name_prefix}-gone", fga_subject, "v_get", "account:{{accountAId}}", claim),
     ]
 
@@ -754,7 +760,8 @@ CASES.append(Case(
         grant_view("grant-group", [{"type": "SUBJECT_TYPE_GROUP", "id": "{{chgRvGrp}}"}], "chgRvAcb", "chgRvBindOp"),
         poll_op("chgRvBindOp"),
         read_account_appears("member-reads", "jwtHumanGroupCeremony", "group member (pre-revoke)"),
-        *revoke_then_gone("revoke-binding", "chgRvAcb", "user:{{ceremonyGroupUserId}}", "group binding revoked", "chgRvRevOp"),
+        *revoke_then_gone("revoke-binding", "chgRvAcb", "user:{{ceremonyGroupUserId}}", "group binding revoked", "chgRvRevOp",
+                          retry_unapplied=True),
     ],
 ))
 

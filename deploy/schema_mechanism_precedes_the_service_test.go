@@ -55,7 +55,7 @@
 // ЧТО ИМЕННО УТВЕРЖДАЕТСЯ, по каждому чарту службы с базой
 //
 //  1. МЕХАНИЗМ ЕСТЬ — в блоке `initContainers:` есть контейнер, чья пара
-//     `command`+`args` называет путь мигратора;
+//     `command`+`args` запускает мигратор с подкомандой `up`;
 //  2. ОН ИСПОЛНИМ — названный путь лежит среди назначений `COPY --from=…`
 //     собственного Dockerfile службы. Ручка, называющая файл, которого образ не
 //     несёт, есть объявленная и неисполнимая возможность: под уходит в
@@ -93,6 +93,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -135,15 +136,14 @@ type templateLine struct {
 	isBlank   bool
 }
 
-// containerDecl — один объявленный контейнер: его имя, выражение образа и слитая
-// пара `command`+`args`. Слитая намеренно: подкоманду наката один чарт держит в
-// `command`, другой — в `args`, и распознаватель, знающий одну форму, объявил бы
-// второй чарт лишённым механизма, ничего в нём не сломав.
+// containerDecl хранит `command` и `args` отдельно: исполняемый файл задаёт
+// `command`, а аргументы идут за ним из обоих полей в порядке запуска.
 type containerDecl struct {
-	name       string
-	image      string
-	invocation []string
-	line       int
+	name    string
+	image   string
+	command []string
+	args    []string
+	line    int
 }
 
 // chartAudit — что осмотрено в одном чарте. Величины печатаются переписью: «ноль
@@ -174,8 +174,6 @@ func (f finding) String() string {
 }
 
 var (
-	// reQuoted вынимает элементы объявленного массива `["a", "b"]`.
-	reQuoted = regexp.MustCompile(`"([^"]*)"`)
 	// reCopyFrom читает назначение слоевого копирования. Источник намеренно не
 	// связан: один Dockerfile кладёт binary из корня, другой — из промежуточного
 	// каталога, и оба законны. Ключ выравнивают пробелами — их тоже не связываем.
@@ -254,7 +252,7 @@ func splitContainers(body []templateLine) []containerDecl {
 			cur = nil
 		}
 	}
-	for _, l := range body {
+	for i, l := range body {
 		if l.isBlank || l.isComment {
 			continue
 		}
@@ -267,7 +265,7 @@ func splitContainers(body []templateLine) []containerDecl {
 			}
 			continue
 		}
-		if cur == nil || l.indent <= itemIndent {
+		if cur == nil || l.indent != itemIndent+2 {
 			continue
 		}
 		switch {
@@ -275,25 +273,67 @@ func splitContainers(body []templateLine) []containerDecl {
 			if cur.image == "" {
 				cur.image = strings.TrimSpace(strings.TrimPrefix(trimmed, "image:"))
 			}
-		case strings.HasPrefix(trimmed, "command:"), strings.HasPrefix(trimmed, "args:"):
-			for _, m := range reQuoted.FindAllStringSubmatch(trimmed, -1) {
-				cur.invocation = append(cur.invocation, m[1])
-			}
+		case strings.HasPrefix(trimmed, "command:"):
+			cur.command = containerArgv(strings.TrimPrefix(trimmed, "command:"), body[i+1:], l.indent)
+		case strings.HasPrefix(trimmed, "args:"):
+			cur.args = containerArgv(strings.TrimPrefix(trimmed, "args:"), body[i+1:], l.indent)
 		}
 	}
 	flush()
 	return out
 }
 
-// namesMigrator отвечает, зовёт ли объявленный контейнер накат схемы, и каким
-// путём именно.
+// containerArgv читает объявленный массив в строчной или блочной форме.
+func containerArgv(value string, rest []templateLine, fieldIndent int) []string {
+	var argv []string
+	value = strings.TrimSpace(value)
+	if value != "" && !strings.HasPrefix(value, "#") {
+		if err := yaml.Unmarshal([]byte(value), &argv); err != nil {
+			return nil
+		}
+		return argv
+	}
+	for _, l := range rest {
+		if l.isBlank || l.isComment {
+			continue
+		}
+		item, ok := strings.CutPrefix(strings.TrimSpace(l.text), "- ")
+		if l.indent < fieldIndent || !ok {
+			break
+		}
+		var arg string
+		if err := yaml.Unmarshal([]byte(item), &arg); err != nil {
+			// Значение из Helm-шаблона занимает позицию в массиве.
+			arg = ""
+		}
+		argv = append(argv, arg)
+	}
+	return argv
+}
+
+// schemaMigratorPath возвращает путь контейнера, запускающего накат схемы.
 //
-// Путь возвращается, а не только признак: пункт (2) сверяет с назначениями
-// Dockerfile ИМЕННО ЕГО, а не величину, выписанную рядом.
-func namesMigrator(c containerDecl) (string, bool) {
-	for _, a := range c.invocation {
-		if migratorPathRe.MatchString(a) {
-			return a, true
+// При разборе учитываются глобальные строковые флаги. Например, чарт NLB
+// передаёт `--config <путь> up` через `args`. Подкоманда `authority-bundle`
+// использует тот же binary для подтверждения полномочий после наката.
+func schemaMigratorPath(c containerDecl) (string, bool) {
+	if len(c.command) == 0 || !migratorPathRe.MatchString(c.command[0]) {
+		return "", false
+	}
+	argv := slices.Concat(c.command[1:], c.args)
+	for len(argv) > 0 {
+		if argv[0] == "up" {
+			return c.command[0], true
+		}
+		flag, _, hasValue := strings.Cut(argv[0], "=")
+		switch flag {
+		case "--config", "--dialect", "--dsn":
+			argv = argv[1:]
+			if !hasValue && len(argv) > 0 {
+				argv = argv[1:]
+			}
+		default:
+			return "", false
 		}
 	}
 	return "", false
@@ -484,7 +524,7 @@ func auditSchemaMechanism(selfChartDir string, roots ...string) ([]chartAudit, [
 		// (3) Порядок: накат, попавший в служебные контейнеры, исполняется
 		// ОДНОВРЕМЕННО со службой, а не раньше неё.
 		for _, c := range serviceItems {
-			if _, ok := namesMigrator(c); ok {
+			if _, ok := schemaMigratorPath(c); ok {
 				findings = append(findings, finding{
 					service: service,
 					where:   fmt.Sprintf("%s:%d", tmplPath, c.line),
@@ -513,7 +553,7 @@ func auditSchemaMechanism(selfChartDir string, roots ...string) ([]chartAudit, [
 		var migrator *containerDecl
 		var migratorPath string
 		for i := range initItems {
-			if p, ok := namesMigrator(initItems[i]); ok {
+			if p, ok := schemaMigratorPath(initItems[i]); ok {
 				migrator = &initItems[i]
 				migratorPath = p
 				break
@@ -523,9 +563,8 @@ func auditSchemaMechanism(selfChartDir string, roots ...string) ([]chartAudit, [
 			findings = append(findings, finding{
 				service: service,
 				where:   fmt.Sprintf("%s:%d", tmplPath, initLine),
-				what: "ни один init-контейнер не зовёт накатчик (абсолютный путь, чьё имя " +
-					"оканчивается на `migrator`) — механизма создания схемы нет " +
-					"(упоминание в комментарии механизмом не является)",
+				what: "ни один init-контейнер не зовёт накатчик с подкомандой `up` " +
+					"(ожидается абсолютный путь, оканчивающийся на `migrator`) — механизма создания схемы нет",
 			})
 			continue
 		}

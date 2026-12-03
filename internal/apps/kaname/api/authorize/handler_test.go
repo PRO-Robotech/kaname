@@ -17,6 +17,7 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 )
 
 // stubVerdict — дублёр ИСТОЧНИКА ВЕРДИКТА (`service.Authorizer`) для проб транспорта.
@@ -49,7 +50,7 @@ func (s *stubVerdict) CheckWithContext(_ context.Context, _, relation, _ string,
 }
 
 func (s *stubVerdict) ListSubjects(_ context.Context, _, _, _ string, _ int, _ string) ([]string, string, error) {
-	return []string{"user:a", "user:b"}, "", nil
+	return []string{"user:a", "group:b", "user:b"}, "next", nil
 }
 
 func (s *stubVerdict) Sources(_ context.Context, _, _, _ string) ([]string, error) {
@@ -174,23 +175,20 @@ func TestHandler_BatchCheck_ForwardsRequiredRelation(t *testing.T) {
 }
 
 func TestHandler_ListSubjects_Filter(t *testing.T) {
-	h := newHandler(true)
+	h := newHandlerWithAuthorizer(&stubVerdict{check: true})
 	resp, err := h.ListSubjects(moduleCertCtx(), &iamv1.ListSubjectsRequest{
-		Resource: &iamv1.ResourceRef{Type: "x", Id: "1"},
-		Action:   "x.x.list",
-		// All subjects start with "user:" — explicit filter for "user" still returns both.
+		Resource:          &iamv1.ResourceRef{Type: "account", Id: "acc_1"},
+		Action:            "iam.account.get",
 		SubjectTypeFilter: "user",
 	})
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	if len(resp.Subjects) != 2 {
-		t.Errorf("expected 2 subjects; got %d (%v)", len(resp.Subjects), resp.Subjects)
+	if len(resp.Subjects) != 2 || resp.Subjects[0] != "user:a" || resp.Subjects[1] != "user:b" {
+		t.Errorf("filtered subjects = %v; want user:a then user:b", resp.Subjects)
 	}
-	for _, s := range resp.Subjects {
-		if !strings.HasPrefix(s, "user:") {
-			t.Errorf("filter dropped non-user; got %q", s)
-		}
+	if resp.GetNextPageToken() != "next" {
+		t.Errorf("filter lost continuation token: %q", resp.GetNextPageToken())
 	}
 }
 
@@ -223,6 +221,7 @@ func (e *errVerdict) Sources(context.Context, string, string, string) ([]string,
 func newHandlerWithAuthorizer(a service.Authorizer) *Handler {
 	svc := service.NewAuthorizeService(service.AuthorizeServiceConfig{
 		Relations: a,
+		Catalog:   catalogfixture.Source(),
 	})
 	return NewHandler(svc, NewWhoAmIUseCase(nil, nil)).WithModuleRoster(testModuleRoster())
 }
@@ -239,7 +238,7 @@ func TestHandler_Authorize_RedactsBackendError(t *testing.T) {
 	}{
 		{"ListSubjects", func() error {
 			_, err := h.ListSubjects(moduleCertCtx(), &iamv1.ListSubjectsRequest{
-				Resource: &iamv1.ResourceRef{Type: "x", Id: "1"}, Action: "x.x.list",
+				Resource: &iamv1.ResourceRef{Type: "account", Id: "acc_1"}, Action: "iam.account.get",
 			})
 			return err
 		}},

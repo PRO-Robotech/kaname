@@ -371,11 +371,508 @@ def test_address_own_front_refuses_a_readdress_without_a_reason():
         raise AssertionError("пустая причина принята — отказ «адреса нет» не назвал бы, что потеряно")
 
 
+_ESC_FIXTURE_GRANTS = {
+    "IAM-ESC-E1": ["grant-escHold", "grant-escTwinHold"],
+    "IAM-ESC-E2": ["grant-escHold", "grant-escTwinHold", "grant-escSaHold",
+                   "grant-escSaTwinHold", "grant-restored-escSaHold"],
+    "IAM-ESC-E3": ["grant-escHold", "grant-escEditHold"],
+    "IAM-ESC-E4": ["grant-escHold", "grant-escEditHold"],
+}
+
+
+def test_system_class_binding_create_retries_only_pre_operation_serialization_abort():
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-system-class-subjects.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    case = next(c for c in module.CASES if c.id == "SC06-SECOND-ACTIVE-ALREADY-EXISTS")
+    first = case.steps[0]
+    negative = next(step for c in module.CASES for step in c.steps if step.name == "sc19-project")
+    esc = gen.load_cases_module(gen.CASES_DIR / "iam-role-rights-stay-named.py", gen._INJECTED,
+                                before=gen._reset_step_name_counters)
+    for esc_case in esc.CASES:
+        grants = [step for step in esc_case.steps if step.method == "POST"
+                  and step.path == "/iam/v1/accessBindings" and step.name.startswith("grant-")]
+        assert [grant.name for grant in grants] == _ESC_FIXTURE_GRANTS[esc_case.id]
+        for grant in grants:
+            script = "\n".join(grant.test_script)
+            assert "[409].includes(pm.response.code)" in script
+            assert "j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined" in script
+            assert "_p200c < 1 && !pm.environment.get(" in script
+        for step in esc_case.steps:
+            if step.name in ("delete-holder-cannot-grant", "rules-refusal", "grant-authority-refusal"):
+                assert "_p200retryCode" not in "\n".join(step.test_script)
+    twins = [step for case in esc.CASES if case.id in ("IAM-ESC-E2", "IAM-ESC-E3")
+             for step in case.steps if step.name in ("grant-escSaTwinHold", "grant-escEditHold")
+             or (case.id == "IAM-ESC-E2" and step.name == "grant-escHold")]
+    assert [step.name for step in twins] == ["grant-escHold", "grant-escSaTwinHold", "grant-escEditHold"]
+    script = {step.name: [step.pre_script, step.test_script] for step in (first, negative, *twins)}
+    driver = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const aborted = {code: 10, message: 'conflicting concurrent change, retry the request'};
+const rawAborts = ['full policy population changed', 'policy source footprint changed'].map(
+  reason => ({code: 10, message: 'binding decision retry exhausted: aborted\nERROR: ' + reason + ' (SQLSTATE 40001)'}));
+const env = new Map([['ownRestBaseUrl', 'https://own.invalid']]);
+function send(code, body, requestName = 'sc06-first') {
+  let time = 0;
+  const result = {retry: false, asserted: []};
+  const pm = {
+    info: {requestName},
+    environment: {get: k => env.get(k), set: (k, v) => env.set(k, v), unset: k => env.delete(k)},
+    variables: {replaceIn: value => value},
+    request: {},
+    response: {code, text: () => body, json: () => JSON.parse(body)},
+    execution: {setNextRequest(name) {assert.equal(name, requestName); result.retry = true;}},
+    test(name, fn) {try {fn(); result.asserted.push(true);} catch {result.asserted.push(false);}},
+    expect: actual => ({to: {
+      eql: wanted => assert.equal(actual, wanted),
+      include: wanted => assert(actual.includes(wanted)),
+      not: {get exist() {assert.equal(actual, undefined);}},
+    }}),
+  };
+  for (const script of scripts[requestName])
+    vm.runInNewContext(`(function(){\n${script.join('\n')}\n})()`, {pm, Date: {now: () => time += 500}});
+  return result;
+}
+const sendAbort = () => send(409, JSON.stringify(aborted));
+assert.deepEqual(sendAbort(), {retry: true, asserted: []});
+assert.deepEqual(send(200, '{"id":"iop123"}'), {retry: false, asserted: [true]});
+assert.equal(env.get('sc06AcbIdOpId'), 'iop123');
+assert.equal(sendAbort().retry, true);
+assert.equal(sendAbort().retry, true);
+assert.deepEqual(sendAbort(), {retry: false, asserted: [false]});
+assert.equal(env.has('sc06AcbIdOpId'), false);
+for (const [status, body] of [
+  [409, '{"code":6,"message":"already exists"}'],
+  [409, '{"code":10,"message":"another abort"}'],
+  [409, JSON.stringify({...aborted, id: 'iop123'})],
+  [409, JSON.stringify({...aborted, done: false})],
+  [409, JSON.stringify({...aborted, response: null})],
+  [409, JSON.stringify({...aborted, message: 'conflicting concurrent change, the operation was not applied; submit a new request'})],
+  ...rawAborts.map(body => [409, JSON.stringify(body)]),
+  [409, 'non-json response'],
+  [403, JSON.stringify(aborted)],
+]) assert.deepEqual(send(status, body), {retry: false, asserted: [false]});
+assert.deepEqual(send(409, JSON.stringify(aborted), 'sc19-project'), {retry: true, asserted: []});
+const refusal = {
+  code: 3,
+  message: 'Illegal argument target: a grant to system class authenticated outside the cluster names its objects (allInScope is not accepted)',
+  details: [{fieldViolations: [{field: 'target'}]}],
+};
+assert.deepEqual(send(400, JSON.stringify(refusal), 'sc19-project'),
+  {retry: false, asserted: [true, true, true, true, true]});
+for (const twin of ['grant-escHold', 'grant-escSaTwinHold', 'grant-escEditHold']) {
+  assert.deepEqual(send(409, JSON.stringify(aborted), twin), {retry: true, asserted: []});
+  assert.deepEqual(send(200, '{"id":"ioptwin"}', twin), {retry: false, asserted: [true]});
+  assert.equal(env.get(twin.slice('grant-'.length) + 'OpId'), 'ioptwin');
+  assert.deepEqual(send(409, JSON.stringify({...aborted, id: 'iopprior'}), twin), {retry: false, asserted: [false]});
+  assert.deepEqual(send(409, JSON.stringify({...aborted, done: true}), twin), {retry: false, asserted: [false]});
+  assert.deepEqual(send(409, JSON.stringify({...aborted, response: {}}), twin), {retry: false, asserted: [false]});
+  for (const raw of rawAborts)
+    assert.deepEqual(send(409, JSON.stringify(raw), twin), {retry: false, asserted: [false]});
+  assert.deepEqual(send(403, '{"code":7,"message":"permission denied"}', twin), {retry: false, asserted: [false]});
+}
+"""
+    proc = subprocess.run(["node", "-e", driver], input=json.dumps(script),
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_self_token_issue_retries_only_the_documented_terminal_refusal():
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-user.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    case = next(c for c in module.CASES if c.id == "IAM-USR-TOK-ACTAS-POS-SELF")
+    items = _items(case)
+    issue, poll = items["self-issues-own-token"], items["assert-op-success"]
+    revoke = items["self-revokes-own-token"]
+    assert "{{actAsSelfTokenId}}" in gen._url_raw(revoke)
+    assert "jwtHumanCeremonyStepUp" in _script(poll, "prerequest")
+    scripts = {"issue": _script(issue, "test"), "poll": _script(poll, "test"),
+               "issueName": issue["name"], "pollName": poll["name"], "cap": gen.POLL_CAP}
+    driver = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const env = new Map();
+const serializationRefusal = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
+const rejected = {id: 'iopfirst', done: true, error: serializationRefusal, metadata: {keyId: 'uocfirst'}};
+const success = {id: 'iopsecond', done: true, response: {}, metadata: {keyId: 'uocsecond'}};
+const revocationKey = 'actAsSelfTokenId';
+function send(step, body, code) {
+  let time = 0;
+  const result = {next: null, asserted: []};
+  const pm = {
+    info: {requestName: scripts[step + 'Name']},
+    environment: {get: k => env.get(k), set: (k, v) => env.set(k, v), unset: k => env.delete(k)},
+    response: {code, text: () => JSON.stringify(body), json: () => body},
+    execution: {setNextRequest(name) {result.next = name;}},
+    test(name, fn) {try {fn(); result.asserted.push(true);} catch {result.asserted.push(false);}},
+    expect: actual => ({to: {
+      equal: wanted => assert.equal(actual, wanted),
+      eql: wanted => assert.equal(actual, wanted),
+      match: regex => assert.match(actual, regex),
+      be: {a: type => assert.equal(typeof actual, type)},
+    }}),
+  };
+  vm.runInNewContext(`(function(){\n${scripts[step]}\n})()`, {pm, Date: {now: () => time += 500}});
+  return result;
+}
+function issue(id, keyId) {
+  return send('issue', {id, done: false, metadata: {keyId}}, 200);
+}
+assert.deepEqual(issue(rejected.id, 'uocfirst').asserted, [true, true, true]);
+assert.deepEqual(send('poll', {...rejected, done: false}, 200), {next: scripts.pollName, asserted: []});
+assert.deepEqual(send('poll', rejected, 200), {next: scripts.issueName, asserted: []});
+assert.equal(env.has(revocationKey), false);
+assert.equal(env.get('_opOkCount'), '1');
+assert.deepEqual(issue(success.id, 'uocsecond').asserted, [true, true, true]);
+assert.deepEqual(send('poll', success, 200), {next: null, asserted: [true, true, true]});
+assert.equal(env.get(revocationKey), 'uocsecond');
+for (const [body, code] of [
+  [{...rejected, id: 'iopwrong'}, 200],
+  [{...rejected, error: {code: 7, message: 'permission denied'}}, 200],
+  [{...rejected, error: {...serializationRefusal, message: 'Authority changed, retry'}}, 200],
+  [{...rejected, response: {}}, 200],
+  [rejected, 409],
+  [rejected, undefined],
+]) {
+  env.clear();
+  issue(rejected.id, 'uocfirst');
+  const final = send('poll', body, code);
+  assert.equal(final.next, null);
+  assert(final.asserted.includes(false));
+  assert.equal(env.has(revocationKey), false);
+}
+env.clear();
+issue(rejected.id, 'uocfirst');
+assert.deepEqual(send('issue', rejected, 409), {next: null, asserted: [true, false]});
+assert.equal(env.has('actAsSelfIssueOpId'), false);
+env.clear();
+issue(rejected.id, 'uocfirst');
+assert.equal(send('poll', rejected, 200).next, scripts.issueName);
+issue(success.id, 'uocsecond');
+assert.deepEqual(send('poll', {...rejected, id: success.id}, 200), {next: null, asserted: [true, false]});
+env.clear();
+issue(rejected.id, 'uocfirst');
+assert.equal(send('poll', rejected, 200).next, scripts.issueName);
+issue(rejected.id, 'uocsecond');
+assert.deepEqual(send('poll', {...success, id: rejected.id}, 200), {next: null, asserted: [false]});
+env.clear();
+issue(rejected.id, 'uocfirst');
+env.set('_opOkStarted', scripts.pollName);
+env.set('_opOkCount', String(scripts.cap));
+assert.deepEqual(send('poll', rejected, 200), {next: null, asserted: [true, false]});
+"""
+    proc = subprocess.run(["node", "-e", driver], input=json.dumps(scripts),
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
+
+
 # ESC: пропущенная мутация не должна подтверждать чужую завершённую операцию.
 def _esc_fixture():
     return gen.load_cases_module(
         gen.CASES_DIR / "iam-role-rights-stay-named.py", gen._INJECTED,
         before=gen._reset_step_name_counters)
+
+
+def test_esc_fixture_setups_retry_the_terminal_rollback():
+    fixture = _esc_fixture()
+    expected = [("IAM-ESC-E1", "create-escRole"), ("IAM-ESC-E1", "create-escBoth"),
+                ("IAM-ESC-E1", "create-escGroup"), ("IAM-ESC-E1", "create-escEmptyGroup"),
+                ("IAM-ESC-E1", "create-escSa"), ("IAM-ESC-E1", "create-escGrantRole"),
+                ("IAM-ESC-E1", "create-escDelete"),
+                ("IAM-ESC-E1", "create-escWildcard"),
+                ("IAM-ESC-E1", "create-escRegistryDelete"),
+                ("IAM-ESC-E1", "create-escMutationTarget"),
+                ("IAM-ESC-E1", "create-escSaDelete"), ("IAM-ESC-E1", "create-escSaBoth"),
+                ("IAM-ESC-E1", "create-escMemberA"), ("IAM-ESC-E1", "create-escMemberB"),
+                ("IAM-ESC-E1", "create-escGroupRole"),
+                ("IAM-ESC-E3", "description-control-rya2")]
+    cleanups = {
+        "IAM-ESC-E1": ["delete-escHold", "delete-escGranted", "delete-escTwinHold", "delete-escWildcard",
+                       "delete-escDelete", "delete-escGrantRole", "delete-escSa"],
+        "IAM-ESC-E2": ["delete-escHold", "delete-escTwinHold", "delete-escBoth", "delete-escRegistryDelete",
+                       "delete-escSaHold", "delete-escSaTwinHold", "delete-restored-escSaHold",
+                       "delete-escSaBoth", "delete-escSaDelete"],
+        "IAM-ESC-E3": ["delete-escEditHold", "delete-escHold", "delete-escRole"],
+        "IAM-ESC-E4": ["delete-escEditHold", "delete-escHold", "delete-escGroup", "delete-escEmptyGroup",
+                       "delete-escGroupRole", "delete-escMemberA"],
+    }
+    role_inputs = {
+        ("IAM-ESC-E1", "create-escRole"): ("registry", "registries", ["get"]),
+        ("IAM-ESC-E1", "create-escBoth"): ("registry", "registries", ["update", "delete"]),
+        ("IAM-ESC-E1", "create-escGrantRole"): ("registry", "registries", ["get"]),
+        ("IAM-ESC-E1", "create-escDelete"): ("iam", "project", ["delete"]),
+        ("IAM-ESC-E1", "create-escWildcard"): ("iam", "project", ["*"]),
+        ("IAM-ESC-E1", "create-escRegistryDelete"): ("registry", "registries", ["delete"]),
+        ("IAM-ESC-E1", "create-escSaDelete"): ("iam", "serviceAccount", ["delete"]),
+        ("IAM-ESC-E1", "create-escSaBoth"): ("iam", "serviceAccount", ["update", "delete"]),
+        ("IAM-ESC-E1", "create-escGroupRole"): ("registry", "registries", ["get"]),
+    }
+    fixtures = {
+        ("IAM-ESC-E1", "create-escSa"): ("escSa", "jwtAccountAdminA", "serviceAccountId"),
+        ("IAM-ESC-E1", "create-escMutationTarget"): ("escMutationTarget", "jwtAccountAdminA", "serviceAccountId"),
+        ("IAM-ESC-E1", "create-escGroup"): ("escGroup", "jwtAccountAdminAStepUp", "groupId"),
+        ("IAM-ESC-E1", "create-escEmptyGroup"): ("escEmptyGroup", "jwtAccountAdminAStepUp", "groupId"),
+        ("IAM-ESC-E1", "create-escMemberA"): ("escMemberA", "jwtAccountAdminA", "serviceAccountId"),
+        ("IAM-ESC-E1", "create-escMemberB"): ("escMemberB", "jwtAccountAdminB", "serviceAccountId"),
+    }
+    fixtures.update({key: (key[1].removeprefix("create-"), "jwtAccountAdminAStepUp", "roleId")
+                     for key in role_inputs})
+    redirects = []
+    for case in fixture.CASES:
+        items = _items(case)
+        grant_names = _ESC_FIXTURE_GRANTS[case.id]
+        cleanup_names = cleanups[case.id]
+        possible_targets = [name for case_id, name in expected if case_id == case.id] + grant_names + cleanup_names
+        order = list(items)
+        for index, item in enumerate(items.values()):
+            script = _script(item, "test")
+            if "the operation was not applied; submit a new request" in script:
+                target = [name for name in possible_targets
+                          if f"setNextRequest({gen.js_str(f'{case.id} :: {name}')})" in script]
+                assert len(target) == 1
+                name = target[0]
+                assert index > 0 and order[index - 1] == name
+                redirect = (case.id, name)
+                if name in grant_names:
+                    resource = name.removeprefix("grant-").removeprefix("restored-")
+                    op_var = resource + "OpId"
+                    retry = gen.js_str(op_var + "Unapplied")
+                    submission = _script(items[name], "test")
+                    assert f"_p200c < 1 && !pm.environment.get({retry})" in submission
+                    assert f"const retired = pm.environment.get({retry});" in script
+                    assert f"/operations/{{{{{op_var}}}}}" in item["request"]["url"]["raw"]
+                elif name in cleanup_names:
+                    submission = items[name]
+                    op_var = name.replace("-", "_") + "OpId"
+                    assert submission["request"]["method"] == "DELETE"
+                    assert "conflicting concurrent change, retry the request" not in _script(submission, "test")
+                    assert f"/operations/{{{{{op_var}}}}}" in item["request"]["url"]["raw"]
+                    assert f"pm.environment.get({gen.js_str(op_var + 'UnappliedPending')})" in _script(submission, "prerequest")
+                else:
+                    redirects.append(redirect)
+                if redirect in fixtures:
+                    resource, auth, id_field = fixtures[redirect]
+                    op_var = resource + "CreateOpId"
+                    assert f"/operations/{{{{{op_var}}}}}" in item["request"]["url"]["raw"]
+                    assert f"pm.environment.get({gen.js_str(auth)})" in _script(item, "prerequest")
+                    create_pre = _script(items[target[0]], "prerequest")
+                    assert f"pm.environment.unset({gen.js_str(resource)})" in create_pre
+                    assert f"j.metadata[{gen.js_str(id_field)}]" in script
+                    assert "j.response.id === committedId" in script
+                    if redirect in role_inputs:
+                        assert f"pm.environment.get({gen.js_str(auth)})" in create_pre
+                        assert "const prefix = 'rol';" in script
+                        request = items[target[0]]["request"]
+                        assert request["method"] == "POST" and request["url"]["raw"].endswith("/iam/v1/roles")
+                        module, kind, verbs = role_inputs[redirect]
+                        assert json.loads(request["body"]["raw"]) == {
+                            "name": resource.lower() + "_{{runId}}",
+                            "definitionTier": {"tierType": "iam.account", "tierId": "{{accountAId}}"},
+                            "rules": [{"module": module, "resources": [kind], "verbs": verbs}],
+                        }
+                if redirect == ("IAM-ESC-E3", "description-control-rya2"):
+                    submission = _script(items[target[0]], "test")
+                    assert "[403,404].includes(pm.response.code) && _arc < 15" in submission
+                    assert "/operations/{{description_controlOpId}}" in item["request"]["url"]["raw"]
+        for boundary in (grant_names, cleanup_names):
+            assert [name for item in items.values() for name in boundary
+                    if f"setNextRequest({gen.js_str(f'{case.id} :: {name}')})" in _script(item, "test")] == boundary
+    assert redirects == expected
+    case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E1")
+    first_writes = [item["name"] for item in _items(case).values() if item["request"]["method"] != "GET"]
+    preparation = [f"{case_id} :: {step}" for case_id, step in expected if case_id == "IAM-ESC-E1"]
+    assert first_writes[:len(preparation) + 1] == [*preparation, "IAM-ESC-E1 :: grant-escHold"]
+    cases = {case.id: _items(case) for case in fixture.CASES}
+    assert [case_id for case_id, items in cases.items() if "create-escBoth" in items] == ["IAM-ESC-E1"]
+    twin = cases["IAM-ESC-E2"]
+    assert json.loads(twin["grant-escTwinHold"]["request"]["body"]["raw"])["roleId"] == "{{escBoth}}"
+    assert twin["delete-escBoth"]["request"]["url"]["raw"].endswith("/iam/v1/roles/{{escBoth}}")
+    assert "[403,404].includes(pm.response.code) && _arc < 15" in _script(twin["delete-escBoth"], "test")
+    for case_id, names in fixture.prepared_targets.items():
+        for name in names:
+            assert "[403,404].includes(pm.response.code) && _arc < 15" in _script(cases[case_id][name], "test")
+    assert twin["grant-restored-escSaHold"]["request"] == twin["grant-escSaHold"]["request"]
+    assert twin["delete-restored-escSaHold"]["request"] == twin["delete-escSaHold"]["request"]
+    case = next(case for case in fixture.CASES if case.id == "IAM-ESC-E3")
+    refusal = _script(_items(case)["rules-refusal"], "test")
+    assert "status 403" in refusal and "refusal bytes equal same-method door refusal" in refusal
+
+
+def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
+    observed = [
+        ("iam-system-class-subjects", "SC08-CLASS-NOT-GROUP-MEMBER", "sc08-group", "sc08GrpOpId"),
+        ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "create-e30-group", "e30GrpOpId"),
+        ("iam-access-binding-redesign", "IAM-ACB-RD-REVOKE-SOFT-OK", "revoke-soft", "rdSoftRevokeOpId"),
+        ("iam-membership-read", "IAM-ID2-INVITED-PENDING-OK", "invite-fresh-person", "mbrInvOp"),
+    ]
+    for collection, case_id, name, op_var in observed:
+        module = gen.load_cases_module(gen.CASES_DIR / f"{collection}.py", gen._INJECTED,
+                                       before=gen._reset_step_name_counters)
+        guard = f"pm.environment.get({gen.js_str(op_var)})"
+        matching = [(case.id, _script(item, "test")) for case in module.CASES
+                    for item in _items(case).values() if item["request"]["method"] == "GET"
+                    and guard in _script(item, "test")
+                    and "the operation was not applied; submit a new request" in _script(item, "test")]
+        assert len(matching) == 1 and matching[0][0] == case_id
+        case = next(case for case in module.CASES if case.id == case_id)
+        steps = [item for bare, item in _items(case).items() if bare == name or bare.startswith(f"{name}-rya")]
+        assert len(steps) == 1 and steps[0]["request"]["method"] == "POST"
+        assert f"setNextRequest({gen.js_str(steps[0]['name'])})" in matching[0][1]
+
+
+def test_visibility_role_fixtures_finish_before_the_parity_bindings():
+    fixture = gen.load_cases_module(gen.CASES_DIR / "rbac-visibility-set.py", gen._INJECTED,
+                                    before=gen._reset_step_name_counters)
+    for kind, prefix in (("GRP", "setGrp"), ("SVA", "setSva")):
+        case = next(case for case in fixture.CASES if case.id == f"IAM-SET-{kind}-LIST-READ-PARITY")
+        items = _items(case)
+        order = list(items)
+        for arm in ("Vl", "Vc"):
+            role = f"{prefix}{arm}Role"
+            create, poll = items[f"create-{role}"], items[f"poll-{role}Op"]
+            assert order.index(f"create-{role}") < order.index(f"poll-{role}Op") < order.index("grant-bylabel")
+            assert "_provisionalIds" not in _script(create, "test")
+            assert f"setNextRequest({gen.js_str(create['name'])})" in _script(poll, "test")
+            assert "j.response.id === id" in _script(poll, "test")
+
+
+def test_gdu_positive_bindings_share_one_resubmission_each_and_denials_stay_single():
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    expected = {
+        "gde3-grant", "gde5-bd-grant", "gde5-bd2-grant", "gde5-bp-grant", "gde5-bo-grant",
+        "gdgroupallow-grant-group", "IAM-GDU-OWNER-UPDATE-ALLOWED-grant-E-admin",
+        *(f"IAM-GDU-{name}-B0" for name in (
+            "EXPAND-ROLE-ALLOWED", "EXPAND-TARGET-ALLOWED", "EXPAND-SUBJECT-ALLOWED",
+            "NARROW-ROLE-DENIED", "CROSS-MODULE-TARGET-DENIED", "EMPTY-SUBJECT-DENIED",
+            "OWNER-UPDATE-ALLOWED", "OWNER-UPDATE-ALLOWED-creator-E", "DELEGATE-UPDATE-DENIED",
+            "ANONYMOUS-DENIED", "ACR1-DENIED", "MACHINE-AUTHORITY-DENIED", "REPEAT-UNCHANGED",
+            "REVOKED-UPDATE-DENIED",
+        )),
+        *(f"IAM-GDU-EXPAND-{axis}-ALLOWED-same-grant" for axis in ("ROLE", "TARGET", "SUBJECT")),
+    }
+    expected_denials = {"gde4-grant-admin", "gdgroupdeny-grant-group",
+                        *(f"IAM-GDU-EXPAND-{axis}-ALLOWED-grant-denied" for axis in ("ROLE", "TARGET", "SUBJECT"))}
+    positive, denials, retry_vars = set(), set(), set()
+    for case in module.CASES:
+        items = _items(case)
+        for name, item in items.items():
+            if item["request"]["method"] != "POST" or not gen._url_raw(item).endswith("/iam/v1/accessBindings"):
+                continue
+            submit = _script(item, "test")
+            jump = f"setNextRequest({gen.js_str(item['name'])})"
+            completions = [_script(other, "test") for other in items.values() if jump in _script(other, "test")]
+            if name in expected_denials:
+                denials.add(name)
+                assert "status 403" in submit and "setNextRequest" not in submit and not completions
+                continue
+            assert name in expected and name not in positive
+            positive.add(name)
+            retry_key = name.replace("-", "_") + "OpIdResubmitted"
+            assert retry_key not in retry_vars
+            retry_vars.add(retry_key)
+            retry_var, pending = gen.js_str(retry_key), gen.js_str(retry_key + "Pending")
+            assert f"pm.environment.get({retry_var})" in submit
+            assert f"pm.environment.set({retry_var}, '1')" in submit
+            assert f"pm.environment.unset({pending})" in _script(item, "prerequest")
+            assert "'conflicting concurrent change, retry the request'" in submit
+            assert "j.response === undefined" in submit and "SQLSTATE" not in submit
+            assert len(completions) == 1
+            terminal = completions[0]
+            assert "the operation was not applied; submit a new request" in terminal
+            assert f"const retired = pm.environment.get({retry_var})" in terminal
+            assert f"pm.environment.set({retry_var}, j.id)" in terminal
+            assert f"pm.environment.unset({retry_var})" in terminal
+            assert "j.response.id === bindingId" in terminal
+    assert positive == expected and denials == expected_denials
+    role_case = next(case for case in module.CASES if case.id == "IAM-GDU-EXPAND-ROLE-ALLOWED")
+    assert any("IAM-GDU-EXPAND-ROLE-ALLOWED-Revoke" in _script(item, "test")
+               and "the operation was not applied; submit a new request" in _script(item, "test")
+               for item in _items(role_case).values())
+
+
+def test_group_delegation_twins_create_the_group_before_delegation():
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    twins = {"gdgroupdeny": "IAM-GD-1011-GROUP-CONTAINS-DELEGATE-DENIED",
+             "gdgroupallow": "IAM-GD-1011-GROUP-WITHOUT-DELEGATE-ALLOWED"}
+    for prefix, case_id in twins.items():
+        case = next(case for case in module.CASES if case.id == case_id)
+        items = _items(case)
+        create = f"{prefix}-create-group"
+        poll = f"{prefix}-poll-group"
+        delegation = f"{prefix}-create-delegation"
+        assert list(items)[:3] == [create, poll, delegation]
+        assert "group fixture committed" in _script(items[delegation], "prerequest")
+        completion = _script(items[poll], "test")
+        assert f"setNextRequest({gen.js_str(items[create]['name'])})" in completion
+        assert "const retired = pm.environment.get(" in completion
+        assert "j.response.id === j.metadata.groupId" in completion
+        assert "j.response.accountId === j.metadata.accountId" in completion
+        if prefix == "gdgroupdeny":
+            denial = _script(items[f"{prefix}-grant-group"], "test")
+            assert "status 403" in denial and "setNextRequest" not in denial
+
+
+def test_gdu_b0_checks_each_field_and_validates_the_projection_timestamp_separately():
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    case = next(case for case in module.CASES if case.id == "IAM-GDU-EXPAND-ROLE-ALLOWED")
+    scripts = {suffix: "\n".join(next(step.test_script for step in case.steps
+                                    if step.name == f"{case.id}-{suffix}"))
+               for suffix in ("B0-save", "PATCH-B0", "B0-after-grant", "B0-still-allowed")}
+    assert "собственный точный effective verdict" in scripts["B0-still-allowed"]
+    driver = r"""
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const env = new Map();
+const binding = {id: 'acbB0', status: 'ACTIVE', expiresAt: null, revokedAt: null,
+  roleId: 'rol1', delegationId: 'gdl1', deletionProtection: true,
+  target: {resources: {resources: [{type: 'registry.registries', id: 'reg1'}]}},
+  materializedAt: null};
+function call(step, payload, raw = JSON.stringify(payload)) {
+  const checks = [];
+  const pm = {
+    response: {code: 200, json: () => JSON.parse(raw), text: () => raw},
+    environment: {get: k => env.get(k), set: (k, val) => env.set(k, val)},
+    test(name, fn) {try {fn(); checks.push(true);} catch {checks.push(false);}},
+    expect(actual) {
+      const eql = expected => assert.deepEqual(JSON.parse(JSON.stringify(actual)),
+                                               JSON.parse(JSON.stringify(expected)));
+      return {to: {eql, deep: {eql}}};
+    }
+  };
+  vm.runInNewContext(scripts[step], {pm});
+  return checks;
+}
+const before = '\n' + JSON.stringify(binding, null, 2);
+assert.deepEqual(call('B0-save', binding, before), [true, true]);
+assert.equal(env.get('gduB0Before'), before);
+const converged = {...binding, materializedAt: '2026-12-02T04:48:38Z'};
+assert.deepEqual(call('PATCH-B0', converged), [true, true, true]);
+assert.deepEqual(call('B0-after-grant', {...converged, materializedAt: '2026-12-02T04:48:39.123456Z'}),
+  [true, true, true]);
+assert.deepEqual(call('B0-after-grant', {...converged, materializedAt: 'not a timestamp'}),
+  [true, false, true]);
+assert.deepEqual(call('B0-after-grant', {...converged, materializedAt: '2026-02-31T12:00:00Z'}),
+  [true, false, true]);
+for (const changed of [{target: {allInScope: {}}}, {status: 'REVOKED'},
+                       {expiresAt: '2026-12-03T00:00:00Z'}, {delegationId: 'gdl2'}]) {
+  assert.deepEqual(call('PATCH-B0', {...converged, ...changed}), [true, true, false]);
+}
+"""
+    proc = subprocess.run(["node", "-e", driver], input=json.dumps(scripts),
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_esc_fixture_nine_role_names_obey_the_custom_role_contract():
@@ -384,8 +881,7 @@ def test_esc_fixture_nine_role_names_obey_the_custom_role_contract():
     fixture = _esc_fixture()
     names = [step.body["name"] for case in fixture.CASES for step in case.steps
              if step.method == "POST" and step.path == "/iam/v1/roles"]
-    # E1 создаёт три роли, E2 — четыре, E3 и E4 — по одной.
-    assert len(names) == 9
+    assert len(names) == len(set(names)) == 9
     for name in names:
         assert re.fullmatch(r"[a-z][a-z0-9_]{0,40}",
                             name.replace("{{runId}}", "r0123456789")), name
@@ -396,7 +892,7 @@ def _esc_fixture_flow(steps, missing):
 
     case = gen.Case(id="T-ESC-FIXTURE", title="t", classes=["SEC"],
                     priority="P0", steps=steps)
-    payload = {"items": list(_items(case).values()), "missing": missing}
+    payload = {"items": list(_items(case).values()), "missing": missing, "operation": steps[-1].op_var}
     driver = r"""
 const assert = require('assert');
 const vm = require('vm');
@@ -404,6 +900,7 @@ const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const env = new Map([['opId', 'previous-owner-op'],
   ['jwtAccountAdminAStepUp', 'owner-token'], ['jwtHumanEscStepUp', 'human-token'],
   ['ownRestBaseUrl', 'https://own.invalid'], ['baseUrl', 'https://own.invalid']]);
+env.set(input.operation, 'previous-owner-op');
 if (!input.missing) env.set('escRole', 'current-role');
 const requests = [], failures = [], passed = [];
 const replace = text => text.replace(/\{\{(\w+)\}\}/g,
@@ -436,8 +933,8 @@ for (const item of input.items) {
   run('prerequest');
   if (!skipped) {requests.push(replace(pm.request.url.toString())); run('test');}
 }
-process.stdout.write(JSON.stringify({requests, failures, passed,
-  opId: env.get('opId') || null, captured: env.get('escCaptured') || null}));
+process.stdout.write(JSON.stringify({requests, failures, passed, opId: env.get(input.operation) || null,
+  legacyOpId: env.get('opId') || null, captured: env.get('escCaptured') || null}));
 """
     proc = subprocess.run(["node", "-e", driver], input=json.dumps(payload),
                           capture_output=True, text=True, timeout=15)
@@ -445,14 +942,14 @@ process.stdout.write(JSON.stringify({requests, failures, passed,
     return json.loads(proc.stdout)
 
 
-def _esc_missing_resource_failure_reasons():
-    # Мутация отмечает отсутствующий ресурс; оба читателя отмечают пустую операцию.
+def _esc_missing_resource_failure_reasons(operation="opId", readers=2):
+    # Мутация называет отсутствующий ресурс, читатели — пустую операцию.
     missing_resource = "предусловие: {{escRole}} не было захвачено — запрос не отправлен"
     missing_operation = [
-        "operation id opId was captured (the mutation returned an Operation)",
-        "предусловие: {{opId}} не было захвачено — запрос не отправлен",
+        f"operation id {operation} was captured (the mutation returned an Operation)",
+        f"предусловие: {{{{{operation}}}}} не было захвачено — запрос не отправлен",
     ]
-    return [missing_resource, *missing_operation, *missing_operation]
+    return [missing_resource, *(missing_operation * readers)]
 
 
 def test_esc_fixture_skipped_human_mutation_does_not_poll_the_owner_operation():
@@ -472,7 +969,8 @@ def test_esc_fixture_skipped_owner_cleanup_cannot_confirm_a_previous_success():
         "/iam/v1/roles", "escRole"), missing=True)
     assert result["requests"] == []
     assert result["opId"] is None
-    assert result["failures"] == _esc_missing_resource_failure_reasons(), result
+    assert result["legacyOpId"] == "previous-owner-op"
+    assert result["failures"] == _esc_missing_resource_failure_reasons("delete_escRoleOpId", readers=1), result
     assert result["passed"] == []
 
 

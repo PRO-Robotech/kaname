@@ -462,7 +462,8 @@ func (r *HumanSessionRepo) SweepAgedFailures(ctx context.Context, grace time.Dur
 
 // humanSessionWriter — одна транзакция записи.
 type humanSessionWriter struct {
-	tx pgx.Tx
+	tx       pgx.Tx
+	personal *personalBootstrapAttempt
 	// person — личность, строку которой транзакция держит; пусто — никакую.
 	// Одна транзакция держит строку не более чем одной личности: порядка между
 	// личностями не задаёт никто.

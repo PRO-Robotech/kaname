@@ -7,20 +7,29 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
 )
 
 type lifecycleFactoryProbe struct {
+	actor  domain.Subject
 	writer Writer
 	err    error
 	kinds  []kaname.GroupMutation
 	groups []domain.Group
 }
 
-func (p *lifecycleFactoryProbe) GroupLifecycleWriter(_ context.Context, k kaname.GroupMutation, g domain.Group) (kaname.Writer, error) {
+func (p *lifecycleFactoryProbe) GroupLifecycleWriter(ctx context.Context, k kaname.GroupMutation, g domain.Group) (kaname.Writer, error) {
+	p.actor = grantpolicy.Actor(ctx)
 	p.kinds = append(p.kinds, k)
 	p.groups = append(p.groups, g)
 	return p.writer, p.err
@@ -103,4 +112,62 @@ func (p *lifecycleFactoryProbe) ExecutePreparedWrite(ctx context.Context, open f
 		return err
 	}
 	return w.Commit(ctx)
+}
+
+func TestCreateGroupCarriesTypedIssuerIntoWorker(t *testing.T) {
+	for name, ctx := range nonOwnerCtxs() {
+		t.Run(name, func(t *testing.T) {
+			ops := newFakeGrpOps()
+			factory := &lifecycleFactoryProbe{writer: &lifecycleWriterProbe{}}
+			uc := NewCreateGroupUseCase(newFakeGrpRepo(), ops).WithLifecycleWriter(factory)
+			op, err := uc.Execute(ctx, domain.Group{AccountID: metaAcc, Name: "group-with-issuer"})
+			require.NoError(t, err)
+			var done *operations.Operation
+			require.Eventually(t, func() bool {
+				done, _ = ops.Get(ctx, op.ID)
+				return done != nil && done.Done
+			}, 2*time.Second, time.Millisecond)
+			require.Nil(t, done.Error)
+			require.Equal(t, grantpolicy.Actor(ctx), factory.actor)
+		})
+	}
+}
+
+type groupCreateCapture struct {
+	snapshot *authzsnapshot.Snapshot
+	group    domain.Group
+	actor    domain.Subject
+}
+
+func (p *groupCreateCapture) CreateGroup(ctx context.Context, g domain.Group, actor domain.Subject) (domain.Group, error) {
+	p.snapshot, _ = authzsnapshot.FromContext(ctx)
+	p.group, p.actor = g, actor
+	return g, nil
+}
+
+func TestFullGroupCreateWorkerRetainsCallerAndPublication(t *testing.T) {
+	for name, actorCtx := range nonOwnerCtxs() {
+		t.Run(name, func(t *testing.T) {
+			snap := &authzsnapshot.Snapshot{Revision: 8, Digest: "group-revision-8", ConfirmedAt: time.Now(), Plans: &authzmodel.Plans{}, Facts: &catalog.Facts{}}
+			ctx, err := authzsnapshot.WithContext(actorCtx, snap)
+			require.NoError(t, err)
+			ops := newFakeGrpOps()
+			captured := new(groupCreateCapture)
+			legacy, old := newFakeMemberRepo()
+			uc := NewCreateGroupUseCase(legacy, ops).WithGroupCreationWriter(captured)
+			op, err := uc.Execute(ctx, domain.Group{AccountID: metaAcc})
+			require.NoError(t, err)
+			var done *operations.Operation
+			require.Eventually(t, func() bool { done, _ = ops.Get(ctx, op.ID); return done != nil && done.Done }, 2*time.Second, time.Millisecond)
+			require.Nil(t, done.Error)
+			m := new(iamv1.CreateGroupMetadata)
+			require.NoError(t, done.Metadata.UnmarshalTo(m))
+			require.Equal(t, m.GetGroupId(), string(captured.group.ID))
+			require.NotEmpty(t, captured.group.Name)
+			require.Equal(t, grantpolicy.Actor(actorCtx), captured.actor)
+			require.Same(t, snap, captured.snapshot)
+			require.Empty(t, old.seq)
+			require.False(t, old.committed)
+		})
+	}
 }

@@ -199,19 +199,31 @@ func ridNativeActiveDelegateDeleteGuard(t *testing.T) {
 }
 func ridNativeCreatorExplicitReplacement(t *testing.T) {
 	ridBothModesWithSettledKeys(t, false, func(t *testing.T, w *ridLifecycleWorld) {
+		phase := "delete-and-old-credential"
+		defer func() {
+			if t.Failed() {
+				t.Logf("RID05_RECOVERY_FAILURE_PHASE phase=%s", phase)
+			}
+		}()
 		public := rid05PublicConsumer(t, w, "recovery")
 		g, body := rid05DeletedWorldObserved(t, w, public)
 		w.oldCredentialRefusedObserved(t, public)
+
+		phase = "same-name-credentials"
 		c2 := rid05NewSameName(t, w)
 		public.sameName(t, w, c2)
 		w.f.ridAdmin(t, c2, true)
 		w.f.ridAuthorityMaterialized(t, c2, true)
 		key := w.f.ridKey(t, c2, w.f.creator.AccountID, "replacement-creator")
 		token := w.f.ridToken(t, key)
+
+		phase = "no-revival"
 		// Имя и даже явные полномочия C2 не могут оживить GD, созданное старым C.
 		w.issuerToken = w.f.ridToken(t, w.issuer)
 		w.denied(t, "/iam/v1/accessBindings", w.issuerToken, body)
 		public.noRevival(t, w, c2)
+
+		phase = "explicit-delegations"
 		old := map[string]*iamv1.GrantDelegation{}
 		for _, account := range w.accounts {
 			for _, gd := range w.delegations(t, account) {
@@ -233,10 +245,13 @@ func ridNativeCreatorExplicitReplacement(t *testing.T) {
 		w.f.publicRead(t, "/iam/v1/accessBindings/"+g.Id, &revokedGrant)
 		require.Equal(t, iamv1.AccessBinding_REVOKED, revokedGrant.Status)
 		require.Equal(t, "REVOCATION_REASON_DELEGATION_REVOKED", revokedGrant.GetRevocationReason().String())
+
+		phase = "reapply-and-read"
 		history := w.snapshot(t)
 		public.beforeReapply(t, w, c2)
 		w.delivery.CredentialFile = key.CredentialFile
-		requireNativeOK(t, w.f.apply(t, w.delivery), len(w.accounts))
+		process := w.f.apply(t, w.delivery)
+		requireNativeOK(t, process, len(w.accounts))
 		w.f.renewOperator(t, w.f.given.ctx)
 		require.Equal(t, history, w.snapshot(t))
 		for _, account := range w.accounts {
@@ -258,9 +273,13 @@ func ridNativeCreatorExplicitReplacement(t *testing.T) {
 				}
 			}
 		}
-		public.recoveryReady(t, w, c2)
+		public.recoveryReady(t, w, c2, process)
+
+		phase = "recovered-act-verify"
 		w.issuerToken = w.f.ridToken(t, w.issuer)
 		public.recoveredGrant(t, w, c2)
+
+		phase = "final-grant"
 		w.grant(t, body)
 	})
 }

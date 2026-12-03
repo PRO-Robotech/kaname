@@ -190,7 +190,7 @@ func TestMRW24_GroupWithoutMembersIsRetiredAndTheJournalGetsNothing(t *testing.T
 	require.Zero(t, memberRows(t, db), "у группы есть членства на базе без доставки — дом не тот")
 	journalBefore, auditBefore := journalRows(t, db), allAuditRows(t, db)
 
-	require.NoError(t, goose.Up(db, "."))
+	require.NoError(t, goose.UpTo(db, ".", quotaReadersGroupVersion))
 
 	require.Zero(t, groupRows(t, db), "группа пережила прямой ход")
 	require.Equal(t, journalBefore, journalRows(t, db), "журнал прав получил строки — снимать кортежи было не с чего")
@@ -231,7 +231,7 @@ func TestMRW16_MembersFromTheApplierAreRetiredWithTheirTuplesAndATrace(t *testin
 		 WHERE object_type = 'group' AND object_id = $1 AND relation = 'member'`, quotaReadersGroupID),
 		"прямых фактов членства не N — проекция не следовала журналу")
 
-	require.NoError(t, goose.Up(db, "."))
+	require.NoError(t, goose.UpTo(db, ".", quotaReadersGroupVersion))
 
 	require.Zero(t, groupRows(t, db), "группа пережила прямой ход")
 	require.Zero(t, memberRows(t, db), "членства пережили прямой ход")
@@ -268,7 +268,7 @@ func TestMRW17_GroupAbsentBeforeTheUpIsACensusNotARefusal(t *testing.T) {
 	require.EqualValues(t, 1, affected)
 	journalBefore, auditBefore := journalRows(t, db), allAuditRows(t, db)
 
-	require.NoError(t, goose.Up(db, "."), "прямой ход на отсутствующей группе отказал")
+	require.NoError(t, goose.UpTo(db, ".", quotaReadersGroupVersion), "прямой ход на отсутствующей группе отказал")
 
 	require.Contains(t, sink.text(), "членств 0 · группа 0", "отсутствие группы не названо словом:\n%s", sink.text())
 	require.Equal(t, journalBefore, journalRows(t, db))

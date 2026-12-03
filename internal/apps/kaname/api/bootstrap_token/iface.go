@@ -36,22 +36,9 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
-// BootstrapStore — the singleton provisioning port for the bootstrap OAuth-client
-// mapping (a service_account_oauth_clients row). LockAndGet serialises concurrent
-// first-callers via a transaction-scoped advisory lock (released on commit/
-// rollback) so the mapping row is written exactly once and the losers read the
-// winner's row instead of colliding on it (IBT-03); UNIQUE(sva_id) on the mapping
-// is the DB backstop.
-//
-// Строка соответствия остаётся и после перевода на свою чеканку: это НАША запись
-// о бутстрап-клиенте — его идентификатор, его открытый ключ и его алгоритм, —
-// а не зеркало чужой регистрации. Ею же резолвится состав утверждений
-// выпускаемого токена.
+// BootstrapStore commits or confirms the fixed bootstrap OAuth-client mapping
+// under the provisioning lock. The verifier is derived from the configured
+// bootstrap private key before entering the store.
 type BootstrapStore interface {
-	// LockAndGet takes the bootstrap provisioning advisory lock within tx, then
-	// returns the existing mapping (found=false when not yet provisioned).
-	LockAndGet(ctx context.Context, tx service.Tx) (c domain.ServiceAccountOAuthClient, found bool, err error)
-	// InsertMapping persists the mapping row within tx (public key only; the
-	// private half is env-held, never stored).
-	InsertMapping(ctx context.Context, tx service.Tx, c domain.ServiceAccountOAuthClient) error
+	EnsureMapping(ctx context.Context, tx service.Tx, c domain.ServiceAccountOAuthClient) error
 }

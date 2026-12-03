@@ -18,7 +18,10 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -65,25 +68,31 @@ func rid03CaptureNewmanSnapshot(t *testing.T, ctx context.Context, f *installati
 func rid03CaptureNewmanSnapshotWithCensus(t *testing.T, ctx context.Context, f *installationNativeWorld, census func(context.Context, pgx.Tx)) (rid03NewmanSnapshot, bool) {
 	t.Helper()
 	require.NoError(t, ctx.Err())
-	s := rid03NewmanSnapshot{Projection: rid09ReadNewmanProjectionContext(t, ctx, f), Raw: map[string][]rid09PrimaryRow{}}
-	view, given := *f, *f.given
-	given.ctx = ctx
-	view.given = &given
-	s.Whole = ridReadWholeDelivery(t, &view)
-	tx, err := f.given.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	s := rid03NewmanSnapshot{Raw: map[string][]rid09PrimaryRow{}}
+	wholeCtx, cancelWhole := context.WithTimeout(ctx, ridWholeDeliverySnapshotBudget)
+	defer cancelWhole()
+	tx, err := f.given.pool.BeginTx(wholeCtx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	require.NoError(t, err)
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = tx.Rollback(cctx)
 	}()
-	var recovery bool
-	require.NoError(t, tx.QueryRow(ctx, "SELECT pg_is_in_recovery()").Scan(&recovery))
-	require.False(t, recovery)
+	// Whole's first PRIMARY statement establishes the shared MVCC snapshot and the
+	// original clock boundary. The fresh projection after commit still detects movement.
+	rawDelivery := map[string][][]byte{}
+	s.Whole = ridReadWholeDeliveryWithRawTx(t, wholeCtx, tx, rawDelivery)
+	require.NoError(t, wholeCtx.Err())
+	cancelWhole()
+	s.Projection = rid09ReadNewmanProjectionTx(t, ctx, tx)
 	var catalogProjection rid09NewmanProjection
 	s.Facts = rid09PrimaryCatalog(t, ctx, tx, &catalogProjection)
-	for table := range s.Whole.Delivery {
-		s.Raw[table] = rid09PrimaryRows(t, ctx, tx, table)
+	for table, rawRows := range rawDelivery {
+		rows := make([]rid09PrimaryRow, 0, len(rawRows))
+		for _, raw := range rawRows {
+			rows = append(rows, rid09DecodePrimaryRow(t, raw))
+		}
+		s.Raw[table] = rows
 	}
 	s.Raw["operations"] = rid09PrimaryRows(t, ctx, tx, "operations")
 	s.BusinessAudit = rid03ReadBusinessAudit(t, ctx, tx)
@@ -102,9 +111,15 @@ func rid03StableNewmanSnapshot(t *testing.T, w *ridLifecycleWorld) rid03NewmanSn
 	t.Helper()
 	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
 	defer cancel()
+	return rid03StableNewmanSnapshotWithin(t, ctx, w)
+}
+
+func rid03StableNewmanSnapshotWithin(t *testing.T, ctx context.Context, w *ridLifecycleWorld) rid03NewmanSnapshot {
+	t.Helper()
 	var previous *rid03NewmanSnapshot
 	for {
 		require.NoError(t, ctx.Err(), "RID03 aggregate primary readiness deadline")
+		ridAwaitNewmanMaterialization(t, ctx, w.f, "RID03 primary baseline")
 		s, composed := rid03CaptureNewmanSnapshot(t, ctx, w.f)
 		materialized := rid03MaterializationReady(s)
 		if composed && materialized && previous != nil && rid03SnapshotEqual(*previous, s) {
@@ -118,7 +133,7 @@ func rid03StableNewmanSnapshot(t *testing.T, w *ridLifecycleWorld) rid03NewmanSn
 		select {
 		case <-ctx.Done():
 			t.Fatal("RID03 primary full ledger/materialization not stable before admission")
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(time.Second):
 		}
 	}
 }
@@ -156,11 +171,7 @@ func rid03RequireReadOnly(t *testing.T, a, b rid03NewmanSnapshot) {
 	require.True(t, rid03SnapshotEqual(a, b), "full public/raw/history/Operation/own-ceilings ledger changed during read-only phase")
 }
 
-func rid03RequirePublicPhaseReadOnly(t *testing.T, f *installationNativeWorld, caseID string, a, b rid03NewmanSnapshot) {
-	t.Helper()
-	if rid03SnapshotEqual(a, b) {
-		return
-	}
+func rid03SnapshotChangedFields(a, b rid03NewmanSnapshot) []string {
 	changed := []string{}
 	for _, field := range []struct {
 		name string
@@ -177,12 +188,20 @@ func rid03RequirePublicPhaseReadOnly(t *testing.T, f *installationNativeWorld, c
 			changed = append(changed, field.name)
 		}
 	}
+	return changed
+}
+
+func rid03RequirePublicPhaseReadOnly(t *testing.T, f *installationNativeWorld, caseID string, a, b rid03NewmanSnapshot) {
+	t.Helper()
+	if rid03SnapshotEqual(a, b) {
+		return
+	}
 	// В публичную сводку уходят только имя штатной фазы и признаки изменений.
 	// В закрытом каталоге сохраняется подробная перепись без значений полей.
 	note, err := json.Marshal(struct {
 		CaseID string   `json:"caseId"`
 		Fields []string `json:"fields"`
-	}{caseID, changed})
+	}{caseID, rid03SnapshotChangedFields(a, b)})
 	require.NoError(t, err)
 	t.Logf("RID03_READ_ONLY_DIFF %s", note)
 	if strings.HasSuffix(caseID, "-VERIFY") {
@@ -227,37 +246,31 @@ func rid03PublicDelegatedGrant(t *testing.T, w *ridLifecycleWorld) {
 	if !rid03PublicEnabled(t, w, "GRANT") {
 		return
 	}
-	u := w.f.ridSA(t, w.f.tenantID, "rid03-newman-grantee")
+	u := w.f.prepareRIDGrantee(t, w.f.tenantID, "rid03-newman-grantee")
 	rid03PublicActionPair(t, w, "GRANT", w.bindingInput("service_account", u, w.pull, "registry.registries", w.object), false)
 }
-func rid03PublicDelegatedAxes(t *testing.T, w *ridLifecycleWorld) {
-	if !rid03PublicEnabled(t, w, "ROLE-DENIED", "ROLE-TWIN", "TARGET-DENIED", "TARGET-TWIN", "SUBJECT-DENIED", "SUBJECT-TWIN") {
+func rid03PublicDelegatedAxis(t *testing.T, w *ridLifecycleWorld, axis string) {
+	t.Helper()
+	if !rid03PublicEnabled(t, w, axis+"-DENIED", axis+"-TWIN") {
 		return
 	}
-	for _, axis := range []string{"ROLE", "TARGET", "SUBJECT"} {
-		u := w.f.ridSA(t, w.f.tenantID, "rid03-newman-"+strings.ToLower(axis))
-		body := w.bindingInput("service_account", u, w.pull, "registry.registries", w.object)
-		switch axis {
-		case "ROLE":
-			body["roleId"] = w.push
-		case "TARGET":
-			body["target"] = w.bindingInput("service_account", u, w.pull, "registry.repositories", w.repository)["target"]
-		case "SUBJECT":
-			body["subjectType"] = "user"
-			body["subjectId"] = w.f.operator.UserID()
-		}
-		rid03PublicActionPair(t, w, axis+"-DENIED", body, true)
-		switch axis {
-		case "ROLE":
-			body["roleId"] = w.pull
-		case "TARGET":
-			body["target"] = w.bindingInput("service_account", u, w.pull, "registry.registries", w.object)["target"]
-		case "SUBJECT":
-			body["subjectType"] = "service_account"
-			body["subjectId"] = u
-		}
-		rid03PublicActionPair(t, w, axis+"-TWIN", body, false)
+	u := w.f.ridSA(t, w.f.tenantID, "rid03-newman-"+strings.ToLower(axis))
+	rid03PublicActionPair(t, w, axis+"-DENIED", rid03OutsideAxisRequest(t, w, axis, u), true)
+	rid03PublicActionPair(t, w, axis+"-TWIN", w.bindingInput("service_account", u, w.pull, "registry.registries", w.object), false)
+}
+
+func rid03OutsideAxisRequest(t *testing.T, w *ridLifecycleWorld, axis, recipient string) map[string]any {
+	t.Helper()
+	switch axis {
+	case "ROLE":
+		return w.bindingInput("service_account", recipient, w.push, "registry.registries", w.object)
+	case "TARGET":
+		return w.bindingInput("service_account", recipient, w.pull, "registry.repositories", w.repository)
+	case "SUBJECT":
+		return w.bindingInput("user", w.f.operator.UserID(), w.pull, "registry.registries", w.object)
 	}
+	t.Fatalf("unknown RID03 delegation axis %q", axis)
+	return nil
 }
 func rid03PublicIssuerCannotDelegate(t *testing.T, w *ridLifecycleWorld, other string) {
 	if !rid03PublicEnabled(t, w, "ISSUER-GD-DENIED", "CREATOR-GD-TWIN") {
@@ -269,25 +282,45 @@ func rid03PublicIssuerCannotDelegate(t *testing.T, w *ridLifecycleWorld, other s
 	rid03PublicActionPair(t, w, "ISSUER-GD-DENIED", body, true)
 	rid03PublicActionPair(t, w, "CREATOR-GD-TWIN", body, false)
 }
+
+const rid03NewmanAnonymousTarget = "rid03-newman-registry"
+
+// Регистрируем отдельную цель Newman до появления нативной анонимной выдачи.
+func rid03PreparePublicAnonymousTarget(t *testing.T, w *ridLifecycleWorld) bool {
+	if os.Getenv("KANAME_RID_NEWMAN") != "1" {
+		return true
+	}
+	conn, err := w.f.wire.ModuleWriter(filepath.Join(w.f.session.Root, "pki"))
+	if !assert.NoError(t, err) {
+		return false
+	}
+	defer conn.Close()
+	module := iamv1.NewInternalIAMServiceClient(conn)
+	object := "registry_registry:" + rid03NewmanAnonymousTarget
+	for _, tuple := range []struct{ subject, relation string }{{"project:" + w.project, "project"}, {"user:" + w.f.operator.UserID(), "owner"}} {
+		_, err = module.RegisterResource(w.f.given.ctx, &iamv1.RegisterResourceRequest{SubjectId: tuple.subject, Relation: tuple.relation, Object: object, ParentProjectId: w.project, ParentAccountId: w.f.tenantID, ParentChain: []string{"project:" + w.project, "account:" + w.f.tenantID}, SourceVersion: timestamppb.Now()})
+		code := status.Code(err)
+		if code != codes.OK {
+			t.Logf("RID03_ANONYMOUS_REGISTRATION relation=%s code=%d", tuple.relation, code)
+		}
+		if !assert.Equal(t, codes.OK, code, "ordinary anonymous fixture registration") {
+			return false
+		}
+		check, e := module.Check(w.f.given.ctx, &iamv1.CheckRequest{SubjectId: tuple.subject, Relation: tuple.relation, Object: object, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY})
+		if !assert.Equal(t, codes.OK, status.Code(e), "read the registered anonymous fixture tuple") ||
+			!assert.True(t, check.GetAllowed(), "registered anonymous fixture tuple must be visible") {
+			return false
+		}
+	}
+	return true
+}
+
 func rid03PublicAnonymousClass(t *testing.T, w *ridLifecycleWorld) {
 	if !rid03PublicEnabled(t, w, "AUTHENTICATED-DENIED", "ANONYMOUS-TWIN") {
 		return
 	}
-	// Штатная отдельная цель избегает столкновения с сохранённым нативным анонимным G.
-	// Оба публичных запроса используют ЭТИХ ЖЕ участника/цель/учётную запись/проект/роль/область.
-	target := "rid03-newman-registry"
-	conn, err := w.f.wire.ModuleWriter(filepath.Join(w.f.session.Root, "pki"))
-	require.NoError(t, err)
-	defer conn.Close()
-	module := iamv1.NewInternalIAMServiceClient(conn)
-	for _, tuple := range []struct{ subject, relation string }{{"project:" + w.project, "project"}, {"user:" + w.f.operator.UserID(), "owner"}} {
-		_, err = module.RegisterResource(w.f.given.ctx, &iamv1.RegisterResourceRequest{SubjectId: tuple.subject, Relation: tuple.relation, Object: "registry_registry:" + target, ParentProjectId: w.project, ParentAccountId: w.f.tenantID, ParentChain: []string{"project:" + w.project, "account:" + w.f.tenantID}, SourceVersion: timestamppb.Now()})
-		require.NoError(t, err)
-		check, e := module.Check(w.f.given.ctx, &iamv1.CheckRequest{SubjectId: tuple.subject, Relation: tuple.relation, Object: "registry_registry:" + target, Consistency: iamv1.CheckRequest_HIGHER_CONSISTENCY})
-		require.NoError(t, e)
-		require.True(t, check.Allowed)
-	}
-	body := w.bindingInput("system_class", "authenticated", w.pull, "registry.registries", target)
+	// Оба запроса используют одну цель и меняют только класс субъекта.
+	body := w.bindingInput("system_class", "authenticated", w.pull, "registry.registries", rid03NewmanAnonymousTarget)
 	rid03PublicActionPair(t, w, "AUTHENTICATED-DENIED", body, true)
 	body["subjectId"] = "anonymous"
 	rid03PublicActionPair(t, w, "ANONYMOUS-TWIN", body, false)
@@ -366,7 +399,21 @@ func rid03RequirePremise(t *testing.T, w *ridLifecycleWorld, s rid03NewmanSnapsh
 		accountCount++
 	}
 	require.Len(t, s.Projection.Accounts, accountCount)
-	expectedSAs := map[string]int{"GRANT": 7, "ROLE-DENIED": 9, "ROLE-TWIN": 9, "TARGET-DENIED": 10, "TARGET-TWIN": 10, "SUBJECT-DENIED": 11, "SUBJECT-TWIN": 11, "ISSUER-GD-DENIED": 7, "CREATOR-GD-TWIN": 7, "AUTHENTICATED-DENIED": 5, "ANONYMOUS-TWIN": 5}
+	// Each delegation-axis world has the stock identities, creator, issuer,
+	// and one recipient each for the native and Newman twins.
+	expectedSAs := map[string]int{
+		"GRANT":                7,
+		"ROLE-DENIED":          7,
+		"ROLE-TWIN":            7,
+		"TARGET-DENIED":        7,
+		"TARGET-TWIN":          7,
+		"SUBJECT-DENIED":       7,
+		"SUBJECT-TWIN":         7,
+		"ISSUER-GD-DENIED":     7,
+		"CREATOR-GD-TWIN":      7,
+		"AUTHENTICATED-DENIED": 5,
+		"ANONYMOUS-TWIN":       5,
+	}
 	require.Contains(t, expectedSAs, scenario)
 	require.Len(t, s.Projection.ServiceAccounts, expectedSAs[scenario])
 	for id := range w.f.baseline.ServiceAccounts {

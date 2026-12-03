@@ -5,14 +5,21 @@ package pg_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"io/fs"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 )
@@ -29,17 +36,104 @@ func authorityAccounts(ids ...string) kaname.AuthorityFencePlan {
 	return p
 }
 
-func authorityTestDB(t *testing.T) (context.Context, *pgxpool.Pool, *kanamepg.Repository) {
+type migrationStage struct {
+	source  fs.FS
+	version int64 // Zero applies all migrations in source.
+}
+
+// Start an isolated migration proof at its shipped source boundary, before
+// the standard 30-second proof deadline begins.
+func historicalMigrationStage(t *testing.T, suffix string) (migrationStage, int64) {
 	t.Helper()
+	files, err := fs.Glob(migrations.FS, "*.sql")
+	require.NoError(t, err)
+	var own, previous int64
+	var versions []int64
+	for _, file := range files {
+		version, err := goose.NumericComponent(file)
+		require.NoError(t, err)
+		versions = append(versions, version)
+		if strings.HasSuffix(file, suffix) {
+			require.Zero(t, own, "only one source migration may match %s", suffix)
+			own = version
+		}
+	}
+	require.NotZero(t, own, "source migration %s", suffix)
+	for _, version := range versions {
+		if version < own {
+			previous = max(previous, version)
+		}
+	}
+	require.NotZero(t, previous)
+	return migrationStage{source: migrations.FS, version: own}, previous
+}
+
+func historicalMigrationProvider(t *testing.T, r protocolRig, stage migrationStage) *goose.Provider {
+	t.Helper()
+	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	provider := stagedMigrationProvider(t, db, stage.source)
+	version, err := provider.GetDBVersion(r.ctx)
+	require.NoError(t, err)
+	require.Equal(t, stage.version, version)
+	return provider
+}
+
+func authorityTestDB(t *testing.T, stage ...migrationStage) (context.Context, *pgxpool.Pool, *kanamepg.Repository) {
+	t.Helper()
+	var dsn string
+	if len(stage) != 0 {
+		dsn = setupStagedMigrationDB(t, stage[0])
+	} else {
+		dsn = setupTestDB(t)
+	}
+	// Бюджет проб начинается после подготовки тестовой базы при любом способе миграции.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	cfg, err := pgxpool.ParseConfig(setupTestDB(t))
+	cfg, err := pgxpool.ParseConfig(dsn)
 	require.NoError(t, err)
 	cfg.MaxConns = 8
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 	return ctx, pool, kanamepg.New(pool, nil)
+}
+
+// The existing template has the single shipped migration recorded already.
+// Tests exercising individual source boundaries migrate an empty database before seeding it.
+func setupStagedMigrationDB(t *testing.T, stage migrationStage) string {
+	t.Helper()
+	dsn := pgtest.NewEmptyDB(t)
+	db, err := sql.Open("pgx", dsn)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	provider := stagedMigrationProvider(t, db, stage.source)
+	if stage.version == 0 {
+		_, err = provider.Up(t.Context())
+	} else {
+		_, err = provider.UpTo(t.Context(), stage.version)
+	}
+	require.NoError(t, err)
+	return dsn
+}
+
+func stagedMigrationProvider(t *testing.T, db *sql.DB, source fs.FS) *goose.Provider {
+	t.Helper()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, source,
+		goose.WithTableName("public.goose_db_version"))
+	require.NoError(t, err)
+	return provider
+}
+
+func restoreStagedMigrationAtCleanup(t *testing.T, provider *goose.Provider, version int64) {
+	t.Helper()
+	t.Cleanup(func() {
+		// Восстановление всей цепочки получает свой дедлайн после проверок.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+		defer cancel()
+		_, err := provider.UpTo(ctx, version)
+		require.NoError(t, err)
+	})
 }
 
 func authorityOpen(t *testing.T, ctx context.Context, repo *kanamepg.Repository, plan kaname.AuthorityFencePlan) kaname.AuthorityWriter {
@@ -139,8 +233,8 @@ func TestAuthorityWriterRejectsPlanBeforeOpeningTransaction(t *testing.T) {
 	}
 	plans := []kaname.AuthorityFencePlan{
 		{}, {Mode: 99}, {Mode: kaname.AuthorityFenceAccounts},
-		authorityAccounts(""), authorityAccounts(" acc-a"), authorityAccounts("acc-a\x00"),
-		{Mode: kaname.AuthorityFenceGlobal, Accounts: []domain.AccountID{"acc-a"}},
+		authorityAccounts(""), authorityAccounts(" acc-a---------------"), authorityAccounts("acc-a---------------\x00"),
+		{Mode: kaname.AuthorityFenceGlobal, Accounts: []domain.AccountID{"acc-a---------------"}},
 		{Mode: kaname.AuthorityFenceAccounts, Accounts: tooMany},
 	}
 	for i, plan := range plans {
@@ -161,9 +255,9 @@ func TestAuthorityWriterSameAccountAndGlobalBarriers(t *testing.T) {
 		name          string
 		first, second kaname.AuthorityFencePlan
 	}{
-		{"same-account", authorityAccounts("acc-a"), authorityAccounts("acc-a")},
-		{"account-before-global", authorityAccounts("acc-a"), global},
-		{"global-before-account", global, authorityAccounts("acc-a")},
+		{"same-account", authorityAccounts("acc-a---------------"), authorityAccounts("acc-a---------------")},
+		{"account-before-global", authorityAccounts("acc-a---------------"), global},
+		{"global-before-account", global, authorityAccounts("acc-a---------------")},
 		{"global-before-global", global, global},
 	}
 	for _, tc := range cases {
@@ -193,18 +287,18 @@ func TestAuthorityWriterDifferentAccountsAndSnapshotCopies(t *testing.T) {
 	ctx, pool, repo := authorityTestDB(t)
 	// Фикстура подтверждает различие физических ключей, а не предполагает его.
 	var distinct bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT hashtext('acc-a') <> hashtext('acc-b')`).Scan(&distinct))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT hashtext('acc-a---------------') <> hashtext('acc-b---------------')`).Scan(&distinct))
 	require.True(t, distinct)
-	plan := authorityAccounts("acc-a", "acc-a")
+	plan := authorityAccounts("acc-a---------------", "acc-a---------------")
 	first := authorityOpen(t, ctx, repo, plan)
 	plan.Accounts[0] = "acc-mutated"
 	got := first.AuthorityFence().Accounts()
-	require.Equal(t, []domain.AccountID{"acc-a"}, got)
+	require.Equal(t, []domain.AccountID{"acc-a---------------"}, got)
 	got[0] = "acc-mutated-again"
-	require.Equal(t, []domain.AccountID{"acc-a"}, first.AuthorityFence().Accounts())
+	require.Equal(t, []domain.AccountID{"acc-a---------------"}, first.AuthorityFence().Accounts())
 	secondCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	second := authorityOpen(t, secondCtx, repo, authorityAccounts("acc-b"))
+	second := authorityOpen(t, secondCtx, repo, authorityAccounts("acc-b---------------"))
 	require.NoError(t, second.Commit(ctx))
 	require.NoError(t, first.Rollback(ctx))
 	// Rollback освобождает и cluster, и account barrier.

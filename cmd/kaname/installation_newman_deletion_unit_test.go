@@ -320,7 +320,10 @@ func rid05UnitDeleteSnapshots(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSna
 	base := time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC)
 	a := rid03NewmanSnapshot{Raw: map[string][]rid09PrimaryRow{}}
 	a.Whole.PrimaryFinishedAt = base
-	a.Raw["service_accounts"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"id": "C", "account_id": "SYS", "name": "same-name"}), rid03UnitRow(t, map[string]any{"id": "C2", "account_id": "SYS", "name": "same-name"})}
+	a.Raw["service_accounts"] = []rid09PrimaryRow{
+		rid03UnitRow(t, map[string]any{"id": "C", "account_id": "SYS", "name": "same-name", "created_by_type": "user", "created_by_id": "O"}),
+		rid03UnitRow(t, map[string]any{"id": "C2", "account_id": "SYS", "name": "same-name"}),
+	}
 	a.Raw["project_resource_quotas"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"carrier_type": "iam.serviceAccount", "carrier_id": "C", "kind": "iam.serviceAccount.credential"})}
 	a.Raw["access_binding_target_members"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"binding_id": "ownerG", "role_id": "owner", "rule_fp": "fp", "object_type": "iam.serviceAccount", "object_id": "C", "verification_status": "ACTIVE", "updated_at": base.Add(-time.Second)})}
 	a.Raw["access_binding_emitted_tuples"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"binding_id": "ownerG", "role_id": "owner", "rule_fp": "fp", "member_object_type": "iam.serviceAccount", "member_object_id": "C", "source": "member", "fga_user": "service_account:I", "relation": "viewer", "object": "iam_service_account:C"})}
@@ -332,7 +335,9 @@ func rid05UnitDeleteSnapshots(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSna
 	epoch := func(field, key string, revision int64) rid09PrimaryRow {
 		return rid03UnitRow(t, map[string]any{field: key, "generation": "57", "revision": revision})
 	}
-	a.Raw["authority_policy_epoch"] = []rid09PrimaryRow{epoch("key", "service_account:C", 1), epoch("key", "service_account:I", 2), epoch("key", "*", 9)}
+	a.Raw["authority_policy_epoch"] = []rid09PrimaryRow{
+		epoch("key", "service_account:C", 1), epoch("key", "user:O", 2), epoch("key", "service_account:I", 2), epoch("key", "*", 9),
+	}
 	a.Raw["authority_binding_epoch"] = []rid09PrimaryRow{epoch("scope", "SYS", 1), epoch("scope", "", 9)}
 	a.Raw["grant_delegations"] = []rid09PrimaryRow{rid03UnitRow(t, map[string]any{"id": "oldGD", "delegated_by_id": "C", "status": "ACTIVE"})}
 	for _, table := range []string{"fga_outbox", "resource_journal", "resource_reconcile_outbox", "operations", "future_history"} {
@@ -344,7 +349,12 @@ func rid05UnitDeleteSnapshots(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSna
 		b.Raw[table] = append([]rid09PrimaryRow{}, rows...)
 	}
 	b.Raw["service_accounts"] = b.Raw["service_accounts"][1:]
-	b.Raw["authority_policy_epoch"] = []rid09PrimaryRow{epoch("key", "service_account:C", 2), epoch("key", "service_account:I", 3), epoch("key", "*", 10)}
+	b.Raw["authority_policy_epoch"] = []rid09PrimaryRow{
+		epoch("key", "service_account:C", 2), epoch("key", "user:O", 3),
+		a.Raw["authority_policy_epoch"][2], a.Raw["authority_policy_epoch"][3],
+		rid03UnitRow(t, map[string]any{"key": "scope:account:SYS", "generation": "58", "revision": 4}),
+		rid03UnitRow(t, map[string]any{"key": `object:["iam.serviceAccount", "C"]`, "generation": "58", "revision": 4}),
+	}
 	b.Raw["authority_binding_epoch"] = []rid09PrimaryRow{epoch("scope", "SYS", 3), a.Raw["authority_binding_epoch"][1]}
 	for _, table := range []string{"project_resource_quotas", "access_binding_target_members", "access_binding_emitted_tuples", "relation_fact"} {
 		b.Raw[table] = []rid09PrimaryRow{}
@@ -356,26 +366,46 @@ func rid05UnitDeleteSnapshots(t *testing.T) (rid03NewmanSnapshot, rid03NewmanSna
 }
 func TestRID05DeleteEpochScopeIsClosed(t *testing.T) {
 	a, b := rid05UnitDeleteSnapshots(t)
-	tuples := map[rid03Tuple]bool{{"service_account:I", "viewer", "iam_service_account", "C"}: true}
-	require.True(t, rid05DeleteEpochsValid(a, a, "C", "SYS", true, tuples))
-	require.True(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false, tuples))
-	require.False(t, rid05DeleteEpochsValid(a, b, "C", "SYS", true, tuples))
-	require.False(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false, nil), "корень policy меняется только из-за удалённого факта")
-
+	require.True(t, rid05DeleteEpochsValid(a, a, "C", "SYS", true))
+	require.True(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false))
+	require.False(t, rid05DeleteEpochsValid(a, b, "C", "SYS", true))
 	updated := b.Raw["authority_policy_epoch"]
-	for index := range updated {
-		invalid := append([]rid09PrimaryRow(nil), updated...)
-		invalid[index] = a.Raw["authority_policy_epoch"][index]
-		b.Raw["authority_policy_epoch"] = invalid
-		require.False(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false, tuples))
+	for _, tc := range []struct {
+		name            string
+		index           int
+		key, generation string
+		revision        int
+	}{
+		{"creator-not-invalidated", 0, "service_account:C", "57", 1},
+		{"creator-user-not-invalidated", 1, "user:O", "57", 2},
+		{"holder-subject-invalidated", 2, "service_account:I", "57", 3},
+		{"global-policy-invalidated", 3, "*", "57", 10},
+		{"untyped-account-key", 4, "scope:SYS", "58", 4},
+		{"unused-account-epoch-initialized", 4, "scope:account:SYS", "58", 0},
+		{"wrong-object", 5, `object:["iam.serviceAccount", "C2"]`, "58", 4},
+		{"split-output-generation", 5, `object:["iam.serviceAccount", "C"]`, "59", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := append([]rid09PrimaryRow(nil), updated...)
+			invalid[tc.index] = rid03UnitRow(t, map[string]any{"key": tc.key, "generation": tc.generation, "revision": tc.revision})
+			b.Raw["authority_policy_epoch"] = invalid
+			require.False(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false))
+		})
 	}
 	b.Raw["authority_policy_epoch"] = updated
 	a.Raw["role_rule_selectors"] = []rid09PrimaryRow{
 		rid03UnitRow(t, map[string]any{"role_id": "owner", "arm": "labels", "container_type": nil}),
 	}
-	require.False(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false, tuples), "selector требует глобальную область")
+	require.True(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false))
+	accountScope := b.Raw["authority_binding_epoch"][1]
 	b.Raw["authority_binding_epoch"][1] = rid03UnitRow(t, map[string]any{"scope": "", "revision": 10, "generation": "57"})
-	require.True(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false, tuples))
+	require.False(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false), "signed object cleanup keeps the unrelated global revision")
+	b.Raw["authority_binding_epoch"][1] = accountScope
+
+	a.Raw["authority_policy_epoch"] = append(a.Raw["authority_policy_epoch"],
+		rid03UnitRow(t, map[string]any{"key": "scope:account:SYS", "generation": "57", "revision": 1}))
+	b.Raw["authority_policy_epoch"][4] = rid03UnitRow(t, map[string]any{"key": "scope:account:SYS", "generation": "57", "revision": 5})
+	require.True(t, rid05DeleteEpochsValid(a, b, "C", "SYS", false), "the typed account key may have an existing generation")
 }
 
 func TestRID05DeleteCleanupClosedFullRawDelta(t *testing.T) {

@@ -75,7 +75,7 @@ func TestSubjectChangeRepo_PollSubjectChanges(t *testing.T) {
 	}
 
 	// Seed 3 rows.
-	id1 := seed("usr_a", "binding_upsert")
+	id1 := seed("usr_a---------------", "binding_upsert")
 	id2 := seed("usr_b", "binding_delete")
 	id3 := seed("usr_c", "binding_upsert")
 
@@ -84,7 +84,7 @@ func TestSubjectChangeRepo_PollSubjectChanges(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, changes, 2, "expected 2 changes (limit=2)")
 	require.Equal(t, id1, changes[0].ID)
-	require.Equal(t, "usr_a", changes[0].SubjectID)
+	require.Equal(t, "usr_a---------------", changes[0].SubjectID)
 	require.Equal(t, "binding_upsert", changes[0].Op)
 	require.Equal(t, id2, changes[1].ID)
 	require.Equal(t, "usr_b", changes[1].SubjectID)
@@ -142,16 +142,16 @@ func TestSubjectChangeRepo_PollCarriesTheSubjectType(t *testing.T) {
 	}
 
 	seed(access_binding.SubjectChangeEvent{
-		SubjectID: "usr_typed", SubjectType: "user", Op: "binding_revoke",
+		SubjectID: "usr_typed-----------", SubjectType: "user", Op: "binding_revoke",
 	})
 	seed(access_binding.SubjectChangeEvent{
-		SubjectID: "sva_typed", SubjectType: "service_account", Op: "binding_upsert",
+		SubjectID: "sva_typed-----------", SubjectType: "service_account", Op: "binding_upsert",
 	})
 	// Строка БЕЗ типа: так писали до того, как производители стали его
 	// проставлять. Она обязана приехать с ПУСТЫМ типом, а не с выдуманным:
 	// вызывающий отличит «не назван» от «назван» только так.
 	seed(access_binding.SubjectChangeEvent{
-		SubjectID: "usr_untyped", Op: "binding_upsert",
+		SubjectID: "usr_untyped---------", Op: "binding_upsert",
 	})
 
 	changes, _, err := repo.PollSubjectChanges(ctx, 0, 256)
@@ -162,9 +162,9 @@ func TestSubjectChangeRepo_PollCarriesTheSubjectType(t *testing.T) {
 	for _, c := range changes {
 		got[c.SubjectID] = c.SubjectType
 	}
-	require.Equal(t, "user", got["usr_typed"])
-	require.Equal(t, "service_account", got["sva_typed"])
-	require.Equal(t, "", got["usr_untyped"],
+	require.Equal(t, "user", got["usr_typed-----------"])
+	require.Equal(t, "service_account", got["sva_typed-----------"])
+	require.Equal(t, "", got["usr_untyped---------"],
 		"строка без типа обязана приехать неназванной — иначе вызывающий соберёт субъекта, которого нет")
 }
 
@@ -229,7 +229,7 @@ func TestSubjectChangeRepo_ZeroHeadMeansAnEmptyJournal(t *testing.T) {
 	w, err := abRepo.Writer(ctx)
 	require.NoError(t, err)
 	require.NoError(t, w.AccessBindingsW().EmitSubjectChangeEvent(ctx,
-		access_binding.SubjectChangeEvent{SubjectID: "usr_head", Op: "binding_upsert"}))
+		access_binding.SubjectChangeEvent{SubjectID: "usr_head------------", Op: "binding_upsert"}))
 	require.NoError(t, w.Commit(ctx))
 
 	changes2, headID2, err := repo.PollSubjectChanges(ctx, 0, 256)

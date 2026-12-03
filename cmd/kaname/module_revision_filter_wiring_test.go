@@ -37,6 +37,8 @@ type appliedListCall struct {
 var appliedListCalls = []appliedListCall{
 	{fn: "applyDeliveredModuleRoles", arg: 3},
 	{fn: "applyModuleSeed", arg: 4},
+	{fn: "applySignedModuleSeed", arg: 4},
+	{fn: "applyInstallationDelegations", arg: 11},
 }
 
 // appliedListCensus — объём осмотренного и находки.
@@ -144,23 +146,34 @@ func serve() error {
 	if seErr := applyModuleSeed(ctx, logger, seedApplier, ownManifest, SEED); seErr != nil {
 		return seErr
 	}
+	if seErr := applySignedModuleSeed(ctx, logger, seedExecutor, ownManifest, SIGNED, documents); seErr != nil {
+		return seErr
+	}
+	if err := applyInstallationDelegations(ctx, logger, authn, repo, reader, ops, cat, relations, plans, target, size, DELEGATED); err != nil {
+		return err
+	}
 	return nil
 }
 `
-	lawful := strings.NewReplacer("ROLES", "appliedManifests", "SEED", "appliedManifests").Replace(tmpl)
+	applied, delivered := "appliedManifests", "deliveredManifests"
+	lawful := strings.NewReplacer("ROLES", applied, "SEED", applied, "SIGNED", applied, "DELEGATED", applied).Replace(tmpl)
 	c := judgeAppliedListFeeds(t, "lawful.go", lawful)
 	if len(c.findings) != 0 {
 		t.Fatalf("законный близнец дал находки: %v", c.findings)
 	}
-	if c.calls["applyDeliveredModuleRoles"] != 1 || c.calls["applyModuleSeed"] != 1 {
-		t.Fatalf("контроль разбора: вызовы не увидены: %v", c.calls)
+	for _, want := range appliedListCalls {
+		if c.calls[want.fn] != 1 {
+			t.Fatalf("контроль разбора: вызовы не увидены: %v", c.calls)
+		}
 	}
 
-	for _, inj := range []struct{ roles, seed, finds string }{
-		{"deliveredManifests", "appliedManifests", "applyDeliveredModuleRoles"},
-		{"appliedManifests", "deliveredManifests", "applyModuleSeed"},
+	for _, inj := range []struct{ roles, seed, signed, delegated, finds string }{
+		{delivered, applied, applied, applied, "applyDeliveredModuleRoles"},
+		{applied, delivered, applied, applied, "applyModuleSeed"},
+		{applied, applied, delivered, applied, "applySignedModuleSeed"},
+		{applied, applied, applied, delivered, "applyInstallationDelegations"},
 	} {
-		src := strings.NewReplacer("ROLES", inj.roles, "SEED", inj.seed).Replace(tmpl)
+		src := strings.NewReplacer("ROLES", inj.roles, "SEED", inj.seed, "SIGNED", inj.signed, "DELEGATED", inj.delegated).Replace(tmpl)
 		c := judgeAppliedListFeeds(t, "injected.go", src)
 		if len(c.findings) != 1 || !strings.Contains(c.findings[0], inj.finds) {
 			t.Errorf("инъекция (%s получает перечень загрузчика доставки) не найдена либо названа не тем: %v",

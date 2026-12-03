@@ -34,7 +34,10 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	if os.Getenv("KANAME_CATALOG_PUBLICATION_ACCEPTANCE") != "1" {
 		t.Skip("NOT_EXECUTED: requires an explicitly leased native publication acceptance job and KANAME_RID_* frozen artifacts")
 	}
-	f := newInstallationNativeWorldConfigured(t, 7200, "", false, false, nativeWorldOptions{boundedPostgres: true})
+	f := newInstallationNativeWorldConfigured(t, 7200, "", false, false, nativeWorldOptions{
+		boundedPostgres: true,
+		operatorOnly:    true,
+	})
 	ctx := f.given.ctx
 	// Второму пользователю не выдаём кластерных прав. Токен выдаётся и
 	// проверяется по штатному TLS через ту же церемонию, что у оператора.
@@ -178,27 +181,59 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 		}
 		follower.assertRunning(t)
 	}
-	checkAction := func(replica *nativePublicationReplica, verb, relation string) {
+	type actionCheck struct {
+		action, objectType, id, relation string
+		allowed                          bool
+	}
+	type actionDecision struct {
+		Allowed     bool     `json:"allowed"`
+		DenyReasons []string `json:"denyReasons"`
+	}
+	checkActions := func(replica *nativePublicationReplica, principal *installruntime.VerifiedOperator, checks ...actionCheck) {
 		t.Helper()
-		action := "erp.contract." + verb
-		var decision struct {
-			Allowed     bool     `json:"allowed"`
-			DenyReasons []string `json:"denyReasons"`
+		verify := func(decision actionDecision, check actionCheck) {
+			t.Helper()
+			require.Equal(t, check.allowed, decision.Allowed, "%s on %s:%s", check.action, check.objectType, check.id)
+			if check.allowed {
+				require.Empty(t, decision.DenyReasons)
+			} else if check.relation == "" {
+				require.Equal(t, []string{fmt.Sprintf("action %q does not resolve to a known relation", check.action)}, decision.DenyReasons)
+			} else {
+				require.Len(t, decision.DenyReasons, 1)
+				require.Contains(t, decision.DenyReasons[0], fmt.Sprintf("lacks relation %q on %s:%s (action %q)", check.relation, check.objectType, check.id, check.action))
+			}
 		}
-		code, err := replica.wire.JSON(ctx, http.MethodPost, "/iam/v1/authorize:check", credential.Bearer(), map[string]any{
-			"subject":  "user:" + string(reader.user),
-			"resource": map[string]string{"type": "erp_contract_item", "id": "unregistered-contract"},
-			"action":   action,
-		}, &decision)
+		requests := make([]map[string]any, 0, len(checks))
+		for _, check := range checks {
+			request := map[string]any{
+				"subject":  "user:" + principal.UserID(),
+				"resource": map[string]string{"type": check.objectType, "id": check.id},
+				"action":   check.action,
+			}
+			requests = append(requests, request)
+			var decision actionDecision
+			code, err := replica.wire.JSON(ctx, http.MethodPost, "/iam/v1/authorize:check", principal.Bearer(), request, &decision)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, code)
+			verify(decision, check)
+		}
+		var batch struct {
+			Responses []actionDecision `json:"responses"`
+		}
+		code, err := replica.wire.JSON(ctx, http.MethodPost, "/iam/v1/authorize:batchCheck", principal.Bearer(), map[string]any{"checks": requests}, &batch)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, code)
-		require.False(t, decision.Allowed, "публикация каталога сама не выдаёт прав")
-		require.Len(t, decision.DenyReasons, 1)
-		if relation == "" {
-			require.Equal(t, fmt.Sprintf("action %q does not resolve to a known relation", action), decision.DenyReasons[0])
-			return
+		require.Len(t, batch.Responses, len(checks))
+		for i, decision := range batch.Responses {
+			verify(decision, checks[i])
 		}
-		require.Contains(t, decision.DenyReasons[0], fmt.Sprintf("lacks relation %q", relation))
+	}
+	contractAction := func(action, relation string) actionCheck {
+		return actionCheck{action: "erp." + action, objectType: "erp_contract_item", id: "unregistered-contract", relation: relation}
+	}
+	undeclaredResource := contractAction("someOtherResource.get", "")
+	for _, replica := range replicas {
+		checkActions(replica, credential, undeclaredResource, contractAction("contract.get", ""))
 	}
 	started := time.Now()
 	first := publish(replicas[0], replicaPublicationDocument)
@@ -206,9 +241,16 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	converge(started, replicaPublicationDocument, first, []string{"get", "sign"})
 	firstElapsed := time.Since(started)
 	for _, replica := range replicas {
-		checkAction(replica, "get", "v_get")
-		checkAction(replica, "sign", "v_sign")
-		checkAction(replica, "approve", "")
+		checkActions(replica, credential,
+			contractAction("contract.get", "v_get"), undeclaredResource,
+			contractAction("contract.sign", "v_sign"), contractAction("contract.approve", ""),
+			actionCheck{action: "vpc.networks.get", objectType: "vpc_network", id: "vpcn00000000000000001", relation: "v_get"},
+			actionCheck{action: "compute.instances.get", objectType: "compute_instance", id: "inst00000000000000001", relation: "v_get"},
+			actionCheck{action: "iam.service_accounts.get", objectType: "iam_service_account", id: "sva00000000000000001", relation: "v_get"},
+		)
+		adminControl := contractAction("contract.get", "v_get")
+		adminControl.allowed = true
+		checkActions(replica, f.operator, adminControl, undeclaredResource, contractAction("contract.approve", ""))
 	}
 	secondDocument := strings.Replace(replicaPublicationDocument, "revision: 1", "revision: 2", 1) + "      - {name: approve, class: update}\n"
 	started = time.Now()
@@ -217,10 +259,10 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	converge(started, secondDocument, second, []string{"get", "sign", "approve"})
 	secondElapsed := time.Since(started)
 	for _, replica := range replicas {
-		checkAction(replica, "get", "v_get")
-		checkAction(replica, "sign", "v_sign")
-		checkAction(replica, "approve", "v_approve")
-		checkAction(replica, "cancel", "")
+		checkActions(replica, credential,
+			contractAction("contract.get", "v_get"), undeclaredResource,
+			contractAction("contract.sign", "v_sign"), contractAction("contract.approve", "v_approve"), contractAction("contract.cancel", ""),
+		)
 	}
 	type storedCatalog struct {
 		models, parts int

@@ -25,6 +25,7 @@ import (
 // fixture. Private owner probes и ручная подготовка RC здесь не участвуют.
 func TestUserChildRuntimeRunnerFullCommitReplayAndUniformRefusal(t *testing.T) {
 	r, owner, scene, principal := childStageFixture(t)
+	allowChildFixtureGrant(t, r, scene, principal)
 	ctx := operations.WithPrincipal(r.ctx, principal)
 	require.NoError(t, owner.PrepareAuthorityBundle(ctx, r.bundle))
 	gate := authzguard.NewRelationWriteGate(delegationNativeDoor{r})

@@ -65,9 +65,9 @@ func (uc *RegisterResourceUseCase) RecordRefusal(ctx context.Context, in unregis
 	if _, _, verified := authzguard.ModuleActor(ctx); !verified {
 		return nil
 	}
-	if uc.resourceDecisionConfigured {
+	if decision := uc.resourceDecisionFor(kanamerepo.ResourceDecisionRecordRefusal, unregister); decision != nil {
 		typ, id, _ := strings.Cut(in.GetObject(), ":")
-		_, err := uc.runResourceDecision(ctx, kanamerepo.ResourceDecisionIntent{Action: kanamerepo.ResourceDecisionRecordRefusal,
+		_, err := decision.run(ctx, kanamerepo.ResourceDecisionIntent{Action: kanamerepo.ResourceDecisionRecordRefusal,
 			Tuple:          service.RelationTuple{User: in.GetSubjectId(), Relation: in.GetRelation(), Object: in.GetObject()},
 			Mirror:         service.ResourceMirrorRow{ObjectType: typ, ObjectID: id, SourceVersion: sourceVersion(in)},
 			RefusalOutcome: kanamerepo.ResourceRefusalOutcome(outcome), RefusalUnregister: unregister})

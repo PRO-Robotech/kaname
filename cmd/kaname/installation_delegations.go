@@ -18,6 +18,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -45,7 +46,12 @@ type installationCompletedPair struct {
 	AccountID, DelegateID, OperationID string
 }
 
-func applyInstallationDelegations(ctx context.Context, logger *slog.Logger, authn *installationAuthentication, repo gdapp.Repo, reads installationReadSource, ops operations.Repo, cat catalog.Source, relations clients.RelationStore, plans *authzmodel.Plans, target string, pageSize int, manifests []*manifest.Manifest, afterCompleted ...func(context.Context, installationCompletedPair) error) error {
+func applyInstallationDelegations(ctx context.Context, logger *slog.Logger, authn *installationAuthentication,
+	repo gdapp.Repo, reads installationReadSource, ops operations.Repo, cat catalog.Source,
+	relations clients.RelationStore, plans *authzmodel.Plans, target string, pageSize int,
+	manifests []*manifest.Manifest, authority kanamerepo.GrantDelegationWriterFactory,
+	afterCompleted ...func(context.Context, installationCompletedPair) error,
+) error {
 	if !hasInstallationDelegations(manifests) {
 		return nil
 	}
@@ -55,6 +61,9 @@ func applyInstallationDelegations(ctx context.Context, logger *slog.Logger, auth
 	}
 	logger.Info("installation delegation account snapshot", slog.Int("accounts", len(accounts)))
 	create := gdapp.NewCreateGrantDelegationUseCase(repo, ops, cat).WithRelationStore(relations, logger).WithInstallationModel(plans)
+	if authority != nil {
+		create.WithAuthorityWriter(authority)
+	}
 	pairs := 0
 	for _, m := range manifests {
 		if m.Seed == nil {

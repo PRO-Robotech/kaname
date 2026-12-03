@@ -62,6 +62,10 @@ const loginMethodsTable = "user_login_methods"
 // имя: переводчик отказов сверяет таблицу отказа, не получая её имени в руки.
 func isLoginMethodsTable(name string) bool { return name == loginMethodsTable }
 
+func isLoginMethodShareLockContext(where string) bool {
+	return strings.Contains(where, "LOCK TABLE ONLY kaname."+loginMethodsTable+" IN SHARE MODE NOWAIT")
+}
+
 // LoginMethodRepo — хранилище способа входа и подтверждённости адреса.
 type LoginMethodRepo struct {
 	pool *pgxpool.Pool

@@ -6,8 +6,12 @@ package pg
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
+	"github.com/PRO-Robotech/kaname/internal/hierarchy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
@@ -56,7 +60,38 @@ const (
 	resourceSourceFactLedgerHolders
 	resourceSourceClusterFactHolders
 	resourceSourceRolePendingVerbs
+	resourceSourceMetadataBindings
+	resourceSourceMetadataBindingCoverage
+	resourceSourceMetadataAuthoredBindings
+	resourceSourceMetadataHistoricalCarriers
+	resourceSourceMetadataPolicyReceipt
+	resourceSourceRoleSelectorObjects
+	resourceSourceRoleNestedDescendants
+	resourceSourceRoleProposedSelectorObjects
+	resourceSourceRoleProposedNestedDescendants
+	resourceSourceRoleMoveObjectUpdate
+	resourceSourceRoleMoveCluster
+	resourceSourceRegistrationScopeBindings
+	resourceSourceRegistrationOtherClusterBindings
+	resourceSourceRegistrationParents
+	resourceSourceRegistrationCluster
+	resourceSourceRegistrationScopeRelations
+	resourceSourceRegistrationOtherClusterRelations
+	resourceSourceGroupCreationMembers
+	resourceSourceRoleFocalVerbs
+	resourceSourceServiceAccountIdentityResidue
+	resourceSourceInviteIdentityResidue
 )
+
+func (k resourceSourceKind) roleMoveOnly() bool {
+	switch k {
+	case resourceSourceRoleSelectorObjects, resourceSourceRoleNestedDescendants,
+		resourceSourceRoleProposedSelectorObjects, resourceSourceRoleProposedNestedDescendants, resourceSourceRoleMoveObjectUpdate, resourceSourceRoleMoveCluster:
+		return true
+	default:
+		return false
+	}
+}
 
 type resourceSourceKey struct {
 	kind       resourceSourceKind
@@ -68,12 +103,14 @@ type resourceSourceRow struct {
 	value json.RawMessage
 }
 type resourceSourceCapture struct {
-	conn     *pgx.Conn
-	stageTX  pgx.Tx
-	lifetime *resourceAttemptLifetime
-	budget   *relverdict.AdministrativeReadBudget
-	entries  map[resourceSourceKey][]resourceSourceRow
-	sealed   bool
+	conn            *pgx.Conn
+	stageTX         pgx.Tx
+	lifetime        *resourceAttemptLifetime
+	budget          *relverdict.AdministrativeReadBudget
+	entries         map[resourceSourceKey][]resourceSourceRow
+	metadataParents *resourceParentCapture
+	sealed          bool
+	remainingBytes  *int // optional aggregate RR/RC cap for a native creation attempt
 }
 
 func newResourceSourceCapture(tx pgx.Tx, budget *relverdict.AdministrativeReadBudget, lifetime *resourceAttemptLifetime) (*resourceSourceCapture, error) {
@@ -95,9 +132,42 @@ func resourceSourceSQL(k resourceSourceKey, limit int) (string, []any, error) {
 	singleKey := false
 	args := []any{k.typ, k.id, limit}
 	switch k.kind {
-	case resourceSourceSelectorObjects:
+	case resourceSourceRegistrationParents:
+		if k.projection != "" || (k.typ != "project" && k.typ != "account" && k.typ != "cluster" && k.typ != "iam_user") ||
+			(k.typ == "cluster" && k.id != domain.ClusterSingletonID) {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		// Logical view rows have no tuple generations. Their physical backing
+		// rows and absence predicates are captured under distinct source keys.
+		return `SELECT to_jsonb(r)::text,to_jsonb(r)::text FROM kaname.resource_scope_edge r
+ WHERE r.object_type=$1 AND r.object_id=$2 LIMIT $3`, []any{k.typ, k.id, min(limit, hierarchy.MaxImmediateParents+1)}, nil
+	case resourceSourceRegistrationOtherClusterBindings, resourceSourceRegistrationOtherClusterRelations:
+		if k.typ != "cluster" || k.id != domain.ClusterSingletonID || k.projection != "" {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		from = "ONLY kaname.access_bindings r WHERE r.resource_type=$1 AND r.resource_id IS DISTINCT FROM $2"
+		if k.kind == resourceSourceRegistrationOtherClusterRelations {
+			from += " AND r.role_id IS NULL"
+		} else {
+			from += " AND r.role_id IS NOT NULL"
+		}
+	case resourceSourceRegistrationScopeBindings, resourceSourceRegistrationScopeRelations:
+		if k.projection != "" || (k.typ != "cluster" && k.typ != "account" && k.typ != "project") ||
+			(k.typ == "cluster" && k.id != domain.ClusterSingletonID) {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		from = "ONLY kaname.access_bindings r WHERE r.resource_type=$1 AND r.resource_id=$2"
+		if k.kind == resourceSourceRegistrationScopeRelations {
+			from += " AND r.role_id IS NULL"
+		} else {
+			from += " AND r.role_id IS NOT NULL"
+		}
+	case resourceSourceMetadataBindings, resourceSourceMetadataBindingCoverage, resourceSourceMetadataAuthoredBindings,
+		resourceSourceMetadataHistoricalCarriers:
+		return resourceMetadataBindingsSQL(k, limit)
+	case resourceSourceSelectorObjects, resourceSourceRoleSelectorObjects, resourceSourceRoleProposedSelectorObjects:
 		return resourceSelectorObjectsSQL(k, limit)
-	case resourceSourceNestedDescendants:
+	case resourceSourceNestedDescendants, resourceSourceRoleNestedDescendants, resourceSourceRoleProposedNestedDescendants:
 		return resourceNestedDescendantsSQL(k, limit)
 	case resourceSourceIAMObject:
 		spec, ok := iamDirectScanSpecs[k.typ]
@@ -120,6 +190,10 @@ func resourceSourceSQL(k resourceSourceKey, limit int) (string, []any, error) {
 		// Проекция получена тем же RR capture и отдельно сравнивается в RC.
 		// Это сохраняет accountsExpr semantics без незамкнутого ARRAY memberships.
 		args = append(args, k.projection)
+		nested := ""
+		if k.typ == domain.ScopeTypeProjectDotted {
+			nested = " OR " + projectNestedBindingConditionSQL
+		}
 		return `SELECT jsonb_build_array(b.xmin::text,b.ctid::text,to_jsonb(b),
    rrs.xmin::text,rrs.ctid::text,to_jsonb(rrs),o.xmin::text,o.ctid::text,to_jsonb(o))::text,
    jsonb_build_object('binding_id',b.id)::text
@@ -131,7 +205,8 @@ func resourceSourceSQL(k resourceSourceKey, limit int) (string, []any, error) {
      OR (b.resource_type='account' AND ($4::jsonb->'accounts') ? b.resource_id)
      OR (b.resource_type='project' AND b.resource_id=$4::jsonb->>'project')))
      OR (rrs.arm='names' AND $2=ANY(rrs.resource_names))
-     OR (rrs.arm='labels' AND o.labels @> rrs.match_labels)) LIMIT $3`, args, nil
+     OR (rrs.arm='labels' AND o.labels @> rrs.match_labels)
+     OR (rrs.arm='access_labels' AND o.access_labels @> rrs.match_access_labels)` + nested + `) LIMIT $3`, args, nil
 	case resourceSourceMatchingMirrorBindings:
 		if !nativeQuestionToken(k.typ) {
 			return "", nil, kaname.ErrSourceUnconfirmed
@@ -152,7 +227,8 @@ func resourceSourceSQL(k resourceSourceKey, limit int) (string, []any, error) {
            OR (b.resource_type='account' AND b.resource_id=COALESCE(NULLIF(m.parent_account_id,''),pj.account_id))
            OR (b.resource_type='project' AND m.parent_project_id=b.resource_id)))
            OR (rrs.arm='names' AND $2=ANY(rrs.resource_names))
-           OR (rrs.arm='labels' AND m.labels @> rrs.match_labels)) LIMIT $3`, args, nil
+           OR (rrs.arm='labels' AND m.labels @> rrs.match_labels)
+           OR (rrs.arm='access_labels' AND m.access_labels @> rrs.match_access_labels)) LIMIT $3`, args, nil
 	case resourceSourceAccount:
 		if k.typ != "account" {
 			return "", nil, kaname.ErrSourceUnconfirmed
@@ -164,6 +240,51 @@ func resourceSourceSQL(k resourceSourceKey, limit int) (string, []any, error) {
 			return "", nil, kaname.ErrSourceUnconfirmed
 		}
 		from = "kaname.catalog_verb r WHERE r.module='iam' AND r.resource=$1 AND r.verb=$2 AND NOT r.per_object AND r.container_parent IS NULL AND r.container_relation IS NULL"
+	case resourceSourceRoleMoveObjectUpdate:
+		from = "ONLY kaname.catalog_verb r WHERE r.module=$1 AND r.resource=$2 AND r.live AND r.per_object AND r.verb='update'"
+	case resourceSourceGroupCreationMembers:
+		if k.typ != "iam.group" || k.projection != "" {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		from = "ONLY kaname.group_members r WHERE r.group_id=$1"
+		singleKey = true
+	case resourceSourceServiceAccountIdentityResidue:
+		if k.typ != "iam.serviceAccount" || k.projection != "" {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		// A prospective ID must not already carry subject-side authority.
+		// Active delegation and credentials already require a physical
+		// service_accounts row by foreign key.
+		return `SELECT 'present'::text,'true'::text WHERE EXISTS (
+  SELECT FROM ONLY kaname.access_binding_subjects WHERE subject_type='service_account' AND subject_id=$1
+  UNION ALL SELECT FROM ONLY kaname.group_members WHERE member_type='service_account' AND member_id=$1
+  UNION ALL SELECT FROM ONLY kaname.cluster_admin_grants WHERE cluster_id=$2 AND subject_type='service_account' AND subject_id=$1
+  UNION ALL SELECT FROM ONLY kaname.producer_source_receipt
+    WHERE active AND kind='registration_owner' AND subject_type='service_account' AND subject_id=$1
+  UNION ALL SELECT FROM ONLY kaname.relation_fact WHERE subject='service_account:'||$1
+ )`, []any{k.id, domain.ClusterSingletonID}, nil
+	case resourceSourceInviteIdentityResidue:
+		if k.typ != "iam.user" || k.projection != "" {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		// A new human must not acquire pre-existing direct or group rights
+		// when the invited identity becomes eligible for public authorization.
+		// Every stored binding's header pair belongs to its subject set.
+		return `SELECT 'present'::text,'true'::text WHERE EXISTS (
+  SELECT FROM ONLY kaname.access_binding_subjects s WHERE s.subject_type='user' AND s.subject_id=$1
+  UNION ALL SELECT FROM ONLY kaname.group_members gm WHERE gm.member_type='user' AND gm.member_id=$1
+  UNION ALL SELECT FROM ONLY kaname.accounts a WHERE a.owner_user_id=$1
+  UNION ALL SELECT FROM ONLY kaname.cluster_admin_grants g WHERE g.cluster_id=$2 AND g.subject_type='user' AND g.subject_id=$1
+  UNION ALL SELECT FROM ONLY kaname.producer_source_receipt r
+    WHERE r.active AND r.kind='registration_owner' AND r.subject_type='user' AND r.subject_id=$1
+  UNION ALL SELECT FROM ONLY kaname.relation_fact f WHERE f.subject='user:'||$1
+ )`, []any{k.id, domain.ClusterSingletonID}, nil
+	case resourceSourceRoleFocalVerbs:
+		if k.typ != "iam.role" || k.projection != "" {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		from = "ONLY kaname.role_verb r WHERE r.role_id=$1 AND r.object_type='iam.role'"
+		singleKey = true
 	case resourceSourceProject:
 		if k.typ != "project" {
 			return "", nil, kaname.ErrSourceUnconfirmed
@@ -174,10 +295,33 @@ func resourceSourceSQL(k resourceSourceKey, limit int) (string, []any, error) {
 		from = "kaname.resource_mirror r WHERE r.object_type=$1 AND r.object_id=$2"
 	case resourceSourceParentEdges:
 		from = "kaname.resource_parent_edge r WHERE r.object_type=$1 AND r.object_id=$2"
+	case resourceSourceChildServingEdges:
+		if !nativeQuestionToken(k.typ) || k.projection != "" {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		// The serving view has no row generation. Child capture separately
+		// witnesses its raw rows and the exact inputs to native fallbacks.
+		return `SELECT to_jsonb(r)::text,to_jsonb(r)::text FROM kaname.resource_scope_edge r
+ WHERE r.object_type=$1 AND r.object_id=$2 LIMIT $3`, []any{k.typ, k.id, min(limit, hierarchy.MaxImmediateParents+1)}, nil
+	case resourceSourceChildScopeBindings:
+		if k.projection != "" {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		// Serving joins binding-subject scope to every flat coordinate.
+		// Its composite FK makes this binding predicate exhaustive.
+		from = "ONLY kaname.access_bindings r WHERE r.resource_type=$1 AND r.resource_id=$2"
 	case resourceSourceRegistrationScopes:
 		from = "kaname.resource_registration_scope r WHERE r.object_type=$1 AND r.object_id=$2"
 	case resourceSourceProjectBinding:
 		from = "kaname.object_project_binding r WHERE r.object_type=$1 AND r.object_id=$2"
+	case resourceSourceMetadataPolicyReceipt:
+		if (metadataMutation{table: "resource_mirror", kind: k.typ}).catalogType() == "" {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		// Эпоха зависит только от существования. Нулевой результат тоже
+		// сохраняется в RR и сверяется под общей оградой перед решением.
+		return `SELECT 'present'::text,'true'::text FROM ONLY kaname.producer_source_receipt
+ WHERE catalog_type=$1 AND object_id=$2 LIMIT 1`, []any{k.typ, k.id}, nil
 	case resourceSourceObjectReceipts:
 		from = "kaname.producer_source_receipt r WHERE r.object_type=$1 AND r.object_id=$2"
 	case resourceSourceObjectPublication:
@@ -241,6 +385,12 @@ func resourceSourceSQL(k resourceSourceKey, limit int) (string, []any, error) {
 			return "", nil, kaname.ErrSourceUnconfirmed
 		}
 		from = "kaname.cluster_admin_grants r WHERE $1::text='cluster' AND r.cluster_id=$2"
+	case resourceSourceRoleMoveCluster, resourceSourceRegistrationCluster:
+		if k.typ != "cluster" || k.id != domain.ClusterSingletonID || k.projection != "" {
+			return "", nil, kaname.ErrSourceUnconfirmed
+		}
+		singleKey = true
+		from = "ONLY kaname.clusters r WHERE r.id=$1"
 	case resourceSourceObjectLedger:
 		from = "kaname.access_binding_emitted_tuples r WHERE r.member_object_type=$1 AND r.member_object_id=$2"
 	default:
@@ -257,7 +407,7 @@ func resourceSourceSQL(k resourceSourceKey, limit int) (string, []any, error) {
 	return "SELECT jsonb_build_array(r.xmin::text,r.ctid::text,to_jsonb(r))::text,to_jsonb(r)::text FROM " + from + suffix, args, nil
 }
 
-func readResourceSourceRows(ctx context.Context, tx pgx.Tx, k resourceSourceKey, budget *relverdict.AdministrativeReadBudget) ([]resourceSourceRow, error) {
+func readResourceSourceRows(ctx context.Context, tx pgx.Tx, k resourceSourceKey, budget *relverdict.AdministrativeReadBudget, remainingBytes *int) ([]resourceSourceRow, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -272,7 +422,14 @@ func readResourceSourceRows(ctx context.Context, tx pgx.Tx, k resourceSourceKey,
 	if err != nil {
 		return nil, err
 	}
-	if err = chargeNativePolicyBudget(budget, 0, 1); err != nil {
+	reads := 1
+	switch k.kind {
+	case resourceSourceServiceAccountIdentityResidue:
+		reads = 5
+	case resourceSourceInviteIdentityResidue:
+		reads = 6
+	}
+	if err = chargeNativePolicyBudget(budget, 0, reads); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, query, args...)
@@ -281,6 +438,8 @@ func readResourceSourceRows(ctx context.Context, tx pgx.Tx, k resourceSourceKey,
 	}
 	defer rows.Close()
 	var out []resourceSourceRow
+	rolelessScope := k.kind == resourceSourceRegistrationScopeRelations || k.kind == resourceSourceRegistrationOtherClusterRelations
+	scopeBytes := 0
 	for rows.Next() {
 		var state, value string
 		if err = rows.Scan(&state, &value); err != nil {
@@ -288,6 +447,19 @@ func readResourceSourceRows(ctx context.Context, tx pgx.Tx, k resourceSourceKey,
 		}
 		if err = chargeNativePolicyBudget(budget, 1, 0); err != nil {
 			return nil, err
+		}
+		if remainingBytes != nil {
+			size := len(state) + len(value)
+			if size > *remainingBytes {
+				return nil, kaname.ErrSourceReadLimit
+			}
+			*remainingBytes -= size
+		}
+		if rolelessScope {
+			scopeBytes += len(state) + len(value)
+			if scopeBytes > granteffect.MaxInputBytes {
+				return nil, kaname.ErrSourceReadLimit
+			}
 		}
 		if state == "" || !json.Valid([]byte(value)) {
 			return nil, kaname.ErrSourceUnconfirmed
@@ -322,7 +494,12 @@ func (c *resourceSourceCapture) read(ctx context.Context, tx pgx.Tx, k resourceS
 	if rows, ok := c.entries[k]; ok {
 		return rows, nil
 	}
-	rows, err := readResourceSourceRows(ctx, tx, k, c.budget)
+	if mirrorMetadataBindingSource(k) {
+		if err := c.confirmMetadataMirrorScope(ctx, tx, k.typ, k.id); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := readResourceSourceRows(ctx, tx, k, c.budget, c.remainingBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -351,6 +528,17 @@ func (c *resourceSourceCapture) recheck(ctx context.Context, w *authorityWriteTx
 		return kaname.ErrSourceUnconfirmed
 	}
 	tx := w.tx
+	if c.metadataParents != nil {
+		for _, typ := range slices.Sorted(maps.Keys(c.metadataParents.catalogs)) {
+			catalog := c.metadataParents.catalogs[typ]
+			if catalog == nil || catalog.input != typ {
+				return kaname.ErrSourceUnconfirmed
+			}
+			if err := catalog.recheck(ctx, tx, c.budget); err != nil {
+				return err
+			}
+		}
+	}
 	keys := make([]resourceSourceKey, 0, len(c.entries))
 	for key := range c.entries {
 		keys = append(keys, key)
@@ -383,7 +571,7 @@ func (c *resourceSourceCapture) recheck(ctx context.Context, w *authorityWriteTx
 		return 0
 	})
 	for _, key := range keys {
-		current, err := readResourceSourceRows(ctx, tx, key, c.budget)
+		current, err := readResourceSourceRows(ctx, tx, key, c.budget, c.remainingBytes)
 		if err != nil {
 			return err
 		}

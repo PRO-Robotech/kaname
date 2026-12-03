@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
-	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/kaname/internal/assurance"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
 )
@@ -31,7 +30,7 @@ func hsDB(t *testing.T) *sql.DB {
 	if testing.Short() {
 		t.Skip("integration: нужен Postgres в контейнере")
 	}
-	return upAllIAMMigrations(t, pgtest.NewEmptyDB(t))
+	return openMigratedIAM(t)
 }
 
 func hsSeedPerson(t *testing.T, db *sql.DB, tag string) string {
@@ -43,17 +42,17 @@ func hsSeedPerson(t *testing.T, db *sql.DB, tag string) string {
 	require.NoError(t, err)
 	id := "usr" + strings.Repeat("0", 17-len(tag)) + tag
 	acc := "acc" + strings.Repeat("0", 17-len(tag)) + tag
-	_, err = tx.Exec(`INSERT INTO users (id, external_id, email, display_name, account_id, invite_status)
+	_, err = tx.Exec(`INSERT INTO kaname.users (id, external_id, email, display_name, account_id, invite_status)
 		VALUES ($1, $2, $3, 'p', $4, 'ACTIVE')`, id, "own:"+tag, tag+"@example.invalid", acc)
 	require.NoError(t, err)
-	_, err = tx.Exec(`INSERT INTO accounts (id, name, owner_user_id) VALUES ($1, $2, $3)`, acc, "acc-"+tag, id)
+	_, err = tx.Exec(`INSERT INTO kaname.accounts (id, name, owner_user_id) VALUES ($1, $2, $3)`, acc, "acc-"+tag, id)
 	require.NoError(t, err)
 	activewayin.SeedGuarded(t, tx)
 	require.NoError(t, tx.Commit())
 	return id
 }
 
-const hsInsert = `INSERT INTO human_sessions
+const hsInsert = `INSERT INTO kaname.human_sessions
 	(id, user_id, bearer_digest, authenticated_at, last_presented_at, expires_at, assurance_level, presented_methods)
 	VALUES ($1, $2, $3, now(), now(), now() + interval '1 day', $4, $5)`
 
@@ -83,11 +82,11 @@ func TestHumanSessionSchema_LevelAndMethodsAreHeldByTheBase(t *testing.T) {
 	require.Equal(t, "human_sessions_bearer_digest_uniq", hsConstraint(t, err), "свёртка носителя уникальна")
 	_, err = db.Exec(hsInsert, "hss-bad", person, "not-a-digest", "1", "{password}")
 	require.Equal(t, "human_sessions_bearer_digest_check", hsConstraint(t, err), "свёртка — 64 шестнадцатеричных знака")
-	_, err = db.Exec(`UPDATE human_sessions SET ended_at = now() WHERE id = 'hss-ok'`)
+	_, err = db.Exec(`UPDATE kaname.human_sessions SET ended_at = now() WHERE id = 'hss-ok'`)
 	require.Equal(t, "human_sessions_ended_pair_check", hsConstraint(t, err), "снятие без причины отвергается")
-	_, err = db.Exec(`UPDATE human_sessions SET ended_at = now(), ended_reason = 'sneeze' WHERE id = 'hss-ok'`)
+	_, err = db.Exec(`UPDATE kaname.human_sessions SET ended_at = now(), ended_reason = 'sneeze' WHERE id = 'hss-ok'`)
 	require.Equal(t, "human_sessions_ended_reason_check", hsConstraint(t, err), "причина вне перечня отвергается")
-	_, err = db.Exec(`UPDATE human_sessions SET expires_at = authenticated_at WHERE id = 'hss-ok'`)
+	_, err = db.Exec(`UPDATE kaname.human_sessions SET expires_at = authenticated_at WHERE id = 'hss-ok'`)
 	require.Equal(t, "human_sessions_expiry_after_auth_check", hsConstraint(t, err), "срок позже момента аутентификации")
 
 	// Каскад: строка уходит вместе с человеком — читается из объявления ключа

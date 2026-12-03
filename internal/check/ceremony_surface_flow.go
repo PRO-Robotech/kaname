@@ -41,6 +41,9 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"iter"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -160,8 +163,67 @@ type funcDecl struct {
 	pkg  *surfaceSrcPkg
 }
 
+// surfaceFacts — факты, полученные только из синтаксиса и типов.
+type surfaceFacts struct {
+	decls    map[*types.Func]funcDecl
+	litPkg   map[*ast.FuncLit]*surfaceSrcPkg
+	litOwner map[*ast.FuncLit]fkey
+	// Рёбра из упоминаний функций и объявления литералов. Рёбра, найденные
+	// при прослеживании значений, принадлежат конкретному прогону.
+	syntaxEdges flowEdges
+	// Нулевое значение своего типа с методами — место рождения.
+	zeroVars map[*types.Var]fkey
+	// Методы употреблённого типа достижимы вместе с функцией.
+	typeUses    map[fkey][]*types.TypeName
+	surfaceLits []flowNode
+	raisedLits  []flowNode
+	builders    []flowNode
+	sinks       []sinkRef
+	pathReads   []flowNode
+	idx         *resolveIndex
+}
+
+func newSurfaceFacts() surfaceFacts {
+	return surfaceFacts{
+		decls:       map[*types.Func]funcDecl{},
+		litPkg:      map[*ast.FuncLit]*surfaceSrcPkg{},
+		litOwner:    map[*ast.FuncLit]fkey{},
+		syntaxEdges: flowEdges{},
+		zeroVars:    map[*types.Var]fkey{},
+		typeUses:    map[fkey][]*types.TypeName{},
+		idx:         newResolveIndex(),
+	}
+}
+
+// surfacePackageFacts сохраняет факты одного проверенного пакета. Важность
+// типа зависит от идентичности http.Handler в данном радиусе.
+type surfacePackageFacts struct {
+	surfaceFacts
+	handlerType *types.Interface
+	nodes       []flowNode
+	named       []flowNode
+	pathCands   []flowNode
+	pathCalls   []flowNode
+}
+
+type surfaceTyping struct {
+	handler *types.Interface
+	memo    map[types.Type]bool
+	typeSCC *typeSCCState
+}
+
+type surfaceCollector struct {
+	*surfacePackageFacts
+	*surfaceTyping
+}
+
+type flowEdges map[fkey]map[fkey]bool
+
 // surfaceFlow — состояние прослеживания.
 type surfaceFlow struct {
+	surfaceFacts
+	*surfaceTyping
+	packages []*surfacePackageFacts
 	prog     *surfaceProgram
 	vals     map[avKey]*absVal
 	seq      int
@@ -173,14 +235,7 @@ type surfaceFlow struct {
 	regSeen  map[*absVal]map[*ast.CallExpr]bool
 	untraced map[*ast.CallExpr]*surfaceReg
 	changed  bool
-	decls    map[*types.Func]funcDecl
-	litPkg   map[*ast.FuncLit]*surfaceSrcPkg
-	litOwner map[*ast.FuncLit]fkey
-	nodes    []flowNode
-	named    []flowNode
-	memo     map[types.Type]bool
-	handler  *types.Interface
-	edges    map[fkey]map[fkey]bool
+	edges    flowEdges
 	escapes  map[token.Pos]escapeRef
 	extCalls map[*absVal]flowNode
 	defMux   *absVal
@@ -197,33 +252,20 @@ type surfaceFlow struct {
 	// состояние каждого вызова метода интерфейса на последнем вычислении:
 	// все ли получатели разрешились и несут ли аргументы мультиплексор
 	ifaceCalls map[*ast.CallExpr]*ifaceCall
-	// переменные, объявленные без значения (нулевое значение), и функция
-	// объявления: нулевое значение своего типа с методами — место рождения
-	zeroVars map[*types.Var]fkey
-	// именованные типы, упомянутые в теле функции (приведение, литерал,
-	// объявление переменной): их методы достижимы вместе с функцией
-	typeUses map[fkey][]*types.TypeName
-	// неподвижная точка «течёт ли тип» (Тарьян по графу типов)
-	typeSCC *typeSCCState
-
-	// объявления, собранные проходом (судит ceremony_surface.go)
-	surfaceLits []flowNode
-	raisedLits  []flowNode
-	builders    []flowNode
-	sinks       []sinkRef
-	manual      []manualRef
-	pathReads   []flowNode
-	pathCands   []flowNode
+	manual     []manualRef
 	// переменные, параметры и поля, несущие путь запроса (выведение ручной
 	// маршрутизации)
 	pathCarriers int
-
-	// индексы обратного разбора (ceremony_surface_resolve.go)
-	idx *resolveIndex
 }
 
 func newSurfaceFlow(prog *surfaceProgram) *surfaceFlow {
 	a := &surfaceFlow{
+		surfaceFacts: newSurfaceFacts(),
+		surfaceTyping: &surfaceTyping{
+			handler: lookupHandlerIface(prog),
+			memo:    map[types.Type]bool{},
+			typeSCC: newTypeSCCState(),
+		},
 		prog:     prog,
 		vals:     map[avKey]*absVal{},
 		vars:     map[*types.Var]avSet{},
@@ -233,11 +275,7 @@ func newSurfaceFlow(prog *surfaceProgram) *surfaceFlow {
 		regs:     map[*absVal][]*surfaceReg{},
 		regSeen:  map[*absVal]map[*ast.CallExpr]bool{},
 		untraced: map[*ast.CallExpr]*surfaceReg{},
-		decls:    map[*types.Func]funcDecl{},
-		litPkg:   map[*ast.FuncLit]*surfaceSrcPkg{},
-		litOwner: map[*ast.FuncLit]fkey{},
-		memo:     map[types.Type]bool{},
-		edges:    map[fkey]map[fkey]bool{},
+		edges:    flowEdges{},
 		escapes:  map[token.Pos]escapeRef{},
 		extCalls: map[*absVal]flowNode{},
 
@@ -245,11 +283,7 @@ func newSurfaceFlow(prog *surfaceProgram) *surfaceFlow {
 		ifaceRegs:  map[*ast.CallExpr]*surfaceReg{},
 		dispatched: map[*ast.CallExpr]bool{},
 		ifaceCalls: map[*ast.CallExpr]*ifaceCall{},
-		zeroVars:   map[*types.Var]fkey{},
-		typeUses:   map[fkey][]*types.TypeName{},
-		typeSCC:    newTypeSCCState(),
 	}
-	a.handler = lookupHandlerIface(prog)
 	a.httpMuxT = lookupMuxPtr(prog, "net/http")
 	a.gwMuxT = lookupMuxPtr(prog, gatewayRuntimePkg)
 	a.defMux = a.intern(avKey{kind: avHTTPMux}, fkey{}, nil, nil)
@@ -350,13 +384,13 @@ const (
 	serviceContractPkg = "/corelib/servicecontract"
 )
 
-func (a *surfaceFlow) isHTTPMuxType(t types.Type) bool { return isNamed(t, "net/http", "ServeMux") }
-func (a *surfaceFlow) isGatewayMuxType(t types.Type) bool {
+func (a *surfaceTyping) isHTTPMuxType(t types.Type) bool { return isNamed(t, "net/http", "ServeMux") }
+func (a *surfaceTyping) isGatewayMuxType(t types.Type) bool {
 	return isNamed(t, gatewayRuntimePkg, "ServeMux")
 }
 
 // isHandlerType — реализует ли тип (или указатель на него) http.Handler.
-func (a *surfaceFlow) isHandlerType(t types.Type) bool {
+func (a *surfaceTyping) isHandlerType(t types.Type) bool {
 	if a.handler == nil || t == nil {
 		return false
 	}
@@ -389,7 +423,7 @@ func isHandlerFuncSig(t types.Type) bool {
 // сильной связности: у всех типов одной компоненты он общий. Ответ, посчитанный
 // при обрезанном цикле, не кэшируется как окончательный — иначе о типе
 // отвечал бы тот, кого спросили первым (kaname#320, круг 3).
-func (a *surfaceFlow) interesting(t types.Type) bool {
+func (a *surfaceTyping) interesting(t types.Type) bool {
 	if t == nil {
 		return false
 	}
@@ -402,7 +436,7 @@ func (a *surfaceFlow) interesting(t types.Type) bool {
 }
 
 // interestingBase — тип сам носитель, без обхода его строения.
-func (a *surfaceFlow) interestingBase(t types.Type) bool {
+func (a *surfaceTyping) interestingBase(t types.Type) bool {
 	switch u := t.(type) {
 	case *types.Named:
 		return a.isHTTPMuxType(u) || a.isGatewayMuxType(u) || isNamed(u, gatewayRuntimePkg, "Pattern") ||
@@ -476,7 +510,7 @@ func newTypeSCCState() *typeSCCState {
 
 // visit — компонента сильной связности типа t: ответ пишется в память
 // разбора, когда компонента закрыта, и один на всю компоненту.
-func (s *typeSCCState) visit(a *surfaceFlow, t types.Type) {
+func (s *typeSCCState) visit(a *surfaceTyping, t types.Type) {
 	i := s.next
 	s.next++
 	s.index[t], s.low[t] = i, i
@@ -526,7 +560,7 @@ func (s *typeSCCState) visit(a *surfaceFlow, t types.Type) {
 	}
 }
 
-func (a *surfaceFlow) typeOf(sp *surfaceSrcPkg, e ast.Expr) types.Type {
+func (a *surfaceTyping) typeOf(sp *surfaceSrcPkg, e ast.Expr) types.Type {
 	if tv, ok := sp.info.Types[e]; ok {
 		return tv.Type
 	}
@@ -540,38 +574,95 @@ func (a *surfaceFlow) typeOf(sp *surfaceSrcPkg, e ast.Expr) types.Type {
 
 // ─── сбор узлов ─────────────────────────────────────────────────────────────
 
-// collect проходит все тела радиуса один раз: узлы течения, индексы
-// обратного разбора, тела функций.
+// collect собирает радиус в порядке пакетов. Наложение получает новые факты
+// для заново проверенных пакетов, а неподвижные точки считаются по всему
+// радиусу каждого прогона.
 func (a *surfaceFlow) collect() {
-	a.idx = newResolveIndex()
 	for _, sp := range a.prog.pkgs {
-		for _, f := range sp.files {
-			for _, d := range f.Decls {
-				switch d := d.(type) {
-				case *ast.FuncDecl:
-					fn, _ := sp.info.Defs[d.Name].(*types.Func)
-					if fn == nil {
-						continue
-					}
-					a.decls[fn] = funcDecl{decl: d, pkg: sp}
-					a.idx.funcParams(sp, fkey{fn: fn}, d.Recv, d.Type)
-					if d.Body != nil {
-						a.walk(sp, fkey{fn: fn}, d.Body)
-					}
-				case *ast.GenDecl:
-					if d.Tok == token.VAR || d.Tok == token.CONST {
-						a.walk(sp, fkey{}, d)
-					}
-				}
-			}
-			a.idx.structTags(sp, f)
+		if sp.facts == nil || sp.facts.handlerType != a.handler {
+			facts := &surfacePackageFacts{surfaceFacts: newSurfaceFacts(), handlerType: a.handler}
+			collector := surfaceCollector{surfacePackageFacts: facts, surfaceTyping: a.surfaceTyping}
+			collector.collect(sp)
+			sp.facts = facts
 		}
+		a.packages = append(a.packages, sp.facts)
+		a.merge(&sp.facts.surfaceFacts)
 	}
 	a.judgePathCands()
 }
 
+func (a *surfaceFacts) merge(f *surfaceFacts) {
+	maps.Copy(a.decls, f.decls)
+	maps.Copy(a.litPkg, f.litPkg)
+	maps.Copy(a.litOwner, f.litOwner)
+	maps.Copy(a.zeroVars, f.zeroVars)
+	for from, targets := range f.syntaxEdges {
+		if from == (fkey{}) {
+			// Инициализация пакетов представлена общей вершиной.
+			for to := range targets {
+				a.syntaxEdges.add(from, to)
+			}
+		} else {
+			a.syntaxEdges[from] = targets
+		}
+	}
+	mergeLookups(a.typeUses, f.typeUses)
+	a.surfaceLits = append(a.surfaceLits, f.surfaceLits...)
+	a.raisedLits = append(a.raisedLits, f.raisedLits...)
+	a.builders = append(a.builders, f.builders...)
+	a.sinks = append(a.sinks, f.sinks...)
+	a.pathReads = append(a.pathReads, f.pathReads...)
+	a.idx.merge(f.idx)
+}
+
+func mergeLookups[K comparable, V any](dst, src map[K][]V) {
+	for key, entries := range src {
+		if previous, exists := dst[key]; exists {
+			dst[key] = slices.Concat(previous, entries)
+		} else {
+			dst[key] = entries
+		}
+	}
+}
+
+func (a *surfaceFlow) routeCandidates() iter.Seq[flowNode] {
+	return func(yield func(flowNode) bool) {
+		for _, facts := range a.packages {
+			for _, node := range facts.pathCands {
+				if !yield(node) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (a *surfaceCollector) collect(sp *surfaceSrcPkg) {
+	for _, f := range sp.files {
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				fn, _ := sp.info.Defs[d.Name].(*types.Func)
+				if fn == nil {
+					continue
+				}
+				a.decls[fn] = funcDecl{decl: d, pkg: sp}
+				a.idx.funcParams(sp, fkey{fn: fn}, d.Recv, d.Type)
+				if d.Body != nil {
+					a.walk(sp, fkey{fn: fn}, d.Body)
+				}
+			case *ast.GenDecl:
+				if d.Tok == token.VAR || d.Tok == token.CONST {
+					a.walk(sp, fkey{}, d)
+				}
+			}
+		}
+		a.idx.structTags(sp, f)
+	}
+}
+
 // walk собирает узлы одного тела, помня ближайшую функцию.
-func (a *surfaceFlow) walk(sp *surfaceSrcPkg, top fkey, root ast.Node) {
+func (a *surfaceCollector) walk(sp *surfaceSrcPkg, top fkey, root ast.Node) {
 	stack := []fkey{top}
 	var nodes []ast.Node
 	ast.Inspect(root, func(n ast.Node) bool {
@@ -595,7 +686,7 @@ func (a *surfaceFlow) walk(sp *surfaceSrcPkg, top fkey, root ast.Node) {
 		case *ast.FuncLit:
 			a.litPkg[n] = sp
 			a.litOwner[n] = fk
-			a.edge(fk, fkey{lit: n})
+			a.syntaxEdges.add(fk, fkey{lit: n})
 			lk := fkey{lit: n}
 			a.idx.funcParams(sp, lk, nil, n.Type)
 			if hasNamedResults(n.Type) && a.resultsInteresting(lk) {
@@ -646,7 +737,7 @@ func (a *surfaceFlow) walk(sp *surfaceSrcPkg, top fkey, root ast.Node) {
 			// вызовы, чьи значения гейту неважны.
 			switch obj := sp.info.Uses[n].(type) {
 			case *types.Func:
-				a.edge(fk, fkey{fn: obj.Origin()})
+				a.syntaxEdges.add(fk, fkey{fn: obj.Origin()})
 			case *types.TypeName:
 				a.typeUses[fk] = append(a.typeUses[fk], obj)
 			}
@@ -672,7 +763,7 @@ func hasNamedResults(ft *ast.FuncType) bool {
 	return false
 }
 
-func (a *surfaceFlow) resultsInteresting(fk fkey) bool {
+func (a *surfaceCollector) resultsInteresting(fk fkey) bool {
 	sig := a.sigOf(fk)
 	return sig != nil && a.interesting(sig.Results())
 }
@@ -732,7 +823,7 @@ func fieldOwner(s *types.Selection) types.Type {
 }
 
 // noteCall — построители поверхности и отдача обработчика серверу.
-func (a *surfaceFlow) noteCall(sp *surfaceSrcPkg, fk fkey, call *ast.CallExpr) {
+func (a *surfaceCollector) noteCall(sp *surfaceSrcPkg, fk fkey, call *ast.CallExpr) {
 	fn := calleeFunc(sp, call)
 	if fn == nil || fn.Pkg() == nil {
 		return
@@ -749,7 +840,7 @@ func (a *surfaceFlow) noteCall(sp *surfaceSrcPkg, fk fkey, call *ast.CallExpr) {
 }
 
 // noteComposite — объявления поверхности, срез подъёма, литерал HTTP-сервера.
-func (a *surfaceFlow) noteComposite(sp *surfaceSrcPkg, fk fkey, lit *ast.CompositeLit) {
+func (a *surfaceCollector) noteComposite(sp *surfaceSrcPkg, fk fkey, lit *ast.CompositeLit) {
 	t := a.typeOf(sp, lit)
 	if t == nil {
 		return
@@ -779,13 +870,13 @@ func (a *surfaceFlow) noteComposite(sp *surfaceSrcPkg, fk fkey, lit *ast.Composi
 	}
 }
 
-func (a *surfaceFlow) keep(sp *surfaceSrcPkg, fk fkey, n ast.Node, ok bool) {
+func (a *surfaceCollector) keep(sp *surfaceSrcPkg, fk fkey, n ast.Node, ok bool) {
 	if ok {
 		a.nodes = append(a.nodes, flowNode{sp, fk, n})
 	}
 }
 
-func (a *surfaceFlow) assignInteresting(sp *surfaceSrcPkg, n *ast.AssignStmt) bool {
+func (a *surfaceCollector) assignInteresting(sp *surfaceSrcPkg, n *ast.AssignStmt) bool {
 	for _, l := range n.Lhs {
 		if a.interesting(a.typeOf(sp, l)) {
 			return true
@@ -794,7 +885,7 @@ func (a *surfaceFlow) assignInteresting(sp *surfaceSrcPkg, n *ast.AssignStmt) bo
 	return false
 }
 
-func (a *surfaceFlow) callInteresting(sp *surfaceSrcPkg, call *ast.CallExpr) bool {
+func (a *surfaceCollector) callInteresting(sp *surfaceSrcPkg, call *ast.CallExpr) bool {
 	t := a.typeOf(sp, call.Fun)
 	if t == nil {
 		return true
@@ -815,11 +906,11 @@ func (a *surfaceFlow) callInteresting(sp *surfaceSrcPkg, call *ast.CallExpr) boo
 	return false
 }
 
-func (a *surfaceFlow) edge(from, to fkey) {
-	m, ok := a.edges[from]
+func (e flowEdges) add(from, to fkey) {
+	m, ok := e[from]
 	if !ok {
 		m = map[fkey]bool{}
-		a.edges[from] = m
+		e[from] = m
 	}
 	m[to] = true
 }
@@ -832,11 +923,15 @@ func (a *surfaceFlow) edge(from, to fkey) {
 func (a *surfaceFlow) solve(limit int) (rounds int, converged bool) {
 	for round := 1; round <= limit; round++ {
 		a.changed = false
-		for _, n := range a.nodes {
-			a.apply(n)
+		for _, facts := range a.packages {
+			for _, n := range facts.nodes {
+				a.apply(n)
+			}
 		}
-		for _, n := range a.named {
-			a.namedResults(n)
+		for _, facts := range a.packages {
+			for _, n := range facts.named {
+				a.namedResults(n)
+			}
 		}
 		if !a.changed {
 			return round, true
@@ -1004,7 +1099,7 @@ func (a *surfaceFlow) namedResults(n flowNode) {
 	}
 }
 
-func (a *surfaceFlow) sigOf(fk fkey) *types.Signature {
+func (a *surfaceFacts) sigOf(fk fkey) *types.Signature {
 	switch {
 	case fk.fn != nil:
 		sig, _ := fk.fn.Type().(*types.Signature)
@@ -1141,7 +1236,7 @@ func (a *surfaceFlow) eval(sp *surfaceSrcPkg, fk fkey, e ast.Expr) avSet {
 				if a.boundKind(fn) {
 					v := a.intern(avKey{kind: avBound, site: x.Pos(), fn: fn}, fk, nil, sp)
 					a.addBound(v, recvs)
-					a.edge(fk, fkey{fn: fn})
+					a.edges.add(fk, fkey{fn: fn})
 					return avSet{v: {}}
 				}
 				if !isIfaceMethod(fn) {
@@ -1233,7 +1328,7 @@ func (a *surfaceFlow) typedBirth(t types.Type, site token.Pos, fk fkey) *absVal 
 
 func (a *surfaceFlow) funcVal(fk fkey, fn *types.Func) avSet {
 	fn = fn.Origin()
-	a.edge(fk, fkey{fn: fn})
+	a.edges.add(fk, fkey{fn: fn})
 	return avSet{a.intern(avKey{kind: avFunc, fn: fn}, fkey{}, nil, nil): {}}
 }
 
@@ -1321,7 +1416,7 @@ func (a *surfaceFlow) evalCall(sp *surfaceSrcPkg, fk fkey, call *ast.CallExpr, i
 	out := avSet{}
 	for _, c := range a.callees(sp, fk, call) {
 		if c.fn != nil {
-			a.edge(fk, fkey{fn: c.fn})
+			a.edges.add(fk, fkey{fn: c.fn})
 		}
 		if k := a.regKindOf(c, call); k != 0 {
 			a.register(sp, fk, call, c, k)
@@ -1952,6 +2047,9 @@ func (a *surfaceFlow) reachable() map[fkey]bool {
 		k := work[len(work)-1]
 		work = work[:len(work)-1]
 		for to := range a.edges[k] {
+			push(to)
+		}
+		for to := range a.syntaxEdges[k] {
 			push(to)
 		}
 		for _, v := range structsOf[k] {

@@ -63,11 +63,12 @@ func (h *Handler) Create(ctx context.Context, req *iamv1.CreateAccountRequest) (
 	a := domain.Account{
 		// Пусто — идентификатор чеканит генератор; указан — use-case судит его
 		// форму и право вызывающего задать его.
-		ID:          domain.AccountID(req.GetId()),
-		Name:        domain.AccountName(req.GetName()),
-		Description: domain.Description(req.GetDescription()),
-		Labels:      labelsFromProto(req.GetLabels()),
-		OwnerUserID: domain.UserID(req.GetOwnerUserId()),
+		ID:           domain.AccountID(req.GetId()),
+		Name:         domain.AccountName(req.GetName()),
+		Description:  domain.Description(req.GetDescription()),
+		Labels:       labelsFromProto(req.GetLabels()),
+		AccessLabels: labelsFromProto(req.GetAccessLabels()),
+		OwnerUserID:  domain.UserID(req.GetOwnerUserId()),
 	}
 	op, err := h.create.Execute(ctx, a)
 	if err != nil {
@@ -78,6 +79,11 @@ func (h *Handler) Create(ctx context.Context, req *iamv1.CreateAccountRequest) (
 
 // Update — sync mask validation + create Operation + spawn worker.
 func (h *Handler) Update(ctx context.Context, req *iamv1.UpdateAccountRequest) (*operationpb.Operation, error) {
+	if h.update.accessLabelsWriter() == nil {
+		if err := shared.RejectAccessLabelsWrite(req.GetAccessLabels(), req.GetUpdateMask().GetPaths()); err != nil {
+			return nil, err
+		}
+	}
 	in := UpdateAccountInput{
 		ID: domain.AccountID(req.GetAccountId()),
 	}
@@ -91,6 +97,9 @@ func (h *Handler) Update(ctx context.Context, req *iamv1.UpdateAccountRequest) (
 	}
 	if labels := req.GetLabels(); labels != nil {
 		in.Labels = labelsFromProto(labels)
+	}
+	if labels := req.GetAccessLabels(); labels != nil {
+		in.AccessLabels = labelsFromProto(labels)
 	}
 	if mask := req.GetUpdateMask(); mask != nil {
 		in.UpdateMask = append([]string{}, mask.GetPaths()...)

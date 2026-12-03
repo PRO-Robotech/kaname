@@ -148,6 +148,19 @@ func (w *Wire) StandingKeyRefusal(ctx context.Context, c *StandingCreator, issue
 // восстановить состояние через живые штатные API, пока старый C остаётся выведенным из обращения.
 // Он отклоняет любое объявление делегирования, не обходя его проверку аутентификации.
 func (s *Session) StartCatalogOnly(ctx context.Context, in RIDDeliveryFixture, plan *RegistrationWriterPlan) (*Process, error) {
+	return s.startCatalogOnly(ctx, in, plan, "")
+}
+
+// StartMountedCatalogOnly uses the exact mount the owner approved for the
+// catalog-only start, which is independent of the standing creator key.
+func (s *Session) StartMountedCatalogOnly(ctx context.Context, in RIDDeliveryFixture, plan *RegistrationWriterPlan, manifestDir string) (*Process, error) {
+	if !filepath.IsAbs(manifestDir) {
+		return nil, fmt.Errorf("mounted manifest directory must be absolute")
+	}
+	return s.startCatalogOnly(ctx, in, plan, manifestDir)
+}
+
+func (s *Session) startCatalogOnly(ctx context.Context, in RIDDeliveryFixture, plan *RegistrationWriterPlan, dir string) (*Process, error) {
 	if err := s.checkEnvironment(); err != nil {
 		return nil, err
 	}
@@ -167,9 +180,11 @@ func (s *Session) StartCatalogOnly(ctx context.Context, in RIDDeliveryFixture, p
 			return nil, errors.New("catalog-only profile cannot carry delegation declarations")
 		}
 	}
-	dir := filepath.Join(s.Root, fmt.Sprintf("delivery-%03d", s.sequence+1))
-	if _, err := in.Write(dir, false); err != nil {
-		return nil, err
+	if dir == "" {
+		dir = filepath.Join(s.Root, fmt.Sprintf("delivery-%03d", s.sequence+1))
+		if _, err := in.Write(dir, false); err != nil {
+			return nil, err
+		}
 	}
 	config, err := FullStartupConfig(map[string]any{"manifests": map[string]any{"dir": dir, "required": true}}, plan)
 	if err != nil {

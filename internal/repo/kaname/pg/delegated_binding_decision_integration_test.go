@@ -16,6 +16,7 @@ import (
 	gdapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/grant_delegation"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	ab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -145,6 +146,44 @@ func (d delegatedBindingWorld) createBinding(t *testing.T, uc *bindingapp.Create
 func TestDelegatedBindingDecisionActualCreateAxesAndTypedAdmission(t *testing.T) {
 	d := delegatedBindingFixture(t, false)
 	uc := d.createUC(t, d.writers)
+	t.Run("serialization conflict before operation", func(t *testing.T) {
+		// A writer in the other account changes the full population while
+		// each of the admission attempts still holds its earlier snapshot.
+		write := func(ctx context.Context, sql string, args ...any) error {
+			tx, err := d.r.runtime.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			return policyFixtureApply(ctx, tx, d.r.intent(d.r.b), sql, args...)
+		}
+		require.NoError(t, write(d.r.ctx, `INSERT INTO kaname.groups(id,account_id,name) VALUES('grp-binding-admission-race',$1,'before')`, d.r.b))
+		tracer := &policyDiscoveryTrace{mutate: func(ctx context.Context, _ int32) error {
+			return write(ctx, `UPDATE kaname.groups SET name=name||'x' WHERE id='grp-binding-admission-race'`)
+		}}
+		cfg := d.r.runtime.Config()
+		cfg.MaxConns, cfg.MinConns = 1, 0
+		cfg.ConnConfig.Tracer = tracer
+		pool, err := pgxpool.NewWithConfig(d.r.ctx, cfg)
+		require.NoError(t, err)
+		defer pool.Close()
+		writers, err := kanamepg.NewGrantPolicyWriters(d.r.ctx, kanamepg.New(pool, nil), d.r.bundle)
+		require.NoError(t, err)
+		const counts = `SELECT (SELECT count(*) FROM kaname.operations),
+ (SELECT count(*) FROM kaname.access_bindings WHERE delegation_id=$1)`
+		var before, after, bindings int
+		require.NoError(t, d.r.admin.QueryRow(d.r.ctx, counts, d.gd).Scan(&before, &bindings))
+		require.Zero(t, bindings)
+		op, err := d.createUC(t, writers).Execute(d.actor, d.input)
+		require.Nil(t, op)
+		require.Equal(t, codes.Aborted, status.Code(err))
+		require.Equal(t, iamerr.SerializationConflictSyncText, status.Convert(err).Message())
+		require.NoError(t, tracer.err)
+		require.EqualValues(t, 3, tracer.calls.Load())
+		require.Zero(t, pool.Stat().AcquiredConns())
+		require.NoError(t, d.r.admin.QueryRow(d.r.ctx, counts, d.gd).Scan(&after, &bindings))
+		require.Equal(t, before, after)
+		require.Zero(t, bindings)
+	})
 	// Полный Subjects: последняя запрещённая учётка не скрывается первой допустимой.
 	bad := d.input
 	bad.Subjects = append(append([]domain.Subject{}, d.input.Subjects...), domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(d.delegationUCWorld.input.DelegateID)})

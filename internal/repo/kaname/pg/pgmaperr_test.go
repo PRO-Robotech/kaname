@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 )
 
@@ -177,6 +178,19 @@ func TestWrapPgErr_KnownConstraint_KeepsVerbatimContract(t *testing.T) {
 	}
 	if got := iamerr.StripSentinel(err); got != "Account with name my-acct already exists" {
 		t.Errorf("verbatim contract text regressed: %q", got)
+	}
+}
+
+func TestAccessKeyRegistrationDuplicateCredentialStatusIsStable(t *testing.T) {
+	for _, keyID := range []string{"ak-00000000000000001", "ak-00000000000000002"} {
+		err := accessKeyRegistrationError(mkPgErr("23505", "user_access_keys_credential_id_key"), domain.AccessKeyID(keyID))
+		if !stderrors.Is(err, iamerr.ErrAlreadyExists) {
+			t.Fatalf("want ErrAlreadyExists, got %v", err)
+		}
+		st := status.Convert(shared.MapRepoErr(err))
+		if st.Code() != codes.AlreadyExists || st.Message() != "access key credential is already registered" || len(st.Proto().GetDetails()) != 0 {
+			t.Errorf("unexpected public status for %s: %v", keyID, st.Err())
+		}
 	}
 }
 

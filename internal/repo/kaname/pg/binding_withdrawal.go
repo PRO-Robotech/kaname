@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/clients"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -26,24 +27,45 @@ func (p *BindingStageParticipant) WithdrawBinding(ctx context.Context, id domain
 	if kind != kaname.BindingWithdrawalExpiry && (before == nil || after == nil) {
 		return domain.AccessBinding{}, kaname.ErrInvalidAuthorityFencePlan
 	}
+	return runBindingWithdrawalAttempts(ctx, kind, func() (domain.AccessBinding, error) {
+		return p.withdrawBindingOnce(ctx, id, kind, actor, before, after)
+	})
+}
+
+func runBindingWithdrawalAttempts(ctx context.Context, kind kaname.BindingWithdrawalKind, once func() (domain.AccessBinding, error)) (domain.AccessBinding, error) {
+	allSerializationConflicts := kind == kaname.BindingWithdrawalDelete || kind == kaname.BindingWithdrawalRevoke
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return domain.AccessBinding{}, err
 		}
-		out, err := p.withdrawBindingOnce(ctx, id, kind, actor, before, after)
+		out, err := once()
 		if err == nil {
 			return out, nil
 		}
+		if preparedCleanupFailed(err) {
+			return domain.AccessBinding{}, err
+		}
+		// The public retry marker requires a raw PostgreSQL serialization failure on every attempt.
+		allSerializationConflicts = allSerializationConflicts && rawSerializationFailure(err)
 		last = err
 		var pe *pgconn.PgError
 		if !errors.Is(err, kaname.ErrAuthorityClassificationChanged) && !errors.Is(err, iamerr.ErrAborted) && status.Code(err) != codes.Aborted && (!errors.As(err, &pe) || (pe.Code != "40001" && pe.Code != "40P01")) {
 			return domain.AccessBinding{}, err
 		}
+		if attempt+1 < authorityEntryAttempts {
+			// The previous attempt has released its snapshot, writer and spool.
+			if err := shared.WaitSerializationRetry(ctx, last, attempt+1); err != nil {
+				return domain.AccessBinding{}, err
+			}
+		}
+	}
+	if allSerializationConflicts && ctx.Err() == nil {
+		return domain.AccessBinding{}, iamerr.Wrapf(iamerr.ErrAborted, "%w", preparedAttemptsExhausted{preparedConflict{cause: last}})
 	}
 	return domain.AccessBinding{}, fmt.Errorf("binding withdrawal retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
 }
-func (p *BindingStageParticipant) withdrawBindingOnce(ctx context.Context, id domain.AccessBindingID, kind kaname.BindingWithdrawalKind, actor string, before func(context.Context, kaname.Writer, clients.RelationStore, domain.AccessBinding) error, after func(context.Context, kaname.Writer, domain.AccessBinding) error) (domain.AccessBinding, error) {
+func (p *BindingStageParticipant) withdrawBindingOnce(ctx context.Context, id domain.AccessBindingID, kind kaname.BindingWithdrawalKind, actor string, before func(context.Context, kaname.Writer, clients.RelationStore, domain.AccessBinding) error, after func(context.Context, kaname.Writer, domain.AccessBinding) error) (_ domain.AccessBinding, err error) {
 	stage, err := p.stageWithdrawal(ctx, bindingWithdrawalSelection{BindingID: id, requirePolicy: kind != kaname.BindingWithdrawalExpiry, global: kind == kaname.BindingWithdrawalDelete})
 	if kind == kaname.BindingWithdrawalExpiry && errors.Is(err, iamerr.ErrNotFound) {
 		return domain.AccessBinding{}, nil
@@ -59,7 +81,10 @@ func (p *BindingStageParticipant) withdrawBindingOnce(ctx context.Context, id do
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = w.Rollback(cleanup)
+		rollbackErr := w.Rollback(cleanup)
+		if err != nil {
+			err = preparedEntryFailure(err, rollbackErr)
+		}
 	}()
 	if err = stage.lockBindings(ctx, w); err != nil {
 		return domain.AccessBinding{}, err
