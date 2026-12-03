@@ -297,9 +297,7 @@
    "jobs": [
     "ci.yml:unit",
     "ci.yml:unitmain",
-    "ci.yml:unitcensus",
-    "ci.yml:unitcallerplan",
-    "ci.yml:unitcaller"
+    "ci.yml:unitcensus"
    ],
    "paths": [
     "**"

@@ -26,33 +26,6 @@ import (
 	"github.com/PRO-Robotech/kaname/tools/standalonetargets"
 )
 
-const standaloneSeparateCallerProofEnv = "KANAME_STANDALONE_SEPARATE_CALLER_PROOF"
-
-func TestStandaloneCallerProofFlagBelongsToItsTarget(t *testing.T) {
-	dir := t.TempDir()
-	capture, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	t.Setenv("STANDALONE_DIAGNOSTICS_DIR", capture)
-	t.Setenv(standaloneSeparateCallerProofEnv, "1")
-	const makefile = `test-standalone:
-	@test "$$KANAME_STANDALONE_SEPARATE_CALLER_PROOF" = 1
-helm-render-guard:
-	@! printenv KANAME_STANDALONE_SEPARATE_CALLER_PROOF
-`
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0o600))
-
-	for _, target := range []string{"test-standalone", "helm-render-guard"} {
-		t.Run(target, func(t *testing.T) {
-			result, err := makeCaptureRunner(t)(dir, target)
-			require.NoError(t, err)
-			if result.Capture != nil {
-				defer result.Capture.Close()
-			}
-			require.Zero(t, result.Code, result.Output)
-		})
-	}
-}
-
 // Поток строится в форме настоящего go test -json; сам producer не подменяется.
 func diagnosticEvent(action, pkg, test, output string) string {
 	e := map[string]string{"Action": action, "Package": pkg}
@@ -108,7 +81,7 @@ func runDiagnosticProducer(t *testing.T, stdout, stderr string, goCode int, brok
 	cmd.Dir = fixture
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
-		if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_FIXTURE" && key != standaloneSeparateCallerProofEnv {
+		if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_FIXTURE" {
 			cmd.Env = append(cmd.Env, item)
 		}
 	}
@@ -164,7 +137,7 @@ func TestStandaloneDiagnosticPreservesCallerUmask(t *testing.T) {
 			cmd.Dir = fixture
 			for _, item := range os.Environ() {
 				key, _, _ := strings.Cut(item, "=")
-				if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_FIXTURE" && key != standaloneSeparateCallerProofEnv {
+				if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_FIXTURE" {
 					cmd.Env = append(cmd.Env, item)
 				}
 			}
@@ -438,7 +411,6 @@ func TestStandaloneDiagnosticRunnerProducerExportKeepsBothInvocations(t *testing
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("DIAGNOSTIC_EVENTS", filepath.Join(fixture, "events"))
 	t.Setenv("STANDALONE_DIAGNOSTICS_DIR", capture)
-	t.Setenv(standaloneSeparateCallerProofEnv, "")
 	for i := 0; i < 2; i++ {
 		code, out, err := makeRunner(t)(fixture, "test-standalone")
 		require.NoError(t, err)
@@ -489,7 +461,7 @@ func TestStandaloneDiagnosticInterruptionLeavesIncompleteRaw(t *testing.T) {
 	cmd.Dir = fixture
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
-		if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_EVENTS" && key != standaloneSeparateCallerProofEnv {
+		if key != "PATH" && key != "STANDALONE_DIAGNOSTICS_DIR" && key != "DIAGNOSTIC_EVENTS" {
 			cmd.Env = append(cmd.Env, item)
 		}
 	}

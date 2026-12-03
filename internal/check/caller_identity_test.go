@@ -95,14 +95,6 @@ func TestCallerIdentityDeclarationInventoryIsExact(t *testing.T) {
 	}
 }
 
-var callerIdentityAliasForms = []string{
-	"alias", "helper", "new_consumer", "interface", "embedded_interface", "embedded_interface_benign",
-	"constructor_field", "constructor_field_benign", "constructor_field_uncovered", "nil_factory_embedded",
-	"type_switch", "interface_benign", "interface_external_leaf", "interface_uncovered", "factory",
-	"generic_callback", "callback", "callback_field", "registration_helper", "principal_alias",
-	"certificate", "certificate_domain", "imported_helper", "benign", "unreachable", "unresolved",
-}
-
 // TestCallerIdentityAliasAndSharedHelper — типизированные формы настоящего
 // reader. Чужой метод того же обработчика не наследует описание помощника.
 func TestCallerIdentityAliasAndSharedHelper(t *testing.T) {
@@ -112,26 +104,14 @@ func TestCallerIdentityAliasAndSharedHelper(t *testing.T) {
 	const lookup = rpcPrefix + "LookupSubject"
 	const producer = "github.com/PRO-Robotech/kaname/internal/moduleidentity.Roster.FromContext"
 	const handler = "(*github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam.Handler)."
-	alias, explicit := os.LookupEnv("KANAME_CALLER_IDENTITY_ALIAS")
-	var baselineRoots []string
-	var manifest callerPartitionManifest
-	if explicit {
-		manifest = callerAliasProofManifest(t, root, lookup, alias)
-		baselineRoots = manifest.Registry
-	} else {
-		ctx, cancel := callerFullTreeTestContext(t)
-		roots, err := check.CallerIdentityOverlayBaselineForTest(ctx, root, liveCallerDeclarations(), lookup)
-		cancel()
-		if err != nil {
-			t.Fatalf("исходная регистрация НЕ ПРОВЕРЕНА: %v", err)
-		}
-		baselineRoots = roots
+	ctx, cancel := callerFullTreeTestContext(t)
+	baselineRoots, err := check.CallerIdentityOverlayBaselineForTest(ctx, root, liveCallerDeclarations(), lookup)
+	cancel()
+	if err != nil {
+		t.Fatalf("исходная регистрация НЕ ПРОВЕРЕНА: %v", err)
 	}
-	for _, form := range callerIdentityAliasForms {
-		if explicit && form != alias {
-			continue
-		}
-		passed := t.Run(form, func(t *testing.T) {
+	for _, form := range []string{"alias", "helper", "new_consumer", "interface", "embedded_interface", "embedded_interface_benign", "constructor_field", "constructor_field_benign", "constructor_field_uncovered", "nil_factory_embedded", "type_switch", "interface_benign", "interface_external_leaf", "interface_uncovered", "factory", "generic_callback", "callback", "callback_field", "registration_helper", "principal_alias", "certificate", "certificate_domain", "imported_helper", "benign", "unreachable", "unresolved"} {
+		t.Run(form, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.CopyFS(dir, os.DirFS(filepath.Join(root, "internal/apps/kaname/api/internal_iam"))); err != nil {
 				t.Fatal(err)
@@ -370,9 +350,6 @@ func RegisterFixture(srv grpc.ServiceRegistrar,h iam.InternalIAMServiceServer) {
 				}
 			}
 		})
-		if explicit && passed {
-			callerFinishAliasProof(t, root, manifest, form)
-		}
 	}
 }
 

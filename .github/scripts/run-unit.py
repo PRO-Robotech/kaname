@@ -27,11 +27,11 @@ CENSUS = (
     "TestCensusRPCProductionBindingCounterexamples",
     "TestCensusRPCObserverAndParenthesesControls",
 )
-CALLER_PARTITION = tuple(
-    (Path(__file__).resolve().parents[2] / "scripts" / "caller-identity-partition-tests.txt").read_text().splitlines()
-)
-SEPARATE = (TREE, *CENSUS, *CALLER_PARTITION)
-FRESHNESS = {
+REQUIRED_COMPLEMENT = {
+    CHECK: (
+        "TestCallerIdentityDeclarationsCoverTheTree",
+        "TestCallerIdentityAliasAndSharedHelper",
+        "TestCallerIdentityAdmissionFindsAnUndeclaredRealReader"),
     "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict": (
         "TestMatrixVolumeReportIsFreshAndItsSubjectHasNotMoved",
         "TestMatrixVolumeFreshnessGateCanFailAndCanStaySilent"),
@@ -118,10 +118,10 @@ def inventory(path):
                     if package not in packages or line in packages[package]:
                         raise ValueError("повтор или бесхозное имя в compiled inventory")
                     packages[package].add(line)
-    if not packages or not set(SEPARATE) <= packages.get(CHECK, set()):
+    if not packages or not set((TREE, *CENSUS)) <= packages.get(CHECK, set()):
         raise ValueError("обязательные имена отсутствуют в compiled inventory")
     for package, names in packages.items():
-        if package != CHECK and names.intersection(SEPARATE):
+        if package != CHECK and names.intersection((TREE, *CENSUS)):
             raise ValueError("exact skip совпал с пробой другого пакета")
     return packages
 
@@ -167,9 +167,9 @@ def validate(part, out, source):
     compiled = inventory(out / "inventory.json")
     if part == "main":
         scope(out / "deferred-tree.json", {CHECK: {TREE}}, {(CHECK, TREE)})
-        complement = {pkg: tests - set(SEPARATE) if pkg == CHECK else tests
+        complement = {pkg: tests - set((TREE, *CENSUS)) if pkg == CHECK else tests
                       for pkg, tests in compiled.items()}
-        scope(out / "test.json", complement, {(pkg, name) for pkg, names in FRESHNESS.items() for name in names})
+        scope(out / "test.json", complement, {(pkg, name) for pkg, names in REQUIRED_COMPLEMENT.items() for name in names})
     else:
         if set(compiled) != {CHECK}:
             raise ValueError("Census inventory содержит чужие пакеты")
@@ -188,7 +188,7 @@ def run(part, out):
     command(out, "inventory", ["./..." if part == "main" else "./internal/check", *common, "-list", "."])
     if part == "main":
         command(out, "deferred-tree", ["./internal/check", "-run", pattern((TREE,)), "-short", "-count=1", "-timeout", "4m"])
-        command(out, "test", ["./...", *common, "-skip", pattern(SEPARATE)])
+        command(out, "test", ["./...", *common, "-skip", pattern((TREE, *CENSUS))])
     else:
         command(out, "census-test", ["./internal/check", *common, "-run", pattern(CENSUS)])
     if identity() != source:
@@ -229,8 +229,7 @@ def aggregate(root):
         raise ValueError("скомпилированный internal/check различается между частями")
     count = len(inventories["main"][CHECK])
     result = {"source": source, "internalCheckTOP": count, "tree": 1,
-              "census": len(CENSUS), "callerIdentityPartition": list(CALLER_PARTITION),
-              "complement": count - len(SEPARATE)}
+              "census": len(CENSUS), "complement": count - 1 - len(CENSUS)}
     (root / "union.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)
 

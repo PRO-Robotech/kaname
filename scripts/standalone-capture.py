@@ -48,10 +48,7 @@ def main():
     manifest = None
     child = None
     interrupted = 0
-    child_env = os.environ.copy()
     try:
-        if child_env.pop("KANAME_STANDALONE_SEPARATE_CALLER_PROOF", None) == "1":
-            args = protocol.separate_caller_proof_args(args)
         configured = os.environ.get("STANDALONE_DIAGNOSTICS_DIR")
         if configured:
             base = pathlib.Path(configured)
@@ -84,7 +81,7 @@ def main():
             signal.signal(sig, stop)
         print("пробы модуля: go test ./... %s -count=1 -json" % " ".join(args), flush=True)
         with (capture / "stdout.jsonl").open("wb") as stdout, (capture / "stderr.log").open("wb") as stderr:
-            child = subprocess.Popen(manifest["args"], stdout=stdout, stderr=stderr, env=child_env, umask=caller_umask)
+            child = subprocess.Popen(manifest["args"], stdout=stdout, stderr=stderr, umask=caller_umask)
             rc = child.wait()
         (capture / "go.rc").write_text(str(rc) + "\n", encoding="ascii")
         manifest["goRC"] = rc

@@ -4,23 +4,10 @@
 """Перепись и проверка одного диагностического потока standalone."""
 import collections
 import json
-import pathlib
-import re
 
 MARK = "УСЛОВИЕ НЕ СОЗДАНО"
 TERMINALS = ("pass", "fail", "skip")
 ACTIONS = ("start", "run", "pause", "cont", "output", *TERMINALS)
-
-
-def separate_caller_proof_args(args):
-    """The scheduled split may exclude only the tests proved by its sibling job."""
-    if args != ["-short", "-p=2"]:
-        raise ValueError("неожиданные аргументы планового standalone прогона")
-    path = pathlib.Path(__file__).with_name("caller-identity-partition-tests.txt")
-    names = path.read_text(encoding="utf-8").splitlines()
-    if not names or len(set(names)) != len(names) or any(not re.fullmatch(r"Test[A-Za-z0-9_]+", name) for name in names):
-        raise ValueError("неполный перечень проб отдельного caller-identity прогона")
-    return [*args, "-skip", "^(" + "|".join(names) + ")$"]
 
 
 def unique_members(pairs):

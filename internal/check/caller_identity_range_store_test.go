@@ -85,7 +85,7 @@ func TestCallerIdentityRangeWholeStoreAtRead(t *testing.T) {
 			for sel, s := range p.root.info.Selections {
 				if s.Kind() == types.MethodVal && sel.Sel.Name == "read" {
 					site := p.fset.PositionFor(sel.Pos(), false).String()
-					scope := callerRegisteredWalk{rpcs: []string{rpc}}
+					scope := callerRegisteredWalk{rpc: rpc}
 					report := scope.collect(t.Context(), p, map[string]bool{"fixture/source": true}, nil)
 					if report.Invalid != "" || slices.Contains(report.Findings, rpc+": неразрешённый вызов "+site) != tc.unknown || !tc.unknown && len(report.Findings) != 0 {
 						t.Fatalf("неверный результат в точке %s: %s %v", site, report.Invalid, report.Findings)

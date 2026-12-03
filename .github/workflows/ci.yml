@@ -319,105 +319,11 @@ jobs:
           path: ci-test-evidence/unit/census
           if-no-files-found: error
 
-  unitcallerplan:
-    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'unitcallerplan') }}
-    needs: [changes]
-    name: unit — перепись зарегистрированных RPC
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      GOWORK: 'off'
-      GOENV: 'off'
-      GOFLAGS: ''
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - run: go mod download
-      - name: типизированная перепись и план матрицы
-        id: plan
-        run: |
-          evidence="$RUNNER_TEMP/caller-identity-plan"
-          mkdir -p "$evidence"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          status="$(git status --porcelain=v1 --untracked-files=all)"
-          test -z "$status"
-          rc=0
-          go test -mod=readonly -short -count=1 -timeout=45m -json \
-            ./internal/check -run '^TestCallerIdentityRegisteredInventory$' > "$evidence/events.jsonl" || rc=$?
-          printf '%s\n' "$rc" > "$evidence/go-exit-code.txt"
-          [ "$rc" -eq 0 ] || exit "$rc"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          status="$(git status --porcelain=v1 --untracked-files=all)"
-          test -z "$status"
-          python3 .github/scripts/caller-identity-proof.py plan "$evidence/events.jsonl" "$evidence/plan.json"
-          matrix="$(python3 .github/scripts/caller-identity-proof.py matrix "$evidence/plan.json")"
-          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
-      - name: план и исходные события переписи
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        with:
-          name: caller-identity-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/caller-identity-plan
-          if-no-files-found: error
-
-  unitcaller:
-    if: ${{ needs.unitcallerplan.result == 'success' && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'unitcaller')) }}
-    needs: [changes, unitcallerplan]
-    name: unit — гейт личности · caller-index ${{ matrix.index }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      GOWORK: 'off'
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.unitcallerplan.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - run: go mod download
-      - name: получить план этой попытки
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        with:
-          name: caller-identity-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/caller-identity-plan
-      - name: исполнить назначенную проверку личности
-        env:
-          CALLER_PART: ${{ matrix.index }}
-        run: |
-          plan="$RUNNER_TEMP/caller-identity-plan/plan.json"
-          evidence="$RUNNER_TEMP/caller-identity-part"
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 .github/scripts/caller-identity-proof.py run "$plan" "$CALLER_PART" "$evidence"
-      - name: проверенное свидетельство назначенной проверки
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        with:
-          name: caller-identity-receipt-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.index }}
-          path: ${{ runner.temp }}/caller-identity-part/${{ matrix.index }}.json
-          if-no-files-found: error
-      - name: исходные события назначенной проверки
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        with:
-          name: caller-identity-events-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.index }}
-          path: ${{ runner.temp }}/caller-identity-part
-          if-no-files-found: error
-
-  # Обязательный контекст принимает обе части unit и полный обход RPC той же попытки.
+  # Прежний обязательный контекст принимает только обе полные части того же SHA.
+  # RED одной части не отменяет другую; отсутствие/skip части не является успехом.
   unit:
     if: ${{ always() && (needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'unit')) }}
-    needs: [changes, unitmain, unitcensus, unitcallerplan, unitcaller]
+    needs: [changes, unitmain, unitcensus]
     name: пробы -race -short (числовой вердикт)
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -425,52 +331,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           fetch-depth: 0
-      - name: получить план обхода RPC
-        if: always()
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        with:
-          name: caller-identity-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/caller-identity-plan
-      - name: получить все свидетельства RPC
-        if: always()
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
-        with:
-          pattern: caller-identity-receipt-${{ github.run_id }}-${{ github.run_attempt }}-*
-          merge-multiple: false
-          path: ${{ runner.temp }}/caller-identity-download
-      - name: обязательный вердикт обхода RPC и контрольных проб
-        if: always()
-        env:
-          CALLER_PLAN_RESULT: ${{ needs.unitcallerplan.result }}
-          CALLER_MATRIX_RESULT: ${{ needs.unitcaller.result }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          receipts="$(mktemp -d "$RUNNER_TEMP/caller-identity-receipts.XXXXXX")"
-          prefix="caller-identity-receipt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-"
-          shopt -s nullglob
-          for artifact in "$RUNNER_TEMP/caller-identity-download/$prefix"*; do
-            part="${artifact##*/}"
-            part="${part#"$prefix"}"
-            [[ "$part" =~ ^(0|[1-9][0-9]*)$ ]]
-            files=("$artifact/"*)
-            test "${#files[@]}" -eq 1
-            test -f "$artifact/$part.json"
-            cp -- "$artifact/$part.json" "$receipts/$part.json"
-          done
-          rc=0
-          python3 .github/scripts/caller-identity-proof.py aggregate \
-            "$RUNNER_TEMP/caller-identity-plan/plan.json" "$receipts" \
-            | tee "$RUNNER_TEMP/caller-identity-union.json" || rc=$?
-          if [ "$CALLER_PLAN_RESULT" != success ] || [ "$CALLER_MATRIX_RESULT" != success ]; then
-            exit 1
-          fi
-          exit "$rc"
-      - name: сводное свидетельство обхода RPC
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
-        with:
-          name: caller-identity-union-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/caller-identity-union.json
-          if-no-files-found: error
       - name: получить основной сырой поток
         if: always()
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
@@ -720,7 +580,6 @@ jobs:
       - name: цели рецепта в самостоятельном клоне (без -short)
         env:
           STANDALONE_DIAGNOSTICS_DIR: ${{ runner.temp }}/standalone-private
-          KANAME_STANDALONE_SEPARATE_CALLER_PROOF: '1'
         run: go test ./tools/standalonetargets/ -count=1 -v -timeout 25m
 
       # В артефакт попадает только отдельная очищенная производная.
@@ -1308,8 +1167,6 @@ jobs:
       - unit
       - unitmain
       - unitcensus
-      - unitcallerplan
-      - unitcaller
       - lint
       - proto
       - standalone
@@ -1353,8 +1210,6 @@ jobs:
             "${{ needs.unit.result }}" \
             "${{ needs.unitmain.result }}" \
             "${{ needs.unitcensus.result }}" \
-            "${{ needs.unitcallerplan.result }}" \
-            "${{ needs.unitcaller.result }}" \
             "${{ needs.lint.result }}" \
             "${{ needs.proto.result }}" \
             "${{ needs.standalone.result }}" \
@@ -1381,7 +1236,7 @@ jobs:
   prverdict:
     name: сводный вердикт запроса (ci)
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [changes, authzartifacts, build, catalogparity, gosec, govulncheck, integration, integrationshard, lint, listfilter, proto, standalone, unit, unitmain, unitcensus, unitcallerplan, unitcaller]
+    needs: [changes, authzartifacts, build, catalogparity, gosec, govulncheck, integration, integrationshard, lint, listfilter, proto, standalone, unit, unitmain, unitcensus]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

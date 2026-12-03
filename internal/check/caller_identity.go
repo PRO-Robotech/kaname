@@ -454,10 +454,7 @@ func judgeCallerIdentityDiagnostic(ctx context.Context, p *surfaceProgram, decla
 			}
 		}()
 	}
-	scope := callerRegisteredWalk{}
-	if diagnosticRPC != "" {
-		scope.rpcs = []string{diagnosticRPC}
-	}
+	scope := callerRegisteredWalk{rpc: diagnosticRPC}
 	r := scope.collect(ctx, p, proof, observer)
 	if r.Invalid != "" || scope.readSet == nil {
 		return r
@@ -480,23 +477,35 @@ func judgeCallerIdentityDiagnostic(ctx context.Context, p *surfaceProgram, decla
 }
 
 // Факты вызовов появляются только после завершения каждого выбранного корня.
-// Пустой rpcs требует обхода всей регистрации. Выбранные RPC не подтверждают
-// декларации остальных методов.
+// Пустой rpc требует обхода всей регистрации. Один rpc годится для проверки
+// конкретного обработчика и не подтверждает декларации остальных методов.
 type callerRegisteredWalk struct {
-	rpcs          []string
+	rpc           string
 	readSet       map[string]bool
 	appliedNarrow map[CallerIdentityRead]bool
-	semantic      [4]uint64
 }
 
-type callerRegisteredRoots struct {
-	report   CallerIdentityReport
-	nodes    map[string][]callerNode
-	bindings map[string]map[*types.Var][]valueSrc
-}
-
-func (g *callerGraph) registeredCallerRoots() callerRegisteredRoots {
-	p := g.p
+func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgram, proof map[string]bool, observer CallerIdentityObserver) (report CallerIdentityReport) {
+	if p == nil || p.root == nil {
+		return CallerIdentityReport{Findings: []string{"обход личности пуст: нет композиционного корня"}}
+	}
+	g := callerGraphFor(p, observer)
+	defer g.refuseCallerSemanticOverflow(&report)
+	g.ctx = ctx
+	g.claimCallerFieldQueryIndex()
+	if g.fieldQueryIndexOwner == g && observer == nil {
+		g.fieldQueryHashOwner = g
+	}
+	defer func() { g.fieldQueryIndexOwner, g.fieldQueryHashOwner = nil, nil }()
+	g.safeExternal = proof
+	g.callerMayRead()
+	if g.analysisErr != nil {
+		return CallerIdentityReport{Invalid: g.analysisErr.Error(), Work: g.work}
+	}
+	solveStart := time.Now()
+	if observer != nil {
+		observer("rpc-solve:start", g.work)
+	}
 	r := CallerIdentityReport{}
 	roots := map[string][]callerNode{}
 	rootBindings := map[string]map[*types.Var][]valueSrc{}
@@ -589,43 +598,6 @@ func (g *callerGraph) registeredCallerRoots() callerRegisteredRoots {
 		r.Roots = append(r.Roots, rpc)
 	}
 	sort.Strings(r.Roots)
-	return callerRegisteredRoots{report: r, nodes: roots, bindings: rootBindings}
-}
-
-func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgram, proof map[string]bool, observer CallerIdentityObserver) (report CallerIdentityReport) {
-	if p == nil || p.root == nil {
-		return CallerIdentityReport{Findings: []string{"обход личности пуст: нет композиционного корня"}}
-	}
-	g := callerGraphFor(p, observer)
-	defer g.refuseCallerSemanticOverflow(&report)
-	g.ctx = ctx
-	g.claimCallerFieldQueryIndex()
-	if g.fieldQueryIndexOwner == g && observer == nil {
-		g.fieldQueryHashOwner = g
-	}
-	defer func() { g.fieldQueryIndexOwner, g.fieldQueryHashOwner = nil, nil }()
-	g.safeExternal = proof
-	g.callerMayRead()
-	if g.analysisErr != nil {
-		return CallerIdentityReport{Invalid: g.analysisErr.Error(), Work: g.work}
-	}
-	solveStart := time.Now()
-	if observer != nil {
-		observer("rpc-solve:start", g.work)
-	}
-	registration := g.registeredCallerRoots()
-	r, roots, rootBindings := registration.report, registration.nodes, registration.bindings
-	full := len(scope.rpcs) == 0
-	var selected map[string]bool
-	if !full {
-		selected = make(map[string]bool, len(scope.rpcs))
-		for _, rpc := range scope.rpcs {
-			if selected[rpc] || len(roots[rpc]) == 0 {
-				return CallerIdentityReport{Invalid: "selected RPC is repeated or has no registered implementation: " + rpc, Work: g.work}
-			}
-			selected[rpc] = true
-		}
-	}
 	cut := map[string]bool{}
 	observations := newCallerReadObservations(&r)
 	appliedNarrow := map[CallerIdentityRead]bool{}
@@ -638,7 +610,7 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 		if !exists {
 			return CallerIdentityReport{Invalid: "sorted RPC root missing: " + rpc, Work: g.work}
 		}
-		if !full && !selected[rpc] {
+		if scope.rpc != "" && rpc != scope.rpc {
 			continue
 		}
 		visitedRoots++
@@ -836,24 +808,23 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 	if err := ctx.Err(); err != nil {
 		return CallerIdentityReport{Invalid: err.Error(), Work: g.work}
 	}
-	expectedRoots := len(selected)
-	if full {
-		expectedRoots = len(roots)
+	if scope.rpc == "" {
+		if visitedRoots != len(roots) || visitedRoots != len(r.Roots) {
+			return CallerIdentityReport{Invalid: "sorted RPC traversal lost roots", Work: g.work}
+		}
+	} else if visitedRoots != 1 || len(roots[scope.rpc]) == 0 {
+		return CallerIdentityReport{Invalid: "selected RPC has no registered implementation: " + scope.rpc, Work: g.work}
 	}
-	if visitedRoots != expectedRoots || (full && visitedRoots != len(r.Roots)) {
-		return CallerIdentityReport{Invalid: "sorted RPC traversal lost roots", Work: g.work}
-	}
-	if r.Files == 0 || r.RPCs == 0 || (full && len(r.Reads) == 0) {
+	if r.Files == 0 || r.RPCs == 0 || (scope.rpc == "" && len(r.Reads) == 0) {
 		r.Findings = append(r.Findings, "обход личности пуст: файлов, RPC или чтений нет")
 	}
 	g.work.Solve = time.Since(solveStart)
-	if observer != nil && full {
+	if observer != nil && scope.rpc == "" {
 		observer("rpc-solve:end", g.work)
 	}
 	scope.readSet = observations.readSet
 	scope.appliedNarrow = appliedNarrow
-	scope.semantic = [4]uint64{g.resolveCuts, g.initialSkips, g.objectCuts, g.completedInitialSkips}
-	if !full {
+	if scope.rpc != "" {
 		r.Work = g.work
 		return r
 	}

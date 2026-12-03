@@ -34,9 +34,6 @@ inventory = json.loads(pathlib.Path('inventory.fixture.json').read_text())
 defect = os.environ.get('UNIT_DEFECT', '')
 if defect == 'inventory-missing':
     inventory[check].remove('TestCensusDirectProducerRouteControls')
-if defect == 'inventory-partition-missing':
-    reserved = pathlib.Path('scripts/caller-identity-partition-tests.txt').read_text().splitlines()
-    inventory[check].remove(reserved[0])
 if defect == 'collision':
     inventory['example.test/other'].append('TestCensusDirectProducerRouteControls')
 packages = list(inventory) if './...' in args else [check]
@@ -62,6 +59,9 @@ for package in packages:
         if defect == 'test-leak' and package == check: names = names + ['TestNoDeferredWorkInTheTree']
         for name in names:
             emit('run', name)
+            if defect == 'caller-skip' and name == 'TestCallerIdentityDeclarationsCoverTheTree':
+                emit('skip', name)
+                continue
             emit('fail' if defect in (mode+'-red', mode+'-verdict') else 'skip' if defect == mode+'-skip' or name == 'TestShortContainer' else 'pass', name)
     emit('fail' if defect in (mode+'-red', mode+'-verdict') else 'pass' if names else 'skip')
 sys.exit(1 if defect == mode+'-red' else 2 if defect == mode+'-rc2' else 0)
@@ -76,12 +76,7 @@ var unitCensusNames = []string{
 	"TestCensusRPCObserverAndParenthesesControls",
 }
 
-const unitCallerPartitionManifest = "scripts/caller-identity-partition-tests.txt"
-
-type unitFixture struct {
-	root            string
-	callerPartition []string
-}
+type unitFixture struct{ root string }
 
 func newUnitFixture(t *testing.T) unitFixture {
 	t.Helper()
@@ -95,17 +90,11 @@ func newUnitFixture(t *testing.T) unitFixture {
 		require.NoError(t, readErr)
 		execstub.Write(t, filepath.Join(root, ".github/scripts", name), string(body))
 	}
-	manifest, err := os.ReadFile(filepath.Join(module, unitCallerPartitionManifest))
-	require.NoError(t, err)
-	require.NotEmpty(t, manifest)
-	manifestPath := filepath.Join(root, unitCallerPartitionManifest)
-	require.NoError(t, os.MkdirAll(filepath.Dir(manifestPath), 0o700))
-	require.NoError(t, os.WriteFile(manifestPath, manifest, 0o600))
-	callerPartition := strings.Split(strings.TrimSuffix(string(manifest), "\n"), "\n")
 	execstub.Write(t, filepath.Join(root, "bin/go"), unitFakeGo)
 	execstub.Write(t, filepath.Join(root, "bin/git"), "#!/bin/sh\nprintf '%s\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
 	names := append([]string{}, unitCensusNames...)
-	names = append(names, callerPartition...)
+	names = append(names, "TestCallerIdentityDeclarationsCoverTheTree",
+		"TestCallerIdentityAliasAndSharedHelper", "TestCallerIdentityAdmissionFindsAnUndeclaredRealReader")
 	names = append(names, "TestNoDeferredWorkInTheTree", "TestFutureAfterPartition", "Example", "FuzzFutureAfterPartition", "TestShortContainer")
 	body, err := json.Marshal(map[string][]string{shardCheckPackage: names, "example.test/other": {"TestOther"}, "example.test/empty": {},
 		"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict": {"TestMatrixVolumeReportIsFreshAndItsSubjectHasNotMoved", "TestMatrixVolumeFreshnessGateCanFailAndCanStaySilent"},
@@ -113,7 +102,7 @@ func newUnitFixture(t *testing.T) unitFixture {
 		"github.com/PRO-Robotech/kaname/tools/authzformbench":               {"TestBenchReportsAreFreshAndTheirInstrumentHasNotMoved", "TestBenchFreshnessGateCanFailAndCanStaySilent"}})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "inventory.fixture.json"), body, 0o600))
-	return unitFixture{root: root, callerPartition: callerPartition}
+	return unitFixture{root: root}
 }
 
 const shardCheckPackage = "github.com/PRO-Robotech/kaname/internal/check"
@@ -151,7 +140,7 @@ func TestRunUnitPartitionCoversFutureNamesAndKeepsRaceBudgets(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
 	require.Len(t, lines, 5)
 	censusPattern := "^(" + strings.Join(unitCensusNames, "|") + ")$"
-	skipPattern := "^(TestNoDeferredWorkInTheTree|" + strings.Join(unitCensusNames, "|") + "|" + strings.Join(f.callerPartition, "|") + ")$"
+	skipPattern := "^(TestNoDeferredWorkInTheTree|" + strings.Join(unitCensusNames, "|") + ")$"
 	common := []string{"-race", "-short", "-count=1", "-timeout", "45m"}
 	want := [][]string{
 		append(append([]string{"test", "./..."}, common...), "-list", ".", "-json"),
@@ -180,30 +169,15 @@ func TestRunUnitPartitionCoversFutureNamesAndKeepsRaceBudgets(t *testing.T) {
 	}
 	body, err = os.ReadFile(filepath.Join(f.root, "evidence/union.json"))
 	require.NoError(t, err)
-	var union struct {
-		InternalCheckTOP        int      `json:"internalCheckTOP"`
-		Census                  int      `json:"census"`
-		CallerIdentityPartition []string `json:"callerIdentityPartition"`
-		Complement              int      `json:"complement"`
-	}
+	var union map[string]any
 	require.NoError(t, json.Unmarshal(body, &union))
-	require.Equal(t, 16+len(f.callerPartition), union.InternalCheckTOP)
-	require.Equal(t, 11, union.Census)
-	require.Equal(t, f.callerPartition, union.CallerIdentityPartition)
-	require.Equal(t, 4, union.Complement)
+	require.Equal(t, float64(19), union["internalCheckTOP"])
+	require.Equal(t, float64(11), union["census"])
+	require.Equal(t, float64(7), union["complement"])
 }
 
 func TestRunUnitPartitionRejectsMissingDuplicateSkippedAndForeignCoverage(t *testing.T) {
-	t.Run("partition-manifest-missing", func(t *testing.T) {
-		f := newUnitFixture(t)
-		require.NoError(t, os.Remove(filepath.Join(f.root, unitCallerPartitionManifest)))
-		rc, out := f.run(t, "main", "")
-		require.NotZero(t, rc, out)
-		require.Contains(t, out, unitCallerPartitionManifest)
-		_, err := os.Stat(filepath.Join(f.root, "calls.jsonl"))
-		require.ErrorIs(t, err, os.ErrNotExist)
-	})
-	for _, defect := range []string{"inventory-missing", "inventory-partition-missing", "collision", "missing-package", "test-missing", "test-duplicate", "test-leak", "test-skip", "tree-skip", "census-missing", "census-duplicate", "census-skip"} {
+	for _, defect := range []string{"inventory-missing", "collision", "missing-package", "test-missing", "test-duplicate", "test-leak", "test-skip", "caller-skip", "tree-skip", "census-missing", "census-duplicate", "census-skip"} {
 		t.Run(defect, func(t *testing.T) {
 			f := newUnitFixture(t)
 			part := "main"
