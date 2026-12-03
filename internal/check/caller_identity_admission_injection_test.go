@@ -93,11 +93,20 @@ func TestCallerIdentityAdmissionFindsAnUndeclaredRealReader(t *testing.T) {
 		t.Fatal("фикстура настоящего фронта не прошла: вердикта гейта нет")
 	}
 	var once sync.Once
-	var observed check.CallerIdentityReport
-	// При отдельном запуске любого близнеца он сам получает полный отчёт.
-	judgeLawful := func(t *testing.T) check.CallerIdentityReport {
+	var observed check.CallerIdentityOverlayReportForTest
+	// При отдельном запуске любого близнеца он сам получает обход Check
+	// из настоящей регистрации. Всё неизменённое дерево судится отдельно.
+	judgeLawful := func(t *testing.T) check.CallerIdentityOverlayReportForTest {
 		t.Helper()
-		once.Do(func() { observed = callerJudgeTree(t, declared) })
+		once.Do(func() {
+			ctx, cancel := callerFullTreeTestContext(t)
+			defer cancel()
+			var err error
+			observed, err = check.CallerIdentityCheckFixtureForTest(ctx, declared, callerFixtureDeclarations(t, declared))
+			if err != nil {
+				t.Fatalf("обход Check НЕ ИСПОЛНЯЛСЯ: %v", err)
+			}
+		})
 		return observed
 	}
 	lawfulOK := t.Run("lawful_twin", func(t *testing.T) {
@@ -110,7 +119,7 @@ func TestCallerIdentityAdmissionFindsAnUndeclaredRealReader(t *testing.T) {
 	t.Run("undeclared_reader", func(t *testing.T) {
 		callerRunNamed(t, undeclared, "./internal/authzguard", callerAdmissionTest)
 		// Копии отличаются только JSON объявления. Подставляем его отсутствие
-		// в тот же полный набор чтений, сохраняя проверку всех остальных RPC.
+		// в тот же полный набор чтений выбранного RPC.
 		if _, err := os.Stat(filepath.Join(undeclared, callerDispositionSource)); !os.IsNotExist(err) {
 			t.Fatalf("в отрицательном близнеце ожидалось отсутствие описания: %v", err)
 		}
@@ -283,7 +292,7 @@ func callerDeclareReader(t *testing.T, root string) {
 	}
 }
 
-func callerJudgeTree(t *testing.T, root string) check.CallerIdentityReport {
+func callerFixtureDeclarations(t *testing.T, root string) []check.CallerReadDeclaration {
 	t.Helper()
 	declared := liveCallerDeclarations()
 	data, err := os.ReadFile(filepath.Join(root, callerDispositionSource))
@@ -296,11 +305,16 @@ func callerJudgeTree(t *testing.T, root string) check.CallerIdentityReport {
 	} else if !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
+	return declared
+}
+
+func callerJudgeTree(t *testing.T, root string) check.CallerIdentityReport {
+	t.Helper()
 	ctx, cancel := callerFullTreeTestContext(t)
 	defer cancel()
 	// The ordinary gate uses the closed collector with indexed scope reuse.
 	// Phase-by-phase observers belong to the separately selected diagnostics.
-	report, err := check.CallerIdentityFindings(ctx, root, declared, nil)
+	report, err := check.CallerIdentityFindings(ctx, root, callerFixtureDeclarations(t, root), nil)
 	if err != nil {
 		t.Fatalf("гейт НЕ ИСПОЛНЯЛСЯ: %v", err)
 	}

@@ -14,9 +14,6 @@ import (
 	"testing"
 )
 
-const checkHandlerPackage = "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
-const checkModuleReader = checkNarrowingProfilePackage + ".Roster.FromContext"
-
 type checkRegistrationPath struct {
 	maker, registered, adapter, narrowing string
 }
@@ -70,41 +67,40 @@ func directRegisteredCheckFacts(p *surfaceProgram) (checkNarrowingFacts, checkRe
 	if body.decl == nil || body.decl.Body == nil {
 		return checkNarrowingFacts{}, path, fmt.Errorf("тело зарегистрированного Check отсутствует")
 	}
-	report := CallerIdentityReport{}
-	observations := newCallerReadObservations(&report)
-	moduleReads := observeDirectCheckBody(p, callerBody{body.pkg, body.decl.Body, handler.FullName()}, &observations)
-	if len(moduleReads) != 1 {
-		return checkNarrowingFacts{}, path, fmt.Errorf("ожидалось одно прямое чтение личности модуля в Check, найдено %d", len(moduleReads))
-	}
-	helper, narrowing := directCheckNarrowingCall(flow, handler, moduleReads[0])
-	if narrowing == nil {
+	handlerBody := callerBody{body.pkg, body.decl.Body, handler.FullName()}
+	proof := callerProveCheckRead(p, handler, handlerBody, func(fn *types.Func) callerBody {
+		decl := flow.decls[fn]
+		if decl.decl == nil {
+			return callerBody{}
+		}
+		return callerBody{decl.pkg, decl.decl.Body, fn.FullName()}
+	})
+	if proof.narrowing == nil {
 		return checkNarrowingFacts{}, path, fmt.Errorf("чтение в Check не связано с типизированным вызовом сужения")
 	}
-	if _, applied := observations.observeDirectCall(p, helper, narrowing, callerFunction(helper.sp, narrowing.Fun), checkNarrowingRPC); !applied {
-		return checkNarrowingFacts{}, path, fmt.Errorf("гейт не подтвердил применение сужения Check")
+	report := CallerIdentityReport{}
+	observations := newCallerReadObservations(&report)
+	observeDirectCheckBody(p, handlerBody, &observations)
+	observeDirectCheckBody(p, proof.helper, &observations)
+	if !slices.Contains(report.Reads, proof.read) {
+		return checkNarrowingFacts{}, path, fmt.Errorf("обход не увидел связанное с сужением чтение Check")
 	}
-	observeDirectCheckBody(p, helper, &observations)
-	path.narrowing = p.fset.Position(narrowing.Pos()).String()
+	path.narrowing = p.fset.Position(proof.narrowing.Pos()).String()
 	return checkNarrowingFacts{
-		reads: report.Reads, readSet: observations.readSet, appliedNarrow: observations.appliedNarrow,
+		reads: report.Reads, readSet: observations.readSet, appliedNarrow: map[CallerIdentityRead]bool{proof.read: true},
 	}, path, nil
 }
 
-func observeDirectCheckBody(p *surfaceProgram, body callerBody, observations *callerReadObservations) []*ast.CallExpr {
-	var moduleReads []*ast.CallExpr
+func observeDirectCheckBody(p *surfaceProgram, body callerBody, observations *callerReadObservations) {
 	ast.Inspect(body.node, func(node ast.Node) bool {
 		if _, nested := node.(*ast.FuncLit); nested {
 			return false
 		}
 		if call, ok := node.(*ast.CallExpr); ok {
-			fn := callerFunction(body.sp, call.Fun)
-			if producer, _ := observations.observeDirectCall(p, body, call, fn, checkNarrowingRPC); producer == checkModuleReader {
-				moduleReads = append(moduleReads, call)
-			}
+			observations.observeRead(p, body, call, callerFunction(body.sp, call.Fun), checkNarrowingRPC)
 		}
 		return true
 	})
-	return moduleReads
 }
 
 func directCheckRegistration(flow *surfaceFlow) (*types.Func, checkRegistrationPath, error) {
@@ -404,75 +400,4 @@ func directCheckConst(sp *surfaceSrcPkg, expression ast.Expr) string {
 		return ""
 	}
 	return constant.StringVal(value)
-}
-
-func directCheckNarrowingCall(flow *surfaceFlow, handler *types.Func, read *ast.CallExpr) (callerBody, *ast.CallExpr) {
-	decl := flow.decls[handler]
-	receiver := handler.Type().(*types.Signature).Recv()
-	object, selection, _ := types.LookupFieldOrMethod(receiver.Type(), true, handler.Pkg(), "requireCheckInCallerDomain")
-	helper, ok := object.(*types.Func)
-	if read == nil || !ok || len(selection) != 1 {
-		return callerBody{}, nil
-	}
-	modulePassed := false
-	for _, stmt := range decl.decl.Body.List {
-		guard, ok := stmt.(*ast.IfStmt)
-		if !ok {
-			continue
-		}
-		init, ok := guard.Init.(*ast.AssignStmt)
-		if !ok || len(init.Lhs) != 2 || len(init.Rhs) != 1 || ast.Unparen(init.Rhs[0]) != read ||
-			callerVariable(decl.pkg, guard.Cond) != callerVariable(decl.pkg, init.Lhs[1]) {
-			continue
-		}
-		for _, stmt := range guard.Body.List {
-			use, ok := stmt.(*ast.IfStmt)
-			if !ok {
-				continue
-			}
-			assignment, ok := use.Init.(*ast.AssignStmt)
-			if !ok || len(assignment.Rhs) != 1 {
-				continue
-			}
-			call, ok := ast.Unparen(assignment.Rhs[0]).(*ast.CallExpr)
-			if !ok || len(call.Args) != 2 || callerFunction(decl.pkg, call.Fun) != helper {
-				continue
-			}
-			selection, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-			if !ok || callerVariable(decl.pkg, selection.X) != receiver {
-				continue
-			}
-			if v := callerVariable(decl.pkg, call.Args[0]); v != nil && v == callerVariable(decl.pkg, init.Lhs[0]) {
-				modulePassed = true
-			}
-		}
-	}
-	params := helper.Type().(*types.Signature).Params()
-	if !modulePassed || params.Len() != 2 {
-		return callerBody{}, nil
-	}
-	helperBody := flow.decls[helper.Origin()]
-	if helperBody.decl == nil || helperBody.decl.Body == nil {
-		return callerBody{}, nil
-	}
-	for _, stmt := range helperBody.decl.Body.List {
-		guard, ok := stmt.(*ast.IfStmt)
-		if !ok {
-			continue
-		}
-		negation, ok := ast.Unparen(guard.Cond).(*ast.UnaryExpr)
-		if !ok || negation.Op != token.NOT {
-			continue
-		}
-		call, ok := ast.Unparen(negation.X).(*ast.CallExpr)
-		if !ok || len(call.Args) != 2 {
-			continue
-		}
-		profile, ok := ast.Unparen(call.Args[1]).(*ast.SelectorExpr)
-		if directCheckConst(helperBody.pkg, call.Args[0]) == checkNarrowingMethod && ok && profile.Sel.Name == "Profile" &&
-			callerVariable(helperBody.pkg, profile.X) == params.At(0) {
-			return callerBody{helperBody.pkg, helperBody.decl.Body, helper.FullName()}, call
-		}
-	}
-	return callerBody{}, nil
 }

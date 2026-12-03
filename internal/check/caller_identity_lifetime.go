@@ -520,7 +520,18 @@ func (p *callerLifetimeProbe) containsDirectReceiverValue(src valueSrc, lit *ast
 func (p *callerLifetimeProbe) objectWrites(object callerObjectKey) bool {
 	var adjacentOwners callerContainerObjectReuse
 	sliceAllocation := callerLiteralSliceAllocation(object)
-	for _, write := range p.g.lifetimeWrites {
+	writes := p.g.lifetimeWrites
+	scan := p.g.callerLifetimeActiveWriteScan()
+	for scan.next < len(writes) {
+		next := scan.next
+		ordinal, ok := scan.take(p.g, len(writes))
+		if !ok {
+			break
+		}
+		if ordinal != next {
+			adjacentOwners = callerContainerObjectReuse{}
+		}
+		write := writes[ordinal]
 		if !p.g.callerLifetimeEffectPossible(write.owner) {
 			adjacentOwners = callerContainerObjectReuse{}
 			continue
@@ -595,6 +606,71 @@ func (p *callerLifetimeProbe) objectWrites(object callerObjectKey) bool {
 		}
 	}
 	return false
+}
+
+// В полном списке пропускаем лишь записи заведомо невызванных именованных тел.
+// Позиции разделяют прежний бюджет с запросами по типу; nil — ключ полного списка.
+func (g *callerGraph) callerLifetimeActiveWriteScan() callerContainerScan {
+	ctx := g.ctx
+	if !callerFreshReplayContext(ctx) {
+		g.containerInactive = nil
+		return callerContainerScan{}
+	}
+	writes := g.lifetimeWrites
+	if len(writes) < 2 || g.lifetimeWriteIndex == nil || len(g.lifetimeWriteIndex.entries) != len(writes) || ctx != nil && ctx.Err() != nil {
+		return callerContainerScan{}
+	}
+	memo := g.containerInactive
+	if !memo.current(g) {
+		memo = &callerContainerInactiveMemo{
+			callerContainerInactiveVersion: &callerContainerInactiveVersion{
+				graph: g, index: g.lifetimeWriteIndex, epoch: g.bindingEpoch, ctx: ctx,
+			},
+			entries: make(map[types.Type]int),
+		}
+		g.containerInactive = memo
+	}
+	slot, found := memo.entries[nil]
+	if found {
+		g.work.ContainerInactiveCacheHits++
+	} else {
+		if len(memo.entries) >= callerContainerInactiveEntries {
+			return callerContainerScan{}
+		}
+		retained := func(write callerLifetimeWrite) bool {
+			owner := write.owner.fk.fn
+			return owner == nil || g.called[callerNode{fn: owner}]
+		}
+		available := callerContainerInactivePositions - memo.weight
+		count := 0
+		for _, write := range writes {
+			g.work.ContainerInactiveCandidateChecks++
+			if retained(write) {
+				count++
+				if count > available {
+					break
+				}
+			}
+		}
+		slot = len(memo.entries)
+		memo.entries[nil] = slot
+		if count < len(writes) && count <= available {
+			// Ненулевой срез длины 0 означает, что весь список можно пропустить.
+			positions := make([]int, 0, count)
+			for ordinal, write := range writes {
+				if retained(write) {
+					positions = append(positions, ordinal)
+				}
+			}
+			memo.positions[slot] = positions
+			memo.weight += cap(positions)
+		}
+		g.work.ContainerInactiveCacheBuilds++
+	}
+	if memo.positions[slot] == nil {
+		return callerContainerScan{}
+	}
+	return callerContainerScan{version: memo.callerContainerInactiveVersion, slot: slot}
 }
 
 func (p *callerLifetimeProbe) captures(sp *surfaceSrcPkg, scope, body ast.Node) bool {

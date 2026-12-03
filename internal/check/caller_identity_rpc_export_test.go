@@ -9,14 +9,17 @@ import (
 	"sort"
 )
 
-const checkNarrowingAPI = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
-const checkNarrowingRPC = checkNarrowingAPI + "/InternalIAMService/Check"
-
 // CheckNarrowingWitness содержит только результат для зарегистрированного
 // InternalIAMService.Check. Свидетель не служит отчётом о покрытии дерева.
 type CheckNarrowingWitness struct {
 	Reads    []CallerIdentityRead
 	Findings []string
+}
+
+// CallerIdentityCheckFixtureForTest judges the registered Check handler in the
+// reader-insertion fixture. The unmodified tree is checked separately in full.
+func CallerIdentityCheckFixtureForTest(ctx context.Context, root string, declared []CallerReadDeclaration) (CallerIdentityOverlayReportForTest, error) {
+	return callerIdentityScopedFindingsForTest(ctx, root, declared, nil, nil, []string{checkNarrowingRPC})
 }
 
 func CheckNarrowingWitnessForTest(ctx context.Context, root string, declared []CallerReadDeclaration) (CheckNarrowingWitness, error) {
@@ -47,9 +50,10 @@ func CheckNarrowingWitnessForTest(ctx context.Context, root string, declared []C
 }
 
 type checkNarrowingFacts struct {
-	reads                  []CallerIdentityRead
-	findings               []string
-	readSet, appliedNarrow map[string]bool
+	reads         []CallerIdentityRead
+	findings      []string
+	readSet       map[string]bool
+	appliedNarrow map[CallerIdentityRead]bool
 }
 
 func collectCheckNarrowingFacts(ctx context.Context, p *surfaceProgram, listing *surfaceListing) (checkNarrowingFacts, error) {

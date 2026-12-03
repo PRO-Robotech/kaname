@@ -355,6 +355,56 @@ const callerOptionFixture = `type Option func(*Box)
 func withReader(reader Reader)Option{return func(out *Box){out.reader=reader}}
 func options(opts ...Option)Box{var out Box;for _,apply:=range opts{apply(&out)};return out}`
 
+func TestCallerIdentityPromotedMethodReceiverCycle(t *testing.T) {
+	for _, tc := range []struct {
+		name, sibling string
+	}{
+		{name: "cycle_only"},
+		{name: "concrete_sibling", sibling: `if choose { receiver = &StepLeaf{} }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := callerSoundnessProgram(t, `
+type Step interface { step() }
+type StepWrapper struct { Step }
+type StepLeaf struct{}
+func (*StepLeaf) step() {}
+func checkReceiver(choose bool) {
+	var receiver Step
+	receiver = &StepWrapper{Step: receiver}
+	`+tc.sibling+`
+	receiver.step()
+}`, "", `&Handler{}`)
+			var receiverMethod *ast.SelectorExpr
+			for selector := range p.root.info.Selections {
+				if selector.Sel.Name == "step" {
+					receiverMethod = selector
+					break
+				}
+			}
+			if receiverMethod == nil {
+				t.Fatal("fixture method selection missing")
+			}
+			g := newCallerGraph(p)
+			src := valueSrc{pkg: p.root, expr: receiverMethod, tuple: -1}
+			origins, unresolved := g.resolve(src, false, map[callerResolveKey]bool{})
+			if !unresolved {
+				t.Fatal("cyclic promoted receiver was accepted as resolved")
+			}
+			if tc.sibling == "" {
+				if len(origins) != 0 {
+					t.Fatalf("receiver cycle manufactured method origins: %v", origins)
+				}
+				return
+			}
+			leafType := p.root.types.Scope().Lookup("StepLeaf").Type()
+			leaf, _, _ := types.LookupFieldOrMethod(types.NewPointer(leafType), false, p.root.types, "step")
+			if len(origins) != 1 || origins[0].node.fn != leaf {
+				t.Fatalf("receiver cycle hid the concrete sibling method: %v", origins)
+			}
+		})
+	}
+}
+
 // Memo сохраняет завершённый ответ, а не часть рекурсивного обхода;
 // новые live bindings и следующий RPC имеют отдельный срок жизни.
 func TestCallerIdentityResolutionMemoUsesOnlyStableAnswers(t *testing.T) {
@@ -583,7 +633,9 @@ func TestCallerIdentityAddressTakenPreservesInstantiatedFieldAndOrigin(t *testin
 		t.Fatal("адресуемость должна сохранять исходный объект и Origin только адресованного поля")
 	}
 	// Старый resolver читает исходный объект поля, а не его Origin.
-	r := newStrResolver(&surfaceFlow{prog: p, idx: g.index})
+	flow := newSurfaceFlow(p)
+	flow.idx = g.index
+	r := newStrResolver(flow)
 	hasAddressLeaf := func(v *types.Var) bool {
 		for reason := range r.field(v).leaves {
 			if strings.Contains(reason, "адрес отдан наружу") {

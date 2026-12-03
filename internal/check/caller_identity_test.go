@@ -96,11 +96,17 @@ func TestCallerIdentityDeclarationInventoryIsExact(t *testing.T) {
 // reader. Чужой метод того же обработчика не наследует описание помощника.
 func TestCallerIdentityAliasAndSharedHelper(t *testing.T) {
 	root := moduleRoot(t)
-	callerRequireLawfulBaseline(t, root)
 	const pkg = "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	const rpcPrefix = "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1/InternalIAMService/"
+	const lookup = rpcPrefix + "LookupSubject"
 	const producer = "github.com/PRO-Robotech/kaname/internal/moduleidentity.Roster.FromContext"
 	const handler = "(*github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam.Handler)."
+	ctx, cancel := callerFullTreeTestContext(t)
+	baselineRoots, err := check.CallerIdentityOverlayBaselineForTest(ctx, root, liveCallerDeclarations(), lookup)
+	cancel()
+	if err != nil {
+		t.Fatalf("исходная регистрация НЕ ПРОВЕРЕНА: %v", err)
+	}
 	for _, form := range []string{"alias", "helper", "new_consumer", "interface", "embedded_interface", "embedded_interface_benign", "constructor_field", "constructor_field_benign", "constructor_field_uncovered", "nil_factory_embedded", "type_switch", "interface_benign", "interface_external_leaf", "interface_uncovered", "factory", "generic_callback", "callback", "callback_field", "registration_helper", "principal_alias", "certificate", "certificate_domain", "imported_helper", "benign", "unreachable", "unresolved"} {
 		t.Run(form, func(t *testing.T) {
 			dir := t.TempDir()
@@ -279,15 +285,20 @@ func RegisterFixture(srv grpc.ServiceRegistrar,h iam.InternalIAMServiceServer) {
 			}
 			declared := append(liveCallerDeclarations(), check.CallerReadDeclaration{RPC: rpcPrefix + "LookupSubject", Producer: actualProducer, Site: site, Kind: check.CallerObservation, Reason: "Экспериментальный reader без изменения ответа существующего RPC."})
 			lookupOnly := declared
+			selectedRPCs := []string{lookup}
 			if form == "new_consumer" {
 				declared = append(declared, check.CallerReadDeclaration{RPC: rpcPrefix + "PollSubjectChanges", Producer: producer, Site: site, Kind: check.CallerObservation, Reason: "Тот же helper имеет отдельного объявленного RPC-потребителя."})
+				selectedRPCs = append(selectedRPCs, rpcPrefix+"PollSubjectChanges")
 			}
 			if form == "benign" || form == "interface_benign" || form == "embedded_interface_benign" || form == "constructor_field_benign" || form == "unreachable" || form == "unresolved" || form == "interface_external_leaf" || form == "interface_uncovered" || form == "constructor_field_uncovered" {
 				declared = liveCallerDeclarations()
 			}
 			ctx, cancel := callerFullTreeTestContext(t)
 			defer cancel()
-			r, err := check.CallerIdentityFindings(ctx, root, declared, overlay)
+			judge := func() (check.CallerIdentityOverlayReportForTest, error) {
+				return check.CallerIdentityOverlayFindingsForTest(ctx, root, declared, overlay, baselineRoots, selectedRPCs)
+			}
+			r, err := judge()
 			if err != nil {
 				t.Fatalf("фикстура НЕ ИСПОЛНИЛАСЬ: %v", err)
 			}
@@ -302,8 +313,8 @@ func RegisterFixture(srv grpc.ServiceRegistrar,h iam.InternalIAMServiceServer) {
 			if len(r.Findings) != 0 {
 				t.Fatalf("законный %s: %v", form, r.Findings)
 			}
-			// Меняется только декларация. Полный обход этих же исходников
-			// уже собрал фактические чтения и основания для сверки.
+			// Меняется только декларация. Чтения выбранных RPC уже собраны
+			// на тех же исходниках; повторно обходить их не нужно.
 			if form == "new_consumer" {
 				findings, err := r.DeclarationFindingsForTest(lookupOnly)
 				if err != nil || len(findings) != 1 || !strings.Contains(findings[0], rpcPrefix+"PollSubjectChanges") || !strings.Contains(findings[0], "чтение личности без объявления") {
@@ -323,14 +334,14 @@ func RegisterFixture(srv grpc.ServiceRegistrar,h iam.InternalIAMServiceServer) {
 				if err := os.WriteFile(path, data, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				r, err = check.CallerIdentityFindings(ctx, root, declared, overlay)
+				r, err = judge()
 				if err != nil || len(r.Findings) != 1 || !strings.Contains(r.Findings[0], "устаревшее описание") {
 					t.Fatalf("изменённый источник того же наложения: %v %v", err, r.Findings)
 				}
 				if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				r, err = check.CallerIdentityFindings(ctx, root, declared, overlay)
+				r, err = judge()
 				if err != nil || len(r.Findings) != 0 {
 					t.Fatalf("возвращённый источник того же наложения: %v %v", err, r.Findings)
 				}

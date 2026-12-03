@@ -404,7 +404,8 @@ func (g *callerGraph) resolveRawOwned(src valueSrc, receiver bool, seen map[call
 		}
 		if isIfaceMethod(fn) || promoted {
 			if sel, ok := e.(*ast.SelectorExpr); ok {
-				nodes, u := g.boundMethodOwned(sp, sel.X, fn, seen, owner)
+				recv := valueSrc{pkg: sp, fk: src.fk, expr: sel.X, tuple: -1}
+				nodes, u := g.boundMethodOwned(recv, fn, seen, owner)
 				for _, node := range nodes {
 					values = append(values, callerOrigin{node: node})
 				}
@@ -630,14 +631,34 @@ func (g *callerGraph) resolveRawOwned(src valueSrc, receiver bool, seen map[call
 	return values, unknown
 }
 
+type callerBoundMethodKey struct {
+	receiver callerResolveKey
+	pkg      *types.Package
+	name     string
+}
+
 func (g *callerGraph) boundMethod(sp *surfaceSrcPkg, receiver ast.Expr, method *types.Func, seen map[callerResolveKey]bool) ([]callerNode, bool) {
 	owner := g.beginCallerOrigin(seen)
 	defer g.endCallerOrigin(owner)
-	return g.boundMethodOwned(sp, receiver, method, seen, owner)
+	return g.boundMethodOwned(valueSrc{pkg: sp, expr: receiver, tuple: -1}, method, seen, owner)
 }
 
-func (g *callerGraph) boundMethodOwned(sp *surfaceSrcPkg, receiver ast.Expr, method *types.Func, seen map[callerResolveKey]bool, owner *callerOriginOwner) (nodes []callerNode, unknown bool) {
-	origins, u := g.resolveOwned(valueSrc{pkg: sp, expr: receiver, tuple: -1}, true, seen, owner)
+func (g *callerGraph) boundMethodOwned(receiver valueSrc, method *types.Func, seen map[callerResolveKey]bool, owner *callerOriginOwner) (nodes []callerNode, unknown bool) {
+	if g.boundMethodPath == nil {
+		g.boundMethodPath = make(map[callerBoundMethodKey]bool)
+		defer func() { g.boundMethodPath = nil }()
+	}
+	key := callerBoundMethodKey{receiver: callerResolveKeyFor(receiver, true), pkg: method.Pkg(), name: method.Name()}
+	if g.boundMethodPath[key] {
+		// При разборе встроенного метода карта выражений уже вышла из resolveOwned.
+		// Повтор этой ветви остаётся неразрешённым, а соседние источники продолжают обход.
+		g.addCallerSemantic(1, 0, 0, 0)
+		g.taintCallerOrigins()
+		return nil, true
+	}
+	g.boundMethodPath[key] = true
+	defer delete(g.boundMethodPath, key)
+	origins, u := g.resolveOwned(receiver, true, seen, owner)
 	unknown = u
 	for _, origin := range origins {
 		if origin.foreign || origin.nilValue {
@@ -659,7 +680,7 @@ func (g *callerGraph) boundMethodOwned(sp *surfaceSrcPkg, receiver ast.Expr, met
 			g.restoreCallerOriginScope(owner)
 			unknown = unknown || unresolved
 			for _, ref := range refs {
-				targets, unresolved := g.boundMethodOwned(ref.pkg, ref.expr, fn, seen, owner)
+				targets, unresolved := g.boundMethodOwned(ref, fn, seen, owner)
 				nodes = append(nodes, targets...)
 				unknown = unknown || unresolved
 			}

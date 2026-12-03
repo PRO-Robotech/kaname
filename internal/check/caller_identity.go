@@ -109,6 +109,7 @@ type callerGraph struct {
 	objectExecutions      *callerObjectExecutions
 	mutations             map[*types.Var][]callerFieldMutation
 	mutationScanning      map[callerFieldKey]bool
+	boundMethodPath       map[callerBoundMethodKey]bool
 	resolveMemo           map[callerResolveKey]callerResolveAnswer
 	initialResolveMemo    map[callerResolveKey]callerResolveAnswer
 	initialResolveWeight  int
@@ -302,25 +303,16 @@ func callerProducer(fn *types.Func) string {
 }
 
 type callerReadObservations struct {
-	report                                  *CallerIdentityReport
-	readSet, readCoordinates, appliedNarrow map[string]bool
+	report                   *CallerIdentityReport
+	readSet, readCoordinates map[string]bool
 }
 
 func newCallerReadObservations(report *CallerIdentityReport) callerReadObservations {
-	return callerReadObservations{report: report, readSet: map[string]bool{}, readCoordinates: map[string]bool{}, appliedNarrow: map[string]bool{}}
+	return callerReadObservations{report: report, readSet: map[string]bool{}, readCoordinates: map[string]bool{}}
 }
 
-func (o *callerReadObservations) observeDirectCall(p *surfaceProgram, body callerBody, call *ast.CallExpr, fn *types.Func, rpc string) (string, bool) {
-	applied := false
-	if fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "github.com/PRO-Robotech/kaname/internal/authzguard" && fn.Name() == "NarrowsCallerArgument" && len(call.Args) == 2 {
-		if value := body.sp.info.Types[call.Args[0]].Value; value != nil && value.Kind() == constant.String {
-			if callerRPCName(constant.StringVal(value)) == rpc {
-				o.appliedNarrow[rpc] = true
-				applied = true
-			}
-		}
-	}
-	return o.observeRead(p, body, call, fn, rpc), applied
+func callerReadAt(p *surfaceProgram, body callerBody, call *ast.CallExpr, producer, rpc string) CallerIdentityRead {
+	return CallerIdentityRead{rpc, producer, body.name, p.fset.Position(call.Pos()).String()}
 }
 
 func (o *callerReadObservations) observeRead(p *surfaceProgram, body callerBody, call *ast.CallExpr, fn *types.Func, rpc string) string {
@@ -328,7 +320,7 @@ func (o *callerReadObservations) observeRead(p *surfaceProgram, body callerBody,
 	if producer == "" {
 		return ""
 	}
-	row := CallerIdentityRead{rpc, producer, body.name, p.fset.Position(call.Pos()).String()}
+	row := callerReadAt(p, body, call, producer, rpc)
 	key := rpc + "\x00" + producer + "\x00" + body.name
 	if !o.readCoordinates[key+row.Coordinate] {
 		o.report.Reads = append(o.report.Reads, row)
@@ -485,7 +477,7 @@ func judgeCallerIdentityDiagnostic(ctx context.Context, p *surfaceProgram, decla
 type callerRegisteredWalk struct {
 	rpc           string
 	readSet       map[string]bool
-	appliedNarrow map[string]bool
+	appliedNarrow map[CallerIdentityRead]bool
 }
 
 func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgram, proof map[string]bool, observer CallerIdentityObserver) (report CallerIdentityReport) {
@@ -603,6 +595,7 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 	sort.Strings(r.Roots)
 	cut := map[string]bool{}
 	observations := newCallerReadObservations(&r)
+	appliedNarrow := map[CallerIdentityRead]bool{}
 	visitedRoots := 0
 	for _, rpc := range r.Roots {
 		if g.semanticOverflow {
@@ -616,6 +609,16 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 			continue
 		}
 		visitedRoots++
+		if rpc == checkNarrowingRPC {
+			for _, start := range starts {
+				proof := callerProveCheckRead(p, start.fn, g.bodies[start], func(fn *types.Func) callerBody {
+					return g.bodies[callerNode{fn: fn}]
+				})
+				if proof.narrowing != nil {
+					appliedNarrow[proof.read] = true
+				}
+			}
+		}
 		g.containerTypePairs = nil
 		g.containerCosts = nil
 		g.work.ContainerUniqueTypePairs = 0
@@ -675,7 +678,7 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 					return true
 				}
 				fn := callerFunction(b.sp, call.Fun)
-				if producer, _ := observations.observeDirectCall(p, b, call, fn, rpc); producer != "" {
+				if observations.observeRead(p, b, call, fn, rpc) != "" {
 					return true
 				}
 				// Преобразование типа и встроенная операция не зовут помощника.
@@ -756,7 +759,6 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 			r.Findings = r.Findings[:findStart]
 			r.Reads = r.Reads[:readStart]
 			r.ExcludedExternalCalls = externalStart
-			observations.appliedNarrow[rpc] = false
 			for key := range observations.readSet {
 				if strings.HasPrefix(key, rpc+"\x00") {
 					delete(observations.readSet, key)
@@ -808,7 +810,7 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 	} else if visitedRoots != 1 || len(roots[scope.rpc]) == 0 {
 		return CallerIdentityReport{Invalid: "selected RPC has no registered implementation: " + scope.rpc, Work: g.work}
 	}
-	if r.Files == 0 || r.RPCs == 0 || len(r.Reads) == 0 {
+	if r.Files == 0 || r.RPCs == 0 || (scope.rpc == "" && len(r.Reads) == 0) {
 		r.Findings = append(r.Findings, "обход личности пуст: файлов, RPC или чтений нет")
 	}
 	g.work.Solve = time.Since(solveStart)
@@ -816,7 +818,7 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 		observer("rpc-solve:end", g.work)
 	}
 	scope.readSet = observations.readSet
-	scope.appliedNarrow = observations.appliedNarrow
+	scope.appliedNarrow = appliedNarrow
 	if scope.rpc != "" {
 		r.Work = g.work
 		return r
@@ -839,7 +841,8 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 
 // Эти множества получены из того же типизированного обхода, что и Reads.
 type callerDeclarationEvidence struct {
-	readSet, narrow, appliedNarrow map[string]bool
+	readSet, narrow map[string]bool
+	appliedNarrow   map[CallerIdentityRead]bool
 }
 
 func (e *callerDeclarationEvidence) findings(reads []CallerIdentityRead, declared []CallerReadDeclaration) []string {
@@ -858,7 +861,7 @@ func (e *callerDeclarationEvidence) findings(reads []CallerIdentityRead, declare
 	for _, row := range reads {
 		key := row.RPC + "\x00" + row.Producer + "\x00" + row.Site
 		ds := entries[key]
-		isNarrow := e.narrow[row.RPC] && e.appliedNarrow[row.RPC] && strings.HasSuffix(row.Producer, "moduleidentity.Roster.FromContext")
+		isNarrow := e.narrow[row.RPC] && e.appliedNarrow[row]
 		if len(ds) > 1 || (isNarrow && len(ds) > 0) {
 			findings = append(findings, row.Coordinate+": пересечение описаний "+row.RPC)
 		}
@@ -867,17 +870,15 @@ func (e *callerDeclarationEvidence) findings(reads []CallerIdentityRead, declare
 		}
 	}
 	for rpc := range e.narrow {
-		if !e.appliedNarrow[rpc] {
-			findings = append(findings, "объявление сужения не применяется обработчиком: "+rpc)
-		}
 		found := false
 		for _, row := range reads {
-			if row.RPC == rpc && strings.HasSuffix(row.Producer, "moduleidentity.Roster.FromContext") {
+			if row.RPC == rpc && e.appliedNarrow[row] {
 				found = true
+				break
 			}
 		}
 		if !found {
-			findings = append(findings, "объявление сужения без reader: "+rpc)
+			findings = append(findings, "объявление сужения не связано с проверенным чтением: "+rpc)
 		}
 	}
 	return findings
@@ -885,7 +886,7 @@ func (e *callerDeclarationEvidence) findings(reads []CallerIdentityRead, declare
 
 func callerRuntimeNarrowing(p *surfaceProgram) (map[string]bool, error) {
 	out := map[string]bool{}
-	sp := p.byPath["github.com/PRO-Robotech/kaname/internal/authzguard"]
+	sp := p.byPath[callerNarrowingGuard]
 	if sp == nil {
 		return out, fmt.Errorf("источник runtime-сужений не прочитан")
 	}
@@ -925,11 +926,11 @@ func callerRuntimeNarrowing(p *surfaceProgram) (map[string]bool, error) {
 							return out, fmt.Errorf("имя runtime-сужения не разрешено")
 						}
 						method := constant.StringVal(value)
-						key := callerRPCName(method)
-						if key == "" {
-							return out, fmt.Errorf("имя runtime-сужения не полное: %s", method)
+						wire := callerCheckWireMethod(p)
+						if wire == "" || method != wire {
+							return out, fmt.Errorf("%s: неизвестный метод runtime-сужения: %s", p.fset.Position(kv.Key.Pos()), method)
 						}
-						out[key] = true
+						out[checkNarrowingRPC] = true
 					}
 					return out, nil
 				}
@@ -937,13 +938,4 @@ func callerRuntimeNarrowing(p *surfaceProgram) (map[string]bool, error) {
 		}
 	}
 	return out, fmt.Errorf("единственное объявление runtime-сужений не найдено")
-}
-
-func callerRPCName(method string) string {
-	parts := strings.Split(method, "/")
-	if len(parts) != 3 || parts[0] != "" {
-		return ""
-	}
-	service := strings.Split(parts[1], ".")
-	return "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1/" + service[len(service)-1] + "/" + parts[2]
 }

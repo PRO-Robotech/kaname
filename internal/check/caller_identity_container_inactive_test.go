@@ -50,6 +50,58 @@ func TestCallerIdentityContainerInactiveScanKeepsSuffixAfterEpochChange(t *testi
 	}
 }
 
+func TestCallerIdentityLifetimeActiveWriteScanKeepsFullWitness(t *testing.T) {
+	sig := types.NewSignatureType(nil, nil, nil, nil, nil, false)
+	earlier := callerNode{fn: types.NewFunc(token.NoPos, nil, "earlier", sig)}
+	first := callerNode{fn: types.NewFunc(token.NoPos, nil, "first", sig)}
+	later := callerNode{fn: types.NewFunc(token.NoPos, nil, "later", sig)}
+	inactive := callerNode{fn: types.NewFunc(token.NoPos, nil, "inactive", sig)}
+	closure := callerNode{lit: &ast.FuncLit{}}
+	writes := make([]callerLifetimeWrite, callerContainerInactivePositions+1)
+	for i := range writes {
+		writes[i].owner.fk = callerKey(inactive)
+	}
+	writes[0].owner.fk = callerKey(earlier)
+	writes[1].owner.fk = fkey{}
+	writes[3].owner.fk = callerKey(first)
+	writes[4].owner.fk = callerKey(closure)
+	writes[len(writes)-1].owner.fk = callerKey(later)
+
+	walk := func(indexed bool) ([]int, *callerGraph) {
+		g := &callerGraph{lifetimeWrites: writes}
+		if indexed {
+			g.indexCallerLifetimeWrites()
+		}
+		g.markCallerCalled(first)
+		g.markCallerCalled(closure)
+		scan := g.callerLifetimeActiveWriteScan()
+		var witness []int
+		for i, ok := scan.take(g, len(writes)); ok; i, ok = scan.take(g, len(writes)) {
+			if !g.callerLifetimeEffectPossible(writes[i].owner) {
+				continue
+			}
+			witness = append(witness, i)
+			if i == 3 {
+				g.markCallerCalled(earlier)
+				g.markCallerCalled(later)
+			}
+		}
+		return witness, g
+	}
+	got, g := walk(true)
+	full, _ := walk(false)
+	want := []int{1, 3, 4, len(writes) - 1}
+	if !slices.Equal(got, full) || !slices.Equal(got, want) {
+		t.Fatalf("indexed witness=%v full witness=%v want=%v", got, full, want)
+	}
+	if g.containerInactive == nil {
+		t.Fatal("full write scan did not create an inactive-owner memo")
+	}
+	if g.work.ContainerInactiveSkippedWrites != 2 || g.work.ContainerInactiveEpochFallbacks != 1 || g.containerInactive.weight != 3 {
+		t.Fatalf("sparse proof not exercised: skipped=%d fallbacks=%d weight=%d", g.work.ContainerInactiveSkippedWrites, g.work.ContainerInactiveEpochFallbacks, g.containerInactive.weight)
+	}
+}
+
 func TestCallerIdentityContainerInactiveScanUsesLiveAliasesAndRootState(t *testing.T) {
 	p := callerSoundnessProgram(t, `var shelf=[]Box{{reader:Benign{}}}
 func earlier(){alias:=shelf;alias[0]=Box{reader:Benign{}}}
