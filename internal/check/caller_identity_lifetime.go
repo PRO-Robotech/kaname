@@ -164,7 +164,7 @@ func (g *callerGraph) orderCallerLifetimeWrites() {
 // Это доказательство не предоставляет цели вызовов. Оно лишь отвергает начальное значение,
 // если достижимый эффект может адресовать его выделение памяти. Явные поля конструктора
 // и пропущенные нулевые поля проходят через один и тот же барьер.
-func (g *callerGraph) callerLifetimeUnknown(src valueSrc, fields ...*types.Var) bool {
+func (g *callerGraph) callerLifetimeUnknown(src valueSrc, fields ...*types.Var) (unresolved bool) {
 	if g.semanticOverflow {
 		return true
 	}
@@ -174,10 +174,18 @@ func (g *callerGraph) callerLifetimeUnknown(src valueSrc, fields ...*types.Var) 
 		g.noteCallerInitialBoundary()
 		return g.semanticOverflow
 	}
-	epoch, cuts, skips := g.bindingEpoch, g.resolveCuts, g.initialSkips
+	epoch, cuts, skips, completed := g.bindingEpoch, g.resolveCuts, g.initialSkips, g.completedInitialSkips
 	g.work.LifetimeProofs++
 	g.lifetimeScanning = true
-	defer func() { g.lifetimeScanning = false }()
+	defer func() {
+		g.lifetimeScanning = false
+		// An early exit can occur before reading any initial-only answer.
+		// Such an exit still cannot certify a complete caller memo entry.
+		if unresolved && !g.semanticOverflow && (g.ctx == nil || g.ctx.Err() == nil) &&
+			g.resolveCuts-cuts == g.completedInitialSkips-completed {
+			g.addCallerSemantic(1, 0, 0, 0)
+		}
+	}()
 	g.closeCallerEffects()
 	if g.effectIncomplete {
 		return true
@@ -186,7 +194,8 @@ func (g *callerGraph) callerLifetimeUnknown(src valueSrc, fields ...*types.Var) 
 	if unknown {
 		return true
 	}
-	for object := range objects {
+	var inline [4]callerObjectKey
+	for _, object := range orderedCallerLifetimeObjects(inline[:0], objects) {
 		probe := callerLifetimeProbe{g: g, want: object, seen: map[callerResolveKey]bool{}, objects: map[callerObjectKey]bool{}}
 		if len(fields) > 0 {
 			probe.field = fields[0].Origin()
@@ -221,6 +230,45 @@ func (g *callerGraph) callerLifetimeUnknown(src valueSrc, fields ...*types.Var) 
 		g.addCallerSemantic(0, 0, 0, g.initialSkips-skips)
 	}
 	return g.semanticOverflow
+}
+
+// Probes stop at the first unproved escape. Visiting storage and allocations
+// in source order keeps the preceding work independent of Go map iteration.
+func orderedCallerLifetimeObjects(ordered []callerObjectKey, objects map[callerObjectKey]bool) []callerObjectKey {
+	for object := range objects {
+		ordered = append(ordered, object)
+	}
+	if len(ordered) < 2 {
+		return ordered
+	}
+	slices.SortFunc(ordered, func(a, b callerObjectKey) int {
+		position := func(object callerObjectKey) token.Pos {
+			if object.expr != nil {
+				return object.expr.Pos()
+			}
+			if object.zero != nil {
+				return object.zero.Pos()
+			}
+			return token.NoPos
+		}
+		if order := cmp.Compare(position(a), position(b)); order != 0 {
+			return order
+		}
+		if a.field == b.field {
+			return 0
+		}
+		if a.field == nil {
+			return -1
+		}
+		if b.field == nil {
+			return 1
+		}
+		if order := cmp.Compare(a.field.Pos(), b.field.Pos()); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.field.Id(), b.field.Id())
+	})
+	return ordered
 }
 
 func (g *callerGraph) callerLifetimeLocal(site callSrc) bool {

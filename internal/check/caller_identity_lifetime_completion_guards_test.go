@@ -89,7 +89,17 @@ func TestCallerIdentityLifetimeCompletionRejectsSnapshotAndIncompleteEffects(t *
 	if !g.callerLifetimeUnknown(base) || g.completedInitialSkips != credits || g.lifetimeScanning {
 		t.Fatal("in-progress incomplete effects became a completed lifetime proof")
 	}
+	epoch := g.bindingEpoch
+	callerEffectCertificateReceiver(t, g, field, "Benign", true)
+	if _, retained := g.resolveMemo[callerResolveKeyFor(field, true)]; retained {
+		t.Fatal("incomplete effects entered the full receiver memo")
+	}
 	g.effectScanning = false
+	g.closeCallerEffects()
+	if g.effectIncomplete || g.bindingEpoch != epoch {
+		t.Fatal("effects did not complete in the same binding epoch")
+	}
+	callerEffectCertificateReceiver(t, g, field, "Benign", false)
 }
 
 func TestCallerIdentityLifetimeCompletionStepLimitNeverCredits(t *testing.T) {
