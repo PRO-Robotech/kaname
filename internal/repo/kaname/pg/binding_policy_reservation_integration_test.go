@@ -157,7 +157,7 @@ func observePolicyCensusRetryWithEntry(t *testing.T, r protocolRig, reservedEntr
 	return observedRepo, tracer
 }
 
-func requireReservedPolicyRecovery(t *testing.T, tracer *bindingReservationTrace) {
+func requireReservedPolicyRecovery(t *testing.T, tracer *bindingReservationTrace) uint32 {
 	t.Helper()
 	tracer.mu.Lock()
 	proof := tracer.observed
@@ -174,7 +174,7 @@ func requireReservedPolicyRecovery(t *testing.T, tracer *bindingReservationTrace
 	require.True(t, proof.lockHeldInSnapshot)
 	require.Equal(t, proof.reservationPID, proof.reservedEntryPID)
 	require.True(t, proof.reservedPolicySucceeded)
-
+	return proof.reservationPID
 }
 
 func TestBindingCreateAdmissionRetriesWithReservedFullPolicyCensus(t *testing.T) {

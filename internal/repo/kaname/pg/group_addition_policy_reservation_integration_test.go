@@ -73,7 +73,7 @@ func TestGroupAdditionRetriesWithReservedFullPolicyCensus(t *testing.T) {
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*) FROM kaname.operations`).Scan(&before))
 	admission, admissionTrace := observe(sourceAdmission)
 	require.NoError(t, admission.CheckGroupAdditionAuthority(actorCtx, recipient, actor))
-	requireReservedPolicyRecovery(t, admissionTrace)
+	admissionPID := requireReservedPolicyRecovery(t, admissionTrace)
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*) FROM kaname.operations`).Scan(&after))
 	require.Equal(t, before+1, after, "only the interposed source request creates an operation")
 	membershipCounts(t, r, string(target.ID), "service_account:"+recipientSA, 0)
@@ -88,11 +88,18 @@ func TestGroupAdditionRetriesWithReservedFullPolicyCensus(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, op)
 	require.NoError(t, awaitOperationOutcome(r.ctx, ops, op.ID))
-	requireReservedPolicyRecovery(t, workerTrace)
+	workerPID := requireReservedPolicyRecovery(t, workerTrace)
 	membershipCounts(t, r, string(target.ID), "service_account:"+recipientSA, 1)
 	var events int
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*) FROM kaname.subject_change_outbox WHERE subject_id=$1 AND event_type='group_member_change'`, recipientSA).Scan(&events))
 	require.Equal(t, 1, events)
+	// The client closes both connections without waiting for PostgreSQL to
+	// acknowledge Terminate. Check the fate of the actual reserved backends.
+	require.Eventually(t, func() bool {
+		var gone bool
+		return r.admin.QueryRow(r.ctx, `SELECT NOT EXISTS(SELECT FROM pg_catalog.pg_stat_activity WHERE pid IN ($1,$2))`,
+			admissionPID, workerPID).Scan(&gone) == nil && gone
+	}, 5*time.Second, 25*time.Millisecond, "PostgreSQL must terminate both reserved backends")
 	var released bool
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT pg_catalog.pg_try_advisory_xact_lock(1262569283,0)`).Scan(&released))
 	require.True(t, released, "both reservations are released")
