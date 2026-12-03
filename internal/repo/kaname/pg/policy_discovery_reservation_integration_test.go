@@ -1,0 +1,115 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestFullPolicyDiscoveryReservationOrdersWaitingWriter(t *testing.T) {
+	stage, previous := historicalMigrationStage(t, "_authority_policy_discovery_reservation.sql")
+	r := writerProtocolRig(t, stage)
+	full, _ := fullContractActivate(t, r)
+	provider := historicalMigrationProvider(t, r, stage)
+	_, err := provider.DownTo(r.ctx, previous)
+	require.NoError(t, err)
+	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
+	_, err = provider.UpTo(r.ctx, stage.version)
+	require.NoError(t, err)
+	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
+
+	for _, kind := range []string{"binding", "identity", "delegation"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+			defer cancel()
+			conn, err := r.runtime.Acquire(ctx)
+			require.NoError(t, err)
+			reserved := true
+			defer func() {
+				if reserved {
+					cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+					defer done()
+					_ = conn.Hijack().Close(cleanup)
+					return
+				}
+				conn.Release()
+			}()
+			_, err = conn.Exec(ctx, `SELECT pg_catalog.pg_advisory_lock(1262569283,0)`)
+			require.NoError(t, err)
+			holder := conn.Conn().PgConn().PID()
+
+			group := domain.Group{ID: domain.GroupID(ids.NewID(domain.PrefixGroup)), AccountID: domain.AccountID(r.b), Name: domain.GroupName("queued-" + kind)}
+			written := make(chan error, 1)
+			go func() {
+				writer, err := full.ParticipantAuthorityWriter(ctx, r.intent(r.b))
+				if err != nil {
+					written <- err
+					return
+				}
+				defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
+				if _, err = writer.GroupsW().Insert(ctx, group); err != nil {
+					written <- err
+					return
+				}
+				written <- writer.Commit(ctx)
+			}()
+			const blockedSQL = `SELECT EXISTS(SELECT FROM pg_catalog.pg_locks l
+				WHERE l.locktype='advisory' AND l.classid=1262569283::oid AND l.objid=0::oid
+				AND l.objsubid=2 AND NOT l.granted AND $1::integer=ANY(pg_catalog.pg_blocking_pids(l.pid)))`
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				var blocked bool
+				assert.NoError(c, r.admin.QueryRow(ctx, blockedSQL, holder).Scan(&blocked))
+				assert.True(c, blocked)
+			}, 2*time.Second, 5*time.Millisecond)
+
+			snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			require.NoError(t, err)
+			lifecycleRollback(t, snapshot)
+			var epochs, population json.RawMessage
+			require.NoError(t, snapshot.QueryRow(ctx, `SELECT kaname.authority_policy_epoch_read(ARRAY['*']),
+				jsonb_build_object('generation',p.generation,'count',p.row_count,'revision',p.revision_sum)
+				FROM kaname.authority_policy_population_read(100000) p`).Scan(&epochs, &population))
+			require.NoError(t, snapshot.Commit(ctx))
+
+			writer, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+			require.NoError(t, err)
+			lifecycleRollback(t, writer)
+			identity := r.bundle.Identity()
+			var enteredAt time.Time
+			require.NoError(t, writer.QueryRow(ctx, `SELECT kaname.authority_policy_reserved_enter_v1(
+				'[]'::jsonb,$1::text,$2::text,$3::text,$4::text,$5::jsonb)`, kind,
+				identity.ModelID, identity.CatalogID, identity.ProjectorVersion, population).Scan(&enteredAt))
+			var released bool
+			require.NoError(t, writer.QueryRow(ctx, `SELECT pg_catalog.pg_advisory_unlock(1262569283,0)`).Scan(&released))
+			require.True(t, released)
+			reserved = false
+			var blocked bool
+			require.NoError(t, r.admin.QueryRow(ctx, blockedSQL, holder).Scan(&blocked))
+			require.True(t, blocked, "the signed transaction still holds the global key")
+			var finalAt time.Time
+			require.NoError(t, writer.QueryRow(ctx, `SELECT decision_at FROM kaname.authority_policy_epoch_lock_full_v2(
+				$1::jsonb,ARRAY[]::text[],$2::jsonb,100000)`, epochs, population).Scan(&finalAt))
+			require.True(t, finalAt.After(enteredAt))
+			require.NoError(t, writer.Rollback(ctx))
+			select {
+			case err := <-written:
+				require.NoError(t, err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			var groupExists bool
+			require.NoError(t, r.admin.QueryRow(ctx, `SELECT EXISTS(SELECT FROM kaname.groups WHERE id=$1)`, group.ID).Scan(&groupExists))
+			require.True(t, groupExists)
+		})
+	}
+}

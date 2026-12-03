@@ -153,7 +153,18 @@ func (r *Repository) enterAuthority(ctx context.Context, tx pgx.Tx, in kaname.Au
 		if r.fullContract != nil {
 			query = `SELECT kaname.authority_protocol_enter_full_v3($1,$2::text[],$3::jsonb,$4,$5,$6,$7,$8,$9::jsonb)`
 		}
-		if err = tx.QueryRow(ctx, query, label, ids, owners, string(in.Kind), identity.ModelID, identity.CatalogID, identity.ProjectorVersion, purpose, encoded).Scan(&at); err != nil {
+		if reservation := plan.reservedDiscovery; reservation != nil {
+			if r.fullContract == nil || mode != kaname.AuthorityFenceGlobal || reservation.conn.Conn() != tx.Conn() ||
+				!(in.Kind == kaname.AuthorityBinding && purpose == "decision" ||
+					(in.Kind == kaname.AuthorityIdentity || in.Kind == kaname.AuthorityDelegation) && purpose == "participant") {
+				return nil, kaname.ErrInvalidAuthorityFencePlan
+			}
+			err = tx.QueryRow(ctx, `SELECT kaname.authority_policy_reserved_enter_v1($1::jsonb,$2::text,$3::text,$4::text,$5::text,$6::jsonb)`,
+				owners, string(in.Kind), identity.ModelID, identity.CatalogID, identity.ProjectorVersion, encoded).Scan(&at)
+		} else {
+			err = tx.QueryRow(ctx, query, label, ids, owners, string(in.Kind), identity.ModelID, identity.CatalogID, identity.ProjectorVersion, purpose, encoded).Scan(&at)
+		}
+		if err != nil {
 			return nil, err
 		}
 	} else {

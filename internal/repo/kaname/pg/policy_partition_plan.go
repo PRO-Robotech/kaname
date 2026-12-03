@@ -66,6 +66,8 @@ type policyPlan struct {
 	producers      *producerPopulationCapture
 	population     *policyPopulationToken
 	groupReference *groupAdditionReferenceWitness
+
+	reservedDiscovery *reservedPolicyDiscovery
 }
 
 func (p *policyPlan) add(account, guard string, global bool) {

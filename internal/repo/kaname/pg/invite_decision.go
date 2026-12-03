@@ -5,6 +5,7 @@ package pg
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"strings"
 	"time"
@@ -79,18 +80,38 @@ func (p *InviteDecisions) RunInviteDecision(ctx context.Context, in kaname.Invit
 	if err := validateInviteIntent(ctx, in); err != nil {
 		return err
 	}
-	return runInviteAttempts(ctx, func() error { return p.once(ctx, in, body) })
+	ordinary := in.ProjectID == "" && in.Actor.Type == domain.SubjectTypeUser
+	return runInviteAttempts(ctx, ordinary, func(previous error, conflict *inviteSerializationConflict) error {
+		return p.once(ctx, in, body, previous, conflict)
+	})
+}
+
+type inviteSerializationConflict struct {
+	Stage  string `json:"stage"`
+	Source string `json:"source,omitempty"`
+}
+
+func inviteSerializationSource(stage string, err error) string {
+	if stage != "hold-policy" && stage != "recheck-policy" {
+		return ""
+	}
+	return policyFenceSerializationSource(err)
 }
 
 // Каждая повторная попытка заново получает RR, RC и закрытый prepared результат.
-func runInviteAttempts(ctx context.Context, once func() error) error {
+func runInviteAttempts(ctx context.Context, ordinary bool, once func(error, *inviteSerializationConflict) error) error {
 	allSerializationConflicts := true
+	var conflicts [authorityEntryAttempts]inviteSerializationConflict
 	var last error
 	for attempt := 0; attempt < authorityEntryAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		last = once()
+		var conflict *inviteSerializationConflict
+		if ordinary {
+			conflict = &conflicts[attempt]
+		}
+		last = once(last, conflict)
 		if last == nil {
 			return nil
 		}
@@ -113,22 +134,47 @@ func runInviteAttempts(ctx context.Context, once func() error) error {
 		}
 	}
 	if allSerializationConflicts && ctx.Err() == nil {
+		if ordinary {
+			slog.WarnContext(ctx, "invite serialization retry budget exhausted", "serialization_conflicts", conflicts)
+		}
 		return iamerr.Wrapf(iamerr.ErrAborted, "%w", preparedAttemptsExhausted{preparedConflict{cause: last}})
 	}
 	return errors.Join(iamerr.ErrAborted, last)
 }
-func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionIntent, body func(context.Context, kaname.InviteMutationWriter, kaname.PreparedInvite) error) (err error) {
+func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionIntent, body func(context.Context, kaname.InviteMutationWriter, kaname.PreparedInvite) error,
+	previous error, conflict *inviteSerializationConflict) (err error) {
+	stage := "acquire-connection"
+	if conflict != nil {
+		defer func() {
+			if rawSerializationFailure(err) {
+				*conflict = inviteSerializationConflict{Stage: stage, Source: inviteSerializationSource(stage, err)}
+			}
+		}()
+	}
 	conn, err := p.policy.repo.master.Acquire(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Release()
+	var reserved *reservedPolicyDiscovery
+	if in.Actor.Type == domain.SubjectTypeUser && in.ProjectID == "" {
+		stage = "reserve-discovery"
+		reserved, err = p.policy.reservePolicyDiscovery(ctx, conn, policyPopulationChanged(previous))
+		if reserved != nil {
+			defer reserved.close(ctx)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	stage = "open-discovery"
 	snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
 	// Закрываем RR до RC. Защита дополнительно нужна при любом раннем возврате.
 	defer inviteRollback(ctx, snapshot, &err)
+	stage = "discover-invite"
 	phase, err := readInvitePhase(ctx, snapshot, false)
 	if err != nil {
 		return err
@@ -207,6 +253,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 		rows++
 	}
 	req.consumedReads = reads
+	stage = "discover-policy"
 	if identity.membership == "" || in.ProjectID != "" {
 		budget := preparedAdministrativeReadBudget(ctx)
 		if err = chargeNativePolicyBudget(budget, rows, 0); err != nil {
@@ -270,6 +317,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	if plan == nil {
 		return kaname.ErrSourceUnconfirmed
 	}
+	plan.reservedDiscovery = reserved
 	if err = policyRollback(ctx, snapshot); err != nil {
 		return &inviteCleanupError{err}
 	}
@@ -279,12 +327,14 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	}
 	var origin *inviteServiceOriginAttempt
 	if checkFreshOrigin && originProfile.enabled() {
+		stage = "issue-service-origin"
 		origin, err = p.issueInviteServiceOrigin(ctx, in, originProfile.enrollment)
 		if err != nil {
 			return err
 		}
 		defer origin.close()
 	}
+	stage = "open-writer"
 	w, err := enterInviteWriter(ctx, conn.BeginTx, func(ctx context.Context, tx pgx.Tx) (*authorityWriteTx, error) {
 		return p.policy.repo.enterAuthority(ctx, tx, intent, []byte("[]"), kaname.AuthorityFenceGlobal, nil, false, "participant", plan)
 	})
@@ -300,6 +350,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 			return err
 		}
 	}
+	stage = "invite-preflight"
 	held, err := readInvitePhase(ctx, w.tx, true)
 	if err != nil {
 		return err
@@ -311,6 +362,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	if _, err = w.tx.Exec(ctx, `SELECT kaname.authority_invite_preflight($1)`, in.ProjectID != ""); err != nil {
 		return err
 	}
+	stage = "recheck-invite"
 	current, err := readInviteIdentity(ctx, w.tx, in)
 	if err != nil {
 		return err
@@ -372,10 +424,12 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 		}
 	}
 	var hierarchyProjections, bindingProjections map[domain.RoleID]bool
+	stage = "hold-policy"
 	if err = p.policy.protectPolicyPlan(ctx, w, plan); err != nil {
 		return err
 	}
 	if grantSource != nil {
+		stage = "recheck-grant-source"
 		if err = recheckInviteGrantCapture(ctx, grantSource, in.Actor, w, plan); err != nil {
 			return err
 		}
@@ -391,6 +445,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 				return err
 			}
 		}
+		stage = "recheck-policy"
 		if err = p.policy.protectPolicyPlan(ctx, w, plan); err != nil {
 			return err
 		}
@@ -398,6 +453,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 			return err
 		}
 	}
+	stage = "authorize-invite"
 	if err = chargeNativePolicyBudget(plan.nativeBudget, 1, 1); err != nil {
 		return err
 	}
@@ -479,6 +535,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 		scope := string(binding.ResourceType) + ":" + binding.ResourceID
 		return iamerr.Wrapf(iamerr.ErrAlreadyExists, "%s", duplicateBindingGrantText(string(current.recipient), scope))
 	}
+	stage = "apply-invite"
 	if origin != nil {
 		if err = chargeNativePolicyBudget(plan.nativeBudget, inviteServiceOriginWriteProbes, inviteServiceOriginWriteProbes); err != nil {
 			return err
@@ -518,6 +575,7 @@ func (p *InviteDecisions) once(ctx context.Context, in kaname.InviteDecisionInte
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	stage = "commit-invite"
 	return w.Commit(ctx)
 }
 

@@ -64,6 +64,24 @@ func TestPreparedAttemptsRestageAfterKnownCommitAbort(t *testing.T) {
 	require.Equal(t, 1, rolledBack, "успешный Commit не запускает cleanup/replay")
 }
 
+func TestPreparedWithdrawalSnapshotRetryUsesPreviousFailure(t *testing.T) {
+	previous := []error{
+		&pgconn.PgError{Code: "40001", Message: "binding stage changed"},
+		&pgconn.PgError{Code: "40001", Message: "other serialization failure"},
+	}
+	var reservations []bool
+	err := executePreparedAttempts(t.Context(), func(ctx context.Context) (*preparedControlTx, error) {
+		attempt := len(reservations)
+		reservations = append(reservations, preparedWithdrawalSnapshotRetry(ctx))
+		if attempt < len(previous) {
+			return nil, previous[attempt]
+		}
+		return &preparedControlTx{commit: func() error { return nil }}, nil
+	}, func(context.Context, *preparedControlTx) error { return nil })
+	require.NoError(t, err)
+	require.Equal(t, []bool{false, true, false}, reservations)
+}
+
 func TestPreparedAttemptsRejectUnknownCommitAndFailedCleanup(t *testing.T) {
 	conflict := &pgconn.PgError{Code: "40001", Message: "private conflict"}
 	cleanup := errors.New("rollback failed")

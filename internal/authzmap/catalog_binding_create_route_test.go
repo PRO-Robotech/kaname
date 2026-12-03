@@ -164,7 +164,7 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 		{bindingCreateRepo + "binding_creation_gen1.go", bindingCreateSeat, "run", "signed command passed to the fenced runner", func(body []ast.Stmt) bool {
 			return bindingCreateInLoop(body, bindingCreateOrdered(`
 					enrolled := &enrolledBindingCreateAttempt{seat: e.seat, validate: validate}
-					last = bindingGen1CreateError(e.seat.policy.bindingDecisionOnce(ctx, actor, b, true, nil, nil, checkOnly, tuples, nil, enrolled), b)
+					last = bindingGen1CreateError(e.seat.policy.bindingDecisionOnce(ctx, actor, b, true, nil, nil, checkOnly, tuples, nil, enrolled, nil), b)
 					if last == nil { return enrolled.created, enrolled.role, nil }
 			`))
 		}},
@@ -281,8 +281,8 @@ func verifyCatalogBindingCreateRoute(root fs.FS) []string {
 func bindingCreateFullRetryDispatch(body []ast.Stmt) bool {
 	// Подтверждённый откат создания обрабатывается и при приёме запроса.
 	return bindingCreateOrdered(`
-		return runBindingDecisionAttempts(ctx, create, func() error {
-			return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
+		return runBindingDecisionAttempts(ctx, create, func(previous error) error {
+			return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil, previous)
 		})
 	`)(body)
 }
@@ -296,7 +296,7 @@ func bindingCreateFullRetryAttempt(body []ast.Stmt) bool {
 		return true
 	})
 	return callbackUses == 1 && bindingCreateInLoop(body, bindingCreateOrdered(`
-		last = once()
+		last = once(last)
 		if last == nil { return nil }
 	`))
 }

@@ -51,6 +51,14 @@ func (p *BindingStageParticipant) stageWithdrawal(ctx context.Context, selection
 			out.close()
 		}
 	}()
+	var reserved *reservedPolicyDiscovery
+	if selection.DelegationID != "" {
+		out.policyOwner = &GrantPolicyWriters{repo: p.owner.repo, bundle: p.owner.bundle}
+		reserved, err = out.policyOwner.reservePolicyDiscovery(ctx, conn, preparedWithdrawalSnapshotRetry(ctx))
+		if err != nil {
+			return out, err
+		}
+	}
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return out, err
@@ -93,11 +101,11 @@ func (p *BindingStageParticipant) stageWithdrawal(ctx context.Context, selection
 		if !ok {
 			return out, kaname.ErrInvalidAuthorityFencePlan
 		}
-		out.policyOwner = &GrantPolicyWriters{repo: p.owner.repo, bundle: p.owner.bundle}
 		out.policy, err = out.policyOwner.discoverPolicyPlan(ctx, tx, policyWriteRequest{actor: domain.Subject{Type: domain.SubjectType(typ), ID: domain.SubjectID(id)}, kind: kaname.AuthorityDelegation, global: true})
 		if err != nil {
 			return out, err
 		}
+		out.policy.reservedDiscovery = reserved
 	}
 	after := ""
 	for {

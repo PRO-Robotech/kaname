@@ -3,9 +3,12 @@
 package pg
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -187,7 +190,7 @@ func TestInviteDecisionEntryCleanupIsTerminal(t *testing.T) {
 				cleanupErr := errors.New("rollback transport failure")
 				sqlErr := &pgconn.PgError{Code: code}
 				begins, entries, rollbacks := 0, 0, 0
-				err := runInviteAttempts(ctx, func() error {
+				err := runInviteAttempts(ctx, false, func(_ error, _ *inviteSerializationConflict) error {
 					_, e := enterInviteWriter(ctx, func(_ context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
 						begins++
 						require.Equal(t, pgx.ReadCommitted, opts.IsoLevel)
@@ -226,7 +229,7 @@ func TestInviteDecisionEntryRollbackSuccessRestagesAndExhausts(t *testing.T) {
 	for _, eventual := range []bool{false, true} {
 		t.Run(fmt.Sprint(eventual), func(t *testing.T) {
 			calls := 0
-			err := runInviteAttempts(context.Background(), func() error {
+			err := runInviteAttempts(context.Background(), false, func(_ error, _ *inviteSerializationConflict) error {
 				calls++
 				if eventual && calls == 2 {
 					return nil
@@ -249,40 +252,70 @@ func TestInviteDecisionEntryRollbackSuccessRestagesAndExhausts(t *testing.T) {
 func TestInviteDecisionUnknownCommitIsNotRetried(t *testing.T) {
 	calls := 0
 	unknown := errors.New("commit outcome unknown")
-	err := runInviteAttempts(context.Background(), func() error { calls++; return unknown })
+	err := runInviteAttempts(context.Background(), false, func(_ error, _ *inviteSerializationConflict) error { calls++; return unknown })
 	require.ErrorIs(t, err, unknown)
 	require.Equal(t, 1, calls)
 }
 
 func TestInviteDecisionReportsConfirmedSerializationRollback(t *testing.T) {
 	conflict := &pgconn.PgError{Code: "40001", Message: "full policy population changed"}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	last := &pgconn.PgError{Code: "40001", Message: "full policy population changed: private SQL", Detail: "private invite address"}
 	for _, tc := range []struct {
 		name      string
 		first     error
 		canonical bool
+		ordinary  bool
 	}{
-		{"all rolled back", conflict, true},
-		{"mixed outcomes", kaname.ErrAuthorityClassificationChanged, false},
+		{"all rolled back", conflict, true, true},
+		{"mixed outcomes", kaname.ErrAuthorityClassificationChanged, false, true},
+		{"project invite", conflict, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
 			synctest.Test(t, func(t *testing.T) {
 				attempts := 0
-				err := runInviteAttempts(t.Context(), func() error {
+				stages := [authorityEntryAttempts]string{"hold-policy", "recheck-policy", "recheck-policy"}
+				errs := [authorityEntryAttempts]error{tc.first, &pgconn.PgError{Code: "40001", Message: "policy source footprint changed"}, last}
+				err := runInviteAttempts(t.Context(), tc.ordinary, func(_ error, record *inviteSerializationConflict) error {
+					stage, failure := stages[attempts], errs[attempts]
 					attempts++
-					if attempts == 1 {
-						return tc.first
+					if tc.ordinary {
+						require.NotNil(t, record)
+						*record = inviteSerializationConflict{Stage: stage, Source: inviteSerializationSource(stage, failure)}
+					} else {
+						require.Nil(t, record)
 					}
-					return conflict
+					return failure
 				})
 				require.Equal(t, authorityEntryAttempts, attempts)
 				require.ErrorIs(t, err, iamerr.ErrAborted)
-				require.ErrorIs(t, err, conflict)
+				require.ErrorIs(t, err, last)
 				var proved preparedAttemptsExhausted
 				require.Equal(t, tc.canonical, errors.As(err, &proved))
 				if tc.canonical {
 					require.Equal(t, iamerr.SerializationConflictSyncText, proved.Error())
 				}
 			})
+			if !tc.canonical || !tc.ordinary {
+				require.Empty(t, logs.String())
+				return
+			}
+			var logged struct {
+				Message   string                                              `json:"msg"`
+				Conflicts [authorityEntryAttempts]inviteSerializationConflict `json:"serialization_conflicts"`
+			}
+			require.NoError(t, json.Unmarshal(logs.Bytes(), &logged))
+			require.Equal(t, "invite serialization retry budget exhausted", logged.Message)
+			require.Equal(t, [authorityEntryAttempts]inviteSerializationConflict{
+				{Stage: "hold-policy", Source: "full-policy-population-changed"},
+				{Stage: "recheck-policy", Source: "policy-footprint-changed"},
+				{Stage: "recheck-policy"},
+			}, logged.Conflicts)
+			require.NotContains(t, logs.String(), "private")
 		})
 	}
 }
@@ -292,7 +325,7 @@ func TestInviteDecisionDeadlineDuringSerializationBackoffStopsRetry(t *testing.T
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 		defer cancel()
 		calls := 0
-		err := runInviteAttempts(ctx, func() error {
+		err := runInviteAttempts(ctx, false, func(_ error, _ *inviteSerializationConflict) error {
 			calls++
 			return &pgconn.PgError{Code: "40001"}
 		})

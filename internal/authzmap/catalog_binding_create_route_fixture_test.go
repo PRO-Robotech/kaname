@@ -124,8 +124,8 @@ func TestCatalogBindingCreateFullWriteSource(t *testing.T) {
 
 func TestCatalogBindingCreateFullRetrySource(t *testing.T) {
 	const dispatch = `
-		return runBindingDecisionAttempts(ctx, create, func() error {
-			return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil)
+		return runBindingDecisionAttempts(ctx, create, func(previous error) error {
+			return p.bindingDecisionOnce(ctx, actor, proposed, create, captured, metadata, checkOnly, tuples, apply, nil, previous)
 		})
 	`
 	require.True(t, bindingCreateFullRetryDispatch(parseBindingCreateRouteFixture(t, dispatch)))
@@ -137,15 +137,15 @@ func TestCatalogBindingCreateFullRetrySource(t *testing.T) {
 	const retry = `
 		var last error
 		for i := 0; i < authorityEntryAttempts; i++ {
-			last = once()
+			last = once(last)
 			if last == nil { return nil }
 		}
 		return last
 	`
 	require.True(t, bindingCreateFullRetryAttempt(parseBindingCreateRouteFixture(t, retry)))
-	require.False(t, bindingCreateFullRetryAttempt(replaceBindingCreateRouteFixture(t, retry, "last = once()", "last = nil")))
-	require.False(t, bindingCreateFullRetryAttempt(replaceBindingCreateRouteFixture(t, retry, "last = once()", "once := otherAttempt\nlast = once()")))
-	require.False(t, bindingCreateFullRetryAttempt(replaceBindingCreateRouteFixture(t, retry, "last = once()", "return nil\nlast = once()")))
+	require.False(t, bindingCreateFullRetryAttempt(replaceBindingCreateRouteFixture(t, retry, "last = once(last)", "last = nil")))
+	require.False(t, bindingCreateFullRetryAttempt(replaceBindingCreateRouteFixture(t, retry, "last = once(last)", "once := otherAttempt\nlast = once(last)")))
+	require.False(t, bindingCreateFullRetryAttempt(replaceBindingCreateRouteFixture(t, retry, "last = once(last)", "return nil\nlast = once(last)")))
 }
 
 func TestCatalogBindingCreateSignedApplySource(t *testing.T) {

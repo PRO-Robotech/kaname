@@ -18,6 +18,12 @@ import (
 
 type preparedSingleEntryKey struct{}
 type preparedReadBudgetKey struct{}
+type preparedWithdrawalSnapshotRetryKey struct{}
+
+func preparedWithdrawalSnapshotRetry(ctx context.Context) bool {
+	retry, _ := ctx.Value(preparedWithdrawalSnapshotRetryKey{}).(bool)
+	return retry
+}
 
 func preparedAdministrativeReadBudget(ctx context.Context) *relverdict.AdministrativeReadBudget {
 	if budget, ok := ctx.Value(preparedReadBudgetKey{}).(*relverdict.AdministrativeReadBudget); ok {
@@ -132,9 +138,13 @@ func runPreparedAttempts[T preparedTransaction](ctx context.Context, open func(c
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		openCtx := attemptCtx
+		if withdrawalSnapshotChanged(last) {
+			openCtx = context.WithValue(attemptCtx, preparedWithdrawalSnapshotRetryKey{}, true)
+		}
 		commitStarted := false
 		last = func() (err error) {
-			tx, err := open(attemptCtx)
+			tx, err := open(openCtx)
 			if err != nil {
 				// По контракту open уже очистил неудачный вход. Если он всё же
 				// вернул TX с ошибкой, исполнитель не оставляет её открытой.

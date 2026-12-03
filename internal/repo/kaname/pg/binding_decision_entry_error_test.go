@@ -57,7 +57,7 @@ func TestBindingCreateRetryRequiresConfirmedRollback(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				attempts := 0
-				err := runBindingDecisionAttempts(t.Context(), tc.create, func() error {
+				err := runBindingDecisionAttempts(t.Context(), tc.create, func(_ error) error {
 					attempts++
 					if attempts == 1 {
 						return tc.first
