@@ -710,7 +710,7 @@ CASES.append(Case(
     steps=[
         # verifies (legacy-author → subjects[]-filled)
         # subject must be a REAL user (migration 0049) — mint one for this run.
-        *mint_user("e34LegUserId", "usr-e34-leg"),
+        *mint_user("e34LegUserId", "usr-e34-leg", retry_unapplied=True),
         Step(
             name="create-legacy-form",
             method="POST",
