@@ -6,7 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -23,21 +26,52 @@ func (p *GrantPolicyWriters) CheckGroupAdditionAuthority(ctx context.Context, me
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
 	group := domain.Subject{Type: domain.SubjectTypeGroup, ID: domain.SubjectID(member.GroupID)}
+	var stage string
 	in := policyWriteRequest{
 		actor: actor, kind: kaname.AuthorityGroup, groupID: member.GroupID,
 		mutationSubjects: []domain.Subject{group},
 		owners:           []kaname.AuthorityOwnerRef{{Kind: "group", ID: string(group.ID)}},
-		groupNative:      &groupAdditionNativeRequest{member: member, admissionOnly: true},
+		groupNative:      &groupAdditionNativeRequest{member: member, admissionOnly: true, admissionStage: &stage},
 	}
-	return checkPolicyAuthority(ctx, func(ctx context.Context) (kaname.SemanticAuthorityWriter, error) {
+	err := checkPolicyAuthority(ctx, func(ctx context.Context) (kaname.SemanticAuthorityWriter, error) {
 		return p.openPolicyWriter(ctx, in)
 	}, func(ctx context.Context, w kaname.SemanticAuthorityWriter) error {
+		stage = "proof"
 		err := grantpolicy.RequireGroupAddition(ctx, w, actor, member)
 		if errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
 			return iamerr.ErrPermissionDenied
 		}
 		return err
 	})
+	if source := groupAdmissionConflictSource(err); source != "" {
+		slog.WarnContext(ctx, "group addition authority retries exhausted", slog.String("stage", stage), slog.String("source", source))
+	}
+	return err
+}
+
+func groupAdmissionConflictSource(err error) string {
+	var exhausted preparedAttemptsExhausted
+	if !errors.As(err, &exhausted) {
+		return ""
+	}
+	if source := policyFenceSerializationSource(exhausted); source != "" {
+		return source
+	}
+	if errors.Is(exhausted, kaname.ErrAuthorityClassificationChanged) {
+		return "classification-changed"
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(exhausted, &pgErr) {
+		switch pgErr.Code {
+		case "40001":
+			return "postgres-serialization"
+		case "40P01":
+			return "postgres-deadlock"
+		case "P1034":
+			return "postgres-P1034"
+		}
+	}
+	return "other-prepared-conflict"
 }
 
 // Запрос содержит только исходную команду. Строки, разрешения, ID sequence и
