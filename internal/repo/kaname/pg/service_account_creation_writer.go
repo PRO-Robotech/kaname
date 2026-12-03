@@ -54,18 +54,31 @@ func (e *enrolledServiceAccountCreation) CreateServiceAccount(ctx context.Contex
 		if err != nil {
 			return nil, err
 		}
+		var reserved *reservedPolicyDiscovery
+		transferred := false
+		defer func() {
+			if !transferred {
+				releasePolicyDiscoveryLease(ctx, conn, reserved)
+			}
+		}()
+		if len(target.AccessLabels) == 0 && preparedPolicyPopulationRetry(ctx) {
+			reserved, err = policy.reserveResourcePolicyDiscovery(ctx, conn)
+			if err != nil {
+				return nil, err
+			}
+		}
 		review, err := stageServiceAccountCreation(ctx, policy, conn.Conn(), target, actor)
 		if err != nil {
-			conn.Release()
 			return nil, err
 		}
+		review.plan.reservedDiscovery = reserved
 		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		if err != nil {
 			review.census.held.source.lifetime.close()
-			conn.Release()
 			return nil, err
 		}
-		return &serviceAccountCreationAttempt{policyLeaseTx: &policyLeaseTx{Tx: tx, conn: conn}, review: review}, nil
+		transferred = true
+		return &serviceAccountCreationAttempt{policyLeaseTx: &policyLeaseTx{Tx: tx, conn: conn, reserved: reserved}, review: review}, nil
 	}, func(ctx context.Context, a *serviceAccountCreationAttempt) error {
 		var err error
 		created, err = e.createWithHeldGrant(ctx, a.Tx, a.review, auditID)
