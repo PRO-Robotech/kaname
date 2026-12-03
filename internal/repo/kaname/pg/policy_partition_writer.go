@@ -60,11 +60,22 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 		return nil, err
 	}
 	transferred := false
+	var reserved *reservedPolicyDiscovery
 	defer func() {
 		if !transferred {
-			conn.Release()
+			releasePolicyDiscoveryLease(ctx, conn, reserved)
 		}
 	}()
+	if in.groupNative != nil && preparedPolicyPopulationRetry(ctx) {
+		in.groupNative.recordAdmissionStage("reserve")
+		reserved, err = p.reserveGroupPolicyDiscovery(ctx, conn)
+		if err != nil {
+			return nil, err
+		}
+		if reserved != nil {
+			in.global = true
+		}
+	}
 	for attempt := 0; attempt < authorityEntryLimit(ctx); attempt++ {
 		if err = ctx.Err(); err != nil {
 			return nil, err
@@ -84,6 +95,7 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 			}
 			return nil, e
 		}
+		plan.reservedDiscovery = reserved
 		intent := plan.intent(p.bundle)
 		if e = validateAuthorityIntent(intent); e != nil {
 			return nil, e
@@ -127,7 +139,7 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 			}
 			return nil, e
 		}
-		w.tx = &policyLeaseTx{Tx: tx, conn: conn}
+		w.tx = &policyLeaseTx{Tx: tx, conn: conn, reserved: reserved}
 		transferred = true
 		semantic := newSemanticAuthorityWriter(w, p.bundle)
 		if groupStage != nil {

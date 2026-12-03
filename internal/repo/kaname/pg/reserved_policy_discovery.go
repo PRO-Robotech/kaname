@@ -52,17 +52,33 @@ func (p *GrantPolicyWriters) reservePolicyDiscovery(ctx context.Context, conn *p
 }
 
 func (p *GrantPolicyWriters) reserveResourcePolicyDiscovery(ctx context.Context, conn *pgxpool.Conn) (*reservedPolicyDiscovery, error) {
+	return p.reserveFullPolicyDiscovery(ctx, conn, []string{resourcePolicyReservedEnterDigest, groupPolicyReservedEnterDigest})
+}
+
+func (p *GrantPolicyWriters) reserveGroupPolicyDiscovery(ctx context.Context, conn *pgxpool.Conn) (*reservedPolicyDiscovery, error) {
+	return p.reserveFullPolicyDiscovery(ctx, conn, []string{groupPolicyReservedEnterDigest},
+		"kaname.authority_group_add_prepare_v3(jsonb,integer,integer)",
+		"kaname.authority_group_add_finalize_v3(jsonb,integer,integer)")
+}
+
+func (p *GrantPolicyWriters) reserveFullPolicyDiscovery(ctx context.Context, conn *pgxpool.Conn, digests []string, writers ...string) (*reservedPolicyDiscovery, error) {
 	if !p.repo.fullContractMatches(p.bundle) {
 		return nil, nil
 	}
-	// Resource writers already hold the public FULL entry grant. Require its
-	// resource-aware consumer before taking a session lock on that backend.
+	// Require the installed consumer and the caller's existing grants before
+	// taking a session lock on this backend.
 	var available bool
 	const capability = `SELECT EXISTS (SELECT FROM pg_catalog.pg_proc p
 		WHERE p.oid=pg_catalog.to_regprocedure($1)::oid
 		AND pg_catalog.has_function_privilege(pg_catalog.to_regprocedure($2)::oid,'EXECUTE')
-		AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=$3)`
-	if err := conn.QueryRow(ctx, capability, resourcePolicyReservedConsumerSignature, fullPolicyEnterSignature, resourcePolicyReservedEnterDigest).Scan(&available); err != nil {
+		AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')=ANY($3::text[])
+		AND NOT EXISTS (SELECT FROM pg_catalog.unnest($4::text[]) need(signature) WHERE NOT EXISTS (
+			SELECT FROM pg_catalog.pg_proc f CROSS JOIN LATERAL pg_catalog.aclexplode(f.proacl) acl
+			WHERE f.oid=pg_catalog.to_regprocedure(need.signature)::oid
+			AND f.proowner=p.proowner AND f.prokind='f' AND f.prosecdef
+			AND acl.grantee=current_user::regrole AND acl.grantor=p.proowner
+			AND acl.privilege_type='EXECUTE' AND NOT acl.is_grantable)))`
+	if err := conn.QueryRow(ctx, capability, policyReservedConsumerSignature, fullPolicyEnterSignature, digests, writers).Scan(&available); err != nil {
 		return nil, err
 	}
 	if !available {
