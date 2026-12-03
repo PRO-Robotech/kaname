@@ -1133,7 +1133,7 @@ func (g *callerGraph) closeCallerEffects() {
 			if g.callerNilInterfaceCall(site) {
 				continue
 			}
-			targets, _ := g.resolve(valueSrc{pkg: site.pkg, fk: site.fk, expr: site.call.Fun, tuple: -1}, false, map[callerResolveKey]bool{})
+			targets, _ := g.resolveCallerEffectCallee(site)
 			if g.semanticOverflow || g.ctx != nil && g.ctx.Err() != nil {
 				return
 			}
@@ -1155,6 +1155,48 @@ func (g *callerGraph) closeCallerEffects() {
 			return
 		}
 	}
+}
+
+// A direct callee of this shape finishes in the named-function branch of
+// resolveRawOwned, without any recursive resolve or partial proof to retain.
+func callerTerminalEffectCallee(sp *surfaceSrcPkg, expr ast.Expr) bool {
+	switch expr := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+	case *ast.SelectorExpr:
+		if selection := sp.info.Selections[expr]; selection != nil && len(selection.Index()) != 1 {
+			return false
+		}
+	default:
+		return false
+	}
+	fn := callerFunction(sp, expr)
+	return fn != nil && !isIfaceMethod(fn.Origin())
+}
+
+func (g *callerGraph) resolveCallerEffectCallee(site callSrc) ([]callerOrigin, bool) {
+	src := valueSrc{pkg: site.pkg, fk: site.fk, expr: site.call.Fun, tuple: -1}
+	seen := map[callerResolveKey]bool{}
+	c := g.objectExecutions
+	if !g.lifetimeScanning || g.semanticOverflow || g.observer != nil || c == nil || c.graph != g ||
+		!callerFreshReplayContext(g.ctx) || site.pkg == nil || !callerTerminalEffectCallee(site.pkg, src.expr) {
+		return g.resolve(src, false, seen)
+	}
+	// An ordinary initial memo hit has priority and already needs no ticket.
+	if g.resolveMemo != nil && g.resolveMemoEpoch == g.bindingEpoch {
+		if _, present := g.initialResolveMemo[callerResolveKeyFor(src, false)]; present {
+			return g.resolveOwned(src, false, seen, nil)
+		}
+	}
+	if g.ctx != nil && g.ctx.Err() != nil {
+		return g.resolve(src, false, seen)
+	}
+	// Keep the normal entry retirement. With no origin records left there is
+	// neither a partial answer to replay nor an origin admission victim.
+	c.advance(g)
+	if c.originRecords != nil {
+		return g.resolve(src, false, seen)
+	}
+	return g.resolveOwned(src, false, seen, nil)
 }
 
 func (g *callerGraph) callerEffectSiteActive(site callSrc) bool {
