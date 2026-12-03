@@ -550,7 +550,11 @@ pg_rebalanced_to_named_rights = [
     "TestExternalMetadataRuntimeExecuteBackfillAndRollback",
     "TestFullProtocolReconcileDeltaMeasurements",
 ]
-pg_rebalanced_to_fb21 = ["TestSubjectFilterPlan"]
+# CI 47064292663: шард 18 прошёл за 1191 с. Локальная проба резерва группы заняла 31,42 с.
+pg_rebalanced_to_fb21 = [
+    "TestGroupAdditionRetriesWithReservedFullPolicyCensus",
+    "TestSubjectFilterPlan",
+]
 # CI 46407945865, шард 8: 100 TOP PASS за 1017.97 с из 1500.15 с до таймаута.
 pg_additional = [
     "TestAccessKeyRegistrationSignedEnrollmentProfiles",

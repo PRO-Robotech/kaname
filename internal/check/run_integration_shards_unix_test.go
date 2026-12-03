@@ -454,6 +454,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	const migrationLineages = "TestRegistrationLineages_ProductMigratorReconcilesBothHistories"
 	const metadataBackfill = "TestExternalMetadataRuntimeExecuteBackfillAndRollback"
 	const reconcileMeasurements = "TestFullProtocolReconcileDeltaMeasurements"
+	const groupReservation = "TestGroupAdditionRetriesWithReservedFullPolicyCensus"
 	const subjectFilter = "TestSubjectFilterPlan"
 	const originalDeleteExpiry = "TestNativeDeleteExpiry10000_OriginalPrimaryConverges"
 	resourceReservations := []string{
@@ -534,14 +535,14 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 					}
 				case "7":
 					require.Equal(t, "skip", fields[2])
-					require.Equal(t, "b56735b415e22d9cc5cf259792249f6747ba72250d8b94bd19233e11219e221b",
+					require.Equal(t, "cf8c0091e512418d3ceb26f1cd48d72a45470a332adeb0a080e1b19e2823e9c0",
 						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "дополнение исключает все точные части PG")
 				case "11":
 					require.Equal(t, "run", fields[2])
 					require.Equal(t, "5ee63576acaa54333af71cc46c7c755b2b6e477488fc485b2582b7a10bd529c6",
 						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный оставшийся хвост PG")
 				case strconv.Itoa(shardFB21Index):
-					require.Equal(t, []string{strconv.Itoa(shardFB21Index), shardPG, "run", "^(" + subjectFilter + ")$"}, fields)
+					require.Equal(t, []string{strconv.Itoa(shardFB21Index), shardPG, "run", "^(" + groupReservation + "|" + subjectFilter + ")$"}, fields)
 				}
 			}
 			if fields[0] == "2" || fields[0] == "12" || fields[0] == "16" || fields[1] == shardMigrations {
