@@ -117,22 +117,7 @@ func bindingCreateSerializationSource(stage string, err error) string {
 	if stage != "hold-authority" && stage != "recheck-authority" {
 		return ""
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
-		return ""
-	}
-	// Match only the fixed errors raised by the policy fence. The diagnostic
-	// carries labels independent of PostgreSQL messages, detail and arguments.
-	switch pgErr.Message {
-	case "policy guard missing":
-		return "policy-guard-missing"
-	case "policy source footprint changed":
-		return "policy-footprint-changed"
-	case "full policy population changed":
-		return "full-policy-population-changed"
-	default:
-		return ""
-	}
+	return policyFenceSerializationSource(err)
 }
 
 func (p *GrantPolicyWriters) bindingDecisionOnce(ctx context.Context, actor domain.Subject, proposed domain.AccessBinding, create bool,

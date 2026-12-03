@@ -4,17 +4,81 @@
 package role
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"testing"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+type createRoleConflictFactory struct {
+	kaname.RoleAuthorityWriterFactory
+	fail func(context.Context, kaname.RoleMutationRequest, domain.Subject) error
+}
+
+func (f createRoleConflictFactory) RoleMutationWriter(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) (kaname.SemanticAuthorityWriter, error) {
+	return nil, f.fail(ctx, request, actor)
+}
+
+func TestRoleMutationAttemptsLogClosedCreateConflict(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	want := [3]kaname.RoleMutationConflict{
+		{Phase: "hold-policy", Source: "policy-footprint-changed"},
+		{Phase: "recheck-binding-epoch", Source: "role-binding-stage-changed"},
+		{Phase: "open-role-writer"},
+	}
+	calls := 0
+	const actorID = "sva00000000000000001"
+	const roleID = "rol00000000000000001"
+	ctx := operations.WithPrincipal(t.Context(), operations.Principal{Type: "service_account", ID: actorID})
+	factory := createRoleConflictFactory{fail: func(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) error {
+		require.True(t, request.Create && request.Rules)
+		require.Equal(t, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: actorID}, actor)
+		conflict := kaname.RoleMutationConflictFromContext(ctx)
+		require.NotNil(t, conflict)
+		if calls < 2 {
+			*conflict = want[calls]
+		}
+		calls++
+		return &pgconn.PgError{Code: "40001", Message: "private SQL text", Detail: "private SQL detail"}
+	}}
+	selection := rolePolicySelection{configured: true, factory: factory}
+	_, err := selection.run(ctx, nil, domain.Role{ID: roleID}, true, true, func(context.Context, Writer) (domain.Role, error) {
+		t.Fatal("an exhausted writer must not run the mutation")
+		return domain.Role{}, nil
+	})
+	require.Equal(t, 3, calls)
+	require.Equal(t, codes.Aborted, status.Code(err))
+	require.Equal(t, iamerr.SerializationConflictSyncText, status.Convert(err).Message())
+	require.NotContains(t, logs.String(), "private SQL")
+	require.NotContains(t, logs.String(), actorID)
+	require.NotContains(t, logs.String(), roleID)
+
+	var record struct {
+		Message      string                         `json:"msg"`
+		RetryClasses [3]string                      `json:"retry_classes"`
+		Conflicts    [3]kaname.RoleMutationConflict `json:"serialization_conflicts"`
+	}
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &record))
+	require.Equal(t, "role mutation retry budget exhausted", record.Message)
+	require.Equal(t, [3]string{"40001", "40001", "40001"}, record.RetryClasses)
+	require.Equal(t, want, record.Conflicts)
+}
 
 // Повтор включает ошибки, пришедшие уже из тела/Commit; mapped repo conflict
 // теряет PgError, поэтому одного errors.As на драйвер было бы недостаточно.
