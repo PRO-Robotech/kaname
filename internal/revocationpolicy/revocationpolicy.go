@@ -267,25 +267,25 @@ func WithDeadline(inner Lookup, timeout time.Duration) (Lookup, error) {
 	if inner == nil {
 		return nil, nil
 	}
-	return deadlineLookup{inner: inner, timeout: timeout}, nil
+	return deadlineLookup(func(ctx context.Context) (context.Context, context.CancelFunc, Lookup) {
+		limited, cancel := context.WithTimeout(ctx, timeout)
+		return limited, cancel, inner
+	}), nil
 }
 
-// deadlineLookup — чтение отсечки со СВОИМ пределом времени.
-type deadlineLookup struct {
-	inner   Lookup
-	timeout time.Duration
-}
+// deadlineLookup применяет один и тот же предел к каждому вопросу читателю.
+type deadlineLookup func(context.Context) (context.Context, context.CancelFunc, Lookup)
 
 func (d deadlineLookup) UserRevokedBefore(ctx context.Context, userID string) (time.Time, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	ctx, cancel, inner := d(ctx)
 	defer cancel()
-	return d.inner.UserRevokedBefore(ctx, userID)
+	return inner.UserRevokedBefore(ctx, userID)
 }
 
 // PersonMarks — второй вопрос тем же пределом на вызов: чтение одной строки
 // одним запросом, как и отсечка.
 func (d deadlineLookup) PersonMarks(ctx context.Context, ids []string) (map[string]bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	ctx, cancel, inner := d(ctx)
 	defer cancel()
-	return d.inner.PersonMarks(ctx, ids)
+	return inner.PersonMarks(ctx, ids)
 }
