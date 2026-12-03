@@ -347,7 +347,7 @@ jobs:
           status="$(git status --porcelain=v1 --untracked-files=all)"
           test -z "$status"
           rc=0
-          go test -mod=readonly -race -short -count=1 -timeout=45m -json \
+          go test -mod=readonly -short -count=1 -timeout=45m -json \
             ./internal/check -run '^TestCallerIdentityRegisteredInventory$' > "$evidence/events.jsonl" || rc=$?
           printf '%s\n' "$rc" > "$evidence/go-exit-code.txt"
           [ "$rc" -eq 0 ] || exit "$rc"

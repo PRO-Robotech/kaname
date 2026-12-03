@@ -248,9 +248,13 @@ def run_partition(plan, index, directory):
         environment["KANAME_CALLER_IDENTITY_MANIFEST"] = str(manifest.resolve())
     else:
         selection = f"^{ADMISSION_TEST}$"
+    args = ["go", "test", "-mod=readonly", "-short", "-count=1", "-timeout=45m", "-run", selection,
+            "-json", "./internal/check"]
+    # RPC and alias jobs inspect typed production source. Admission also exercises the live front.
+    if entry["kind"] == "admission":
+        args.insert(2, "-race")
     with (directory / "events.jsonl").open("w", encoding="utf-8") as events:
-        subprocess.run(["go", "test", "-mod=readonly", "-race", "-short", "-count=1", "-timeout=45m", "-run", selection,
-                        "-json", "./internal/check"], check=True, stdout=events, stderr=subprocess.STDOUT,
+        subprocess.run(args, check=True, stdout=events, stderr=subprocess.STDOUT,
                        env=environment)
     validate_plan(plan, source())
     require_clean_checkout()
