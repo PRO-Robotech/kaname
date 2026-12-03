@@ -260,8 +260,8 @@ func newCallerGraph(p *surfaceProgram) *callerGraph {
 	return g
 }
 
-func (g *callerGraph) targets(sp *surfaceSrcPkg, e ast.Expr, _ map[*types.Var]bool) (out []callerNode, unresolved bool) {
-	values, u := g.resolve(valueSrc{pkg: sp, expr: e, tuple: -1}, false, map[callerResolveKey]bool{})
+func (g *callerGraph) targets(sp *surfaceSrcPkg, owner callerNode, e ast.Expr) (out []callerNode, unresolved bool) {
+	values, u := g.resolve(valueSrc{pkg: sp, fk: callerKey(owner), expr: e, tuple: -1}, false, map[callerResolveKey]bool{})
 	unresolved = u || len(values) == 0
 	seen := map[callerNode]bool{}
 	for _, v := range values {
@@ -721,7 +721,7 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 						return true
 					}
 				}
-				ns, u := g.targets(b.sp, call.Fun, map[*types.Var]bool{})
+				ns, u := g.targets(b.sp, node, call.Fun)
 				if ctx.Err() != nil {
 					return false
 				}
@@ -757,7 +757,7 @@ func (scope *callerRegisteredWalk) collect(ctx context.Context, p *surfaceProgra
 					if _, ok := typ.Underlying().(*types.Signature); !ok {
 						continue
 					}
-					ns, u := g.targets(b.sp, arg, map[*types.Var]bool{})
+					ns, u := g.targets(b.sp, node, arg)
 					if ctx.Err() != nil {
 						return false
 					}
