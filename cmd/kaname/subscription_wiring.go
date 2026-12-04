@@ -25,6 +25,7 @@ import (
 	"github.com/PRO-Robotech/corelib/subscription"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
+	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzfilter"
 	"github.com/PRO-Robotech/kaname/internal/subscriptionjournal"
 )
@@ -36,7 +37,7 @@ import (
 // несужающим сужателем нельзя — за этим методом нет пообъектной проверки на
 // крае, откатываться не на что, и фундамент такую сборку отвергает.
 func buildSubscriptionServer(
-	cfg config.Config, pool *pgxpool.Pool, door subscriptionjournal.Door, logger *slog.Logger,
+	cfg config.Config, pool *pgxpool.Pool, door *authzcascade.Client, logger *slog.Logger,
 ) (subscriptionv1.InternalSubscriptionServiceServer, error) {
 	if door == nil || pool == nil {
 		return nil, nil

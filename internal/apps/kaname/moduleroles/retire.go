@@ -86,18 +86,17 @@ func (a *Applier) retire(
 	m *manifest.Manifest,
 	actor string,
 	rep *Report,
-	failed *domain.RoleName,
-) error {
+) (domain.RoleName, bool, error) {
 	// Раздел не объявлен — «сверять не с чем». Проверка стоит ЗДЕСЬ ЖЕ, а не
 	// только у вызывающего: у транзакции может появиться второй вызывающий, и
 	// решение о снятии обязано принимать одно место.
 	if !m.RolesDeclared() {
-		return nil
+		return "", false, nil
 	}
 
 	live, lerr := w.LiveSystemRoles(ctx)
 	if lerr != nil {
-		return fmt.Errorf("%w: живые системные роли: %w", ErrWriteFailed, lerr)
+		return "", false, fmt.Errorf("%w: живые системные роли: %w", ErrWriteFailed, lerr)
 	}
 
 	// Сверка получает ПОЛНУЮ популяцию живых системных ролей и объявленный
@@ -116,8 +115,7 @@ func (a *Applier) retire(
 		id := domain.SystemRoleID(d.Name)
 		out, rerr := w.RetireRole(ctx, id, m.Module, reason, actor)
 		if rerr != nil {
-			*failed = d.Name
-			return fmt.Errorf("%w: %s: %w", ErrWriteFailed, d.Name, rerr)
+			return d.Name, true, fmt.Errorf("%w: %s: %w", ErrWriteFailed, d.Name, rerr)
 		}
 		rep.Resettled += out.ResettledVerbs + out.ResettledRuleRefs
 		// Снятые проекции считаются ОТДЕЛЬНО от переселённых, потому что это
@@ -132,8 +130,7 @@ func (a *Applier) retire(
 			// пустым исходом (`RetireRole`). Ветвь оставлена сторожем: молчаливое
 			// «снимать нечего» здесь означало бы роль без прав и с виду исправную,
 			// и увидеть это было бы нечем.
-			*failed = d.Name
-			return fmt.Errorf("%w: %s: писатель не пометил строку и не отказал",
+			return d.Name, true, fmt.Errorf("%w: %s: писатель не пометил строку и не отказал",
 				ErrWriteFailed, d.Name)
 		}
 		rep.Retired++
@@ -144,7 +141,7 @@ func (a *Applier) retire(
 	// «живых осмотрено» и «без модуля-владельца» отвечают на вопрос, который
 	// счётчик снятых не закрывает, — сверяли ли вообще что-нибудь.
 	rep.Census = census
-	return nil
+	return "", false, nil
 }
 
 // retirementRefusal — отказ полосы неназванного автора.

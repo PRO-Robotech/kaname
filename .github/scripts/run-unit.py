@@ -27,7 +27,11 @@ CENSUS = (
     "TestCensusRPCProductionBindingCounterexamples",
     "TestCensusRPCObserverAndParenthesesControls",
 )
-FRESHNESS = {
+REQUIRED_COMPLEMENT = {
+    CHECK: (
+        "TestCallerIdentityDeclarationsCoverTheTree",
+        "TestCallerIdentityAliasAndSharedHelper",
+        "TestCallerIdentityAdmissionFindsAnUndeclaredRealReader"),
     "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict": (
         "TestMatrixVolumeReportIsFreshAndItsSubjectHasNotMoved",
         "TestMatrixVolumeFreshnessGateCanFailAndCanStaySilent"),
@@ -165,7 +169,7 @@ def validate(part, out, source):
         scope(out / "deferred-tree.json", {CHECK: {TREE}}, {(CHECK, TREE)})
         complement = {pkg: tests - set((TREE, *CENSUS)) if pkg == CHECK else tests
                       for pkg, tests in compiled.items()}
-        scope(out / "test.json", complement, {(pkg, name) for pkg, names in FRESHNESS.items() for name in names})
+        scope(out / "test.json", complement, {(pkg, name) for pkg, names in REQUIRED_COMPLEMENT.items() for name in names})
     else:
         if set(compiled) != {CHECK}:
             raise ValueError("Census inventory содержит чужие пакеты")

@@ -88,14 +88,13 @@ type RemovalScopes interface {
 //
 // Сужатель строится из этого клиента (`listnarrow.New`), поэтому владелец
 // отвечает на КАЖДЫЙ пообъектный вопрос, оставаясь при штатном типе сужателя.
-type NarrowClient struct {
-	door     Door
-	removals RemovalScopes
-}
+type NarrowClient func(context.Context, []listnarrow.Check) ([]bool, error)
 
 // NewNarrowClient — сборка из композиционного корня.
-func NewNarrowClient(door Door, removals RemovalScopes) *NarrowClient {
-	return &NarrowClient{door: door, removals: removals}
+func NewNarrowClient(door Door, removals RemovalScopes) NarrowClient {
+	return func(ctx context.Context, checks []listnarrow.Check) ([]bool, error) {
+		return batchCheck(ctx, door, removals, checks)
+	}
 }
 
 // BatchCheck — вердикты В ПОРЯДКЕ ВОПРОСОВ и ТОЙ ЖЕ ДЛИНЫ.
@@ -107,24 +106,31 @@ func NewNarrowClient(door Door, removals RemovalScopes) *NarrowClient {
 // Отказ двери прекращает партию целиком: «не смог спросить» и «доступа нет» —
 // разные миры, и представление первого на успешном пути сделало бы недоступность
 // базы неотличимой от законного отказа.
-func (c *NarrowClient) BatchCheck(ctx context.Context, checks []listnarrow.Check) ([]bool, error) {
+func (c NarrowClient) BatchCheck(ctx context.Context, checks []listnarrow.Check) ([]bool, error) {
+	if c != nil {
+		return c(ctx, checks)
+	}
+	return batchCheck(ctx, nil, nil, checks)
+}
+
+func batchCheck(ctx context.Context, door Door, removals RemovalScopes, checks []listnarrow.Check) ([]bool, error) {
 	out := make([]bool, len(checks))
 	if len(checks) == 0 {
 		return out, nil
 	}
-	if c.door == nil {
+	if door == nil {
 		return nil, fmt.Errorf("subscriptionjournal: дверь решения не провязана — " +
 			"сужатель без неё пропускал бы весь журнал молча")
 	}
 
 	// Первая половина вопроса: про сам предмет, как у списков.
-	if err := c.askAboutSubjects(ctx, checks, out); err != nil {
+	if err := askAboutSubjects(ctx, door, checks, out); err != nil {
 		return nil, err
 	}
 
 	// Вторая половина: только для тех, кому отказано И чья строка журнала —
 	// снятие. Живого предмета она не касается by construction.
-	if err := c.askAboutCapturedScopes(ctx, checks, out); err != nil {
+	if err := askAboutCapturedScopes(ctx, door, removals, checks, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -133,8 +139,8 @@ func (c *NarrowClient) BatchCheck(ctx context.Context, checks []listnarrow.Check
 // askAboutSubjects — обычный пообъектный вопрос, сгруппированный по тройке
 // «субъект, тип, отношение»: дверь принимает один вопрос о многих объектах
 // ОДНОГО типа.
-func (c *NarrowClient) askAboutSubjects(
-	ctx context.Context, checks []listnarrow.Check, out []bool,
+func askAboutSubjects(
+	ctx context.Context, door Door, checks []listnarrow.Check, out []bool,
 ) error {
 	type key struct{ subject, resourceType, relation string }
 	groups := make(map[key][]int, len(checks))
@@ -153,7 +159,7 @@ func (c *NarrowClient) askAboutSubjects(
 		for j, i := range idx {
 			objects[j] = checks[i].ResourceType + ":" + checks[i].ResourceID
 		}
-		allowed, err := c.door.BatchCheckWithContext(ctx, k.subject, k.relation, objects, nil)
+		allowed, err := door.BatchCheckWithContext(ctx, k.subject, k.relation, objects, nil)
 		if err != nil {
 			return err
 		}
@@ -177,10 +183,10 @@ func (c *NarrowClient) askAboutSubjects(
 // ним — снятие. Отношения берутся у ОБЛАСТИ, а не у предмета: вопрос здесь
 // «виден ли вызывающему этот аккаунт», и предикат его чтения объявлен один раз
 // (`authzfilter.RelationsFor`).
-func (c *NarrowClient) askAboutCapturedScopes(
-	ctx context.Context, checks []listnarrow.Check, out []bool,
+func askAboutCapturedScopes(
+	ctx context.Context, door Door, removals RemovalScopes, checks []listnarrow.Check, out []bool,
 ) error {
-	if c.removals == nil {
+	if removals == nil {
 		return nil
 	}
 
@@ -199,7 +205,7 @@ func (c *NarrowClient) askAboutCapturedScopes(
 
 	scopes := make(map[string]map[string][]Scope, len(denied))
 	for kind, ids := range denied {
-		got, err := c.removals.CapturedScopes(ctx, kind, ids)
+		got, err := removals.CapturedScopes(ctx, kind, ids)
 		if err != nil {
 			return err
 		}
@@ -220,7 +226,7 @@ func (c *NarrowClient) askAboutCapturedScopes(
 			if sc.Type == "" || sc.ID == "" {
 				continue
 			}
-			allowed, err := c.scopeAllows(ctx, memo, ch.Subject, sc)
+			allowed, err := scopeAllows(ctx, door, memo, ch.Subject, sc)
 			if err != nil {
 				return err
 			}
@@ -238,8 +244,8 @@ func (c *NarrowClient) askAboutCapturedScopes(
 // Предикат чтения области берётся у ЕДИНСТВЕННОГО объявления видимости службы,
 // а не выписывается рядом: второй перечень разошёлся бы с первым молча, и
 // разошёлся бы в сторону лишнего доступа.
-func (c *NarrowClient) scopeAllows(
-	ctx context.Context, memo map[scopeKey]bool, subject string, sc Scope,
+func scopeAllows(
+	ctx context.Context, door Door, memo map[scopeKey]bool, subject string, sc Scope,
 ) (bool, error) {
 	for _, relation := range authzfilter.RelationsFor(sc.Type) {
 		k := scopeKey{subject: subject, scopeType: sc.Type, scopeID: sc.ID, relation: relation}
@@ -249,7 +255,7 @@ func (c *NarrowClient) scopeAllows(
 			}
 			continue
 		}
-		verdicts, err := c.door.BatchCheckWithContext(ctx, subject, relation,
+		verdicts, err := door.BatchCheckWithContext(ctx, subject, relation,
 			[]string{sc.Type + ":" + sc.ID}, nil)
 		if err != nil {
 			return false, err
@@ -267,4 +273,4 @@ func (c *NarrowClient) scopeAllows(
 }
 
 // Compile-time assertion: клиент обязан удовлетворять порту фундамента.
-var _ listnarrow.AuthorizeClient = (*NarrowClient)(nil)
+var _ listnarrow.AuthorizeClient = NarrowClient(nil)

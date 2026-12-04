@@ -59,6 +59,9 @@ for package in packages:
         if defect == 'test-leak' and package == check: names = names + ['TestNoDeferredWorkInTheTree']
         for name in names:
             emit('run', name)
+            if defect == 'caller-skip' and name == 'TestCallerIdentityDeclarationsCoverTheTree':
+                emit('skip', name)
+                continue
             emit('fail' if defect in (mode+'-red', mode+'-verdict') else 'skip' if defect == mode+'-skip' or name == 'TestShortContainer' else 'pass', name)
     emit('fail' if defect in (mode+'-red', mode+'-verdict') else 'pass' if names else 'skip')
 sys.exit(1 if defect == mode+'-red' else 2 if defect == mode+'-rc2' else 0)
@@ -90,6 +93,8 @@ func newUnitFixture(t *testing.T) unitFixture {
 	execstub.Write(t, filepath.Join(root, "bin/go"), unitFakeGo)
 	execstub.Write(t, filepath.Join(root, "bin/git"), "#!/bin/sh\nprintf '%s\\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
 	names := append([]string{}, unitCensusNames...)
+	names = append(names, "TestCallerIdentityDeclarationsCoverTheTree",
+		"TestCallerIdentityAliasAndSharedHelper", "TestCallerIdentityAdmissionFindsAnUndeclaredRealReader")
 	names = append(names, "TestNoDeferredWorkInTheTree", "TestFutureAfterPartition", "Example", "FuzzFutureAfterPartition", "TestShortContainer")
 	body, err := json.Marshal(map[string][]string{shardCheckPackage: names, "example.test/other": {"TestOther"}, "example.test/empty": {},
 		"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict": {"TestMatrixVolumeReportIsFreshAndItsSubjectHasNotMoved", "TestMatrixVolumeFreshnessGateCanFailAndCanStaySilent"},
@@ -166,13 +171,13 @@ func TestRunUnitPartitionCoversFutureNamesAndKeepsRaceBudgets(t *testing.T) {
 	require.NoError(t, err)
 	var union map[string]any
 	require.NoError(t, json.Unmarshal(body, &union))
-	require.Equal(t, float64(16), union["internalCheckTOP"])
+	require.Equal(t, float64(19), union["internalCheckTOP"])
 	require.Equal(t, float64(11), union["census"])
-	require.Equal(t, float64(4), union["complement"])
+	require.Equal(t, float64(7), union["complement"])
 }
 
 func TestRunUnitPartitionRejectsMissingDuplicateSkippedAndForeignCoverage(t *testing.T) {
-	for _, defect := range []string{"inventory-missing", "collision", "missing-package", "test-missing", "test-duplicate", "test-leak", "test-skip", "tree-skip", "census-missing", "census-duplicate", "census-skip"} {
+	for _, defect := range []string{"inventory-missing", "collision", "missing-package", "test-missing", "test-duplicate", "test-leak", "test-skip", "caller-skip", "tree-skip", "census-missing", "census-duplicate", "census-skip"} {
 		t.Run(defect, func(t *testing.T) {
 			f := newUnitFixture(t)
 			part := "main"

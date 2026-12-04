@@ -413,7 +413,11 @@ func (a *Applier) apply(ctx context.Context, m *manifest.Manifest, actor, owner 
 				rep.Unchanged++
 			}
 		}
-		return a.retire(ctx, w, m, actor, &rep, &failed)
+		name, assigned, rerr := a.retire(ctx, w, m, actor, &rep)
+		if assigned {
+			failed = name
+		}
+		return rerr
 	})
 	if err != nil {
 		// Всякий отказ ОТСЮДА принадлежит полосе писателя by construction:
