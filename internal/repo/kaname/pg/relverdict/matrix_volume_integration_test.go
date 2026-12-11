@@ -90,9 +90,9 @@ const matrixEnv = "KACHO_MATRIX_VOLUME"
 // matrixRunCommand — команда повторения, дословно. Константой рядом с ручкой,
 // потому что попадает в отчёт: отчёт без дословной команды через месяц нечем
 // проверить.
-const matrixRunCommand = "KACHO_MATRIX_VOLUME=1 go test " +
-	"./internal/repo/kaname/pg/relverdict/ -run TestMatrixVolume_Report " +
-	"-count=1 -v -timeout 120m"
+const matrixRunCommand = "GOENV=off GOWORK=off GOFLAGS= GOROOT= GOTOOLCHAIN=go1.26.12 KACHO_MATRIX_VOLUME=1 " +
+	"go test -mod=readonly -tags=integration -p=1 -count=1 -v -timeout 180m " +
+	"./internal/repo/kaname/pg/relverdict -run '^TestMatrixVolume_Report$'"
 
 // matrixReportPath — куда ложится отчёт, рядом с отчётами соседних приборов.
 const matrixReportPath = "services/iam/internal/repo/kaname/pg/scalegrid/REPORT-R7-3-matrix-volume.txt"
