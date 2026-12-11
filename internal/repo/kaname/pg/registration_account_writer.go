@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ func NewRegistrationAccountWriterStore(pool *pgxpool.Pool) *RegistrationAccountW
 type writerAssignment struct {
 	id, account, module, binding string
 	removed                      bool
+	initialScopes                []domain.RegistrationInitialScope
 }
 
 func (r *RegistrationAccountWriterStore) ApplyRegistrationAccountWriters(ctx context.Context, plan seed.RegistrationWriterPlan) (resultErr error) {
@@ -55,30 +57,46 @@ func (r *RegistrationAccountWriterStore) ApplyRegistrationAccountWriters(ctx con
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('kaname.registration_account_writer_plan',0))`); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT assignment_id,account_id,module,binding_id,removed_at IS NOT NULL FROM kaname.registration_account_writer_assignment ORDER BY assignment_id`)
+	rows, err := tx.Query(ctx, `SELECT assignment_id,account_id,module,binding_id,removed_at IS NOT NULL,initial_registration_scopes
+ FROM ONLY kaname.registration_account_writer_assignment ORDER BY assignment_id`)
 	if err != nil {
 		return err
 	}
 	previous, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (writerAssignment, error) {
 		var a writerAssignment
-		e := row.Scan(&a.id, &a.account, &a.module, &a.binding, &a.removed)
+		e := row.Scan(&a.id, &a.account, &a.module, &a.binding, &a.removed, &a.initialScopes)
 		return a, e
 	})
 	if err != nil {
 		return err
 	}
 	byID := map[string]writerAssignment{}
+	activeByPair := map[string]writerAssignment{}
 	for _, a := range previous {
 		byID[a.id] = a
+		if !a.removed {
+			activeByPair[a.account+"/"+a.module] = a
+		}
 	}
 	desired := map[string]bool{}
 	pairs := map[string]bool{}
 	var problems []string
 	for _, a := range plan.Assignments {
 		desired[a.AssignmentID] = true
-		pairs[a.AccountID+"/"+a.Module] = true
-		if old, ok := byID[a.AssignmentID]; ok && (old.account != a.AccountID || old.module != a.Module) {
-			problems = append(problems, "assignment identity changed: "+a.AssignmentID)
+		pair := a.AccountID + "/" + a.Module
+		pairs[pair] = true
+		if old, ok := byID[a.AssignmentID]; ok {
+			if old.account != a.AccountID || old.module != a.Module {
+				problems = append(problems, "assignment identity changed: "+a.AssignmentID)
+			}
+			if !slices.EqualFunc(old.initialScopes, a.InitialRegistrationScopes, func(previous, desired domain.RegistrationInitialScope) bool {
+				return previous.ProjectID == desired.ProjectID && slices.Equal(previous.ResourceTypes, desired.ResourceTypes)
+			}) {
+				problems = append(problems, "assignment initial_registration_scopes changed; use a new assignment ID: "+a.AssignmentID)
+			}
+			if replacement, active := activeByPair[pair]; old.removed && active && (len(old.initialScopes) > 0 || len(replacement.initialScopes) > 0) {
+				problems = append(problems, "stale plan references a replaced assignment: "+a.AssignmentID)
+			}
 		}
 		var account, sa bool
 		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM kaname.accounts WHERE id=$1),EXISTS(SELECT 1 FROM kaname.service_accounts WHERE id=$2)`, a.AccountID, authzguard.ServiceAccountIDForService(a.Module)).Scan(&account, &sa)
@@ -86,7 +104,16 @@ func (r *RegistrationAccountWriterStore) ApplyRegistrationAccountWriters(ctx con
 			return err
 		}
 		if !account || !sa {
-			problems = append(problems, "missing account/module SA: "+a.AccountID+"/"+a.Module)
+			problems = append(problems, "missing account/module SA: "+pair)
+		}
+		if len(a.InitialRegistrationScopes) != 0 {
+			unknown, err := projectsOutsideRegistrationWriterAccount(ctx, tx, a)
+			if err != nil {
+				return err
+			}
+			for _, project := range unknown {
+				problems = append(problems, fmt.Sprintf("assignment %q project %q does not belong to account %q", a.AssignmentID, project, a.AccountID))
+			}
 		}
 	}
 	var switched bool
@@ -174,7 +201,12 @@ func (r *RegistrationAccountWriterStore) ApplyRegistrationAccountWriters(ctx con
 		if err = registrationWriterEvent(ctx, w, "granted", string(binding), a.AccountID, string(subject)); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO kaname.registration_account_writer_assignment(assignment_id,account_id,module,binding_id) VALUES($1,$2,$3,$4)`, a.AssignmentID, a.AccountID, a.Module, string(binding)); err != nil {
+		scopes := a.InitialRegistrationScopes
+		if len(scopes) == 0 {
+			scopes = []domain.RegistrationInitialScope{}
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO kaname.registration_account_writer_assignment(assignment_id,account_id,module,binding_id,initial_registration_scopes)
+ VALUES($1,$2,$3,$4,$5::jsonb)`, a.AssignmentID, a.AccountID, a.Module, string(binding), scopes); err != nil {
 			return err
 		}
 	}
@@ -193,6 +225,19 @@ func (r *RegistrationAccountWriterStore) ApplyRegistrationAccountWriters(ctx con
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func projectsOutsideRegistrationWriterAccount(ctx context.Context, tx pgx.Tx, assignment domain.RegistrationAccountWriter) ([]string, error) {
+	projects := make([]string, 0, len(assignment.InitialRegistrationScopes))
+	for _, scope := range assignment.InitialRegistrationScopes {
+		projects = append(projects, scope.ProjectID)
+	}
+	rows, err := tx.Query(ctx, `SELECT requested.id FROM unnest($1::text[]) AS requested(id)
+ WHERE NOT EXISTS (SELECT FROM ONLY kaname.projects p WHERE p.id=requested.id AND p.account_id=$2 FOR SHARE)`, projects, assignment.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // Это существующий защищённый жизненный цикл: рекомендательная блокировка, FOR UPDATE,

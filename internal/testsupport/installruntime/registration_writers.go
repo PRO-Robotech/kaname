@@ -4,6 +4,7 @@ package installruntime
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -42,8 +43,13 @@ func CloneRegistrationWriterPlan(plan *RegistrationWriterPlan) *RegistrationWrit
 		return nil
 	}
 	out := *plan
-	if plan.Assignments != nil {
-		out.Assignments = append([]domain.RegistrationAccountWriter{}, plan.Assignments...)
+	out.Assignments = slices.Clone(plan.Assignments)
+	for i := range out.Assignments {
+		scopes := slices.Clone(out.Assignments[i].InitialRegistrationScopes)
+		for j := range scopes {
+			scopes[j].ResourceTypes = slices.Clone(scopes[j].ResourceTypes)
+		}
+		out.Assignments[i].InitialRegistrationScopes = scopes
 	}
 	if plan.Disabled != nil {
 		out.Disabled = append([]domain.DisabledRegistrationModule{}, plan.Disabled...)

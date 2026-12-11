@@ -213,18 +213,31 @@ func assertRuleRefsEqual(t *testing.T, roleID string, want, got []ruleRefRow) bo
 func TestRuleRefReseedIsIdempotent(t *testing.T) {
 	ctx, pool := newReseedPool(t)
 	id := seedProbeSystemRole(t, ctx, pool,
-		"role-1821-idem", "role-1821-idem", materializingRules)
+		"role-1821-idem", "role-1821-idem", anchorRules)
 
 	repo := kanamepg.New(pool, nil)
 	first, err := seed.ReseedSystemRoleRuleRefs(ctx, repo, pool, nil)
 	require.NoError(t, err)
 	after := storedRuleRefsOf(t, ctx, pool, id)
 	require.NotEmpty(t, after, "первый прогон не написал ничего — повтор нечему сравнивать")
+	var firstVersion string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT xmin::text FROM kaname.role_rule_ref WHERE role_id = $1 AND verb IS NULL`, id).Scan(&firstVersion))
 
 	second, err := seed.ReseedSystemRoleRuleRefs(ctx, repo, pool, nil)
 	require.NoError(t, err)
+	var secondVersion string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT xmin::text FROM kaname.role_rule_ref WHERE role_id = $1 AND verb IS NULL`, id).Scan(&secondVersion))
+	require.Equal(t, firstVersion, secondVersion, "повторный досев переписал совпадающую строку якоря")
 	require.Equal(t, after, storedRuleRefsOf(t, ctx, pool, id),
 		"повторный досев изменил проекцию — замена не тождественна")
 	require.Equal(t, first.Refs, second.Refs, "перепись сегментов разошлась между прогонами")
 	t.Logf("перепись: прогон 1 %+v · прогон 2 %+v", first, second)
+
+	// Именованный глагол допустим в каталоге, но правило объявило якорь.
+	updated, err := pool.Exec(ctx, `UPDATE kaname.role_rule_ref SET verb = 'list' WHERE role_id = $1 AND verb IS NULL`, id)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, updated.RowsAffected())
+	_, err = seed.ReseedSystemRoleRuleRefs(ctx, repo, pool, nil)
+	require.NoError(t, err)
+	require.Equal(t, after, storedRuleRefsOf(t, ctx, pool, id), "досев должен восстановить точный набор сегментов")
 }

@@ -29,6 +29,64 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type CheckRegistrationOutcome int32
+
+const (
+	CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_UNSPECIFIED         CheckRegistrationOutcome = 0
+	CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_CONFIRMED           CheckRegistrationOutcome = 1
+	CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_NEVER_REGISTERED    CheckRegistrationOutcome = 2
+	CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_MISSING_OR_MISMATCH CheckRegistrationOutcome = 3
+	CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_UNAVAILABLE         CheckRegistrationOutcome = 4
+	CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_PERMISSION_DENIED   CheckRegistrationOutcome = 5
+)
+
+// Enum value maps for CheckRegistrationOutcome.
+var (
+	CheckRegistrationOutcome_name = map[int32]string{
+		0: "CHECK_REGISTRATION_OUTCOME_UNSPECIFIED",
+		1: "CHECK_REGISTRATION_OUTCOME_CONFIRMED",
+		2: "CHECK_REGISTRATION_OUTCOME_NEVER_REGISTERED",
+		3: "CHECK_REGISTRATION_OUTCOME_MISSING_OR_MISMATCH",
+		4: "CHECK_REGISTRATION_OUTCOME_UNAVAILABLE",
+		5: "CHECK_REGISTRATION_OUTCOME_PERMISSION_DENIED",
+	}
+	CheckRegistrationOutcome_value = map[string]int32{
+		"CHECK_REGISTRATION_OUTCOME_UNSPECIFIED":         0,
+		"CHECK_REGISTRATION_OUTCOME_CONFIRMED":           1,
+		"CHECK_REGISTRATION_OUTCOME_NEVER_REGISTERED":    2,
+		"CHECK_REGISTRATION_OUTCOME_MISSING_OR_MISMATCH": 3,
+		"CHECK_REGISTRATION_OUTCOME_UNAVAILABLE":         4,
+		"CHECK_REGISTRATION_OUTCOME_PERMISSION_DENIED":   5,
+	}
+)
+
+func (x CheckRegistrationOutcome) Enum() *CheckRegistrationOutcome {
+	p := new(CheckRegistrationOutcome)
+	*p = x
+	return p
+}
+
+func (x CheckRegistrationOutcome) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CheckRegistrationOutcome) Descriptor() protoreflect.EnumDescriptor {
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_enumTypes[0].Descriptor()
+}
+
+func (CheckRegistrationOutcome) Type() protoreflect.EnumType {
+	return &file_kaname_cloud_iam_v1_internal_iam_service_proto_enumTypes[0]
+}
+
+func (x CheckRegistrationOutcome) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CheckRegistrationOutcome.Descriptor instead.
+func (CheckRegistrationOutcome) EnumDescriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{0}
+}
+
 // Consistency — read-freshness preference.
 type CheckRequest_Consistency int32
 
@@ -69,11 +127,11 @@ func (x CheckRequest_Consistency) String() string {
 }
 
 func (CheckRequest_Consistency) Descriptor() protoreflect.EnumDescriptor {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_enumTypes[0].Descriptor()
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_enumTypes[1].Descriptor()
 }
 
 func (CheckRequest_Consistency) Type() protoreflect.EnumType {
-	return &file_kaname_cloud_iam_v1_internal_iam_service_proto_enumTypes[0]
+	return &file_kaname_cloud_iam_v1_internal_iam_service_proto_enumTypes[1]
 }
 
 func (x CheckRequest_Consistency) Number() protoreflect.EnumNumber {
@@ -437,6 +495,280 @@ func (x *CheckResponse) GetReason() string {
 	return ""
 }
 
+// The coordinates are comparison preconditions. Kaname resolves them from its
+// own registry. A native Project lookup omits account_id, ancestors and
+// source_version so that Kaname can return the authoritative Account.
+type CheckRegistrationRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Object        string                 `protobuf:"bytes,1,opt,name=object,proto3" json:"object,omitempty"`
+	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	ProjectId     string                 `protobuf:"bytes,3,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Ancestors     []string               `protobuf:"bytes,4,rep,name=ancestors,proto3" json:"ancestors,omitempty"`
+	SourceVersion *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=source_version,json=sourceVersion,proto3" json:"source_version,omitempty"`
+	ModelRevision int64                  `protobuf:"varint,6,opt,name=model_revision,json=modelRevision,proto3" json:"model_revision,omitempty"`
+	ModelDigest   string                 `protobuf:"bytes,7,opt,name=model_digest,json=modelDigest,proto3" json:"model_digest,omitempty"`
+	TraceId       string                 `protobuf:"bytes,8,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckRegistrationRequest) Reset() {
+	*x = CheckRegistrationRequest{}
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckRegistrationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckRegistrationRequest) ProtoMessage() {}
+
+func (x *CheckRegistrationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckRegistrationRequest.ProtoReflect.Descriptor instead.
+func (*CheckRegistrationRequest) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *CheckRegistrationRequest) GetObject() string {
+	if x != nil {
+		return x.Object
+	}
+	return ""
+}
+
+func (x *CheckRegistrationRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *CheckRegistrationRequest) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *CheckRegistrationRequest) GetAncestors() []string {
+	if x != nil {
+		return x.Ancestors
+	}
+	return nil
+}
+
+func (x *CheckRegistrationRequest) GetSourceVersion() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SourceVersion
+	}
+	return nil
+}
+
+func (x *CheckRegistrationRequest) GetModelRevision() int64 {
+	if x != nil {
+		return x.ModelRevision
+	}
+	return 0
+}
+
+func (x *CheckRegistrationRequest) GetModelDigest() string {
+	if x != nil {
+		return x.ModelDigest
+	}
+	return ""
+}
+
+func (x *CheckRegistrationRequest) GetTraceId() string {
+	if x != nil {
+		return x.TraceId
+	}
+	return ""
+}
+
+// The snapshot contains only registration coordinates, in nearest-first order.
+// An absence snapshot is only valid with complete registration history.
+type RegistrationSnapshot struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Object          string                 `protobuf:"bytes,1,opt,name=object,proto3" json:"object,omitempty"`
+	AccountId       string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	ProjectId       string                 `protobuf:"bytes,3,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Ancestors       []string               `protobuf:"bytes,4,rep,name=ancestors,proto3" json:"ancestors,omitempty"`
+	SourceVersion   *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=source_version,json=sourceVersion,proto3" json:"source_version,omitempty"`
+	ModelRevision   int64                  `protobuf:"varint,6,opt,name=model_revision,json=modelRevision,proto3" json:"model_revision,omitempty"`
+	ModelDigest     string                 `protobuf:"bytes,7,opt,name=model_digest,json=modelDigest,proto3" json:"model_digest,omitempty"`
+	ObservedAt      *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
+	Active          bool                   `protobuf:"varint,9,opt,name=active,proto3" json:"active,omitempty"`
+	HistoryComplete bool                   `protobuf:"varint,10,opt,name=history_complete,json=historyComplete,proto3" json:"history_complete,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *RegistrationSnapshot) Reset() {
+	*x = RegistrationSnapshot{}
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegistrationSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegistrationSnapshot) ProtoMessage() {}
+
+func (x *RegistrationSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegistrationSnapshot.ProtoReflect.Descriptor instead.
+func (*RegistrationSnapshot) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *RegistrationSnapshot) GetObject() string {
+	if x != nil {
+		return x.Object
+	}
+	return ""
+}
+
+func (x *RegistrationSnapshot) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *RegistrationSnapshot) GetProjectId() string {
+	if x != nil {
+		return x.ProjectId
+	}
+	return ""
+}
+
+func (x *RegistrationSnapshot) GetAncestors() []string {
+	if x != nil {
+		return x.Ancestors
+	}
+	return nil
+}
+
+func (x *RegistrationSnapshot) GetSourceVersion() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SourceVersion
+	}
+	return nil
+}
+
+func (x *RegistrationSnapshot) GetModelRevision() int64 {
+	if x != nil {
+		return x.ModelRevision
+	}
+	return 0
+}
+
+func (x *RegistrationSnapshot) GetModelDigest() string {
+	if x != nil {
+		return x.ModelDigest
+	}
+	return ""
+}
+
+func (x *RegistrationSnapshot) GetObservedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ObservedAt
+	}
+	return nil
+}
+
+func (x *RegistrationSnapshot) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+func (x *RegistrationSnapshot) GetHistoryComplete() bool {
+	if x != nil {
+		return x.HistoryComplete
+	}
+	return false
+}
+
+type CheckRegistrationResponse struct {
+	state   protoimpl.MessageState   `protogen:"open.v1"`
+	Outcome CheckRegistrationOutcome `protobuf:"varint,1,opt,name=outcome,proto3,enum=kaname.cloud.iam.v1.CheckRegistrationOutcome" json:"outcome,omitempty"`
+	// Populated for CONFIRMED and NEVER_REGISTERED only.
+	Snapshot      *RegistrationSnapshot `protobuf:"bytes,2,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CheckRegistrationResponse) Reset() {
+	*x = CheckRegistrationResponse{}
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CheckRegistrationResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CheckRegistrationResponse) ProtoMessage() {}
+
+func (x *CheckRegistrationResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CheckRegistrationResponse.ProtoReflect.Descriptor instead.
+func (*CheckRegistrationResponse) Descriptor() ([]byte, []int) {
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *CheckRegistrationResponse) GetOutcome() CheckRegistrationOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_UNSPECIFIED
+}
+
+func (x *CheckRegistrationResponse) GetSnapshot() *RegistrationSnapshot {
+	if x != nil {
+		return x.Snapshot
+	}
+	return nil
+}
+
 // TOMBSTONE: `WriteCreatorTupleRequest` and `WriteCreatorTupleResponse` were
 // removed together with the `WriteCreatorTuple` RPC (kacho#788). Never re-add
 // messages under these names.
@@ -514,7 +846,7 @@ type RegisterResourceRequest struct {
 
 func (x *RegisterResourceRequest) Reset() {
 	*x = RegisterResourceRequest{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[4]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -526,7 +858,7 @@ func (x *RegisterResourceRequest) String() string {
 func (*RegisterResourceRequest) ProtoMessage() {}
 
 func (x *RegisterResourceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[4]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -539,7 +871,7 @@ func (x *RegisterResourceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterResourceRequest.ProtoReflect.Descriptor instead.
 func (*RegisterResourceRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{4}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RegisterResourceRequest) GetSubjectId() string {
@@ -622,7 +954,7 @@ type RegisterResourceResponse struct {
 
 func (x *RegisterResourceResponse) Reset() {
 	*x = RegisterResourceResponse{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[5]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -634,7 +966,7 @@ func (x *RegisterResourceResponse) String() string {
 func (*RegisterResourceResponse) ProtoMessage() {}
 
 func (x *RegisterResourceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[5]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -647,7 +979,7 @@ func (x *RegisterResourceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterResourceResponse.ProtoReflect.Descriptor instead.
 func (*RegisterResourceResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{5}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{8}
 }
 
 type CloseChildParentRequest struct {
@@ -665,7 +997,7 @@ type CloseChildParentRequest struct {
 
 func (x *CloseChildParentRequest) Reset() {
 	*x = CloseChildParentRequest{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[6]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -677,7 +1009,7 @@ func (x *CloseChildParentRequest) String() string {
 func (*CloseChildParentRequest) ProtoMessage() {}
 
 func (x *CloseChildParentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[6]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -690,7 +1022,7 @@ func (x *CloseChildParentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseChildParentRequest.ProtoReflect.Descriptor instead.
 func (*CloseChildParentRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{6}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CloseChildParentRequest) GetResourceType() string {
@@ -724,7 +1056,7 @@ type CloseChildParentResponse struct {
 
 func (x *CloseChildParentResponse) Reset() {
 	*x = CloseChildParentResponse{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[7]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -736,7 +1068,7 @@ func (x *CloseChildParentResponse) String() string {
 func (*CloseChildParentResponse) ProtoMessage() {}
 
 func (x *CloseChildParentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[7]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -749,7 +1081,7 @@ func (x *CloseChildParentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseChildParentResponse.ProtoReflect.Descriptor instead.
 func (*CloseChildParentResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{7}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *CloseChildParentResponse) GetClosedAt() *timestamppb.Timestamp {
@@ -796,7 +1128,7 @@ type UnregisterResourceRequest struct {
 
 func (x *UnregisterResourceRequest) Reset() {
 	*x = UnregisterResourceRequest{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[8]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -808,7 +1140,7 @@ func (x *UnregisterResourceRequest) String() string {
 func (*UnregisterResourceRequest) ProtoMessage() {}
 
 func (x *UnregisterResourceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[8]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -821,7 +1153,7 @@ func (x *UnregisterResourceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnregisterResourceRequest.ProtoReflect.Descriptor instead.
 func (*UnregisterResourceRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{8}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *UnregisterResourceRequest) GetSubjectId() string {
@@ -891,7 +1223,7 @@ type UnregisterResourceResponse struct {
 
 func (x *UnregisterResourceResponse) Reset() {
 	*x = UnregisterResourceResponse{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[9]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -903,7 +1235,7 @@ func (x *UnregisterResourceResponse) String() string {
 func (*UnregisterResourceResponse) ProtoMessage() {}
 
 func (x *UnregisterResourceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[9]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -916,7 +1248,7 @@ func (x *UnregisterResourceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnregisterResourceResponse.ProtoReflect.Descriptor instead.
 func (*UnregisterResourceResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{9}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{12}
 }
 
 // ForceLogoutRequest — admin force-logout payload.
@@ -938,7 +1270,7 @@ type ForceLogoutRequest struct {
 
 func (x *ForceLogoutRequest) Reset() {
 	*x = ForceLogoutRequest{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[10]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -950,7 +1282,7 @@ func (x *ForceLogoutRequest) String() string {
 func (*ForceLogoutRequest) ProtoMessage() {}
 
 func (x *ForceLogoutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[10]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -963,7 +1295,7 @@ func (x *ForceLogoutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForceLogoutRequest.ProtoReflect.Descriptor instead.
 func (*ForceLogoutRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{10}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ForceLogoutRequest) GetUserId() string {
@@ -998,7 +1330,7 @@ type ForceLogoutMetadata struct {
 
 func (x *ForceLogoutMetadata) Reset() {
 	*x = ForceLogoutMetadata{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[11]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1010,7 +1342,7 @@ func (x *ForceLogoutMetadata) String() string {
 func (*ForceLogoutMetadata) ProtoMessage() {}
 
 func (x *ForceLogoutMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[11]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1023,7 +1355,7 @@ func (x *ForceLogoutMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForceLogoutMetadata.ProtoReflect.Descriptor instead.
 func (*ForceLogoutMetadata) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{11}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ForceLogoutMetadata) GetUserId() string {
@@ -1053,7 +1385,7 @@ type ForceLogoutResult struct {
 
 func (x *ForceLogoutResult) Reset() {
 	*x = ForceLogoutResult{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[12]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1065,7 +1397,7 @@ func (x *ForceLogoutResult) String() string {
 func (*ForceLogoutResult) ProtoMessage() {}
 
 func (x *ForceLogoutResult) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[12]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1078,7 +1410,7 @@ func (x *ForceLogoutResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForceLogoutResult.ProtoReflect.Descriptor instead.
 func (*ForceLogoutResult) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{12}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ForceLogoutResult) GetRevokedCount() int32 {
@@ -1107,7 +1439,7 @@ type PollSubjectChangesRequest struct {
 
 func (x *PollSubjectChangesRequest) Reset() {
 	*x = PollSubjectChangesRequest{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[13]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1119,7 +1451,7 @@ func (x *PollSubjectChangesRequest) String() string {
 func (*PollSubjectChangesRequest) ProtoMessage() {}
 
 func (x *PollSubjectChangesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[13]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1132,7 +1464,7 @@ func (x *PollSubjectChangesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollSubjectChangesRequest.ProtoReflect.Descriptor instead.
 func (*PollSubjectChangesRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{13}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *PollSubjectChangesRequest) GetSinceId() int64 {
@@ -1186,7 +1518,7 @@ type SubjectChange struct {
 
 func (x *SubjectChange) Reset() {
 	*x = SubjectChange{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[14]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1198,7 +1530,7 @@ func (x *SubjectChange) String() string {
 func (*SubjectChange) ProtoMessage() {}
 
 func (x *SubjectChange) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[14]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1211,7 +1543,7 @@ func (x *SubjectChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubjectChange.ProtoReflect.Descriptor instead.
 func (*SubjectChange) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{14}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SubjectChange) GetId() int64 {
@@ -1266,7 +1598,7 @@ type PollSubjectChangesResponse struct {
 
 func (x *PollSubjectChangesResponse) Reset() {
 	*x = PollSubjectChangesResponse{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[15]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1278,7 +1610,7 @@ func (x *PollSubjectChangesResponse) String() string {
 func (*PollSubjectChangesResponse) ProtoMessage() {}
 
 func (x *PollSubjectChangesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[15]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1291,7 +1623,7 @@ func (x *PollSubjectChangesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollSubjectChangesResponse.ProtoReflect.Descriptor instead.
 func (*PollSubjectChangesResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{15}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *PollSubjectChangesResponse) GetChanges() []*SubjectChange {
@@ -1319,7 +1651,7 @@ type GetRoleCompiledRequest struct {
 
 func (x *GetRoleCompiledRequest) Reset() {
 	*x = GetRoleCompiledRequest{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[16]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1331,7 +1663,7 @@ func (x *GetRoleCompiledRequest) String() string {
 func (*GetRoleCompiledRequest) ProtoMessage() {}
 
 func (x *GetRoleCompiledRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[16]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1344,7 +1676,7 @@ func (x *GetRoleCompiledRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRoleCompiledRequest.ProtoReflect.Descriptor instead.
 func (*GetRoleCompiledRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{16}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GetRoleCompiledRequest) GetRoleId() string {
@@ -1368,7 +1700,7 @@ type GetRoleCompiledResponse struct {
 
 func (x *GetRoleCompiledResponse) Reset() {
 	*x = GetRoleCompiledResponse{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[17]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1380,7 +1712,7 @@ func (x *GetRoleCompiledResponse) String() string {
 func (*GetRoleCompiledResponse) ProtoMessage() {}
 
 func (x *GetRoleCompiledResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[17]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1393,7 +1725,7 @@ func (x *GetRoleCompiledResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRoleCompiledResponse.ProtoReflect.Descriptor instead.
 func (*GetRoleCompiledResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{17}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *GetRoleCompiledResponse) GetRoleId() string {
@@ -1425,7 +1757,7 @@ type ResolveBasicCredentialRequest struct {
 
 func (x *ResolveBasicCredentialRequest) Reset() {
 	*x = ResolveBasicCredentialRequest{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[18]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1437,7 +1769,7 @@ func (x *ResolveBasicCredentialRequest) String() string {
 func (*ResolveBasicCredentialRequest) ProtoMessage() {}
 
 func (x *ResolveBasicCredentialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[18]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1450,7 +1782,7 @@ func (x *ResolveBasicCredentialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveBasicCredentialRequest.ProtoReflect.Descriptor instead.
 func (*ResolveBasicCredentialRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{18}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ResolveBasicCredentialRequest) GetPresented() string {
@@ -1485,7 +1817,7 @@ type ResolveBasicCredentialResponse struct {
 
 func (x *ResolveBasicCredentialResponse) Reset() {
 	*x = ResolveBasicCredentialResponse{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[19]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1497,7 +1829,7 @@ func (x *ResolveBasicCredentialResponse) String() string {
 func (*ResolveBasicCredentialResponse) ProtoMessage() {}
 
 func (x *ResolveBasicCredentialResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[19]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1510,7 +1842,7 @@ func (x *ResolveBasicCredentialResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveBasicCredentialResponse.ProtoReflect.Descriptor instead.
 func (*ResolveBasicCredentialResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{19}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ResolveBasicCredentialResponse) GetPrincipalType() string {
@@ -1563,7 +1895,7 @@ type CheckBasicCredentialLiveRequest struct {
 
 func (x *CheckBasicCredentialLiveRequest) Reset() {
 	*x = CheckBasicCredentialLiveRequest{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[20]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1575,7 +1907,7 @@ func (x *CheckBasicCredentialLiveRequest) String() string {
 func (*CheckBasicCredentialLiveRequest) ProtoMessage() {}
 
 func (x *CheckBasicCredentialLiveRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[20]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1588,7 +1920,7 @@ func (x *CheckBasicCredentialLiveRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckBasicCredentialLiveRequest.ProtoReflect.Descriptor instead.
 func (*CheckBasicCredentialLiveRequest) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{20}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *CheckBasicCredentialLiveRequest) GetCredentialId() string {
@@ -1615,7 +1947,7 @@ type CheckBasicCredentialLiveResponse struct {
 
 func (x *CheckBasicCredentialLiveResponse) Reset() {
 	*x = CheckBasicCredentialLiveResponse{}
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[21]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1627,7 +1959,7 @@ func (x *CheckBasicCredentialLiveResponse) String() string {
 func (*CheckBasicCredentialLiveResponse) ProtoMessage() {}
 
 func (x *CheckBasicCredentialLiveResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[21]
+	mi := &file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1640,7 +1972,7 @@ func (x *CheckBasicCredentialLiveResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckBasicCredentialLiveResponse.ProtoReflect.Descriptor instead.
 func (*CheckBasicCredentialLiveResponse) Descriptor() ([]byte, []int) {
-	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{21}
+	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP(), []int{24}
 }
 
 var File_kaname_cloud_iam_v1_internal_iam_service_proto protoreflect.FileDescriptor
@@ -1671,7 +2003,36 @@ const file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDesc = "" +
 	"\x12HIGHER_CONSISTENCY\x10\x02\"A\n" +
 	"\rCheckResponse\x12\x18\n" +
 	"\aallowed\x18\x01 \x01(\bR\aallowed\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"\xf8\x04\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"\xb6\x02\n" +
+	"\x18CheckRegistrationRequest\x12\x16\n" +
+	"\x06object\x18\x01 \x01(\tR\x06object\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x03 \x01(\tR\tprojectId\x12\x1c\n" +
+	"\tancestors\x18\x04 \x03(\tR\tancestors\x12A\n" +
+	"\x0esource_version\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\rsourceVersion\x12%\n" +
+	"\x0emodel_revision\x18\x06 \x01(\x03R\rmodelRevision\x12!\n" +
+	"\fmodel_digest\x18\a \x01(\tR\vmodelDigest\x12\x19\n" +
+	"\btrace_id\x18\b \x01(\tR\atraceId\"\x97\x03\n" +
+	"\x14RegistrationSnapshot\x12\x16\n" +
+	"\x06object\x18\x01 \x01(\tR\x06object\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x1d\n" +
+	"\n" +
+	"project_id\x18\x03 \x01(\tR\tprojectId\x12\x1c\n" +
+	"\tancestors\x18\x04 \x03(\tR\tancestors\x12A\n" +
+	"\x0esource_version\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\rsourceVersion\x12%\n" +
+	"\x0emodel_revision\x18\x06 \x01(\x03R\rmodelRevision\x12!\n" +
+	"\fmodel_digest\x18\a \x01(\tR\vmodelDigest\x12;\n" +
+	"\vobserved_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"observedAt\x12\x16\n" +
+	"\x06active\x18\t \x01(\bR\x06active\x12)\n" +
+	"\x10history_complete\x18\n" +
+	" \x01(\bR\x0fhistoryComplete\"\xab\x01\n" +
+	"\x19CheckRegistrationResponse\x12G\n" +
+	"\aoutcome\x18\x01 \x01(\x0e2-.kaname.cloud.iam.v1.CheckRegistrationOutcomeR\aoutcome\x12E\n" +
+	"\bsnapshot\x18\x02 \x01(\v2).kaname.cloud.iam.v1.RegistrationSnapshotR\bsnapshot\"\xf8\x04\n" +
 	"\x17RegisterResourceRequest\x12\x1d\n" +
 	"\n" +
 	"subject_id\x18\x01 \x01(\tR\tsubjectId\x12\x1a\n" +
@@ -1749,10 +2110,18 @@ const file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDesc = "" +
 	"expires_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"F\n" +
 	"\x1fCheckBasicCredentialLiveRequest\x12#\n" +
 	"\rcredential_id\x18\x01 \x01(\tR\fcredentialId\"\"\n" +
-	" CheckBasicCredentialLiveResponse2\x88\r\n" +
+	" CheckBasicCredentialLiveResponse*\xb3\x02\n" +
+	"\x18CheckRegistrationOutcome\x12*\n" +
+	"&CHECK_REGISTRATION_OUTCOME_UNSPECIFIED\x10\x00\x12(\n" +
+	"$CHECK_REGISTRATION_OUTCOME_CONFIRMED\x10\x01\x12/\n" +
+	"+CHECK_REGISTRATION_OUTCOME_NEVER_REGISTERED\x10\x02\x122\n" +
+	".CHECK_REGISTRATION_OUTCOME_MISSING_OR_MISMATCH\x10\x03\x12*\n" +
+	"&CHECK_REGISTRATION_OUTCOME_UNAVAILABLE\x10\x04\x120\n" +
+	",CHECK_REGISTRATION_OUTCOME_PERMISSION_DENIED\x10\x052\xa0\x0e\n" +
 	"\x12InternalIAMService\x12\xb6\x01\n" +
 	"\rLookupSubject\x12).kaname.cloud.iam.v1.LookupSubjectRequest\x1a*.kaname.cloud.iam.v1.LookupSubjectResponse\"N\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x82\xd3\xe4\x93\x02':\x01*\"\"/iam/v1/internal/iam:lookupSubject\x12\x96\x01\n" +
-	"\x05Check\x12!.kaname.cloud.iam.v1.CheckRequest\x1a\".kaname.cloud.iam.v1.CheckResponse\"F\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x82\xd3\xe4\x93\x02\x1f:\x01*\"\x1a/iam/v1/internal/iam:check\x12\xa3\x01\n" +
+	"\x05Check\x12!.kaname.cloud.iam.v1.CheckRequest\x1a\".kaname.cloud.iam.v1.CheckResponse\"F\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x82\xd3\xe4\x93\x02\x1f:\x01*\"\x1a/iam/v1/internal/iam:check\x12\x95\x01\n" +
+	"\x11CheckRegistration\x12-.kaname.cloud.iam.v1.CheckRegistrationRequest\x1a..kaname.cloud.iam.v1.CheckRegistrationResponse\"!\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x12\xa3\x01\n" +
 	"\vForceLogout\x12'.kaname.cloud.iam.v1.ForceLogoutRequest\x1a\x1c.corelib.operation.Operation\"M\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\xb2\xd2*(\n" +
 	"\x13ForceLogoutMetadata\x12\x11ForceLogoutResult\x12\x98\x01\n" +
 	"\x12PollSubjectChanges\x12..kaname.cloud.iam.v1.PollSubjectChangesRequest\x1a/.kaname.cloud.iam.v1.PollSubjectChangesResponse\"!\x8a\xb5\x18\b<exempt>\xba\xb5\x18\x11INTERNAL_LISTENER\x12\x92\x01\n" +
@@ -1775,78 +2144,89 @@ func file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescGZIP() []byte {
 	return file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDescData
 }
 
-var file_kaname_cloud_iam_v1_internal_iam_service_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_kaname_cloud_iam_v1_internal_iam_service_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_kaname_cloud_iam_v1_internal_iam_service_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_kaname_cloud_iam_v1_internal_iam_service_proto_goTypes = []any{
-	(CheckRequest_Consistency)(0),            // 0: kaname.cloud.iam.v1.CheckRequest.Consistency
-	(*LookupSubjectRequest)(nil),             // 1: kaname.cloud.iam.v1.LookupSubjectRequest
-	(*LookupSubjectResponse)(nil),            // 2: kaname.cloud.iam.v1.LookupSubjectResponse
-	(*CheckRequest)(nil),                     // 3: kaname.cloud.iam.v1.CheckRequest
-	(*CheckResponse)(nil),                    // 4: kaname.cloud.iam.v1.CheckResponse
-	(*RegisterResourceRequest)(nil),          // 5: kaname.cloud.iam.v1.RegisterResourceRequest
-	(*RegisterResourceResponse)(nil),         // 6: kaname.cloud.iam.v1.RegisterResourceResponse
-	(*CloseChildParentRequest)(nil),          // 7: kaname.cloud.iam.v1.CloseChildParentRequest
-	(*CloseChildParentResponse)(nil),         // 8: kaname.cloud.iam.v1.CloseChildParentResponse
-	(*UnregisterResourceRequest)(nil),        // 9: kaname.cloud.iam.v1.UnregisterResourceRequest
-	(*UnregisterResourceResponse)(nil),       // 10: kaname.cloud.iam.v1.UnregisterResourceResponse
-	(*ForceLogoutRequest)(nil),               // 11: kaname.cloud.iam.v1.ForceLogoutRequest
-	(*ForceLogoutMetadata)(nil),              // 12: kaname.cloud.iam.v1.ForceLogoutMetadata
-	(*ForceLogoutResult)(nil),                // 13: kaname.cloud.iam.v1.ForceLogoutResult
-	(*PollSubjectChangesRequest)(nil),        // 14: kaname.cloud.iam.v1.PollSubjectChangesRequest
-	(*SubjectChange)(nil),                    // 15: kaname.cloud.iam.v1.SubjectChange
-	(*PollSubjectChangesResponse)(nil),       // 16: kaname.cloud.iam.v1.PollSubjectChangesResponse
-	(*GetRoleCompiledRequest)(nil),           // 17: kaname.cloud.iam.v1.GetRoleCompiledRequest
-	(*GetRoleCompiledResponse)(nil),          // 18: kaname.cloud.iam.v1.GetRoleCompiledResponse
-	(*ResolveBasicCredentialRequest)(nil),    // 19: kaname.cloud.iam.v1.ResolveBasicCredentialRequest
-	(*ResolveBasicCredentialResponse)(nil),   // 20: kaname.cloud.iam.v1.ResolveBasicCredentialResponse
-	(*CheckBasicCredentialLiveRequest)(nil),  // 21: kaname.cloud.iam.v1.CheckBasicCredentialLiveRequest
-	(*CheckBasicCredentialLiveResponse)(nil), // 22: kaname.cloud.iam.v1.CheckBasicCredentialLiveResponse
-	nil,                                      // 23: kaname.cloud.iam.v1.RegisterResourceRequest.LabelsEntry
-	nil,                                      // 24: kaname.cloud.iam.v1.RegisterResourceRequest.AccessLabelsEntry
-	nil,                                      // 25: kaname.cloud.iam.v1.UnregisterResourceRequest.LabelsEntry
-	(*User)(nil),                             // 26: kaname.cloud.iam.v1.User
-	(*ServiceAccount)(nil),                   // 27: kaname.cloud.iam.v1.ServiceAccount
-	(*timestamppb.Timestamp)(nil),            // 28: google.protobuf.Timestamp
-	(*operation.Operation)(nil),              // 29: corelib.operation.Operation
+	(CheckRegistrationOutcome)(0),            // 0: kaname.cloud.iam.v1.CheckRegistrationOutcome
+	(CheckRequest_Consistency)(0),            // 1: kaname.cloud.iam.v1.CheckRequest.Consistency
+	(*LookupSubjectRequest)(nil),             // 2: kaname.cloud.iam.v1.LookupSubjectRequest
+	(*LookupSubjectResponse)(nil),            // 3: kaname.cloud.iam.v1.LookupSubjectResponse
+	(*CheckRequest)(nil),                     // 4: kaname.cloud.iam.v1.CheckRequest
+	(*CheckResponse)(nil),                    // 5: kaname.cloud.iam.v1.CheckResponse
+	(*CheckRegistrationRequest)(nil),         // 6: kaname.cloud.iam.v1.CheckRegistrationRequest
+	(*RegistrationSnapshot)(nil),             // 7: kaname.cloud.iam.v1.RegistrationSnapshot
+	(*CheckRegistrationResponse)(nil),        // 8: kaname.cloud.iam.v1.CheckRegistrationResponse
+	(*RegisterResourceRequest)(nil),          // 9: kaname.cloud.iam.v1.RegisterResourceRequest
+	(*RegisterResourceResponse)(nil),         // 10: kaname.cloud.iam.v1.RegisterResourceResponse
+	(*CloseChildParentRequest)(nil),          // 11: kaname.cloud.iam.v1.CloseChildParentRequest
+	(*CloseChildParentResponse)(nil),         // 12: kaname.cloud.iam.v1.CloseChildParentResponse
+	(*UnregisterResourceRequest)(nil),        // 13: kaname.cloud.iam.v1.UnregisterResourceRequest
+	(*UnregisterResourceResponse)(nil),       // 14: kaname.cloud.iam.v1.UnregisterResourceResponse
+	(*ForceLogoutRequest)(nil),               // 15: kaname.cloud.iam.v1.ForceLogoutRequest
+	(*ForceLogoutMetadata)(nil),              // 16: kaname.cloud.iam.v1.ForceLogoutMetadata
+	(*ForceLogoutResult)(nil),                // 17: kaname.cloud.iam.v1.ForceLogoutResult
+	(*PollSubjectChangesRequest)(nil),        // 18: kaname.cloud.iam.v1.PollSubjectChangesRequest
+	(*SubjectChange)(nil),                    // 19: kaname.cloud.iam.v1.SubjectChange
+	(*PollSubjectChangesResponse)(nil),       // 20: kaname.cloud.iam.v1.PollSubjectChangesResponse
+	(*GetRoleCompiledRequest)(nil),           // 21: kaname.cloud.iam.v1.GetRoleCompiledRequest
+	(*GetRoleCompiledResponse)(nil),          // 22: kaname.cloud.iam.v1.GetRoleCompiledResponse
+	(*ResolveBasicCredentialRequest)(nil),    // 23: kaname.cloud.iam.v1.ResolveBasicCredentialRequest
+	(*ResolveBasicCredentialResponse)(nil),   // 24: kaname.cloud.iam.v1.ResolveBasicCredentialResponse
+	(*CheckBasicCredentialLiveRequest)(nil),  // 25: kaname.cloud.iam.v1.CheckBasicCredentialLiveRequest
+	(*CheckBasicCredentialLiveResponse)(nil), // 26: kaname.cloud.iam.v1.CheckBasicCredentialLiveResponse
+	nil,                                      // 27: kaname.cloud.iam.v1.RegisterResourceRequest.LabelsEntry
+	nil,                                      // 28: kaname.cloud.iam.v1.RegisterResourceRequest.AccessLabelsEntry
+	nil,                                      // 29: kaname.cloud.iam.v1.UnregisterResourceRequest.LabelsEntry
+	(*User)(nil),                             // 30: kaname.cloud.iam.v1.User
+	(*ServiceAccount)(nil),                   // 31: kaname.cloud.iam.v1.ServiceAccount
+	(*timestamppb.Timestamp)(nil),            // 32: google.protobuf.Timestamp
+	(*operation.Operation)(nil),              // 33: corelib.operation.Operation
 }
 var file_kaname_cloud_iam_v1_internal_iam_service_proto_depIdxs = []int32{
-	26, // 0: kaname.cloud.iam.v1.LookupSubjectResponse.user:type_name -> kaname.cloud.iam.v1.User
-	27, // 1: kaname.cloud.iam.v1.LookupSubjectResponse.service_account:type_name -> kaname.cloud.iam.v1.ServiceAccount
-	0,  // 2: kaname.cloud.iam.v1.CheckRequest.consistency:type_name -> kaname.cloud.iam.v1.CheckRequest.Consistency
-	23, // 3: kaname.cloud.iam.v1.RegisterResourceRequest.labels:type_name -> kaname.cloud.iam.v1.RegisterResourceRequest.LabelsEntry
-	28, // 4: kaname.cloud.iam.v1.RegisterResourceRequest.source_version:type_name -> google.protobuf.Timestamp
-	24, // 5: kaname.cloud.iam.v1.RegisterResourceRequest.access_labels:type_name -> kaname.cloud.iam.v1.RegisterResourceRequest.AccessLabelsEntry
-	28, // 6: kaname.cloud.iam.v1.CloseChildParentRequest.source_version:type_name -> google.protobuf.Timestamp
-	28, // 7: kaname.cloud.iam.v1.CloseChildParentResponse.closed_at:type_name -> google.protobuf.Timestamp
-	25, // 8: kaname.cloud.iam.v1.UnregisterResourceRequest.labels:type_name -> kaname.cloud.iam.v1.UnregisterResourceRequest.LabelsEntry
-	28, // 9: kaname.cloud.iam.v1.UnregisterResourceRequest.source_version:type_name -> google.protobuf.Timestamp
-	15, // 10: kaname.cloud.iam.v1.PollSubjectChangesResponse.changes:type_name -> kaname.cloud.iam.v1.SubjectChange
-	28, // 11: kaname.cloud.iam.v1.ResolveBasicCredentialResponse.expires_at:type_name -> google.protobuf.Timestamp
-	1,  // 12: kaname.cloud.iam.v1.InternalIAMService.LookupSubject:input_type -> kaname.cloud.iam.v1.LookupSubjectRequest
-	3,  // 13: kaname.cloud.iam.v1.InternalIAMService.Check:input_type -> kaname.cloud.iam.v1.CheckRequest
-	11, // 14: kaname.cloud.iam.v1.InternalIAMService.ForceLogout:input_type -> kaname.cloud.iam.v1.ForceLogoutRequest
-	14, // 15: kaname.cloud.iam.v1.InternalIAMService.PollSubjectChanges:input_type -> kaname.cloud.iam.v1.PollSubjectChangesRequest
-	5,  // 16: kaname.cloud.iam.v1.InternalIAMService.RegisterResource:input_type -> kaname.cloud.iam.v1.RegisterResourceRequest
-	7,  // 17: kaname.cloud.iam.v1.InternalIAMService.CloseChildParent:input_type -> kaname.cloud.iam.v1.CloseChildParentRequest
-	9,  // 18: kaname.cloud.iam.v1.InternalIAMService.UnregisterResource:input_type -> kaname.cloud.iam.v1.UnregisterResourceRequest
-	19, // 19: kaname.cloud.iam.v1.InternalIAMService.ResolveBasicCredential:input_type -> kaname.cloud.iam.v1.ResolveBasicCredentialRequest
-	17, // 20: kaname.cloud.iam.v1.InternalIAMService.GetRoleCompiled:input_type -> kaname.cloud.iam.v1.GetRoleCompiledRequest
-	21, // 21: kaname.cloud.iam.v1.InternalIAMService.CheckBasicCredentialLive:input_type -> kaname.cloud.iam.v1.CheckBasicCredentialLiveRequest
-	2,  // 22: kaname.cloud.iam.v1.InternalIAMService.LookupSubject:output_type -> kaname.cloud.iam.v1.LookupSubjectResponse
-	4,  // 23: kaname.cloud.iam.v1.InternalIAMService.Check:output_type -> kaname.cloud.iam.v1.CheckResponse
-	29, // 24: kaname.cloud.iam.v1.InternalIAMService.ForceLogout:output_type -> corelib.operation.Operation
-	16, // 25: kaname.cloud.iam.v1.InternalIAMService.PollSubjectChanges:output_type -> kaname.cloud.iam.v1.PollSubjectChangesResponse
-	6,  // 26: kaname.cloud.iam.v1.InternalIAMService.RegisterResource:output_type -> kaname.cloud.iam.v1.RegisterResourceResponse
-	8,  // 27: kaname.cloud.iam.v1.InternalIAMService.CloseChildParent:output_type -> kaname.cloud.iam.v1.CloseChildParentResponse
-	10, // 28: kaname.cloud.iam.v1.InternalIAMService.UnregisterResource:output_type -> kaname.cloud.iam.v1.UnregisterResourceResponse
-	20, // 29: kaname.cloud.iam.v1.InternalIAMService.ResolveBasicCredential:output_type -> kaname.cloud.iam.v1.ResolveBasicCredentialResponse
-	18, // 30: kaname.cloud.iam.v1.InternalIAMService.GetRoleCompiled:output_type -> kaname.cloud.iam.v1.GetRoleCompiledResponse
-	22, // 31: kaname.cloud.iam.v1.InternalIAMService.CheckBasicCredentialLive:output_type -> kaname.cloud.iam.v1.CheckBasicCredentialLiveResponse
-	22, // [22:32] is the sub-list for method output_type
-	12, // [12:22] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	30, // 0: kaname.cloud.iam.v1.LookupSubjectResponse.user:type_name -> kaname.cloud.iam.v1.User
+	31, // 1: kaname.cloud.iam.v1.LookupSubjectResponse.service_account:type_name -> kaname.cloud.iam.v1.ServiceAccount
+	1,  // 2: kaname.cloud.iam.v1.CheckRequest.consistency:type_name -> kaname.cloud.iam.v1.CheckRequest.Consistency
+	32, // 3: kaname.cloud.iam.v1.CheckRegistrationRequest.source_version:type_name -> google.protobuf.Timestamp
+	32, // 4: kaname.cloud.iam.v1.RegistrationSnapshot.source_version:type_name -> google.protobuf.Timestamp
+	32, // 5: kaname.cloud.iam.v1.RegistrationSnapshot.observed_at:type_name -> google.protobuf.Timestamp
+	0,  // 6: kaname.cloud.iam.v1.CheckRegistrationResponse.outcome:type_name -> kaname.cloud.iam.v1.CheckRegistrationOutcome
+	7,  // 7: kaname.cloud.iam.v1.CheckRegistrationResponse.snapshot:type_name -> kaname.cloud.iam.v1.RegistrationSnapshot
+	27, // 8: kaname.cloud.iam.v1.RegisterResourceRequest.labels:type_name -> kaname.cloud.iam.v1.RegisterResourceRequest.LabelsEntry
+	32, // 9: kaname.cloud.iam.v1.RegisterResourceRequest.source_version:type_name -> google.protobuf.Timestamp
+	28, // 10: kaname.cloud.iam.v1.RegisterResourceRequest.access_labels:type_name -> kaname.cloud.iam.v1.RegisterResourceRequest.AccessLabelsEntry
+	32, // 11: kaname.cloud.iam.v1.CloseChildParentRequest.source_version:type_name -> google.protobuf.Timestamp
+	32, // 12: kaname.cloud.iam.v1.CloseChildParentResponse.closed_at:type_name -> google.protobuf.Timestamp
+	29, // 13: kaname.cloud.iam.v1.UnregisterResourceRequest.labels:type_name -> kaname.cloud.iam.v1.UnregisterResourceRequest.LabelsEntry
+	32, // 14: kaname.cloud.iam.v1.UnregisterResourceRequest.source_version:type_name -> google.protobuf.Timestamp
+	19, // 15: kaname.cloud.iam.v1.PollSubjectChangesResponse.changes:type_name -> kaname.cloud.iam.v1.SubjectChange
+	32, // 16: kaname.cloud.iam.v1.ResolveBasicCredentialResponse.expires_at:type_name -> google.protobuf.Timestamp
+	2,  // 17: kaname.cloud.iam.v1.InternalIAMService.LookupSubject:input_type -> kaname.cloud.iam.v1.LookupSubjectRequest
+	4,  // 18: kaname.cloud.iam.v1.InternalIAMService.Check:input_type -> kaname.cloud.iam.v1.CheckRequest
+	6,  // 19: kaname.cloud.iam.v1.InternalIAMService.CheckRegistration:input_type -> kaname.cloud.iam.v1.CheckRegistrationRequest
+	15, // 20: kaname.cloud.iam.v1.InternalIAMService.ForceLogout:input_type -> kaname.cloud.iam.v1.ForceLogoutRequest
+	18, // 21: kaname.cloud.iam.v1.InternalIAMService.PollSubjectChanges:input_type -> kaname.cloud.iam.v1.PollSubjectChangesRequest
+	9,  // 22: kaname.cloud.iam.v1.InternalIAMService.RegisterResource:input_type -> kaname.cloud.iam.v1.RegisterResourceRequest
+	11, // 23: kaname.cloud.iam.v1.InternalIAMService.CloseChildParent:input_type -> kaname.cloud.iam.v1.CloseChildParentRequest
+	13, // 24: kaname.cloud.iam.v1.InternalIAMService.UnregisterResource:input_type -> kaname.cloud.iam.v1.UnregisterResourceRequest
+	23, // 25: kaname.cloud.iam.v1.InternalIAMService.ResolveBasicCredential:input_type -> kaname.cloud.iam.v1.ResolveBasicCredentialRequest
+	21, // 26: kaname.cloud.iam.v1.InternalIAMService.GetRoleCompiled:input_type -> kaname.cloud.iam.v1.GetRoleCompiledRequest
+	25, // 27: kaname.cloud.iam.v1.InternalIAMService.CheckBasicCredentialLive:input_type -> kaname.cloud.iam.v1.CheckBasicCredentialLiveRequest
+	3,  // 28: kaname.cloud.iam.v1.InternalIAMService.LookupSubject:output_type -> kaname.cloud.iam.v1.LookupSubjectResponse
+	5,  // 29: kaname.cloud.iam.v1.InternalIAMService.Check:output_type -> kaname.cloud.iam.v1.CheckResponse
+	8,  // 30: kaname.cloud.iam.v1.InternalIAMService.CheckRegistration:output_type -> kaname.cloud.iam.v1.CheckRegistrationResponse
+	33, // 31: kaname.cloud.iam.v1.InternalIAMService.ForceLogout:output_type -> corelib.operation.Operation
+	20, // 32: kaname.cloud.iam.v1.InternalIAMService.PollSubjectChanges:output_type -> kaname.cloud.iam.v1.PollSubjectChangesResponse
+	10, // 33: kaname.cloud.iam.v1.InternalIAMService.RegisterResource:output_type -> kaname.cloud.iam.v1.RegisterResourceResponse
+	12, // 34: kaname.cloud.iam.v1.InternalIAMService.CloseChildParent:output_type -> kaname.cloud.iam.v1.CloseChildParentResponse
+	14, // 35: kaname.cloud.iam.v1.InternalIAMService.UnregisterResource:output_type -> kaname.cloud.iam.v1.UnregisterResourceResponse
+	24, // 36: kaname.cloud.iam.v1.InternalIAMService.ResolveBasicCredential:output_type -> kaname.cloud.iam.v1.ResolveBasicCredentialResponse
+	22, // 37: kaname.cloud.iam.v1.InternalIAMService.GetRoleCompiled:output_type -> kaname.cloud.iam.v1.GetRoleCompiledResponse
+	26, // 38: kaname.cloud.iam.v1.InternalIAMService.CheckBasicCredentialLive:output_type -> kaname.cloud.iam.v1.CheckBasicCredentialLiveResponse
+	28, // [28:39] is the sub-list for method output_type
+	17, // [17:28] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_kaname_cloud_iam_v1_internal_iam_service_proto_init() }
@@ -1871,8 +2251,8 @@ func file_kaname_cloud_iam_v1_internal_iam_service_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDesc), len(file_kaname_cloud_iam_v1_internal_iam_service_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   25,
+			NumEnums:      2,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -130,14 +130,17 @@ func TestModuleRoster_DataPlaneOutsideItsListIsRefused(t *testing.T) {
 // TestModuleRoster_DeclaredIdentityCallsEveryMethodOfItsList — DoD п. 3:
 // каждая личность набора проходит на КАЖДОМ методе своего перечня.
 func TestModuleRoster_DeclaredIdentityCallsEveryMethodOfItsList(t *testing.T) {
-	p := rosterPolicy(t)
-	byProfile := map[moduleidentity.Profile]string{
-		moduleidentity.ProfileEdge:         rosterGatewaySAN,
-		moduleidentity.ProfileModuleWriter: moduleroster.DeclaredVPC,
-		moduleidentity.ProfileDataPlane:    rosterDataPlaneSAN,
+	w := newIORIReaders(t)
+	p := NewCallerPolicy(true, GatewayFrontedInternalRPCs()).WithModuleRoster(w.roster)
+	byProfile := map[moduleidentity.Profile]context.Context{
+		moduleidentity.ProfileEdge:                 moduleroster.IdentityContext(rosterGatewaySAN),
+		moduleidentity.ProfileModuleWriter:         moduleroster.IdentityContext(moduleroster.DeclaredVPC),
+		moduleidentity.ProfileDataPlane:            moduleroster.IdentityContext(rosterDataPlaneSAN),
+		moduleidentity.ProfileIORICheck:            w.ca.PeerContext(t, ioriCheckSAN),
+		moduleidentity.ProfileIORIRegistrationRead: w.ca.PeerContext(t, ioriRegistrationSAN),
 	}
 	for _, profile := range moduleidentity.Profiles() {
-		san, ok := byProfile[profile]
+		ctx, ok := byProfile[profile]
 		if !ok {
 			t.Fatalf("у профиля %q нет личности в пробе", profile)
 		}
@@ -146,8 +149,8 @@ func TestModuleRoster_DeclaredIdentityCallsEveryMethodOfItsList(t *testing.T) {
 			t.Fatalf("перечень профиля %q пуст", profile)
 		}
 		for _, method := range methods {
-			if err := p.allow(moduleroster.IdentityContext(san), method); err != nil {
-				t.Errorf("%s (%s) отвергнут на методе своего перечня %s: %v", san, profile, method, err)
+			if err := p.allow(ctx, method); err != nil {
+				t.Errorf("профиль %s отвергнут на методе своего перечня %s: %v", profile, method, err)
 			}
 		}
 	}

@@ -250,6 +250,10 @@ func hopMethodSet(profiles map[moduleidentity.Profile]map[string]struct{}) map[s
 	out := map[string]struct{}{}
 	first := true
 	for _, p := range moduleidentity.Profiles() {
+		// Выделенные читатели Iori не проходят через собственный REST-фронт.
+		if p.IORIRead() {
+			continue
+		}
 		set := profiles[p]
 		if first {
 			for m := range set {
@@ -396,8 +400,8 @@ func (p *CallerPolicy) isOwnFrontHop(san string) bool {
 // allow returns nil iff the call may proceed past the policy for fullMethod:
 //   - SAN-restricted RPC (arm 3): the caller must present a VERIFIED client cert
 //     whose exact SPIFFE SAN is allow-listed → otherwise PermissionDenied, in
-//     EVERY mode. An empty/absent allow-list denies everyone. Evaluated FIRST and
-//     terminally: this arm never falls through to the mode-relaxed arms below.
+//     EVERY mode. An empty/absent allow-list denies everyone. Evaluated FIRST;
+//     it grants no exception to the independently restricted Iori RPCs.
 //   - no verified module cert: prod → PermissionDenied (floor fail-closed);
 //     dev → nil (insecure back-compat). Хоп собственного REST-фронта пол
 //     удовлетворяет — он есть проверенный лист того же внутреннего центра, и
@@ -411,24 +415,44 @@ func (p *CallerPolicy) isOwnFrontHop(san string) bool {
 // Message text is the verbatim, non-leaking "permission denied".
 func (p *CallerPolicy) allow(ctx context.Context, fullMethod string) error {
 	san, verified := grpcsrv.CertIdentityFromContext(ctx)
+	// An explicit per-RPC list is an additional ceiling for the Iori roles.
+	_, restricted := p.sanRestricted[fullMethod]
+	if restricted {
+		_, listed := p.sanAllow[fullMethod][san]
+		if !verified || san == "" || !listed {
+			return status.Error(codes.PermissionDenied, "permission denied")
+		}
+	}
 
-	// Arm 3 — explicit per-RPC certificate-identity allow-list. Checked before
-	// everything else and terminal in both directions, so neither dev-mode nor
-	// the gateway-fronted set can widen it. An unconfigured allow-list leaves
-	// p.sanAllow[fullMethod] empty → deny.
-	if _, restricted := p.sanRestricted[fullMethod]; restricted {
-		if !verified || san == "" {
+	module, recognized := p.modules.FromContext(ctx)
+	if fullMethod == internalCheckRegistrationMethod ||
+		p.modules.DeclaredIORI(grpcsrv.CertIdentityDomainFromContext(ctx), san) {
+		_, gatewayOnly := p.gatewayOnly[fullMethod]
+		if !recognized || module.Service != "iori" || p.isOwnFrontHop(san) || gatewayOnly {
 			return status.Error(codes.PermissionDenied, "permission denied")
 		}
-		if _, listed := p.sanAllow[fullMethod][san]; !listed {
-			return status.Error(codes.PermissionDenied, "permission denied")
+		if module.Profile.IORIRead() {
+			if _, allowed := p.profiles[module.Profile][fullMethod]; allowed {
+				return nil
+			}
 		}
+		// The registration producer retains its existing write methods and
+		// must use a separate identity for questions about arbitrary subjects.
+		if module.Profile == moduleidentity.ProfileModuleWriter {
+			switch fullMethod {
+			case internalRegisterResourceMethod, internalUnregisterResourceMethod, internalCloseChildParentMethod:
+				return nil
+			}
+		}
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	if restricted {
 		return nil
 	}
 
 	// Признание — объявленная пара перечня, тот же разбор, что у каждого
 	// другого пути признания вызывающего (kaname#984).
-	module, ok := p.modules.FromContext(ctx)
+	ok := recognized
 	svc := module.Service
 	// Хоп собственного REST-фронта удовлетворяет ПОЛ и на этом останавливается.
 	// Короткое имя службы у него остаётся ПУСТЫМ намеренно: круг края ниже

@@ -35,9 +35,11 @@ type resourceInstallationCapture struct {
 	accounts    []domain.AccountID
 	sources     map[domain.AccountID][]resourceInstallationWitness
 	budget      *relverdict.AdministrativeReadBudget
+	initial     *registrationInitialPoint
+	scoped      bool
 }
 
-func captureResourceInstallation(ctx context.Context, tx pgx.Tx, lifetime *resourceAttemptLifetime, identity resourceModuleIdentity, accounts []domain.AccountID, budget *relverdict.AdministrativeReadBudget) (*resourceInstallationCapture, error) {
+func captureResourceInstallation(ctx context.Context, tx pgx.Tx, lifetime *resourceAttemptLifetime, identity resourceModuleIdentity, accounts []domain.AccountID, budget *relverdict.AdministrativeReadBudget, initial *registrationInitialPoint) (*resourceInstallationCapture, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -63,11 +65,15 @@ func captureResourceInstallation(ctx context.Context, tx pgx.Tx, lifetime *resou
 	}
 	c := &resourceInstallationCapture{lifetime: lifetime, bundle: bundle, serviceName: identity.serviceName,
 		actor: identity.actor, accounts: slices.Clone(accounts),
-		sources: make(map[domain.AccountID][]resourceInstallationWitness), budget: budget}
+		sources: make(map[domain.AccountID][]resourceInstallationWitness), budget: budget, initial: initial}
 	slices.Sort(c.accounts)
 	c.accounts = slices.Compact(c.accounts)
 	for _, account := range c.accounts {
 		c.sources[account] = nil
+		var project, resourceType string
+		if initial != nil && initial.account == account {
+			project, resourceType = initial.project, initial.dotted
+		}
 		cursor := ""
 		for {
 			left := budget.RemainingRows()
@@ -99,12 +105,12 @@ ORDER BY assignment_id COLLATE "C" LIMIT $4`, string(account), identity.serviceN
 					return nil, err
 				}
 				var witness resourceInstallationWitness
-				var eligible bool
+				var eligible, scoped bool
 				var childRows int
 				var unsupported bool
 				witness.assignment = id
-				err = tx.QueryRow(ctx, resourceInstallationWitnessSQL, identity.serviceName, string(account), id, c.actor, time.Time{}).
-					Scan(&witness.binding, &witness.state, &eligible, &childRows, &unsupported)
+				err = tx.QueryRow(ctx, resourceInstallationWitnessSQL, identity.serviceName, string(account), id, c.actor, time.Time{}, project, resourceType).
+					Scan(&witness.binding, &witness.state, &eligible, &childRows, &unsupported, &scoped)
 				if err != nil {
 					return nil, err
 				}
@@ -114,6 +120,7 @@ ORDER BY assignment_id COLLATE "C" LIMIT $4`, string(account), identity.serviceN
 				if unsupported {
 					return nil, kaname.ErrSourceUnconfirmed
 				}
+				c.scoped = c.scoped || (eligible && scoped)
 				c.sources[account] = append(c.sources[account], witness)
 				cursor = id
 			}
@@ -131,49 +138,52 @@ ORDER BY assignment_id COLLATE "C" LIMIT $4`, string(account), identity.serviceN
 // Повторное чтение не открывает новые назначения. Изменение любого захваченного
 // состояния, в том числе ABA, требует новой попытки. Только неизменённый текущий
 // источник может доказать точное account#fga_writer на окончательных часах.
-func (c *resourceInstallationCapture) current(ctx context.Context, w *authorityWriteTx, account domain.AccountID) (bool, error) {
+func (c *resourceInstallationCapture) current(ctx context.Context, w *authorityWriteTx, account domain.AccountID, project, resourceType string) (bool, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if c == nil || !c.lifetime.valid(w, c.bundle) || c.budget == nil {
-		return false, kaname.ErrSourceUnconfirmed
+		return false, false, kaname.ErrSourceUnconfirmed
 	}
 	witnesses, exists := c.sources[account]
 	if !exists {
-		return false, kaname.ErrSourceUnconfirmed
+		return false, false, kaname.ErrSourceUnconfirmed
 	}
-	allowed := false
+	var allowed, scoped bool
 	for _, witness := range witnesses {
 		if err := resourceInstallationReadBudget(c.budget); err != nil {
-			return false, err
+			return false, false, err
 		}
 		var binding, state string
-		var eligible bool
+		var eligible, permittedType bool
 		var childRows int
 		var unsupported bool
-		err := w.tx.QueryRow(ctx, resourceInstallationWitnessSQL, c.serviceName, string(account), witness.assignment, c.actor, w.fence.decisionAt).
-			Scan(&binding, &state, &eligible, &childRows, &unsupported)
+		err := w.tx.QueryRow(ctx, resourceInstallationWitnessSQL, c.serviceName, string(account), witness.assignment, c.actor, w.fence.decisionAt, project, resourceType).
+			Scan(&binding, &state, &eligible, &childRows, &unsupported, &permittedType)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, kaname.ErrAuthorityClassificationChanged
+			return false, false, kaname.ErrAuthorityClassificationChanged
 		}
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		if err = chargeNativePolicyBudget(c.budget, childRows+4, 0); err != nil {
-			return false, err
+			return false, false, err
 		}
 		if unsupported {
-			return false, kaname.ErrSourceUnconfirmed
+			return false, false, kaname.ErrSourceUnconfirmed
 		}
 		if binding != witness.binding || state != witness.state {
-			return false, kaname.ErrAuthorityClassificationChanged
+			return false, false, kaname.ErrAuthorityClassificationChanged
 		}
 		allowed = allowed || eligible
+		// The scope belongs to the very same eligible assignment, never to
+		// a removed row combined with a different active account writer.
+		scoped = scoped || (eligible && permittedType)
 	}
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, false, err
 	}
-	return allowed, nil
+	return allowed, scoped, nil
 }
 
 // Один witness читает максимум четыре корневые строки, 33 субъекта и четыре
@@ -197,6 +207,8 @@ type resourceRegistrationChecker struct {
 	writer  *authorityWriteTx
 	native  kaname.RelationChecker
 	at      time.Time
+	point   *registrationInitialPoint
+	scoped  bool
 }
 
 func (c *resourceRegistrationChecker) Check(ctx context.Context, subject, relation, object string) (bool, error) {
@@ -208,11 +220,17 @@ func (c *resourceRegistrationChecker) Check(ctx context.Context, subject, relati
 	if _, exists := c.capture.sources[account]; !exists {
 		return false, kaname.ErrSourceUnconfirmed
 	}
-	live, err := c.capture.current(ctx, c.writer, account)
+	var project, typ string
+	if c.point != nil && c.point.account == account {
+		project, typ = c.point.project, c.point.dotted
+	}
+	live, scoped, err := c.capture.current(ctx, c.writer, account, project, typ)
 	if err != nil || !live {
 		return false, err
 	}
-	return c.native.Check(ctx, subject, relation, object)
+	allowed, err := c.native.Check(ctx, subject, relation, object)
+	c.scoped = c.scoped || (err == nil && allowed && scoped)
+	return allowed, err
 }
 
 // LIMIT здесь — предохранитель повреждённой installation формы. Четвёртая
@@ -251,5 +269,9 @@ SELECT (a).binding_id, jsonb_build_array(roots,subjects,ledger)::text,
     WHERE e->2->>'fga_user'='service_account:'||$4 AND e->2->>'relation'='fga_writer'
       AND e->2->>'object'='account:'||$2 AND e->2->>'source'='binding'),false),
  jsonb_array_length(subjects)+jsonb_array_length(ledger),
- jsonb_array_length(subjects)>=33 OR jsonb_array_length(ledger)>=4
+ jsonb_array_length(subjects)>=33 OR jsonb_array_length(ledger)>=4,
+ CASE WHEN $6::text<>'' AND $7::text<>'' THEN EXISTS(
+   SELECT FROM jsonb_array_elements((a).initial_registration_scopes) item
+    WHERE item->>'project_id'=$6 AND (item->'resource_types') ? $7)
+ ELSE false END
 FROM source`

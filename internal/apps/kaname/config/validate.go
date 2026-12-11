@@ -425,6 +425,9 @@ func (c Config) validateModuleIdentities() error {
 	if err != nil {
 		return fmt.Errorf("%s / %s: %w", moduleIdentitiesKnob, clientIssuersKnob, err)
 	}
+	if _, err := moduleidentity.ParseIORIProjectGrants(r, c.AuthN.IORIProjectGrants); err != nil {
+		return fmt.Errorf("authn.iori-project-grants: %w", err)
+	}
 	if !c.AuthN.Mode.IsProduction() {
 		return nil
 	}

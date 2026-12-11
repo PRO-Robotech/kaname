@@ -165,9 +165,7 @@ func refuseRoleVerbInsertFor(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	require.NoError(t, err, "внести отказ пересчёта одной роли")
 }
 
-// refuseEveryRoleVerbReseed вносит отказ пересчёта ВСЕХ ролей. Триггер —
-// операторный на DELETE: пересчёт роли начинается с него всегда, даже когда
-// вставлять нечего, поэтому не пересеивается НИ ОДНА роль.
+// refuseEveryRoleVerbReseed отклоняет замену расходящейся проекции любой роли.
 func refuseEveryRoleVerbReseed(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
 	_, err := pool.Exec(ctx, `
@@ -298,8 +296,13 @@ func TestIAMRV104_TwoReseedRunsAgreeAndDoNotInventTypes(t *testing.T) {
 
 	require.NoError(t, bootSeedLanes(ctx, pool))
 	first := wholeProjection(t, ctx, pool)
+	var firstVersion string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT xmin::text FROM kaname.role_verb WHERE role_id = $1`, resolvable).Scan(&firstVersion))
 	require.NoError(t, bootSeedLanes(ctx, pool))
 	second := wholeProjection(t, ctx, pool)
+	var secondVersion string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT xmin::text FROM kaname.role_verb WHERE role_id = $1`, resolvable).Scan(&secondVersion))
+	require.Equal(t, firstVersion, secondVersion, "повторный досев переписал совпадающую строку глагола")
 
 	namedBySelector := selectorRowsNaming(t, ctx, pool, unknown, undisclosed)
 	t.Logf("пар в проекции: прогон 1 — %d, прогон 2 — %d; роль с раскрываемым типом — %d пар, "+
@@ -322,6 +325,13 @@ func TestIAMRV104_TwoReseedRunsAgreeAndDoNotInventTypes(t *testing.T) {
 			"компилируемым множеством, в проекции отсутствует. Это предмет kacho#1030 (раскрытие "+
 			"идёт через компилируемое множество Go), а не дефект этой полосы. Проба фиксирует "+
 			"сегодняшнее поведение, чтобы его смена была видна")
+
+	// Лишняя пара заменила нужную без изменения числа строк.
+	updated, err := pool.Exec(ctx, `UPDATE kaname.role_verb SET verb = 'reseed_probe_stale' WHERE role_id = $1`, resolvable)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, updated.RowsAffected())
+	require.NoError(t, bootSeedLanes(ctx, pool))
+	require.Equal(t, first, wholeProjection(t, ctx, pool), "досев должен восстановить точный набор пар")
 }
 
 // IAM-RV-1-05 — досев не трогает роли арендатора (ХАРАКТЕРИЗУЮЩИЙ ЗАМОК).
@@ -548,24 +558,23 @@ func TestIAMRV108_StructuralFailureNamesBothQuantities(t *testing.T) {
 				"транзиентный отказ объявлен структурным: %q", serr.Error())
 		}
 	})
+	stageReseedProjectionDrift(t, ctx, pool, "role_verb")
+	before := wholeProjection(t, ctx, pool)
 	refuseEveryRoleVerbReseed(t, ctx, pool)
 	err := bootSeedLanes(ctx, pool)
 
-	var reseeded int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(DISTINCT role_id) FROM kaname.role_verb`).Scan(&reseeded))
-	t.Logf("системных ролей с материализующими правилами %d; пересеяно %d; отказ: %v",
-		systemRoles, reseeded, err)
+	t.Logf("системных ролей с материализующими правилами %d; отказ: %v", systemRoles, err)
 
 	require.Error(t, err, "пересеяно ноль при непустом множестве ролей, а отказа нет — "+
 		"структурная полоса не отличима от успеха")
-	require.Zero(t, reseeded, "предпосылка внесённого отказа: не пересеяна ни одна роль")
+	require.Equal(t, before, wholeProjection(t, ctx, pool), "отказ замены оставляет прежние строки")
 
 	msg := err.Error()
 	require.Containsf(t, msg, "осмотрено",
 		"отказ не называет, сколько ролей ОСМОТРЕНО: %q\nБез обеих величин «пересеяно ноль» "+
 			"неотличимо от «пересеяно не всё», и оператор не может отличить сломанный механизм "+
 			"от не созданного условия", msg)
-	require.Containsf(t, msg, "пересеяно",
+	require.Containsf(t, msg, "пересеяно 0",
 		"отказ не называет, сколько ролей ПЕРЕСЕЯНО: %q", msg)
 
 }

@@ -504,6 +504,10 @@ authn:
   # переменную `KANAME_AUTHN__MODULE_IDENTITIES`). Умолчания нет: перечень —
   # факт установки, объявляет его профиль.
   moduleIdentities: []
+  # Области прямых читателей Iori. Каждая запись связывает удостоверение
+  # `iori-check` или `iori-registration-read` с одной парой Project/Account.
+  # Формат записи: `<пространство>/<учётка>=<project-id>/<account-id>`.
+  ioriProjectGrants: []
   # Доверенные удостоверяющие центры поимённо (kaname#988): записи
   # `<имя>=<путь к PEM центра>`. Личность модуля привязывается к центру
   # записью `…=<профиль>@<имя>`, и её лист признаётся, только если его
@@ -796,6 +800,13 @@ moduleSeedInstaller: {}
 # выбирают только явно, чтобы отключить всех регистраторов:
 # registrationAccountWriters: { assignments: [], disabled: [] }
 # Назначение: {assignment_id: <новый-постоянный-id>, account_id: <существующий-id>, module: registry}.
+# Для ограничения первой регистрации добавьте к назначению, например для module: iori:
+# initial_registration_scopes:
+#   - project_id: prj00000000000000001
+#     resource_types: [iori.application, iori.environment]
+# Проект должен принадлежать account_id, а типы указываются точными именами каталога модуля.
+# Без списка действуют прежние fga_writer и проверка Grant для эффекта записи.
+# Изменение списка требует нового assignment_id.
 # disabled — явное исключение переписи первого обновления: {account_id, module, reason}.
 registrationAccountWriters: null
 

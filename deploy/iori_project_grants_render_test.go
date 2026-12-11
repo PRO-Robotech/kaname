@@ -1,0 +1,66 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package deploy_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
+	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
+)
+
+func TestProdProfile_RenderedIORIProjectGrants(t *testing.T) {
+	values := []string{chartDefaultsFile, overlayWithout(t, nil)}
+	t.Run("no implicit grant", func(t *testing.T) {
+		rendered := renderStandaloneChart(t, values)
+		tree := renderedConfigTree(t, rendered)
+		authn, ok := tree["authn"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, []any{}, authn["iori-project-grants"])
+	})
+	t.Run("distinct peers receive only the declared project", func(t *testing.T) {
+		const project = "prj0123456789abcdefg"
+		const account = "acc0123456789abcdefg"
+		const checkPeer = "iori-check/kacho-iori"
+		const registrationPeer = "iori-registration/kacho-iori"
+		checkGrant := checkPeer + "=" + project + "/" + account
+		registrationGrant := registrationPeer + "=" + project + "/" + account
+		rendered := renderStandaloneChart(t, values,
+			"authn.moduleIdentities[1]="+checkPeer+"=iori-check@internal",
+			"authn.moduleIdentities[2]="+registrationPeer+"=iori-registration-read@internal",
+			"authn.ioriProjectGrants[0]="+checkGrant,
+			"authn.ioriProjectGrants[1]="+registrationGrant)
+		input := readRenderedInput(t, rendered)
+		requireCleanEnv(t)
+		for name, value := range input.Envs {
+			t.Setenv(name, value)
+		}
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(input.ConfigBody), 0o600))
+		cfg, err := config.Load(path)
+		require.NoError(t, err)
+		require.Equal(t, []string{checkGrant, registrationGrant}, cfg.AuthN.IORIProjectGrants)
+		roster, err := moduleidentity.ParseDeclared(cfg.AuthN.ModuleIdentities, []string{"internal"})
+		require.NoError(t, err)
+		grants, err := moduleidentity.ParseIORIProjectGrants(roster, cfg.AuthN.IORIProjectGrants)
+		require.NoError(t, err)
+		count := 0
+		for _, identity := range roster.Identities() {
+			if !identity.Profile.IORIRead() {
+				continue
+			}
+			count++
+			owner, ok := grants.AccountFor(identity, project)
+			require.True(t, ok)
+			require.Equal(t, account, owner)
+			_, ok = grants.AccountFor(identity, "prj1123456789abcdefg")
+			require.False(t, ok)
+		}
+		require.Equal(t, 2, count)
+	})
+}

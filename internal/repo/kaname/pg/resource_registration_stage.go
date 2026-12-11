@@ -101,7 +101,7 @@ func (r *ResourceDecisionRunner) stageRegistration(ctx context.Context, tx pgx.T
 	if err != nil {
 		return nil, err
 	}
-	out.installation, err = captureResourceInstallation(ctx, tx, lifetime, module, out.footprint.registration, budget)
+	out.installation, err = captureResourceInstallation(ctx, tx, lifetime, module, out.footprint.registration, budget, registration.initialRegistrationPoint())
 	if err != nil {
 		return nil, err
 	}

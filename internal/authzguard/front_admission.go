@@ -69,7 +69,7 @@ func NarrowsCallerArgument(fullMethod string, p moduleidentity.Profile) bool {
 // привязкой — не личность, отказ.
 func HopAdmits(modules moduleidentity.Roster, d grpcsrv.TrustDomain, st *tls.ConnectionState) bool {
 	id, ok := modules.FromTLSState(d, st)
-	if !ok {
+	if !ok || id.Service == "iori" {
 		return false
 	}
 	for m := range hopMethodSet(profileMethodSets()) {
@@ -88,7 +88,9 @@ func HopAdmits(modules moduleidentity.Roster, d grpcsrv.TrustDomain, st *tls.Con
 // этой посадке был бы вторым местом об одном предмете.
 func InternalFrontAdmission(prodMode bool, modules moduleidentity.Roster, d grpcsrv.TrustDomain) func(*tls.ConnectionState) bool {
 	if !prodMode {
-		return func(*tls.ConnectionState) bool { return true }
+		return func(st *tls.ConnectionState) bool {
+			return !modules.DeclaredIORI(d, VerifiedPeerIdentity(d, st))
+		}
 	}
 	return func(st *tls.ConnectionState) bool { return HopAdmits(modules, d, st) }
 }

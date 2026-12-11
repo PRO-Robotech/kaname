@@ -63,6 +63,16 @@ func resourceFailedAttempt(cause, cleanup error, commitStarted bool) error {
 	return &resourceAttemptError{cause: cause, cleanup: cleanup, retry: retry}
 }
 
+func resourceRegistrationAttemptFailure(cause, cleanup error, commitStarted bool) error {
+	// The direct mirror adapter returns the marker. The SQL-only registration
+	// writers return the tagged driver error. Both must finish rollback first.
+	if !commitStarted && cleanup == nil &&
+		(errors.Is(cause, kaname.ErrIoriRegistrationRetired) || refusedByIoriRegistrationRetirement(cause)) {
+		return iamerr.Wrapf(iamerr.ErrFailedPrecondition, "%s", kaname.ErrIoriRegistrationRetired)
+	}
+	return resourceFailedAttempt(cause, cleanup, commitStarted)
+}
+
 // Один внешний budget включает stage, body и Commit. Callback private и
 // принадлежит runner; API не получает его, открытый writer или retry-флаг.
 func runResourceAttempts[T any](ctx context.Context, once func() (T, error)) (T, error) {

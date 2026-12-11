@@ -112,6 +112,39 @@ func TestTrustedIssuer_ResolvesThePairIntoOurClient(t *testing.T) {
 	require.Equal(t, f.sva, client.OwnerID)
 	require.True(t, client.OwnerActive)
 	require.Equal(t, domain.AssertionClientServiceAccount, client.Kind)
+	require.Nil(t, client.DeclaredAudiences)
+}
+
+func TestTrustedIssuer_ResolvesDeclaredAudiencesFromFederatedClient(t *testing.T) {
+	ctx := t.Context()
+	f := newTrustFixture(t)
+	trusted := []domain.TrustedSubject{{
+		Issuer:         testExternalIssuer,
+		SubjectPattern: "^" + testExternalSubject + "$",
+		PublicKeyPEM:   testPublicKeyPEM,
+		KeyAlgorithm:   "ES256",
+	}}
+	audiences := []string{"https://workload.example.test"}
+	credential := domain.ServiceAccountOAuthClient{
+		ID:                "soc00000000000000001",
+		SvaID:             domain.ServiceAccountID(f.sva),
+		CreatedByUserID:   domain.UserID(f.user),
+		CredentialKind:    domain.CredentialKindFederated,
+		TrustedSubjects:   trusted,
+		DeclaredAudiences: audiences,
+	}
+	tx, err := kanamepg.NewPoolTxBeginner(f.pool).Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = kanamepg.NewSAOAuthClientRepo(f.pool).Insert(ctx, tx, credential)
+	require.NoError(t, err)
+	require.NoError(t, f.repo.InsertTrustedIssuers(ctx, tx, credential.ID, trusted, nil))
+	require.NoError(t, tx.Commit(ctx))
+
+	_, client, err := f.repo.ResolveTrustedIssuer(ctx, testExternalIssuer, testExternalSubject)
+	require.NoError(t, err)
+	require.Equal(t, string(credential.ID), client.ID)
+	require.Equal(t, audiences, client.DeclaredAudiences)
 }
 
 // TestTrustedIssuer_UnknownPairIsOneAndTheSameRefusal — пары нет · доверие

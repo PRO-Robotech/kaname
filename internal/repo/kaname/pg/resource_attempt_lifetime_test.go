@@ -51,7 +51,7 @@ func TestResourceAttemptLifetimeRejectsSameConnectionOtherAttempt(t *testing.T) 
 	require.True(t, l.valid(w, l.bundle))
 	other := &authorityWriteTx{writeTx: &writeTx{readTx: readTx{tx: raw}}, fence: w.fence}
 	require.False(t, l.valid(other, l.bundle), "тот же backend и часы не означают ту же попытку")
-	_, err := c.current(context.Background(), other, "a")
+	_, _, err := c.current(context.Background(), other, "a", "", "")
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 	require.ErrorIs(t, l.bind(other), kaname.ErrSourceUnconfirmed)
 	w.fence.decisionAt = w.fence.decisionAt.Add(time.Second)

@@ -145,13 +145,20 @@ func newLaneWorld(t *testing.T) *laneWorld {
 }
 
 // overHTTP — внутренний Check через фронт листом san: код HTTP и тело.
-func (w *laneWorld) overHTTP(san, object string) (int, map[string]any) {
+func (w *laneWorld) httpClient(san string) *http.Client {
 	w.t.Helper()
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+	t := &http.Transport{TLSClientConfig: &tls.Config{
 		Certificates: []tls.Certificate{w.ca.leaf(w.t, san)},
 		RootCAs:      w.ca.pool(),
 		MinVersion:   tls.VersionTLS12,
-	}}}
+	}}
+	w.t.Cleanup(t.CloseIdleConnections)
+	return &http.Client{Transport: t}
+}
+
+func (w *laneWorld) overHTTP(san, object string) (int, map[string]any) {
+	w.t.Helper()
+	client := w.httpClient(san)
 	t := w.t
 	body, err := json.Marshal(map[string]string{"subjectId": "user:usr_alice", "relation": "viewer", "object": object})
 	require.NoError(t, err)
@@ -298,4 +305,20 @@ func (c *laneCA) serverTLS(t *testing.T) *tls.Config {
 func TestInternalFront_RefusesToBuildWithoutAnAdmission(t *testing.T) {
 	_, err := restfront.NewInternal(context.Background(), "127.0.0.1:1", nil, nil)
 	require.EqualError(t, err, "внутренний REST-фронт: допуск предъявителя не назван")
+}
+
+func TestInternalFront_CheckRegistrationHasNoHTTPRoute(t *testing.T) {
+	w := newLaneWorld(t)
+	client := w.httpClient(laneEdgeSAN)
+	for _, path := range []string{
+		iamv1.InternalIAMService_CheckRegistration_FullMethodName,
+		"/kaname.cloud.iam.v1.InternalIAMService/%43heckRegistration",
+	} {
+		resp, err := client.Post(w.front+path, "application/json", bytes.NewReader([]byte(`{}`)))
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusNotFound, resp.StatusCode, path)
+	}
+	code, _ := w.overHTTP(laneEdgeSAN, laneForeignObject)
+	require.Equal(t, http.StatusOK, code)
 }

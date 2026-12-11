@@ -62,11 +62,20 @@ const (
 	ProfileModuleWriter Profile = "module-writer"
 	// ProfileDataPlane — плоскость данных: только вопрос о доступе.
 	ProfileDataPlane Profile = "data-plane"
+	// ProfileIORICheck закрепляет прямой сертификат чтения решений Iori.
+	ProfileIORICheck Profile = "iori-check"
+	// ProfileIORIRegistrationRead закрепляет отдельный прямой сертификат чтения регистрации.
+	ProfileIORIRegistrationRead Profile = "iori-registration-read"
 )
 
 // Profiles — словарь профилей в порядке объявления.
 func Profiles() []Profile {
-	return []Profile{ProfileEdge, ProfileModuleWriter, ProfileDataPlane}
+	return []Profile{ProfileEdge, ProfileModuleWriter, ProfileDataPlane, ProfileIORICheck, ProfileIORIRegistrationRead}
+}
+
+// IORIRead — два выделенных профиля без доступа через REST-посредника.
+func (p Profile) IORIRead() bool {
+	return p == ProfileIORICheck || p == ProfileIORIRegistrationRead
 }
 
 // known — знает ли словарь профиль p.
@@ -264,6 +273,9 @@ func parseEntry(entry string) (Identity, error) {
 		return Identity{}, fmt.Errorf("module identity %q: issuer name %q is not a name "+
 			"(lower-case latin letters, digits and '-', starting and ending with a letter or a digit)", entry, issuer)
 	}
+	if p.IORIRead() && (svc != "iori" || !bound) {
+		return Identity{}, fmt.Errorf("module identity %q: Iori read profiles require kacho-iori and an explicit issuer", entry)
+	}
 	// Совместимость имён платформы разрешается один раз при сборке доверенного
 	// перечня, до запросов. Новый установленный модуль не требует вшитой записи.
 	catalogModule, known := platformmodules.CatalogModuleOfService(svc)
@@ -320,6 +332,13 @@ func (r Roster) Lookup(d grpcsrv.TrustDomain, san string) (Identity, bool) {
 		return Identity{}, false
 	}
 	return id, true
+}
+
+// DeclaredIORI сообщает о личности Iori по объявленной паре, в том числе о
+// прежнем общем профиле. Результат используется только для отказа.
+func (r Roster) DeclaredIORI(d grpcsrv.TrustDomain, san string) bool {
+	id, ok := r.pair(d, san)
+	return ok && id.Service == "iori"
 }
 
 // FromContext — признание вызывающего gRPC-слушателя: идентификатор
