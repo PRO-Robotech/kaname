@@ -35,7 +35,7 @@
 
 | Модуль | Версия | Файл лицензии в модуле |
 |---|---|---|
-| `github.com/PRO-Robotech/corelib` | `v1.16.3-0.20261211231354-fbea23a22d37` | `LICENSE` |
+| `github.com/PRO-Robotech/corelib` | `v1.16.3-0.20261211232130-113924b76ac9` | `LICENSE` |
 | `github.com/dgraph-io/ristretto/v2` | `v2.4.2` | `LICENSE` |
 | `github.com/go-jose/go-jose/v4` | `v4.1.9` | `LICENSE` |
 | `github.com/prometheus/client_golang` | `v1.24.1` | `LICENSE` |

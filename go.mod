@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.26.12
 
 require (
-	github.com/PRO-Robotech/corelib v1.16.3-0.20261211231354-fbea23a22d37
+	github.com/PRO-Robotech/corelib v1.16.3-0.20261211232130-113924b76ac9
 	github.com/fxamacker/cbor/v2 v2.9.0
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
