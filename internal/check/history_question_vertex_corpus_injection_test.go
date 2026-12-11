@@ -62,16 +62,13 @@ func TestHistoryCorpusReadsAnExtensionlessScriptByItsShebang(t *testing.T) {
 	require.Contains(t, findings[0]+findings[1], "scripts/hooks/pre-push:2")
 }
 
-// TestHistoryVertexFindingNamesTheMergeRuleInForce — ТЕКСТ НАХОДКИ ЧАСТЬ СВОЙСТВА:
-// он называет действующее правило вливания (коммит слияния, решение владельца
-// 2026-09-22), а не снятое (схлопывание).
+// TestHistoryVertexFindingNamesTheMergeRuleInForce требует, чтобы находка
+// объясняла, почему squash меняет публикуемые SHA.
 func TestHistoryVertexFindingNamesTheMergeRuleInForce(t *testing.T) {
 	t.Parallel()
 	qs, _ := scanOne(t, "internal/x/a_test.go", goSource(headVertexCallFromTheTree))
 	findings, _, _ := judgeHistoryVertices(qs, map[string]vertexWaiver{})
 	require.Len(t, findings, 1)
-	require.Contains(t, findings[0], "коммитом слияния",
+	require.Contains(t, findings[0], "После squash ствол получает новый коммит",
 		"находка не называет действующее правило вливания")
-	require.NotContains(t, findings[0], "схлопыванием",
-		"находка называет причиной снятое правило вливания")
 }

@@ -358,7 +358,7 @@ func (h *Handler) Check(ctx context.Context, req *iamv1.CheckRequest) (*iamv1.Ch
 	}
 	// Плоскость данных спрашивает только о типах объектов своего модуля
 	// (kaname#987): вопрос о чужом типе — отказ до решателя.
-	if module, recognized := h.modules.FromContext(ctx); recognized {
+	if module, recognized := h.readCallerModule(ctx); recognized {
 		if err := h.requireCheckInCallerDomain(module, req.GetObject()); err != nil {
 			return nil, err
 		}
@@ -421,6 +421,12 @@ func (h *Handler) Check(ctx context.Context, req *iamv1.CheckRequest) (*iamv1.Ch
 		resp.Reason = strings.Join(res.DenyReasons, "; ")
 	}
 	return resp, nil
+}
+
+// readCallerModule читает личность вызывающего на границе RPC Check,
+// которую проверяет internal/check.
+func (h *Handler) readCallerModule(ctx context.Context) (moduleidentity.Identity, bool) {
+	return h.modules.FromContext(ctx)
 }
 
 // Теневое сравнение формы E с движком здесь НЕ живёт, и это решение, а не

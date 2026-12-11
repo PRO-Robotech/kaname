@@ -16,10 +16,20 @@ import (
 )
 
 // IsAnonymousSelfCheck допускает только форму Check без учётных данных и субъекта
-// (kaname#959). Этим предикатом пользуются публичный unary-допуск и обработчик.
-// Он не даёт разрешения на ресурс: обычный сервис решения
-// оценивает выбранный сервером анонимный субъект.
+// (kaname#959). Публичный unary-допуск дополнительно проверяет личность по перечню.
 func IsAnonymousSelfCheck(ctx context.Context, req *iamv1.AuthorizeCheckRequest, modules moduleidentity.Roster) bool {
+	if !AnonymousSelfCheckCandidate(ctx, req) {
+		return false
+	}
+	// Проверенный модуль — другой вызывающий. Сертификат собственного REST-входа
+	// обозначает транспортный переход.
+	_, module := modules.FromContext(ctx)
+	return !module
+}
+
+// AnonymousSelfCheckCandidate проверяет форму и отсутствие предъявленных
+// учётных данных. Допуск также требует проверки личности модуля.
+func AnonymousSelfCheckCandidate(ctx context.Context, req *iamv1.AuthorizeCheckRequest) bool {
 	if req == nil || req.GetSubject() != "" || req.GetContext() != nil ||
 		req.GetRequiredRelation() != "" || req.GetResource() == nil || req.GetAction() == "" {
 		return false
@@ -36,13 +46,6 @@ func IsAnonymousSelfCheck(ctx context.Context, req *iamv1.AuthorizeCheckRequest,
 		if _, present := md[presentedcred.MetadataKey]; present {
 			return false
 		}
-	}
-	// Проверенный модуль — другой вызывающий. Сертификат не модуля, используемый
-	// нашим собственным REST-входом, обозначает транспортный переход, а не личность пользователя.
-	// Модуль — объявленная пара перечня (kaname#984): тот же разбор, что у
-	// политик вызывающего обоих слушателей.
-	if _, module := modules.FromContext(ctx); module {
-		return false
 	}
 	return true
 }

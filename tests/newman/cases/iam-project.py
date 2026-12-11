@@ -1615,6 +1615,28 @@ CASES.append(Case(
 # IAM-PRJ-DL-CRUD-OK), then lists its operations.
 # ---------------------------------------------------------------------------
 
+_lsop_project_create = assert_op_success(
+    auth="jwtAccountAdminA", op_var="lsopPrjCreateOpId", poll_cap=30,
+    retry_unapplied_to="create-for-lsop", retry_once_var="lsopPrjCreateUnapplied",
+)
+_lsop_project_create.name = "poll-create-for-lsop"
+_lsop_project_parse, *_lsop_project_checks = _lsop_project_create.test_script
+assert _lsop_project_parse.startswith("const j = ")
+_lsop_project_create.test_script = [
+    "const j = (() => { try { const candidate = pm.response.json();",
+    "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateProjectMetadata' &&",
+    "    candidate.metadata.projectId === pm.environment.get('lsopPrjAcceptedId') &&",
+    "    candidate.metadata.accountId === pm.environment.get('accountAId');",
+    "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+    *_lsop_project_checks,
+    "pm.environment.unset('lsopPrjAcceptedId');",
+    "if (!(j.done === true && !j.error && j.response)) return;",
+    "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Project' &&",
+    "  j.response.id === j.metadata.projectId && j.response.accountId === j.metadata.accountId;",
+    "pm.test('committed Project matches the Create Operation metadata and account', () => pm.expect(committed).to.eql(true));",
+    "if (committed) pm.environment.set('lsopPrjId', j.response.id);",
+]
+
 CASES.append(Case(
     id="IAM-PRJ-LSOP-CRUD-OK",
     title="ListOperations for a freshly-created project → 200, operations array present",
@@ -1627,35 +1649,35 @@ CASES.append(Case(
             path="/iam/v1/projects",
             body={"accountId": "{{accountAId}}", "name": "lsop-{{runId}}", "description": "newman project list-ops test"},
             auth="jwtAccountAdminA",
+            pre_script=[
+                "if (pm.environment.get('lsopPrjCreateUnappliedPending') !== '1') {",
+                "  pm.environment.unset('lsopPrjCreateUnapplied');",
+                "  pm.environment.unset('_opOkCount');",
+                "  pm.environment.unset('_opOkStarted');",
+                "}",
+                "pm.environment.unset('lsopPrjCreateUnappliedPending');",
+                "pm.environment.unset('lsopPrjCreateOpId');",
+                "pm.environment.unset('lsopPrjAcceptedId');",
+                "pm.environment.unset('lsopPrjId');",
+            ],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.projectId", "lsopPrjId"),
-            ],
-        ),
-        Step(
-            name="poll-create-for-lsop",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
                 "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "if (j.response && j.response.id && !pm.environment.get('lsopPrjId')) {",
-                "  pm.environment.set('lsopPrjId', j.response.id);",
+                "const typed = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateProjectMetadata' &&",
+                "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                "  j.id !== pm.environment.get('lsopPrjCreateUnapplied') &&",
+                "  typeof j.metadata.projectId === 'string' && /^prj[a-z0-9]+$/.test(j.metadata.projectId) &&",
+                "  j.metadata.accountId === pm.environment.get('accountAId');",
+                "pm.test('response identifies a fresh CreateProject Operation in account A', () => pm.expect(typed).to.eql(true));",
+                "if (typed) {",
+                "  pm.environment.set('lsopPrjCreateOpId', j.id);",
+                "  pm.environment.set('lsopPrjAcceptedId', j.metadata.projectId);",
                 "}",
             ],
         ),
+        _lsop_project_create,
         Step(
             name="list-ops",
             method="GET",
