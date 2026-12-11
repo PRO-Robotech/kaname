@@ -285,20 +285,29 @@ func replaceRoleVerbsInOwnTx(
 					stage = "commit"
 				}
 			}()
+			role := w.RolesW()
+			id := domain.RoleID(roleID)
 			stage = "read-rules"
-			rules, policy, live, err := w.RolesW().RulesForRegrain(ctx, domain.RoleID(roleID))
+			rules, policy, live, err := role.RulesForRegrain(ctx, id)
 			if err != nil || !live {
 				return err
 			}
 			sels := cat.GrantSelectors(cat.RegrainSelectors(rules), policy)
 			verbs := cat.RoleVerbsFromSelectors(sels, policy)
-			stage = "replace-verbs"
-			if err := w.RolesW().ReplaceRoleVerbs(ctx, domain.RoleID(roleID), verbs); err != nil {
+			stage = "read-verbs"
+			matches, err := role.RoleVerbsMatch(ctx, id, verbs)
+			if err != nil {
 				return err
+			}
+			if !matches {
+				stage = "replace-verbs"
+				if err := role.ReplaceRoleVerbs(ctx, id, verbs); err != nil {
+					return err
+				}
 			}
 			pairs = len(verbs)
 			stage = "regrain-selectors"
-			return w.RolesW().RegrainSelectorVerbs(ctx, domain.RoleID(roleID), sels)
+			return role.RegrainSelectorVerbs(ctx, id, sels)
 		}, func(err error) { primaryErr = err }); err != nil {
 		failure := roleVerbFailure{stage: stage, class: roleVerbFailureClass(primaryErr, err)}
 		if stage == "open" && openFailure.Stage != "" {

@@ -16,22 +16,19 @@ package authzmap_test
 // (1) и (2) не «ослабли», а лишились ВХОДА, продолжая выглядеть работающими
 // (`testing.md` §«Гейт на класс», п. 9).
 //
-// # Что осталось и почему это не пустая проба
+// # Базовый каталог и отдельная публикация
 //
-// Дрейф между приставками и производителем невозможен by construction, поэтому
-// утверждать о нём нечего. Но набор по-прежнему объявлен в ДВУХ независимых
-// местах дерева, и второе — не домен, а `pkg/platformmodules`: там у каждого
-// модуля платформы записан домен типов объекта, и модуль с НЕПУСТЫМ доменом по
-// определению обязан иметь грантуемые пары, а с пустым — не иметь ни одной.
-// Эти два места ничем не связаны, растут порознь и разойдутся молча — их
-// сверка и есть предмет пробы.
+// Базовый каталог выводится из встроенных манифестов. Модули, поставляемые
+// через отдельную публикацию, добавляют свои типы в живой каталог.
+// Словарь platformmodules объявляет домены типов обеих групп. Проверка сверяет
+// его с точным объединением групп и следит, чтобы они не пересекались.
 //
 // Плюс ПИН точного состава: он даёт читаемый отказ, когда набор изменился, и
 // заставляет назвать изменение решением, а не побочным эффектом правки таблицы
 // типов.
 
 import (
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,43 +59,36 @@ func TestModuleSet_PinnedComposition(t *testing.T) {
 	}
 }
 
-// TestModuleSet_MatchesTheSpellingDeclaration — сверка с `pkg/platformmodules`.
-//
-// Утверждается РАВЕНСТВО двух множеств, а не включение одного в другое:
-// одностороннее сравнение молчало бы ровно на том исходе, ради которого сверка
-// и заведена, — модуль объявил домен типов, а грантуемых пар у него ни одной
-// (правило его назвать можно, а резолвиться оно не будет ничем).
+// TestModuleSet_MatchesTheSpellingDeclaration сверяет модули с доменами типов.
 func TestModuleSet_MatchesTheSpellingDeclaration(t *testing.T) {
-	catalogSide := authzmap.CatalogSeedModules()
+	// Канонический манифест Iori поставляется отдельной публикацией из
+	// PRO-Robotech/iori, deploy/kaname/iori.iam.yaml.
+	const publishedModule = "iori"
+	seedModules := authzmap.CatalogSeedModules()
+	expected := append([]string{publishedModule}, seedModules...)
+	slices.Sort(expected)
 
-	var spellingSide []string
+	var declaredModules []string
 	for _, m := range platformmodules.All() {
-		if m.ObjectDomain == "" {
-			// Пустой домен — не «неизвестно», а «модель не объявляет ни одного
-			// типа этого модуля» (так у geo). Такой модуль грантуемых пар не
-			// имеет by construction и в наборе стоять не должен.
-			continue
+		if m.ObjectDomain != "" {
+			declaredModules = append(declaredModules, m.CatalogModule)
 		}
-		spellingSide = append(spellingSide, m.CatalogModule)
 	}
-	sort.Strings(spellingSide)
+	slices.Sort(declaredModules)
 
-	t.Logf("перепись: сторона каталога %d (%s); сторона написаний %d (%s), "+
-		"всего объявлено служб %d",
-		len(catalogSide), strings.Join(catalogSide, ", "),
-		len(spellingSide), strings.Join(spellingSide, ", "),
-		len(platformmodules.All()))
+	t.Logf("перепись: базовый каталог %d (%s), отдельная публикация %s, модули с доменом типов %d (%s)",
+		len(seedModules), strings.Join(seedModules, ", "), publishedModule,
+		len(declaredModules), strings.Join(declaredModules, ", "))
 
-	if len(catalogSide) == 0 || len(spellingSide) == 0 {
-		t.Fatalf("одна из сторон пуста (%d и %d) — сверять нечего",
-			len(catalogSide), len(spellingSide))
+	if len(seedModules) == 0 || len(declaredModules) == 0 {
+		t.Fatalf("пустой вход сверки: модулей базового каталога %d, модулей с доменом типов %d",
+			len(seedModules), len(declaredModules))
 	}
-	if strings.Join(catalogSide, ",") != strings.Join(spellingSide, ",") {
-		t.Errorf("два объявления набора разошлись:\n"+
-			"  грантуемые пары дают %v\n"+
-			"  объявление написаний дало %v\n"+
-			"модуль, стоящий только в первом, не имеет короткого имени службы и "+
-			"домена типов; стоящий только во втором обещает грантуемые пары, "+
-			"которых нет", catalogSide, spellingSide)
+	if slices.Contains(seedModules, publishedModule) {
+		t.Fatalf("отдельно публикуемый модуль %q попал в базовый каталог", publishedModule)
+	}
+	if !slices.Equal(declaredModules, expected) {
+		t.Errorf("модули с доменом типов = %v, базовый каталог и отдельная публикация дают %v",
+			declaredModules, expected)
 	}
 }

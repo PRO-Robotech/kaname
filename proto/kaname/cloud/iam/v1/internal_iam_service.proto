@@ -68,6 +68,13 @@ service InternalIAMService {
     option (corelib.authz.v1.exempt_reason) = "INTERNAL_LISTENER";
   }
 
+  // CheckRegistration reads an exact registration on the primary for a direct
+  // mTLS peer with a read grant on the Project. It has no HTTP binding.
+  rpc CheckRegistration(CheckRegistrationRequest) returns (CheckRegistrationResponse) {
+    option (corelib.authz.v1.permission) = "<exempt>";
+    option (corelib.authz.v1.exempt_reason) = "INTERNAL_LISTENER";
+  }
+
   // TOMBSTONE. `WriteCreatorTuple` — synchronous own-creator tuple write — is
   // REMOVED (kacho#788). Its comment described callers in vpc / compute / nlb; all
   // five neighbours had long since moved to `RegisterResource` (nlb says so
@@ -403,6 +410,50 @@ message CheckResponse {
   bool allowed = 1;
   // Human-readable reason on deny (для логов; не для UI).
   string reason = 2;
+}
+
+// The coordinates are comparison preconditions. Kaname resolves them from its
+// own registry. A native Project lookup omits account_id, ancestors and
+// source_version so that Kaname can return the authoritative Account.
+message CheckRegistrationRequest {
+  string object = 1;
+  string account_id = 2;
+  string project_id = 3;
+  repeated string ancestors = 4;
+  google.protobuf.Timestamp source_version = 5;
+  int64 model_revision = 6;
+  string model_digest = 7;
+  string trace_id = 8;
+}
+
+enum CheckRegistrationOutcome {
+  CHECK_REGISTRATION_OUTCOME_UNSPECIFIED = 0;
+  CHECK_REGISTRATION_OUTCOME_CONFIRMED = 1;
+  CHECK_REGISTRATION_OUTCOME_NEVER_REGISTERED = 2;
+  CHECK_REGISTRATION_OUTCOME_MISSING_OR_MISMATCH = 3;
+  CHECK_REGISTRATION_OUTCOME_UNAVAILABLE = 4;
+  CHECK_REGISTRATION_OUTCOME_PERMISSION_DENIED = 5;
+}
+
+// The snapshot contains only registration coordinates, in nearest-first order.
+// An absence snapshot is only valid with complete registration history.
+message RegistrationSnapshot {
+  string object = 1;
+  string account_id = 2;
+  string project_id = 3;
+  repeated string ancestors = 4;
+  google.protobuf.Timestamp source_version = 5;
+  int64 model_revision = 6;
+  string model_digest = 7;
+  google.protobuf.Timestamp observed_at = 8;
+  bool active = 9;
+  bool history_complete = 10;
+}
+
+message CheckRegistrationResponse {
+  CheckRegistrationOutcome outcome = 1;
+  // Populated for CONFIRMED and NEVER_REGISTERED only.
+  RegistrationSnapshot snapshot = 2;
 }
 
 // TOMBSTONE: `WriteCreatorTupleRequest` and `WriteCreatorTupleResponse` were

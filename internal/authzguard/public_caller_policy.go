@@ -321,6 +321,11 @@ func NewPublicCallerPolicy(
 // два состояния ЗАПРОСА, известные самому вызывающему до ответа (он либо
 // приложил удостоверение, либо нет), а не два состояния сервера.
 func (p *PublicCallerPolicy) allow(ctx context.Context, fullMethod string) error {
+	san, _ := grpcsrv.CertIdentityFromContext(ctx)
+	if fullMethod == internalCheckRegistrationMethod ||
+		p.modules.DeclaredIORI(grpcsrv.CertIdentityDomainFromContext(ctx), san) {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
 	// Публикация модели принадлежит человеку с собственным удостоверением.
 	// Проверка обязательна и для доверенного пересыльщика, и вне боевого режима.
 	if _, publication := catalogPublicationACR(fullMethod); publication {

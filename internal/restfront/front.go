@@ -13,6 +13,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // PublicServices отражает дополнительные службы уже собранного публичного
@@ -90,6 +92,11 @@ func NewInternal(ctx context.Context, grpcAddr string, opts []grpc.DialOption, a
 // admitted — мультиплексор за допуском предъявителя.
 func admitted(mux *runtime.ServeMux, admit Admission) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The unbound grpc-gateway pattern is generated even for a direct-only RPC.
+		if r.URL.Path == iamv1.InternalIAMService_CheckRegistration_FullMethodName {
+			http.NotFound(w, r)
+			return
+		}
 		if !admit(r.TLS) {
 			_, outbound := runtime.MarshalerForRequest(mux, r)
 			runtime.HTTPError(r.Context(), mux, outbound, w, r, status.Error(codes.PermissionDenied, "permission denied"))

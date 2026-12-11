@@ -105,8 +105,10 @@ type Handler struct {
 	// Страж регистрации ресурсов. Оба поля nil, если стек регистрации
 	// не подключён (деградация/dev): RegisterResource тогда возвращает
 	// Unavailable, закрытый отказ.
-	registrar resourceRegistrar
-	regGate   relationWriteGate
+	registrar              resourceRegistrar
+	regGate                relationWriteGate
+	registrationReader     kaname.RegistrationSnapshotReader
+	registrationReadAccess RegistrationReadAuthorizer
 
 	// Только FULL runner. Незаполненный порт не допускает legacy-закрытия.
 	childParentClose kaname.ChildParentCloseTransactions

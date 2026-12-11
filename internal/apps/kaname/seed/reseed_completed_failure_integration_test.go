@@ -50,6 +50,7 @@ func TestReseedCompletedStructuralFailureSurvivesLateCancellation(t *testing.T) 
 			require.NoError(t, positive.err)
 			require.Greater(t, positive.examined, 1)
 			require.Equal(t, positive.examined, positive.reseeded)
+			stageReseedProjectionDrift(t, lifetime, pool, lane.table)
 			before := reseedProjectionSnapshot(t, lifetime, pool, lane.table)
 			_, err := pool.Exec(lifetime, fmt.Sprintf(`CREATE FUNCTION kaname.probe_completed_reseed_refusal() RETURNS trigger LANGUAGE plpgsql AS $$
    BEGIN RAISE EXCEPTION 'independent completed-reseed failure'; END $$;

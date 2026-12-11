@@ -21,6 +21,8 @@ import (
 type resourceInstallationRow struct {
 	binding, state        string
 	eligible, unsupported bool
+	project, resourceType string
+	scoped                bool
 	rows                  int
 	err                   error
 }
@@ -34,6 +36,7 @@ func (r resourceInstallationRow) Scan(dest ...any) error {
 	*dest[2].(*bool) = r.eligible
 	*dest[3].(*int) = r.rows
 	*dest[4].(*bool) = r.unsupported
+	*dest[5].(*bool) = r.scoped
 	return nil
 }
 
@@ -50,7 +53,7 @@ func (t *resourceInstallationTx) QueryRow(ctx context.Context, sql string, args 
 	if ctx.Err() != nil {
 		return resourceInstallationRow{err: ctx.Err()}
 	}
-	if sql != resourceInstallationWitnessSQL || len(args) != 5 {
+	if sql != resourceInstallationWitnessSQL || len(args) != 7 {
 		return resourceInstallationRow{err: errors.New("unexpected installation SQL")}
 	}
 	key := args[2].(string)
@@ -60,6 +63,8 @@ func (t *resourceInstallationTx) QueryRow(ctx context.Context, sql string, args 
 	if !ok {
 		return resourceInstallationRow{err: pgx.ErrNoRows}
 	}
+	row.scoped = row.project != "" && row.resourceType != "" &&
+		row.project == args[5] && row.resourceType == args[6]
 	return row
 }
 func resourceInstallationFixture(t *testing.T) (*resourceInstallationCapture, *authorityWriteTx, *resourceInstallationTx) {
@@ -79,9 +84,10 @@ func resourceInstallationFixture(t *testing.T) (*resourceInstallationCapture, *a
 func TestResourceInstallationCurrentUsesOnlyCapturedKeysAndFinalClock(t *testing.T) {
 	capture, writer, raw := resourceInstallationFixture(t)
 	raw.records["new-foreign-assignment"] = resourceInstallationRow{binding: "new-binding", state: "new-version", eligible: true}
-	ok, err := capture.current(context.Background(), writer, "a")
+	ok, scoped, err := capture.current(context.Background(), writer, "a", "", "")
 	require.NoError(t, err)
 	require.True(t, ok, "проверяется только installation источник, не разрешение native")
+	require.False(t, scoped)
 	require.Equal(t, []string{"assignment-a"}, raw.keys)
 	require.Equal(t, []time.Time{writer.fence.decisionAt}, raw.at)
 }
@@ -108,8 +114,9 @@ func TestResourceInstallationChangedAndUnknownNeverProveCurrentSource(t *testing
 			} else {
 				raw.records["assignment-a"] = tc.row
 			}
-			ok, err := capture.current(context.Background(), writer, "a")
+			ok, scoped, err := capture.current(context.Background(), writer, "a", "project", "vpc.network")
 			require.False(t, ok)
+			require.False(t, scoped)
 			if tc.expected != nil {
 				require.ErrorIs(t, err, tc.expected)
 			} else {
@@ -122,14 +129,14 @@ func TestResourceInstallationChangedAndUnknownNeverProveCurrentSource(t *testing
 func TestResourceInstallationCurrentSharesBudgetAndHonorsCancellation(t *testing.T) {
 	capture, writer, raw := resourceInstallationFixture(t)
 	require.NoError(t, capture.budget.Charge(0, 4096))
-	ok, err := capture.current(context.Background(), writer, "a")
+	ok, _, err := capture.current(context.Background(), writer, "a", "", "")
 	require.False(t, ok)
 	require.Error(t, err)
 	require.Empty(t, raw.keys, "исчерпанный бюджет не разрешает новое SQL чтение")
 	capture, writer, raw = resourceInstallationFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	ok, err = capture.current(ctx, writer, "a")
+	ok, _, err = capture.current(ctx, writer, "a", "", "")
 	require.False(t, ok)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, raw.keys)
@@ -139,7 +146,7 @@ func TestResourceInstallationDoesNotStopAtFirstEligibleCapturedSource(t *testing
 	capture, writer, raw := resourceInstallationFixture(t)
 	capture.sources["a"] = append(capture.sources["a"], resourceInstallationWitness{assignment: "assignment-b", binding: "binding-b", state: "version-1"})
 	raw.records["assignment-b"] = resourceInstallationRow{binding: "binding-b", state: "version-2", eligible: true}
-	ok, err := capture.current(context.Background(), writer, "a")
+	ok, _, err := capture.current(context.Background(), writer, "a", "", "")
 	require.False(t, ok)
 	require.ErrorIs(t, err, kaname.ErrAuthorityClassificationChanged)
 	require.Equal(t, []string{"assignment-a", "assignment-b"}, raw.keys)
@@ -148,8 +155,36 @@ func TestResourceInstallationDoesNotStopAtFirstEligibleCapturedSource(t *testing
 func TestResourceInstallationBudgetStopsBeforeAnotherWitnessSQL(t *testing.T) {
 	capture, writer, raw := resourceInstallationFixture(t)
 	require.NoError(t, capture.budget.Charge(100000-40, 0))
-	ok, err := capture.current(context.Background(), writer, "a")
+	ok, _, err := capture.current(context.Background(), writer, "a", "", "")
 	require.False(t, ok)
 	require.ErrorIs(t, err, kaname.ErrSourceReadLimit)
 	require.Empty(t, raw.keys, "остаток меньше максимального witness sentinel: нового SQL нет")
+}
+
+func TestResourceInstallationScopeMustBelongToTheEligibleAssignment(t *testing.T) {
+	ctx := context.Background()
+	capture, writer, raw := resourceInstallationFixture(t)
+	capture.sources["a"] = append(capture.sources["a"], resourceInstallationWitness{assignment: "assignment-b", binding: "binding-b", state: "version-1"})
+	raw.records["assignment-b"] = resourceInstallationRow{
+		binding: "binding-b", state: "version-1", project: "project", resourceType: "vpc.network",
+	}
+
+	allowed, scoped, err := capture.current(ctx, writer, "a", "project", "vpc.network")
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.False(t, scoped, "an ineligible scoped row cannot borrow an active unscoped writer")
+
+	scopedRow := raw.records["assignment-b"]
+	scopedRow.eligible = true
+	raw.records["assignment-b"] = scopedRow
+	allowed, scoped, err = capture.current(ctx, writer, "a", "project", "vpc.network")
+	require.NoError(t, err)
+	require.True(t, allowed && scoped)
+
+	for _, selectors := range [][2]string{{"sibling", "vpc.network"}, {"project", "vpc.other"}} {
+		allowed, scoped, err = capture.current(ctx, writer, "a", selectors[0], selectors[1])
+		require.NoError(t, err)
+		require.True(t, allowed)
+		require.False(t, scoped)
+	}
 }

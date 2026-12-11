@@ -287,6 +287,14 @@ data:
         - {{ . | quote }}
         {{- end }}
       {{- end }}
+      {{- with $authn.ioriProjectGrants }}
+      iori-project-grants:
+        {{- range . }}
+        - {{ . | quote }}
+        {{- end }}
+      {{- else }}
+      iori-project-grants: []
+      {{- end }}
       {{- with $authn.clientIssuers }}
       # ДОВЕРЕННЫЕ ЦЕНТРЫ ПОИМЁННО (kaname#988): `<имя>=<путь к PEM центра>`.
       # Личность, привязанная к центру, признаётся только по листу, чья

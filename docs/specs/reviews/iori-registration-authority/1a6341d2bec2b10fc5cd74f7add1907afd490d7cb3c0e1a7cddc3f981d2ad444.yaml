@@ -1,0 +1,17 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/iori-registration-authority.md
+  sha256: 1a6341d2bec2b10fc5cd74f7add1907afd490d7cb3c0e1a7cddc3f981d2ad444
+  base_commit: 18b54573f502e3113e66bc8eeff80b31f131bc2d
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: dockerfile_fallback_review
+review_scope: Independent static review of the exact registration contract, direct mTLS profiles and atomic migration rollback criteria.
+evidence:
+  technical_review: completed
+  production_approval: pending
+  published: false

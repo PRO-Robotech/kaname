@@ -225,6 +225,11 @@ type WriterIface interface {
 	// правка удаление (kaname#1006).
 	RulesForRegrain(ctx context.Context, roleID domain.RoleID) (rules domain.Rules, policy domain.RulePolicy, live bool, err error)
 
+	// RoleVerbsMatch и RuleRefsMatch сравнивают полный набор строк проекции
+	// с ожидаемым после RulesForRegrain в той же транзакции досева.
+	RoleVerbsMatch(ctx context.Context, roleID domain.RoleID, pairs []domain.RoleVerb) (bool, error)
+	RuleRefsMatch(ctx context.Context, roleID domain.RoleID, refs []domain.RoleRuleRef) (bool, error)
+
 	// ReplaceRoleVerbs syncs kaname.role_verb — проекцию «роль → тип объекта ×
 	// глагол», которой отвечает форма E.
 	//

@@ -129,7 +129,7 @@ func (r *ResourceDecisionRunner) stageChildParentClose(ctx context.Context, tx p
 	}
 	classified.sourceWrite = true
 	authorization := &resourceRegistrationStage{source: source, footprint: classified}
-	authorization.installation, err = captureResourceInstallation(ctx, tx, lifetime, module, classified.registration, budget)
+	authorization.installation, err = captureResourceInstallation(ctx, tx, lifetime, module, classified.registration, budget, nil)
 	if err != nil {
 		return nil, err
 	}

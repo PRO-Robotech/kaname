@@ -89,6 +89,28 @@ func reseedProjectionSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.P
 	return snapshot
 }
 
+// Каждая роль должна дойти до замены проекции, чтобы отказ оператора проверил
+// структурную ошибку всего обхода, включая роли с пустым ожидаемым набором.
+func stageReseedProjectionDrift(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table string) {
+	t.Helper()
+	const eligible = ` FROM kaname.roles WHERE is_system AND live
+		AND jsonb_typeof(rules) = 'array' AND jsonb_array_length(rules) > 0`
+	var statement string
+	switch table {
+	case "role_verb":
+		statement = `INSERT INTO kaname.role_verb (role_id, object_type, verb)
+			SELECT id, 'iam.role', 'reseed_probe_stale'` + eligible
+	case "role_rule_ref":
+		seedProbeCatalogResourceNotInCompiledSet(t, ctx, pool, "iam", "reseedprobestale")
+		statement = `INSERT INTO kaname.role_rule_ref (role_id, module, resource, verb)
+			SELECT id, 'iam', 'reseedprobestale', NULL` + eligible
+	default:
+		t.Fatalf("unknown reseed projection %q", table)
+	}
+	_, err := pool.Exec(ctx, statement)
+	require.NoError(t, err)
+}
+
 // Это регрессия настоящего нативного отказа SIGTERM из kaname#1038:
 // завершение с нулём готовых ролей становилось Structural/exit1, тогда как завершение
 // после нескольких фиксаций становилось exit0. Ни один прерванный обход не полон.
@@ -167,9 +189,9 @@ func TestReseedShutdownDoesNotHideLiveStructuralFailure(t *testing.T) {
 			positive := lane.run(ctx, repo, pool)
 			require.NoError(t, positive.err)
 			require.Greater(t, positive.examined, 1)
+			stageReseedProjectionDrift(t, ctx, pool, lane.table)
 			before := reseedProjectionSnapshot(t, ctx, pool, lane.table)
-			// Закрытый сбой БД, без посева C/I/GD или переписывания полномочий. Триггер оператора
-			// отклоняет даже пустой DELETE, поэтому каждая попытка роли действительно отказывает.
+			// Триггер отклоняет первую операцию замены проекции каждой роли.
 			_, err := pool.Exec(ctx, fmt.Sprintf(`CREATE FUNCTION kaname.probe_reseed_shutdown_refusal() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN RAISE EXCEPTION 'independent reseed shutdown negative control'; END $$;
     CREATE TRIGGER probe_reseed_shutdown_refusal BEFORE DELETE ON kaname.%s

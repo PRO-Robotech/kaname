@@ -299,6 +299,14 @@ func (w *rlRoleWtr) ReplaceRuleRefs(context.Context, domain.RoleID, []domain.Rol
 	return nil
 }
 
+func (w *rlRoleWtr) RoleVerbsMatch(context.Context, domain.RoleID, []domain.RoleVerb) (bool, error) {
+	return false, errors.New("дублёр не читает проекцию глаголов")
+}
+
+func (w *rlRoleWtr) RuleRefsMatch(context.Context, domain.RoleID, []domain.RoleRuleRef) (bool, error) {
+	return false, errors.New("дублёр не читает проекцию сегментов")
+}
+
 // ── fake ops repo (no-op; the worker runs via operations.Run + Wait) ─────────────
 
 type rlFakeOps struct{}

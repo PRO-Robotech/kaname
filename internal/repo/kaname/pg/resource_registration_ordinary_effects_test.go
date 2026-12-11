@@ -70,7 +70,6 @@ func TestOrdinaryRegistrationDeduplicatesOnlyCoveredRolelessClusterHolder(t *tes
 	at := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
 	until := at.Add(time.Hour)
 	later := until.Add(time.Second)
-	census := &ordinaryRegistrationEffectCensus{at: at}
 	holder := initialRegistrationRelationGrant{
 		source: granteffect.Direct{
 			ObjectType: "cluster", ObjectID: domain.ClusterSingletonID, Relation: "system_admin",
@@ -81,7 +80,7 @@ func TestOrdinaryRegistrationDeduplicatesOnlyCoveredRolelessClusterHolder(t *tes
 		emitted: true,
 	}
 	inherited := map[domain.MembershipTuple]*time.Time{initialRelationTuple(holder.source): &until}
-	require.True(t, census.canonicalClusterEffectCovers(holder, inherited))
+	require.True(t, canonicalClusterEffectCovers(holder, inherited, at))
 	for _, tc := range []struct {
 		name string
 		edit func(*initialRegistrationRelationGrant)
@@ -99,7 +98,7 @@ func TestOrdinaryRegistrationDeduplicatesOnlyCoveredRolelessClusterHolder(t *tes
 		t.Run(tc.name, func(t *testing.T) {
 			twin := holder
 			tc.edit(&twin)
-			require.False(t, census.canonicalClusterEffectCovers(twin, inherited))
+			require.False(t, canonicalClusterEffectCovers(twin, inherited, at))
 		})
 	}
 }

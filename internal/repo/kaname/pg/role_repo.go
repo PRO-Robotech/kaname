@@ -961,12 +961,42 @@ func (w *roleWriter) Delete(ctx context.Context, id domain.RoleID) error {
 	return iamerr.Wrapf(iamerr.ErrNotFound, "Role %s not found", id)
 }
 
-// ReplaceRuleSelectors syncs role_rule_selectors with the role's UNIFIED
-// materializing rules (flat explicit RBAC model): ARM_ANCHOR(all) +
-// ARM_NAMES + ARM_LABELS + ARM_ACCESS_LABELS. DELETE-all-then-INSERT keyed by role_id inside the caller
-// tx, so a removed/edited rule drops/replaces its selector atomically with the rules
-// change (ban #10). A rule whose dotted-types are empty (wildcard `*.*` system form,
-// served by the cluster super-admin short-circuit) is NOT persisted — it materializes nothing.
+func (w *roleWriter) RoleVerbsMatch(ctx context.Context, roleID domain.RoleID, pairs []domain.RoleVerb) (bool, error) {
+	return roleProjectionMatches(ctx, w.tx, roleID,
+		`SELECT object_type, verb FROM ONLY kaname.role_verb WHERE role_id = $1`, pairs)
+}
+
+func (w *roleWriter) RuleRefsMatch(ctx context.Context, roleID domain.RoleID, refs []domain.RoleRuleRef) (bool, error) {
+	// В домене якорь задаётся пустым глаголом, в таблице — NULL.
+	return roleProjectionMatches(ctx, w.tx, roleID,
+		`SELECT module, resource, COALESCE(verb, '') FROM ONLY kaname.role_rule_ref WHERE role_id = $1`, refs)
+}
+
+func roleProjectionMatches[Row comparable](ctx context.Context, tx pgx.Tx, roleID domain.RoleID, query string, desired []Row) (bool, error) {
+	rows, err := tx.Query(ctx, query, string(roleID))
+	if err != nil {
+		return false, mapErr(err, "", string(roleID))
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Row])
+	if err != nil {
+		return false, mapErr(err, "", string(roleID))
+	}
+	if len(stored) != len(desired) {
+		return false, nil
+	}
+	remaining := make(map[Row]struct{}, len(desired))
+	for _, row := range desired {
+		remaining[row] = struct{}{}
+	}
+	for _, row := range stored {
+		if _, expected := remaining[row]; !expected {
+			return false, nil
+		}
+		delete(remaining, row)
+	}
+	return len(remaining) == 0, nil
+}
+
 // ReplaceRoleVerbs заменяет проекцию «роль → тип объекта × глагол».
 //
 // ПОЛНАЯ ЗАМЕНА, а не досыпка: проекция есть СОСТОЯНИЕ роли, и глагол, снятый из
@@ -1159,6 +1189,11 @@ func splitRuleRefHint(hint string) (resource, verb string) {
 }
 
 // ReplaceRuleSelectors заменяет проекцию селекторов правила роли ПОЛНОСТЬЮ.
+//
+// Материализующие правила используют формы ARM_ANCHOR, ARM_NAMES, ARM_LABELS
+// и ARM_ACCESS_LABELS. Удаление и вставка по role_id в транзакции вызывающего
+// атомарны с правкой правил. Системная подстановка `*.*` без конкретных типов
+// обслуживается проверкой администратора кластера без строки селектора.
 //
 // # Замки на строки каталога берутся ПЕРВЫМИ (задача продукта kacho#1996)
 //

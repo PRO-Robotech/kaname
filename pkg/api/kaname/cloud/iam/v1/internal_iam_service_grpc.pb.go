@@ -25,6 +25,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	InternalIAMService_LookupSubject_FullMethodName            = "/kaname.cloud.iam.v1.InternalIAMService/LookupSubject"
 	InternalIAMService_Check_FullMethodName                    = "/kaname.cloud.iam.v1.InternalIAMService/Check"
+	InternalIAMService_CheckRegistration_FullMethodName        = "/kaname.cloud.iam.v1.InternalIAMService/CheckRegistration"
 	InternalIAMService_ForceLogout_FullMethodName              = "/kaname.cloud.iam.v1.InternalIAMService/ForceLogout"
 	InternalIAMService_PollSubjectChanges_FullMethodName       = "/kaname.cloud.iam.v1.InternalIAMService/PollSubjectChanges"
 	InternalIAMService_RegisterResource_FullMethodName         = "/kaname.cloud.iam.v1.InternalIAMService/RegisterResource"
@@ -64,6 +65,9 @@ type InternalIAMServiceClient interface {
 	//
 	// REST exposed ONLY on the cluster-internal listener.
 	Check(ctx context.Context, in *CheckRequest, opts ...grpc.CallOption) (*CheckResponse, error)
+	// CheckRegistration reads an exact registration on the primary for a direct
+	// mTLS peer with a read grant on the Project. It has no HTTP binding.
+	CheckRegistration(ctx context.Context, in *CheckRegistrationRequest, opts ...grpc.CallOption) (*CheckRegistrationResponse, error)
 	// admin force-logout of a user. Records a USER-LEVEL revoke-all cutoff in the
 	// `user_token_revocations` table and the durable `audit_outbox` row for it in
 	// ONE transaction, then ends the subject's login sessions at the identity
@@ -277,6 +281,16 @@ func (c *internalIAMServiceClient) Check(ctx context.Context, in *CheckRequest, 
 	return out, nil
 }
 
+func (c *internalIAMServiceClient) CheckRegistration(ctx context.Context, in *CheckRegistrationRequest, opts ...grpc.CallOption) (*CheckRegistrationResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CheckRegistrationResponse)
+	err := c.cc.Invoke(ctx, InternalIAMService_CheckRegistration_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *internalIAMServiceClient) ForceLogout(ctx context.Context, in *ForceLogoutRequest, opts ...grpc.CallOption) (*operation.Operation, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(operation.Operation)
@@ -386,6 +400,9 @@ type InternalIAMServiceServer interface {
 	//
 	// REST exposed ONLY on the cluster-internal listener.
 	Check(context.Context, *CheckRequest) (*CheckResponse, error)
+	// CheckRegistration reads an exact registration on the primary for a direct
+	// mTLS peer with a read grant on the Project. It has no HTTP binding.
+	CheckRegistration(context.Context, *CheckRegistrationRequest) (*CheckRegistrationResponse, error)
 	// admin force-logout of a user. Records a USER-LEVEL revoke-all cutoff in the
 	// `user_token_revocations` table and the durable `audit_outbox` row for it in
 	// ONE transaction, then ends the subject's login sessions at the identity
@@ -585,6 +602,9 @@ func (UnimplementedInternalIAMServiceServer) LookupSubject(context.Context, *Loo
 func (UnimplementedInternalIAMServiceServer) Check(context.Context, *CheckRequest) (*CheckResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Check not implemented")
 }
+func (UnimplementedInternalIAMServiceServer) CheckRegistration(context.Context, *CheckRegistrationRequest) (*CheckRegistrationResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CheckRegistration not implemented")
+}
 func (UnimplementedInternalIAMServiceServer) ForceLogout(context.Context, *ForceLogoutRequest) (*operation.Operation, error) {
 	return nil, status.Error(codes.Unimplemented, "method ForceLogout not implemented")
 }
@@ -662,6 +682,24 @@ func _InternalIAMService_Check_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(InternalIAMServiceServer).Check(ctx, req.(*CheckRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalIAMService_CheckRegistration_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CheckRegistrationRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalIAMServiceServer).CheckRegistration(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalIAMService_CheckRegistration_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalIAMServiceServer).CheckRegistration(ctx, req.(*CheckRegistrationRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -824,6 +862,10 @@ var InternalIAMService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Check",
 			Handler:    _InternalIAMService_Check_Handler,
+		},
+		{
+			MethodName: "CheckRegistration",
+			Handler:    _InternalIAMService_CheckRegistration_Handler,
 		},
 		{
 			MethodName: "ForceLogout",

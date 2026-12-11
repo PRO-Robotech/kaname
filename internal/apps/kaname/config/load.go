@@ -142,6 +142,7 @@ func load(path string) (Config, *viper.Viper, error) {
 		"authn.trusted-forwarder-sans": "KANAME_AUTHN__TRUSTED_FORWARDER_SANS",
 		"authn.trust-domain":           "KANAME_AUTHN__TRUST_DOMAIN",
 		"authn.module-identities":      "KANAME_AUTHN__MODULE_IDENTITIES",
+		"authn.iori-project-grants":    "KANAME_AUTHN__IORI_PROJECT_GRANTS",
 		"authn.client-issuers":         "KANAME_AUTHN__CLIENT_ISSUERS",
 		"authn.trust-any-forwarder":    "KANAME_AUTHN__TRUST_ANY_FORWARDER",
 		registryServiceSetting:         registryServiceEnv,
@@ -246,6 +247,13 @@ func load(path string) (Config, *viper.Viper, error) {
 	}
 	if err := v.Unmarshal(&cfg, decoderOpts); err != nil {
 		return Config{}, nil, fmt.Errorf("unmarshal config: %w", err)
+	}
+	if v.IsSet("registration-account-writers") {
+		var writers RegistrationAccountWritersConfig
+		if err := v.UnmarshalKey("registration-account-writers", &writers, strictRegistrationWriterConfig); err != nil {
+			return Config{}, nil, fmt.Errorf("registration-account-writers: %w", err)
+		}
+		cfg.RegistrationAccountWriters = &writers
 	}
 
 	// Наличие принадлежит входу оператора, а не декодированным нулевым значениям/умолчаниям.
