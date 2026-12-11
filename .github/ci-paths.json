@@ -559,7 +559,7 @@
   },
   {
    "id": "catalogparity",
-   "why": "каталог прав — копия сходится с копией края (нужно дерево платформы)",
+   "why": "каталог прав — сверка копий и опыт хука отправки (нужно дерево платформы)",
    "jobs": [
     "ci.yml:catalogparity"
    ],
@@ -568,6 +568,11 @@
     "**/go.mod",
     "**/go.sum",
     "**/permission_catalog.json",
+    "**/manifest.yaml",
+    "scripts/hooks/**",
+    ".github/scripts/classify-canon-outcome.sh",
+    ".github/scripts/go-test-verdict.py",
+    "tools/module-manifest-check.sh",
     "Makefile"
    ],
    "local": [
