@@ -1442,71 +1442,15 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		})
 	}
 
-	// Anti-anonymous guard перед мутирующими RPC: минимальная защита от
-	// анонимного создания Account/Project/AccessBinding/Group/SA/Role
-	// в дополнение к вопросу о доступе через AuthorizeService.
-	//
-	// Порядок: измеритель задержки (оборачивает всё) → recovery → личность вызывающего
-	// (publicIdentityUnary: сертификат, переданная личность от разрешённого
-	// отправителя, затем предъявленное удостоверение) → пер-RPC политика
-	// вызывающего → анти-аноним.
-	publicUnary := append([]grpc.UnaryServerInterceptor{
-		// Измеритель задержки первым — он оборачивает цепочку целиком, поэтому
-		// длительность и код накрывают ВЕСЬ вызов, включая вопрос о доступе.
-		// Стоя внутри решения о доступе, он оставил бы неизмеренным каждый отказ
-		// по правам — то есть исход, ради которого метрику и смотрят.
-		latency.UnaryServerInterceptor(grpcsrv.ListenerPublic),
-		// Перехват паники непосредственно внутри метрик: паника любого следующего
-		// перехватчика или обработчика превращается в записанный codes.Internal для ОДНОГО
-		// запроса вместо падения всего процесса PDP (метрики всё равно
-		// учитывают код Internal, поскольку восстановление находится внутри них).
-		grpcsrv.UnaryPanicRecovery(logger),
-		// Внешний среди перехватчиков прав, чтобы видеть отказ
-		// ЛЮБОГО из них и обработчика: добавляет машиночитаемую причину,
-		// по которой действует клиент. Особенно нужен там, где IAM сам решает права
-		// по данным (строки, отфильтрованные областью): край не делает проверки
-		// для каждого RPC, поэтому больше ничто на пути не называет действие, и отказ
-		// по области прежде побайтово совпадал с промахом каталога. См. deny_details.go.
-		authzguard.DenyDetailUnary(permRegistry),
-	}, publicIdentityUnary(cfg, presentedReader)...)
-	publicUnary = append(publicUnary,
-		publicCallerPolicy.Unary(),
-		addressGate.Unary(),
-		authzguard.AntiAnonymousUnary(logger),
-	)
-	if publicationPin != nil {
-		publicUnary = append(publicUnary, publicationPin)
+	publicUnaryLinks, publicStreamLinks, err := publicListenerChain(cfg, logger, latency, permRegistry,
+		presentedReader, publicCallerPolicy, addressGate, publicObjectDoor, publicationPin)
+	if err != nil {
+		return startupFailureAt(err)
 	}
-	publicUnary = append(publicUnary,
-		// Дверь — ПОСЛЕДНЕЙ: субъект к этому месту уже назван и уже отсечён,
-		// если он аноним, поэтому вопрос к модели задаётся только о том, кого
-		// есть о чём спрашивать. Обратный порядок тратил бы обращение к модели
-		// на запрос, который всё равно отвергнут.
-		publicObjectDoor.Unary(),
-	)
-	publicStream := append([]grpc.StreamServerInterceptor{
-		// Срок жизни подписки — своя серия и своя сетка корзин: это другая
-		// величина, и общая с задержкой вызова не разрешала бы ни ту, ни другую.
-		latency.StreamServerInterceptor(grpcsrv.ListenerPublic),
-		grpcsrv.StreamPanicRecovery(logger),
-	}, publicIdentityStream(cfg, presentedReader)...)
-	publicStream = append(publicStream,
-		publicCallerPolicy.Stream(),
-		addressGate.Stream(),
-		authzguard.AntiAnonymousStream(logger),
-		// Та же дверь на второй полосе. Стримовых RPC у iam сегодня НОЛЬ
-		// (`git grep -c 'returns (stream' -- proto/kaname/cloud/iam/v1` → 0),
-		// поэтому провязка ничего не решает СЕЙЧАС и стоит здесь ради того,
-		// чтобы решать, когда предмет появится: полоса без двери при полосе с
-		// дверью — это различие, которого никто не принимал, и обнаружилось бы
-		// оно первым же стримовым RPC. Соседняя политика провязана на обе полосы
-		// по той же причине.
-		publicObjectDoor.Stream(),
-	)
 	grpcSrv := grpcsrv.NewServer(
 		publicServerCreds,
-		grpc.ChainUnaryInterceptor(publicUnary...),
-		grpc.ChainStreamInterceptor(publicStream...),
+		grpc.ChainUnaryInterceptor(publicUnaryLinks...),
+		grpc.ChainStreamInterceptor(publicStreamLinks...),
 	)
 	// Внутренний слушатель (порт 9091) изолирован сетью, но НЕ пользуется доверием:
 	// аутентификация и права проверяются на КАЖДОМ внутреннем RPC (§«проверки личности и прав
@@ -2960,6 +2904,83 @@ func identityUnary(cfg config.Config) []grpc.UnaryServerInterceptor {
 
 func identityStream(cfg config.Config) []grpc.StreamServerInterceptor {
 	return grpcsrv.PrincipalExtractStream(cfg.AuthN.TrustDomain(), cfg.AuthN.TrustedForwarders())
+}
+
+// publicListenerChain собирает обе цепочки публичного слушателя. Пробы
+// используют тот же сборщик, меняя зависимости слушателя.
+func publicListenerChain(
+	cfg config.Config,
+	logger *slog.Logger,
+	latency *grpcsrv.ServerLatency,
+	permRegistry authzguard.DenyActionLookup,
+	presentedReader *presentedcred.Reader,
+	publicCallerPolicy *authzguard.PublicCallerPolicy,
+	addressGate *authzguard.AddressGate,
+	publicObjectDoor *authzguard.OwnDoor,
+	publicationPin grpc.UnaryServerInterceptor,
+) ([]grpc.UnaryServerInterceptor, []grpc.StreamServerInterceptor, error) {
+	publicIDFormLink, err := publicObjectDoor.FormUnary(publicIDForm{})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	publicUnary := append([]grpc.UnaryServerInterceptor{
+		// Измеритель задержки первым — он оборачивает цепочку целиком, поэтому
+		// длительность и код накрывают ВЕСЬ вызов, включая вопрос о доступе.
+		// Стоя внутри решения о доступе, он оставил бы неизмеренным каждый отказ
+		// по правам — то есть исход, ради которого метрику и смотрят.
+		latency.UnaryServerInterceptor(grpcsrv.ListenerPublic),
+		// Перехват паники непосредственно внутри метрик: паника любого следующего
+		// перехватчика или обработчика превращается в записанный codes.Internal для ОДНОГО
+		// запроса вместо падения всего процесса PDP (метрики всё равно
+		// учитывают код Internal, поскольку восстановление находится внутри них).
+		grpcsrv.UnaryPanicRecovery(logger),
+		// Внешний среди перехватчиков прав, чтобы видеть отказ
+		// ЛЮБОГО из них и обработчика: добавляет машиночитаемую причину,
+		// по которой действует клиент. Особенно нужен там, где IAM сам решает права
+		// по данным (строки, отфильтрованные областью): край не делает проверки
+		// для каждого RPC, поэтому больше ничто на пути не называет действие, и отказ
+		// по области прежде побайтово совпадал с промахом каталога. См. deny_details.go.
+		authzguard.DenyDetailUnary(permRegistry),
+	}, publicIdentityUnary(cfg, presentedReader)...)
+	publicUnary = append(publicUnary,
+		publicCallerPolicy.Unary(),
+		addressGate.Unary(),
+		authzguard.AntiAnonymousUnary(logger),
+	)
+	if publicationPin != nil {
+		publicUnary = append(publicUnary, publicationPin)
+	}
+	publicUnary = append(publicUnary,
+		// Проверка формы идёт после установления личности и закрепления
+		// публикации. При неверной форме вопрос модели не требуется.
+		publicIDFormLink,
+		// Дверь — ПОСЛЕДНЕЙ: субъект к этому месту уже назван и уже отсечён,
+		// если он аноним, поэтому вопрос к модели задаётся только о том, кого
+		// есть о чём спрашивать. Обратный порядок тратил бы обращение к модели
+		// на запрос, который всё равно отвергнут.
+		publicObjectDoor.Unary(),
+	)
+	publicStream := append([]grpc.StreamServerInterceptor{
+		// Срок жизни подписки — своя серия и своя сетка корзин: это другая
+		// величина, и общая с задержкой вызова не разрешала бы ни ту, ни другую.
+		latency.StreamServerInterceptor(grpcsrv.ListenerPublic),
+		grpcsrv.StreamPanicRecovery(logger),
+	}, publicIdentityStream(cfg, presentedReader)...)
+	publicStream = append(publicStream,
+		publicCallerPolicy.Stream(),
+		addressGate.Stream(),
+		authzguard.AntiAnonymousStream(logger),
+		// Та же дверь на второй полосе. Стримовых RPC у iam сегодня НОЛЬ
+		// (`git grep -c 'returns (stream' -- proto/kaname/cloud/iam/v1` → 0),
+		// поэтому провязка ничего не решает СЕЙЧАС и стоит здесь ради того,
+		// чтобы решать, когда предмет появится: полоса без двери при полосе с
+		// дверью — это различие, которого никто не принимал, и обнаружилось бы
+		// оно первым же стримовым RPC. Соседняя политика провязана на обе полосы
+		// по той же причине.
+		publicObjectDoor.Stream(),
+	)
+	return publicUnary, publicStream, nil
 }
 
 // publicIdentityUnary / publicIdentityStream — цепочка личности ПУБЛИЧНОГО
