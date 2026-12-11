@@ -2,10 +2,10 @@ module github.com/PRO-Robotech/kaname
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
-	github.com/PRO-Robotech/corelib v1.16.1
+	github.com/PRO-Robotech/corelib v1.16.2-0.20261211024627-95f7fc092a2c
 	github.com/fxamacker/cbor/v2 v2.9.0
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
