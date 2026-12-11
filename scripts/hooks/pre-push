@@ -26,6 +26,8 @@
 # до отправки во внешнем кластере: сборка · vet · vet под тегом
 # integration · gofmt · пробы `-short` без детектора гонок · audit-list-filter ·
 # закреплённый golangci-lint по затронутым пакетам.
+# Хук сверяет каталог прав и канон модели при наличии клона Kacho, если
+# тронутые пути выбирают catalogparity или authzartifacts (kaname#822).
 # Форма у них ТА ЖЕ, что в конвейере, и там, где рецепт уже объявляет цель,
 # зовётся цель, а не инструмент напрямую.
 #
@@ -130,6 +132,7 @@ set -uo pipefail
 # и печатается он тем же числом: ноль исполненного обязан выглядеть как ноль
 # исполненного, а не как отсутствие строки.
 executed=0
+edge_note="НЕ ВЫПОЛНИЛОСЬ — сверка с краем не запущена"
 
 not_run_notice() {
     {
@@ -138,7 +141,8 @@ not_run_notice() {
         echo "ЗДЕСЬ НЕ ГОНЯЛОСЬ (и потому «хук зелен» не значит «конвейер зелен»):"
         echo "  детектор гонок (-race) — на агрегате конвейером ·"
         echo "  интеграция на контейнерах · самостоятельный клон · buf breaking против ствола ·"
-        echo "  каталог прав и канон модели (нужен чекаут дерева платформы) · govulncheck · gosec ·"
+        [ -z "$edge_note" ] || echo "  сверка с краем: $edge_note"
+        echo "  govulncheck · gosec ·"
         echo "  вердикт ствола"
     } >&2
 }
@@ -413,6 +417,16 @@ group_probes() {
 
 group_listfilter() { need make || return "$UNMET_RC"; make audit-list-filter; }
 
+EDGE="$ROOT/scripts/hooks/prepush-edge.sh"
+group_edge() {
+    local rc=0
+    bash "$EDGE" --axis-file "$AXIS_FILE" "$edge_clone" || rc=$?
+    if [ "$rc" -eq "$UNMET_RC" ]; then
+        declare_unmet "сверка с краем: клон $edge_clone не дал операнда либо сверка не исполнялась (строки выше)"
+    fi
+    return "$rc"
+}
+
 # Каждая отдельная голова проверяется в своей копии ЗАКОММИЧЕННОГО дерева. Общий
 # clone заимствует только immutable объекты; checkout, config и cache отдельны.
 # Копия не регистрирует worktree в пользовательском репозитории.
@@ -653,6 +667,25 @@ if [ -n "$enclosing" ]; then
         "  Назовите TMPDIR вне всякого репозитория и повторите отправку."
 fi
 
+if [ ! -f "$EDGE" ]; then
+    edge_note="НЕ ВЫПОЛНИЛОСЬ — нет $EDGE"
+elif ! edge_clone="$(bash "$EDGE" --locate 2>&1)"; then
+    edge_note="НЕ ВЫПОЛНИЛОСЬ — $edge_clone"
+else
+    edge_select="$(python3 -B "$ROOT/scripts/hooks/prepush-edge-select.py" "${1:-origin}" <<< "$push_input" 2>&1)"
+    case "$?" in
+        0)
+            printf '%s\n' "$edge_select" >&2
+            groups+=("сверка с краем|каталог прав и канон модели|group_edge")
+            ;;
+        4)
+            printf '%s\n' "$edge_select" >&2
+            edge_note="не выбрана — тронутые пути не выбирают catalogparity или authzartifacts"
+            ;;
+        *) finish 2 "pre-push: НЕ ВЫПОЛНИЛОСЬ — сверка с краем не выбрана." "$edge_select" ;;
+    esac
+fi
+
 for entry in "${groups[@]}"; do
     IFS='|' read -r gname gdesc gfunc <<< "$entry"
     declared=$((declared + 1))
@@ -668,6 +701,12 @@ for entry in "${groups[@]}"; do
 
     verdict="$("$CLASSIFY" --rc "$rc" --unmet "$UNMET_FILE" 2>"$scratch/cerr.$declared")"
     crc=$?
+    if [ "$gfunc" = group_edge ]; then
+        edge_note="НЕ ВЫПОЛНИЛОСЬ — см. исход группы"
+        if [ "$crc" -eq 0 ] && { [ "$verdict" = green ] || [ "$verdict" = red ]; }; then
+            edge_note=""
+        fi
+    fi
 
     while IFS= read -r axis_line; do
         [ -n "$axis_line" ] || continue
@@ -720,6 +759,7 @@ executed=$((green + red))
     echo "категория не установлена: $undecided  (дефект хука, не исход группы)"
     echo "осей не спрошено    : ${#axes_names[@]}  (внутри ИСПОЛНЕННЫХ групп; из вердикта не вычитается)"
     echo "память              : $memory_cap · параллелизм Go $GO_PARALLEL"
+    [ -z "$edge_note" ] || echo "сверка с краем      : $edge_note"
     [ "${#red_names[@]}" -eq 0 ] || echo "красные             : ${red_names[*]}"
     [ "${#unmet_names[@]}" -eq 0 ] || echo "без условия         : ${unmet_names[*]}"
     [ "${#undecided_names[@]}" -eq 0 ] || echo "без категории       : ${undecided_names[*]}"
