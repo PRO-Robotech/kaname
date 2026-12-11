@@ -34,13 +34,13 @@ func ParseIORIProjectGrants(roster Roster, entries []string) (IORIProjectGrants,
 		peer, scope, found := strings.Cut(entry, "=")
 		project, account, scoped := strings.Cut(scope, "/")
 		if !found || !scoped || !ids.IsValid(project, "prj") || !ids.IsValid(account, "acc") {
-			return IORIProjectGrants{}, fmt.Errorf("Iori project grant %q must be namespace/service-account=project/account", entry)
+			return IORIProjectGrants{}, fmt.Errorf("project grant %q for Iori must be namespace/service-account=project/account", entry)
 		}
 		if _, ok := dedicated[peer]; !ok {
-			return IORIProjectGrants{}, fmt.Errorf("Iori project grant names undeclared reader %q", peer)
+			return IORIProjectGrants{}, fmt.Errorf("project grant for Iori names undeclared reader %q", peer)
 		}
 		if previous, ok := projectOwners[project]; ok && previous != account {
-			return IORIProjectGrants{}, fmt.Errorf("Iori project %q has conflicting accounts", project)
+			return IORIProjectGrants{}, fmt.Errorf("project %q has conflicting accounts for Iori", project)
 		}
 		projectOwners[project] = account
 		scopes := grants.accounts[peer]
@@ -49,13 +49,13 @@ func ParseIORIProjectGrants(roster Roster, entries []string) (IORIProjectGrants,
 			grants.accounts[peer] = scopes
 		}
 		if _, ok := scopes[project]; ok {
-			return IORIProjectGrants{}, fmt.Errorf("Iori reader %q declares project %q twice", peer, project)
+			return IORIProjectGrants{}, fmt.Errorf("reader %q for Iori declares project %q twice", peer, project)
 		}
 		scopes[project] = account
 	}
 	for peer := range dedicated {
 		if len(grants.accounts[peer]) == 0 {
-			return IORIProjectGrants{}, fmt.Errorf("Iori reader %q has no project grants", peer)
+			return IORIProjectGrants{}, fmt.Errorf("reader %q for Iori has no project grants", peer)
 		}
 	}
 	return grants, nil

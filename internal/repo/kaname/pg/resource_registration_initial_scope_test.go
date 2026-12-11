@@ -90,14 +90,20 @@ func TestScopedRegistrationRequiresVirginSignedInsertion(t *testing.T) {
 }
 
 func TestScopedRegistrationRequiresHeldProjectAdminOfAccountOwner(t *testing.T) {
-	point := &registrationInitialPoint{account: "acc123", project: "prj123"}
-	owner := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr123"}
+	const (
+		accountID = "acc00000000000000001"
+		projectID = "prj00000000000000001"
+		ownerID   = "usr00000000000000001"
+		otherUser = "usr00000000000000002"
+	)
+	point := &registrationInitialPoint{account: accountID, project: projectID}
+	owner := domain.Subject{Type: domain.SubjectTypeUser, ID: ownerID}
 	project := domain.ScopeAnchor{Type: "project", ID: point.project}
-	tuple := domain.MembershipTuple{Object: "project:prj123", Relation: "admin", User: "user:usr123"}
+	tuple := domain.MembershipTuple{Object: "project:" + projectID, Relation: "admin", User: "user:" + ownerID}
 	role := domain.Role{ID: domain.ClusterAdminRoleID, IsSystem: true, ClusterID: domain.ClusterSingletonID,
 		Lifecycle: domain.RoleLifecycle{State: domain.RoleLifecycleDeclared},
 		Rules:     domain.Rules{{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}}}
-	binding := domain.AccessBinding{ID: "acb123", RoleID: role.ID, SubjectType: owner.Type, SubjectID: owner.ID,
+	binding := domain.AccessBinding{ID: "acb00000000000000001", RoleID: role.ID, SubjectType: owner.Type, SubjectID: owner.ID,
 		Scope: domain.ScopeProject, ResourceType: "project", ResourceID: point.project,
 		Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true}, Subjects: []domain.Subject{owner}}
 	for _, tc := range []struct {
@@ -107,20 +113,21 @@ func TestScopedRegistrationRequiresHeldProjectAdminOfAccountOwner(t *testing.T) 
 	}{
 		{name: "held bootstrap grant", allow: true},
 		{name: "unfolded grant", change: func(c *initialRegistrationCapture) { c.ancestors = nil }},
-		{name: "different project", change: func(c *initialRegistrationCapture) { c.ledgerHolders[0].binding.ResourceID = "prj456" }},
-		{name: "different owner", change: func(c *initialRegistrationCapture) { c.ledgerHolders[0].recipient.ID = "usr456" }},
+		{name: "different project", change: func(c *initialRegistrationCapture) { c.ledgerHolders[0].binding.ResourceID = "prj00000000000000002" }},
+		{name: "different owner", change: func(c *initialRegistrationCapture) { c.ledgerHolders[0].recipient.ID = otherUser }},
 		{name: "pending", change: func(c *initialRegistrationCapture) {
 			c.ledgerHolders[0].binding.Status = domain.AccessBindingStatusPending
 		}},
-		{name: "authored grant", change: func(c *initialRegistrationCapture) { c.ledgerHolders[0].binding.GrantedByUserID = "usr456" }},
-		{name: "different role", change: func(c *initialRegistrationCapture) { c.ledgerHolders[0].role.ID = "rol456" }},
+		{name: "authored grant", change: func(c *initialRegistrationCapture) { c.ledgerHolders[0].binding.GrantedByUserID = otherUser }},
+		{name: "different role", change: func(c *initialRegistrationCapture) { c.ledgerHolders[0].role.ID = "rol00000000000000002" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &initialRegistrationCapture{
-				accountOwner: granteffect.Direct{SourceID: string(kaname.CanonicalAccountOwner) + ":acc123",
-					ObjectType: "account", ObjectID: "acc123", Relation: "owner", Recipient: owner},
+				accountOwner: granteffect.Direct{SourceID: string(kaname.CanonicalAccountOwner) + ":" + accountID,
+					ObjectType: "account", ObjectID: accountID, Relation: "owner", Recipient: owner},
 				ancestors: []initialRegistrationAncestorSources{{coordinate: project, facts: []resourceSourceRow{{
-					value: json.RawMessage(`{"object_type":"project","object_id":"prj123","relation":"admin","subject":"user:usr123","condition_name":"","condition_params":{}}`),
+					value: json.RawMessage(`{"object_type":"project","object_id":"` + projectID +
+						`","relation":"admin","subject":"user:` + ownerID + `","condition_name":"","condition_params":{}}`),
 				}}}},
 				ledgerHolders: []initialRegistrationLedgerHolder{{tuple: tuple, binding: binding, role: role, recipient: owner}},
 			}

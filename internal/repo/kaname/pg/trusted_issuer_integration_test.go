@@ -126,7 +126,7 @@ func TestTrustedIssuer_ResolvesDeclaredAudiencesFromFederatedClient(t *testing.T
 	}}
 	audiences := []string{"https://workload.example.test"}
 	credential := domain.ServiceAccountOAuthClient{
-		ID:                "soc_sssssssssssssssss",
+		ID:                "soc00000000000000001",
 		SvaID:             domain.ServiceAccountID(f.sva),
 		CreatedByUserID:   domain.UserID(f.user),
 		CredentialKind:    domain.CredentialKindFederated,

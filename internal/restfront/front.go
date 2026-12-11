@@ -86,17 +86,20 @@ func NewInternal(ctx context.Context, grpcAddr string, opts []grpc.DialOption, a
 	if err := registerInternalRESTServices(ctx, mux, grpcAddr, opts); err != nil {
 		return nil, err
 	}
+	// The gateway generates a POST fallback for methods without HTTP bindings.
+	// A later registration shadows that exact fallback on the internal mux.
+	if err := mux.HandlePath(http.MethodPost, iamv1.InternalIAMService_CheckRegistration_FullMethodName,
+		func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+			http.NotFound(w, r)
+		}); err != nil {
+		return nil, fmt.Errorf("внутренний REST-фронт, закрытие CheckRegistration: %w", err)
+	}
 	return admitted(mux, admit), nil
 }
 
 // admitted — мультиплексор за допуском предъявителя.
 func admitted(mux *runtime.ServeMux, admit Admission) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The unbound grpc-gateway pattern is generated even for a direct-only RPC.
-		if r.URL.Path == iamv1.InternalIAMService_CheckRegistration_FullMethodName {
-			http.NotFound(w, r)
-			return
-		}
 		if !admit(r.TLS) {
 			_, outbound := runtime.MarshalerForRequest(mux, r)
 			runtime.HTTPError(r.Context(), mux, outbound, w, r, status.Error(codes.PermissionDenied, "permission denied"))

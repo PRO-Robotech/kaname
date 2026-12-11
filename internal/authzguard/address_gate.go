@@ -89,7 +89,7 @@ const (
 	svcBootstrap   = "/kaname.cloud.iam.v1.InternalBootstrapTokenService/"
 )
 
-// internalAddressGateTable — таблицы Р4в с 17 строками круга и 14 вне круга.
+// internalAddressGateTable — таблицы Р4в с 17 строками круга и 15 вне круга.
 var internalAddressGateTable = map[string]InternalAddressGateRow{
 	// ── круг края (17) ──
 	svcRevocations + "Revoke": {GateAllowsSelfRevoke,
@@ -112,9 +112,11 @@ var internalAddressGateTable = map[string]InternalAddressGateRow{
 	svcIAM + "ForceLogout":              {GateRefuses, "принудительный выход другого человека — действие распорядителя"},
 	svcOperations + "ListIamOperations": {GateRefuses, "операции службы — чтение распорядителя"},
 
-	// ── вне круга (14) ──
+	// ── вне круга (15) ──
 	svcIAM + "Check": {GateOutsideCircle,
 		"вопрос о праве субъекта, названного в запросе: ответ судит допуск под дверью решения — неподтверждённому «нет»"},
+	internalCheckRegistrationMethod: {GateOutsideCircle,
+		"чтение точной регистрации по прямому mTLS: допуск определяют профиль iori-registration-read и грант на Project"},
 	svcIAM + "LookupSubject": {GateOutsideCircle,
 		"поиск субъекта: ответ — идентичность, а не право; право найденного судит дверь решения"},
 	svcHumanSess + "Resolve": {GateOutsideCircle,

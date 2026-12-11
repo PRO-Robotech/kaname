@@ -76,7 +76,7 @@ func (g *IORIReadGate) Check(ctx context.Context, subject, object, relation stri
 	return true, configured && account == accountID, nil
 }
 
-var errIORIScopeUnavailable = errors.New("Iori object scope reader unavailable")
+var errIORIScopeUnavailable = errors.New("iori object scope reader unavailable")
 
 var ioriIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$`)
 

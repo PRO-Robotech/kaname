@@ -94,7 +94,7 @@ func recordFreshIORIBootstrap(ctx context.Context, conn *pgx.Conn) error {
 		}
 	}
 	if !initial || pending {
-		return errors.New("Iori history bootstrap requires the unmigrated initial primary or its pending owner proof")
+		return errors.New("registration history bootstrap requires the unmigrated initial primary or its pending owner proof")
 	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `CREATE TABLE public.kaname_iori_history_bootstrap (

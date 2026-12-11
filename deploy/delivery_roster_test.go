@@ -100,6 +100,7 @@ var deliveryRoster = []string{
 	"image_coordinate_injection_test.go",
 	"image_coordinate_test.go",
 	"invite_mail_rate_limit_render_test.go",
+	"iori_project_grants_render_test.go",
 	"keyset_paths_named_by_profiles_test.go",
 	"mail_lane_names_every_letter_kind_injection_test.go",
 	"mail_lane_names_every_letter_kind_test.go",
