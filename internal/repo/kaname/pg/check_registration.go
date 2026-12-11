@@ -39,6 +39,9 @@ func (r *Repository) ReadRegistrationSnapshot(ctx context.Context, query kaname.
 }
 
 func readRegistrationSnapshot(ctx context.Context, tx pgx.Tx, query kaname.RegistrationRead) (kaname.RegistrationReadResult, error) {
+	if err := requireIORIHistory(ctx, tx); err != nil {
+		return kaname.RegistrationReadResult{}, err
+	}
 	model, observedAt, err := registrationPublication(ctx, tx)
 	if err != nil || model != query.Model {
 		return kaname.RegistrationReadResult{}, errors.Join(errIORIRegistrationUnconfirmed, err)
@@ -57,9 +60,6 @@ func readRegistrationSnapshot(ctx context.Context, tx pgx.Tx, query kaname.Regis
 		return registrationSnapshot(query, observedAt, ioriRegistration{projectID: query.ProjectID,
 			accountID: account, ancestors: []kaname.RegistrationTarget{{Type: "account", ID: account}},
 			outcome: kaname.RegistrationConfirmed}, false), nil
-	}
-	if err := requireIORIHistory(ctx, tx); err != nil {
-		return kaname.RegistrationReadResult{}, err
 	}
 	object, err := readIORIRegistration(ctx, tx, query.Target)
 	if err != nil {
@@ -104,14 +104,18 @@ func (r *Repository) ReadIORIObjectScope(ctx context.Context, objectType, object
 		return "", "", false, err
 	}
 	defer func() { err = errors.Join(err, rollbackInstallation(ctx, tx)) }()
+	return readIORIObjectScope(ctx, tx, target)
+}
+
+func readIORIObjectScope(ctx context.Context, tx pgx.Tx, target kaname.RegistrationTarget) (projectID, accountID string, active bool, err error) {
+	if err := requireIORIHistory(ctx, tx); err != nil {
+		return "", "", false, err
+	}
 	if _, _, err := registrationPublication(ctx, tx); err != nil {
 		return "", "", false, err
 	}
 	if target.Type == "project" {
 		return activeRegistrationProject(ctx, tx, target.ID)
-	}
-	if err := requireIORIHistory(ctx, tx); err != nil {
-		return "", "", false, err
 	}
 	object, err := readIORIRegistration(ctx, tx, target)
 	if err != nil || object.outcome != kaname.RegistrationConfirmed {

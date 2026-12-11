@@ -39,6 +39,16 @@ func TestIORIRegistrationPrimaryLifecycle(t *testing.T) {
 	}
 	before := read()
 	require.ErrorIs(t, requireIORIHistory(ctx, before), errIORIRegistrationUnconfirmed)
+	projectTarget := kaname.RegistrationTarget{Type: "project", ID: "iori-reg-project"}
+	registration, err := readRegistrationSnapshot(ctx, before, kaname.RegistrationRead{Target: projectTarget, ProjectID: projectTarget.ID})
+	require.ErrorIs(t, err, errIORIRegistrationUnconfirmed)
+	require.Equal(t, kaname.RegistrationUnavailable, registration.Outcome)
+	require.Nil(t, registration.Snapshot)
+	projectID, accountID, active, err := readIORIObjectScope(ctx, before, projectTarget)
+	require.ErrorIs(t, err, errIORIRegistrationUnconfirmed)
+	require.Empty(t, projectID)
+	require.Empty(t, accountID)
+	require.False(t, active)
 	require.NoError(t, before.Rollback(ctx))
 	_, err = primary.Exec(ctx, `CREATE TABLE public.kaname_iori_history_bootstrap (
             singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
