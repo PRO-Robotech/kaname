@@ -30,15 +30,12 @@
 #     негодным путём — группа заведена, и хук выходит 2 («не выполнилось»), а
 #     не 0.
 #
-# Предпосылка осей C, I, F — клон PRO-Robotech/kacho, найденный тем же поиском
-# (`prepush-edge.sh --locate`): копия края и манифесты платформы берутся из
-# его `origin/main`. Нет клона — код 2. Зелёного близнеца нет (копия края
+# Предпосылка осей C, I, F — клон PRO-Robotech/kacho. При вызове из конвейера
+# `--platform-tree` называет разрежённую выборку, и судится ровно её HEAD.
+# При локальном вызове без аргументов клон найден через `prepush-edge.sh
+# --locate` и судится его `origin/main`. Нет клона — код 2. Зелёного близнеца нет (копия края
 # ствола платформы и своя копия расходятся, и своя копия тоже не зелёная) —
 # код 2 с названной причиной: это состояние стволов, а не дефект сверки.
-#
-# В конвейер опыт НЕ провязан: в задании хука отправки клона платформы нет, и
-# его созданием платилось бы заданию выборкой на каждый прогон. Держится он
-# прогоном автора и приёмкой (`check-verifier`) — сказано здесь, а не умолчано.
 #
 # Исходы: 0 — все оси исполнены и сошлись · 1 — хотя бы одно утверждение не
 # сошлось · 2 — предпосылка не создана.
@@ -56,12 +53,33 @@ CAT_REL=gateway/internal/middleware/embed/permission_catalog.json
 OWN_CAT="$ROOT/internal/apps/kaname/seed/embedded/permission_catalog.json"
 
 checks=0; failed=0
+expected=16
 ok()  { checks=$((checks + 1)); echo "  ok   — $1"; }
 bad() { checks=$((checks + 1)); failed=$((failed + 1)); echo "  БЕДА — $1" >&2; }
-unmet() { echo "prepush-edge-inject: УСЛОВИЕ НЕ СОЗДАНО — $1" >&2; exit 2; }
+summary() { echo "prepush-edge-inject: исполнено $checks из $expected · не сошлось $failed"; }
+unmet() { echo "prepush-edge-inject: УСЛОВИЕ НЕ СОЗДАНО — $1" >&2; summary; exit 2; }
 
-real_clone="$(bash "$EDGE" --locate 2>/dev/null)" || unmet "клона PRO-Robotech/kacho нет (KACHO_MONOREPO, ../kacho) — осям C, I, F не из чего строить ствол"
-real_rev="$(git -C "$real_clone" rev-parse -q --verify 'refs/remotes/origin/main^{commit}')" || unmet "у $real_clone нет origin/main"
+echo "kaname: $(git rev-parse HEAD)"
+echo "кейсы ($expected): L1 L2 L3 · C (паритет, SHA) · I (код, каталог, метод, SHA) · F (паритет, несвежесть) · H1 (код, перепись, перечень) · H2 (код, группа)"
+archive=(archive)
+case "$#:${1:-}" in
+    0:)
+        real_clone="$(bash "$EDGE" --locate 2>/dev/null)" || unmet "клона PRO-Robotech/kacho нет (KACHO_MONOREPO, ../kacho)"
+        source_ref=refs/remotes/origin/main
+        ;;
+    2:--platform-tree)
+        real_clone="$(cd "$2" && pwd -P)" || unmet "нет каталога платформы: $2"
+        platform_root="$(git -C "$real_clone" rev-parse --show-toplevel 2>/dev/null)" || unmet "нет рабочей копии платформы: $real_clone"
+        [ "$(cd "$platform_root" && pwd -P)" = "$real_clone" ] || unmet "не корень рабочей копии платформы: $real_clone"
+        source_ref=HEAD
+        # checkout приносит .gitattributes. Чтение их из рабочей копии
+        # позволяет Git архивировать HEAD без загрузки исключённых блобов.
+        archive+=(--worktree-attributes)
+        ;;
+    *) unmet "вызов: $0 [--platform-tree <каталог>]" ;;
+esac
+real_rev="$(git -C "$real_clone" rev-parse "$source_ref^{commit}" 2>/dev/null)" || unmet "у $real_clone нет $source_ref"
+echo "kacho: $real_rev ($source_ref, shallow=$(git -C "$real_clone" rev-parse --is-shallow-repository))"
 
 work="$(mktemp -d)" || unmet "временный каталог не создан"
 trap 'rm -rf "$work"' EXIT
@@ -87,8 +105,14 @@ out="$(cd "$work/L/svc" && KACHO_MONOREPO=/nonexistent/probe bash scripts/hooks/
 oracle() { make -s check-permission-catalog EDGE_TREE="$1" >/dev/null 2>&1; }
 seed="$work/seed"
 mkdir -p "$seed"
-git -C "$real_clone" archive "$real_rev" -- "$CAT_REL" ':(glob)services/*/manifest.yaml' deploy/stacks.txt deploy/helm/umbrella \
+git -C "$real_clone" "${archive[@]}" "$real_rev" -- "$CAT_REL" ':(glob)services/*/manifest.yaml' deploy/stacks.txt deploy/helm/umbrella \
     | tar -x -C "$seed" || unmet "выборка из $real_clone@${real_rev:0:12} не удалась"
+manifests=("$seed"/services/*/manifest.yaml)
+if [ ! -f "$seed/$CAT_REL" ] || [ ! -f "${manifests[0]}" ] ||
+   [ ! -f "$seed/deploy/stacks.txt" ] || [ ! -f "$seed/deploy/helm/umbrella/Chart.yaml" ]; then
+    unmet "архив $real_rev должен содержать каталог края, манифесты сервисов, deploy/stacks.txt и deploy/helm/umbrella/Chart.yaml"
+fi
+echo "архив $real_rev: каталог края, манифестов ${#manifests[@]}, deploy/stacks.txt, deploy/helm/umbrella"
 twin=""
 if oracle "$seed"; then
     twin="копия края ствола платформы ${real_rev:0:12}"
@@ -180,6 +204,5 @@ out="$(hook_run KACHO_MONOREPO="$work/not-a-clone")"; rc=$?
 printf '%s' "$out" | grep -q 'без условия *: .*сверка с краем' && ok "H2: группа названа «без условия»" || bad "H2: группа не названа"
 
 echo
-echo "prepush-edge-inject: утверждений $checks · не сошлось $failed"
-[ "$failed" -eq 0 ] || exit 1
-exit 0
+summary
+[ "$checks" -eq "$expected" ] && [ "$failed" -eq 0 ]
