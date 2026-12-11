@@ -108,7 +108,8 @@ var ioriRelations = map[string]map[string]bool{
 		"v_assigncontroller": true, "v_closevaultintent": true, "v_createconfig": true, "v_createsecret": true,
 		"v_listconfigs": true, "v_listsecrets": true, "v_readassignment": true, "v_readaudit": true,
 		"v_readcontrollertarget": true, "v_readenvironment": true, "v_readrevisionstatus": true,
-		"v_readspechistory": true, "v_reportassignmentbarrier": true, "v_reportstatus": true, "v_writespec": true,
+		"v_readspechistory": true, "v_reportassignmentbarrier": true, "v_reportstatus": true, "v_requestdatabase": true,
+		"v_writespec": true,
 	},
 	"iori_secret": {
 		"v_deletesecret": true, "v_readsecret": true, "v_readsecretvalue": true, "v_updatesecret": true, "v_usesecret": true,

@@ -170,6 +170,11 @@ func TestIORIScopeChecksExactClassProjectAndAccount(t *testing.T) {
 		{name: "active Config but wrong Account", subject: "user:usr_example", kind: "iori_config", object: "icf-00000000000000001", relation: "v_useconfig", account: otherAcct, query: true},
 		{name: "pending Vault item has an ordinary negative outcome", subject: "user:usr_example", kind: "iori_config", object: "icf-00000000000000001", relation: "v_readconfig", inactive: true, query: true},
 		{name: "active Environment permits independent pending-item create check", subject: "user:usr_example", kind: "iori_environment", object: "ien-00000000000000001", relation: "v_createconfig", allowed: true, query: true},
+		{name: "database order by user in the enrolled Environment", subject: "user:usr_example", kind: "iori_environment", object: "ien-00000000000000001", relation: "v_requestdatabase", allowed: true, query: true},
+		{name: "database order by service account in the enrolled Environment", subject: "service_account:sva_example", kind: "iori_environment", object: "ien-00000000000000001", relation: "v_requestdatabase", allowed: true, query: true},
+		{name: "database order on a foreign Environment", subject: "user:usr_example", kind: "iori_environment", object: "ien-00000000000000001", relation: "v_requestdatabase", project: otherProject, query: true},
+		{name: "database order on an inactive Environment", subject: "user:usr_example", kind: "iori_environment", object: "ien-00000000000000001", relation: "v_requestdatabase", inactive: true, query: true},
+		{name: "database order on an Application", subject: "user:usr_example", kind: "iori_application", object: "iap-00000000000000001", relation: "v_requestdatabase"},
 		{name: "scope outage is not absence", subject: "user:usr_example", kind: "iori_config", object: "icf-00000000000000001", relation: "v_useconfig", err: unavailable, query: true},
 		{name: "malformed resource ID", subject: "user:usr_example", kind: "iori_config", object: "icf-example", relation: "v_useconfig"},
 		{name: "Secret permission on Config", subject: "user:usr_example", kind: "iori_config", object: "icf-00000000000000001", relation: "v_usesecret"},
@@ -225,14 +230,14 @@ func TestIORIProjectGrantsAreExplicitPerReader(t *testing.T) {
 	}
 }
 
-func TestIORIRelationCeilingMatchesV22Manifest(t *testing.T) {
-	// Exact deploy/kaname/iori.iam.yaml from Iori f8a9c6273612f3ee2a119e10fae78f3b26eeb536.
-	model, err := os.ReadFile("testdata/iori-v22.iam.yaml")
+func TestIORIRelationCeilingMatchesCatalogRevision2(t *testing.T) {
+	// Exact deploy/kaname/iori.iam.yaml from Iori f9965f48f6827acffcbe2551320c072d7cb5965d.
+	model, err := os.ReadFile("testdata/iori-revision-2.iam.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if digest := fmt.Sprintf("%x", sha256.Sum256(model)); digest != "7b669baa14e674f147269e3c3504bff7f13d2dc0b811a6a0ee5d62e5902dc92d" {
-		t.Fatalf("unexpected Iori v22 manifest SHA-256 %s", digest)
+	if digest := fmt.Sprintf("%x", sha256.Sum256(model)); digest != "8706ecc59baf26fbecb055e14f1ad9b841d5b47a39c68919d129f77560bc687e" {
+		t.Fatalf("unexpected Iori revision 2 catalog SHA-256 %s", digest)
 	}
 	var manifest struct {
 		Resources []struct {
