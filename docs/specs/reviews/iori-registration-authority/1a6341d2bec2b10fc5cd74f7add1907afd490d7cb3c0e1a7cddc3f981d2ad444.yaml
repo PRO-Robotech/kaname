@@ -5,8 +5,22 @@ subject:
   path: docs/engineering/acceptance/iori-registration-authority.md
   sha256: 1a6341d2bec2b10fc5cd74f7add1907afd490d7cb3c0e1a7cddc3f981d2ad444
   base_commit: 18b54573f502e3113e66bc8eeff80b31f131bc2d
+  task: PRO-Robotech/kaname#1167
 verdict: APPROVED
 reviewer_role: acceptance-reviewer
+authority:
+  mode: versioned_policy_authority
+  repository: PRO-Robotech/kacho-workspace
+  policy_document: docs/changes/policy.yaml
+  policy_field: review_authority.acceptance-reviewer
+  authorized_actors: [pointpu]
+effective_approval:
+  issued: false
+  publication_pending:
+    expected_actor: pointpu
+event:
+  type: issue_comment
+  status: not_performed
 attribution:
   reviewer_kind: codex_subagent
   assigned_agent: dockerfile_fallback_review
