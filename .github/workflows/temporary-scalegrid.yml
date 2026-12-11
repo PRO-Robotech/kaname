@@ -1,0 +1,160 @@
+name: Временный замер ScaleGrid
+
+on:
+  push:
+    branches:
+      - codex/ci-wave1-scalegrid-measurements
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: scalegrid-full
+            flag: KACHO_SCALEGRID_FULL
+            test: TestScaleGrid_FullGridReport
+            report: internal/repo/kaname/pg/scalegrid/REPORT-R7-1-S1-scale-grid.txt
+          - name: scalegrid-strength
+            flag: KACHO_STRENGTH_FULL
+            test: TestStrengthGrid_Report
+            report: internal/repo/kaname/pg/scalegrid/REPORT-R7-2-strength.txt
+    env:
+      KANAME_SOURCE_SHA: 81570bb203ed97b5670624ab9e147e92de367c91
+      KANAME_SOURCE_TREE: 58e4e5e54a6e2e009b86b85753d577de3ed8c46c
+      GOTOOLCHAIN: local
+      GOFLAGS: ''
+      TESTCONTAINERS_RYUK_DISABLED: 'true'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Подготовить диагностику
+        run: |
+          mkdir -p "$RUNNER_TEMP/scalegrid/diagnostics"
+          {
+            printf 'run_id=%s\nrun_attempt=%s\nworkflow_sha=%s\n' \
+              "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA"
+            printf 'expected_source_sha=%s\nexpected_source_tree=%s\n' \
+              "$KANAME_SOURCE_SHA" "$KANAME_SOURCE_TREE"
+            printf 'runner_os=%s\nrunner_arch=%s\n' "$RUNNER_OS" "$RUNNER_ARCH"
+            uname -a
+          } > "$RUNNER_TEMP/scalegrid/diagnostics/measurement.txt"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.KANAME_SOURCE_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+
+      - name: Снять и проверить полный отчёт
+        id: measure
+        env:
+          MEASUREMENT: ${{ matrix.name }}
+          MEASUREMENT_FLAG: ${{ matrix.flag }}
+          MEASUREMENT_TEST: ${{ matrix.test }}
+          REPORT_PATH: ${{ matrix.report }}
+        run: |
+          evidence="$RUNNER_TEMP/scalegrid"
+          diagnostics="$evidence/diagnostics"
+          metadata="$diagnostics/measurement.txt"
+          exec > >(tee -a "$diagnostics/step.log") 2>&1
+
+          source_sha=$(git rev-parse HEAD)
+          source_tree=$(git rev-parse 'HEAD^{tree}')
+          git status --porcelain=v1 --untracked-files=all > "$diagnostics/git-status-before.txt"
+          {
+            printf 'source_sha=%s\nsource_tree=%s\n' "$source_sha" "$source_tree"
+            printf 'report=%s\n' "$REPORT_PATH"
+            go version
+            go env -json GOOS GOARCH GOVERSION
+            docker version --format '{{.Server.Version}}'
+            df -h .
+          } >> "$metadata"
+          test "$source_sha" = "$KANAME_SOURCE_SHA"
+          test "$source_tree" = "$KANAME_SOURCE_TREE"
+          test ! -s "$diagnostics/git-status-before.txt"
+          test "$(go env GOVERSION)" = go1.26.12
+          sha256sum "$REPORT_PATH" > "$diagnostics/report-before.sha256"
+
+          args=(go test ./internal/repo/kaname/pg/relverdict/ -run "^${MEASUREMENT_TEST}$" -count=1 -v -timeout 120m)
+          { printf 'command='; printf '%q ' "$MEASUREMENT_FLAG=1" "${args[@]}"; printf '\n'; } >> "$metadata"
+          set +e
+          env "$MEASUREMENT_FLAG=1" "${args[@]}" 2>&1 | tee "$diagnostics/go-test.log"
+          result=("${PIPESTATUS[@]}")
+          set -e
+          printf 'go_test_rc=%s\ntee_rc=%s\n' "${result[0]}" "${result[1]}" >> "$metadata"
+          git status --porcelain=v1 --untracked-files=all > "$diagnostics/git-status-after.txt"
+          if [ -f "$REPORT_PATH" ]; then
+            sha256sum "$REPORT_PATH" > "$diagnostics/report-after.sha256"
+            printf 'report_bytes=%s\n' "$(wc -c < "$REPORT_PATH")" >> "$metadata"
+          fi
+          test "${result[1]}" -eq 0
+          if [ "${result[0]}" -ne 0 ]; then exit "${result[0]}"; fi
+
+          grep -Eq "^--- PASS: ${MEASUREMENT_TEST} \(" "$diagnostics/go-test.log"
+          test -s "$REPORT_PATH"
+          test "$(cat "$diagnostics/git-status-after.txt")" = " M $REPORT_PATH"
+          test "$(git rev-parse HEAD)" = "$source_sha"
+          if cmp -s "$diagnostics/report-before.sha256" "$diagnostics/report-after.sha256"; then
+            echo 'Отчёт не изменился.' >&2
+            exit 1
+          fi
+          grep -Eq "^  ревизия дерева[[:space:]]+${source_sha}$" "$REPORT_PATH"
+          grep -Fq 'состояние дерева    чистое (несохранённых правок нет)' "$REPORT_PATH"
+          grep -Eq '^  Postgres[[:space:]]+16\.[0-9]+$' "$REPORT_PATH"
+          if grep -Fq 'ПРОМЕЖУТОЧНЫЙ СРЕЗ' "$REPORT_PATH"; then
+            echo 'Отчёт помечен как промежуточный.' >&2
+            exit 1
+          fi
+          case "$MEASUREMENT" in
+            scalegrid-full)
+              grep -E '^  осей 4, точек сетки 24, вердиктов задано 528, настенное время прогона ' "$REPORT_PATH" | tee "$diagnostics/census.txt"
+              ;;
+            scalegrid-strength)
+              {
+                grep -E '^  осей исполнено 6 из 6, точек 34,' "$REPORT_PATH"
+                grep -E '^  вызовов API 804;' "$REPORT_PATH"
+              } > "$diagnostics/census.txt"
+              cat "$diagnostics/census.txt"
+              ;;
+            *) printf 'Неизвестный замер: %s\n' "$MEASUREMENT" >&2; exit 1 ;;
+          esac
+
+          proof="$evidence/proof"
+          mkdir -p "$proof"
+          report_name=${REPORT_PATH##*/}
+          cp "$REPORT_PATH" "$proof/$report_name"
+          cmp "$REPORT_PATH" "$proof/$report_name"
+          (cd "$proof" && sha256sum "$report_name" > SHA256SUMS && sha256sum --check SHA256SUMS)
+          cp "$metadata" "$diagnostics/census.txt" "$proof/"
+          printf 'verified=true\n' >> "$GITHUB_OUTPUT"
+
+      - name: Сохранить только полный проверенный отчёт
+        if: ${{ success() && steps.measure.outputs.verified == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ matrix.name }}-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scalegrid/proof
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Сохранить диагностику и журнал
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ matrix.name }}-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scalegrid/diagnostics
+          if-no-files-found: error
+          retention-days: 7
