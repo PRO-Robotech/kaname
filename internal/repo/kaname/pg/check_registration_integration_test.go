@@ -14,8 +14,15 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PRO-Robotech/kaname/internal/iorihistory"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
+
+type ioriHistoryTestAuthority func(iorihistory.Primary) (iorihistory.Fence, error)
+
+func (f ioriHistoryTestAuthority) Confirm(_ context.Context, primary iorihistory.Primary, _ string) (iorihistory.Fence, error) {
+	return f(primary)
+}
 
 func TestIORIRegistrationPrimaryLifecycle(t *testing.T) {
 	if testing.Short() {
@@ -38,13 +45,21 @@ func TestIORIRegistrationPrimaryLifecycle(t *testing.T) {
 		return tx
 	}
 	before := read()
-	require.ErrorIs(t, requireIORIHistory(ctx, before), errIORIRegistrationUnconfirmed)
+	authorityCalled := false
+	inactiveReader := NewIORIRegistrationReader(nil, ioriHistoryTestAuthority(func(iorihistory.Primary) (iorihistory.Fence, error) {
+		authorityCalled = true
+		return iorihistory.Fence{}, iorihistory.ErrUnavailable
+	}))
+	_, err = inactiveReader.OpenIORIHistory(ctx, before)
+	require.ErrorIs(t, err, errIORIRegistrationUnconfirmed)
+	require.False(t, authorityCalled, "registration never reaches the external owner without a structural bootstrap marker")
 	projectTarget := kaname.RegistrationTarget{Type: "project", ID: "iori-reg-project"}
-	registration, err := readRegistrationSnapshot(ctx, before, kaname.RegistrationRead{Target: projectTarget, ProjectID: projectTarget.ID})
+	unwired := NewIORIRegistrationReader(nil, nil)
+	registration, err := unwired.ReadRegistrationSnapshot(ctx, kaname.RegistrationRead{Target: projectTarget, ProjectID: projectTarget.ID})
 	require.ErrorIs(t, err, errIORIRegistrationUnconfirmed)
 	require.Equal(t, kaname.RegistrationUnavailable, registration.Outcome)
 	require.Nil(t, registration.Snapshot)
-	projectID, accountID, active, err := readIORIObjectScope(ctx, before, projectTarget)
+	projectID, accountID, active, err := unwired.ReadIORIObjectScope(ctx, "project", projectTarget.ID)
 	require.ErrorIs(t, err, errIORIRegistrationUnconfirmed)
 	require.Empty(t, projectID)
 	require.Empty(t, accountID)
@@ -129,7 +144,20 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	}
 
 	old := read()
-	require.NoError(t, requireIORIHistory(ctx, old))
+	identity, _, err := observeIORIPrimary(ctx, old)
+	require.NoError(t, err)
+	fence := iorihistory.Fence{Active: true, Primary: identity, Generation: "1", Revision: "1"}
+	reader := NewIORIRegistrationReader(nil, ioriHistoryTestAuthority(func(primary iorihistory.Primary) (iorihistory.Fence, error) {
+		if primary != fence.Primary {
+			return iorihistory.Fence{}, iorihistory.ErrUnavailable
+		}
+		return fence, nil
+	}))
+	admission, err := reader.OpenIORIHistory(ctx, old)
+	require.NoError(t, err)
+	require.NoError(t, admission.Confirm(ctx))
+	fence.Revision = "2"
+	require.ErrorIs(t, admission.Confirm(ctx), errIORIRegistrationUnconfirmed, "confirmation must recheck the external revision")
 	object, err := readIORIRegistration(ctx, old, environment)
 	require.NoError(t, err)
 	require.Equal(t, kaname.RegistrationNeverRegistered, object.outcome)
@@ -225,6 +253,7 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	_, err = primary.Exec(ctx, `UPDATE kaname.authority_iori_registration_history SET timeline = 'FFFFFFFF'`)
 	require.NoError(t, err)
 	unadmitted := read()
-	require.ErrorIs(t, requireIORIHistory(ctx, unadmitted), errIORIRegistrationUnconfirmed)
+	_, err = reader.OpenIORIHistory(ctx, unadmitted)
+	require.ErrorIs(t, err, errIORIRegistrationUnconfirmed, "a different local marker needs independent admission")
 	require.NoError(t, unadmitted.Rollback(ctx))
 }

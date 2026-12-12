@@ -27,15 +27,16 @@ import (
 // ioriCheckAuthorizer reads the Iori scope and ordinary CheckRelation verdict
 // on one primary snapshot. The wrapper leaves other Check callers on next.
 type ioriCheckAuthorizer struct {
-	gate    *authzguard.IORIReadGate
-	next    internaliamapp.Authorizer
-	primary *pgxpool.Pool
-	plans   *authzmodel.Plans
-	metrics *metrics.Registry
+	gate          *authzguard.IORIReadGate
+	next          internaliamapp.Authorizer
+	primary       *pgxpool.Pool
+	registrations *kanamepg.Repository
+	plans         *authzmodel.Plans
+	metrics       *metrics.Registry
 }
 
 func (a ioriCheckAuthorizer) CheckRelation(ctx context.Context, req service.CheckRelationRequest) (result *service.CheckResult, err error) {
-	scope := ioriSnapshotScope{primary: a.primary}
+	scope := ioriSnapshotScope{primary: a.primary, registrations: a.registrations}
 	defer func() {
 		if scope.tx != nil {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -52,6 +53,13 @@ func (a ioriCheckAuthorizer) CheckRelation(ctx context.Context, req service.Chec
 	}
 	if !matched {
 		return a.next.CheckRelation(ctx, req)
+	}
+	if scope.admission != nil {
+		defer func() {
+			if err == nil && scope.admission.Confirm(ctx) != nil {
+				result, err = nil, iamerr.ErrUnavailable
+			}
+		}()
 	}
 	if !allowed {
 		return &service.CheckResult{}, nil
@@ -84,12 +92,14 @@ func (a ioriCheckAuthorizer) checkOnSnapshot(ctx context.Context, req service.Ch
 // The transaction opens only for a request that reaches the scope policy's
 // lookup. Disallowed callers do not reserve a primary connection.
 type ioriSnapshotScope struct {
-	primary *pgxpool.Pool
-	tx      pgx.Tx
+	primary       *pgxpool.Pool
+	tx            pgx.Tx
+	registrations *kanamepg.Repository
+	admission     *kanamepg.IORIHistoryRead
 }
 
 func (s *ioriSnapshotScope) ReadIORIObjectScope(ctx context.Context, objectType, objectID string) (string, string, bool, error) {
-	if s.primary == nil {
+	if s.primary == nil || s.registrations == nil {
 		return "", "", false, iamerr.ErrUnavailable
 	}
 	if s.tx == nil {
@@ -99,5 +109,12 @@ func (s *ioriSnapshotScope) ReadIORIObjectScope(ctx context.Context, objectType,
 		}
 		s.tx = tx
 	}
-	return kanamepg.ReadIORIObjectScopeInSnapshot(ctx, s.tx, objectType, objectID)
+	if s.admission == nil {
+		admission, err := s.registrations.OpenIORIHistory(ctx, s.tx)
+		if err != nil {
+			return "", "", false, err
+		}
+		s.admission = admission
+	}
+	return s.admission.ReadObjectScope(ctx, objectType, objectID)
 }

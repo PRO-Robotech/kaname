@@ -31,18 +31,29 @@ type ioriRegistration struct {
 }
 
 func (r *Repository) ReadRegistrationSnapshot(ctx context.Context, query kaname.RegistrationRead) (result kaname.RegistrationReadResult, err error) {
+	if r.ioriHistory == nil {
+		return result, errIORIRegistrationUnconfirmed
+	}
 	tx, err := r.master.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return result, err
 	}
 	defer func() { err = errors.Join(err, rollbackInstallation(ctx, tx)) }()
-	return readRegistrationSnapshot(ctx, tx, query)
+	admission, err := r.OpenIORIHistory(ctx, tx)
+	if err != nil {
+		return result, err
+	}
+	observed, err := readRegistrationSnapshot(ctx, tx, query)
+	if err != nil {
+		return result, err
+	}
+	if err := admission.Confirm(ctx); err != nil {
+		return result, err
+	}
+	return observed, nil
 }
 
 func readRegistrationSnapshot(ctx context.Context, tx pgx.Tx, query kaname.RegistrationRead) (kaname.RegistrationReadResult, error) {
-	if err := requireIORIHistory(ctx, tx); err != nil {
-		return kaname.RegistrationReadResult{}, err
-	}
 	model, observedAt, err := registrationPublication(ctx, tx)
 	if err != nil || model != query.Model {
 		return kaname.RegistrationReadResult{}, errors.Join(errIORIRegistrationUnconfirmed, err)
@@ -100,28 +111,29 @@ func (r *Repository) ReadIORIObjectScope(ctx context.Context, objectType, object
 	if !ok || target.Type == "account" {
 		return "", "", false, nil
 	}
+	if r.ioriHistory == nil {
+		return "", "", false, errIORIRegistrationUnconfirmed
+	}
 	tx, err := r.master.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return "", "", false, err
 	}
 	defer func() { err = errors.Join(err, rollbackInstallation(ctx, tx)) }()
-	return readIORIObjectScope(ctx, tx, target)
-}
-
-// ReadIORIObjectScopeInSnapshot uses the caller's read-only primary transaction
-// so the registration and ordinary permission verdict can share one snapshot.
-func ReadIORIObjectScopeInSnapshot(ctx context.Context, tx pgx.Tx, objectType, objectID string) (string, string, bool, error) {
-	target, ok := kaname.NewRegistrationTarget(objectType, objectID)
-	if !ok || target.Type == "account" {
-		return "", "", false, nil
+	admission, err := r.OpenIORIHistory(ctx, tx)
+	if err != nil {
+		return "", "", false, err
 	}
-	return readIORIObjectScope(ctx, tx, target)
+	project, account, live, err := readIORIObjectScope(ctx, tx, target)
+	if err != nil {
+		return "", "", false, err
+	}
+	if err := admission.Confirm(ctx); err != nil {
+		return "", "", false, err
+	}
+	return project, account, live, nil
 }
 
 func readIORIObjectScope(ctx context.Context, tx pgx.Tx, target kaname.RegistrationTarget) (projectID, accountID string, active bool, err error) {
-	if err := requireIORIHistory(ctx, tx); err != nil {
-		return "", "", false, err
-	}
 	model, _, err := registrationPublication(ctx, tx)
 	if err != nil {
 		return "", "", false, err
@@ -172,17 +184,6 @@ func registrationPublication(ctx context.Context, tx pgx.Tx) (model kaname.Regis
 	err = tx.QueryRow(ctx, `SELECT head.revision, head.digest, statement_timestamp()`+activePublicationHead,
 		granteffect.ProjectorVersion).Scan(&model.Revision, &model.Digest, &observedAt)
 	return model, observedAt, err
-}
-
-func requireIORIHistory(ctx context.Context, tx pgx.Tx) error {
-	var ready bool
-	if err := tx.QueryRow(ctx, `SELECT kaname.iori_registration_history_ready()`).Scan(&ready); err != nil {
-		return err
-	}
-	if !ready {
-		return errIORIRegistrationUnconfirmed
-	}
-	return nil
 }
 
 type ioriRegistrationSources struct {

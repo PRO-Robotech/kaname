@@ -178,6 +178,45 @@ END;
 $$;
 -- +goose StatementEnd
 
+-- Local evidence names the original marker and exact live PostgreSQL process.
+-- The separate installation owner proves which physical prefix can reopen
+-- admission. SQL identity and an LSN alone cannot attest continuity.
+-- +goose StatementBegin
+CREATE FUNCTION kaname.iori_registration_history_observation()
+RETURNS TABLE (
+    system_identifier text,
+    database_oid bigint,
+    bootstrap_timeline text,
+    bootstrapped_at timestamptz,
+    primary_timeline text,
+    postmaster_started_at timestamptz,
+    primary_flush_lsn text
+)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF pg_is_in_recovery() OR current_setting('fsync') <> 'on'
+       OR NOT has_table_privilege(session_user, 'kaname.resource_registration_scope', 'SELECT') THEN
+        RETURN;
+    END IF;
+
+    RETURN QUERY
+    SELECT control.system_identifier::text, db.oid::bigint, h.timeline, h.bootstrap_at,
+           left(pg_walfile_name(pg_current_wal_insert_lsn()), 8),
+           pg_postmaster_start_time(), pg_current_wal_flush_lsn()::text
+    FROM ONLY kaname.authority_iori_registration_history h
+    JOIN pg_database db ON db.oid = h.database_oid AND db.datname = current_database()
+    CROSS JOIN pg_control_system() control
+    WHERE h.singleton AND h.system_identifier = control.system_identifier
+      AND 4 = (
+        SELECT count(*) FROM pg_trigger
+        WHERE tgrelid = 'kaname.resource_mirror'::regclass AND tgenabled = 'A'
+          AND tgfoid = 'kaname.iori_registration_capture()'::regprocedure
+          AND tgname IN ('iori_registration_insert','iori_registration_update','iori_registration_delete','iori_registration_no_truncate')
+      );
+END;
+$$;
+-- +goose StatementEnd
+
 -- CloseChildParent closes an incarnation even though its mirror and ancestor
 -- edges remain. The runtime reads only the verdict for one Iori edge.
 -- +goose StatementBegin
@@ -360,6 +399,7 @@ DROP TRIGGER iori_registration_update ON kaname.resource_mirror;
 DROP TRIGGER iori_registration_insert ON kaname.resource_mirror;
 DROP FUNCTION kaname.iori_registration_lifecycle_read(text,text);
 DROP FUNCTION kaname.iori_registration_parent_open(text,text,text,text,timestamptz);
+DROP FUNCTION kaname.iori_registration_history_observation();
 DROP FUNCTION kaname.iori_registration_history_ready();
 DROP FUNCTION kaname.iori_registration_begin_history();
 DROP FUNCTION kaname.iori_registration_capture();

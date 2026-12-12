@@ -22,6 +22,21 @@ func TestProdProfile_RenderedIORIProjectGrants(t *testing.T) {
 		authn, ok := tree["authn"].(map[string]any)
 		require.True(t, ok)
 		require.Equal(t, []any{}, authn["iori-project-grants"])
+		require.NotContains(t, authn, "iori-history")
+		require.NotContains(t, rendered, "mountPath: /run/kaname/iori-history")
+	})
+	t.Run("history owner receives a dedicated credential mount", func(t *testing.T) {
+		rendered := renderStandaloneChart(t, values,
+			"authn.ioriHistory.installationId=prod-west",
+			"authn.ioriHistory.origin=https://history.example",
+			"authn.ioriHistory.secretName=history-client")
+		tree := renderedConfigTree(t, rendered)
+		owner := tree["authn"].(map[string]any)["iori-history"].(map[string]any)
+		require.Equal(t, "prod-west", owner["installation-id"])
+		require.Equal(t, "https://history.example", owner["origin"])
+		require.Equal(t, "/run/kaname/iori-history/signing.pub", owner["signing-key-file"])
+		require.Contains(t, rendered, `secretName: "history-client"`)
+		require.Contains(t, rendered, "mountPath: /run/kaname/iori-history")
 	})
 	t.Run("distinct peers receive only the declared project", func(t *testing.T) {
 		const project = "prj0123456789abcdefg"

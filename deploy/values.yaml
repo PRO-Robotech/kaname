@@ -508,6 +508,12 @@ authn:
   # `iori-check` или `iori-registration-read` с одной парой Project/Account.
   # Формат записи: `<пространство>/<учётка>=<project-id>/<account-id>`.
   ioriProjectGrants: []
+  # Independent PostgreSQL history owner. The Secret contains ca.pem,
+  # tls.crt, tls.key and signing.pub for the protected confirmation call.
+  ioriHistory:
+    installationId: ""
+    origin: ""
+    secretName: ""
   # Доверенные удостоверяющие центры поимённо (kaname#988): записи
   # `<имя>=<путь к PEM центра>`. Личность модуля привязывается к центру
   # записью `…=<профиль>@<имя>`, и её лист признаётся, только если его
