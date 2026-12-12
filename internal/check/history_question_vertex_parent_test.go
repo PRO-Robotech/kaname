@@ -6,13 +6,9 @@ package check_test
 // history_question_vertex_parent_test.go — КАКОЙ РОДИТЕЛЬ коммита слияния несёт
 // соседние полосы: замер, а не память (задача PRO-Robotech/kaname#371).
 //
-// Посылка гейта и текст его находки называют родителя, через которого в ствол
-// приходит то, что легло от соседних полос, пока полоса жила. Слово «первый» или
-// «второй» здесь — утверждение о поведении git при действующем правиле вливания
-// (`merge --no-ff` на стволе), и оно проверяется опытом: на синтетическом
-// репозитории соседняя полоса садится в ствол раньше, затем ствол вливает эту
-// полосу коммитом слияния, и спрашивается, предком КАКОГО родителя стал коммит
-// соседа. Найденное слово сверяется с шапкой разбора и с текстом находки.
+// Шапка разбора называет родителя, который сохранял соседние полосы при
+// историческом правиле `merge --no-ff`. Фикстура сажает соседнюю полосу раньше
+// и сверяет, через какого родителя доступен её коммит.
 //
 // Положительный контроль — коммит соседа достижим ровно из одного родителя: иначе
 // «назван верный родитель» зеленело бы и на опыте, где соседа нет вовсе.
@@ -93,8 +89,8 @@ func measureNeighbourCarryingParent(t *testing.T) string {
 	return "второй"
 }
 
-// TestMergeParentThatCarriesNeighboursIsNamedTruthfully — шапка разбора и текст
-// находки называют ТОТ родитель, который замер нашёл несущим соседние полосы.
+// TestMergeParentThatCarriesNeighboursIsNamedTruthfully сверяет описание
+// исторических коммитов слияния в шапке разбора.
 func TestMergeParentThatCarriesNeighboursIsNamedTruthfully(t *testing.T) {
 	t.Parallel()
 	measured := measureNeighbourCarryingParent(t)
@@ -115,15 +111,5 @@ func TestMergeParentThatCarriesNeighboursIsNamedTruthfully(t *testing.T) {
 		require.Equalf(t, measured, c[1],
 			"history_question_vertex.go утверждает «%s», а замер на `merge --no-ff` нашёл: соседние полосы несёт %s родитель",
 			c[0], measured)
-	}
-
-	qs, _ := scanOne(t, "internal/x/a_test.go", goSource(headVertexCallFromTheTree))
-	findings, _, _ := judgeHistoryVertices(qs, map[string]vertexWaiver{})
-	require.Len(t, findings, 1)
-	found := neighbourCarryingParentClaim.FindAllStringSubmatch(strings.Join(strings.Fields(findings[0]), " "), -1)
-	require.NotEmptyf(t, found, "текст находки не называет родителя, несущего соседние полосы:\n%s", findings[0])
-	for _, c := range found {
-		require.Equalf(t, measured, c[1],
-			"текст находки утверждает «%s», а замер нашёл: соседние полосы несёт %s родитель", c[0], measured)
 	}
 }

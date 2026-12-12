@@ -129,7 +129,9 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 			"несистемной выдаче — по паре И по каждому члену набора (до kaname#917 — только по паре)",
 	},
 	"internal/apps/kaname/api/access_binding/helpers.go::callerIsSubjectOf": {
-		Go: 1, Class: BindingPairFallback, Why: bindingPairFallbackGo,
+		Go: 2, Class: BindingPairFallback,
+		Why: "при пустом Subjects проверка доступа к своей выдаче сравнивает тип и ID единственного легаси-субъекта через IsSelf; " +
+			"при непустом наборе проверка использует его членов",
 	},
 	"internal/apps/kaname/api/access_binding/list.go::groupSubjectsOf": {
 		Go: 2, Class: BindingPairFallback, Why: bindingPairFallbackGo,

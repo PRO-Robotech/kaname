@@ -525,7 +525,11 @@ func (a *Applier) apply(ctx context.Context, m *manifest.Manifest, conf *confirm
 	// отбирает права арендатора необратимо, и запрос без проверенной личности
 	// обязан быть отвергнут прежде, чем что-нибудь будет прочитано. Довод целиком
 	// — `audit.go`.
-	principal, established := operations.PrincipalFromContextOK(ctx)
+	var principal operations.Principal
+	var established bool
+	if a.lane != laneBootLeavesTheAnchorToTheGuard {
+		principal, established = operations.PrincipalFromContextOK(ctx)
+	}
 	who, err := actorOf(a.lane, principal, established)
 	if err != nil {
 		return Report{Module: moduleNameOf(m)}, err

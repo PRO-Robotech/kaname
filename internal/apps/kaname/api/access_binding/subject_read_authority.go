@@ -248,7 +248,7 @@ func callerIsSubject(
 ) (bool, error) {
 	switch subjectType {
 	case domain.SubjectTypeUser, domain.SubjectTypeServiceAccount:
-		return authzguard.IsSelf(ctx, string(subjectID)), nil
+		return authzguard.IsSelf(ctx, string(subjectType), string(subjectID)), nil
 	case domain.SubjectTypeGroup:
 		p := operations.PrincipalFromContext(ctx)
 		switch p.Type {
@@ -360,7 +360,7 @@ func subjectHomeAccountAuthority(
 
 	// Path 1 — owner of the home Account.
 	acct, gerr := rd.Accounts().Get(ctx, accountID)
-	if gerr == nil && acct.OwnerUserID != "" && authzguard.IsSelf(ctx, string(acct.OwnerUserID)) {
+	if gerr == nil && acct.OwnerUserID != "" && authzguard.IsSelf(ctx, "user", string(acct.OwnerUserID)) {
 		return true, nil
 	}
 	// A missing account row is treated as "no owner-path" — fall through to the
@@ -504,7 +504,7 @@ func scopesCallerAdministers(
 		if gerr != nil && !errors.Is(gerr, iamerr.ErrNotFound) {
 			return false, shared.MapRepoErr(gerr)
 		}
-		got := gerr == nil && acct.OwnerUserID != "" && authzguard.IsSelf(ctx, string(acct.OwnerUserID))
+		got := gerr == nil && acct.OwnerUserID != "" && authzguard.IsSelf(ctx, "user", string(acct.OwnerUserID))
 		owner[id] = got
 		return got, nil
 	}

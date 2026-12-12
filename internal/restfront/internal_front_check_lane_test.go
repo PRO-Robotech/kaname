@@ -53,9 +53,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
@@ -96,16 +99,56 @@ func (a *countingAuthorizer) CheckRelation(context.Context, service.CheckRelatio
 	return &service.CheckResult{Allowed: true, CheckedAt: time.Now().UTC()}, nil
 }
 
+func (a *countingAuthorizer) Check(ctx context.Context, _ service.CheckRequest) (*service.CheckResult, error) {
+	return a.CheckRelation(ctx, service.CheckRelationRequest{})
+}
+
+func (a *countingAuthorizer) BatchCheck(_ context.Context, reqs []service.CheckRequest) ([]*service.CheckResult, error) {
+	a.calls.Add(1)
+	results := make([]*service.CheckResult, len(reqs))
+	for i := range results {
+		results[i] = &service.CheckResult{Allowed: true, CheckedAt: time.Now().UTC()}
+	}
+	return results, nil
+}
+
+func (a *countingAuthorizer) ListSubjects(context.Context, service.ListSubjectsRequest) (*service.ListSubjectsResult, error) {
+	a.calls.Add(1)
+	return &service.ListSubjectsResult{Subjects: []string{"user:usr_alice"}}, nil
+}
+
+func (a *countingAuthorizer) ExpandRelations(_ context.Context, req service.ExpandRequest) (*service.ExpandResult, error) {
+	a.calls.Add(1)
+	return &service.ExpandResult{
+		Resource: service.ResourceRef{Type: req.ResourceType, ID: req.ResourceID}, Relation: req.Relation,
+	}, nil
+}
+
+func (*countingAuthorizer) NeutralDenyReasons(context.Context, service.CheckRequest) []string {
+	return nil
+}
+
+type laneAdmission struct {
+	method, san        string
+	verified, admitted bool
+}
+
 // laneWorld — поднятые слушатель, фронт и центр.
 type laneWorld struct {
-	t     *testing.T
-	ca    *laneCA
-	grpc  string // адрес gRPC-слушателя
-	front string // адрес HTTPS внутреннего фронта
-	authz *countingAuthorizer
+	t          *testing.T
+	ca         *laneCA
+	grpc       string // адрес gRPC-слушателя
+	front      string // адрес HTTPS внутреннего фронта
+	authz      *countingAuthorizer
+	admissions <-chan laneAdmission
 }
 
 func newLaneWorld(t *testing.T) *laneWorld {
+	t.Helper()
+	return newLaneWorldWithLookup(t, nil)
+}
+
+func newLaneWorldWithLookup(t *testing.T, lookup *internal_iam.LookupSubjectUseCase) *laneWorld {
 	t.Helper()
 	ca := newLaneCA(t)
 	roster := laneRoster(t)
@@ -115,11 +158,30 @@ func newLaneWorld(t *testing.T) *laneWorld {
 	policy := authzguard.NewCallerPolicy(true, authzguard.GatewayFrontedInternalRPCs()).
 		WithOwnFrontHop(laneFrontSAN).
 		WithModuleRoster(roster)
+	admissions := make(chan laneAdmission, 2)
+	admit := policy.Unary()
+	observeAdmission := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		san, verified := grpcsrv.CertIdentityFromContext(ctx)
+		observation := laneAdmission{method: info.FullMethod, san: san, verified: verified}
+		response, err := admit(ctx, req, info, func(ctx context.Context, req any) (any, error) {
+			observation.admitted = true
+			return handler(ctx, req)
+		})
+		select {
+		case admissions <- observation:
+		default:
+			t.Error("лишний вызов gRPC в пробе внутреннего фронта")
+		}
+		return response, err
+	}
 	srv := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(ca.serverTLS(t))),
-		grpc.ChainUnaryInterceptor(grpcsrv.UnaryCertIdentityExtract(d), policy.Unary()),
+		grpc.ChainUnaryInterceptor(grpcsrv.UnaryCertIdentityExtract(d), observeAdmission),
 	)
-	iamv1.RegisterInternalIAMServiceServer(srv, internal_iam.NewHandler(nil, authz).WithModuleRoster(roster))
+	regGate := authzguard.NewRelationWriteGate(nil).WithModuleRoster(roster)
+	iamv1.RegisterInternalIAMServiceServer(srv, internal_iam.NewHandler(lookup, authz).
+		WithModuleRoster(roster).WithResourceRegistrar(nil, regGate))
+	iamv1.RegisterAuthorizeServiceServer(srv, authorize.NewHandler(authz, nil).WithModuleRoster(roster))
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	go func() { _ = srv.Serve(lis) }()
@@ -141,21 +203,30 @@ func newLaneWorld(t *testing.T) *laneWorld {
 	hs.StartTLS()
 	t.Cleanup(hs.Close)
 
-	return &laneWorld{t: t, ca: ca, grpc: lis.Addr().String(), front: hs.URL, authz: authz}
+	return &laneWorld{t: t, ca: ca, grpc: lis.Addr().String(), front: hs.URL, authz: authz, admissions: admissions}
 }
 
 // overHTTP — внутренний Check через фронт листом san: код HTTP и тело.
 func (w *laneWorld) overHTTP(san, object string) (int, map[string]any) {
 	w.t.Helper()
+	body, err := json.Marshal(map[string]string{"subjectId": "user:usr_alice", "relation": "viewer", "object": object})
+	require.NoError(w.t, err)
+	return w.postJSON(san, "/iam/v1/internal/iam:check", body)
+}
+
+func (w *laneWorld) postJSON(san, path string, body []byte) (int, map[string]any) {
+	t := w.t
+	t.Helper()
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		Certificates: []tls.Certificate{w.ca.leaf(w.t, san)},
+		Certificates: []tls.Certificate{w.ca.leaf(t, san)},
 		RootCAs:      w.ca.pool(),
 		MinVersion:   tls.VersionTLS12,
 	}}}
-	t := w.t
-	body, err := json.Marshal(map[string]string{"subjectId": "user:usr_alice", "relation": "viewer", "object": object})
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, w.front+path, bytes.NewReader(body))
 	require.NoError(t, err)
-	resp, err := client.Post(w.front+"/iam/v1/internal/iam:check", "application/json", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
 	require.NoError(t, err, "запрос к фронту листом %s", san)
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
@@ -168,17 +239,23 @@ func (w *laneWorld) overHTTP(san, object string) (int, map[string]any) {
 // overGRPC — внутренний Check прямо слушателю листом san: код gRPC.
 func (w *laneWorld) overGRPC(san, object string) codes.Code {
 	w.t.Helper()
-	conn, err := grpc.NewClient(w.grpc, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
-		Certificates: []tls.Certificate{w.ca.leaf(w.t, san)},
-		RootCAs:      w.ca.pool(),
-		MinVersion:   tls.VersionTLS12,
-	})))
-	require.NoError(w.t, err)
-	defer func() { _ = conn.Close() }()
-	_, err = iamv1.NewInternalIAMServiceClient(conn).Check(context.Background(), &iamv1.CheckRequest{
+	_, err := iamv1.NewInternalIAMServiceClient(w.dialGRPC(san)).Check(w.t.Context(), &iamv1.CheckRequest{
 		SubjectId: "user:usr_alice", Relation: "viewer", Object: object,
 	})
 	return status.Code(err)
+}
+
+func (w *laneWorld) dialGRPC(san string) *grpc.ClientConn {
+	t := w.t
+	t.Helper()
+	conn, err := grpc.NewClient(w.grpc, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+		Certificates: []tls.Certificate{w.ca.leaf(t, san)},
+		RootCAs:      w.ca.pool(),
+		MinVersion:   tls.VersionTLS12,
+	})))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
 }
 
 // TestInternalFront_CheckLaneIsNoWiderThanGRPC — SEC-1017-1.
@@ -219,6 +296,52 @@ func TestInternalFront_CheckLaneIsNoWiderThanGRPC(t *testing.T) {
 			require.EqualValues(t, codes.PermissionDenied, body["code"], "форма отказа фронта")
 			require.Equal(t, "permission denied", body["message"], "текст отказа фронта")
 			require.Equal(t, before, w.authz.calls.Load(), "решатель спрошен через фронт")
+		})
+	}
+}
+
+// TestInternalFront_AuthorizeCallerReadRoutesStayOutsideTheHop сверяет четыре
+// привязки AuthorizeService с политикой того же gRPC-слушателя.
+func TestInternalFront_AuthorizeCallerReadRoutesStayOutsideTheHop(t *testing.T) {
+	resource := &iamv1.ResourceRef{Type: "vpc_network", Id: "vpcn_x"}
+	check := &iamv1.AuthorizeCheckRequest{Subject: "user:usr_alice", Resource: resource, Action: "vpc.networks.get"}
+	for _, tc := range []struct {
+		method, path      string
+		request, response proto.Message
+	}{
+		{
+			iamv1.AuthorizeService_Check_FullMethodName, "/iam/v1/authorize:check",
+			check, &iamv1.AuthorizeCheckResponse{},
+		},
+		{
+			iamv1.AuthorizeService_BatchCheck_FullMethodName, "/iam/v1/authorize:batchCheck",
+			&iamv1.BatchAuthorizeCheckRequest{Checks: []*iamv1.AuthorizeCheckRequest{check}}, &iamv1.BatchAuthorizeCheckResponse{},
+		},
+		{
+			iamv1.AuthorizeService_ListSubjects_FullMethodName, "/iam/v1/authorize:listSubjects",
+			&iamv1.ListSubjectsRequest{Resource: resource, Action: "vpc.networks.get"}, &iamv1.ListSubjectsResponse{},
+		},
+		{
+			iamv1.AuthorizeService_ExpandRelations_FullMethodName, "/iam/v1/authorize:expandRelations",
+			&iamv1.ExpandRelationsRequest{Resource: resource, Relation: "viewer"}, &iamv1.ExpandRelationsResponse{},
+		},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			w := newLaneWorld(t)
+			require.NoError(t, w.dialGRPC(laneEdgeSAN).Invoke(t.Context(), tc.method, tc.request, tc.response))
+			require.EqualValues(t, 1, w.authz.calls.Load(), "прямой gRPC-вызов дошёл до решателя")
+			require.Len(t, w.admissions, 1)
+			require.Equal(t, laneAdmission{method: tc.method, san: laneEdgeSAN, verified: true, admitted: true}, <-w.admissions)
+
+			body, err := protojson.Marshal(tc.request)
+			require.NoError(t, err)
+			code, reply := w.postJSON(laneEdgeSAN, tc.path, body)
+			require.Equal(t, http.StatusForbidden, code)
+			require.EqualValues(t, codes.PermissionDenied, reply["code"])
+			require.Equal(t, "permission denied", reply["message"])
+			require.Len(t, w.admissions, 1, "HTTP-вызов должен дойти до политики gRPC")
+			require.Equal(t, laneAdmission{method: tc.method, san: laneFrontSAN, verified: true}, <-w.admissions)
+			require.EqualValues(t, 1, w.authz.calls.Load(), "политика остановила хоп до обработчика")
 		})
 	}
 }

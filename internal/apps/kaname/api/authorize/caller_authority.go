@@ -1,8 +1,8 @@
 // Copyright (c) PRO-Robotech
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// caller_authority.go — the authority gate for
-// AuthorizeService.{Check,BatchCheck,ListObjects,ListSubjects,ExpandRelations}.
+// caller_authority.go проверяет право вызывающего запрашивать решения
+// в методах Check, BatchCheck, ListSubjects и ExpandRelations.
 //
 // It is NOT an inner second opinion behind a narrower outer one. The proto
 // comment on these RPCs says the gateway admits only callers holding
@@ -13,18 +13,12 @@
 // the global reference catalog (regions, zones, disk types) is readable by
 // anyone authenticated. Every authenticated subject therefore answers the
 // gateway's question, and this file is the ONLY thing deciding who may ask the
-// service "may subject X do Y to object Z", enumerate the objects a subject can
-// reach, or enumerate the subjects that can reach an object. Without it these
-// RPCs are an authorization oracle over every tenant (CWE-863 / CWE-862).
+// service "may subject X do Y to object Z" or enumerate the subjects that can
+// reach an object.
 //
-// Scope of the gate — only TENANT-facing principals (user / service_account)
-// are gated. Anonymous / system principals are the cluster-internal
-// verified-mTLS module PDP peer calls (kacho-vpc / kacho-compute / kacho-nlb
-// on :9091): their authz contract is "a verified module MAY query authz
-// decisions" (NOT "the module has access to the objects"), gated by the
-// internal listener's CallerPolicy verified-cert floor — see
-// cmd/kaname/grpc_register.go. Gating them here would break every peer PDP
-// query, so they pass through and the outer cert floor governs them.
+// Пользователь и сервисный аккаунт подтверждают полномочия в обработчике.
+// Внутренний слушатель :9091 допускает модули kacho-vpc, kacho-compute
+// и kacho-nlb по проверенному сертификату mTLS (cmd/kaname/grpc_register.go).
 
 package authorize
 
@@ -54,19 +48,10 @@ import (
 // proto/kaname/cloud/iam/v1/fga_model.fga first — then added here.
 var callerAuthorityRelations = []string{"admin"}
 
-// authorizeCaller is the inner defense-in-depth gate. It returns nil (allow) when:
-//
-//   - the ctx principal is anonymous / system (module PDP peer call — outer
-//     cert floor governs); OR
-//   - the ctx principal (a user / service_account) IS the queried `subject`
-//     (self-query); OR
-//   - the ctx principal is a cluster-admin (flat super-gate); OR
-//   - the ctx principal holds a resource-authority relation on `res`.
-//
-// Otherwise it returns PermissionDenied with a fixed, redacted message. `subject`
-// may be "" (ListSubjects / ExpandRelations carry no subject arg — then only the
-// cluster-admin / resource-authority arms apply). `res` may be nil (ListObjects
-// has no single resource — then only self-query / cluster-admin apply).
+// authorizeCaller проверяет право запрашивать решения. Допущенный модуль
+// может вызывать RPC без субъекта арендатора. Остальные вызывающие могут
+// запросить решение о себе, с правом администратора кластера или с правом
+// на ресурс. Для ListSubjects и ExpandRelations нужно одно из двух прав.
 //
 // Fail-closed on every degraded mode (nil checker, Check transport error): a
 // tenant principal that cannot prove authority is denied, never allowed.
@@ -78,19 +63,9 @@ var callerAuthorityRelations = []string{"admin"}
 // отвечает), о правах не сказано ничего, и ответом идёт `Unavailable` — тот же
 // код, которым этот же обработчик отвечает на недоступность движка вердиктов
 // ниже по телу. Fail-closed не ослабляется: вызов отвергнут в обоих случаях.
-func (h *Handler) authorizeCaller(ctx context.Context, subject string, res *iamv1.ResourceRef) error {
-	callerSubject, ok := authzguard.PrincipalSubject(ctx)
-	if !ok {
-		// Anonymous / system / unknown-type principal. This is EITHER a genuine
-		// cluster-internal module PDP peer call (verified mTLS module cert on the
-		// :9091 internal listener — its CallerPolicy verified-cert floor governs)
-		// OR an unauthenticated caller that reached the PUBLIC :9090 listener,
-		// which has NO module-cert floor. Do NOT blanket-allow: that fails open
-		// and turns Check/ListObjects/ListSubjects into an anonymous
-		// authorization oracle over every tenant (CWE-863 / CWE-200). Distinguish
-		// the two by the verified mTLS client-cert identity, not by principal
-		// absence.
-		return h.authorizeAnonymousPeer(ctx)
+func (h *Handler) authorizeCaller(ctx context.Context, callerSubject string, modulePeer bool, subject string, res *iamv1.ResourceRef) error {
+	if callerSubject == "" {
+		return h.authorizeAnonymousPeer(modulePeer)
 	}
 	// Self-query: a tenant may always ask authz questions about itself.
 	if subject != "" && callerSubject == subject {
@@ -157,16 +132,15 @@ func (h *Handler) authorizeCaller(ctx context.Context, subject string, res *iamv
 // is DENIED — fail-closed, closing the public-listener authorization-oracle
 // bypass. Denial is the DEFAULT: an omitted setter lands here, because that is
 // what a wiring mistake must produce.
-func (h *Handler) authorizeAnonymousPeer(ctx context.Context) error {
-	// Пир-модуль — объявленная пара перечня (kaname#984), тот же разбор, что у
-	// политик вызывающего обоих слушателей.
-	if _, ok := h.modules.FromContext(ctx); ok {
-		return nil
-	}
-	if h.insecureAnonymousPeer {
-		// Explicitly opted-in insecure listener: no mTLS to distinguish listeners
-		// → allow. Every other configuration is strictly fail-closed above.
+func (h *Handler) authorizeAnonymousPeer(modulePeer bool) error {
+	if modulePeer || h.insecureAnonymousPeer {
 		return nil
 	}
 	return status.Error(codes.PermissionDenied, "permission denied")
+}
+
+// readCallerModule проверяет модуль по тому же перечню, что и слушатель.
+func (h *Handler) readCallerModule(ctx context.Context) bool {
+	_, recognized := h.modules.FromContext(ctx)
+	return recognized
 }

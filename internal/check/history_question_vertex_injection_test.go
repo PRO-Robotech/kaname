@@ -249,28 +249,14 @@ func TestHistoryVertexGateCanStaySilent(t *testing.T) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ДОВОД ВЕДОМОСТИ, ЗАМЕРЕННЫЙ НА СИНТЕТИКЕ — ПРИ ДЕЙСТВУЮЩЕМ ПРАВИЛЕ ВЛИВАНИЯ
-//
-// Запись `acceptance_edit_after_verdict.go#log` прощает вершину УМОЛЧАНИЯ.
-// Прежняя редакция замера стояла на СНЯТОМ правиле вливания — схлопывании — и
-// доказывала лишь безопасную сторону: документ, рождённый полосой, после
-// схлопывания получал одну отметку на оба операнда, и находка полосы на стволе
-// исчезала. Решение владельца 2026-09-22 вливание схлопыванием запретило на всём
-// флоу (kaname#371), и замер переведён на коммит слияния: коммиты полосы ложатся
-// в ствол со своими отметками, и вердикт полосы НА СТВОЛЕ ТОТ ЖЕ во всех трёх
-// посадках — в обе стороны, а не только в безопасную.
-//
-// Три посадки, и каждая отличается от соседней ОДНИМ фактом: лежал ли документ в
-// стволе до полосы · правлен ли он после объявления состояния.
+// Запись `acceptance_edit_after_verdict.go#log` обосновывает проверку порядка
+// редакций в истории текущей копии. Squash объединяет отметки редакций одного
+// запроса. Для уже опубликованного вердикта правка другого запроса сохраняет
+// более позднюю отметку. Исторический коммит слияния сохранял обе отметки.
 
-// verdictAcrossMerge — вердикт «файл правлен позже строки состояния» на полосе
-// и на стволе после вливания коммитом слияния. Возвращает пару, чтобы вызывающий
-// сравнивал ИСХОДЫ, а не отметки времени.
-//
-// docOnTrunk — лежал ли документ в стволе ДО полосы. Факт несущий: при снятом
-// схлопывании рождённый полосой документ получал одну отметку на оба операнда;
-// коммит слияния этого не делает, и посадка оставлена как контроль.
-func verdictAcrossMerge(t *testing.T, docOnTrunk, editedAfterState bool) (lane, trunk bool) {
+// verdictAcrossMerge проверяет редактирование после вердикта перед вливанием
+// и после него. docOnTrunk показывает, был ли вердикт уже в стволе.
+func verdictAcrossMerge(t *testing.T, docOnTrunk, editedAfterState, squash bool) (lane, trunk bool) {
 	t.Helper()
 	dir := t.TempDir()
 	env := append(gitenv.Env(),
@@ -330,7 +316,12 @@ func verdictAcrossMerge(t *testing.T, docOnTrunk, editedAfterState bool) (lane, 
 
 	git("checkout", "--quiet", "main")
 	waitForNextSecond(t, git)
-	git("merge", "--quiet", "--no-ff", "-m", "#1 merge lane", "lane")
+	if squash {
+		git("merge", "--quiet", "--squash", "lane")
+		git("commit", "--quiet", "-m", "#1 публикация полосы")
+	} else {
+		git("merge", "--quiet", "--no-ff", "-m", "#1 merge lane", "lane")
+	}
 	trunk = verdict()
 	return lane, trunk
 }
@@ -351,13 +342,8 @@ func waitForNextSecond(t *testing.T, git func(args ...string) string) {
 	t.Fatal("проба НЕ ИСПОЛНЯЛАСЬ: секунда не сменилась за отведённые попытки")
 }
 
-// TestMergeCommitKeepsTheLaneVerdictOnTheTrunk — ЗАМЕР ДОВОДА ВЕДОМОСТИ.
-//
-// Утверждается «вердикт сохраняется» в обе стороны: при вливании коммитом
-// слияния вторая посадка (документ рождён полосой) даёт на стволе то же красное,
-// что на полосе, — при снятом схлопывании она давала зелёное (замер kaname#371,
-// прогон до правки фикстуры). Третья посадка — положительный контроль: без неё
-// «одинаково везде» зеленело бы и на предикате, не находящем ничего вовсе.
+// TestMergeCommitKeepsTheLaneVerdictOnTheTrunk проверяет исторические коммиты
+// слияния, сохраняющие раздельные отметки времени редакций.
 func TestMergeCommitKeepsTheLaneVerdictOnTheTrunk(t *testing.T) {
 	t.Parallel()
 
@@ -372,7 +358,7 @@ func TestMergeCommitKeepsTheLaneVerdictOnTheTrunk(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			lane, trunk := verdictAcrossMerge(t, c.docOnTrunk, c.editedAfter)
+			lane, trunk := verdictAcrossMerge(t, c.docOnTrunk, c.editedAfter, false)
 			require.Equalf(t, c.wantLane, lane, "вердикт НА ПОЛОСЕ разошёлся с объявленным")
 			require.Equalf(t, c.wantTrunk, trunk, "вердикт НА СТВОЛЕ после вливания коммитом слияния разошёлся с объявленным")
 			require.Equalf(t, lane, trunk, "вливание коммитом слияния изменило вердикт полосы на стволе")
@@ -380,6 +366,26 @@ func TestMergeCommitKeepsTheLaneVerdictOnTheTrunk(t *testing.T) {
 				"ЗЕЛЁНОЕ ПОЛОСЫ СТАЛО КРАСНЫМ СТВОЛА — ровно тот класс, ради которого заведена "+
 					"задача #63. Тогда довод ведомости `acceptance_edit_after_verdict.go#log` "+
 					"неверен, и вершину умолчания прощать нечем")
+		})
+	}
+}
+
+func TestHistoryQuestions_AcceptanceVerdictAcrossSquash(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name                             string
+		docOnTrunk, editedAfter          bool
+		wantBranchFinding, wantTrunkFind bool
+	}{
+		{"поздняя правка опубликованной приёмки", true, true, true, true},
+		{"приёмка и поздняя правка в одном запросе", false, true, true, false},
+		{"приёмка без поздней правки", false, false, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			branch, trunk := verdictAcrossMerge(t, c.docOnTrunk, c.editedAfter, true)
+			require.Equal(t, c.wantBranchFinding, branch, "вердикт рабочей ветки")
+			require.Equal(t, c.wantTrunkFind, trunk, "вердикт после squash")
 		})
 	}
 }

@@ -71,36 +71,31 @@ var ShippedPackages = []string{"./cmd/kaname", "./cmd/migrator"}
 
 // ListModules спрашивает у сборщика, что линкуют поставляемые бинари.
 //
-// Спрашивает, а не разбирает go.mod: go.mod несёт пины всего модуля, включая
-// то, что этими бинарями не линкуется вовсе.
+// Для перечня объединяются зависимости обоих образов из
+// .github/workflows/docker-build.yml. Dockerfile собирает их без CGO.
 func ListModules(root string) ([]Module, error) {
 	args := append([]string{"list", "-C", root, "-deps",
 		"-f", "{{if .Module}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}{{end}}"},
 		ShippedPackages...)
-	// #nosec G204 -- бинарь — литерал "go"; шаблон аргументов — литерал этой функции;
-	// перечень пакетов — закрытый набор уровня пакета (ShippedPackages). Из переменных
-	// в строку попадает только root, и попадает значением -C: корень собственного
-	// дерева, отвергаемый вызывающим (Run), если в нём нет LICENSE.
-	cmd := exec.Command("go", args...)
-	cmd.Stderr = os.Stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("go list по поставляемым пакетам: %w", err)
-	}
-
 	seen := map[string]Module{}
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+	for _, arch := range []string{"amd64", "arm64"} {
+		// #nosec G204 -- литеральный бинарь и закрытый набор поставляемых пакетов;
+		// root передаётся значением -C и проверяется вызывающим по наличию LICENSE.
+		cmd := exec.Command("go", args...)
+		cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
+		cmd.Stderr = os.Stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("go list по поставляемым пакетам linux/%s: %w", arch, err)
 		}
-		parts := strings.SplitN(line, "|", 3)
-		if len(parts) != 3 || parts[1] == "" {
-			// Модуль без версии — сам разрабатываемый модуль. Своя лицензия
-			// объявлена своим файлом; в перечень ТРЕТЬИХ сторон он не идёт.
-			continue
+		for _, line := range strings.Split(string(out), "\n") {
+			parts := strings.SplitN(strings.TrimSpace(line), "|", 3)
+			if len(parts) != 3 || parts[1] == "" {
+				// Лицензия собственного модуля объявлена своим файлом.
+				continue
+			}
+			seen[parts[0]] = Module{Path: parts[0], Version: parts[1], Dir: parts[2]}
 		}
-		seen[parts[0]] = Module{Path: parts[0], Version: parts[1], Dir: parts[2]}
 	}
 
 	mods := make([]Module, 0, len(seen))

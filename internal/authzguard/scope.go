@@ -59,7 +59,7 @@ func RequireScopeRelation(
 	relations ...string,
 ) error {
 	// Path 1 — owner of the owning Account (bootstrap path).
-	if ownerUserID != "" && IsSelf(ctx, ownerUserID) {
+	if ownerUserID != "" && IsSelf(ctx, "user", ownerUserID) {
 		return nil
 	}
 
