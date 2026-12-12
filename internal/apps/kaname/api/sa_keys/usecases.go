@@ -39,7 +39,6 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/PRO-Robotech/corelib/credsecret"
 	"github.com/PRO-Robotech/corelib/ids"
@@ -68,10 +67,10 @@ type SAClientRepo interface {
 	// by construction. An error is an unanswered read, not "absent".
 	ExistsOwnedByID(ctx context.Context, ownerID domain.ServiceAccountID, id domain.SAOAuthClientID) (bool, error)
 	// DeleteOwnedByID removes the credential row with ONE statement narrowed by
-	// its owning service account, and returns the row it removed. found=false is
-	// a legal outcome: the row is absent OR it belongs to another owner, and the
+	// its owning service account and returns the row and revoke transaction time.
+	// found=false covers absent rows and rows belonging to another owner. The
 	// two are indistinguishable from here by construction (see doRevoke).
-	DeleteOwnedByID(ctx context.Context, tx service.Tx, ownerID domain.ServiceAccountID, id domain.SAOAuthClientID) (domain.ServiceAccountOAuthClient, bool, error)
+	DeleteOwnedByID(ctx context.Context, tx service.Tx, ownerID domain.ServiceAccountID, id domain.SAOAuthClientID) (domain.ServiceAccountOAuthClient, time.Time, bool, error)
 	List(ctx context.Context, svaID domain.ServiceAccountID, pageToken string, pageSize int32) ([]domain.ServiceAccountOAuthClient, string, error)
 	// AccountForServiceAccount resolves the owning account of a ServiceAccount so
 	// Issue/Revoke can stamp `account_id` on the Operation metadata (account-scoped
@@ -1060,7 +1059,7 @@ func (u *RevokeSAKeyUseCase) doRevoke(ctx context.Context, in RevokeInput, actor
 			_ = tx.Rollback(ctx)
 		}
 	}()
-	cur, found, err := u.repo.DeleteOwnedByID(ctx, tx, in.ServiceAccountID, in.KeyID)
+	cur, revokedAt, found, err := u.repo.DeleteOwnedByID(ctx, tx, in.ServiceAccountID, in.KeyID)
 	if err != nil {
 		return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.deleteOwnedByID", err)
 	}
@@ -1087,15 +1086,18 @@ func (u *RevokeSAKeyUseCase) doRevoke(ctx context.Context, in RevokeInput, actor
 		return nil, mapPGErrLogged(ctx, u.logger, "sa_keys.Revoke.commit", err)
 	}
 	committed = true
-	return revokeSAKeyResponse(in.KeyID)
+	return revokeSAKeyResponse(in.KeyID, revokedAt)
 }
 
 // revokeSAKeyResponse is the SINGLE producer of a successful revoke body: only
 // a revoke that removed the row gets it.
-func revokeSAKeyResponse(keyID domain.SAOAuthClientID) (*anypb.Any, error) {
+//
+// Момент отзыва приходит из транзакции снятия. В ответе он усечён до секунды
+// по той же конвенции, что и `createdAt` операции (kaname#1074).
+func revokeSAKeyResponse(keyID domain.SAOAuthClientID, revokedAt time.Time) (*anypb.Any, error) {
 	return anypb.New(&iamv1.RevokeSAKeyResponse{
 		KeyId:     string(keyID),
-		RevokedAt: timestamppb.Now(),
+		RevokedAt: shared.TimestampProto(revokedAt),
 	})
 }
 

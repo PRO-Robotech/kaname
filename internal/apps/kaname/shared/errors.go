@@ -129,8 +129,8 @@ func MapRepoErr(err error) error {
 		// здесь стоял `StripSentinel`, то есть текст обёртки вызывающего доезжал
 		// до провода дословно; утечки не случалось лишь потому, что все
 		// производители этого признака в сервисе опаковы сами — «by construction»
-		// на деле означало «пока никто не обернул». Деталь остаётся в цепочке и
-		// уходит в журнал ([LogMappedErr]).
+		// на деле означало «пока никто не обернул». [LogMappedErr] берёт из
+		// цепочки только безопасные поля.
 		//
 		// Текст НЕ называет подсистему: признак недоступности ставит и база, и
 		// сосед, и гейт прав, поэтому «database unavailable» на проводе был бы
@@ -141,7 +141,7 @@ func MapRepoErr(err error) error {
 		// (kaname#383): вызов оборван сроком либо отменой, и повтор на свежем
 		// сроке осмыслен. `Internal` сказал бы обратное, и клиент, решающий по
 		// коду, не повторил бы. Текст — фиксированный текст недоступности:
-		// цепочка ведёт к драйверу, её читатель — журнал ([LogMappedErr]).
+		// цепочка ведёт к драйверу. [LogMappedErr] пишет безопасные поля ошибки.
 		//
 		// Ветвь стоит ПОСЛЕ полос, называющих свою причину, и ДО внутренней:
 		// ошибка контекста, обёрнутая внутренним признаком, — всё ещё конец
@@ -154,16 +154,14 @@ func MapRepoErr(err error) error {
 	case stderrors.Is(err, iamerr.ErrInternal):
 		// hardening-invariant #1: INTERNAL carries a FIXED opaque text, never the
 		// wrapped detail (a wrapped ErrInternal may embed subject/principal ids,
-		// row-counts or pgx/SQL text). Detail stays in the error chain for logs.
+		// row-counts or pgx/SQL text).
 		return status.Error(codes.Internal, "internal error")
 	}
 	if strings.HasPrefix(err.Error(), "Illegal argument") {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
 	// Defense-in-depth: an unexpected non-sentinel error must never surface its
-	// raw text (could carry pgx/SQL detail) as the gRPC INTERNAL message
-	// (INTERNAL = fixed text, no leak). The detail stays in
-	// the error chain for server-side logging.
+	// raw text (could carry pgx/SQL detail) as the gRPC INTERNAL message.
 	return status.Error(codes.Internal, "internal error")
 }
 

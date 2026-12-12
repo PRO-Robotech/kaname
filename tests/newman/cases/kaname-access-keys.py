@@ -1406,6 +1406,13 @@ def _handle_differs_from(label, p, other):
     ]
 
 
+def _challenge_expiry_whole_seconds(label):
+    return (
+        f"pm.test({js_str(label + ': expiresAt — целые секунды')}, () => "
+        "pm.expect(__j.expiresAt).to.match(/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/));"
+    )
+
+
 def _challenge_named(label):
     """Шесть величин контракта в испытании регистрации (Ф7-40) и перепись пары.
 
@@ -1430,6 +1437,7 @@ def _challenge_named(label):
         *_handle_is_its_own(label, _A),
         f"pm.environment.unset({js_str(_A + 'Handle')});",
         f"if (_akHf.canonical && _akHf.bytes === {_HANDLE_BYTES}) {{ {_set(_A + 'Handle', '__j.user.id')} }}",
+        _challenge_expiry_whole_seconds(label),
         f"pm.test({js_str(label + ': срок испытания в будущем и короче окна свежести')}, () => {{",
         "  const __exp = Date.parse(__j.expiresAt || ''); const __now = Date.now();",
         f"  pm.expect([__exp > __now, __exp - __now < {_FRESHNESS_WINDOW_S * 1000}]).to.eql([true, true]); }});",
@@ -1472,6 +1480,7 @@ CASES.append(Case(
             "pm.test('AK01-LIST: ключ ещё не предъявлялся', () => pm.expect(!!_akRow && !_akRow.lastUsedAt).to.eql(true));",
         ])),
         _begin_assertion(_A, "ak42-begin", "1", tests=[
+            _challenge_expiry_whole_seconds("AK42-BEGIN"),
             f"pm.test('AK42-BEGIN: требование проверки пользователя — preferred, имя доверяющей стороны — объявленное', () => "
             f"pm.expect([__j.userVerification, __j.rpId]).to.eql([{js_str(_UV_PREFERRED)}, {_RP_JS}]));",
             "pm.test('AK42-BEGIN: перечень удостоверений — свой ключ вызывающего', () => "

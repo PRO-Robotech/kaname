@@ -3364,6 +3364,7 @@
                   "pm.test('AK40-BEGIN: рукоятка не несёт ни id, ни адреса человека', () => pm.expect([!!pm.environment.get('akAUserId'), !!pm.environment.get('akAEmail'), _akHf.carriesId, _akHf.carriesEmail]).to.eql([true, true, false, false]));",
                   "pm.environment.unset('akAHandle');",
                   "if (_akHf.canonical && _akHf.bytes === 64) { pm.environment.set('akAHandle', __j.user.id); }",
+                  "pm.test('AK40-BEGIN: expiresAt — целые секунды', () => pm.expect(__j.expiresAt).to.match(/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/));",
                   "pm.test('AK40-BEGIN: срок испытания в будущем и короче окна свежести', () => {",
                   "  const __exp = Date.parse(__j.expiresAt || ''); const __now = Date.now();",
                   "  pm.expect([__exp > __now, __exp - __now < 900000]).to.eql([true, true]); });"
@@ -4114,6 +4115,7 @@
                   "pm.test('AK42-BEGIN: испытание выдано непустым', () => pm.expect(typeof __j.challenge === 'string' && __j.challenge.length > 0).to.eql(true));",
                   "if (__j.challenge) { pm.environment.set('akAsCh1', __j.challenge); }",
                   "if (__j.expiresAt) { pm.environment.set('akAsExp1', __j.expiresAt); }",
+                  "pm.test('AK42-BEGIN: expiresAt — целые секунды', () => pm.expect(__j.expiresAt).to.match(/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/));",
                   "pm.test('AK42-BEGIN: требование проверки пользователя — preferred, имя доверяющей стороны — объявленное', () => pm.expect([__j.userVerification, __j.rpId]).to.eql(['preferred', (pm.environment.get('accessKeysRpId') || 'access.example.invalid')]));",
                   "pm.test('AK42-BEGIN: перечень удостоверений — свой ключ вызывающего', () => pm.expect((__j.allowCredentials || []).map((c) => [c.type, c.id])).to.eql([['public-key', pm.environment.get('akK1CredId')]]));"
                 ]

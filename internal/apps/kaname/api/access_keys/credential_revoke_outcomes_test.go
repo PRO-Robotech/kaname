@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -173,8 +174,8 @@ func (absentUserTokens) Insert(_ context.Context, _ service.Tx, c domain.UserOAu
 func (absentUserTokens) ExistsOwnedByID(context.Context, domain.UserID, domain.UserOAuthClientID) (bool, error) {
 	return false, nil
 }
-func (absentUserTokens) DeleteOwnedByID(context.Context, service.Tx, domain.UserID, domain.UserOAuthClientID) (domain.UserOAuthClient, bool, error) {
-	return domain.UserOAuthClient{}, false, nil
+func (absentUserTokens) DeleteOwnedByID(context.Context, service.Tx, domain.UserID, domain.UserOAuthClientID) (domain.UserOAuthClient, time.Time, bool, error) {
+	return domain.UserOAuthClient{}, time.Time{}, false, nil
 }
 func (absentUserTokens) List(context.Context, domain.UserID, string, int32) ([]domain.UserOAuthClient, string, error) {
 	return nil, "", nil
@@ -192,8 +193,8 @@ func (absentSAKeys) Insert(_ context.Context, _ service.Tx, c domain.ServiceAcco
 func (absentSAKeys) ExistsOwnedByID(context.Context, domain.ServiceAccountID, domain.SAOAuthClientID) (bool, error) {
 	return false, nil
 }
-func (absentSAKeys) DeleteOwnedByID(context.Context, service.Tx, domain.ServiceAccountID, domain.SAOAuthClientID) (domain.ServiceAccountOAuthClient, bool, error) {
-	return domain.ServiceAccountOAuthClient{}, false, nil
+func (absentSAKeys) DeleteOwnedByID(context.Context, service.Tx, domain.ServiceAccountID, domain.SAOAuthClientID) (domain.ServiceAccountOAuthClient, time.Time, bool, error) {
+	return domain.ServiceAccountOAuthClient{}, time.Time{}, false, nil
 }
 func (absentSAKeys) List(context.Context, domain.ServiceAccountID, string, int32) ([]domain.ServiceAccountOAuthClient, string, error) {
 	return nil, "", nil

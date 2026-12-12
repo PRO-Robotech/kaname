@@ -47,7 +47,6 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/PRO-Robotech/corelib/credsecret"
 	"github.com/PRO-Robotech/corelib/ids"
@@ -77,10 +76,10 @@ type UserClientRepo interface {
 	// а не «нет».
 	ExistsOwnedByID(ctx context.Context, ownerID domain.UserID, id domain.UserOAuthClientID) (bool, error)
 	// DeleteOwnedByID снимает строку удостоверения ОДНИМ оператором, суженным
-	// владельцем, и возвращает снятую строку. found=false — законный исход:
-	// строки нет ЛИБО она чужая, и эти случаи здесь неразличимы by construction
+	// владельцем, и возвращает строку и момент транзакции отзыва. found=false —
+	// законный исход для отсутствующей и чужой строки. Эти случаи здесь неразличимы
 	// (см. реализацию и §«Скрытие существования» ниже, у doRevoke).
-	DeleteOwnedByID(ctx context.Context, tx service.Tx, ownerID domain.UserID, id domain.UserOAuthClientID) (domain.UserOAuthClient, bool, error)
+	DeleteOwnedByID(ctx context.Context, tx service.Tx, ownerID domain.UserID, id domain.UserOAuthClientID) (domain.UserOAuthClient, time.Time, bool, error)
 	List(ctx context.Context, userID domain.UserID, pageToken string, pageSize int32) ([]domain.UserOAuthClient, string, error)
 	// AccountForUser резолвит account владельца-User, чтобы Issue/Revoke стемпили
 	// `account_id` на Operation-метаданных (account-scoped /iam/operations feed),
@@ -817,7 +816,7 @@ func (u *RevokeUserTokenUseCase) doRevoke(ctx context.Context, in RevokeInput, a
 			_ = tx.Rollback(ctx)
 		}
 	}()
-	cur, found, err := u.repo.DeleteOwnedByID(ctx, tx, in.UserID, in.TokenID)
+	cur, revokedAt, found, err := u.repo.DeleteOwnedByID(ctx, tx, in.UserID, in.TokenID)
 	if err != nil {
 		return nil, mapPGErrLogged(ctx, nil, "user_tokens.Revoke.deleteOwnedByID", err)
 	}
@@ -857,15 +856,18 @@ func (u *RevokeUserTokenUseCase) doRevoke(ctx context.Context, in RevokeInput, a
 	// Строк прежнего выпуска с регистрацией у внешнего поставщика больше нет:
 	// миграция снятия столбца зеркала отказывала, пока хоть одна лежала
 	// (kaname#362), — снимать у него нечего.
-	return revokeUserTokenResponse(in.TokenID)
+	return revokeUserTokenResponse(in.TokenID, revokedAt)
 }
 
 // revokeUserTokenResponse — ЕДИНСТВЕННЫЙ производитель тела успешного отзыва:
 // его получает только отзыв, снявший строку.
-func revokeUserTokenResponse(tokenID domain.UserOAuthClientID) (*anypb.Any, error) {
+//
+// Момент отзыва приходит из транзакции снятия. В ответе он усечён до секунды
+// по той же конвенции, что и `createdAt` операции (kaname#1074).
+func revokeUserTokenResponse(tokenID domain.UserOAuthClientID, revokedAt time.Time) (*anypb.Any, error) {
 	return anypb.New(&iamv1.RevokeUserTokenResponse{
 		TokenId:   string(tokenID),
-		RevokedAt: timestamppb.Now(),
+		RevokedAt: shared.TimestampProto(revokedAt),
 	})
 }
 

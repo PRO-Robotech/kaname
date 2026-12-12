@@ -28,8 +28,8 @@ package access_binding_test
 //
 // Снятие отзывает B1 (её цель — только K) и вычёркивает K из правил R2; проход
 // по объекту сверяет обе выдачи. Кольцо замыкается, когда проход сверяет B2
-// РАНЬШЕ B1 — порядок веера задаёт id, поэтому фикстура перебирает ключи, пока
-// id B2 не окажется меньше id B1 (`orderedRingFixture`).
+// РАНЬШЕ B1 — порядок веера задаёт id, поэтому фикстура явно задаёт B2 < B1
+// для каждого ключа.
 //
 // # Что утверждается
 //
@@ -61,7 +61,9 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	abrepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -75,34 +77,66 @@ type ringFixture struct {
 	r2     domain.RoleID // роль, правило которой называет K
 }
 
-// ringFixtureOn — фикстура кольца на ключе `key` (см. шапку). Положительный
-// контроль: факт usr-D на K есть до гонки, у B2 нет члена на K.
-func (w *urxWorld) ringFixtureOn(key string) ringFixture {
+// ringFixtureOn — фикстура кольца на отдельном ключе (см. шапку). Посев через
+// писателя задаёт порядок выдач и не запускает фоновый проход Create. Только
+// B1 материализуется синхронно, до запуска пробы.
+func (w *urxWorld) ringFixtureOn(index int) ringFixture {
 	w.t.Helper()
+	key := raceKey(index, 0)
 	w.registerRegistry(key)
-	b1 := w.grantTo(w.usrD, w.rolRegGet, urTarget(key), false, "974: выдача B1 на K")
-	// Перед гонкой подтверждаем запись факта, который снятие обязано убрать.
-	require.NoError(w.t, w.rec.ConvergeBinding(w.ctx, domain.AccessBindingID(b1)))
-	w.pollAsk(w.usr(w.usrD), "v_get", pcrRegType, key, true, "974 контроль фикстуры: B1 материализована в v_get на K")
-	r2 := w.seedRole("uo_names_"+key, domain.Rules{namesRule(key)})
-	b2 := w.unmaterializedGrant(r2, ndAllInScope(), "974: выдача B2 роли с именем K")
-	require.Zerof(w.t, w.membersOn(b2, key), "974 контроль фикстуры: у B2 уже есть член на %s", key)
+	fx := ringFixture{
+		key: key,
+		b1:  fmt.Sprintf("%s2%016d", domain.PrefixAccessBinding, index),
+		b2:  fmt.Sprintf("%s1%016d", domain.PrefixAccessBinding, index),
+		r2:  w.seedRole("uo_names_"+key, domain.Rules{namesRule(key)}),
+	}
+	w.seedRingGrants(fx)
+
+	require.NoError(w.t, w.rec.ConvergeBinding(w.ctx, domain.AccessBindingID(fx.b1)))
+	require.NotZerof(w.t, w.membersOn(fx.b1, key), "974 контроль фикстуры: у B1 нет члена на %s", key)
+	require.Zerof(w.t, w.membersOn(fx.b2, key), "974 контроль фикстуры: у B2 уже есть член на %s", key)
 	require.NotZerof(w.t, w.factsOf(w.usr(w.usrD), pcrRegType, key), "974 контроль фикстуры: факта usr-D на %s нет", key)
-	return ringFixture{key: key, b1: b1, b2: b2, r2: r2}
+	w.requireAsk(w.usr(w.usrD), "v_get", pcrRegType, key, true, "974 контроль фикстуры: B1 материализована в v_get на K")
+	return fx
 }
 
-// orderedRingFixture — фикстура кольца, в которой проход по объекту сверяет B2
-// раньше B1 (id B2 меньше id B1). id случайны, поэтому перебираются ключи.
-func (w *urxWorld) orderedRingFixture(base int) ringFixture {
+func (w *urxWorld) seedRingGrants(fx ringFixture) {
 	w.t.Helper()
-	for i := 0; i < 20; i++ {
-		fx := w.ringFixtureOn(raceKey(base, i))
-		if fx.b2 < fx.b1 {
-			return fx
-		}
+	tx, err := w.repo.Writer(w.ctx)
+	require.NoError(w.t, err)
+	defer func() { _ = tx.Rollback(w.ctx) }()
+	writer := tx.AccessBindingsW()
+
+	b1 := domain.AccessBinding{
+		ID:              domain.AccessBindingID(fx.b1),
+		SubjectType:     domain.SubjectTypeUser,
+		SubjectID:       domain.SubjectID(w.usrD),
+		RoleID:          w.rolRegGet,
+		ResourceType:    "project",
+		ResourceID:      string(w.prjA),
+		Scope:           domain.ScopeProject,
+		Status:          domain.AccessBindingStatusActive,
+		GrantedByUserID: w.usrA,
+		Target: domain.AccessTarget{Resources: []domain.ResourceRef{
+			{Type: pcrRegTgt, ID: fx.key},
+		}},
 	}
-	w.t.Fatal("ПРЕДПОСЫЛКА 974: за 20 ключей id B2 ни разу не оказался меньше id B1")
-	return ringFixture{}
+	b2 := b1
+	b2.ID = domain.AccessBindingID(fx.b2)
+	b2.RoleID = fx.r2
+	b2.Target = domain.AccessTarget{AllInScope: true}
+
+	for _, binding := range []domain.AccessBinding{b1, b2} {
+		created, err := bindingset.Insert(w.ctx, writer, binding)
+		require.NoError(w.t, err, "974: посев выдачи %s", binding.ID)
+		// Роль с правилами при создании выпускает только указатель выдачи на область.
+		parent, ok := created.StructuralParent()
+		require.True(w.t, ok, "974: указатель области выдачи %s", created.ID)
+		tuples := []abrepo.RelationTuple{{User: parent.User, Relation: parent.Relation, Object: parent.Object}}
+		require.NoError(w.t, writer.EmitRelationWrite(w.ctx, tuples))
+		require.NoError(w.t, writer.InsertEmittedTuples(w.ctx, created.ID, tuples))
+	}
+	require.NoError(w.t, tx.Commit(w.ctx))
 }
 
 // judgeRingOutcome — исход последовательного выполнения (шапка, «Что утверждается»).
@@ -224,7 +258,7 @@ func awaitStalledOrDone(t *testing.T, ctx context.Context, pool *pgxpool.Pool, d
 // что при последовательном выполнении.
 func TestUnregisterVsObjectPass_HeldPassNoDeadlock(t *testing.T) {
 	w := newURXRegistryRemovalWorld(t)
-	fx := w.orderedRingFixture(9000)
+	fx := w.ringFixtureOn(9000)
 	hold := &objectPassHold{TxRunner: kanamepg.NewReconcileAdapter(w.pool, catalog.Fixed{F: w.facts})}
 	rec := reconcile.New(hold, nil, catalog.Fixed{F: w.facts})
 	reached, finished, release := hold.arm(fx.b2)
@@ -258,7 +292,7 @@ func TestUnregisterVsObjectPass_HeldPassNoDeadlock(t *testing.T) {
 // проход по объекту закончился до снятия.
 func TestUnregisterVsObjectPass_SequentialTwin(t *testing.T) {
 	w := newURXRegistryRemovalWorld(t)
-	fx := w.orderedRingFixture(9100)
+	fx := w.ringFixtureOn(9100)
 	require.NoError(t, w.rec.ReconcileObject(w.ctx, pcrRegTgt, fx.key), "974 близнец: проход по объекту")
 	require.NotZero(t, w.membersOn(fx.b2, fx.key), "974 близнец контроль: проход записал член B2 на K")
 	w.withdraw(w.ctx, fx.key)
@@ -273,7 +307,7 @@ func TestUnregisterVsObjectPass_ConcurrentNoDeadlock(t *testing.T) {
 	w := newURXRegistryRemovalWorld(t)
 	var deadlocks int
 	for i := 0; i < uoRaceIterations; i++ {
-		fx := w.ringFixtureOn(raceKey(9200, i))
+		fx := w.ringFixtureOn(9200 + i)
 		var wg sync.WaitGroup
 		var passErr, unregErr error
 		start := make(chan struct{})

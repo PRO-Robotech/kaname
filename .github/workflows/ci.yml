@@ -77,7 +77,17 @@ on:
       - main
       - '[0-9]+'
     types: [opened, synchronize, reopened, ready_for_review]
+  # Ручной запуск — штатный путь для запроса в ветку, на которую триггер
+  # прогона не заводит. Вход `base` — база такого запроса: с ней шаг адъюдикации
+  # сравнивает контракты (kaname#1055); без него отставание ветки эпика от `main`
+  # читалось бы удалением. Провязку держит `tools/declaredbreak`
+  # TestManualRunNamesItsBase.
   workflow_dispatch:
+    inputs:
+      base:
+        description: база сравнения контрактов — ветка, в которую идёт запрос
+        type: string
+        default: main
 
 permissions:
   contents: read
@@ -487,27 +497,31 @@ jobs:
       # Свойство «шаг не сужен событием» держит проба
       # `tools/declaredbreak` TestGateRunsWhereItsSubjectExpires, а не этот
       # комментарий.
-      - name: adjudicate breaking (vs main)
+      #
+      # БАЗА СРАВНЕНИЯ — БАЗА ЗАПРОСА, А НЕ `main` (kaname#1055). Запрос в ветку
+      # эпика, отставшую от `main`, сравнением с `main` получал «разрывы», которых
+      # голова не вносила: PR kaname#977 с нулевым диффом контрактов к своей базе был
+      # красен шестью чужими изменениями `main`. На запросе база — первый родитель
+      # коммита слияния, то есть та, с которой он собран, а не вершина ветки в
+      # момент шага; имя базы — BASE_REF: база запроса, на ручном запуске — вход
+      # `base`, на push — пусто, то есть `main`. Голову запроса сценарий берёт из
+      # HEAD_SHA; отказ называет по каждой находке, есть ли её предмет в общем
+      # предке. Сравнение с базой держит проба TestStepJudgesTheRequestAgainstItsBase
+      # шагом ниже — на настоящем buf.
+      - name: adjudicate breaking (vs база запроса)
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_REF: ${{ github.base_ref || inputs.base }}
         run: |
           set -uo pipefail
           go build -o "$RUNNER_TEMP/adjudicate" ./tools/declaredbreak/cmd/adjudicate-declared-breaks
-          cd proto
-          set +e
-          buf breaking \
-            --against "https://github.com/${{ github.repository }}.git#branch=main,subdir=proto" \
-            --error-format=json > "$RUNNER_TEMP/buf-breaking.jsonl" 2>"$RUNNER_TEMP/buf-breaking.err"
-          rc=$?
-          set -e
-          case "$rc" in
-            0|100) ;;
-            *)
-              echo "::error title=ГЕЙТ НЕ СДЕЛАЛ СВОЕЙ РАБОТЫ::buf breaking вышел кодом $rc — это НЕ «разрывов нет»"
-              cat "$RUNNER_TEMP/buf-breaking.err" >&2 || true
-              exit 2
-              ;;
-          esac
-          cd ..
-          "$RUNNER_TEMP/adjudicate" proto/declared-breaks.yaml < "$RUNNER_TEMP/buf-breaking.jsonl"
+          tools/declaredbreak/against-request-base.sh "$RUNNER_TEMP/adjudicate" proto/declared-breaks.yaml
+
+      # Проба шага выше пропускается под `-short` задания unit: её сцене нужен
+      # buf, а он стоит здесь. Без этого прогона её зелёного не наблюдал бы
+      # никто — провязку держит TestRequestBaseProbeRunsWhereBufIs.
+      - name: проба базы запроса (настоящий buf)
+        run: go test ./tools/declaredbreak/ -count=1 -run 'TestStepJudgesTheRequestAgainstItsBase' -v
 
       # Стабы закоммичены → они ОБЯЗАНЫ совпадать с .proto. Иначе кто-то правил
       # порождённое руками (что вдобавок бьёт rawDesc) либо забыл
@@ -1051,15 +1065,23 @@ jobs:
       # `PRO-Robotech/kacho` ПУБЛИЧЕН, поэтому условие создаётся одним шагом
       # выборки, и берётся ГОЛОВА: ревизию называть неоткуда (пина больше нет), а
       # второе её объявление в дереве службы было бы вторым домом одного
-      # предмета. Выборка РАЗРЕЖЁННАЯ — из дерева платформы нужен один каталог.
+      # предмета. Разрежённая выборка даёт копию края и пути для архива опыта
+      # kaname#822 на той же ревизии.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         id: edge-tree
         continue-on-error: true
         with:
           repository: PRO-Robotech/kacho
+          ref: main
           path: upstream-kacho
           fetch-depth: 1
-          sparse-checkout: gateway/internal/middleware/embed
+          sparse-checkout: |
+            .gitattributes
+            /gateway/internal/middleware/embed/permission_catalog.json
+            /services/*/manifest.yaml
+            /deploy/stacks.txt
+            /deploy/helm/umbrella/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       # Аннотация о несозданном условии — ОТДЕЛЬНЫМ шагом без падающего пути:
@@ -1107,6 +1129,14 @@ jobs:
             echo "::error title=Сверка каталога прав — находка::вид и адресат названы строкой «НАХОДКА: …» в тексте выше. Ведомость пережила свой предмет — снять запись в internal/check/catalog_copy_parity.go. Копии разошлись — направление там же: наша копия отстала — синхронизация (make sync-permission-catalog в полном чекауте монорепо); отстала копия края — предмет у платформы, синхронизация ЗАПРЕЩЕНА"
           fi
           exit 1
+
+      - name: хук отправки — выбор сверки по тронутым путям
+        run: bash scripts/hooks/prepush-edge-select-inject.sh
+
+      # Этот опыт проверяет хук независимо от результата сверки реальных копий.
+      - name: хук отправки — опыт сверки с краем (kaname#826)
+        if: ${{ !cancelled() && steps.edge-tree.outcome == 'success' }}
+        run: bash scripts/hooks/prepush-edge-inject.sh --platform-tree "$GITHUB_WORKSPACE/upstream-kacho"
 
   # ── ВЕРДИКТ СТВОЛА — У КРАСНОГО ПОЯВЛЯЕТСЯ ЧИТАТЕЛЬ ─────────────────────────
   #

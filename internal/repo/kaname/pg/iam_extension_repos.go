@@ -292,7 +292,8 @@ func (r *SAOAuthClientRepo) List(ctx context.Context, svaID domain.ServiceAccoun
 }
 
 // DeleteOwnedByID removes the credential row with ONE statement narrowed by its
-// owning service account, and returns the row it removed.
+// owning service account. It returns the row with the transaction timestamp
+// used for the revoke audit event.
 //
 // The owner sits in the `WHERE`, not in a check ahead of it: read-then-check-then-
 // delete is the software check-then-act ban #10 forbids, and under concurrency both
@@ -308,19 +309,20 @@ func (r *SAOAuthClientRepo) List(ctx context.Context, svaID domain.ServiceAccoun
 func (r *SAOAuthClientRepo) DeleteOwnedByID(
 	ctx context.Context, txh service.Tx,
 	ownerID domain.ServiceAccountID, id domain.SAOAuthClientID,
-) (domain.ServiceAccountOAuthClient, bool, error) {
+) (domain.ServiceAccountOAuthClient, time.Time, bool, error) {
 	tx := txAsPgx(txh)
 	row := tx.QueryRow(ctx,
-		fmt.Sprintf(`DELETE FROM service_account_oauth_clients WHERE id = $1 AND sva_id = $2 RETURNING %s`, socCols),
+		fmt.Sprintf(`DELETE FROM service_account_oauth_clients WHERE id = $1 AND sva_id = $2 RETURNING %s, transaction_timestamp()`, socCols),
 		string(id), string(ownerID))
-	out, err := scanSAOAuthClient(row)
+	var revokedAt time.Time
+	out, err := scanSAOAuthClient(row, &revokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.ServiceAccountOAuthClient{}, false, nil
+		return domain.ServiceAccountOAuthClient{}, time.Time{}, false, nil
 	}
 	if err != nil {
-		return domain.ServiceAccountOAuthClient{}, false, mapErr(err, "SAOAuthClient.DeleteOwnedByID", string(id))
+		return domain.ServiceAccountOAuthClient{}, time.Time{}, false, mapErr(err, "SAOAuthClient.DeleteOwnedByID", string(id))
 	}
-	return out, true, nil
+	return out, revokedAt, true, nil
 }
 
 // ExistsOwnedByID — whether service account ownerID holds key id. The predicate
@@ -356,7 +358,7 @@ func (r *SAOAuthClientRepo) TouchLastUsed(ctx context.Context, tx pgx.Tx, id dom
 	return nil
 }
 
-func scanSAOAuthClient(row pgx.Row) (domain.ServiceAccountOAuthClient, error) {
+func scanSAOAuthClient(row pgx.Row, trailing ...any) (domain.ServiceAccountOAuthClient, error) {
 	var (
 		c          domain.ServiceAccountOAuthClient
 		expiresAt  sql.NullTime
@@ -365,13 +367,14 @@ func scanSAOAuthClient(row pgx.Row) (domain.ServiceAccountOAuthClient, error) {
 		labelsBody []byte
 		audiences  []string
 	)
-	if err := row.Scan(
+	dest := []any{
 		(*string)(&c.ID), (*string)(&c.SvaID),
 		(*string)(&c.Description), (*string)(&c.CreatedByUserID),
 		&c.CreatedAt, &expiresAt, &lastUsedAt,
 		&c.PublicKeyPEM, &c.KeyAlgorithm, &tsBody, (*string)(&c.Name), &labelsBody,
 		&audiences, (*string)(&c.CredentialKind), &c.SecretHash,
-	); err != nil {
+	}
+	if err := row.Scan(append(dest, trailing...)...); err != nil {
 		return domain.ServiceAccountOAuthClient{}, err
 	}
 	if expiresAt.Valid {
