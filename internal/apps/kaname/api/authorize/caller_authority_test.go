@@ -242,8 +242,9 @@ func TestCallerAuthority_ListSubjects_NoAuthority_Denied(t *testing.T) {
 	auth := &authorityStub{allow: map[string]bool{}}
 	h := newHandlerWithAuthority(true, auth)
 	_, err := h.ListSubjects(userCtx("usr_alice"), &iamv1.ListSubjectsRequest{
-		Resource: &iamv1.ResourceRef{Type: "account", Id: "acc_victim"},
-		Action:   "iam.accounts.listAccessBindings",
+		Resource:  &iamv1.ResourceRef{Type: "account", Id: "acc_victim"},
+		Action:    "iam.accounts.listAccessBindings",
+		PageToken: encodeListSubjectsPageToken("user:usr_previous"),
 	})
 	requireDenied(t, err)
 }

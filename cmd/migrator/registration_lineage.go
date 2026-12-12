@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"strings"
 
 	"github.com/PRO-Robotech/corelib/migratorcli"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
@@ -68,8 +67,15 @@ func (f registrationHistoryFS) Open(name string) (fs.File, error) {
 		// Исходный SQL идёт дословно; перед ним в той же транзакции исполняется
 		// общий страж потери данных. История файла и ledger не переписываются.
 		guard := "\nSELECT kaname.registration_lineage_assert_unused('" + side + "');\n"
-		body := strings.Replace(string(data), migrations.SectionDownMarker, migrations.SectionDownMarker+guard, 1)
-		return &registrationMigrationFile{Reader: bytes.NewReader([]byte(body)), info: registrationMigrationInfo{FileInfo: info, size: int64(len(body))}}, nil
+		offsets, ok := migrations.LocateMigrationSections(data)
+		if !ok {
+			return nil, fmt.Errorf("%s: expected one Goose Up section and one Down section", path)
+		}
+		body := make([]byte, 0, len(data)+len(guard))
+		body = append(body, data[:offsets.DownBody]...)
+		body = append(body, guard...)
+		body = append(body, data[offsets.DownBody:]...)
+		return &registrationMigrationFile{Reader: bytes.NewReader(body), info: registrationMigrationInfo{FileInfo: info, size: int64(len(body))}}, nil
 	}
 	return f.FS.Open(name)
 }

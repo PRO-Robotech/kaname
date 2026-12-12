@@ -396,7 +396,9 @@ type ListSubjectsRequest struct {
 	// the service applies; a value outside [0..1000] is rejected with
 	// INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,3,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
-	// Page token.
+	// Для продолжения передайте next_page_token из предыдущего ответа
+	// ListSubjects. Пустое значение запрашивает первую страницу. Некорректный
+	// токен даёт INVALID_ARGUMENT (HTTP 400) с нарушением поля page_token.
 	PageToken string `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	// Subject-type filter — when set, only return subjects of this type
 	// ("user" / "service_account" / "group"). Empty = no filter.
@@ -474,7 +476,8 @@ type ListSubjectsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// FGA-style subject strings.
 	Subjects []string `protobuf:"bytes,1,rep,name=subjects,proto3" json:"subjects,omitempty"`
-	// Continuation token.
+	// Непрозрачный токен продолжения. Пустое значение означает конец обхода.
+	// При непустом токене продолжение доступно даже при пустом списке subjects.
 	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

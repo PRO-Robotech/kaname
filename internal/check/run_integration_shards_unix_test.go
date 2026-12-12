@@ -39,8 +39,23 @@ import json, os, pathlib, signal, sys
 args = sys.argv[1:]
 packages = pathlib.Path(os.environ["FAKE_PACKAGES"]).read_text().splitlines()
 if args[0] == "list":
-    suffix = "::github.com/PRO-Robotech/corelib/pgtest" if "-f" in args else ""
-    print("\n".join(p + suffix for p in packages))
+    if "-test" not in args:
+        print("\n".join(packages))
+        sys.exit(0)
+    if "-tags=integration" not in args:
+        sys.exit(96)
+    for package in packages:
+        deps = "github.com/PRO-Robotech/corelib/pgtest"
+        if package == "example.test/container-transitive":
+            deps = "example.test/stand-helper github.com/testcontainers/testcontainers-go/wait"
+        if package == "example.test/container-lookalike":
+            deps = "example.test/testcontainers github.com/testcontainers/testcontainers-go-fake"
+        if package == "example.test/stand-helper":
+            print(f"{package}::fixture::0::0::github.com/testcontainers/testcontainers-go")
+            continue
+        print(f"{package}::fixture::0::1::")
+        if not (os.environ.get("FAKE_MISSING_TEST_BINARY") == "1" and package == "example.test/container-transitive"):
+            print(f"{package}.test::main::0::0::{deps}")
     sys.exit(0)
 if args[0] != "test":
     sys.exit(97)
@@ -132,6 +147,9 @@ func runShardFixture(t *testing.T, script, shard string, plan, moveOwner bool, e
 			packages = append(packages, shardPG, shardMigrations, shardMigratorCLI)
 			weights += "10 " + shardPG + "\n10 " + shardMigrations + "\n31 " + shardMigratorCLI + "\n"
 		}
+		if option == "FAKE_TEST_BINARY_INVENTORY=1" {
+			packages = append(packages, "example.test/container-transitive", "example.test/container-lookalike", "example.test/stand-helper")
+		}
 		if strings.HasPrefix(option, "FAKE_MIGRATIONS_WEIGHT=") {
 			weight, parseErr := strconv.Atoi(strings.TrimPrefix(option, "FAKE_MIGRATIONS_WEIGHT="))
 			require.NoError(t, parseErr)
@@ -187,6 +205,33 @@ func shardEvidence(t *testing.T, o shardOutcome, name string) string {
 	body, err := os.ReadFile(filepath.Join(o.evidence, name))
 	require.NoError(t, err)
 	return string(body)
+}
+
+func TestRunIntegrationShardsUseContainerTestBinaryDependencies(t *testing.T) {
+	script := runIntegrationSource(t)
+	const transitive = "example.test/container-transitive"
+	const fixture = "FAKE_TEST_BINARY_INVENTORY=1"
+
+	o := runShardFixture(t, script, "0/18", true, false, "FAKE_FULL_MATRIX=1", fixture)
+	require.Zero(t, o.rc, o.output)
+	selected := strings.Fields(shardEvidence(t, o, "selected-packages.txt"))
+	require.Contains(t, selected, transitive)
+	require.NotContains(t, selected, "example.test/stand-helper")
+	require.NotContains(t, selected, "example.test/container-lookalike")
+	plan := shardEvidence(t, o, "execution-plan.tsv")
+	require.Equal(t, 1, strings.Count(plan, "\t"+transitive+"\tall\t-\n"))
+
+	o = runShardFixture(t, script, "", false, false, fixture)
+	require.Zero(t, o.rc, o.output)
+	require.Len(t, o.calls, 1)
+	require.Contains(t, o.calls[0], transitive)
+	require.NotContains(t, o.calls[0], "example.test/stand-helper")
+	require.NotContains(t, o.calls[0], "example.test/container-lookalike")
+
+	o = runShardFixture(t, script, "", false, false, fixture, "FAKE_MISSING_TEST_BINARY=1")
+	require.Equal(t, 2, o.rc, o.output)
+	require.Contains(t, o.output, "не подтверждён единственный тестовый бинарник пакета: "+transitive)
+	require.Empty(t, o.calls)
 }
 
 func TestRunIntegrationShardsTwoSlowCasesCoverTheWholePlan(t *testing.T) {

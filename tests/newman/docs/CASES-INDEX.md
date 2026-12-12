@@ -27,7 +27,7 @@
 свёртки. Паттерн остаётся доступен как escape (`*-<СУФФИКС>`, отрезаются два
 сегмента), но каталог на нём не строится.
 
-Всего кейсов: 1333
+Всего кейсов: 1335
 
 ## Перепись по модулям
 
@@ -79,7 +79,7 @@
 | `cases/kaname-access-keys.py` | 57 |
 | `cases/kaname-cluster-admins.py` | 17 |
 | `cases/kaname-second-factor.py` | 23 |
-| `cases/kaname-own-rest-front.py` | 20 |
+| `cases/kaname-own-rest-front.py` | 22 |
 | `cases/label-revoke-iam.py` | 2 |
 | `cases/rbac-subject-channel-equivalence.py` | 8 |
 | `cases/rbac-visibility-set.py` | 7 |
@@ -1366,7 +1366,7 @@
 - `CAP-20-ONE-WRITE-PATH`
 - `CAP-21-FRONT-SEPARATION`
 
-## `cases/kaname-own-rest-front.py` — 20 кейсов
+## `cases/kaname-own-rest-front.py` — 22 кейса
 
 > Собственный REST-фронт службы (KAN-REST-1): два сокета, а не один с разбором
 > пути. Адресуется ОТДЕЛЬНЫМИ переменными окружения — край платформы и
@@ -1397,6 +1397,8 @@
 - `IAM-OWNREST-LSP-07-MAX-PAGE-SIZE`
 - `IAM-OWNREST-LSP-08-FORMAT-BEFORE-AUTHORITY`
 - `IAM-OWNREST-LSP-09-FOREIGN-DENIED`
+- `IAM-OWNREST-LSP-MALFORMED-PAGE-TOKEN`
+- `IAM-OWNREST-LSP-LEGACY-PAGE-TOKEN`
 
 ## `cases/iam-service-account-creator.py` — 5 кейсов
 

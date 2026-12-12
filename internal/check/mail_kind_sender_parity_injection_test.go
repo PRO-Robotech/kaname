@@ -62,7 +62,7 @@ const mailInjSchemaProse = `-- +goose Up
 -- Перечень видов держит CONSTRAINT x CHECK ((event_type = ANY (ARRAY['mail.ghost.send'::text])))
 -- и расширяется только новой миграцией.
 SELECT 1;
--- +goose Down
+--+goose dOwN
 ALTER TABLE kaname.invite_mail_outbox ADD CONSTRAINT ghost_check
   CHECK ((event_type = ANY (ARRAY['mail.ghost.send'::text])));
 `

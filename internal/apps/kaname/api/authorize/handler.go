@@ -312,6 +312,10 @@ func (h *Handler) ListSubjects(ctx context.Context, req *iamv1.ListSubjectsReque
 	if err != nil {
 		return nil, err
 	}
+	pageCursor, ok := decodeListSubjectsPageToken(req.GetPageToken())
+	if !ok {
+		return nil, shared.InvalidArg("page_token", "Illegal argument page_token")
+	}
 	// Inner defense-in-depth: ListSubjects enumerates WHO can act on a resource,
 	// so a tenant caller must administer that resource or be a cluster-admin
 	// (caller_authority.go) — otherwise it leaks the resource's authz graph.
@@ -325,7 +329,7 @@ func (h *Handler) ListSubjects(ctx context.Context, req *iamv1.ListSubjectsReque
 		ResourceID:        req.GetResource().GetId(),
 		Action:            req.GetAction(),
 		PageSize:          int(pageSize),
-		PageToken:         req.GetPageToken(),
+		PageToken:         pageCursor,
 		SubjectTypeFilter: req.GetSubjectTypeFilter(),
 	})
 	if err != nil {
@@ -337,7 +341,7 @@ func (h *Handler) ListSubjects(ctx context.Context, req *iamv1.ListSubjectsReque
 	}
 	return &iamv1.ListSubjectsResponse{
 		Subjects:      res.Subjects,
-		NextPageToken: res.NextPageToken,
+		NextPageToken: encodeListSubjectsPageToken(res.NextPageToken),
 	}, nil
 }
 

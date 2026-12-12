@@ -37,6 +37,7 @@ package migrations
 
 import (
 	"bytes"
+	"iter"
 	"strings"
 )
 
@@ -58,15 +59,90 @@ const (
 	SectionDownMarker = SectionMarkerStem + "Down"
 )
 
+const gooseAnnotation = "+goose"
+
+type migrationSectionMarker struct {
+	direction string
+	start     int
+	bodyStart int
+}
+
+// migrationSectionMarkers follows the annotation grammar of the pinned Goose
+// v3.27.3 parser (internal/sqlparser.ParseSQLMigration and extractAnnotation).
+// Goose requires a comment line containing "+goose", rejects leading ASCII
+// spaces and tabs, removes "--" and the first "+goose", trims whitespace and
+// compares the remaining command case insensitively.
+func migrationSectionMarkers(body []byte) iter.Seq[migrationSectionMarker] {
+	return func(yield func(migrationSectionMarker) bool) {
+		offset := 0
+		for line := range bytes.Lines(body) {
+			start := offset
+			offset += len(line)
+			if line[0] == ' ' || line[0] == '\t' ||
+				!bytes.Contains(line, []byte(gooseAnnotation)) ||
+				!bytes.HasPrefix(bytes.TrimSpace(line), []byte("--")) {
+				continue
+			}
+			command := bytes.TrimSpace(bytes.Replace(
+				bytes.ReplaceAll(line, []byte("--"), nil), []byte(gooseAnnotation), nil, 1))
+			var direction string
+			switch {
+			case bytes.EqualFold(command, []byte("Up")):
+				direction = "Up"
+			case bytes.EqualFold(command, []byte("Down")):
+				direction = "Down"
+			default:
+				continue
+			}
+			if !yield(migrationSectionMarker{direction: direction, start: start, bodyStart: offset}) {
+				return
+			}
+		}
+	}
+}
+
+// MigrationSectionOffsets locates both directive lines and their content.
+type MigrationSectionOffsets struct {
+	UpDirective, UpBody     int
+	DownDirective, DownBody int
+}
+
+// LocateMigrationSections returns one Up and one following Down directive.
+func LocateMigrationSections(body []byte) (MigrationSectionOffsets, bool) {
+	var offsets MigrationSectionOffsets
+	for marker := range migrationSectionMarkers(body) {
+		switch marker.direction {
+		case "Up":
+			if offsets.UpBody != 0 {
+				return MigrationSectionOffsets{}, false
+			}
+			offsets.UpDirective, offsets.UpBody = marker.start, marker.bodyStart
+		case "Down":
+			if offsets.UpBody == 0 || offsets.DownBody != 0 {
+				return MigrationSectionOffsets{}, false
+			}
+			offsets.DownDirective, offsets.DownBody = marker.start, marker.bodyStart
+		}
+	}
+	return offsets, offsets.UpBody != 0 && offsets.DownBody != 0
+}
+
 // migrationSectionBodies splits a migration with both directives on their own
 // lines. It returns the header and each direction without the directive lines.
 func migrationSectionBodies(body []byte) (header, up, down []byte, ok bool) {
-	header, body, ok = bytes.Cut(body, []byte("\n"+SectionUpMarker+"\n"))
+	offsets, ok := LocateMigrationSections(body)
 	if !ok {
 		return nil, nil, nil, false
 	}
-	up, down, ok = bytes.Cut(body, []byte("\n"+SectionDownMarker+"\n"))
-	return header, up, down, ok
+	trimNewline := func(part []byte) []byte {
+		part, found := bytes.CutSuffix(part, []byte("\n"))
+		if found {
+			return bytes.TrimSuffix(part, []byte("\r"))
+		}
+		return part
+	}
+	return trimNewline(body[:offsets.UpDirective]), trimNewline(body[offsets.UpBody:offsets.DownDirective]),
+		body[offsets.DownBody:], true
 }
 
 // MigrationUpText — ПРЯМОЙ ход миграции сырым текстом, без обработки
@@ -84,8 +160,20 @@ func migrationSectionBodies(body []byte) (header, up, down []byte, ok bool) {
 // не участвует вовсе: всё, что стоит до него, — шапка файла, то есть
 // комментарий, и исполняемого в ней нет by construction.
 func MigrationUpText(body string) string {
-	if i := strings.Index(body, SectionDownMarker); i >= 0 {
-		return body[:i]
+	for marker := range migrationSectionMarkers([]byte(body)) {
+		if marker.direction == "Down" {
+			return body[:marker.start]
+		}
+	}
+	return body
+}
+
+// MigrationUpBody returns the raw Up body, leaving an unannotated file intact.
+func MigrationUpBody(body string) string {
+	for marker := range migrationSectionMarkers([]byte(body)) {
+		if marker.direction == "Up" {
+			return MigrationUpText(body[marker.bodyStart:])
+		}
 	}
 	return body
 }
