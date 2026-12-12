@@ -27,6 +27,15 @@ import (
 )
 
 func TestExternalMetadataOwnerWriteCompletesAtomically(t *testing.T) {
+	for _, mode := range []string{"prepared", "active"} {
+		t.Run(mode, func(t *testing.T) {
+			testExternalMetadataOwnerWriteCompletesAtomically(t, mode)
+		})
+	}
+}
+
+func testExternalMetadataOwnerWriteCompletesAtomically(t *testing.T, mode string) {
+	t.Helper()
 	const dotted, model, id = "vpc.network", "vpc_network", "external-owner/atomic"
 	r, owner := writerProtocolRigBeforePreparation(t)
 	actorID := bindingPublicOwner(t, r)
@@ -46,12 +55,19 @@ func TestExternalMetadataOwnerWriteCompletesAtomically(t *testing.T) {
 	declare("restricted", "on")
 	seedMetadataActualApplySource(t, r, actorID, definition)
 	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
-	w := metadataFixtureModeWithRig(t, false, "prepared", r)
-	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.resource_mirror
+	var projectID string
+	w := metadataFixtureModeWithRig(t, false, mode, r, func(r protocolRig) {
+		// The callback runs after the project is provisioned and before Gen1
+		// activation. Existing mirror rows must predate the attestation guard.
+		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT min(id) FROM ONLY kaname.projects
+ WHERE account_id=$1 HAVING count(*)=1`, r.a).Scan(&projectID))
+		_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.resource_mirror
  (object_type,object_id,parent_account_id,parent_project_id,source_version)
- VALUES ($1,$2,$3,$4,'2026-11-14T10:00:00Z'),('compute.instance',$2,$3,$4,DEFAULT)`, dotted, id, r.a, string(w.project.ID))
-	require.NoError(t, err)
-	seedExternalMetadataUpdateBinding(t, r, actorID, model, id, string(w.project.ID))
+ VALUES ($1,$2,$3,$4,'2026-11-14T10:00:00Z'),('compute.instance',$2,$3,$4,DEFAULT)`, dotted, id, r.a, projectID)
+		require.NoError(t, err)
+		seedExternalMetadataUpdateBinding(t, r, actorID, model, id, projectID)
+	})
+	require.Equal(t, string(w.project.ID), projectID)
 	installExternalRegistrationReceiptProbe(t, r)
 	readState := func() json.RawMessage {
 		t.Helper()
@@ -72,7 +88,7 @@ func TestExternalMetadataOwnerWriteCompletesAtomically(t *testing.T) {
 		return kanamepg.ProbeExternalRegistrationReceipt(r.ctx, w.factory, dotted, id, "compute_instance", actor, true, mode)
 	}
 	before := readState()
-	_, err = run("omit")
+	_, err := run("omit")
 	var pgErr *pgconn.PgError
 	require.ErrorAs(t, err, &pgErr)
 	require.Equal(t, "42501", pgErr.Code)

@@ -469,20 +469,22 @@ func nativeAccessLabelMigrationRows(t *testing.T, f *installationNativeWorld) ([
 	require.NoError(t, f.given.pool.QueryRow(f.given.ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(v) ORDER BY id),'[]'::jsonb),COALESCE(max(version_id) FILTER (WHERE is_applied),0) FROM goose_db_version v`).Scan(&rows, &head))
 	return rows, head
 }
-func nativeAccessLabelBootstrap(t *testing.T, f *installationNativeWorld, authority nativeAccessLabelAuthority, resource string) {
+func nativeAccessLabelBootstrap(t *testing.T, f *installationNativeWorld, authority nativeAccessLabelAuthority, resources ...string) {
 	t.Helper()
 	ctx, pool := f.given.ctx, f.given.pool
 	owner := kanamepg.New(pool, nil)
 	var definitions []kanamepg.AccessLabelDeclarationResult
-	for _, d := range []struct {
-		key    string
-		values []string
-	}{{"team", []string{"before", "after"}}, {"keep", []string{"yes", "no"}}} {
-		definition, err := owner.AddAccessLabelValues(ctx, kanamepg.AccessLabelDeclaration{
-			Account: f.tenantID, Module: "iam", Resource: resource, Key: d.key, Values: d.values,
-		})
-		require.NoError(t, err)
-		definitions = append(definitions, definition)
+	for _, resource := range resources {
+		for _, d := range []struct {
+			key    string
+			values []string
+		}{{"team", []string{"before", "after"}}, {"keep", []string{"yes", "no"}}} {
+			definition, err := owner.AddAccessLabelValues(ctx, kanamepg.AccessLabelDeclaration{
+				Account: f.tenantID, Module: "iam", Resource: resource, Key: d.key, Values: d.values,
+			})
+			require.NoError(t, err)
+			definitions = append(definitions, definition)
+		}
 	}
 	_, bundle := fullStartupTestBundle(t, ctx, pool)
 	require.NoError(t, owner.CloseAuthorityBundle(ctx))

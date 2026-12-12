@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
@@ -100,6 +102,111 @@ func TestResourceMetadataUsesObjectGetAndOneSnapshot(t *testing.T) {
 	metadata, err = repo.ReadAuthorizedMirrorMetadata(ctx, granted, resourceType, missingID)
 	require.ErrorIs(t, err, iamerr.ErrNotFound)
 	require.Equal(t, domain.ResourceMetadata{}, metadata)
+}
+
+func TestResourceMetadataUsesActivePublicationPlans(t *testing.T) {
+	fixture := newClusterParticipantFixture(t, false)
+	rig, owner := fixture.r, lifecycleOwner(fixture.r)
+	ctx := rig.ctx
+	const resourceType = "erp.contract"
+	const modelType = "erp_contract"
+	const objectID = "metadata-probe/contract"
+	const knownType = "compute.instance"
+	const knownID = "metadata-probe/known"
+
+	tenant := seedVerdictTenant(t, ctx, rig.admin)
+	granted := "service_account:" + tenant.granted
+	bare := "service_account:" + tenant.bare
+
+	// Seed an installed mirror row and the materialized object fact before FULL
+	// activation. Restore the protected-label guard inside the same transaction.
+	seed, err := rig.admin.Begin(ctx)
+	require.NoError(t, err)
+	lifecycleRollback(t, seed)
+	_, err = seed.Exec(ctx, "ALTER TABLE kaname.resource_mirror DISABLE TRIGGER access_labels_immutable")
+	require.NoError(t, err)
+	_, err = seed.Exec(ctx, `INSERT INTO kaname.resource_mirror
+		(object_type, object_id, parent_project_id, parent_account_id, labels, access_labels)
+		VALUES ($1, $2, $3, $4, '{"team":"display"}', '{"team":"readers"}'),
+		       ($5, $6, $3, $4, '{"team":"known"}', '{}')`,
+		resourceType, objectID, tenant.projectID, tenant.accountID, knownType, knownID)
+	require.NoError(t, err)
+	_, err = seed.Exec(ctx, "ALTER TABLE kaname.resource_mirror ENABLE TRIGGER access_labels_immutable")
+	require.NoError(t, err)
+	_, err = seed.Exec(ctx, `INSERT INTO kaname.relation_fact (object_type, object_id, relation, subject)
+		VALUES ($1, $2, 'v_get', $3), ($1, $2, 'v_list', $4),
+		       ('compute_instance', $5, 'v_get', $3)`, modelType, objectID, granted, bare, knownID)
+	require.NoError(t, err)
+	require.NoError(t, seed.Commit(ctx))
+
+	fullContractActivate(t, rig)
+	initial, err := owner.BootstrapCatalogPublication(ctx, rig.bundle, nil)
+	require.NoError(t, err)
+	catalog := kanamepg.NewCatalogRepo(rig.runtime)
+	startup, err := catalog.LoadActivePublication(ctx)
+	require.NoError(t, err)
+	require.False(t, startup.Plans.Declares(modelType, "v_get"))
+	oldPin, err := authzsnapshot.WithContext(fixture.ctx(), &startup)
+	require.NoError(t, err)
+
+	repo := kanamepg.NewResourceMetadataRepo(rig.runtime, startup.Plans)
+	got, err := repo.ReadAuthorizedMirrorMetadata(oldPin, granted, knownType, knownID)
+	require.NoError(t, err)
+	require.Equal(t, "known", got.Labels["team"])
+
+	got, err = repo.ReadAuthorizedMirrorMetadata(oldPin, granted, resourceType, objectID)
+	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+	require.Equal(t, domain.ResourceMetadata{}, got)
+
+	contract, err := kanamepg.NewPublishedFullWriterContract(oldPin, rig.repo, initial)
+	require.NoError(t, err)
+	writer, err := kanamepg.NewCatalogWriteRepo(rig.runtime).WithFullWriterContract(contract)
+	require.NoError(t, err)
+	document := []byte(`apiVersion: iam/v1
+module: erp
+revision: 1
+resources:
+  - name: contract
+    objectType: erp_contract
+    parents: [project]
+    producer: authored
+    verbs: [get, list]
+`)
+	const maxBytes = 8192
+	plan, err := modulecatalog.PlanCatalogPublication(oldPin, writer, "erp", document, maxBytes)
+	require.NoError(t, err)
+	_, err = modulecatalog.ApplyCatalogPublication(oldPin, writer, "erp", document, maxBytes, plan.StateToken)
+	require.NoError(t, err)
+	published, err := owner.LoadPublicationAuthorityBundle(ctx)
+	require.NoError(t, err)
+	advanced, err := owner.AdvanceNextCatalogPublication(ctx, published)
+	require.NoError(t, err)
+	require.True(t, advanced)
+	current, err := catalog.LoadActivePublication(ctx)
+	require.NoError(t, err)
+	require.Greater(t, current.Revision, startup.Revision)
+	require.True(t, current.Plans.Declares(modelType, "v_get"))
+	currentPin, err := authzsnapshot.WithContext(ctx, &current)
+	require.NoError(t, err)
+
+	got, err = repo.ReadAuthorizedMirrorMetadata(currentPin, granted, resourceType, objectID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ResourceMetadata{
+		ResourceType: resourceType, ResourceID: objectID,
+		Labels: map[string]string{"team": "display"}, AccessLabels: map[string]string{"team": "readers"},
+	}, got)
+
+	got, err = repo.ReadAuthorizedMirrorMetadata(currentPin, bare, resourceType, objectID)
+	require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
+	require.Equal(t, domain.ResourceMetadata{}, got)
+
+	got, err = repo.ReadAuthorizedMirrorMetadata(currentPin, granted, knownType, knownID)
+	require.NoError(t, err)
+	require.Equal(t, "known", got.Labels["team"])
+
+	got, err = repo.ReadAuthorizedMirrorMetadata(oldPin, granted, knownType, knownID)
+	require.ErrorIs(t, err, iamerr.ErrUnavailable)
+	require.Equal(t, domain.ResourceMetadata{}, got)
 }
 
 type resourceMetadataQueryTracer func(context.Context, string)

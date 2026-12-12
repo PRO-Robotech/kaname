@@ -55,7 +55,7 @@ func TestRoleOfAdmitsAModuleTheShippedTableDoesNotKnow(t *testing.T) {
 	}
 	produced := []domain.Rule{{Module: module, Resources: []string{"widget"}, Verbs: []string{"get"}}}
 
-	if _, err := roleOf(module, module, mr, produced); err != nil {
+	if _, err := roleOf(module, module, mr, produced, domain.ModuleSetOf(module)); err != nil {
 		t.Fatalf("роль модуля оператора отвергнута применителем: %v", err)
 	}
 
@@ -65,14 +65,14 @@ func TestRoleOfAdmitsAModuleTheShippedTableDoesNotKnow(t *testing.T) {
 	mrOwn := *mr
 	mrOwn.ID = own + ".widget.admin"
 	if _, err := roleOf(own, own, &mrOwn,
-		[]domain.Rule{{Module: own, Resources: []string{"widget"}, Verbs: []string{"get"}}}); err != nil {
+		[]domain.Rule{{Module: own, Resources: []string{"widget"}, Verbs: []string{"get"}}}, domain.ModuleSetOf(own)); err != nil {
 		t.Fatalf("парный положительный (модуль из таблицы) отвергнут: %v", err)
 	}
 
 	// Отрицательная сторона на месте: правило, называющее ЧУЖОЙ модуль,
 	// применитель по-прежнему отвергает.
 	if _, err := roleOf(module, module, mr,
-		[]domain.Rule{{Module: "someoneelse", Resources: []string{"widget"}, Verbs: []string{"get"}}}); err == nil {
+		[]domain.Rule{{Module: "someoneelse", Resources: []string{"widget"}, Verbs: []string{"get"}}}, domain.ModuleSetOf(module)); err == nil {
 		t.Error("правило над чужим модулем принято применителем")
 	}
 }
@@ -117,5 +117,38 @@ func TestReconcileSeesTheLiveRolesOfAModuleOutsideTheShippedTable(t *testing.T) 
 		t.Errorf("роль модуля %q при сверке %q отнесена не к «другому модулю» "+
 			"(свой %d, без владельца %d, чужой %d)",
 			other, module, c2.OfThisModule, c2.WithoutOwner, c2.OtherModule)
+	}
+}
+
+func TestRoleOfRetainsTheManifestProtectedSelectorFeed(t *testing.T) {
+	const document = `apiVersion: iam/v1
+module: acme
+resources:
+  - name: widget
+    objectType: acme_widget
+    parents: [project]
+    producer: derived
+    verbs: [get]
+roles:
+  - id: acme.widget_reader
+    description: Read widgets carrying the approved protected label
+    tier: {tierType: iam.cluster, tierId: cluster_root}
+    rules:
+      - module: acme
+        resources: [widget]
+        classes: [get]
+        matchAccessLabels: {team: blue}
+`
+	m, err := manifest.Load([]byte(document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	produced := []domain.Rule{{Module: m.Module, Resources: []string{"widget"}, Verbs: []string{"get"},
+		MatchAccessLabels: map[string]string{"team": "blue"}}}
+	if _, err := roleOf(m.Module, m.Module, &m.Roles[0], produced, m.OwnRoleModuleSet()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roleOf(m.Module, m.Module, &m.Roles[0], produced, domain.ModuleSetOf(m.Module)); err == nil {
+		t.Fatal("a declared module without a feed cannot authorize the protected selector")
 	}
 }

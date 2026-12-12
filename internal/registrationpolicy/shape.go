@@ -9,39 +9,51 @@ import (
 	"strings"
 
 	"github.com/PRO-Robotech/corelib/authz/proxytuple"
-	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/grantcapability"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // ValidateShape используется HTTP/gRPC границей и закрытым PG runner; перенос
 // не расширяет прежний набор отношений и не допускает внутренние grant keys.
 func ValidateShape(module, subject, relation, object string) error {
-	if InternalGrantReference(subject) || InternalGrantReference(object) {
-		return authzguard.PermissionDenied()
-	}
-	if module == "" || strings.ContainsAny(module, "* \t\n") {
-		return authzguard.PermissionDenied()
-	}
-	if proxytuple.Hierarchical(proxytuple.Relation(relation)) || proxytuple.IsPublicReadGrant(subject, relation) {
-		if err := proxytuple.ValidateTuple("", subject, relation, object); err != nil {
-			return authzguard.PermissionDenied()
-		}
+	if allowsShape(module, subject, relation, object) {
 		return nil
 	}
+	return status.Error(codes.PermissionDenied, iamerr.ErrPermissionDenied.Error())
+}
+
+// CanRegisterParent checks the structural shape of a declared parent pointer,
+// without requiring a stored instance. Its caller establishes catalog ownership.
+func CanRegisterParent(module, parentType, relation, objectType string) bool {
+	return allowsShape(module, parentType+":ref", relation, objectType+":ref")
+}
+
+func allowsShape(module, subject, relation, object string) bool {
+	if InternalGrantReference(subject) || InternalGrantReference(object) {
+		return false
+	}
+	if module == "" || strings.ContainsAny(module, "* \t\n") {
+		return false
+	}
+	if proxytuple.Hierarchical(proxytuple.Relation(relation)) || proxytuple.IsPublicReadGrant(subject, relation) {
+		return proxytuple.ValidateTuple("", subject, relation, object) == nil
+	}
 	if !relationString(subject) || !relationString(object) || !RelationName(relation) {
-		return authzguard.PermissionDenied()
+		return false
 	}
 	subjectType, subjectID, _ := strings.Cut(subject, ":")
 	if !NamedPointerSubjectType(subjectType) || strings.Contains(subjectID, "*") {
-		return authzguard.PermissionDenied()
+		return false
 	}
 	objectType, _, _ := strings.Cut(object, ":")
 	for _, forbidden := range proxytuple.ForbiddenObjectTypes() {
 		if objectType == forbidden {
-			return authzguard.PermissionDenied()
+			return false
 		}
 	}
-	return nil
+	return true
 }
 func relationString(value string) bool {
 	if strings.ContainsAny(value, " \t\n#") {

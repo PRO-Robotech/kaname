@@ -8,6 +8,8 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/hierarchy"
+	"github.com/PRO-Robotech/kaname/internal/registrationpolicy"
 )
 
 // buildMaterializableTypes раскрывает подстановки по живым строкам снимка.
@@ -43,6 +45,80 @@ func (f *Facts) materializableTypes() []string {
 		return nil
 	}
 	return f.materializableDotted
+}
+
+// SupportsAccessLabelSelector reports the declared feed of a newly registered
+// external type in this live catalog snapshot.
+func (f *Facts) SupportsAccessLabelSelector(module, resource string) bool {
+	return f != nil && f.externalAccessLabelResources[module+"."+resource]
+}
+
+// AccessLabelResource carries the declared model type and parents used to
+// decide whether a resource can be selected by its protected labels.
+type AccessLabelResource struct {
+	Module, Resource, ModelType string
+	ParentTypes, ParentNames    []string
+}
+
+// ExternalAccessLabelResources adds only new project-bound mirror types to the
+// protected-selector feed. The live catalog or manifest supplies its admitted
+// per-object actions. A same-module container can provide the project path.
+func ExternalAccessLabelResources(resources []AccessLabelResource, materializable func(module, resource string) bool) map[string]bool {
+	candidates := make(map[string]bool)
+	for _, resource := range resources {
+		dotted := resource.Module + "." + resource.Resource
+		_, builtIn := authzmap.FGAObjectType(dotted)
+		if resource.Module != "iam" && !builtIn && !domain.IsRetiredType(dotted) &&
+			materializable(resource.Module, resource.Resource) {
+			candidates[dotted] = true
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	type coordinate struct{ module, objectType string }
+	project := coordinate{objectType: "project"}
+	children := make(map[coordinate][]AccessLabelResource)
+	for _, resource := range resources {
+		if resource.Module == "" || resource.Module == "iam" || len(resource.ParentTypes) != len(resource.ParentNames) {
+			continue
+		}
+		for i, parentType := range resource.ParentTypes {
+			if !registrationpolicy.CanRegisterParent(resource.Module, parentType,
+				resource.ParentNames[i], resource.ModelType) {
+				continue
+			}
+			parent := coordinate{resource.Module, parentType}
+			if parentType == project.objectType {
+				parent = project
+			}
+			children[parent] = append(children[parent], resource)
+		}
+	}
+
+	depth := map[coordinate]int{project: 0}
+	queue := []coordinate{project}
+	out := make(map[string]bool, len(candidates))
+	for i := 0; i < len(queue); i++ {
+		nextDepth := depth[queue[i]] + 1
+		// The stored path has an account link beyond the project.
+		if nextDepth >= hierarchy.MaxStoredParentLinks {
+			continue
+		}
+		for _, resource := range children[queue[i]] {
+			child := coordinate{resource.Module, resource.ModelType}
+			if _, reachable := depth[child]; !reachable {
+				depth[child] = nextDepth
+				queue = append(queue, child)
+			}
+			dotted := resource.Module + "." + resource.Resource
+			if candidates[dotted] {
+				out[dotted] = true
+			}
+		}
+	}
+	return out
 }
 
 // MaterializingSelectors строит индекс роли с подстановками по этому снимку.

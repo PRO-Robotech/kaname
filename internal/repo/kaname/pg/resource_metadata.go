@@ -15,9 +15,11 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/grantcapability"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror"
@@ -30,6 +32,23 @@ const externalMetadataGet = `
 	  JOIN kaname.catalog_verb v ON (v.module, v.resource) = (r.module, r.resource)
 	 WHERE r.dotted = $1 AND r.live AND r.module <> 'iam'
 	   AND v.live AND v.per_object AND v.verb = 'get'`
+
+// Сверяем только идентичность уже подтверждённой модели. Совпадение головы
+// и активной редакции связывает планы запроса с каталогом в снимке чтения.
+const externalMetadataPublication = `
+	SELECT EXISTS (
+		SELECT 1
+		FROM (
+			SELECT revision, digest, catalog_id
+			FROM ONLY kaname.publication_model_revision ORDER BY revision DESC LIMIT 1
+		) head
+		CROSS JOIN ONLY kaname.authority_semantic_identity identity
+		WHERE NOT pg_is_in_recovery()
+		  AND head.revision = $1 AND head.digest = $2 AND head.catalog_id = $3
+		  AND identity.singleton AND identity.phase = 'active' AND identity.protocol_version = 1
+		  AND 'sha256:' || identity.model_id = head.digest AND identity.catalog_id = head.catalog_id
+		  AND identity.projector_version = $4
+	)`
 
 // ResourceMetadataRepo читает метки внешнего ресурса после штатной проверки
 // объектного права get. Для ресурсов IAM действуют их собственные обработчики.
@@ -66,6 +85,20 @@ func (r *ResourceMetadataRepo) ReadAuthorizedMirrorMetadata(
 		_ = tx.Rollback(cleanup)
 	}()
 
+	plans := r.plans
+	if snapshot, pinned := authzsnapshot.FromContext(ctx); pinned {
+		var confirmed bool
+		err := tx.QueryRow(ctx, externalMetadataPublication,
+			snapshot.Revision, snapshot.Digest, snapshot.CatalogID, granteffect.ProjectorVersion).Scan(&confirmed)
+		if err != nil {
+			return out, fmt.Errorf("%w: сверить редакцию метаданных: %w", iamerr.ErrUnavailable, err)
+		}
+		if !confirmed {
+			return out, iamerr.ErrUnavailable
+		}
+		plans = snapshot.Plans
+	}
+
 	var modelType string
 	var decisionAt time.Time
 	err = tx.QueryRow(ctx, externalMetadataGet, dottedType).Scan(&modelType, &decisionAt)
@@ -78,10 +111,10 @@ func (r *ResourceMetadataRepo) ReadAuthorizedMirrorMetadata(
 	// Надзор администратора действует только для координаты, для которой у
 	// допущенной модели есть объектный план чтения.
 	const relation = "v_get"
-	if !r.plans.Declares(modelType, relation) {
+	if !plans.Declares(modelType, relation) {
 		return out, iamerr.ErrUnavailable
 	}
-	verdict := authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, r.plans, decisionAt), personmarks.NewTransaction(tx))
+	verdict := authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, plans, decisionAt), personmarks.NewTransaction(tx))
 	checker := service.NewAuthorizeService(service.AuthorizeServiceConfig{
 		Relations:           verdict,
 		ClusterAdminChecker: verdict,

@@ -25,6 +25,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 )
 
 // Явный запуск использует зафиксированные бинарники RID, закрытый каталог
@@ -53,12 +54,16 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	stop, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	require.NoError(t, f.session.Stop(stop))
 	cancel()
+	// Данные Given создают строку аккаунта напрямую. Для штатного Role.Create
+	// нужны и обычные связи владельца и кластера, которые создаёт Account.Create.
+	seedNativeAccessLabelAccountFacts(t, f)
 	var migrationBefore []byte
 	var migrationHead int64
 	require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(v) ORDER BY id),'[]'::jsonb),COALESCE(max(version_id) FILTER (WHERE is_applied),0) FROM goose_db_version v`).Scan(&migrationBefore, &migrationHead))
 
-	// Подготовка завершена до перехода владельца. Обе реплики используют
-	// отдельные runtime-учётки, активацией модели занимается migrator.
+	// Активацией модели занимается migrator. Два процесса используют одну
+	// зачисленную пару LOGIN, потому что БД держит одну пару runtime и writer
+	// для подписанных операций, включая применение посева.
 	ownerConfig := filepath.Join(f.session.Root, "publication-owner.yaml")
 	require.NoError(t, os.WriteFile(ownerConfig, []byte("{}\n"), 0600))
 	ownerEnvironment := publicationNativeEnvironment(f.session.Environment, map[string]string{"KANAME_CONFIG_PATH": ownerConfig})
@@ -66,19 +71,26 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	migratorDigest := publicationNativeDigest(t, migrator)
 	bootstrap := startPublicationOwnerCommand(t, ctx, f.session.Root, "bootstrap-publication", ownerEnvironment, migrator, "authority-bundle", "bootstrap-publication", "--image-only")
 	bootstrap.await(t, 90*time.Second)
+	connection := provisionNativeRuntime(t, f, filepath.Join(f.session.Root, "publication-runtime-grants.log"))
+	executor := connection.Copy()
+	executor.User, executor.Password = fullStartupRestrictedLogin(t, ctx, f.given.pool)
+	f.secrets = append(f.secrets, executor.Password)
+	_, err = f.given.pool.Exec(ctx, "SELECT kaname.authority_role_actor_login_configure_v1($1::regrole,$2::regrole)", connection.User, executor.User)
+	require.NoError(t, err)
+	newNativeAccessLabelAuthority(t, f, connection, executor).stagePublishedModuleSeed(t, f, "--image-only")
 	follower := startPublicationOwnerCommand(t, ctx, f.session.Root, "follow-publications", ownerEnvironment, migrator, "authority-bundle", "follow-publications", "--interval=250ms")
 
 	const window = 15 * time.Second
 	var replicas []*nativePublicationReplica
 	for i, ports := range []installruntime.NativePorts{installruntime.DefaultNativePorts(), installruntime.SecondNativePorts()} {
-		// Фикстура создаёт LOGIN с NOSUPERUSER, NOBYPASSRLS, NOINHERIT и
-		// штатными разрешениями службы.
 		label := fmt.Sprintf("publication-replica-%d", i+1)
-		connection := provisionNativeRuntime(t, f, filepath.Join(f.session.Root, label+"-runtime-grants.log"))
+		const passwordEnv = "KANAME_TEST_PUBLICATION_ROLE_PASSWORD"
 		values, err := ports.EnvironmentOverrides()
 		require.NoError(t, err)
 		values["KANAME_REPOSITORY__POSTGRES__URL"] = (&url.URL{Scheme: "postgres", User: url.User(connection.User), Host: fmt.Sprintf("127.0.0.1:%s", f.stand.PGPort), Path: "/kaname", RawQuery: "sslmode=require&application_name=" + label}).String()
 		values["KANAME_DB_PASSWORD"] = connection.Password
+		values[passwordEnv] = executor.Password
+		values["KANAME_REPOSITORY__POSTGRES__MAX_CONNS"] = "8"
 		values["KANAME_REPOSITORY__POSTGRES__REPLICA_BUDGET"] = "2"
 		values[catalogSnapshotRefreshKnob] = strconv.FormatInt(window.Milliseconds(), 10)
 		environment := publicationNativeEnvironment(f.session.Environment, values,
@@ -86,6 +98,9 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 		config, err := installruntime.FullStartupConfig(map[string]any{
 			"authority-protocol": map[string]any{"participation": "participant", "full-semantics": true},
 			"manifests":          map[string]any{"dir": "", "required": false},
+			"repository": map[string]any{"postgres": map[string]any{"role-writer": map[string]any{
+				"user": executor.User, "password-from-env": passwordEnv, "max-conns": 4,
+			}}},
 		}, f.writerPlan)
 		require.NoError(t, err)
 		root := filepath.Join(f.session.Root, label)
@@ -135,6 +150,9 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, code)
 		require.Nil(t, catalog.erpContract())
+	}
+	for _, replica := range replicas {
+		ridAwaitRoleProjectionsAt(t, ctx, replica.process, "publication-role-authoring")
 	}
 
 	publish := func(replica *nativePublicationReplica, document string) nativePublicationModel {
@@ -235,10 +253,22 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	for _, replica := range replicas {
 		checkActions(replica, credential, undeclaredResource, contractAction("contract.get", ""))
 	}
+	const clusterResource = `  - name: globalrecord
+    objectType: erp_global_record
+    parents: [cluster]
+    cascade:
+      - {relation: any_admin, from: cluster}
+    producer: authored
+    verbs:
+      - get
+`
+	firstDocument := replicaPublicationDocument + clusterResource
+	beforePublication := refuseNativePublishedSelector(t, f, replicas[1], "erp_selector_unpublished", "contract",
+		"matchAccessLabels", "unknown module 'erp'")
 	started := time.Now()
-	first := publish(replicas[0], replicaPublicationDocument)
+	first := publish(replicas[0], firstDocument)
 	require.Equal(t, "2", first.ModelRevision)
-	converge(started, replicaPublicationDocument, first, []string{"get", "sign"})
+	converge(started, firstDocument, first, []string{"get", "sign"})
 	firstElapsed := time.Since(started)
 	for _, replica := range replicas {
 		checkActions(replica, credential,
@@ -252,7 +282,7 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 		adminControl.allowed = true
 		checkActions(replica, f.operator, adminControl, undeclaredResource, contractAction("contract.approve", ""))
 	}
-	secondDocument := strings.Replace(replicaPublicationDocument, "revision: 1", "revision: 2", 1) + "      - {name: approve, class: update}\n"
+	secondDocument := strings.Replace(replicaPublicationDocument, "revision: 1", "revision: 2", 1) + "      - {name: approve, class: update}\n" + clusterResource
 	started = time.Now()
 	second := publish(replicas[1], secondDocument)
 	require.Equal(t, "3", second.ModelRevision)
@@ -264,6 +294,29 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 			contractAction("contract.sign", "v_sign"), contractAction("contract.approve", "v_approve"), contractAction("contract.cancel", ""),
 		)
 	}
+	var selectorProof nativePublishedSelectorProof
+	t.Run("protected-selector-authoring", func(t *testing.T) {
+		var catalog nativePublicationCatalog
+		status, err := replicas[1].wire.JSON(ctx, http.MethodGet, "/iam/v1/permissionCatalog", credential.Bearer(), nil, &catalog)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, []string{"get"}, catalog.erpResourceVerbs("globalrecord"), "reject a live type without a tenant registration parent")
+		require.Empty(t, catalog.erpResourceVerbs("missing"))
+		selectorProof = nativePublishedSelectorProof{
+			ModelRevision: second.ModelRevision,
+			ModelDigest:   second.ModelDigest,
+			Refusals: map[string]int{
+				"unpublished": beforePublication,
+				"ordinary": refuseNativePublishedSelector(t, f, replicas[1], "erp_selector_ordinary", "contract",
+					"matchLabels", "erp.contract is not selectable"),
+				"undeclared": refuseNativePublishedSelector(t, f, replicas[1], "erp_selector_undeclared", "missing",
+					"matchAccessLabels", "erp.missing is not selectable"),
+				"clusterOnly": refuseNativePublishedSelector(t, f, replicas[1], "erp_selector_cluster_only", "globalrecord",
+					"matchAccessLabels", "erp.globalrecord is not selectable"),
+			},
+			AcceptedRoleID: requireNativePublishedProtectedSelector(t, f, replicas[1], replicas[0]),
+		}
+	})
 	type storedCatalog struct {
 		models, parts int
 		head, active  int64
@@ -382,7 +435,7 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	receipt, err := json.Marshal(map[string]any{"test": t.Name(), "replicaPIDs": []int{replicas[0].pid, replicas[1].pid}, "binarySHA256": f.session.BinarySHA256, "migratorSHA256": migratorDigest, "firstRevision": first.ModelRevision, "finalRevision": second.ModelRevision, "finalDigest": second.ModelDigest, "firstConvergenceMs": firstElapsed.Milliseconds(), "secondConvergenceMs": secondElapsed.Milliseconds(), "configuredWindowMs": window.Milliseconds(), "unchangedMigrationHead": migrationHead, "migrationLedgerSHA256": hex.EncodeToString(migrationDigest[:]), "transport": "production REST TLS presented Bearer", "owner": "migrator follow-publications"})
+	receipt, err := json.Marshal(map[string]any{"test": t.Name(), "replicaPIDs": []int{replicas[0].pid, replicas[1].pid}, "binarySHA256": f.session.BinarySHA256, "migratorSHA256": migratorDigest, "firstRevision": first.ModelRevision, "finalRevision": second.ModelRevision, "finalDigest": second.ModelDigest, "firstConvergenceMs": firstElapsed.Milliseconds(), "secondConvergenceMs": secondElapsed.Milliseconds(), "configuredWindowMs": window.Milliseconds(), "unchangedMigrationHead": migrationHead, "migrationLedgerSHA256": hex.EncodeToString(migrationDigest[:]), "transport": "production REST TLS presented Bearer", "owner": "migrator follow-publications", "protectedSelector": selectorProof})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(f.session.Root, "publication-native-observations.json"), receipt, 0600))
 }
@@ -392,6 +445,95 @@ type nativePublicationModel struct {
 	ModelRevision string `json:"modelRevision"`
 	ModelDigest   string `json:"modelDigest"`
 }
+
+type nativePublishedSelectorProof struct {
+	ModelRevision  string         `json:"modelRevision"`
+	ModelDigest    string         `json:"modelDigest"`
+	Refusals       map[string]int `json:"refusalGRPCCodes"`
+	AcceptedRoleID string         `json:"acceptedRoleId"`
+}
+
+func nativePublishedSelectorRequest(f *installationNativeWorld, name, resource, selectorField string) map[string]any {
+	return map[string]any{
+		"name":           name,
+		"definitionTier": map[string]string{"tierType": "iam.account", "tierId": f.tenantID},
+		"rules": []any{map[string]any{
+			"module": "erp", "resources": []string{resource}, "verbs": []string{"get"},
+			selectorField: map[string]string{"classification": "internal"},
+		}},
+	}
+}
+
+func refuseNativePublishedSelector(t *testing.T, f *installationNativeWorld, replica *nativePublicationReplica, name, resource, field, reason string) int {
+	t.Helper()
+	ctx := f.given.ctx
+	var refusal struct {
+		Code        int
+		ID, Message string
+	}
+	status, err := replica.wire.JSON(ctx, http.MethodPost, "/iam/v1/roles", f.operator.Bearer(),
+		nativePublishedSelectorRequest(f, name, resource, field), &refusal)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusBadRequest, status, refusal.Message)
+	require.Equal(t, int(codes.InvalidArgument), refusal.Code)
+	require.Contains(t, refusal.Message, reason)
+	require.Empty(t, refusal.ID, "the invalid selector must not create an Operation")
+	var persisted bool
+	require.NoError(t, f.given.pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM ONLY kaname.roles WHERE name=$1)", name).Scan(&persisted))
+	require.False(t, persisted, "the invalid selector must not create a role")
+	return refusal.Code
+}
+
+func requireNativePublishedProtectedSelector(t *testing.T, f *installationNativeWorld, writer, observer *nativePublicationReplica) string {
+	t.Helper()
+	const name = "erp_protected_reader"
+	ctx, cancel := context.WithTimeout(f.given.ctx, 45*time.Second)
+	defer cancel()
+	bearer := f.operator.Bearer()
+	var operation installruntime.Operation
+	status, err := writer.wire.JSON(ctx, http.MethodPost, "/iam/v1/roles", bearer,
+		nativePublishedSelectorRequest(f, name, "contract", "matchAccessLabels"), &operation)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+	operation, err = observer.wire.AwaitOperation(ctx, bearer, operation)
+	require.NoError(t, err, "published protected role creation must commit via the FULL writer: %+v", operation.Error)
+	var metadata struct{ RoleID string }
+	require.NoError(t, json.Unmarshal(operation.Metadata, &metadata))
+	require.NotEmpty(t, metadata.RoleID)
+	var role struct {
+		ID, Name string
+		Rules    []struct {
+			Module                         string
+			Resources, Verbs               []string
+			MatchLabels, MatchAccessLabels map[string]string
+		}
+	}
+	status, err = observer.wire.JSON(ctx, http.MethodGet, "/iam/v1/roles/"+url.PathEscape(metadata.RoleID), bearer, nil, &role)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, metadata.RoleID, role.ID)
+	require.Equal(t, name, role.Name)
+	require.Len(t, role.Rules, 1)
+	require.Equal(t, "erp", role.Rules[0].Module)
+	require.Equal(t, []string{"contract"}, role.Rules[0].Resources)
+	require.Equal(t, []string{"get"}, role.Rules[0].Verbs)
+	require.Empty(t, role.Rules[0].MatchLabels)
+	require.Equal(t, map[string]string{"classification": "internal"}, role.Rules[0].MatchAccessLabels)
+
+	var arm string
+	var types []string
+	var ordinary, protected string
+	require.NoError(t, f.given.pool.QueryRow(ctx, `
+		SELECT arm, object_types, match_labels::text, match_access_labels::text
+		FROM ONLY kaname.role_rule_selectors WHERE role_id=$1
+	`, role.ID).Scan(&arm, &types, &ordinary, &protected))
+	require.Equal(t, "access_labels", arm)
+	require.Equal(t, []string{"erp.contract"}, types)
+	require.JSONEq(t, `{}`, ordinary)
+	require.JSONEq(t, `{"classification":"internal"}`, protected)
+	return role.ID
+}
+
 type nativePublicationCatalog struct {
 	Modules []struct {
 		Module    string `json:"module"`
@@ -403,10 +545,14 @@ type nativePublicationCatalog struct {
 }
 
 func (c nativePublicationCatalog) erpContract() []string {
+	return c.erpResourceVerbs("contract")
+}
+
+func (c nativePublicationCatalog) erpResourceVerbs(name string) []string {
 	for _, module := range c.Modules {
 		if module.Module == "erp" {
 			for _, resource := range module.Resources {
-				if resource.Resource == "contract" {
+				if resource.Resource == name {
 					return resource.Verbs
 				}
 			}
