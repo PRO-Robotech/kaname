@@ -103,6 +103,7 @@ func JudgeAssertionVerifiers(corpus TreeCorpus) ([]string, AssertionVerifierCens
 			continue
 		}
 		inHome := strings.HasPrefix(rel, AssertionVerifierHomeRel)
+		proofImports := ioriHistoryProofImports(f, aliases)
 		for _, d := range f.Decls {
 			fd, ok := d.(*ast.FuncDecl)
 			if !ok || fd.Body == nil {
@@ -111,12 +112,18 @@ func JudgeAssertionVerifiers(corpus TreeCorpus) ([]string, AssertionVerifierCens
 			where := rel + ":" + fd.Name.Name
 			declared, called := false, false
 			historyProofs := map[*ast.SelectorExpr]bool{}
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
-				if ret, ok := n.(*ast.ReturnStmt); ok && !inHome {
-					if proof := ioriHistoryProofSignature(ret, aliases); proof != nil {
+			if !inHome && fd.Recv == nil && fd.Type.TypeParams == nil {
+				for _, stmt := range fd.Body.List {
+					ret, ok := stmt.(*ast.ReturnStmt)
+					if !ok {
+						continue
+					}
+					if proof := ioriHistoryProofSignature(ret, proofImports); proof != nil {
 						historyProofs[proof] = true
 					}
 				}
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
 				if !ok {
 					return true

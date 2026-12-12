@@ -109,6 +109,24 @@ func verifyAccessKey(key ed25519.PublicKey, authData []byte, clientDataHash [32]
 	const prefixCheck = "bytes.HasPrefix(message, []byte(signatureScope+`{\"`))"
 	const returnStart = "return fence, err == nil &&"
 	const verifyCall = "ed25519.Verify(key, message, signature)"
+	t.Run("proof inside a function literal", func(t *testing.T) {
+		proof := returnStart + " " + prefixCheck + " &&\n\t\t" + verifyCall
+		if strings.Count(body, proof) != 1 {
+			t.Fatal("точка проверки подписанного конверта должна быть одна")
+		}
+		closure := "return func() (Fence, bool) {\n\t" + proof + "\n\t}()"
+		judge(t, strings.Replace(body, proof, closure, 1), 1, 0)
+	})
+	t.Run("proof inside a method", func(t *testing.T) {
+		const signature = "func verify(query challenge,"
+		if strings.Count(body, signature) != 1 {
+			t.Fatal("объявление функции должно быть одно")
+		}
+		judge(t, strings.Replace(body, signature, "func (Client) verify(query challenge,", 1), 1, 0)
+	})
+	t.Run("ambiguous qualifier anywhere in the file", func(t *testing.T) {
+		judge(t, body+"\nfunc marker[bytes any]() {}\n", 1, 0)
+	})
 	for _, tc := range []struct {
 		name, before, after string
 		wantIori            int

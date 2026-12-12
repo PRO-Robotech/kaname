@@ -14,6 +14,38 @@ import (
 // принимаемый WebAuthn требует UP (0x01), поэтому множества сообщений разделены.
 const ioriHistoryProofPrefix = "kaname.iori-history.confirm.v1\x00{\""
 
+// ioriHistoryProofImports отклоняет имена, которые могли быть переобъявлены.
+// Объект Go AST может отсутствовать даже у затеняющего имени. Поэтому имя
+// импорта допустимо только в объявлении самого импорта и слева от точки.
+func ioriHistoryProofImports(file *ast.File, imports map[string]string) map[string]string {
+	proven := map[string]string{}
+	for name, path := range imports {
+		if path == "bytes" || path == "crypto/ed25519" {
+			proven[name] = path
+		}
+	}
+	if len(proven) != 2 {
+		return nil
+	}
+	qualifiers := map[*ast.Ident]bool{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.ImportSpec:
+			qualifiers[node.Name] = true
+		case *ast.SelectorExpr:
+			if id, ok := node.X.(*ast.Ident); ok {
+				qualifiers[id] = true
+			}
+		case *ast.Ident:
+			if !qualifiers[node] {
+				delete(proven, node.Name)
+			}
+		}
+		return true
+	})
+	return proven
+}
+
 // ioriHistoryProofSignature доказывает защиту именно этого вызова. Последний
 // && запускает Verify только после HasPrefix того же среза. Простые аргументы
 // Verify не выполняют код между проверкой префикса и проверкой подписи.
