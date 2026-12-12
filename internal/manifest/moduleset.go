@@ -6,9 +6,11 @@ package manifest
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
@@ -118,10 +120,34 @@ func WithModuleSet(set domain.ModuleSet) LoadOption {
 	}
 }
 
+// OwnRoleModuleSet is the set described by this manifest for the role applier.
+func (m *Manifest) OwnRoleModuleSet() domain.ModuleSet {
+	return moduleSetFor(m, nil)
+}
+
 // moduleSetFor — набор, которым судятся модули, названные ПРАВИЛАМИ ролей
 // документа: его собственный модуль плюс внесённый вызывающим.
 func moduleSetFor(m *Manifest, supplied domain.ModuleSet) domain.ModuleSet {
-	return declaredPlusSupplied{own: m.Module, supplied: supplied}
+	set := declaredPlusSupplied{own: m.Module, supplied: supplied}
+	if len(m.Roles) == 0 || len(m.Resources) == 0 {
+		return set
+	}
+	rows := make([]catalog.AccessLabelResource, 0, len(m.Resources))
+	all := make(map[string]bool, len(m.Resources))
+	for _, resource := range m.Resources {
+		row := catalog.AccessLabelResource{Module: m.Module, Resource: resource.Name, ModelType: resource.ObjectType}
+		for _, parent := range resource.Parents {
+			row.ParentNames = append(row.ParentNames, parent.Name)
+			row.ParentTypes = append(row.ParentTypes, parent.Type)
+		}
+		rows = append(rows, row)
+		all[resource.Name] = slices.ContainsFunc(resource.Verbs, VerbProducesRelation)
+	}
+	set.declaredResources = all
+	set.externalAccessLabelResources = catalog.ExternalAccessLabelResources(rows, func(_, resource string) bool {
+		return all[resource]
+	})
+	return set
 }
 
 // declaredPlusSupplied — объединение «собственный модуль документа» и
@@ -132,8 +158,10 @@ func moduleSetFor(m *Manifest, supplied domain.ModuleSet) domain.ModuleSet {
 // обновляется по своему периоду). Здесь вопрос переадресуется источнику каждый
 // раз.
 type declaredPlusSupplied struct {
-	own      string
-	supplied domain.ModuleSet
+	own                          string
+	supplied                     domain.ModuleSet
+	declaredResources            map[string]bool
+	externalAccessLabelResources map[string]bool
 }
 
 // IsKnownModule реализует [domain.ModuleSet].
@@ -142,6 +170,18 @@ func (s declaredPlusSupplied) IsKnownModule(module string) bool {
 		return true
 	}
 	return s.supplied != nil && s.supplied.IsKnownModule(module)
+}
+
+// SupportsAccessLabelSelector uses the current declaration of an own resource.
+// The supplied catalog retains authority over resources not declared here.
+func (s declaredPlusSupplied) SupportsAccessLabelSelector(module, resource string) bool {
+	if module == s.own {
+		if _, declared := s.declaredResources[resource]; declared {
+			return s.externalAccessLabelResources[module+"."+resource]
+		}
+	}
+	external, ok := s.supplied.(domain.AccessLabelSelectorModuleSet)
+	return ok && external.SupportsAccessLabelSelector(module, resource)
 }
 
 // PeekModule — имя модуля, названное документом, БЕЗ суждения обо всём остальном.

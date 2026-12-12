@@ -215,7 +215,7 @@ func (r Rule) Validate(policy RulePolicy, modules ModuleSet) error {
 
 	// Each label selector requires a feed for its own map.
 	if len(r.MatchLabels) > 0 || r.MatchAccessLabels != nil {
-		errs = multierr.Append(errs, r.validateFeedGate())
+		errs = multierr.Append(errs, r.validateFeedGate(modules))
 	}
 
 	// Форма вложенности (kaname#874): владелец, модуль и глубина вложенных
@@ -388,12 +388,15 @@ func validateVerbs(verbs []string) error {
 	return errs
 }
 
-// validateFeedGate checks the closed feed registry for the rule's label selector.
-func (r Rule) validateFeedGate() error {
-	selectable := IsLabelSelectableType
-	if r.MatchAccessLabels != nil && r.MatchLabels == nil {
-		selectable = isAccessLabelSelectableType
-	}
+// AccessLabelSelectorModuleSet is the optional protected-selector capability
+// of a module set. It reports whether the exact type has a registered feed.
+type AccessLabelSelectorModuleSet interface {
+	SupportsAccessLabelSelector(module, resource string) bool
+}
+
+func (r Rule) validateFeedGate(modules ModuleSet) error {
+	protected := r.MatchAccessLabels != nil && r.MatchLabels == nil
+	external, _ := modules.(AccessLabelSelectorModuleSet)
 	var errs error
 	for _, res := range r.Resources {
 		if r.Module == wildcard || res == wildcard {
@@ -401,7 +404,12 @@ func (r Rule) validateFeedGate() error {
 			continue
 		}
 		typ := r.Module + "." + res
-		if !selectable(typ) {
+		selectable := IsLabelSelectableType(typ)
+		if protected {
+			selectable = isAccessLabelSelectableType(typ) ||
+				(external != nil && external.SupportsAccessLabelSelector(r.Module, res))
+		}
+		if !selectable {
 			errs = multierr.Append(errs, fmt.Errorf(
 				"type %s is not selectable (no resource feed)", typ))
 		}

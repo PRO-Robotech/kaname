@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/manifest/roleexport"
@@ -123,4 +124,35 @@ func TestManifestRegistryNestedAccessLabels(t *testing.T) {
 	ordinary := strings.Replace(protected, "            matchAccessLabels:", "            matchLabels:", 1)
 	doc = ndMutateReader(t, original, ordinary)
 	ndRequireFinding(t, doc, "type registry.repositories is not selectable")
+}
+
+func TestManifestExternalAccessLabelsUseOwnRegistrationPath(t *testing.T) {
+	const role = `roles:
+  - id: acme.widget_reader
+    description: Read widget parts carrying the approved protected label
+    tier: {tierType: iam.cluster, tierId: cluster_root}
+    rules:
+      - module: acme
+        resources: [widgetPart]
+        classes: [get]
+        matchAccessLabels: {team: blue}
+`
+	document := acmeOwnParentManifest + role
+	m, err := manifest.Load([]byte(document))
+	require.NoError(t, err)
+	require.Len(t, m.Roles, 1)
+	_, err = manifest.Load([]byte(strings.Replace(document, "matchAccessLabels:", "matchLabels:", 1)))
+	require.ErrorContains(t, err, "acme.widgetPart is not selectable")
+	facts, err := catalog.NewFacts(catalog.Halves{Live: catalog.Rows{
+		Modules: []string{"acme"},
+		Resources: []catalog.ResourceRow{{Module: "acme", Resource: "widgetPart", ObjectType: "acme_widget_part",
+			ParentTypes: []string{"project"}, ParentNames: []string{"project"}}},
+		Verbs: []catalog.VerbRow{{Module: "acme", Resource: "widgetPart", Verb: "get", PerObject: true}},
+	}})
+	require.NoError(t, err)
+	_, err = manifest.Load([]byte("apiVersion: iam/v1\nmodule: acme\n"+role), manifest.WithModuleSet(facts))
+	require.NoError(t, err)
+	_, err = manifest.Load([]byte(strings.Replace(document, "parents: [project]", "parents: [cluster]", 1)),
+		manifest.WithModuleSet(facts))
+	require.ErrorContains(t, err, "acme.widgetPart is not selectable")
 }

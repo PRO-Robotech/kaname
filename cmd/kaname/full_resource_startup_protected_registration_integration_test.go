@@ -305,6 +305,11 @@ func seedStartupRegistrationApply(t *testing.T, ctx context.Context, pool *pgxpo
 
 func seedStartupRegistrationAuthorities(t *testing.T, ctx context.Context, pool *pgxpool.Pool, scene registrationscene.Scene, vpc string, clusterAdmin bool) string {
 	t.Helper()
+	return seedStartupRegistrationRoster(t, ctx, pool, scene, testModuleRoster(), map[string]string{"vpc": vpc}, clusterAdmin)
+}
+
+func seedStartupRegistrationRoster(t *testing.T, ctx context.Context, pool *pgxpool.Pool, scene registrationscene.Scene, roster moduleidentity.Roster, moduleAccounts map[string]string, clusterAdmin bool) string {
+	t.Helper()
 	var ownerID string
 	require.NoError(t, pool.QueryRow(ctx, "SELECT owner_user_id FROM kaname.accounts WHERE id=$1", scene.Account).Scan(&ownerID))
 	_, err := pool.Exec(ctx, `INSERT INTO kaname.memberships(id,user_id,account_id,state)
@@ -313,10 +318,21 @@ VALUES(kaname.membership_mirror_id($1,$2),$1,$2,'ACTIVE') ON CONFLICT(user_id,ac
 	w, err := kanamepg.New(pool, nil).Writer(ctx)
 	require.NoError(t, err)
 	defer func() { _ = w.Rollback(ctx) }()
-	_, err = w.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{
-		ID: domain.ServiceAccountID(vpc), AccountID: domain.AccountID(scene.Account), Name: "kacho-vpc",
-	})
-	require.NoError(t, err)
+	var assignments []domain.RegistrationAccountWriter
+	for _, module := range roster.Identities() {
+		accountID, ok := moduleAccounts[module.Service]
+		if !ok {
+			continue
+		}
+		_, err = w.ServiceAccountsW().Insert(ctx, domain.ServiceAccount{
+			ID: domain.ServiceAccountID(accountID), AccountID: domain.AccountID(scene.Account), Name: domain.SvcAccountName(module.Account),
+		})
+		require.NoError(t, err)
+		assignments = append(assignments, domain.RegistrationAccountWriter{
+			AssignmentID: "startup-protected-" + module.Service, AccountID: scene.Account, Module: module.Service,
+		})
+	}
+	require.Len(t, assignments, len(moduleAccounts), "each installed writer must have a roster identity")
 	project := domain.Project{ID: domain.ProjectID(scene.Project), AccountID: domain.AccountID(scene.Account)}
 	account := domain.Account{ID: project.AccountID, OwnerUserID: domain.UserID(ownerID)}
 	var tuples []service.RelationTuple
@@ -329,16 +345,21 @@ VALUES(kaname.membership_mirror_id($1,$2),$1,$2,'ACTIVE') ON CONFLICT(user_id,ac
 		tx, err := pool.Begin(ctx)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(ctx) }()
-		_, created, err := kanamepg.NewClusterAdminGrantWriter(pool).Grant(ctx, tx, domain.GrantSubjectTypeServiceAccount, domain.SubjectID(vpc), ownerID)
-		require.NoError(t, err)
-		require.True(t, created)
-		require.NoError(t, kanamepg.NewFGAOutboxEmitter().EmitWriteTx(ctx, tx, []service.RelationTuple{{
-			User: "service_account:" + vpc, Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID,
-		}}))
+		adminWriter := kanamepg.NewClusterAdminGrantWriter(pool)
+		emitter := kanamepg.NewFGAOutboxEmitter()
+		for _, assignment := range assignments {
+			accountID := moduleAccounts[assignment.Module]
+			_, created, err := adminWriter.Grant(ctx, tx, domain.GrantSubjectTypeServiceAccount, domain.SubjectID(accountID), ownerID)
+			require.NoError(t, err)
+			require.True(t, created)
+			require.NoError(t, emitter.EmitWriteTx(ctx, tx, []service.RelationTuple{{
+				User: "service_account:" + accountID, Relation: "system_admin", Object: "cluster:" + domain.ClusterSingletonID,
+			}}))
+		}
 		require.NoError(t, tx.Commit(ctx))
 	}
-	require.NoError(t, seed.ApplyRegistrationAccountWriters(ctx, kanamepg.NewRegistrationAccountWriterStore(pool), testModuleRoster(),
-		seed.RegistrationWriterPlan{Assignments: []domain.RegistrationAccountWriter{{AssignmentID: "startup-protected-vpc", AccountID: scene.Account, Module: "vpc"}}}))
+	require.NoError(t, seed.ApplyRegistrationAccountWriters(ctx, kanamepg.NewRegistrationAccountWriterStore(pool), roster,
+		seed.RegistrationWriterPlan{Assignments: assignments}))
 	return ownerID
 }
 
