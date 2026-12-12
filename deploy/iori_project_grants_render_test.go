@@ -6,6 +6,7 @@ package deploy_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -26,17 +27,22 @@ func TestProdProfile_RenderedIORIProjectGrants(t *testing.T) {
 		require.NotContains(t, rendered, "mountPath: /run/kaname/iori-history")
 	})
 	t.Run("history owner receives a dedicated credential mount", func(t *testing.T) {
-		rendered := renderStandaloneChart(t, values,
-			"authn.ioriHistory.installationId=prod-west",
-			"authn.ioriHistory.origin=https://history.example",
-			"authn.ioriHistory.secretName=history-client")
-		tree := renderedConfigTree(t, rendered)
-		owner := tree["authn"].(map[string]any)["iori-history"].(map[string]any)
-		require.Equal(t, "prod-west", owner["installation-id"])
-		require.Equal(t, "https://history.example", owner["origin"])
-		require.Equal(t, "/run/kaname/iori-history/signing.pub", owner["signing-key-file"])
-		require.Contains(t, rendered, `secretName: "history-client"`)
-		require.Contains(t, rendered, "mountPath: /run/kaname/iori-history")
+		for _, migrationSettings := range [][]string{
+			nil,
+			{"db.migrationDSNSecretName=external-migrator", "db.migrationDSNSecretKey=dsn"},
+		} {
+			settings := append([]string{"authn.ioriHistory.installationId=prod-west",
+				"authn.ioriHistory.origin=https://history.example", "authn.ioriHistory.secretName=history-client"}, migrationSettings...)
+			rendered := renderStandaloneChart(t, values, settings...)
+			tree := renderedConfigTree(t, rendered)
+			owner := tree["authn"].(map[string]any)["iori-history"].(map[string]any)
+			require.Equal(t, "prod-west", owner["installation-id"])
+			require.Equal(t, "https://history.example", owner["origin"])
+			require.Equal(t, "/run/kaname/iori-history/signing.pub", owner["signing-key-file"])
+			require.Contains(t, rendered, `secretName: "history-client"`)
+			require.Contains(t, readRenderedInput(t, rendered).Mounts, "/run/kaname/iori-history")
+			require.Equal(t, 1, strings.Count(rendered, "mountPath: /run/kaname/iori-history"))
+		}
 	})
 	t.Run("distinct peers receive only the declared project", func(t *testing.T) {
 		const project = "prj0123456789abcdefg"

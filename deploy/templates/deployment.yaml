@@ -312,11 +312,6 @@ spec:
             - name: config
               mountPath: /etc/kaname
               readOnly: true
-            {{- if or $ioriHistory.installationId $ioriHistory.origin $ioriHistory.secretName }}
-            - name: iori-history
-              mountPath: /run/kaname/iori-history
-              readOnly: true
-            {{- end }}
           {{- end }}
           env:
             {{- if or .Values.db.migrationDSNSecretName .Values.db.migrationDSNSecretKey }}
@@ -449,6 +444,11 @@ spec:
             - name: config
               mountPath: /etc/kaname
               readOnly: true
+            {{- if or $ioriHistory.installationId $ioriHistory.origin $ioriHistory.secretName }}
+            - name: iori-history
+              mountPath: /run/kaname/iori-history
+              readOnly: true
+            {{- end }}
             {{- if $tls.secretName }}
             - name: tls-server
               mountPath: {{ printf "%s/server" (required "tls.mountPath не задан при объявленном tls.secretName: путь монтирования обязан быть назван явно — иначе ручки рёбер называют файлы, которых в поде нет" $tls.mountPath) | quote }}
