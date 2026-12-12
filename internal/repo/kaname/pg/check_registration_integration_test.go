@@ -14,8 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
 
 	"github.com/PRO-Robotech/kaname/internal/iorihistory"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
@@ -25,16 +28,41 @@ func (f ioriHistoryTestAuthority) Confirm(_ context.Context, primary iorihistory
 	return f(primary)
 }
 
+func newIORIRegistrationDatabase(t *testing.T) string {
+	t.Helper()
+	setup, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	// The testcontainers PostgreSQL module defaults to fsync=off. The history
+	// admission checks the durable WAL position, so give this test its own primary.
+	db, err := postgres.Run(setup, "postgres:16-alpine",
+		postgres.WithDatabase("kacho_iam_iori_registration"),
+		postgres.WithUsername("iam"),
+		postgres.WithPassword("iam"),
+		postgres.BasicWaitStrategies(),
+		testcontainers.WithCmd("postgres", "-c", "fsync=on"),
+	)
+	testcontainers.CleanupContainer(t, db)
+	require.NoError(t, err)
+	dsn, err := db.ConnectionString(setup, "sslmode=disable")
+	require.NoError(t, err)
+	dsn = pgtest.WithSearchPath(dsn, "kaname,public")
+	require.NoError(t, pgtest.Goose(migrations.FS)(setup, dsn))
+	return dsn
+}
+
 func TestIORIRegistrationPrimaryLifecycle(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real PostgreSQL registration transaction")
 	}
+	dsn := newIORIRegistrationDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	dsn := pgtest.NewDB(t)
 	primary, err := pgx.Connect(ctx, dsn)
 	require.NoError(t, err)
 	defer primary.Close(context.Background())
+	var fsync string
+	require.NoError(t, primary.QueryRow(ctx, "SHOW fsync").Scan(&fsync))
+	require.Equal(t, "on", fsync, "history admission requires a durable PostgreSQL fixture")
 	writer, err := pgx.Connect(ctx, dsn)
 	require.NoError(t, err)
 	defer writer.Close(context.Background())
@@ -48,13 +76,20 @@ func TestIORIRegistrationPrimaryLifecycle(t *testing.T) {
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		return tx
 	}
+	requireUnconfirmed := func(reader *Repository, message string) {
+		t.Helper()
+		admission, err := reader.OpenIORIHistory(ctx)
+		if admission != nil {
+			defer func() { require.NoError(t, admission.Close(ctx)) }()
+		}
+		require.ErrorIs(t, err, errIORIRegistrationUnconfirmed, message)
+	}
 	authorityCalled := false
 	inactiveReader := NewIORIRegistrationReader(pool, ioriHistoryTestAuthority(func(iorihistory.Primary) (iorihistory.Fence, error) {
 		authorityCalled = true
 		return iorihistory.Fence{}, iorihistory.ErrUnavailable
 	}))
-	_, err = inactiveReader.OpenIORIHistory(ctx)
-	require.ErrorIs(t, err, errIORIRegistrationUnconfirmed)
+	requireUnconfirmed(inactiveReader, "a primary without a bootstrap marker cannot admit history reads")
 	require.False(t, authorityCalled, "registration never reaches the external owner without a structural bootstrap marker")
 	projectTarget := kaname.RegistrationTarget{Type: "project", ID: "iori-reg-project"}
 	unwired := NewIORIRegistrationReader(nil, nil)
@@ -146,6 +181,10 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	}
 
 	old := read()
+	var observations int
+	require.NoError(t, old.QueryRow(ctx, `SELECT count(*) FROM kaname.iori_registration_history_observation()`).Scan(&observations),
+		"read the primary history observation before decoding it")
+	require.Equal(t, 1, observations, "the durable primary with a bootstrap marker must yield one observation")
 	identity, _, err := observeIORIPrimary(ctx, old)
 	require.NoError(t, err)
 	fence := iorihistory.Fence{Active: true, Primary: identity, Generation: "1", Revision: "1", MinimumFlushLSN: "0/1"}
@@ -164,15 +203,17 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 		}
 		return fence, nil
 	}))
-	admission, err := reader.OpenIORIHistory(ctx)
-	require.NoError(t, err)
-	var position int
-	require.NoError(t, admission.Transaction().QueryRow(ctx, "SELECT position FROM public.iori_test_checkpoint").Scan(&position))
-	require.Equal(t, 1, position, "the decision snapshot must start after the owner's checkpoint confirmation")
-	require.NoError(t, admission.Confirm(ctx))
-	fence.Revision = "2"
-	require.ErrorIs(t, admission.Confirm(ctx), errIORIRegistrationUnconfirmed, "confirmation must recheck the external revision")
-	require.NoError(t, admission.Close(ctx))
+	func() {
+		admission, err := reader.OpenIORIHistory(ctx)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, admission.Close(ctx)) }()
+		var position int
+		require.NoError(t, admission.Transaction().QueryRow(ctx, "SELECT position FROM public.iori_test_checkpoint").Scan(&position))
+		require.Equal(t, 1, position, "the decision snapshot must start after the owner's checkpoint confirmation")
+		require.NoError(t, admission.Confirm(ctx))
+		fence.Revision = "2"
+		require.ErrorIs(t, admission.Confirm(ctx), errIORIRegistrationUnconfirmed, "confirmation must recheck the external revision")
+	}()
 	object, err := readIORIRegistration(ctx, old, environment)
 	require.NoError(t, err)
 	require.Equal(t, kaname.RegistrationNeverRegistered, object.outcome)
@@ -267,6 +308,5 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	// promoting a new timeline. A surviving ledger row cannot reopen reads.
 	_, err = primary.Exec(ctx, `UPDATE kaname.authority_iori_registration_history SET timeline = 'FFFFFFFF'`)
 	require.NoError(t, err)
-	_, err = reader.OpenIORIHistory(ctx)
-	require.ErrorIs(t, err, errIORIRegistrationUnconfirmed, "a different local marker needs independent admission")
+	requireUnconfirmed(reader, "a different local marker needs independent admission")
 }
