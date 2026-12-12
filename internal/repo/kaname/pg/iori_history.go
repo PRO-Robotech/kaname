@@ -24,20 +24,49 @@ func NewIORIRegistrationReader(primary *pgxpool.Pool, authority IORIHistoryAutho
 // IORIHistoryRead holds the opening admission for one primary snapshot.
 // Callers release the verdict only after Confirm on the same transaction.
 type IORIHistoryRead struct {
+	conn      *pgxpool.Conn
 	tx        pgx.Tx
 	authority IORIHistoryAuthority
 	opening   iorihistory.Fence
 }
 
-func (r *Repository) OpenIORIHistory(ctx context.Context, tx pgx.Tx) (*IORIHistoryRead, error) {
-	if r.ioriHistory == nil || tx == nil {
+func (r *Repository) OpenIORIHistory(ctx context.Context) (_ *IORIHistoryRead, err error) {
+	if r.ioriHistory == nil || r.master == nil {
 		return nil, errIORIRegistrationUnconfirmed
 	}
-	fence, err := confirmIORIPrimary(ctx, tx, r.ioriHistory)
+	conn, err := r.master.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &IORIHistoryRead{tx: tx, authority: r.ioriHistory, opening: fence}, nil
+	defer func() {
+		if err != nil {
+			conn.Release()
+		}
+	}()
+	// The live authorization precedes the decision snapshot. Reading a current
+	// WAL position in an already-open snapshot does not prove visibility there.
+	fence, err := confirmIORIPrimary(ctx, conn, r.ioriHistory)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	primary, flush, err := observeIORIPrimary(ctx, tx)
+	if err != nil || !fence.Covers(primary, flush) || ctx.Err() != nil {
+		_ = rollbackInstallation(ctx, tx)
+		return nil, errIORIRegistrationUnconfirmed
+	}
+	return &IORIHistoryRead{conn: conn, tx: tx, authority: r.ioriHistory, opening: fence}, nil
+}
+
+// Transaction returns the same read-only SQL snapshot used by ReadObjectScope.
+func (r *IORIHistoryRead) Transaction() pgx.Tx { return r.tx }
+
+func (r *IORIHistoryRead) Close(ctx context.Context) error {
+	defer r.conn.Release()
+	return rollbackInstallation(ctx, r.tx)
 }
 
 func (r *IORIHistoryRead) Confirm(ctx context.Context) error {
@@ -59,23 +88,27 @@ func (r *IORIHistoryRead) ReadObjectScope(ctx context.Context, objectType, objec
 	return readIORIObjectScope(ctx, r.tx, target)
 }
 
-func confirmIORIPrimary(ctx context.Context, tx pgx.Tx, authority IORIHistoryAuthority) (iorihistory.Fence, error) {
-	primary, flush, err := observeIORIPrimary(ctx, tx)
+type ioriPrimaryReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func confirmIORIPrimary(ctx context.Context, db ioriPrimaryReader, authority IORIHistoryAuthority) (iorihistory.Fence, error) {
+	primary, flush, err := observeIORIPrimary(ctx, db)
 	if err != nil {
 		return iorihistory.Fence{}, err
 	}
 	fence, err := authority.Confirm(ctx, primary, flush)
-	if err != nil || !fence.Active || fence.Primary != primary || ctx.Err() != nil {
+	if err != nil || !fence.Covers(primary, flush) || ctx.Err() != nil {
 		return iorihistory.Fence{}, errIORIRegistrationUnconfirmed
 	}
 	return fence, nil
 }
 
-func observeIORIPrimary(ctx context.Context, tx pgx.Tx) (iorihistory.Primary, string, error) {
+func observeIORIPrimary(ctx context.Context, db ioriPrimaryReader) (iorihistory.Primary, string, error) {
 	var primary iorihistory.Primary
 	var flush string
 	var databaseOID int64
-	err := tx.QueryRow(ctx, `SELECT system_identifier, database_oid, bootstrap_timeline, bootstrapped_at,
+	err := db.QueryRow(ctx, `SELECT system_identifier, database_oid, bootstrap_timeline, bootstrapped_at,
 		primary_timeline, postmaster_started_at, primary_flush_lsn FROM kaname.iori_registration_history_observation()`).
 		Scan(&primary.SystemIdentifier, &databaseOID, &primary.BootstrapTimeline, &primary.BootstrappedAt,
 			&primary.Timeline, &primary.StartedAt, &flush)

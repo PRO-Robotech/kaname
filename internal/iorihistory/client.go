@@ -116,7 +116,7 @@ func NewClient(cfg Config) (*Client, error) {
 // independent admission store. The PostgreSQL flush must cover its checkpoint.
 func (c *Client) Confirm(ctx context.Context, primary Primary, flushLSN string) (Fence, error) {
 	var denied Fence
-	flush, ok := readLSN(flushLSN)
+	_, ok := readLSN(flushLSN)
 	if c == nil || ctx.Err() != nil || !primary.valid() || !ok {
 		return denied, ErrUnavailable
 	}
@@ -151,11 +151,16 @@ func (c *Client) Confirm(ctx context.Context, primary Primary, flushLSN string) 
 		return denied, ErrUnavailable
 	}
 	answer, ok := verify(query, body, c.key, started, time.Now())
-	minimum, valid := readLSN(answer.MinimumFlushLSN)
-	if !ok || !valid || flush < minimum || ctx.Err() != nil {
+	if !ok || !answer.Covers(primary, flushLSN) || ctx.Err() != nil {
 		return denied, ErrUnavailable
 	}
 	return answer, nil
+}
+
+func (f Fence) Covers(primary Primary, flushLSN string) bool {
+	flush, localValid := readLSN(flushLSN)
+	minimum, proofValid := readLSN(f.MinimumFlushLSN)
+	return f.Active && f.Primary == primary && localValid && proofValid && flush >= minimum
 }
 
 func verify(query challenge, body []byte, key ed25519.PublicKey, started, now time.Time) (Fence, bool) {

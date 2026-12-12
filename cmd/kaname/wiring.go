@@ -877,7 +877,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	}
 	ioriRegistration := kanamepg.NewIORIRegistrationReader(pool, ioriHistoryAuthority)
 	ioriReadGate := authzguard.NewIORIReadGate(moduleRoster, ioriProjects, ioriRegistration)
-	checkAuthz = ioriCheckAuthorizer{gate: ioriReadGate, next: checkAuthz, primary: pool, registrations: ioriRegistration, plans: rolePlans, metrics: metricsReg}
+	checkAuthz = ioriCheckAuthorizer{gate: ioriReadGate, next: checkAuthz, registrations: ioriRegistration, plans: rolePlans, metrics: metricsReg}
 	internalIAMHandler := internaliamapp.NewHandler(lookupSubject, checkAuthz).
 		WithRegistrationReader(ioriRegistration, ioriReadGate).
 		// Личности модулей (kaname#987): Check плоскости данных ограничен

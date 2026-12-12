@@ -12,6 +12,7 @@ import (
 	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/kaname/internal/iorihistory"
@@ -37,6 +38,9 @@ func TestIORIRegistrationPrimaryLifecycle(t *testing.T) {
 	writer, err := pgx.Connect(ctx, dsn)
 	require.NoError(t, err)
 	defer writer.Close(context.Background())
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
 	read := func() pgx.Tx {
 		t.Helper()
 		tx, err := primary.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -44,13 +48,12 @@ func TestIORIRegistrationPrimaryLifecycle(t *testing.T) {
 		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		return tx
 	}
-	before := read()
 	authorityCalled := false
-	inactiveReader := NewIORIRegistrationReader(nil, ioriHistoryTestAuthority(func(iorihistory.Primary) (iorihistory.Fence, error) {
+	inactiveReader := NewIORIRegistrationReader(pool, ioriHistoryTestAuthority(func(iorihistory.Primary) (iorihistory.Fence, error) {
 		authorityCalled = true
 		return iorihistory.Fence{}, iorihistory.ErrUnavailable
 	}))
-	_, err = inactiveReader.OpenIORIHistory(ctx, before)
+	_, err = inactiveReader.OpenIORIHistory(ctx)
 	require.ErrorIs(t, err, errIORIRegistrationUnconfirmed)
 	require.False(t, authorityCalled, "registration never reaches the external owner without a structural bootstrap marker")
 	projectTarget := kaname.RegistrationTarget{Type: "project", ID: "iori-reg-project"}
@@ -64,7 +67,6 @@ func TestIORIRegistrationPrimaryLifecycle(t *testing.T) {
 	require.Empty(t, projectID)
 	require.Empty(t, accountID)
 	require.False(t, active)
-	require.NoError(t, before.Rollback(ctx))
 	_, err = primary.Exec(ctx, `CREATE TABLE public.kaname_iori_history_bootstrap (
             singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
             system_identifier bigint NOT NULL, database_oid oid NOT NULL
@@ -146,18 +148,31 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	old := read()
 	identity, _, err := observeIORIPrimary(ctx, old)
 	require.NoError(t, err)
-	fence := iorihistory.Fence{Active: true, Primary: identity, Generation: "1", Revision: "1"}
-	reader := NewIORIRegistrationReader(nil, ioriHistoryTestAuthority(func(primary iorihistory.Primary) (iorihistory.Fence, error) {
+	fence := iorihistory.Fence{Active: true, Primary: identity, Generation: "1", Revision: "1", MinimumFlushLSN: "0/1"}
+	checkpointRecorded := false
+	reader := NewIORIRegistrationReader(pool, ioriHistoryTestAuthority(func(primary iorihistory.Primary) (iorihistory.Fence, error) {
 		if primary != fence.Primary {
 			return iorihistory.Fence{}, iorihistory.ErrUnavailable
 		}
+		if !checkpointRecorded {
+			_, err := writer.Exec(ctx, `CREATE TABLE public.iori_test_checkpoint (position int);
+				INSERT INTO public.iori_test_checkpoint VALUES (1)`)
+			if err != nil {
+				return iorihistory.Fence{}, err
+			}
+			checkpointRecorded = true
+		}
 		return fence, nil
 	}))
-	admission, err := reader.OpenIORIHistory(ctx, old)
+	admission, err := reader.OpenIORIHistory(ctx)
 	require.NoError(t, err)
+	var position int
+	require.NoError(t, admission.Transaction().QueryRow(ctx, "SELECT position FROM public.iori_test_checkpoint").Scan(&position))
+	require.Equal(t, 1, position, "the decision snapshot must start after the owner's checkpoint confirmation")
 	require.NoError(t, admission.Confirm(ctx))
 	fence.Revision = "2"
 	require.ErrorIs(t, admission.Confirm(ctx), errIORIRegistrationUnconfirmed, "confirmation must recheck the external revision")
+	require.NoError(t, admission.Close(ctx))
 	object, err := readIORIRegistration(ctx, old, environment)
 	require.NoError(t, err)
 	require.Equal(t, kaname.RegistrationNeverRegistered, object.outcome)
@@ -252,8 +267,6 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	// promoting a new timeline. A surviving ledger row cannot reopen reads.
 	_, err = primary.Exec(ctx, `UPDATE kaname.authority_iori_registration_history SET timeline = 'FFFFFFFF'`)
 	require.NoError(t, err)
-	unadmitted := read()
-	_, err = reader.OpenIORIHistory(ctx, unadmitted)
+	_, err = reader.OpenIORIHistory(ctx)
 	require.ErrorIs(t, err, errIORIRegistrationUnconfirmed, "a different local marker needs independent admission")
-	require.NoError(t, unadmitted.Rollback(ctx))
 }

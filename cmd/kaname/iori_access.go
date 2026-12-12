@@ -5,11 +5,9 @@ package main
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	internaliamapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
@@ -29,21 +27,22 @@ import (
 type ioriCheckAuthorizer struct {
 	gate          *authzguard.IORIReadGate
 	next          internaliamapp.Authorizer
-	primary       *pgxpool.Pool
 	registrations *kanamepg.Repository
 	plans         *authzmodel.Plans
 	metrics       *metrics.Registry
 }
 
 func (a ioriCheckAuthorizer) CheckRelation(ctx context.Context, req service.CheckRelationRequest) (result *service.CheckResult, err error) {
-	scope := ioriSnapshotScope{primary: a.primary, registrations: a.registrations}
+	scope := ioriSnapshotScope{registrations: a.registrations}
 	defer func() {
-		if scope.tx != nil {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			if closeErr := scope.tx.Rollback(cleanup); closeErr != nil && !errors.Is(closeErr, pgx.ErrTxClosed) {
-				result, err = nil, iamerr.ErrUnavailable
-			}
+		if scope.admission == nil {
+			return
+		}
+		if err == nil && scope.admission.Confirm(ctx) != nil {
+			result, err = nil, iamerr.ErrUnavailable
+		}
+		if scope.admission.Close(ctx) != nil {
+			result, err = nil, iamerr.ErrUnavailable
 		}
 	}()
 	gate := a.gate.WithObjectScope(&scope)
@@ -54,17 +53,13 @@ func (a ioriCheckAuthorizer) CheckRelation(ctx context.Context, req service.Chec
 	if !matched {
 		return a.next.CheckRelation(ctx, req)
 	}
-	if scope.admission != nil {
-		defer func() {
-			if err == nil && scope.admission.Confirm(ctx) != nil {
-				result, err = nil, iamerr.ErrUnavailable
-			}
-		}()
-	}
 	if !allowed {
 		return &service.CheckResult{}, nil
 	}
-	return a.checkOnSnapshot(ctx, req, scope.tx)
+	if scope.admission == nil {
+		return nil, iamerr.ErrUnavailable
+	}
+	return a.checkOnSnapshot(ctx, req, scope.admission.Transaction())
 }
 
 func (a ioriCheckAuthorizer) checkOnSnapshot(ctx context.Context, req service.CheckRelationRequest, tx pgx.Tx) (*service.CheckResult, error) {
@@ -92,25 +87,16 @@ func (a ioriCheckAuthorizer) checkOnSnapshot(ctx context.Context, req service.Ch
 // The transaction opens only for a request that reaches the scope policy's
 // lookup. Disallowed callers do not reserve a primary connection.
 type ioriSnapshotScope struct {
-	primary       *pgxpool.Pool
-	tx            pgx.Tx
 	registrations *kanamepg.Repository
 	admission     *kanamepg.IORIHistoryRead
 }
 
 func (s *ioriSnapshotScope) ReadIORIObjectScope(ctx context.Context, objectType, objectID string) (string, string, bool, error) {
-	if s.primary == nil || s.registrations == nil {
+	if s.registrations == nil {
 		return "", "", false, iamerr.ErrUnavailable
 	}
-	if s.tx == nil {
-		tx, err := s.primary.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-		if err != nil {
-			return "", "", false, err
-		}
-		s.tx = tx
-	}
 	if s.admission == nil {
-		admission, err := s.registrations.OpenIORIHistory(ctx, s.tx)
+		admission, err := s.registrations.OpenIORIHistory(ctx)
 		if err != nil {
 			return "", "", false, err
 		}

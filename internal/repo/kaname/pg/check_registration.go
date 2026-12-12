@@ -31,19 +31,12 @@ type ioriRegistration struct {
 }
 
 func (r *Repository) ReadRegistrationSnapshot(ctx context.Context, query kaname.RegistrationRead) (result kaname.RegistrationReadResult, err error) {
-	if r.ioriHistory == nil {
-		return result, errIORIRegistrationUnconfirmed
-	}
-	tx, err := r.master.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	admission, err := r.OpenIORIHistory(ctx)
 	if err != nil {
 		return result, err
 	}
-	defer func() { err = errors.Join(err, rollbackInstallation(ctx, tx)) }()
-	admission, err := r.OpenIORIHistory(ctx, tx)
-	if err != nil {
-		return result, err
-	}
-	observed, err := readRegistrationSnapshot(ctx, tx, query)
+	defer func() { err = errors.Join(err, admission.Close(ctx)) }()
+	observed, err := readRegistrationSnapshot(ctx, admission.Transaction(), query)
 	if err != nil {
 		return result, err
 	}
@@ -111,19 +104,12 @@ func (r *Repository) ReadIORIObjectScope(ctx context.Context, objectType, object
 	if !ok || target.Type == "account" {
 		return "", "", false, nil
 	}
-	if r.ioriHistory == nil {
-		return "", "", false, errIORIRegistrationUnconfirmed
-	}
-	tx, err := r.master.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	admission, err := r.OpenIORIHistory(ctx)
 	if err != nil {
 		return "", "", false, err
 	}
-	defer func() { err = errors.Join(err, rollbackInstallation(ctx, tx)) }()
-	admission, err := r.OpenIORIHistory(ctx, tx)
-	if err != nil {
-		return "", "", false, err
-	}
-	project, account, live, err := readIORIObjectScope(ctx, tx, target)
+	defer func() { err = errors.Join(err, admission.Close(ctx)) }()
+	project, account, live, err := readIORIObjectScope(ctx, admission.Transaction(), target)
 	if err != nil {
 		return "", "", false, err
 	}
