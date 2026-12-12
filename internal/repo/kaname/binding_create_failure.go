@@ -33,14 +33,10 @@ func BindingCreateFailureFromContext(ctx context.Context) *BindingCreateFailure 
 	return failure
 }
 
-var bindingCreateSQLState = regexp.MustCompile(`^[A-Z0-9]{5}$`)
+var repoDiagnosticSQLStatePattern = regexp.MustCompile(`^[A-Z0-9]{5}$`)
 
-// Record is called before public error mapping with a stage owned by the caller.
-func (f *BindingCreateFailure) Record(stage string, err error) {
-	if f == nil {
-		return
-	}
-	*f = BindingCreateFailure{Stage: stage, Class: "other"}
+// RepoDiagnosticSQLState returns a validated SQLSTATE for server diagnostics when available.
+func RepoDiagnosticSQLState(err error) string {
 	var state interface{ SQLState() string }
 	var code string
 	if errors.As(err, &state) {
@@ -51,7 +47,19 @@ func (f *BindingCreateFailure) Record(stage string, err error) {
 			code = mapped
 		}
 	}
-	if bindingCreateSQLState.MatchString(code) {
+	if repoDiagnosticSQLStatePattern.MatchString(code) {
+		return code
+	}
+	return ""
+}
+
+// Record is called before public error mapping with a stage owned by the caller.
+func (f *BindingCreateFailure) Record(stage string, err error) {
+	if f == nil {
+		return
+	}
+	*f = BindingCreateFailure{Stage: stage, Class: "other"}
+	if code := RepoDiagnosticSQLState(err); code != "" {
 		f.Class, f.SQLState = "sqlstate", code
 		return
 	}

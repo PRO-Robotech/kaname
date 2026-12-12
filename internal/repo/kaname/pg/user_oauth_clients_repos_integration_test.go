@@ -430,7 +430,7 @@ func TestUserOAuthClient_13_DeleteOwnedByID_IdempotentAndOwnerScoped(t *testing.
 	// ничего никогда.
 	tx, err := txb.Begin(ctx)
 	require.NoError(t, err)
-	got, found, err := repo.DeleteOwnedByID(ctx, tx, uid, row.ID)
+	got, _, found, err := repo.DeleteOwnedByID(ctx, tx, uid, row.ID)
 	require.NoError(t, err)
 	require.True(t, found, "своя живая строка не снята — отрицания ниже вакуумны")
 	require.Equal(t, row.ID, got.ID, "снятая строка возвращена не та")
@@ -439,7 +439,7 @@ func TestUserOAuthClient_13_DeleteOwnedByID_IdempotentAndOwnerScoped(t *testing.
 	// ── (1) ПОВТОРНОЕ снятие: found=false БЕЗ ошибки (BAT-1-44).
 	tx2, err := txb.Begin(ctx)
 	require.NoError(t, err)
-	_, found, err = repo.DeleteOwnedByID(ctx, tx2, uid, row.ID)
+	_, _, found, err = repo.DeleteOwnedByID(ctx, tx2, uid, row.ID)
 	require.NoError(t, err, "повторное снятие обязано быть законным исходом, а не ошибкой")
 	assert.False(t, found, "повторное снятие сообщило, что что-то сняло")
 	require.NoError(t, tx2.Commit(ctx))
@@ -447,7 +447,7 @@ func TestUserOAuthClient_13_DeleteOwnedByID_IdempotentAndOwnerScoped(t *testing.
 	// ── (2) Идентификатор, которого не было НИКОГДА — тот же исход.
 	tx3, err := txb.Begin(ctx)
 	require.NoError(t, err)
-	_, foundNever, errNever := repo.DeleteOwnedByID(ctx, tx3, uid, "uoc00000000000000404")
+	_, _, foundNever, errNever := repo.DeleteOwnedByID(ctx, tx3, uid, "uoc00000000000000404")
 	require.NoError(t, errNever)
 	assert.False(t, foundNever)
 	require.NoError(t, tx3.Commit(ctx))
@@ -455,7 +455,7 @@ func TestUserOAuthClient_13_DeleteOwnedByID_IdempotentAndOwnerScoped(t *testing.
 	// ── (3) ЧУЖАЯ строка: тот же исход, и строка ПЕРЕЖИВАЕТ вызов.
 	tx4, err := txb.Begin(ctx)
 	require.NoError(t, err)
-	_, foundForeign, errForeign := repo.DeleteOwnedByID(ctx, tx4, uid, foreign.ID)
+	_, _, foundForeign, errForeign := repo.DeleteOwnedByID(ctx, tx4, uid, foreign.ID)
 	require.NoError(t, errForeign)
 	assert.False(t, foundForeign, "оператор снял ЧУЖУЮ строку — сужение владельцем не работает")
 	require.NoError(t, tx4.Commit(ctx))

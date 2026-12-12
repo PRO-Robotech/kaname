@@ -51,9 +51,9 @@ func issueLiveSAKey(ctx context.Context, t *testing.T, uc *IssueSAKeyUseCase, ui
 
 // raceOutcome — исход одного отзыва гонки.
 type raceOutcome struct {
-	code    codes.Code
-	msg     string
-	revoked bool
+	code      codes.Code
+	msg       string
+	revokedAt time.Time
 }
 
 func TestRevokeSAKey_CVR11_ConcurrentRevokesYieldOneSuccess(t *testing.T) {
@@ -114,7 +114,10 @@ func TestRevokeSAKey_CVR11_ConcurrentRevokesYieldOneSuccess(t *testing.T) {
 					if uerr := got.Response.UnmarshalTo(&resp); uerr != nil {
 						o = raceOutcome{code: codes.Unknown, msg: uerr.Error()}
 					} else {
-						o = raceOutcome{code: codes.OK, revoked: resp.GetRevokedAt() != nil}
+						o = raceOutcome{code: codes.OK}
+						if at := resp.GetRevokedAt(); at != nil {
+							o.revokedAt = at.AsTime()
+						}
 					}
 				}
 			}
@@ -129,11 +132,13 @@ func TestRevokeSAKey_CVR11_ConcurrentRevokesYieldOneSuccess(t *testing.T) {
 	require.Len(t, outs, n)
 	wantMsg := fmt.Sprintf("SAKey %s not found", keyID)
 	var successes int
+	var responseRevokedAt time.Time
 	for _, o := range outs {
 		switch {
 		case o.code == codes.OK:
 			successes++
-			require.True(t, o.revoked, "успех без отметки отзыва")
+			require.False(t, o.revokedAt.IsZero(), "успех без отметки отзыва")
+			responseRevokedAt = o.revokedAt
 		case o.code == codes.NotFound:
 			require.Equal(t, wantMsg, o.msg, "проигравший гонку получил не тот текст")
 		default:
@@ -143,6 +148,13 @@ func TestRevokeSAKey_CVR11_ConcurrentRevokesYieldOneSuccess(t *testing.T) {
 	require.Equal(t, 1, successes, "ровно один отзыв из %d обязан завершиться успехом; исходы: %+v", n, outs)
 	require.Len(t, sakeyAuditRows(ctx, t, pool, "iam.sa_key.revoked", string(keyID)), 1,
 		"событие аудита отзыва — ровно одно")
+	var auditCreatedAt time.Time
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT created_at FROM kaname.audit_outbox
+		WHERE event_type = 'iam.sa_key.revoked' AND event_payload->>'key_id' = $1`,
+		string(keyID)).Scan(&auditCreatedAt))
+	require.Equal(t, auditCreatedAt.UTC().Truncate(time.Second), responseRevokedAt)
+
 	var rows int
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*) FROM kaname.service_account_oauth_clients WHERE id = $1`, string(keyID)).Scan(&rows))

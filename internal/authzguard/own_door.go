@@ -70,7 +70,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -313,7 +312,7 @@ func NewOwnDoor(opts OwnDoorOptions) (*OwnDoor, error) {
 			DenyRateLimitPerSec: opts.DenyRateLimitPerSec,
 		})
 	}
-	return &OwnDoor{inner: newInner(), newInner: newInner, bypass: bypass}, nil
+	return &OwnDoor{inner: newInner(), newInner: newInner, bypass: bypass, full: full}, nil
 }
 
 // OwnDoor — собственная дверь iam вместе с поправкой на вопросы о правах.
@@ -331,6 +330,8 @@ type OwnDoor struct {
 	// раз: сравнение по срезу на каждом запросе было бы линейным поиском на
 	// горячем пути.
 	bypass map[string]authz.ObjectExtractor
+	// full — карта двери с каноническим якорем роли. Её же читает FormUnary.
+	full authz.RPCMap
 }
 
 type publicationDoor struct {
@@ -398,7 +399,13 @@ func questionNamesNoScope(extract authz.ObjectExtractor, req any) bool {
 	if err != nil {
 		return false
 	}
-	return strings.TrimSpace(id) == ""
+	return objectIDAbsent(id)
+}
+
+// objectIDAbsent — общее для двери и проверки формы определение отсутствия.
+// Строка из пробелов содержит значение, форму которого судит FormUnary.
+func objectIDAbsent(id string) bool {
+	return id == ""
 }
 
 // questionGoesToItsOwnDecider — вопрос о правах решает `caller_authority.go`, а

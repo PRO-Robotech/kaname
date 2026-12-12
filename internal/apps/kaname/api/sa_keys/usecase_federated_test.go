@@ -78,16 +78,18 @@ func (s *stubSAClientRepo) Insert(ctx context.Context, tx service.Tx, c domain.S
 // row goes only when BOTH the id and the owner match. A double that removes on
 // the id alone would be more permissive than the product and would hide exactly
 // the defect the revoke probes are written for.
-func (s *stubSAClientRepo) DeleteOwnedByID(ctx context.Context, tx service.Tx, ownerID domain.ServiceAccountID, id domain.SAOAuthClientID) (domain.ServiceAccountOAuthClient, bool, error) {
+func (s *stubSAClientRepo) DeleteOwnedByID(ctx context.Context, tx service.Tx, ownerID domain.ServiceAccountID, id domain.SAOAuthClientID) (domain.ServiceAccountOAuthClient, time.Time, bool, error) {
 	if s.getErr != nil || s.getRow.ID != id || s.getRow.SvaID != ownerID {
-		return domain.ServiceAccountOAuthClient{}, false, nil
+		return domain.ServiceAccountOAuthClient{}, time.Time{}, false, nil
 	}
 	s.deleted = true
-	return s.getRow, true, nil
+	return s.getRow, stubRevokeRecordedAt, true, nil
 }
 func (s *stubSAClientRepo) List(ctx context.Context, svaID domain.ServiceAccountID, pageToken string, pageSize int32) ([]domain.ServiceAccountOAuthClient, string, error) {
 	return nil, "", nil
 }
+
+var stubRevokeRecordedAt = time.Date(2026, time.January, 2, 3, 4, 5, 987654000, time.UTC)
 
 type stubTx struct{}
 

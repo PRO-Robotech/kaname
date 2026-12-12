@@ -103,16 +103,18 @@ func (s *stubUserClientRepo) InsertForActiveOwner(ctx context.Context, tx servic
 // снимается, только если совпали И идентификатор, И владелец. Дублёр, снимающий
 // по одному идентификатору, был бы снисходительнее продукта и сделал бы
 // невидимым ровно тот дефект, ради которого написаны пробы отзыва.
-func (s *stubUserClientRepo) DeleteOwnedByID(ctx context.Context, tx service.Tx, ownerID domain.UserID, id domain.UserOAuthClientID) (domain.UserOAuthClient, bool, error) {
+func (s *stubUserClientRepo) DeleteOwnedByID(ctx context.Context, tx service.Tx, ownerID domain.UserID, id domain.UserOAuthClientID) (domain.UserOAuthClient, time.Time, bool, error) {
 	if s.getErr != nil || s.getRow.ID != id || s.getRow.UserID != ownerID {
-		return domain.UserOAuthClient{}, false, nil
+		return domain.UserOAuthClient{}, time.Time{}, false, nil
 	}
 	s.deleted = true
-	return s.getRow, true, nil
+	return s.getRow, stubRevokeRecordedAt, true, nil
 }
 func (s *stubUserClientRepo) List(ctx context.Context, userID domain.UserID, pageToken string, pageSize int32) ([]domain.UserOAuthClient, string, error) {
 	return s.listRows, "", nil
 }
+
+var stubRevokeRecordedAt = time.Date(2026, time.January, 2, 3, 4, 5, 987654000, time.UTC)
 
 type stubTx struct{}
 

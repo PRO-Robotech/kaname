@@ -3,20 +3,6 @@
 
 package shared
 
-// repoerrlog.go — запись ПРИЧИНЫ отказа хранилища в журнал сервера.
-//
-// # Зачем отдельный глагол рядом с MapRepoErr
-//
-// Соседний файл обещает: «Detail stays in the error chain for logs». Обещание
-// держится, только если у цепочки есть ЧИТАТЕЛЬ. Читателя не было: логгера нет
-// ни у хранилища, ни у use-case пределов, а журнала доступа gRPC у сервиса нет
-// вовсе — исход попадал в счётчик и больше никуда. Отказ на каждом подъёме
-// каждого домена приходилось разбирать без единой строки о причине (kacho#666).
-//
-// Решение живёт ЗДЕСЬ, а не копией у каждого вызывающего, потому что это
-// решение, а не механика: какие исходы называть журналу — вопрос, у которого
-// обязан быть один ответ, иначе домены разойдутся в том, что считается заметным.
-
 import (
 	"context"
 	"fmt"
@@ -24,65 +10,39 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
 
-// LogMappedErr называет журналу причину отказа, чей текст на проводе её НЕ
-// несёт, и возвращает переданный статус без изменений.
-//
-// # Почему перевод приходит СНАРУЖИ, а решение остаётся ЗДЕСЬ
-//
-// Переводчик у домена бывает свой: `sa_keys` отвечает «internal SA key error»,
-// `user_tokens` — «internal user token error», и эти тексты часть контракта, а
-// не стиль. Подменить их общим переводом значило бы сменить контракт двадцати
-// пяти мест мимо приёмки. А вот ВОПРОС «какие исходы называть журналу» ответа
-// на домен не имеет: разойдясь в нём, домены разойдутся в том, что считается
-// заметным, — поэтому он решается тут и только тут.
-//
-// # Какие исходы пишутся и почему не все
-//
-// Пишутся ровно те, чьё сообщение на проводе причины НЕ несёт:
-//
-//   - `INTERNAL` — текст фиксирован by construction, иначе наружу уехал бы
-//     текст драйвера;
-//   - `UNAVAILABLE` — текст тоже фиксирован, по той же причине: цепочка ведёт к
-//     драйверу. Подсистему текст не называет: признак ставит и база, и сосед, и
-//     гейт прав.
-//
-// Остальные отказы называют свою причину САМИ и адресованы вызывающему: «Project
-// %s not found», «Illegal argument …». Дублировать их в журнале значило бы
-// писать строку на каждое обычное обращение арендатора — и та единственная,
-// ради которой журнал и читают, утонула бы среди них. Заметность, введённая
-// таким способом, уничтожается тем же средством, которым вводится.
-//
-// # Что пишется
-//
-// Полоса (`op`), полная цепочка ошибки (там же код состояния, который мост
-// SQLSTATE оставляет намеренно) и КОНКРЕТНЫЙ ТИП ошибки. Тип назван отдельно,
-// потому что отказ, не несущий строки состояния вовсе (не дозвонились до базы),
-// цепочкой не отличим от прочих, а типом — отличим сразу.
-//
-// Сообщение подсистемы НЕ называет — её называет `op`. Прежде здесь стояло
-// «limit read failed»: единственным вызывающим был домен пределов, и текст был
-// верен. Став общим, он лгал бы про всякого следующего — тот же класс, который
-// соседний файл называет у текста `UNAVAILABLE`.
-//
-// Журнал — серверный, на провод из него не идёт ничего: возвращаемый статус
-// собирает вызывающий, и он остаётся единственным местом перевода.
+// LogMappedErr записывает серверную диагностику для Internal и Unavailable.
+// Вызывающий задаёт имя операции и отображение ошибки в статус. Запись несёт
+// имя операции, класс статуса, тип ошибки и доступный проверенный SQLSTATE.
+// Текст цепочки может содержать данные арендатора и остаётся вне журнала.
 func LogMappedErr(ctx context.Context, logger *slog.Logger, op string, err, gerr error) error {
 	if err == nil || logger == nil {
 		return gerr
 	}
-	switch status.Code(gerr) {
+
+	code := status.Code(gerr)
+	var level slog.Level
+	var message string
+	switch code {
 	case codes.Internal:
-		logger.ErrorContext(ctx, "repository call failed",
-			slog.String("op", op),
-			slog.String("err", err.Error()),
-			slog.String("err_type", fmt.Sprintf("%T", err)))
+		level, message = slog.LevelError, "repository call failed"
 	case codes.Unavailable:
-		logger.WarnContext(ctx, "repository call unavailable",
-			slog.String("op", op),
-			slog.String("err", err.Error()),
-			slog.String("err_type", fmt.Sprintf("%T", err)))
+		level, message = slog.LevelWarn, "repository call unavailable"
+	default:
+		return gerr
 	}
+
+	attrs := []slog.Attr{
+		slog.String("op", op),
+		slog.String("grpc_code", code.String()),
+		slog.String("err_type", fmt.Sprintf("%T", err)),
+	}
+	if sqlState := kanamerepo.RepoDiagnosticSQLState(err); sqlState != "" {
+		attrs = append(attrs, slog.String("sqlstate", sqlState))
+	}
+	logger.LogAttrs(ctx, level, message, attrs...)
 	return gerr
 }

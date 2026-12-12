@@ -128,7 +128,7 @@ func TestUserToken_RevocationReachesPresentationWithoutTheProvider(t *testing.T)
 
 	tx, err := txb.Begin(ctx)
 	require.NoError(t, err)
-	_, deleted, err := repo.DeleteOwnedByID(ctx, tx, row.UserID, row.ID)
+	_, _, deleted, err := repo.DeleteOwnedByID(ctx, tx, row.UserID, row.ID)
 	require.NoError(t, err)
 	require.True(t, deleted, "строка не снята — отрицания ниже были бы вакуумны")
 	require.NoError(t, tx.Commit(ctx))

@@ -103,9 +103,9 @@ func withTokenPrincipal(ctx context.Context, uid domain.UserID) context.Context 
 }
 
 type tokenRaceOutcome struct {
-	code    codes.Code
-	msg     string
-	revoked bool
+	code      codes.Code
+	msg       string
+	revokedAt time.Time
 }
 
 func TestRevoke_CVR11_ConcurrentRevokesYieldOneSuccess(t *testing.T) {
@@ -161,7 +161,10 @@ func TestRevoke_CVR11_ConcurrentRevokesYieldOneSuccess(t *testing.T) {
 					if uerr := got.Response.UnmarshalTo(&resp); uerr != nil {
 						o = tokenRaceOutcome{code: codes.Unknown, msg: uerr.Error()}
 					} else {
-						o = tokenRaceOutcome{code: codes.OK, revoked: resp.GetRevokedAt() != nil}
+						o = tokenRaceOutcome{code: codes.OK}
+						if at := resp.GetRevokedAt(); at != nil {
+							o.revokedAt = at.AsTime()
+						}
 					}
 				}
 			}
@@ -176,11 +179,13 @@ func TestRevoke_CVR11_ConcurrentRevokesYieldOneSuccess(t *testing.T) {
 	require.Len(t, outs, n)
 	wantMsg := fmt.Sprintf("UserToken %s not found", tokenID)
 	var successes int
+	var responseRevokedAt time.Time
 	for _, o := range outs {
 		switch {
 		case o.code == codes.OK:
 			successes++
-			require.True(t, o.revoked, "успех без отметки отзыва")
+			require.False(t, o.revokedAt.IsZero(), "успех без отметки отзыва")
+			responseRevokedAt = o.revokedAt
 		case o.code == codes.NotFound:
 			require.Equal(t, wantMsg, o.msg, "проигравший гонку получил не тот текст")
 		default:
@@ -189,6 +194,13 @@ func TestRevoke_CVR11_ConcurrentRevokesYieldOneSuccess(t *testing.T) {
 	}
 	require.Equal(t, 1, successes, "ровно один отзыв из %d обязан завершиться успехом; исходы: %+v", n, outs)
 	require.Equal(t, 1, tokenRevokedAudits(ctx, t, pool, tokenID), "событие аудита отзыва — ровно одно")
+	var auditCreatedAt time.Time
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT created_at FROM kaname.audit_outbox
+		WHERE event_type = 'iam.user_token.revoked' AND event_payload->>'token_id' = $1`,
+		string(tokenID)).Scan(&auditCreatedAt))
+	require.Equal(t, auditCreatedAt.UTC().Truncate(time.Second), responseRevokedAt)
+
 	var rows int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM kaname.user_oauth_clients WHERE id = $1`, string(tokenID)).Scan(&rows))
 	require.Zero(t, rows, "строка удостоверения обязана быть снята")
