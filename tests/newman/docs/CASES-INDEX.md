@@ -35,7 +35,7 @@
 |---|---:|
 | `cases/authz-deny.py` | 293 |
 | `cases/authz-failclosed.py` | 3 |
-| `cases/basic-access-token.py` | 3 |
+| `cases/basic-access-token.py` | 2 |
 | `cases/docker-lane-credential-kind.py` | 2 |
 | `cases/iam-access-binding-account-scope.py` | 9 |
 | `cases/iam-access-binding-include-revoked.py` | 2 |
@@ -67,7 +67,7 @@
 | `cases/iam-subject-privileges-read.py` | 6 |
 | `cases/iam-system-class-subjects.py` | 21 |
 | `cases/iam-system-grant-visibility.py` | 1 |
-| `cases/iam-token-facade-conformance.py` | 4 |
+| `cases/iam-token-facade-conformance.py` | 5 |
 | `cases/iam-user.py` | 47 |
 | `cases/iam-whoami.py` | 3 |
 | `cases/kaname-authorization-code.py` | 14 |
@@ -404,13 +404,12 @@
 - `AUTHZ-FAILCLOSED-LIST-NEVER-EMPTY-200`
 - `AUTHZ-FAILCLOSED-UNKNOWN-KEY-TWIN`
 
-## `cases/basic-access-token.py` — 3 кейса
+## `cases/basic-access-token.py` — 2 кейса
 
 > Case-set basic-access-token — БАЗОВЫЙ ТОКЕН ДОСТУПА (задача kacho#1142).
 
 - `IAM-BAT-SECRET-LIFECYCLE-OK`
 - `IAM-BAT-SECRET-TTL-ABOVE-CEILING-NEG`
-- `IAM-BAT-REVOKE-CONF-REVOKEDAT-SECONDS`
 
 ## `cases/docker-lane-credential-kind.py` — 2 кейсов
 
@@ -920,7 +919,7 @@
 
 - `IAM-ACB-SYSGRANT-VISIBLE-OK`
 
-## `cases/iam-token-facade-conformance.py` — 4 кейса
+## `cases/iam-token-facade-conformance.py` — 5 кейсов
 
 > Case-set: iam is the SINGLE FACADE to the token signer (#59, Phase C).
 
@@ -928,6 +927,7 @@
 - `IBT-05-CREDENTIAL-LIFECYCLE-THROUGH-FACADE-RPCS`
 - `IBT-13-PRINCIPAL-CLAIMS-STAMPED-BY-THE-FACADE-HOOK`
 - `IBT-10-ONLY-FACADE-ISSUED-RS256-IS-ACCEPTED`
+- `IAM-BAT-REVOKE-CONF-REVOKEDAT-SECONDS`
 
 ## `cases/iam-user.py` — 47 кейсов
 
