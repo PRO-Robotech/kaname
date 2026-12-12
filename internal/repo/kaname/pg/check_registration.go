@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
@@ -107,12 +108,26 @@ func (r *Repository) ReadIORIObjectScope(ctx context.Context, objectType, object
 	return readIORIObjectScope(ctx, tx, target)
 }
 
+// ReadIORIObjectScopeInSnapshot uses the caller's read-only primary transaction
+// so the registration and ordinary permission verdict can share one snapshot.
+func ReadIORIObjectScopeInSnapshot(ctx context.Context, tx pgx.Tx, objectType, objectID string) (string, string, bool, error) {
+	target, ok := kaname.NewRegistrationTarget(objectType, objectID)
+	if !ok || target.Type == "account" {
+		return "", "", false, nil
+	}
+	return readIORIObjectScope(ctx, tx, target)
+}
+
 func readIORIObjectScope(ctx context.Context, tx pgx.Tx, target kaname.RegistrationTarget) (projectID, accountID string, active bool, err error) {
 	if err := requireIORIHistory(ctx, tx); err != nil {
 		return "", "", false, err
 	}
-	if _, _, err := registrationPublication(ctx, tx); err != nil {
+	model, _, err := registrationPublication(ctx, tx)
+	if err != nil {
 		return "", "", false, err
+	}
+	if pinned, ok := authzsnapshot.FromContext(ctx); ok && (pinned.Revision != model.Revision || pinned.Digest != model.Digest) {
+		return "", "", false, errIORIRegistrationUnconfirmed
 	}
 	if target.Type == "project" {
 		return activeRegistrationProject(ctx, tx, target.ID)

@@ -5,27 +5,99 @@ package main
 
 import (
 	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	internaliamapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
+	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
-// ioriCheckAuthorizer scopes the dedicated Iori reader before the ordinary
-// CheckRelation resolver. Local denial remains a negative IAM answer.
+// ioriCheckAuthorizer reads the Iori scope and ordinary CheckRelation verdict
+// on one primary snapshot. The wrapper leaves other Check callers on next.
 type ioriCheckAuthorizer struct {
-	gate *authzguard.IORIReadGate
-	next internaliamapp.Authorizer
+	gate    *authzguard.IORIReadGate
+	next    internaliamapp.Authorizer
+	primary *pgxpool.Pool
+	plans   *authzmodel.Plans
+	metrics *metrics.Registry
 }
 
-func (a ioriCheckAuthorizer) CheckRelation(ctx context.Context, req service.CheckRelationRequest) (*service.CheckResult, error) {
-	matched, allowed, err := a.gate.Check(ctx, req.Subject, req.Object, req.Relation)
+func (a ioriCheckAuthorizer) CheckRelation(ctx context.Context, req service.CheckRelationRequest) (result *service.CheckResult, err error) {
+	scope := ioriSnapshotScope{primary: a.primary}
+	defer func() {
+		if scope.tx != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if closeErr := scope.tx.Rollback(cleanup); closeErr != nil && !errors.Is(closeErr, pgx.ErrTxClosed) {
+				result, err = nil, iamerr.ErrUnavailable
+			}
+		}
+	}()
+	gate := a.gate.WithObjectScope(&scope)
+	matched, allowed, err := gate.Check(ctx, req.Subject, req.Object, req.Relation)
 	if err != nil {
 		return nil, iamerr.ErrUnavailable
 	}
-	if matched && !allowed {
+	if !matched {
+		return a.next.CheckRelation(ctx, req)
+	}
+	if !allowed {
 		return &service.CheckResult{}, nil
 	}
-	return a.next.CheckRelation(ctx, req)
+	return a.checkOnSnapshot(ctx, req, scope.tx)
+}
+
+func (a ioriCheckAuthorizer) checkOnSnapshot(ctx context.Context, req service.CheckRelationRequest, tx pgx.Tx) (*service.CheckResult, error) {
+	plans := a.plans
+	if snapshot, ok := authzsnapshot.FromContext(ctx); ok {
+		plans = snapshot.Plans
+	}
+	if tx == nil || plans == nil {
+		return nil, iamerr.ErrUnavailable
+	}
+	var decisionAt time.Time
+	if err := tx.QueryRow(ctx, "SELECT transaction_timestamp()").Scan(&decisionAt); err != nil {
+		return nil, iamerr.ErrUnavailable
+	}
+	verdict := authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, plans, decisionAt), personmarks.NewTransaction(tx))
+	var checker internaliamapp.Authorizer = service.NewAuthorizeService(service.AuthorizeServiceConfig{
+		Relations: verdict, ClusterAdminChecker: verdict, Now: func() time.Time { return decisionAt },
+	})
+	if a.metrics != nil {
+		checker = metrics.NewInstrumentedAuthorizer(checker, a.metrics)
+	}
+	return checker.CheckRelation(ctx, req)
+}
+
+// The transaction opens only for a request that reaches the scope policy's
+// lookup. Disallowed callers do not reserve a primary connection.
+type ioriSnapshotScope struct {
+	primary *pgxpool.Pool
+	tx      pgx.Tx
+}
+
+func (s *ioriSnapshotScope) ReadIORIObjectScope(ctx context.Context, objectType, objectID string) (string, string, bool, error) {
+	if s.primary == nil {
+		return "", "", false, iamerr.ErrUnavailable
+	}
+	if s.tx == nil {
+		tx, err := s.primary.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return "", "", false, err
+		}
+		s.tx = tx
+	}
+	return kanamepg.ReadIORIObjectScopeInSnapshot(ctx, s.tx, objectType, objectID)
 }

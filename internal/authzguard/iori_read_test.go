@@ -213,6 +213,25 @@ func TestIORIScopeChecksExactClassProjectAndAccount(t *testing.T) {
 	}
 }
 
+func TestIORIRequestScopeDoesNotReplaceSharedScope(t *testing.T) {
+	w := newIORIReaders(t)
+	ctx := w.ca.PeerContext(t, ioriCheckSAN)
+	shared := &ioriScopeStub{project: w.project, account: w.acct, active: true}
+	closed := &ioriScopeStub{project: w.project, account: w.acct}
+	gate := NewIORIReadGate(w.roster, w.grants, shared)
+	request := gate.WithObjectScope(closed)
+	const subject, resource, relation = "user:usr_example", "iori_environment:ien-00000000000000001", "v_requestdatabase"
+	if matched, allowed, err := request.Check(ctx, subject, resource, relation); !matched || allowed || err != nil {
+		t.Fatalf("request scope returned %t, %t, %v", matched, allowed, err)
+	}
+	if matched, allowed, err := gate.Check(ctx, subject, resource, relation); !matched || !allowed || err != nil {
+		t.Fatalf("shared scope returned %t, %t, %v", matched, allowed, err)
+	}
+	if shared.calls != 1 || closed.calls != 1 {
+		t.Fatal("a scope lookup crossed the request boundary")
+	}
+}
+
 func TestIORIProjectGrantsAreExplicitPerReader(t *testing.T) {
 	w := newIORIReaders(t)
 	for name, entries := range map[string][]string{

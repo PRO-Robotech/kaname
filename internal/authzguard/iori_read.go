@@ -30,6 +30,11 @@ func NewIORIReadGate(modules moduleidentity.Roster, grants moduleidentity.IORIPr
 	return &IORIReadGate{modules: modules, grants: grants, scope: scope}
 }
 
+// WithObjectScope sets the request's scope reader without changing its caller policy.
+func (g *IORIReadGate) WithObjectScope(scope IORIObjectScopeReader) IORIReadGate {
+	return IORIReadGate{modules: g.modules, grants: g.grants, scope: scope}
+}
+
 func (g *IORIReadGate) AuthorizeRegistrationRead(ctx context.Context, projectID string) (string, bool) {
 	reader, ok := g.modules.FromContext(ctx)
 	if !ok || reader.Profile != moduleidentity.ProfileIORIRegistrationRead {
