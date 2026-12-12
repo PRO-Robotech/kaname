@@ -111,8 +111,9 @@ set -u
 printf '%s\n' "$(ls -A "$TMPDIR" | wc -l)" >>"$FAKE_CENSUS"
 if [ "$1" = list ] && [ "${2:-}" = -f ]; then
     if [ -n "${FAKE_IMPORTS_RC:-}" ]; then echo "двойник: разбор импортов сорвался" >&2; exit "$FAKE_IMPORTS_RC"; fi
-    if [ -n "${FAKE_NO_DB:-}" ]; then echo 'example.test/a:: '; exit 0; fi
-    echo 'example.test/a::github.com/PRO-Robotech/corelib/pgtest '
+    echo 'example.test/a::example::1::0::'
+    if [ -n "${FAKE_NO_DB:-}" ]; then echo 'example.test/a.test::main::0::0::'; exit 0; fi
+    echo 'example.test/a.test::main::0::0::github.com/PRO-Robotech/corelib/pgtest'
     exit 0
 fi
 if [ "$1" = list ]; then

@@ -50,7 +50,7 @@ func (s *stubVerdict) CheckWithContext(_ context.Context, _, relation, _ string,
 }
 
 func (s *stubVerdict) ListSubjects(_ context.Context, _, _, _ string, _ int, _ string) ([]string, string, error) {
-	return []string{"user:a", "group:b", "user:b"}, "next", nil
+	return []string{"user:a", "group:b", "user:b"}, "user:b", nil
 }
 
 func (s *stubVerdict) Sources(_ context.Context, _, _, _ string) ([]string, error) {
@@ -187,7 +187,7 @@ func TestHandler_ListSubjects_Filter(t *testing.T) {
 	if len(resp.Subjects) != 2 || resp.Subjects[0] != "user:a" || resp.Subjects[1] != "user:b" {
 		t.Errorf("filtered subjects = %v; want user:a then user:b", resp.Subjects)
 	}
-	if resp.GetNextPageToken() != "next" {
+	if cursor, ok := decodeListSubjectsPageToken(resp.GetNextPageToken()); !ok || cursor != "user:b" {
 		t.Errorf("filter lost continuation token: %q", resp.GetNextPageToken())
 	}
 }

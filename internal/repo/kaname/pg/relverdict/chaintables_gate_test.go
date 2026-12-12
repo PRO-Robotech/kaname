@@ -72,6 +72,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/scalegrid"
 
 	"github.com/PRO-Robotech/kaname/internal/treeposture"
@@ -168,9 +169,9 @@ func chainTableNamesIn(src string) []string {
 
 // chainTablesOfTheView — таблицы, которые читает представление цепи, плюс путь
 // миграции, из которой они взяты.
-func chainTablesOfTheView(root string, migrations []string) ([]string, string, error) {
+func chainTablesOfTheView(root string, files []string) ([]string, string, error) {
 	bestVersion, bestPath, bestStmt := -1, "", ""
-	for _, rel := range migrations {
+	for _, rel := range files {
 		abs, perr := treeposture.PathUnder(root, rel)
 		if perr != nil {
 			return nil, "", fmt.Errorf("координата %s не приведена к посадке корня %s: %w", rel, root, perr)
@@ -181,12 +182,10 @@ func chainTablesOfTheView(root string, migrations []string) ([]string, string, e
 		}
 		// Только блок Up: блок Down переопределяет представление ОБРАТНО, и его
 		// текст — описание снятого состояния, а не действующего.
-		src := string(body)
-		if i := strings.Index(src, "-- +goose Up"); i >= 0 {
-			src = src[i:]
-		}
-		if i := strings.Index(src, "-- +goose Down"); i >= 0 {
-			src = src[:i]
+		src := migrations.MigrationUpBody(string(body))
+		if len(src) == len(body) {
+			// В старом файле без Up разрез всё равно учитывает границу Down.
+			src = migrations.MigrationUpText(src)
 		}
 		exec := chainExecutableSQL(src)
 		loc := chainViewDecl.FindStringIndex(exec)
@@ -223,6 +222,24 @@ func chainTablesOfTheView(root string, migrations []string) ([]string, string, e
 		tables = append(tables, name)
 	}
 	return tables, bestPath, nil
+}
+
+func TestChainTablesOfTheViewIgnoresGooseDown(t *testing.T) {
+	root := t.TempDir()
+	const current, later = "0001_current.sql", "0002_later.sql"
+	if err := os.WriteFile(filepath.Join(root, current), []byte(
+		"--+goose UP\nCREATE VIEW "+chainViewName+" AS SELECT * FROM kaname.projects;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, later), []byte(
+		"--+goose UP\nSELECT 1;\n--+goose dOwN\nCREATE VIEW "+chainViewName+" AS SELECT * FROM kaname.accounts;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tables, path, err := chainTablesOfTheView(root, []string{current, later})
+	if err != nil || path != current || len(tables) != 1 || tables[0] != "kaname.projects" {
+		t.Fatalf("tables = %v, migration = %q, err = %v", tables, path, err)
+	}
 }
 
 // ── ВЕРДИКТ ЧИСТОЙ ФУНКЦИЕЙ ─────────────────────────────────────────────────

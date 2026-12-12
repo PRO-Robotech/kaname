@@ -55,6 +55,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 // MailKindNamespace — приставка всякого вида письма. Единственное объявление
@@ -187,23 +189,7 @@ var (
 	mailKindLitRe = regexp.MustCompile(`'([^']+)'`)
 	// mailDropConstraintRe — снятие ограничения по имени.
 	mailDropConstraintRe = regexp.MustCompile(`(?is)\bDROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?("?[\w]+"?)`)
-	gooseUpRe            = regexp.MustCompile(`(?m)^\s*--\s*\+goose\s+Up\b`)
-	gooseDownRe          = regexp.MustCompile(`(?m)^\s*--\s*\+goose\s+Down\b`)
 )
-
-// gooseUpSection — секция наката миграции. Без маркеров — весь файл (так
-// записаны своды до появления маркеров); с маркерами — от `Up` до `Down`.
-func gooseUpSection(body string) string {
-	up := gooseUpRe.FindStringIndex(body)
-	if up == nil {
-		return body
-	}
-	rest := body[up[1]:]
-	if down := gooseDownRe.FindStringIndex(rest); down != nil {
-		return rest[:down[0]]
-	}
-	return rest
-}
 
 // MailKindsOfSchema — виды письма по корпусу миграций: последнее живое
 // объявление словаря на колонке вида, чей перечень лежит в пространстве
@@ -212,8 +198,8 @@ func gooseUpSection(body string) string {
 // Возвращает отсортированные виды, файл живого объявления, число прочитанных
 // миграций и число осмотренных объявлений словаря на колонке вида (включая
 // не-почтовые — они считаются, но в словарь не идут).
-func MailKindsOfSchema(migrations TreeCorpus) (kinds []string, site string, read, decls int, err error) {
-	if len(migrations) == 0 {
+func MailKindsOfSchema(corpus TreeCorpus) (kinds []string, site string, read, decls int, err error) {
+	if len(corpus) == 0 {
 		return nil, "", 0, 0, fmt.Errorf("%w: корпус миграций пуст — о схеме не прочитано ничего",
 			ErrEmptyTraversal)
 	}
@@ -222,11 +208,11 @@ func MailKindsOfSchema(migrations TreeCorpus) (kinds []string, site string, read
 		site  string
 	}
 	live := map[string]vocab{} // имя ограничения → живой словарь
-	for _, rel := range migrations.Rels() {
+	for _, rel := range corpus.Rels() {
 		read++
 		// Секция наката берётся ДО снятия комментариев: маркер goose — сам
 		// комментарий, и после снятия его не отличить.
-		body := stripSQLComments(gooseUpSection(migrations[rel]))
+		body := stripSQLComments(migrations.MigrationUpBody(corpus[rel]))
 		// Порядок операторов внутри файла несущий: DROP, стоящий после ADD того
 		// же имени, снимает объявленное. Поэтому оба вида находок сшиваются по
 		// позиции, а не обрабатываются двумя проходами.

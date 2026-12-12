@@ -196,7 +196,7 @@ func tablesUnderTheView(t *testing.T) map[string]bool {
 	}
 	decl := regexp.MustCompile(chainMigDecl)
 	version := regexp.MustCompile(`^([0-9]+)_`)
-	var body, from string
+	var upBody, from string
 	best, seen := -1, 0
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
@@ -207,9 +207,12 @@ func tablesUnderTheView(t *testing.T) map[string]bool {
 		if rerr != nil {
 			t.Fatalf("миграция %s не прочитана: %v", e.Name(), rerr)
 		}
-		text := string(raw)
-		upAt, downAt := strings.Index(text, "-- +goose Up"), strings.Index(text, "-- +goose Down")
-		if upAt < 0 || downAt < upAt || !decl.MatchString(text[upAt:downAt]) {
+		sections, ok := migrations.LocateMigrationSections(raw)
+		if !ok {
+			continue
+		}
+		up := string(raw[sections.UpBody:sections.DownDirective])
+		if !decl.MatchString(up) {
 			continue
 		}
 		m := version.FindStringSubmatch(e.Name())
@@ -222,26 +225,20 @@ func tablesUnderTheView(t *testing.T) map[string]bool {
 			t.Fatalf("версия миграции %s не число: %v", e.Name(), cerr)
 		}
 		if v > best {
-			best, body, from = v, text, e.Name()
+			best, upBody, from = v, up, e.Name()
 		}
 	}
 	if seen == 0 {
 		t.Fatal("во встроенном наборе НОЛЬ миграций: предпосылка гейта ложна, и его " +
 			"молчание означало бы «ничего не прочитано»")
 	}
-	if body == "" {
+	if from == "" {
 		t.Fatalf("среди %d миграций ни одна не объявляет %s: гейт не может вывести истину "+
 			"о цепи, и это ОТКАЗ, а не согласие", seen, docsChainViewName)
 	}
 	t.Logf("осмотрено миграций %d; действующее определение цепи — %s (версия %d)", seen, from, best)
-	up := strings.Index(body, "-- +goose Up")
-	down := strings.Index(body, "-- +goose Down")
-	if up < 0 || down < 0 || down < up {
-		t.Fatalf("в миграции цепи не найдены оба блока goose: строка блока Down была бы " +
-			"прочитана как действительность")
-	}
 	var executable []string
-	for _, line := range strings.Split(body[up:down], "\n") {
+	for _, line := range strings.Split(upBody, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "--") {
 			continue
 		}

@@ -17,6 +17,7 @@ import (
 	kanamerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	rolerepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/role"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -169,7 +170,7 @@ func (u *gduWorld) retireTarget() func() {
 		}
 	}
 	apply := func(m *manifest.Manifest) {
-		_, e := modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(u.pool)).ApplyAll(u.ctx, []*manifest.Manifest{m})
+		e := catalogfixture.ApplyDelivery(u.ctx, modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(u.pool)), m)
 		require.NoError(u.t, e)
 		u.refreshFacts()
 	}

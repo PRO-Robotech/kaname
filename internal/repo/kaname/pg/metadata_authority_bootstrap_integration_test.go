@@ -214,8 +214,9 @@ func TestMetadataAuthorityBootstrapAppliesMissingManifestBeforeHandoff(t *testin
 	require.NotNil(t, writers)
 
 	installed := stateFingerprint(t, r.ctx, r.admin)
-	_, err = applier.ApplyAll(r.ctx, delivery)
+	census, err = applier.ApplyAll(r.ctx, delivery)
 	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable, "после handoff даже идемпотентный catalog apply не допускается")
+	require.Empty(t, census.AppliedManifests)
 	require.Equal(t, installed, stateFingerprint(t, r.ctx, r.admin))
 	require.Equal(t, beforeAudit+1, auditRowsOfType(t, r.ctx, r.admin, moduleCatalogAppliedEvent))
 	lifecycleState(t, r, "prepared", "compatibility")

@@ -196,6 +196,11 @@ LSP_BAD_REQUEST = {"@type": "type.googleapis.com/google.rpc.BadRequest",
                    "fieldViolations": [{"field": "page_size",
                                         "description": "page_size must be in [0..1000] (0 means default)"}]}
 LSP_FIELD_REFUSAL = (400, _j({"code": 3, "message": "invalid argument", "details": [LSP_BAD_REQUEST]}))
+# Отказ декодирования токена ListSubjects (kaname#1072).
+LSP_TOKEN_MESSAGE = "Illegal argument page_token"
+LSP_BAD_TOKEN = {"@type": "type.googleapis.com/google.rpc.BadRequest",
+                 "fieldViolations": [{"field": "page_token", "description": LSP_TOKEN_MESSAGE}]}
+LSP_TOKEN_REFUSAL = (400, _j({"code": 3, "message": LSP_TOKEN_MESSAGE, "details": [LSP_BAD_TOKEN]}))
 LSP_SERVED = (200, _j({"subjects": [f"service_account:{SVA_A}"], "nextPageToken": ""}))
 
 W_HIDING = {
@@ -231,6 +236,8 @@ W_HIDING = {
     "lsp07-list-subjects-page-size-max": LSP_SERVED,
     "lsp08-list-subjects-page-size-negative-foreign": LSP_FIELD_REFUSAL,
     "lsp09-list-subjects-foreign-legal-page-size": ONE_REFUSAL,
+    "list-subjects-malformed-page-token": LSP_TOKEN_REFUSAL,
+    "list-subjects-legacy-page-token": LSP_TOKEN_REFUSAL,
 }
 
 # Отказ, ЭХОМ выдающий существование объекта: отметка создания в теле отказа.
