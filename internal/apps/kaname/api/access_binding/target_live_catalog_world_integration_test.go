@@ -59,6 +59,7 @@ import (
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -206,8 +207,7 @@ func installATCModel() error {
 // withdrawItemsInDB — М3 в базе, ручка остаётся на прежнем снимке.
 func (a *atcWorld) withdrawItemsInDB() {
 	a.t.Helper()
-	_, err := modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(a.pool)).
-		ApplyAll(a.ctx, []*manifest.Manifest{a.manifest(true)})
+	err := catalogfixture.ApplyDelivery(a.ctx, modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(a.pool)), a.manifest(true))
 	require.NoError(a.t, err, "М3: снятие probemod.items")
 	require.False(a.t, a.itemsLiveInDB(), "М3: строка probemod.items в базе осталась живой")
 }
@@ -574,15 +574,19 @@ func TestATC10_UncommittedWithdrawalDecidesTheWrite(t *testing.T) {
 				default:
 				}
 			})
-			applied := make(chan error, 1)
+			type result struct {
+				census modulecatalog.Census
+				err    error
+			}
+			applied := make(chan result, 1)
 			go func() {
-				_, err := modulecatalog.NewApplier(h).ApplyAll(a.ctx, []*manifest.Manifest{withdrawal})
-				applied <- err
+				census, err := modulecatalog.NewApplier(h).ApplyAll(a.ctx, []*manifest.Manifest{withdrawal})
+				applied <- result{census: census, err: err}
 			}()
 			select {
 			case <-h.ran:
-			case err := <-applied:
-				t.Fatalf("%s: применение завершилось до удержания: %v", what, err)
+			case got := <-applied:
+				t.Fatalf("%s: применение завершилось до удержания: %v (%s)", what, got.err, got.census)
 			case <-time.After(30 * time.Second):
 				t.Fatalf("%s: применение не дошло до удержания за 30 с", what)
 			}
@@ -591,18 +595,19 @@ func TestATC10_UncommittedWithdrawalDecidesTheWrite(t *testing.T) {
 			op, id := a.opOf(a.req(userSubject(user), role, a.prjA, target...), what)
 			a.waitCreateBlockedOnCatalogAdmission(holder, what)
 			h.release <- commit
-			err := <-applied
+			got := <-applied
 			if commit {
-				require.NoErrorf(t, err, "%s: применение снятия", what)
+				require.NoErrorf(t, got.err, "%s: применение снятия", what)
+				require.NoError(t, catalogfixture.CheckDelivery(got.census), what)
 				a.requireOpFailed(op, codes.FailedPrecondition, atcT2(atcItems), what)
 				require.Equalf(t, 0, a.bindingsOf(user, a.prjA), "%s: выдача записана", what)
 				// Возврат строки для следующего повтора — тот же путь старта.
-				_, rerr := modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(a.pool)).
-					ApplyAll(a.ctx, []*manifest.Manifest{revival})
+				rerr := catalogfixture.ApplyDelivery(a.ctx, modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(a.pool)), revival)
 				require.NoErrorf(t, rerr, "%s: возврат probemod.items", what)
 				require.Truef(t, a.itemsLiveInDB(), "%s: probemod.items не ожил", what)
 			} else {
-				require.ErrorIsf(t, err, errRolledBackByProbe, "%s: применение не откатилось", what)
+				require.ErrorIsf(t, got.err, errRolledBackByProbe, "%s: применение не откатилось", what)
+				require.Empty(t, got.census.AppliedManifests, what)
 				done := awaitOp(t, a.ctx, a.ops, op)
 				require.Nilf(t, done.Error, "%s: операция завершилась ошибкой %+v", what, done.Error)
 				require.Equalf(t, 1, a.bindingsOf(user, a.prjA), "%s: выдачи нет", what)

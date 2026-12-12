@@ -62,6 +62,14 @@ func TestMain(m *testing.M) {
 // Предмет ND-08 — глубина вложенного правила — от обеих правок не зависит:
 // контейнер остаётся предком внука на глубине 2.
 func probemodManifest() (*manifest.Manifest, error) {
+	doc, err := probemodDocument()
+	if err != nil {
+		return nil, err
+	}
+	return manifest.Load(doc)
+}
+
+func probemodDocument() ([]byte, error) {
 	doc, err := publicreadfixture.Read(publicreadfixture.ChildrenProbemodFile)
 	if err != nil {
 		return nil, err
@@ -74,8 +82,8 @@ func probemodManifest() (*manifest.Manifest, error) {
 	if strings.Count(string(keyless), underProject) != 1 {
 		return nil, fmt.Errorf("фикстура П3: указатель ящиков на проект не найден ровно один раз")
 	}
-	return manifest.Load([]byte(strings.Replace(string(keyless), underProject,
-		"    objectType: probemod_box\n    parents: [account]\n", 1)))
+	return []byte(strings.Replace(string(keyless), underProject,
+		"    objectType: probemod_box\n    parents: [account]\n", 1)), nil
 }
 
 func installProbemodModel() error {

@@ -1,3 +1,7 @@
+# PR kaname#1178, CI 48996408707, attempt 1, job 150702822363, checkout a27fe1acf,
+# artifact 16627895904: terminal package PASS deploy 290.394 с → 291 с.
+# Задание было отменено после завершения go test с кодом 0.
+#
 # CI 46407945865 @dd27fab: три terminal PASS для размещения обычных
 # пакетов: relverdict 1117.002 с, kaname 694.147 с, subscriptionjournal 137.008 с.
 #
@@ -54,6 +58,7 @@
 49 github.com/PRO-Robotech/kaname/internal/scopesourcecensus
 19 github.com/PRO-Robotech/kaname/internal/service
 136 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam
+291 github.com/PRO-Robotech/kaname/deploy
 133 github.com/PRO-Robotech/kaname/internal/apps/kaname/seed
 127 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/publicreadmodule
 23 github.com/PRO-Robotech/kaname/internal/authzmap

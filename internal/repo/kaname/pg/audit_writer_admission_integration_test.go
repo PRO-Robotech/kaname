@@ -13,6 +13,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 )
 
 const auditAdmissionID = "evt_00000000000000000001"
@@ -41,13 +42,13 @@ func TestAuditBootstrapCatalogInstallationWritesAudit(t *testing.T) {
 	require.Equal(t, "uninitialized", phase)
 	before := auditRowsOfType(t, r.ctx, r.admin, moduleCatalogAppliedEvent)
 	declared := []*manifest.Manifest{probeManifest(probeResource("bootstrapaudit", "get"))}
-	_, err := applierOver(t, r.runtime).ApplyAll(r.ctx, declared)
+	err := catalogfixture.ApplyDelivery(r.ctx, applierOver(t, r.runtime), declared...)
 	require.NoError(t, err, "законная первичная установка фиксирует каталог и audit")
 	require.Equal(t, before+1, auditRowsOfType(t, r.ctx, r.admin, moduleCatalogAppliedEvent))
 	var rows int
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*) FROM kaname.catalog_resource WHERE module=$1 AND resource='bootstrapaudit'`, applierProbeModule).Scan(&rows))
 	require.Equal(t, 1, rows)
-	_, err = applierOver(t, r.runtime).ApplyAll(r.ctx, declared)
+	err = catalogfixture.ApplyDelivery(r.ctx, applierOver(t, r.runtime), declared...)
 	require.NoError(t, err, "пустая owner-квитанция после COMMIT допускает следующий canonical entry")
 	require.Equal(t, before+1, auditRowsOfType(t, r.ctx, r.admin, moduleCatalogAppliedEvent), "неизменный каталог не пишет второй audit")
 }

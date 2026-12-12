@@ -32,15 +32,12 @@ import (
 // снимающая объявление, лежит в откате, и предикат без разделения по блокам
 // прочитал бы её как действительность.
 func upBlockOf(body string) string {
-	up := strings.Index(body, "-- +goose Up")
-	down := strings.Index(body, "-- +goose Down")
-	if up < 0 {
+	up := migrations.MigrationUpBody(body)
+	if len(up) == len(body) {
+		// Общий разбор оставляет файл без директивы Up целиком.
 		return ""
 	}
-	if down < 0 || down < up {
-		return body[up:]
-	}
-	return body[up:down]
+	return up
 }
 
 var reMigrationVersion = regexp.MustCompile(`^([0-9]+)_`)

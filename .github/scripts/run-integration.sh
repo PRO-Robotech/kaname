@@ -13,12 +13,10 @@
 # контейнерное задание до них не доходило. Красное такого пакета не видел никто;
 # в одном из них (`internal/moduleseedparity`) оно и лежало.
 #
-# Признак — ТОТ ЖЕ, по которому пробу считают контейнерной: её сборка импортирует
-# `corelib/pgtest` либо `testcontainers`. Он берётся у `go list`, то есть у
-# РАЗБОРА импортов, а не у поиска по тексту: слова `pgtest` и `testcontainers`
-# стоят в этом дереве и в прозе (комментарий «использует фейки, НЕ
-# testcontainers» — дословный пример), и текстовый предикат зачёл бы объяснение
-# за предмет.
+# Признак — тестовый бинарник пакета зависит от `corelib/pgtest` либо
+# `testcontainers-go`. `go list -test -tags=integration` видит и прямой импорт,
+# и поднимающий базу помощник в зависимости от кода пакета или пробы (kaname#1048).
+# Сборки вспомогательных пакетов без собственных проб не исполняются.
 #
 # Перепись печатает ОБЕ величины — «с пробами на базе N · отобрано M» — и
 # отказывает при N ≠ M. Одно число скрывало бы ровно тот случай, ради которого
@@ -31,12 +29,8 @@
 #
 # Приёмка MRW-1 (S1 п. 10, kaname#106) требует, чтобы `internal/moduleseedparity`
 # (держатель атрибуции посева) и `internal/migrations` (прецеденты отката с
-# повторным накатом) исполнялись контейнерным заданием. Ветка #106 держала это
-# ДОПИСКОЙ в образец пути; после переписи отбора на признак импорта дописка
-# беспредметна: оба пакета импортируют `corelib/pgtest` и отбираются признаком,
-# а не перечнем. Перемерено при слиянии ветки с линией (2026-09-16):
-# `go list -f '{{.ImportPath}}::{{join .TestImports " "}}' ./internal/moduleseedparity/
-# ./internal/migrations/` — оба со строкой `corelib/pgtest`.
+# повторным накатом) исполнялись контейнерным заданием. Оба пакета попадают через
+# `corelib/pgtest` в зависимостях их тестовых бинарников.
 #
 # «НЕЧЕГО ЗАПУСКАТЬ» И «НЕ СМОГ СПРОСИТЬ» — РАЗНЫЕ ИСХОДЫ, и различать их
 # обязательно. Форма `go list … | grep … || true` покрывает ОБА одним нулём:
@@ -79,9 +73,8 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-# DB_MARKERS — признак пробы, поднимающей базу. Обе записи законны и обе
-# распространены: общий помощник фундамента и контейнер напрямую.
-DB_MARKERS='(corelib/pgtest|testcontainers)'
+# DB_MARKERS распознаёт отдельные пути импорта и вложенные пакеты.
+DB_MARKERS='(^| )(github[.]com/PRO-Robotech/corelib/pgtest(/[^ ]+)?|github[.]com/testcontainers/testcontainers-go(/[^ ]+)?)( |$)'
 TIMEOUT="${INTEGRATION_TIMEOUT:-25m}"
 
 cd "$ROOT" || exit 2
@@ -166,7 +159,7 @@ trap 'exit 143' TERM
 # перепись, а `grep` мог бы на ней и совпасть.
 list_err="$work/list.err"
 list_rc=0
-all="$(go list ./... 2>"$list_err")" || list_rc=$?
+all="$(go list -tags=integration ./... 2>"$list_err")" || list_rc=$?
 if [ "$list_rc" -ne 0 ]; then
     echo "go list по пакетам сорвался — состав пакетов НЕ ИЗМЕРЕН." >&2
     echo "Это отказ, а не «нечего запускать»: пустой список здесь означал бы" >&2
@@ -181,12 +174,12 @@ fi
 
 total="$(printf '%s\n' "$all" | wc -l)"
 
-# ИМПОРТЫ ПРОБ СПРАШИВАЮТСЯ У `go list`, А НЕ У ТЕКСТА. Разделитель `::` выбран
-# потому, что в путях импорта он не встречается: разбор по нему однозначен.
+# Строки ForTest — промежуточные компиляции. Go сообщает полные зависимости
+# в строке <пакет>.test; исходная строка подтверждает наличие тестовых файлов.
+imports="$work/test-deps.txt"
 imports_err="$work/imports.err"
-imports_rc=0
-imports="$(go list -f '{{.ImportPath}}::{{join .TestImports " "}} {{join .XTestImports " "}}' ./... 2>"$imports_err")" || imports_rc=$?
-if [ "$imports_rc" -ne 0 ]; then
+if ! go list -f '{{if not .ForTest}}{{.ImportPath}}::{{.Name}}::{{len .TestGoFiles}}::{{len .XTestGoFiles}}::{{join .Deps " "}}{{end}}' \
+    -test -tags=integration ./... >"$imports" 2>"$imports_err"; then
     echo "go list по импортам проб сорвался — признак НЕ ИЗМЕРЕН." >&2
     echo "Это отказ, а не «нечего запускать»: пустой отбор здесь означал бы" >&2
     echo "зелёное задание с нулём выполненных проб." >&2
@@ -194,7 +187,31 @@ if [ "$imports_rc" -ne 0 ]; then
     exit 2
 fi
 
-raised="$(printf '%s\n' "$imports" | awk -F'::' -v re="$DB_MARKERS" '$2 ~ re {print $1}')"
+raised="$(awk -F'::' -v markers="$DB_MARKERS" '
+    NF == 0 { next }
+    NF != 5 || $1 == "" || $2 == "" || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ {
+        print "не разобрана строка зависимостей тестового бинарника: " $1 > "/dev/stderr"
+        failed = 1
+        next
+    }
+    $3 + $4 > 0 { owners[$1] = 1 }
+    $2 == "main" && $1 ~ /[.]test$/ {
+        owner = substr($1, 1, length($1) - 5)
+        binaries[owner]++
+        if ($5 ~ markers) uses_db[owner] = 1
+    }
+    END {
+        for (owner in owners) {
+            if (binaries[owner] != 1) {
+                print "не подтверждён единственный тестовый бинарник пакета: " owner > "/dev/stderr"
+                failed = 1
+            } else if (owner in uses_db) {
+                print owner
+            }
+        }
+        if (failed) exit 2
+    }
+' "$imports" | LC_ALL=C sort)" || exit 2
 if [ -z "$raised" ]; then
     echo "пакетов с пробами на базе не найдено — обход пуст, это отказ" >&2
     echo "(осмотрено пакетов: $total). Ноль здесь означал бы либо исчезнувший" >&2
@@ -210,7 +227,7 @@ selected="$(printf '%s\n' "$pkgs" | wc -l)"
 
 echo "=== ОТБОР ==="
 echo "осмотрено пакетов     : $total"
-echo "с пробами на базе     : $with_db  (признак: импорт $DB_MARKERS в сборке проб)"
+echo "с пробами на базе     : $with_db  (зависимости тестового бинарника: corelib/pgtest или testcontainers-go)"
 echo "отобрано              : $selected"
 if [ "$with_db" -ne "$selected" ]; then
     echo "ОТБОР УЖЕ ПРИЗНАКА: с пробами на базе $with_db, отобрано $selected." >&2

@@ -32,6 +32,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -164,7 +165,7 @@ func delegationUCFixture(t *testing.T, observe ...bool) delegationUCWorld {
 	require.NoError(t, err)
 	m, err := manifest.Load(raw)
 	require.NoError(t, err)
-	_, err = modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(r.admin)).ApplyAll(r.ctx, []*manifest.Manifest{m})
+	err = catalogfixture.ApplyDelivery(r.ctx, modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(r.admin)), m)
 	if err != nil {
 		// Контекст PostgreSQL нужен для общего отказа фикстуры; исходное
 		// утверждение ниже сохраняет ошибку и не допускает продолжения.

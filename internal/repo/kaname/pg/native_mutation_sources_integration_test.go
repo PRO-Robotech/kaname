@@ -29,6 +29,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/servicemanifest"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -230,7 +231,7 @@ func nativeMutationCreatorWorld(t *testing.T) delegationUCWorld {
 	require.NoError(t, err)
 	m, err := manifest.Load(raw)
 	require.NoError(t, err)
-	_, err = modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(r.admin)).ApplyAll(r.ctx, []*manifest.Manifest{m})
+	err = catalogfixture.ApplyDelivery(r.ctx, modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(r.admin)), m)
 	require.NoError(t, err)
 	live, err := kanamepg.NewCatalogRepo(r.admin).ReadLiveCatalog(r.ctx)
 	require.NoError(t, err)

@@ -61,6 +61,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/manifest/roleexport"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -297,6 +298,7 @@ func (p *pcrWorld) applyDelivered(what string, m *manifest.Manifest) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	census, err := modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(p.pool)).ApplyAll(p.ctx, []*manifest.Manifest{m})
 	require.NoErrorf(p.t, err, "%s — применение каталога (%+v)", what, census)
+	require.NoError(p.t, catalogfixture.CheckDelivery(census), what)
 
 	live, err := kanamepg.NewCatalogRepo(p.pool).ReadLiveCatalog(p.ctx)
 	require.NoErrorf(p.t, err, "%s — живые строки каталога", what)

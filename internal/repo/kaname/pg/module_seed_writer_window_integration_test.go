@@ -1,31 +1,17 @@
 // Copyright (c) PRO-Robotech
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// module_seed_writer_window_integration_test.go — окно двух написаний у
-// ПРИМЕНИТЕЛЯ манифестов (приёмка
-// `docs/engineering/acceptance/seed-identity-names-its-own-service.md` §2.4,
-// §4.2, §8 шаг 4; сценарии KAN-SEED-1-06 и -07).
-//
-// # ПОЧЕМУ ОКНО ЖИВЁТ ЗДЕСЬ, А НЕ В БАЗЕ
-//
-// `accounts_name_unique` глобален: двух аккаунтов с двумя написаниями не бывает
-// by construction. Значит переходное состояние невыразимо строкой и живёт у
-// того, кто имя ЧИТАЕТ. Читатель здесь — применитель: манифесты пяти чужих
-// продуктов правит НЕ эта служба (П3 приёмки), и до их перевода они продолжают
-// присылать прежнее написание.
-//
-// # ЧТО УТВЕРЖДАЕТСЯ, А ЧТО БЫЛО БЫ ВАКУУМОМ
-//
-// Утверждается, что ОБА написания попадают в ОДНУ строку. «Манифест принят» без
-// этого зеленело бы на применителе, который завёл вторую строку с другим именем:
-// снаружи посев выглядел бы применённым, а служебная запись модуля жила бы в
-// чужом аккаунте.
+// Приёмка §4.2 проверяет постоянный алиас на живой базе. Каждый вариант
+// заводит отдельную служебную запись, поэтому обновление существующей записи
+// не может скрыть ошибку выбора аккаунта.
 package pg_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
@@ -36,29 +22,21 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 )
 
-// windowProbeManifest — тот же посев, что у соседней пробы, но написание
-// системного аккаунта ОБЪЯВЛЕННОЕ (`system`), а не прежнее.
-//
-// Служебная запись названа прежним написанием намеренно: её переводит та же
-// миграция, что и аккаунт, и здесь предмет — резолв АККАУНТА, а не записи.
 const windowProbeManifest = `
 apiVersion: iam/v1
 module: vpc
 resources: []
 seed:
   serviceAccounts:
-    - name: kacho-vpc
-      account: system
-      description: "Module SA: kacho-vpc (SEC-C least-priv)"
+    - name: %[1]s
+      account: %[2]s
+      description: "Module service account for the alias probe"
   joins:
-    - serviceAccount: {account: system, name: kacho-vpc}
-      group: {account: system, name: module-relation-writers}
-      why: "проба окна двух написаний"
+    - serviceAccount: {account: %[2]s, name: %[1]s}
+      group: {account: %[2]s, name: module-relation-writers}
+      why: "проба разрешения имени системного аккаунта"
 `
 
-// TestModuleSeedApplier_WindowResolvesBothSpellingsToOneRow — KAN-SEED-1-06/-07:
-// манифест, присланный ОБЪЯВЛЕННЫМ написанием, попадает в ту же строку, что
-// прежний, и второй строки не заводит.
 func TestModuleSeedApplier_WindowResolvesBothSpellingsToOneRow(t *testing.T) {
 	if testing.Short() {
 		t.Skip("нужен Postgres: свойство утверждается прогоном, а не чтением кода")
@@ -68,46 +46,46 @@ func TestModuleSeedApplier_WindowResolvesBothSpellingsToOneRow(t *testing.T) {
 	require.NoError(t, err)
 	pgtest.ClosePoolAtEnd(t, pool)
 
+	var systemID string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT id FROM kaname.accounts WHERE name = 'system'`).Scan(&systemID))
 	var accountsBefore int
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*) FROM kaname.accounts`).Scan(&accountsBefore))
 
-	m, err := manifest.Load([]byte(windowProbeManifest))
-	require.NoError(t, err, "проба подаёт манифест, который разбор не принимает — вердикт беспредметен")
-
 	applier := moduleseed.NewApplier(kanamepg.NewModuleSeedWriteRepo(pool))
-	report, err := applier.ApplyAll(ctx, []*manifest.Manifest{m})
-	require.NoError(t, err,
-		"применитель не принял ОБЪЯВЛЕННОЕ написание системного аккаунта: после перевода "+
-			"строки её собственное имя перестало бы резолвиться, то есть посев отказал бы "+
-			"на каждом старте")
+	for _, tc := range []struct {
+		spelling    string
+		serviceName string
+	}{
+		{spelling: "system", serviceName: "alias-probe-canonical"},
+		{spelling: "kacho-system", serviceName: "alias-probe-legacy"},
+	} {
+		t.Run(tc.spelling, func(t *testing.T) {
+			m, err := manifest.Load([]byte(fmt.Sprintf(windowProbeManifest, tc.serviceName, tc.spelling)))
+			require.NoError(t, err)
 
-	declared, _ := report.Totals()
-	require.NotZero(t, declared,
-		"манифест пробы не объявил ни одной строки — утверждать нечего")
+			report, err := applier.ApplyAll(ctx, []*manifest.Manifest{m})
+			require.NoError(t, err)
+			declared, written := report.Totals()
+			require.Equal(t, 2, declared)
+			require.Equal(t, declared, written)
 
-	// Ни одной НОВОЙ строки аккаунта: окно резолвит, а не заводит.
+			var accountID string
+			require.NoError(t, pool.QueryRow(ctx,
+				`SELECT account_id FROM kaname.service_accounts WHERE name = $1`, tc.serviceName).Scan(&accountID))
+			require.Equal(t, systemID, accountID)
+		})
+	}
+
 	var accountsAfter int
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*) FROM kaname.accounts`).Scan(&accountsAfter))
-	require.Equal(t, accountsBefore, accountsAfter,
-		"аккаунтов стало %d вместо %d: окно завело вторую строку вместо резолва в одну",
-		accountsAfter, accountsBefore)
-
-	// Служебная запись доехала в ТОТ аккаунт, где живут остальные, а не в чужой.
-	var sameAccount bool
-	require.NoError(t, pool.QueryRow(ctx, `
-		SELECT sa.account_id = a.id
-		  FROM kaname.service_accounts sa, kaname.accounts a
-		 WHERE sa.name = 'kacho-vpc' AND a.id = sa.account_id`).Scan(&sameAccount))
-	require.True(t, sameAccount)
+	require.Equal(t, accountsBefore, accountsAfter)
 }
 
-// TestModuleSeedApplier_WindowDoesNotWidenToAThirdName — ПОЛОЖИТЕЛЬНЫЙ КОНТРОЛЬ:
-// окно расширяет приём ровно на объявленную пару.
-//
-// Без него проба выше зеленела бы на применителе, который резолвит ЛЮБОЕ имя в
-// первую попавшуюся строку, — а это и есть тихая запись в чужой аккаунт.
+// KAN-SEED-1-08 проверяет именованный отказ и откат предшествующей записи
+// из того же манифеста.
 func TestModuleSeedApplier_WindowDoesNotWidenToAThirdName(t *testing.T) {
 	if testing.Short() {
 		t.Skip("нужен Postgres")
@@ -123,18 +101,27 @@ module: vpc
 resources: []
 seed:
   serviceAccounts:
-    - name: kacho-vpc
+    - name: alias-probe-before-error
+      account: system
+      description: "Module service account preceding the invalid reference"
+    - name: alias-probe-rejected
       account: sistem
-      description: "Module SA: kacho-vpc (SEC-C least-priv)"
+      description: "Module service account in the unknown account"
 `
 	m, err := manifest.Load([]byte(thirdName))
 	require.NoError(t, err)
 
 	applier := moduleseed.NewApplier(kanamepg.NewModuleSeedWriteRepo(pool))
-	_, err = applier.ApplyAll(ctx, []*manifest.Manifest{m})
-	require.Error(t, err,
-		"применитель принял имя аккаунта вне окна: приём расширен шире объявленной пары, "+
-			"и посев уехал бы в чужую строку молча")
-	require.Contains(t, err.Error(), "sistem",
-		"отказ не называет имени, которое не резолвится — автор манифеста не узнает, что чинить")
+	report, err := applier.ApplyAll(ctx, []*manifest.Manifest{m})
+	require.ErrorIs(t, err, pgx.ErrNoRows)
+	require.ErrorContains(t, err, "sistem")
+	declared, written := report.Totals()
+	require.Equal(t, 2, declared)
+	require.Equal(t, 1, written, "первая запись должна дойти до отката")
+
+	var persisted int
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*) FROM kaname.service_accounts
+		WHERE name IN ('alias-probe-before-error', 'alias-probe-rejected')`).Scan(&persisted))
+	require.Zero(t, persisted)
 }

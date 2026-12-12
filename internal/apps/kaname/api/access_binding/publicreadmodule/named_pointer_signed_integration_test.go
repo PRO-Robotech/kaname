@@ -45,6 +45,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -197,7 +198,7 @@ func namedSignedRegistrar(t *testing.T, w *p2, trace pgx.QueryTracer) (*internal
 	ctx := w.ctx
 	m, err := probemodManifest()
 	require.NoError(t, err)
-	_, err = modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(w.pool)).ApplyAll(ctx, []*manifest.Manifest{m})
+	err = catalogfixture.ApplyDelivery(ctx, modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(w.pool)), m)
 	require.NoError(t, err)
 	composed, report, err := modelcompose.Compose(authzmodel.DSL, []*manifest.Manifest{m})
 	require.NoError(t, err)

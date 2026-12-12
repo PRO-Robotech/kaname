@@ -30,6 +30,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationscene"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
@@ -74,7 +75,7 @@ func newParentGraphAPIWorld(t *testing.T) *parentGraphAPIWorld {
 	require.True(t, admission.Admitted(), admission.Census())
 	_, err = authzmodel.New(composed)
 	require.NoError(t, err)
-	_, err = modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(pool)).ApplyAll(ctx, []*manifest.Manifest{m})
+	err = catalogfixture.ApplyDelivery(ctx, modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(pool)), m)
 	require.NoError(t, err)
 	halves, err := kanamepg.NewCatalogRepo(pool).ReadCatalogHalves(ctx)
 	require.NoError(t, err)
