@@ -26,7 +26,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/operations"
@@ -132,7 +131,7 @@ func (h *Handler) BeginRegistration(ctx context.Context, req *iamv1.BeginAccessK
 		},
 		Attestation: out.Attestation,
 		Extensions:  &iamv1.CeremonyExtensions{CredProps: out.CredProps},
-		ExpiresAt:   timestamppb.New(out.ExpiresAt),
+		ExpiresAt:   shared.TimestampProto(out.ExpiresAt),
 	}, nil
 }
 
@@ -247,7 +246,7 @@ func (h *Handler) BeginAssertion(ctx context.Context, req *iamv1.BeginAccessKeyA
 	}
 	return &iamv1.AccessKeyAssertionChallenge{
 		Challenge: out.Challenge, RpId: out.RPID, UserVerification: out.UserVerification,
-		AllowCredentials: allow, ExpiresAt: timestamppb.New(out.ExpiresAt),
+		AllowCredentials: allow, ExpiresAt: shared.TimestampProto(out.ExpiresAt),
 	}, nil
 }
 

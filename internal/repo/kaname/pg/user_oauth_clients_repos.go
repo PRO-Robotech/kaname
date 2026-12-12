@@ -262,7 +262,8 @@ func (r *UserOAuthClientRepo) List(ctx context.Context, userID domain.UserID, pa
 }
 
 // DeleteOwnedByID снимает строку удостоверения ОДНИМ оператором, суженным
-// владельцем, и возвращает снятую строку.
+// владельцем. Вместе со строкой возвращается время той же транзакции,
+// которое записывается в аудит отзыва.
 //
 // Владелец стоит в самом `WHERE`, а не в проверке перед ним: «прочитать, свериться,
 // удалить» — software check-then-act, запрещённый ban #10, и под конкуренцией два
@@ -278,19 +279,20 @@ func (r *UserOAuthClientRepo) List(ctx context.Context, userID domain.UserID, pa
 func (r *UserOAuthClientRepo) DeleteOwnedByID(
 	ctx context.Context, txh service.Tx,
 	ownerID domain.UserID, id domain.UserOAuthClientID,
-) (domain.UserOAuthClient, bool, error) {
+) (domain.UserOAuthClient, time.Time, bool, error) {
 	tx := txAsPgx(txh)
 	row := tx.QueryRow(ctx,
-		fmt.Sprintf(`DELETE FROM user_oauth_clients WHERE id = $1 AND user_id = $2 RETURNING %s`, uocCols),
+		fmt.Sprintf(`DELETE FROM user_oauth_clients WHERE id = $1 AND user_id = $2 RETURNING %s, transaction_timestamp()`, uocCols),
 		string(id), string(ownerID))
-	out, err := scanUserOAuthClient(row)
+	var revokedAt time.Time
+	out, err := scanUserOAuthClient(row, &revokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.UserOAuthClient{}, false, nil
+		return domain.UserOAuthClient{}, time.Time{}, false, nil
 	}
 	if err != nil {
-		return domain.UserOAuthClient{}, false, mapErr(err, "UserOAuthClient.DeleteOwnedByID", string(id))
+		return domain.UserOAuthClient{}, time.Time{}, false, mapErr(err, "UserOAuthClient.DeleteOwnedByID", string(id))
 	}
-	return out, true, nil
+	return out, revokedAt, true, nil
 }
 
 // userTokenHeldTx — есть ли у человека хоть одна строка личного токена
@@ -342,20 +344,21 @@ func (r *UserOAuthClientRepo) TouchLastUsed(ctx context.Context, tx pgx.Tx, id d
 	return nil
 }
 
-func scanUserOAuthClient(row pgx.Row) (domain.UserOAuthClient, error) {
+func scanUserOAuthClient(row pgx.Row, trailing ...any) (domain.UserOAuthClient, error) {
 	var (
 		c          domain.UserOAuthClient
 		expiresAt  sql.NullTime
 		lastUsedAt sql.NullTime
 		labelsBody []byte
 	)
-	if err := row.Scan(
+	dest := []any{
 		(*string)(&c.ID), (*string)(&c.UserID),
 		(*string)(&c.Description), (*string)(&c.CreatedByUserID),
 		&c.CreatedAt, &expiresAt, &lastUsedAt,
 		&c.PublicKeyPEM, &c.KeyAlgorithm, (*string)(&c.Name), &labelsBody,
 		(*string)(&c.CredentialKind), &c.SecretHash,
-	); err != nil {
+	}
+	if err := row.Scan(append(dest, trailing...)...); err != nil {
 		return domain.UserOAuthClient{}, err
 	}
 	if expiresAt.Valid {

@@ -27,7 +27,7 @@
 свёртки. Паттерн остаётся доступен как escape (`*-<СУФФИКС>`, отрезаются два
 сегмента), но каталог на нём не строится.
 
-Всего кейсов: 1325
+Всего кейсов: 1333
 
 ## Перепись по модулям
 
@@ -35,7 +35,7 @@
 |---|---:|
 | `cases/authz-deny.py` | 293 |
 | `cases/authz-failclosed.py` | 3 |
-| `cases/basic-access-token.py` | 2 |
+| `cases/basic-access-token.py` | 3 |
 | `cases/docker-lane-credential-kind.py` | 2 |
 | `cases/iam-access-binding-account-scope.py` | 9 |
 | `cases/iam-access-binding-include-revoked.py` | 2 |
@@ -55,7 +55,7 @@
 | `cases/iam-membership-mine.py` | 3 |
 | `cases/iam-membership-read.py` | 7 |
 | `cases/iam-permission-catalog.py` | 3 |
-| `cases/iam-project.py` | 35 |
+| `cases/iam-project.py` | 36 |
 | `cases/iam-rbac-rules-labels.py` | 2 |
 | `cases/iam-rbac-scope-grant.py` | 2 |
 | `cases/iam-rbac-subjects.py` | 14 |
@@ -79,7 +79,7 @@
 | `cases/kaname-access-keys.py` | 57 |
 | `cases/kaname-cluster-admins.py` | 17 |
 | `cases/kaname-second-factor.py` | 23 |
-| `cases/kaname-own-rest-front.py` | 14 |
+| `cases/kaname-own-rest-front.py` | 20 |
 | `cases/label-revoke-iam.py` | 2 |
 | `cases/rbac-subject-channel-equivalence.py` | 8 |
 | `cases/rbac-visibility-set.py` | 7 |
@@ -404,12 +404,13 @@
 - `AUTHZ-FAILCLOSED-LIST-NEVER-EMPTY-200`
 - `AUTHZ-FAILCLOSED-UNKNOWN-KEY-TWIN`
 
-## `cases/basic-access-token.py` — 2 кейсов
+## `cases/basic-access-token.py` — 3 кейса
 
 > Case-set basic-access-token — БАЗОВЫЙ ТОКЕН ДОСТУПА (задача kacho#1142).
 
 - `IAM-BAT-SECRET-LIFECYCLE-OK`
 - `IAM-BAT-SECRET-TTL-ABOVE-CEILING-NEG`
+- `IAM-BAT-REVOKE-CONF-REVOKEDAT-SECONDS`
 
 ## `cases/docker-lane-credential-kind.py` — 2 кейсов
 
@@ -697,7 +698,7 @@
 - `CONF-G-03-catalog-retired-successor`
 - `NEG-G-02-catalog-anonymous-unauthenticated`
 
-## `cases/iam-project.py` — 35 кейсов
+## `cases/iam-project.py` — 36 кейсов
 
 > Case-set для ProjectService.
 
@@ -732,6 +733,7 @@
 - `IAM-PRJ-DL-NEG-NOTFOUND`
 - `IAM-PRJ-DL-NEG-HAS-CHILDREN`
 - `IAM-PRJ-DL-AUTHZ-ANON-DENY`
+- `IAM-PRJ-DL-NEG-MALFORMED-PREFIX`
 - `IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST`
 - `IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS`
 - `IAM-PRJ-LSOP-CRUD-OK`
@@ -1364,7 +1366,7 @@
 - `CAP-20-ONE-WRITE-PATH`
 - `CAP-21-FRONT-SEPARATION`
 
-## `cases/kaname-own-rest-front.py` — 14 кейсов
+## `cases/kaname-own-rest-front.py` — 20 кейсов
 
 > Собственный REST-фронт службы (KAN-REST-1): два сокета, а не один с разбором
 > пути. Адресуется ОТДЕЛЬНЫМИ переменными окружения — край платформы и
@@ -1389,6 +1391,12 @@
 - `IAM-OWNREST-NEG-PAGE-SIZE`
 - `IAM-OWNREST-NEG-FOREIGN-OPERATION`
 - `IAM-OWNREST-NEG-FOREIGN-MUTATION`
+- `IAM-OWNREST-LSP-04-NEGATIVE-PAGE-SIZE`
+- `IAM-OWNREST-LSP-05-ZERO-PAGE-SIZE`
+- `IAM-OWNREST-LSP-06-OVER-MAX-PAGE-SIZE`
+- `IAM-OWNREST-LSP-07-MAX-PAGE-SIZE`
+- `IAM-OWNREST-LSP-08-FORMAT-BEFORE-AUTHORITY`
+- `IAM-OWNREST-LSP-09-FOREIGN-DENIED`
 
 ## `cases/iam-service-account-creator.py` — 5 кейсов
 

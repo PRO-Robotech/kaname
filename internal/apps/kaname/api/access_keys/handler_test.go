@@ -14,6 +14,7 @@ package access_keys_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -75,6 +76,7 @@ func TestAccessKeyHandler_AnonymousIsRefusedOnEveryVerb(t *testing.T) {
 // контракта на месте, рукоятка — байты `id` человека, срок назван.
 func TestAccessKeyHandler_F7_40_ChallengeIsTheCeremonyForm(t *testing.T) {
 	h := newHarness(t)
+	h.now = h.now.Add(987654321 * time.Nanosecond)
 	hd := h.handler()
 	ch, err := hd.BeginRegistration(asUser(alice), &iamv1.BeginAccessKeyRegistrationRequest{UserId: string(alice)})
 	require.NoError(t, err)
@@ -92,7 +94,12 @@ func TestAccessKeyHandler_F7_40_ChallengeIsTheCeremonyForm(t *testing.T) {
 	for _, p := range ch.GetPubKeyCredParams() {
 		require.Equal(t, "public-key", p.GetType())
 	}
-	require.Equal(t, h.now.Add(access_keys.ChallengeTTL).Unix(), ch.GetExpiresAt().AsTime().Unix())
+	expiresAt := h.now.Add(access_keys.ChallengeTTL)
+	require.Equal(t, expiresAt.Truncate(time.Second), ch.GetExpiresAt().AsTime())
+	stored, found, err := h.store.Challenge(h.ctx(), ch.GetChallenge(), alice, domain.ChallengeForRegistration)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, expiresAt, stored.ExpiresAt)
 }
 
 // TestAccessKeyHandler_F7_01_RegistrationRoundTripThroughTheTransport — полный
@@ -206,6 +213,7 @@ func TestAccessKeyHandler_F7_06_F7_42_AssertionNamesTheCaller(t *testing.T) {
 	hd := h.handler()
 	a := webauthntest.New(t, webauthntest.AlgES256)
 	k := h.mustRegister(alice, a)
+	h.now = h.now.Add(987654321 * time.Nanosecond)
 
 	ch, err := hd.BeginAssertion(asUser(alice), &iamv1.BeginAccessKeyAssertionRequest{})
 	require.NoError(t, err)
@@ -214,6 +222,12 @@ func TestAccessKeyHandler_F7_06_F7_42_AssertionNamesTheCaller(t *testing.T) {
 	require.Len(t, ch.GetAllowCredentials(), 1)
 	require.Equal(t, "public-key", ch.GetAllowCredentials()[0].GetType())
 	require.Equal(t, a.CredentialID(), ch.GetAllowCredentials()[0].GetId())
+	expiresAt := h.now.Add(access_keys.ChallengeTTL)
+	require.Equal(t, expiresAt.Truncate(time.Second), ch.GetExpiresAt().AsTime())
+	stored, found, err := h.store.Challenge(h.ctx(), ch.GetChallenge(), alice, domain.ChallengeForAssertion)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, expiresAt, stored.ExpiresAt)
 
 	as := a.Assert(t, webauthntest.AssertionOptions{Challenge: ch.GetChallenge(), Origin: origin, RPID: rpID, UserVerified: true})
 	resp, err := hd.FinishAssertion(asUser(alice), &iamv1.FinishAccessKeyAssertionRequest{Credential: &iamv1.AssertionCredential{
