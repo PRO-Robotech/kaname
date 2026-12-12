@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/ids"
@@ -62,7 +63,9 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/activewayin"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -127,7 +130,7 @@ func newP2(t *testing.T) *p2 {
 	if err != nil {
 		t.Fatalf("фикстура П1: %v", err)
 	}
-	if _, err := modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(pool)).ApplyAll(ctx, []*manifest.Manifest{m}); err != nil {
+	if err := w.applyCatalog(m); err != nil {
 		t.Fatalf("применение каталога П1: %v", err)
 	}
 	live, err := kanamepg.NewCatalogRepo(pool).ReadLiveCatalog(ctx)
@@ -180,6 +183,27 @@ func newP2(t *testing.T) *p2 {
 	w.item(pmI1, pmB1)
 	w.item(pmI3, pmB2)
 	return w
+}
+
+func (w *p2) applyCatalog(m *manifest.Manifest) error {
+	return catalogfixture.ApplyDelivery(w.ctx, modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(w.pool)), m)
+}
+
+func TestP2CatalogDeliveryRejectsAnUnappliedModule(t *testing.T) {
+	w := newP2(t)
+	doc, err := publicreadfixture.Read(publicreadfixture.ProbemodFile)
+	require.NoError(t, err)
+	revised, err := publicreadfixture.WithRevision(doc, 2)
+	require.NoError(t, err)
+	delivered, err := manifest.Load(revised)
+	require.NoError(t, err)
+	require.NoError(t, w.applyCatalog(delivered), "близнец: объявленная редакция применяется")
+
+	older, err := manifest.Load(doc)
+	require.NoError(t, err)
+	err = w.applyCatalog(older)
+	require.ErrorContains(t, err, "модуль \"probemod\" — младшая редакция")
+	require.NoError(t, w.applyCatalog(delivered), "близнец: повтор применённой редакции проходит")
 }
 
 // seedTenant — арендная обвязка ОДНОЙ транзакцией: владелец аккаунта —

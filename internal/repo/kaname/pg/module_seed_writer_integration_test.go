@@ -143,8 +143,14 @@ seed:
 	require.NoError(t, err, "разбор обязан принять документ: предмет пробы — ПРИМЕНЕНИЕ, а не форма")
 
 	applier := moduleseed.NewApplier(kanamepg.NewModuleSeedWriteRepo(pool))
-	_, err = applier.ApplyAll(ctx, []*manifest.Manifest{m})
+	census, err := applier.ApplyAll(ctx, []*manifest.Manifest{m})
 	require.Error(t, err, "нерезолвящаяся группа принята молча — строка не доехала, а применитель отчитался успехом")
+	require.Len(t, census.Reports, 1)
+	report := census.Reports[0]
+	require.Equal(t, "vpc", report.Module)
+	require.Equal(t, 1, report.DeclaredAccounts)
+	require.Equal(t, 1, report.DeclaredJoins)
+	require.Zero(t, report.WrittenJoins)
 	require.Contains(t, err.Error(), "group-that-does-not-exist",
 		"отказ не называет ПАРУ, которой нет: оператор пойдёт искать причину в манифесте")
 
@@ -175,8 +181,11 @@ func TestModuleSeedApplierFactFollowsTheJournal(t *testing.T) {
 	require.NoError(t, err)
 
 	applier := moduleseed.NewApplier(kanamepg.NewModuleSeedWriteRepo(pool))
-	_, err = applier.ApplyAll(ctx, []*manifest.Manifest{m})
+	census, err := applier.ApplyAll(ctx, []*manifest.Manifest{m})
 	require.NoError(t, err)
+	declared, written := census.Totals()
+	require.Equal(t, 3, declared)
+	require.Equal(t, declared, written)
 
 	var saID string
 	require.NoError(t, pool.QueryRow(ctx,

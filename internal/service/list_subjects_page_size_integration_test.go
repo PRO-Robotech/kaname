@@ -151,16 +151,7 @@ func TestLSP03_DefaultPageContinuationReachesTheEnd(t *testing.T) {
 	require.Lenf(t, second.GetSubjects(), len(w.holders)-50, "LSP-03: вторая страница — ровно T − 50")
 	require.Empty(t, second.GetNextPageToken(), "LSP-03: продолжение после второй страницы пусто")
 
-	union := make(map[string]struct{}, len(w.holders))
-	for _, s := range append(append([]string{}, first.GetSubjects()...), second.GetSubjects()...) {
-		_, dup := union[s]
-		require.Falsef(t, dup, "LSP-03: держатель %q повторён между страницами", s)
-		union[s] = struct{}{}
-	}
-	got := make([]string, 0, len(union))
-	for s := range union {
-		got = append(got, s)
-	}
-	require.ElementsMatch(t, w.holders, got,
-		"LSP-03: объединение двух страниц — ровно множество T контрольного шага")
+	got := append(append([]string{}, first.GetSubjects()...), second.GetSubjects()...)
+	require.Equal(t, w.holders, got,
+		"LSP-03: две страницы повторяют порядок контрольного шага без пропусков и дублей")
 }

@@ -1,3 +1,17 @@
+# PR kaname#1178, GitHub-hosted CI ubuntu-latest, terminal package PASS cmd/kaname:
+# 49022003812, attempt 1, job 150785849808, checkout 81f8f986e, artifact 16638072973: 948.853 с → 949 с.
+# 49001415363, attempt 1, job 150718858481, checkout 068205978, artifact 16629087633: 835.816 с.
+# В первом из этих прогонов шард 10 отменён после go test с кодом 0.
+#
+# PR kaname#1178, CI 48996408707, attempt 1, job 150702822363, checkout a27fe1acf,
+# artifact 16627895904: terminal package PASS deploy 290.394 с → 291 с.
+# Задание было отменено после завершения go test с кодом 0.
+#
+# PR kaname#1178, GitHub-hosted CI ubuntu-latest, terminal package PASS tools/authzformbench:
+# 48996408707, attempt 1, job 150702822430, checkout a27fe1acf, artifact 16626079918: 14.203 с.
+# 49001415363, attempt 1, job 150718858321, checkout 068205978, artifact 16629345760: 3.386 с.
+# Вес 15 с получен округлением вверх большего из двух замеров.
+#
 # CI 46407945865 @dd27fab: три terminal PASS для размещения обычных
 # пакетов: relverdict 1117.002 с, kaname 694.147 с, subscriptionjournal 137.008 с.
 #
@@ -49,11 +63,12 @@
 688 github.com/PRO-Robotech/kaname/internal/repo/kaname/pg
 435 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession
 1118 github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict
-695 github.com/PRO-Robotech/kaname/cmd/kaname
+949 github.com/PRO-Robotech/kaname/cmd/kaname
 34 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/listvisibility
 49 github.com/PRO-Robotech/kaname/internal/scopesourcecensus
 19 github.com/PRO-Robotech/kaname/internal/service
 136 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam
+291 github.com/PRO-Robotech/kaname/deploy
 133 github.com/PRO-Robotech/kaname/internal/apps/kaname/seed
 127 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/publicreadmodule
 23 github.com/PRO-Robotech/kaname/internal/authzmap
@@ -63,6 +78,7 @@
 18 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user_tokens
 14 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/audit
 17 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/session_revocations
+15 github.com/PRO-Robotech/kaname/tools/authzformbench
 25 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/cluster
 24 github.com/PRO-Robotech/kaname/internal/apps/kaname/api/sa_keys
 23 github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror

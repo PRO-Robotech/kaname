@@ -160,18 +160,14 @@ func recoveryPathMarkRegistryRead(src, column string) bool {
 	const routinePrefix = `CREATE FUNCTION kaname._authority_user_unblock_effect_reserve_v1(p_nonce uuid,p_request text,p_audit text)
 RETURNS void LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS `
 	const routineSHA256 = "7f55e485baffb6d69307dee09f4c1aa54cbeddccd3980d5e78b9ad423f221e84"
-	upMarker := migrations.SectionMarkerStem + "Up\n"
-	downMarker := migrations.SectionDownMarker + "\n"
-	up := strings.Index(src, upMarker)
-	down := strings.Index(src, downMarker)
-	if up < 0 || down <= up || strings.Count(src, upMarker) != 1 || strings.Count(src, downMarker) != 1 ||
-		(up > 0 && src[up-1] != '\n') || src[down-1] != '\n' || len(sqlTokens(src[:up])) != 0 ||
+	offsets, ok := migrations.LocateMigrationSections([]byte(src))
+	if !ok || len(sqlTokens(src[:offsets.UpDirective])) != 0 ||
 		strings.Count(sqlFoldASCII(src), column) != 1 {
 		return false
 	}
 	toks := sqlTokens(src)
 	body, ok := registryDeliveryRoutine(src, toks, routineName, routinePrefix, routineSHA256)
-	if !ok || body.at-len(routinePrefix) < up+len(upMarker) || body.at+body.bodyOff+len(body.readings[0]) >= down {
+	if !ok || body.at-len(routinePrefix) < offsets.UpBody || body.at+body.bodyOff+len(body.readings[0]) >= offsets.DownDirective {
 		return false
 	}
 	const readPrefix = "has_open_recovery_path := u."

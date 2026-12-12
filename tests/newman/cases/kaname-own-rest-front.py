@@ -1251,30 +1251,34 @@ CASES.append(Case(
 _LSP_PATH = "/iam/v1/authorize:listSubjects"
 _LSP_VIOLATION = "page_size must be in [0..1000] (0 means default)"
 _LSP_OLD_REFUSAL = "Illegal argument page_size 1001 > 1000"
+_LSP_TOKEN_VIOLATION = "Illegal argument page_token"
 
 
-def _lsp_body(account_var, page_size):
-    return {"resource": {"type": "account", "id": "{{" + account_var + "}}"},
+def _lsp_body(account_var, page_size, *, page_token=None):
+    body = {"resource": {"type": "account", "id": "{{" + account_var + "}}"},
             "action": "iam.account.get", "pageSize": page_size}
+    if page_token is not None:
+        body["pageToken"] = page_token
+    return body
 
 
-def _lsp_field_refusal(label):
-    """Отказ формата: пара «400 + code 3», текст `invalid argument` и ровно одно
-    нарушение поля `page_size` с текстом фундамента дословно."""
+def _lsp_field_refusal(label, *, field="page_size", message="invalid argument",
+                       description=_LSP_VIOLATION):
+    """Отказ формата с кодами HTTP 400 и gRPC 3, сообщением и одним нарушением поля."""
     return [
         *assert_status(400),
         "const j = pm.response.json();",
         f"pm.test({js_str(label + ': grpc code 3 (INVALID_ARGUMENT)')}, () => "
         "pm.expect(j.code, JSON.stringify(j)).to.eql(3));",
-        f"pm.test({js_str(label + ': message — invalid argument')}, () => "
-        "pm.expect(j.message, JSON.stringify(j)).to.eql('invalid argument'));",
-        f"pm.test({js_str(label + ': ровно одно нарушение поля page_size с текстом фундамента')}, () => {{",
+        f"pm.test({js_str(label + ': message — ' + message)}, () => "
+        f"pm.expect(j.message, JSON.stringify(j)).to.eql({js_str(message)}));",
+        f"pm.test({js_str(label + ': ровно одно нарушение поля ' + field + ' с текстом фундамента')}, () => {{",
         "  const det = (j.details || []).filter(d => (d['@type'] || '').endsWith('google.rpc.BadRequest'));",
         "  pm.expect(det.length, JSON.stringify(j)).to.eql(1);",
         "  const fv = det[0].fieldViolations || [];",
         "  pm.expect(fv.length, JSON.stringify(j)).to.eql(1);",
-        "  pm.expect(fv[0].field, JSON.stringify(j)).to.eql('page_size');",
-        f"  pm.expect(fv[0].description, JSON.stringify(j)).to.eql({js_str(_LSP_VIOLATION)});",
+        f"  pm.expect(fv[0].field, JSON.stringify(j)).to.eql({js_str(field)});",
+        f"  pm.expect(fv[0].description, JSON.stringify(j)).to.eql({js_str(description)});",
         "});",
     ]
 
@@ -1292,12 +1296,12 @@ def _lsp_served(label):
     ]
 
 
-def _lsp_step(name, account_var, page_size, test_script):
+def _lsp_step(name, account_var, page_size, test_script, *, page_token=None):
     return Step(
         name=name,
         method="POST",
         path=_LSP_PATH,
-        body=_lsp_body(account_var, page_size),
+        body=_lsp_body(account_var, page_size, page_token=page_token),
         pre_script=_own(_LSP_PATH),
         # Туннель, а не сеть посадки: адрес фронта проброшен и достигается как
         # 127.0.0.1, а серверный лист выписан внутренним УЦ на ИМЯ Service. На
@@ -1381,4 +1385,33 @@ CASES.append(Case(
         "pm.test('LSP-09: message — permission denied', () =>",
         "  pm.expect(j.message, JSON.stringify(j)).to.eql('permission denied'));",
     ])],
+))
+
+
+# verifies https://github.com/PRO-Robotech/kaname/issues/1072
+# Как в LSP-05, аккаунт и размер страницы допустимы. Меняется только pageToken.
+CASES.append(Case(
+    id="IAM-OWNREST-LSP-MALFORMED-PAGE-TOKEN",
+    title="ListSubjects с повреждённым pageToken получает 400 и нарушение поля page_token",
+    classes=["VAL", "NEG", "PAGE"],
+    priority="P1",
+    steps=[_lsp_step(
+        "list-subjects-malformed-page-token", "accountAId", 0,
+        _lsp_field_refusal("Повреждённый pageToken", field="page_token",
+                           message=_LSP_TOKEN_VIOLATION, description=_LSP_TOKEN_VIOLATION),
+        page_token="%%%invalid-page-token%%%",
+    )],
+))
+
+CASES.append(Case(
+    id="IAM-OWNREST-LSP-LEGACY-PAGE-TOKEN",
+    title="ListSubjects с прежним сырым ключом в pageToken получает 400 и нарушение поля page_token",
+    classes=["VAL", "NEG", "PAGE"],
+    priority="P1",
+    steps=[_lsp_step(
+        "list-subjects-legacy-page-token", "accountAId", 0,
+        _lsp_field_refusal("Прежний сырой ключ", field="page_token",
+                           message=_LSP_TOKEN_VIOLATION, description=_LSP_TOKEN_VIOLATION),
+        page_token="user:{{userAAAId}}",
+    )],
 ))
