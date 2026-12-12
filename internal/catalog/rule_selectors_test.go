@@ -146,3 +146,73 @@ func TestLiveRegrainSelectorsPreserveBothFingerprintLayouts(t *testing.T) {
 	require.Equal(t, []string{"get"}, live[2].Verbs)
 	require.Equal(t, []string{"get", "create"}, rules[0].Verbs)
 }
+
+func TestProtectedSelectorsRequireARegisterableLiveExternalType(t *testing.T) {
+	resource := func(module, name, model, parent string) catalog.ResourceRow {
+		return catalog.ResourceRow{Module: module, Resource: name, ObjectType: model,
+			ParentTypes: []string{parent}, ParentNames: []string{"parent"}}
+	}
+	rows := seed.LiteralRows()
+	rows.Modules = append(rows.Modules, "erp", "outside")
+	rows.Resources = append(rows.Resources,
+		resource("erp", "part", "erp_part", "erp_contract"),
+		resource("erp", "tag", "erp_tag", "erp_part"),
+		resource("erp", "tooDeep", "erp_too_deep", "erp_tag"),
+		resource("erp", "contract", "erp_contract", "project"),
+		resource("erp", "orphan", "erp_orphan", "erp_missing"),
+		resource("erp", "clusterOnly", "erp_cluster", "cluster"),
+		resource("erp", "foreignParent", "erp_foreign", "outside_contract"),
+		resource("outside", "contract", "outside_contract", "project"),
+		resource("erp", "containerOnly", "erp_container", "project"),
+		resource("erp", "internal", "iam_role", "project"),
+		resource("erp", "cycle", "erp_cycle", "erp_cycle"),
+		catalog.ResourceRow{Module: "erp", Resource: "noPointer", ObjectType: "erp_no_pointer", ParentTypes: []string{"project"}},
+	)
+	for _, name := range []string{"part", "contract", "tag", "tooDeep", "orphan", "clusterOnly", "foreignParent", "internal", "cycle", "noPointer", "unpublished", "retired"} {
+		rows.Verbs = append(rows.Verbs, catalog.VerbRow{Module: "erp", Resource: name, Verb: "get", PerObject: true})
+	}
+	rows.Verbs = append(rows.Verbs, catalog.VerbRow{Module: "erp", Resource: "containerOnly", Verb: "create",
+		ContainerParent: "project", ContainerRelation: "editor"})
+	for i, r := range rows.Resources {
+		if r.Module == "vpc" && r.Resource == "addressPool" {
+			rows.Resources[i].ParentTypes = []string{"project"}
+			rows.Resources[i].ParentNames = []string{"project"}
+		}
+	}
+	facts, err := catalog.NewFacts(catalog.Halves{Live: rows, Retired: catalog.Rows{Resources: []catalog.ResourceRow{
+		resource("erp", "retired", "erp_retired", "project"),
+	}}})
+	require.NoError(t, err)
+
+	policy := domain.TenantPolicy()
+	rule := func(module, resource string) domain.Rule {
+		return domain.Rule{Module: module, Resources: []string{resource}, Verbs: []string{"get"},
+			MatchAccessLabels: map[string]string{"team": "blue"}}
+	}
+	for _, name := range []string{"contract", "part", "tag"} {
+		t.Run(name, func(t *testing.T) {
+			r := rule("erp", name)
+			require.ErrorContains(t, r.Validate(policy, domain.ModuleSetOf("erp")), "no resource feed")
+			projection, err := facts.ProjectGrantRules(domain.Rules{r}, policy)
+			require.NoError(t, err)
+			require.Len(t, projection.Selectors, 1)
+			selector := projection.Selectors[0]
+			dotted := "erp." + name
+			require.Equal(t, []string{"get"}, selector.Grants[dotted])
+			require.Equal(t, domain.ArmAccessLabels, selector.Arm)
+			require.False(t, selector.MatchesObject(domain.MirrorObject{ObjectType: dotted, Labels: r.MatchAccessLabels}))
+			require.True(t, selector.MatchesObject(domain.MirrorObject{ObjectType: dotted, AccessLabels: r.MatchAccessLabels}))
+			r.MatchLabels, r.MatchAccessLabels = r.MatchAccessLabels, nil
+			require.ErrorContains(t, r.Validate(policy, facts), "no resource feed")
+		})
+	}
+	for _, name := range []string{"tooDeep", "orphan", "clusterOnly", "foreignParent", "containerOnly", "internal", "cycle", "noPointer", "unpublished", "retired"} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorContains(t, rule("erp", name).Validate(policy, facts), "no resource feed")
+		})
+	}
+	require.ErrorContains(t, rule("vpc", "addressPool").Validate(policy, facts), "no resource feed")
+	for _, r := range []domain.Rule{rule("iam", "group"), rule("registry", "repositories")} {
+		require.NoError(t, r.Validate(policy, facts))
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -137,7 +138,8 @@ func startNestedReplicaSceneWithOptions(t *testing.T, subjectCount int, resource
 	ctx := f.given.ctx
 	before, headBefore := nativeAccessLabelMigrationRows(t, f)
 	// Настоящее создание аккаунта пишет также его структурные факты и выдачу владельца.
-	account := ridResponseID(t, f.ridOperation(t, http.MethodPost, "/iam/v1/accounts", f.operator.Bearer(), map[string]string{"name": "nested-access-labels"}, 0))
+	account := ridResponseID(t, nativeAccessLabelOperation(t, f, f.wire, f.wire, http.MethodPost, "/iam/v1/accounts",
+		map[string]string{"name": "nested-access-labels"}, codes.OK))
 	// Membership.Create also captures the operator's original account and active membership.
 	var oldOwner, oldCluster, oldMembership bool
 	require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT

@@ -435,6 +435,7 @@ func CompileClusterRoles(m *manifest.Manifest, owner string, rights RightsExport
 			LaneRightsExportNotWired, m.Module, "", werr)
 	}
 	exported, faults := rights.ExportRoleRules(m)
+	modules := m.OwnRoleModuleSet()
 	declared := make([]domain.Role, 0, len(m.Roles))
 	var skipped int
 	for i := range m.Roles {
@@ -447,7 +448,7 @@ func CompileClusterRoles(m *manifest.Manifest, owner string, rights RightsExport
 		if !produced {
 			return nil, skipped, namedRightRefusal(m.Module, mr.ID, faults)
 		}
-		r, err := roleOf(m.Module, owner, mr, rules)
+		r, err := roleOf(m.Module, owner, mr, rules, modules)
 		if err != nil {
 			return nil, skipped, err
 		}
@@ -491,7 +492,7 @@ func CompileClusterRoles(m *manifest.Manifest, owner string, rights RightsExport
 // Различие двух предметов названо, чтобы его не свели: kacho#1902 отвечает на «вправе
 // ли модуль раздавать права в ЧУЖОМ домене» (не вправе), kacho#1032 — на «докуда
 // достаёт ПОДСТАНОВКА в роли, которой модуль владеет» (до границы его модуля).
-func roleOf(module, owner string, mr *manifest.Role, produced []domain.Rule) (domain.Role, error) {
+func roleOf(module, owner string, mr *manifest.Role, produced []domain.Rule, modules domain.ModuleSet) (domain.Role, error) {
 	name := domain.RoleName(mr.ID)
 	rules := domain.Rules(produced)
 	compiled, cerr := domain.CompileRules(rules)
@@ -513,20 +514,9 @@ func roleOf(module, owner string, mr *manifest.Role, produced []domain.Rule) (do
 		// в пределах этого модуля, подстановка модуля — не законна вовсе.
 		OwnerModule: owner,
 	}
-	// Набор — МОДУЛЬ ЭТОГО МАНИФЕСТА, и другого правило назвать не вправе:
-	// раздача прав в чужом домене отвергается загрузчиком
-	// (`manifest.ErrRoleRuleForeignModule`), а подстановку модуля не допускает
-	// модульная политика роли. Значит перечень из одного имени — не сужение, а
-	// точная граница представимого здесь.
-	//
-	// ЗДЕСЬ СТОЯЛ КАНОН — перечень, ПОРОЖДЁННЫЙ СБОРКОЙ из манифестов нашего
-	// дерева (`authzmap.CatalogSeedModules()`), — с доводом «роль модуля
-	// объявлена ДЕРЕВОМ, а не строкой». Довод пережил свой предмет: набор
-	// модулей разомкнут (`manifest`, moduleset.go), манифест модуля оператора
-	// доставку проходит, и канон отвергал бы ЕГО РОЛИ отказом «unknown module»
-	// — то есть доставка грузилась бы и не применялась, а отказ приходил бы на
-	// старте службы о модуле, который её же доставка только что объявила.
-	if verr := r.Validate(domain.ModuleSetOf(module)); verr != nil {
+	// The manifest limits grants to its own module and carries its declared
+	// protected selector feeds through the repeated domain validation.
+	if verr := r.Validate(modules); verr != nil {
 		werr := fmt.Errorf("%w: %s: %w", ErrRoleRejectedByDomain, name, verr)
 		return domain.Role{}, refuse(codes.InvalidArgument, werr.Error(),
 			LaneRejectedByDomain, module, string(name), werr)

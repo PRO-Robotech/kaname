@@ -224,10 +224,11 @@ func metadataReadQuestion(files map[string]*ast.File) bool {
 			"authzcascade": "internal/authzcascade", "relverdict": metadataPG + "relverdict",
 			"personmarks": metadataPG + "personmarks", "service": "internal/service",
 			"resource_mirror": metadataPG + "resource_mirror",
+			"authzsnapshot":   "internal/authzsnapshot", "granteffect": "internal/granteffect",
 		}) || !metadataPGXImport(repo) {
 		return false
 	}
-	query := false
+	query, publicationQuery := false, false
 	for _, decl := range repo.Decls {
 		if childAuthoritySame(decl, `const externalMetadataGet = `+"\x60"+`
  SELECT r.object_type, statement_timestamp()
@@ -237,20 +238,48 @@ func metadataReadQuestion(files map[string]*ast.File) bool {
     AND v.live AND v.per_object AND v.verb = 'get'`+"\x60") {
 			query = true
 		}
+		if childAuthoritySame(decl, `const externalMetadataPublication = `+"\x60"+`
+	SELECT EXISTS (
+		SELECT 1
+		FROM (
+			SELECT revision, digest, catalog_id
+			FROM ONLY kaname.publication_model_revision ORDER BY revision DESC LIMIT 1
+		) head
+		CROSS JOIN ONLY kaname.authority_semantic_identity identity
+		WHERE NOT pg_is_in_recovery()
+		  AND head.revision = $1 AND head.digest = $2 AND head.catalog_id = $3
+		  AND identity.singleton AND identity.phase = 'active' AND identity.protocol_version = 1
+		  AND 'sha256:' || identity.model_id = head.digest AND identity.catalog_id = head.catalog_id
+		  AND identity.projector_version = $4
+	)`+"\x60") {
+			publicationQuery = true
+		}
 	}
-	if !query || !childAuthoritySingleResult(read, "out", nil) {
+	if !query || !publicationQuery || !childAuthoritySingleResult(read, "out", nil) {
 		return false
 	}
 	bindings := routeLocalBindings(read)
 	begin := childAuthorityStatementIndex(read, "tx, err := r.primary.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})",
 		`if err != nil { return out, fmt.Errorf("%w: открыть снимок метаданных: %w", iamerr.ErrUnavailable, err) }`)
+	pin := childAuthorityStatementIndex(read, "plans := r.plans", `if snapshot, pinned := authzsnapshot.FromContext(ctx); pinned {
+		var confirmed bool
+		err := tx.QueryRow(ctx, externalMetadataPublication,
+			snapshot.Revision, snapshot.Digest, snapshot.CatalogID, granteffect.ProjectorVersion).Scan(&confirmed)
+		if err != nil {
+			return out, fmt.Errorf("%w: сверить редакцию метаданных: %w", iamerr.ErrUnavailable, err)
+		}
+		if !confirmed {
+			return out, iamerr.ErrUnavailable
+		}
+		plans = snapshot.Plans
+	}`)
 	question := childAuthorityStatementIndex(read,
 		"var modelType string", "var decisionAt time.Time",
 		"err = tx.QueryRow(ctx, externalMetadataGet, dottedType).Scan(&modelType, &decisionAt)",
 		"if errors.Is(err, pgx.ErrNoRows) || grantcapability.IsInternalObjectType(modelType) { return out, iamerr.ErrPermissionDenied }",
 		`if err != nil { return out, fmt.Errorf("%w: прочитать тип и действие метаданных: %w", iamerr.ErrUnavailable, err) }`,
-		`const relation = "v_get"`, "if !r.plans.Declares(modelType, relation) { return out, iamerr.ErrUnavailable }",
-		"verdict := authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, r.plans, decisionAt), personmarks.NewTransaction(tx))",
+		`const relation = "v_get"`, "if !plans.Declares(modelType, relation) { return out, iamerr.ErrUnavailable }",
+		"verdict := authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, plans, decisionAt), personmarks.NewTransaction(tx))",
 		`checker := service.NewAuthorizeService(service.AuthorizeServiceConfig{
  Relations: verdict, ClusterAdminChecker: verdict, Now: func() time.Time { return decisionAt },
 })`,
@@ -258,7 +287,8 @@ func metadataReadQuestion(files map[string]*ast.File) bool {
 		`if err != nil { return out, fmt.Errorf("%w: проверить чтение метаданных: %w", iamerr.ErrUnavailable, err) }`,
 		"if !result.Allowed { return out, iamerr.ErrPermissionDenied }",
 		"row, found, err := resource_mirror.GetByObject(ctx, tx, dottedType, objectID)")
-	return begin >= 0 && question > begin &&
+	return begin >= 0 && pin > begin && question > pin &&
+		bindings["plans"] == 2 && bindings["snapshot"] == 1 && bindings["externalMetadataPublication"] == 0 &&
 		bindings["ctx"] == 1 && bindings["subject"] == 1 && bindings["tx"] == 1 &&
 		bindings["dottedType"] == 1 && bindings["objectID"] == 1 && bindings["externalMetadataGet"] == 0 &&
 		bindings["row"] == 1 && bindings["out"] == 1 &&
