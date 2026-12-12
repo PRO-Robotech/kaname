@@ -184,7 +184,10 @@ func verify(query challenge, body []byte, key ed25519.PublicKey, started, now ti
 		return Fence{}, false
 	}
 	message, err := signingBytes(query, fence, response.ObservedAt)
-	return fence, err == nil && ed25519.Verify(key, message, signature)
+	// Require the Iori frame at the signature boundary. Its opening JSON quote
+	// is byte 32, where a valid WebAuthn assertion must set the presence bit.
+	return fence, err == nil && bytes.HasPrefix(message, []byte(signatureScope+`{"`)) &&
+		ed25519.Verify(key, message, signature)
 }
 
 func signingBytes(query challenge, fence Fence, observedAt time.Time) ([]byte, error) {

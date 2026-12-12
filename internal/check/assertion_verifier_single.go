@@ -21,10 +21,10 @@
 // Копия проверяющего под другим именем узнаётся по тому, что она ДЕЛАЕТ:
 // зовёт примитив сверки подписи стандартной библиотеки (`ecdsa.Verify`,
 // `ecdsa.VerifyASN1`, `ed25519.Verify`, `rsa.VerifyPKCS1v15`, `rsa.VerifyPSS`).
-// Такой вызов в прод-коде законен только в доме проверяющего; функция дома,
-// его содержащая, — «объявление сверки», и оно ОДНО. Обёртка, зовущая
-// `webauthnverify.VerifyAssertion`, — вызывающий, а не вторая сверка: она
-// молчит и считается в переписи вызывающих.
+// Такой вызов в прод-коде требует дома проверяющего либо доказательства,
+// что подписанные байты принадлежат другому протоколу. Функция дома, его
+// содержащая, — «объявление сверки», и оно ОДНО. Обёртка, зовущая
+// `webauthnverify.VerifyAssertion`, считается вызывающим.
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // ГРАНИЦЫ НАЗВАНЫ
@@ -67,6 +67,8 @@ type AssertionVerifierCensus struct {
 	Declarations []string
 	// Callers — функции вне дома, зовущие `webauthnverify.VerifyAssertion`.
 	Callers []string
+	// IoriHistoryProofs — места проверки подписанного конверта истории Iori.
+	IoriHistoryProofs []string
 }
 
 // JudgeAssertionVerifiers — находки и перепись по корпусу прод-файлов Go.
@@ -77,7 +79,7 @@ func JudgeAssertionVerifiers(corpus TreeCorpus) ([]string, AssertionVerifierCens
 	)
 	fset := token.NewFileSet()
 	for _, rel := range corpus.Rels() {
-		f, err := parser.ParseFile(fset, rel, corpus[rel], parser.SkipObjectResolution)
+		f, err := parser.ParseFile(fset, rel, corpus[rel], 0)
 		if err != nil {
 			return nil, c, fmt.Errorf("%s: %w", rel, err)
 		}
@@ -88,7 +90,7 @@ func JudgeAssertionVerifiers(corpus TreeCorpus) ([]string, AssertionVerifierCens
 			if err != nil {
 				continue
 			}
-			if _, ok := signaturePrimitives[p]; !ok && p != AssertionVerifierImport {
+			if _, ok := signaturePrimitives[p]; !ok && p != AssertionVerifierImport && p != "bytes" {
 				continue
 			}
 			name := p[strings.LastIndex(p, "/")+1:]
@@ -108,7 +110,13 @@ func JudgeAssertionVerifiers(corpus TreeCorpus) ([]string, AssertionVerifierCens
 			}
 			where := rel + ":" + fd.Name.Name
 			declared, called := false, false
+			historyProofs := map[*ast.SelectorExpr]bool{}
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if ret, ok := n.(*ast.ReturnStmt); ok && !inHome {
+					if proof := ioriHistoryProofSignature(ret, aliases); proof != nil {
+						historyProofs[proof] = true
+					}
+				}
 				sel, ok := n.(*ast.SelectorExpr)
 				if !ok {
 					return true
@@ -122,10 +130,13 @@ func JudgeAssertionVerifiers(corpus TreeCorpus) ([]string, AssertionVerifierCens
 					return true
 				}
 				if signaturePrimitives[path][sel.Sel.Name] {
-					if inHome {
+					switch {
+					case inHome:
 						declared = true
-					} else {
-						findings = append(findings, fmt.Sprintf("%s:%d %s.%s в %s() — сверка подписи вне проверяющего "+
+					case historyProofs[sel]:
+						c.IoriHistoryProofs = append(c.IoriHistoryProofs, fmt.Sprintf("%s:%d", rel, fset.Position(sel.Pos()).Line))
+					default:
+						findings = append(findings, fmt.Sprintf("%s:%d %s.%s в %s() — сверка подписи без доказанного иного протокола вне проверяющего "+
 							"(%s): вторая сверка утверждения разошлась бы с первой молча (Ф13 Р13, §7 инв. 2)",
 							rel, fset.Position(sel.Pos()).Line, id.Name, sel.Sel.Name, fd.Name.Name, AssertionVerifierHomeRel))
 					}
