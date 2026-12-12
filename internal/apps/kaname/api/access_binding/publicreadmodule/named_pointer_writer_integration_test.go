@@ -20,6 +20,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -122,7 +123,7 @@ func namedShrink(t *testing.T, w *p2, retire bool) {
 	}
 	m, err := manifest.Load(doc)
 	require.NoError(t, err)
-	_, err = modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(w.pool)).ApplyAll(w.ctx, []*manifest.Manifest{m})
+	err = catalogfixture.ApplyDelivery(w.ctx, modulecatalog.NewApplier(kanamepg.NewCatalogWriteRepo(w.pool)), m)
 	require.NoError(t, err)
 }
 

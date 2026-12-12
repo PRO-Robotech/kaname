@@ -44,6 +44,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/migrations"
 )
 
 var (
@@ -416,12 +417,8 @@ func carrierValuesAccepted(names []string, bodies map[string]string) (map[string
 	accepted := map[string]bool{}
 	declarations := 0
 	for _, name := range names {
-		flat := reSpace.ReplaceAllString(bodies[name], " ")
-		// Обратный ход миграции объявляет ПРЕЖНЮЮ форму — её читать нельзя:
-		// действует то, что стоит в прямом ходе.
-		if i := strings.Index(flat, "+goose Down"); i >= 0 {
-			flat = flat[:i]
-		}
+		// Обратный ход миграции объявляет прежнюю форму.
+		flat := reSpace.ReplaceAllString(migrations.MigrationUpText(bodies[name]), " ")
 		for _, re := range []*regexp.Regexp{reCarrierIn, reCarrierAny} {
 			for _, m := range re.FindAllStringSubmatch(flat, -1) {
 				next := map[string]bool{}
@@ -496,7 +493,7 @@ func TestCredentialCeilingAnchor_CarrierRecognizerKnowsBothForms(t *testing.T) {
 		got, n := carrierValuesAccepted([]string{"0001_x.sql"}, map[string]string{
 			"0001_x.sql": "-- +goose Up\nCONSTRAINT " + name +
 				" CHECK (carrier_type IN ('project', 'iam.user'))\n" +
-				"-- +goose Down\nCONSTRAINT " + name +
+				"--+goose dOwN\nCONSTRAINT " + name +
 				" CHECK (carrier_type IN ('прежнее'))",
 		})
 		require.Equal(t, 1, n)

@@ -52,6 +52,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 )
 
 // deliveryOfShippedManifests раскладывает ПОСТАВЛЯЕМЫЕ манифесты дерева в
@@ -151,6 +152,7 @@ func TestModuleCatalogBootSequenceConvergesTheCatalogAndKeepsTheParityGuardGreen
 	// тождественным, иначе каждый перезапуск двигал бы каталог.
 	second, serr := applier.ApplyAll(ctx, report.Manifests)
 	require.NoError(t, serr)
+	require.NoError(t, catalogfixture.CheckDelivery(second))
 	require.False(t, second.Changed(),
 		"ВТОРОЕ применение подряд объявило изменения — перезапуск пода двигал бы "+
 			"каталог: %s", second)
@@ -173,12 +175,13 @@ func TestModuleCatalogApplyAllIsRefusedByTheKeyOnAnEmptyModuleName(t *testing.T)
 	applier := applierOver(t, pool)
 
 	before := stateFingerprint(t, ctx, pool)
-	_, err := applier.ApplyAll(ctx, []*manifest.Manifest{{
+	rejected, err := applier.ApplyAll(ctx, []*manifest.Manifest{{
 		APIVersion: "iam/v1", Module: "",
 		Resources: []manifest.Resource{{Name: "widgets", ObjectType: "bootmod_widgets", Verbs: []manifest.Verb{{Name: "get"}}}},
 	}})
 	require.Error(t, err, "манифест без имени модуля применён — строка каталога с пустым "+
 		"модулем адресуема ничем")
+	require.Empty(t, rejected.AppliedManifests)
 	require.ErrorIs(t, err, modulecatalog.ErrWriteFailed,
 		"отказ пришёл не от писателя — значит его выдумал код, а не ключ: %v", err)
 	require.True(t, strings.Contains(err.Error(), "catalog_module_nonempty"),

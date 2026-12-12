@@ -17,6 +17,8 @@ package check_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -226,19 +228,28 @@ func TestSeedCensusInjection_RealDocumentOneDigitApart(t *testing.T) {
 	// упоминается прозой выше по документу, и порча «первого вхождения»
 	// красила бы текст, которого гейт не судит, — инъекция проходила бы,
 	// ничего не доказав. Так и случилось при первой редакции этой пробы.
-	was := subject.String()
-	now := check.SeedCensusCell{Hits: subject.Hits, Files: subject.Files + 1}.String()
 	lines := strings.Split(string(raw), "\n")
-	if at >= len(lines) || !strings.Contains(lines[at], was) {
-		t.Fatalf("предпосылка инъекции не выполнена: в строке %d нет величины %q", at, was)
+	if at < 0 || at >= len(lines) {
+		t.Fatalf("строка объявления ведра %q вне документа: %d", injectedBucket, at)
 	}
-	lines[at] = strings.Replace(lines[at], was, now, 1)
+	// В правом столбце меняется только число файлов. В исходнике пробелы
+	// выравнивают таблицу, тогда как SeedCensusCell.String их нормализует.
+	cell := regexp.MustCompile(`\d+\s*·\s*(\d+)\s*ф\.`)
+	line := lines[at]
+	cells := cell.FindAllStringSubmatchIndex(line, -1)
+	if len(cells) == 0 {
+		t.Fatalf("в строке объявления ведра %q нет величин: %q", injectedBucket, line)
+	}
+	last := cells[len(cells)-1]
+	now := check.SeedCensusCell{Hits: subject.Hits, Files: subject.Files + 1}
+	lines[at] = line[:last[2]] + strconv.Itoa(now.Files) + line[last[3]:]
 	spoiled := strings.Join(lines, "\n")
 
 	f := check.AdjudicateSeedCensus(check.ParseSeedCensusDeclaration(spoiled, rep.Order), rep)
-	if len(f) != 1 || !strings.Contains(f[0], injectedBucket) {
-		t.Fatalf("одна испорченная цифра обязана дать РОВНО одну находку по ведру "+
-			"ПРЕДМЕТ, получено %d: %v", len(f), f)
+	if len(f) != 1 || !strings.Contains(f[0], injectedBucket) ||
+		!strings.Contains(f[0], now.String()) || !strings.Contains(f[0], subject.String()) {
+		t.Fatalf("одна испорченная цифра обязана дать одну находку по ведру %q "+
+			"с величинами %s и %s, получено %v", injectedBucket, now, subject, f)
 	}
 }
 

@@ -31,6 +31,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 )
 
 // Модуль, которого образ не несёт. Имена заведомо вне словаря платформы.
@@ -98,6 +99,7 @@ func TestDeliveredModuleTheImageDoesNotCarryApplesAndTheNextBootPasses(t *testin
 	// ── предикат 1: манифест с НОВЫМ ресурсом применяется ───────────────────
 	census, aerr := applier.ApplyAll(ctx, delivery)
 	require.NoErrorf(t, aerr, "применение модуля, которого образ не несёт, отказало: %s", census)
+	require.NoError(t, catalogfixture.CheckDelivery(census))
 	require.Truef(t, census.Changed(), "применение ничего не изменило — строка арендатора "+
 		"не записана, и всё нижеследующее судило бы пустое место: %s", census)
 	t.Logf("применение: %s", census)
@@ -136,6 +138,7 @@ func TestDeliveredModuleTheImageDoesNotCarryApplesAndTheNextBootPasses(t *testin
 	withdrawn := append(append([]*manifest.Manifest{}, report.Manifests...), tenantOnlyManifest(false))
 	wcensus, werr := applier.ApplyAll(ctx, withdrawn)
 	require.NoErrorf(t, werr, "отзыв ресурса отказал: %s", wcensus)
+	require.NoError(t, catalogfixture.CheckDelivery(wcensus))
 	require.Truef(t, wcensus.Changed(), "отзыв ничего не изменил: %s", wcensus)
 	t.Logf("отзыв: %s", wcensus)
 

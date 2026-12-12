@@ -350,8 +350,9 @@ func TestRegistrationMigrator_OriginFlagsAreBoundToOriginalDefinitions(t *testin
 			// Обратный SQL независимо защищён даже без предварительной проверки CLI.
 			raw, err := fs.ReadFile(migrations.FS, "20261026090001_reconcile_registration_and_creator_lineages.sql")
 			require.NoError(t, err)
-			_, down, ok := strings.Cut(string(raw), migrations.SectionDownMarker)
+			offsets, ok := migrations.LocateMigrationSections(raw)
 			require.True(t, ok)
+			down := string(raw[offsets.DownBody:])
 			_, err = db.Exec(down)
 			require.ErrorContains(t, err, "provenance or schema differs")
 			require.Equal(t, before, registrationScalar(t, db, `SELECT jsonb_build_array(
@@ -390,8 +391,9 @@ func TestRegistrationMigrator_RepeatableReadRefusesBeforeHistoricalDown(t *testi
 			source := registrationHistoryFS{FS: migrations.FS, writer: true}
 			raw, err := fs.ReadFile(source, creatorMigration)
 			require.NoError(t, err)
-			_, down, ok := strings.Cut(string(raw), migrations.SectionDownMarker)
+			offsets, ok := migrations.LocateMigrationSections(raw)
 			require.True(t, ok)
+			down := string(raw[offsets.DownBody:])
 			_, err = tx.Exec(down)
 			var violation *pgconn.PgError
 			require.ErrorAs(t, err, &violation)
