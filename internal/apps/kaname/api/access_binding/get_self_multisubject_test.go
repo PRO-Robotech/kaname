@@ -66,13 +66,13 @@ func seedMultiSubjectBinding(repo *abFakeRepo) domain.AccessBindingID {
 
 // getAsPrincipal — один прогон `Get` от имени названного принципала при
 // отказывающем праве выдавать и непровязанном перечислении.
-func getAsPrincipal(t *testing.T, principalID string) (domain.AccessBinding, error) {
+func getAsPrincipal(t *testing.T, principalType, principalID string) (domain.AccessBinding, error) {
 	t.Helper()
 	repo := newABFakeRepo("usr_owner-----------", "acc00000000000ba01ab", "prj_test", "rol_v---------------", "kaname.view", nil)
 	id := seedMultiSubjectBinding(repo)
 	uc := NewGetAccessBindingUseCase(repo).WithRelationStore(&denyingFGA{}, nil)
 	ctx := operations.WithPrincipal(context.Background(),
-		operations.Principal{Type: "user", ID: principalID})
+		operations.Principal{Type: principalType, ID: principalID})
 	return uc.Execute(ctx, id)
 }
 
@@ -87,7 +87,7 @@ func TestGetAccessBinding_SelfCheckSpansEverySubjectOfTheSet(t *testing.T) {
 	for i, sub := range multiSubjectBindingSubjects {
 		name := "позиция-" + string(rune('1'+i))
 		t.Run(name, func(t *testing.T) {
-			got, err := getAsPrincipal(t, string(sub.ID))
+			got, err := getAsPrincipal(t, string(sub.Type), string(sub.ID))
 			if err != nil {
 				t.Fatalf("субъект %s (позиция %d) не прошёл самопол своей же выдачи: %v",
 					sub.ID, i+1, err)
@@ -110,7 +110,7 @@ func TestGetAccessBinding_SelfCheckSpansEverySubjectOfTheSet(t *testing.T) {
 // с положительным выше. Без него «набор судится целиком» зеленело бы на
 // самополе, отвечающем «да» всякому принципалу.
 func TestGetAccessBinding_SelfCheckRejectsASubjectOutsideTheSet(t *testing.T) {
-	_, err := getAsPrincipal(t, "usr0000000000000outs")
+	_, err := getAsPrincipal(t, "user", "usr0000000000000outs")
 	if status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("посторонний, не входящий в набор, обязан получить отказ, получено %v", err)
 	}
@@ -176,7 +176,7 @@ func TestListByRole_SelfCheckSpansEverySubjectOfTheSet(t *testing.T) {
 		seedABSubjects(repo, id, multiSubjectBindingSubjects)
 		uc := NewListByRoleUseCase(repo).WithRelationStore(&denyingFGA{}, nil)
 
-		got, _, err := uc.Execute(newOwnerContext(string(sub.ID)), roleID,
+		got, _, err := uc.Execute(operations.WithPrincipal(t.Context(), operations.Principal{Type: string(sub.Type), ID: string(sub.ID)}), roleID,
 			repoab.ListByRoleFilter{PageSize: 50})
 		if err != nil {
 			t.Fatalf("позиция %d: %v", i+1, err)
@@ -224,5 +224,13 @@ func TestListByRole_SelfCheckRejectsASubjectOutsideTheSet(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("посторонний, не входящий в набор, увидел %d строк", len(got))
+	}
+}
+
+func TestGetAccessBinding_SelfCheckRequiresSubjectType(t *testing.T) {
+	serviceAccount := multiSubjectBindingSubjects[2]
+	_, err := getAsPrincipal(t, "user", string(serviceAccount.ID))
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("пользователь с ID служебной учётки обязан получить отказ, получено %v", err)
 	}
 }

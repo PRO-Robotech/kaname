@@ -254,7 +254,7 @@ func (a *ScopeGrantAuthority) requireOwnerOfEach(ctx context.Context, scopes []g
 		if err != nil {
 			return err
 		}
-		if owner == "" || !authzguard.IsSelf(ctx, owner) {
+		if owner == "" || !authzguard.IsSelf(ctx, "user", owner) {
 			return authzguard.PermissionDenied()
 		}
 	}

@@ -308,3 +308,15 @@ func TestListByUser_PageValidationStillPrecedesAuthorization(t *testing.T) {
 
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
+
+func TestListByUser_SameIDServiceAccountDoesNotReadUserHistory(t *testing.T) {
+	store := victimHistory()
+	h := newHandler(&fakeRevoker{}, store).WithRelationStore(grants())
+	ctx := operations.WithPrincipal(t.Context(), operations.Principal{Type: "service_account", ID: victimID})
+
+	resp, err := listByUser(t, h, ctx, victimID)
+
+	require.Equal(t, codes.NotFound, status.Code(err))
+	require.Empty(t, resp.GetRevocations())
+	require.Zero(t, store.reads)
+}

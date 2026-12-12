@@ -85,3 +85,23 @@ func TestNothingRetiredMeansNoLedgerCall(t *testing.T) {
 		"автор проставлен там, где ведомость не трогали — значит он следует применению, "+
 			"а не снятию")
 }
+
+type bootCallerReadContext struct {
+	context.Context
+	reads int
+}
+
+func (ctx *bootCallerReadContext) Value(key any) any {
+	ctx.reads++
+	return ctx.Context.Value(key)
+}
+
+func TestBootApplyDoesNotReadCallerIdentity(t *testing.T) {
+	ctx := &bootCallerReadContext{Context: t.Context()}
+	invalid := fixtureManifest("vpc", "network")
+	invalid.Resources[0].Name = ""
+
+	_, err := modulecatalog.NewApplier(nil).Apply(ctx, invalid)
+	require.ErrorIs(t, err, modulecatalog.ErrDerive)
+	require.Zero(t, ctx.reads)
+}

@@ -137,7 +137,7 @@ func (h *Handler) WithInsecureAnonymousPeer(insecure bool) *Handler {
 
 // Check — see iamv1.AuthorizeServiceServer.
 func (h *Handler) Check(ctx context.Context, req *iamv1.AuthorizeCheckRequest) (*iamv1.AuthorizeCheckResponse, error) {
-	anonymousSelf := authzguard.IsAnonymousSelfCheck(ctx, req, h.modules)
+	anonymousSelf := authzguard.AnonymousSelfCheckCandidate(ctx, req) && !h.readCallerModule(ctx)
 	if req.GetSubject() == "" && !anonymousSelf {
 		return nil, status.Error(codes.InvalidArgument, "Illegal argument subject: required")
 	}
@@ -153,7 +153,9 @@ func (h *Handler) Check(ctx context.Context, req *iamv1.AuthorizeCheckRequest) (
 	// Inner defense-in-depth: a tenant principal may only Check about itself, a
 	// resource it administers, or as a cluster-admin (caller_authority.go).
 	if !anonymousSelf {
-		if err := h.authorizeCaller(ctx, req.GetSubject(), req.GetResource()); err != nil {
+		caller, named := authzguard.PrincipalSubject(ctx)
+		modulePeer := !named && h.readCallerModule(ctx)
+		if err := h.authorizeCaller(ctx, caller, modulePeer, req.GetSubject(), req.GetResource()); err != nil {
 			return nil, err
 		}
 	}
@@ -208,7 +210,7 @@ func (h *Handler) disclosed(ctx context.Context, req service.CheckRequest, reaso
 	if len(reasons) != 1 || reasons[0] != service.DenyReasonEmailNotVerified {
 		return reasons
 	}
-	if caller, ok := operations.PrincipalFromContextOK(ctx); ok && "user:"+caller.ID == req.Subject {
+	if caller, ok := operations.PrincipalFromContextOK(ctx); ok && caller.Type == "user" && caller.ID != "" && "user:"+caller.ID == req.Subject {
 		return reasons
 	}
 	return h.svc.NeutralDenyReasons(ctx, req)
@@ -238,7 +240,9 @@ func (h *Handler) BatchCheck(ctx context.Context, req *iamv1.BatchAuthorizeCheck
 	// Inner defense-in-depth: gate every item's subject/resource before fanning
 	// out — a single unauthorized item denies the whole batch (caller_authority.go).
 	for _, c := range req.GetChecks() {
-		if err := h.authorizeCaller(ctx, c.GetSubject(), c.GetResource()); err != nil {
+		caller, named := authzguard.PrincipalSubject(ctx)
+		modulePeer := !named && h.readCallerModule(ctx)
+		if err := h.authorizeCaller(ctx, caller, modulePeer, c.GetSubject(), c.GetResource()); err != nil {
 			return nil, err
 		}
 	}
@@ -299,7 +303,9 @@ func (h *Handler) ListSubjects(ctx context.Context, req *iamv1.ListSubjectsReque
 	// Inner defense-in-depth: ListSubjects enumerates WHO can act on a resource,
 	// so a tenant caller must administer that resource or be a cluster-admin
 	// (caller_authority.go) — otherwise it leaks the resource's authz graph.
-	if err := h.authorizeCaller(ctx, "", req.GetResource()); err != nil {
+	caller, named := authzguard.PrincipalSubject(ctx)
+	modulePeer := !named && h.readCallerModule(ctx)
+	if err := h.authorizeCaller(ctx, caller, modulePeer, "", req.GetResource()); err != nil {
 		return nil, err
 	}
 	res, err := h.svc.ListSubjects(ctx, service.ListSubjectsRequest{
@@ -359,7 +365,9 @@ func (h *Handler) ExpandRelations(ctx context.Context, req *iamv1.ExpandRelation
 	// Inner defense-in-depth: ExpandRelations discloses the full userset tree of
 	// a resource, so a tenant caller must administer that resource or be a
 	// cluster-admin (caller_authority.go).
-	if err := h.authorizeCaller(ctx, "", req.GetResource()); err != nil {
+	caller, named := authzguard.PrincipalSubject(ctx)
+	modulePeer := !named && h.readCallerModule(ctx)
+	if err := h.authorizeCaller(ctx, caller, modulePeer, "", req.GetResource()); err != nil {
 		return nil, err
 	}
 	res, err := h.svc.ExpandRelations(ctx, service.ExpandRequest{

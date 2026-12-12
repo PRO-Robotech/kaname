@@ -200,7 +200,7 @@ func grantAuthorityBeyondClusterAdmin(ctx context.Context, repo Repo, relations 
 	}
 
 	// Path 1 — owner of the owning Account.
-	if ownerUserID != "" && authzguard.IsSelf(ctx, ownerUserID) {
+	if ownerUserID != "" && authzguard.IsSelf(ctx, "user", ownerUserID) {
 		return nil
 	}
 
@@ -409,9 +409,9 @@ func (u *CreateAccessBindingUseCase) validateGlobalAllSelector(ctx context.Conte
 // путь, а единственный субъект такой выдачи.
 func callerIsSubjectOf(ctx context.Context, b domain.AccessBinding) bool {
 	for _, s := range b.Subjects {
-		if authzguard.IsSelf(ctx, string(s.ID)) {
+		if authzguard.IsSelf(ctx, string(s.Type), string(s.ID)) {
 			return true
 		}
 	}
-	return authzguard.IsSelf(ctx, string(b.SubjectID))
+	return len(b.Subjects) == 0 && authzguard.IsSelf(ctx, string(b.SubjectType), string(b.SubjectID))
 }

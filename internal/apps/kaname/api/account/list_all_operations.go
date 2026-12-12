@@ -145,7 +145,7 @@ func (u *ListAllOperationsUseCase) requireAccountViewAuthority(ctx context.Conte
 	}
 
 	// Path 1 — owner of the Account.
-	if authzguard.IsSelf(ctx, string(acct.OwnerUserID)) {
+	if authzguard.IsSelf(ctx, "user", string(acct.OwnerUserID)) {
 		return nil
 	}
 

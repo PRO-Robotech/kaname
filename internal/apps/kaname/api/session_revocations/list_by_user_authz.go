@@ -95,7 +95,7 @@ func authorizeListByUser(ctx context.Context, relations authzguard.RelationCheck
 		return userNotFound(userID)
 	}
 	// (2) Self reads self.
-	if authzguard.IsSelf(ctx, userID) {
+	if authzguard.IsSelf(ctx, "user", userID) {
 		return nil
 	}
 	// (5) No model to ask. Checked before the call so an unconfigured deployment

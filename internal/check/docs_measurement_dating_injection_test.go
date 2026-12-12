@@ -341,7 +341,7 @@ type synthRepo struct {
 	middle string // коммит внутри истории HEAD
 	head   string // вершина `main`
 	aside  string // резолвится, предком HEAD НЕ является
-	stray  string // только у buildSynthRepoWithLaneMergedIntoHead: вне истории и ствола, и головы
+	squash string // опубликованный squash-коммит полосы side
 }
 
 // absentRevision — правильной формы хеш, которого нет ни в одном дереве.
@@ -667,63 +667,51 @@ func TestDatingDeclarationSurvivesALineWrap(t *testing.T) {
 		"продолжение затянуло соседний пункт списка — находка цитирует чужую ревизию")
 }
 
-// ВЕРШИНА СУДА — ИСТОРИЯ ОТПРАВЛЯЕМОЙ ГОЛОВЫ ВМЕСТЕ СО СТВОЛОМ (kaname#639)
-//
-// Здесь вливают КОММИТОМ СЛИЯНИЯ, и на каждом уровне каскада: полоса → волна →
-// ветка эпика → ствол. Коммит, предок отправляемой головы, предком ствола
-// становится ровно в момент её вливания и уже не перестаёт им быть: ответ «да»
-// о вхождении монотонен по вливанию. Прежняя редакция судила один ствол и
-// потому отказывала приёмке, датированной головой ветки эпика, — посадка этой
-// ветки сделала бы находку ложной, а до посадки её нечем было снять.
-//
-// Ослаблением до «любая резолвящаяся ревизия» это не становится: коммит, который
-// резолвится, но в историю отправляемой головы НЕ входит, — по-прежнему чужая
-// линия (близнец ниже). Пара отличается РОВНО ОДНИМ фактом: входит ли коммит в
-// историю головы.
+func TestGitAncestry_RejectsPRHashAndAcceptsSquashOnTrunk(t *testing.T) {
+	r := buildSynthRepoWithSquashedLane(t, t.TempDir())
+	ancestry := gitAncestry(t, r.dir, r.root, "main")
 
-// TestGitAncestry_ACommitCarriedByTheHeadIsAncestryBeforeTheTrunkHasIt — ИНЪЕКЦИЯ
-// той ложной находки, ради которой заведена задача: коммит полосы, влитый в
-// голову, но не в ствол.
-func TestGitAncestry_ACommitCarriedByTheHeadIsAncestryBeforeTheTrunkHasIt(t *testing.T) {
-	r := buildSynthRepoWithLaneMergedIntoHead(t, t.TempDir())
-
-	require.Equal(t, ancestryYes, gitAncestry(t, r.dir, r.root, "main")(r.aside),
-		"коммит, который несёт отправляемая голова, объявлен чужой линией: вливание "+
-			"коммитом слияния сделает его предком ствола, и находка окажется ложной")
+	require.Equal(t, ancestryNo, ancestry(r.aside), "SHA рабочей ветки принят за ревизию ствола")
+	require.Equal(t, ancestryYes, ancestry(r.squash), "SHA влитого squash-коммита отвергнут")
 }
 
-// TestGitAncestry_ACommitOutsideTheHeadIsStillAForeignLine — ЗАКОННЫЙ БЛИЗНЕЦ:
-// то же дерево, тот же ствол; различие одно — коммит в историю головы не входит.
-// Прохождение здесь доказывает, что правка выше не ослабила предикат до резолва.
-func TestGitAncestry_ACommitOutsideTheHeadIsStillAForeignLine(t *testing.T) {
-	r := buildSynthRepoWithLaneMergedIntoHead(t, t.TempDir())
+func TestGitAncestry_WithoutTrunkJudgesAvailableHistory(t *testing.T) {
+	r := buildSynthRepoWithSquashedLane(t, t.TempDir())
+	ancestry := gitAncestry(t, r.dir, r.root, "origin/main")
 
-	require.Equal(t, ancestryNo, gitAncestry(t, r.dir, r.root, "main")(r.stray),
-		"коммит вне истории и ствола, и головы признан предком — предикат "+
-			"«резолвится» подменил предикат «входит в историю»")
+	require.Equal(t, ancestryYes, ancestry(r.aside), "без ссылки на ствол доступная история HEAD не проверяется")
+	require.Equal(t, ancestryNo, ancestry(r.squash), "резолв самого коммита подменил проверку истории HEAD")
 }
 
-// TestDatingGate_HeadCarriedRevisionIsCreditedForeignAndUndatedStayFindings —
-// СКВОЗНАЯ проба: от синтетического репозитория до текста находки гейта. Три
-// документа, три положения: ревизия из истории головы — засчитана; ревизия вне
-// её — ЧУЖАЯ ЛИНИЯ; форма без хеша — САМОССЫЛКА.
-func TestDatingGate_HeadCarriedRevisionIsCreditedForeignAndUndatedStayFindings(t *testing.T) {
-	r := buildSynthRepoWithLaneMergedIntoHead(t, t.TempDir())
+func TestGitAncestry_ShallowTrunkDefersUnavailableRevision(t *testing.T) {
+	r := buildSynthRepo(t, t.TempDir())
+	dir := t.TempDir()
+	cmd := gitenv.Command(r.dir, "clone", "--quiet", "--depth=1", "file://"+r.dir, dir)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	ancestry := gitAncestry(t, dir, r.root, "origin/main")
+
+	require.Equal(t, ancestryYes, ancestry(r.head), "доступная вершина ствола отвергнута")
+	require.Equal(t, ancestryUnjudged, ancestry(r.middle), "усечённая история выдала вердикт о недоступном SHA")
+}
+
+func TestDatingGate_TrunkRevisionPassesAndBranchRevisionIsAFind(t *testing.T) {
+	r := buildSynthRepoWithSquashedLane(t, t.TempDir())
 	ancestry := gitAncestry(t, r.dir, r.root, "main")
 	declare := func(hash string) string {
 		return "**Замер на ревизии `" + hash + "`** (единица счёта — вызовы): таких мест **2**.\n"
 	}
 
-	lane, laneCensus := auditMeasurementDating(
-		map[string]string{"acceptance/epic.md": declare(r.aside[:12])}, map[string]string{}, ancestry)
-	require.Empty(t, lane, "приёмка, датированная коммитом из истории головы, дала находку")
-	require.Equal(t, 1, laneCensus.dated)
+	trunk, trunkCensus := auditMeasurementDating(
+		map[string]string{"acceptance/epic.md": declare(r.squash[:12])}, map[string]string{}, ancestry)
+	require.Empty(t, trunk, "приёмка, датированная squash-коммитом в стволе, дала находку")
+	require.Equal(t, 1, trunkCensus.dated)
 
-	stray, strayCensus := auditMeasurementDating(
-		map[string]string{"acceptance/epic.md": declare(r.stray[:12])}, map[string]string{}, ancestry)
-	require.Len(t, stray, 1, "ревизия вне истории головы оставила гейт зелёным")
-	require.Contains(t, stray[0], "ЧУЖАЯ ЛИНИЯ")
-	require.Equal(t, 1, strayCensus.foreign)
+	branch, branchCensus := auditMeasurementDating(
+		map[string]string{"acceptance/epic.md": declare(r.aside[:12])}, map[string]string{}, ancestry)
+	require.Len(t, branch, 1, "SHA рабочей ветки принят за опубликованную ревизию")
+	require.Contains(t, branch[0], "ЧУЖАЯ ЛИНИЯ")
+	require.Equal(t, 1, branchCensus.foreign)
 
 	undated, undatedCensus := auditMeasurementDating(
 		map[string]string{"acceptance/epic.md": synthUndated}, map[string]string{}, ancestry)
@@ -732,14 +720,11 @@ func TestDatingGate_HeadCarriedRevisionIsCreditedForeignAndUndatedStayFindings(t
 	require.Equal(t, 1, undatedCensus.undated)
 }
 
-// buildSynthRepoWithLaneMergedIntoHead — дерево, повторяющее наш порядок работ:
-// ствол `main` стоит на месте, полоса влита в отправляемую голову (`aside`), и
-// рядом лежит коммит, который не влит никуда (`stray`).
-func buildSynthRepoWithLaneMergedIntoHead(t *testing.T, dir string) synthRepo {
+// buildSynthRepoWithSquashedLane оставляет HEAD на полосе side после её squash
+// в main. Оба SHA доступны, исходный коммит полосы входит только в историю HEAD.
+func buildSynthRepoWithSquashedLane(t *testing.T, dir string) synthRepo {
 	t.Helper()
 	r := buildSynthRepo(t, dir)
-	// Окружение — то же, что у близнеца выше: без подписи `git merge` отказывает
-	// кодом 128, и отказ выглядел бы поломкой предиката, а не фикстуры.
 	env := append(gitenv.Env(),
 		"GIT_AUTHOR_NAME=probe", "GIT_AUTHOR_EMAIL=probe@invalid",
 		"GIT_COMMITTER_NAME=probe", "GIT_COMMITTER_EMAIL=probe@invalid")
@@ -753,17 +738,10 @@ func buildSynthRepoWithLaneMergedIntoHead(t *testing.T, dir string) synthRepo {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	// Коммит, не влитый никуда: ответвлён от ствола и в голову не попадает.
-	git("checkout", "--quiet", "-b", "stray", "main")
-	if err := os.WriteFile(filepath.Join(dir, "c.txt"), []byte("x"), 0o600); err != nil {
-		t.Fatalf("проба НЕ ИСПОЛНЯЛАСЬ: %v", err)
-	}
-	git("add", "c.txt")
-	git("commit", "--quiet", "-m", "c.txt:x")
-	r.stray = git("rev-parse", "HEAD")
-	// Отправляемая голова отвязывается от ствола и вбирает полосу: `main`
-	// остаётся там, где был, ровно как ствол остаётся до вливания ветки эпика.
-	git("checkout", "--quiet", "--detach", "main")
-	git("merge", "--quiet", "--no-ff", "-m", "слияние полосы в отправляемую голову", r.aside)
+	git("merge", "--quiet", "--squash", "side")
+	git("commit", "--quiet", "-m", "публикация полосы")
+	r.squash = git("rev-parse", "HEAD")
+	require.NotEqual(t, r.aside, r.squash)
+	git("checkout", "--quiet", "side")
 	return r
 }

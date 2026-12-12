@@ -35,20 +35,21 @@
 # печатается. Запись, дописанная тем же запросом о своём же коммите, видна
 # только в диффе ведомости: механизма против неё нет, держится ревью запроса.
 #
-# СЕРВЕРНОЕ СЛИЯНИЕ ЗАПРОСА (PRO-Robotech/kaname#716). Коммит слияния, который
-# площадка сделала при вливании запроса волны в ветку-номер, несёт первую строку,
-# заданную площадкой: заголовок запроса и « (#M)» (merge_commit_title=PR_TITLE)
-# либо тему, переданную при вливании. Он попадает в диапазон только запроса
-# следующего уровня (эпик → main), а коммиты влитого запроса уже судились его
-# прогоном. Такое слияние узнаётся признаком ПЛОЩАДКИ, а не формой текста:
-#   · у коммита ≥ 2 родителей, первая строка — «#<N> » (иначе судится как прежде);
+# СЕРВЕРНОЕ СЛИЯНИЕ ЗАПРОСА (PRO-Robotech/kaname#716, kaname#1024). Squash волны в
+# ветку-номер создаёт один коммит с заголовком запроса. При проверке запроса
+# эпика заголовок этого коммита может нести номер волны. Коммиты слияний из
+# прежней истории тоже несут заголовок своего запроса. Основание для сверки:
+#   · первая строка — «#<N> »;
+#   · squash: один родитель, коммит на первородительской цепочке ветки-номера,
+#     номер задачи в первой строке отличается от номера ветки;
+#   · историческое слияние: не менее двух родителей и нарушение формы;
 #   · GET repos/$GITHUB_REPOSITORY/commits/<sha>/pulls называет запрос, который
 #     влит (merged_at) и чей merge_commit_sha — этот sha;
 #   · коммит первородительской цепочки головы — слияние В неё: база запроса —
 #     голова;
-#   · « (#M)» в конце первой строки — номер того же запроса.
-# Узнанному снимаются два нарушения формы (форма слияния, номер ветки-номера);
-# атрибуция и подпись — нет. Спрашивается только слияние, которое без признака
+#   · « (#M)» в конце первой строки, если указано, — номер того же запроса.
+# Узнанному снимаются нарушения номера ветки-номера и формы коммита слияния;
+# атрибуция и подпись судятся отдельно. Спрашивается только коммит, который без признака
 # было бы нарушением, — число спрошенного печатается. Нет GITHUB_REPOSITORY или
 # `gh` — сверки нет, слияния судятся по форме, и это печатается; площадка не
 # ответила — так же, с её ответом. Подделать признак коммитом нельзя: его даёт
@@ -236,17 +237,26 @@ if [ -z "${GITHUB_REPOSITORY:-}" ]; then
 elif ! command -v gh > /dev/null 2>&1; then
     sm_why="нет gh"
 fi
-while IFS= read -r m; do
+if ! commits="$(git -c log.showSignature=false log --no-color --format='%H %at %P' "${range[@]}")"; then
+    echo "pr-rule: не прочитан диапазон коммитов запроса" >&2
+    exit 2
+fi
+while read -r m at parents; do
     [ -n "$m" ] || continue
-    [ "$(git show -s --format=%at "$m")" -ge "$BRANCH_RULE_T0" ] || continue
-    msubj="$(git show -s --format=%B "$m")"
-    msubj="${msubj%%$'\n'*}"
-    mn="$(branch_rule_subject_task "$msubj")" || continue
+    [ "$at" -ge "$BRANCH_RULE_T0" ] || continue
     mown=0
     [[ $'\n'"$owned"$'\n' == *$'\n'"$m"$'\n'* ]] && mown=1
-    if branch_rule_merge_form "$msubj" &&
-        ! { branch_rule_is_number "$head" && [ "$mown" = 1 ] && [ "$mn" != "$head" ]; }; then
-        continue
+    merge_commit=0
+    case "$parents" in
+        *' '*) merge_commit=1 ;;
+        '') continue ;;
+        *) [ "$mown" = 1 ] && branch_rule_is_number "$head" || continue ;;
+    esac
+    msubj="$(git -c log.showSignature=false show -s --format=%B "$m")"
+    msubj="${msubj%%$'\n'*}"
+    mn="$(branch_rule_subject_task "$msubj")" || continue
+    if ! { [ "$mown" = 1 ] && branch_rule_is_number "$head" && [ "$mn" != "$head" ]; }; then
+        [ "$merge_commit" = 1 ] && ! branch_rule_merge_form "$msubj" || continue
     fi
     SM_CAND=$((SM_CAND + 1))
     [ -z "$sm_why" ] || continue
@@ -259,7 +269,7 @@ while IFS= read -r m; do
         1) SM_REPORT+=("${m:0:10} — площадка влитого запроса с этим merge_commit_sha не называет") ;;
         *) SM_REPORT+=("${m:0:10} — площадка не ответила: $SM_ERR") ;;
     esac
-done < <(git rev-list --min-parents=2 "${range[@]}")
+done <<< "$commits"
 # shellcheck disable=SC2034  # читает branch_rule_judge_commits (branch-rule.sh)
 BR_SERVER_MERGES="$server"
 
@@ -297,7 +307,7 @@ fi
 if [ "${#LV_REPORT[@]}" -gt 0 ]; then
     printf '     %s\n' "${LV_REPORT[@]}"
 fi
-echo "   серверные слияния запросов (kaname#716): слияний не по форме $SM_CAND, спрошено $SM_ASKED, подтверждено площадкой $SM_OK"
+echo "   серверные слияния запросов (kaname#716, kaname#1024): коммитов для сверки $SM_CAND, спрошено $SM_ASKED, подтверждено площадкой $SM_OK"
 if [ -n "$sm_why" ] && [ "$SM_CAND" -gt 0 ]; then
     echo "     не сверялись $SM_CAND — $sm_why: судятся по форме"
 fi

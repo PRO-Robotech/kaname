@@ -398,28 +398,14 @@ func TestSeedCensusRevision_OutcomeOfEveryAnswer(t *testing.T) {
 		"третья категория 1 · проходов 1")
 }
 
-// TestSeedCensusRevision_HeadCarriedCommitPassesAndAStrayOneIsFound — СКВОЗНАЯ
-// проба: от синтетического репозитория до текста отказа (kaname#639).
-//
-// Дерево повторяет наш порядок работ: ствол `main` стоит на месте, полоса влита
-// в отправляемую голову. Вливание коммитом слияния сделает коммит полосы предком
-// ствола, поэтому он засчитан уже сейчас; коммит, не влитый в голову, — находка.
-// Различие между двумя ревизиями ОДНО: входит ли коммит в историю головы.
-func TestSeedCensusRevision_HeadCarriedCommitPassesAndAStrayOneIsFound(t *testing.T) {
-	r := buildSynthRepoWithLaneMergedIntoHead(t, t.TempDir())
+func TestSeedCensusRevision_RejectsBranchHashAndAcceptsTrunkSquash(t *testing.T) {
+	r := buildSynthRepoWithSquashedLane(t, t.TempDir())
 	ancestry := gitAncestry(t, r.dir, r.root, "main")
 
-	if lane := seedCensusRevisionOutcome(r.aside, "main", ancestry(r.aside)); lane.Fatal != "" {
-		t.Fatalf("коммит, который несёт отправляемая голова, объявлен чужим (%s) — "+
-			"вливание коммитом слияния сделает находку ложной", lane.Fatal)
+	if branch := seedCensusRevisionOutcome(r.aside, "main", ancestry(r.aside)); branch.Fatal == "" {
+		t.Fatalf("SHA рабочей ветки прошёл как опубликованная ревизия (%s)", r.aside)
 	}
-
-	// ЗАКОННЫЙ БЛИЗНЕЦ: тот же репозиторий, тот же ствол, коммит вне истории
-	// головы. Без него проход выше объяснялся бы ослаблением до резолва.
-	stray := seedCensusRevisionOutcome(r.stray, "main", ancestry(r.stray))
-	if stray.Fatal == "" {
-		t.Fatalf("коммит вне истории и ствола, и головы прошёл как своя ревизия (%s)", r.stray)
+	if trunk := seedCensusRevisionOutcome(r.squash, "main", ancestry(r.squash)); trunk.Fatal != "" || trunk.Note != "" {
+		t.Fatalf("опубликованный squash-коммит не принят: %+v", trunk)
 	}
-
-	t.Log("история головы засчитана, коммит вне неё — находка; дерево одно, различие одно")
 }

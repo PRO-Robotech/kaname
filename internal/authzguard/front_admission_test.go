@@ -16,6 +16,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // TestHopAdmits_RefusesWhomTheHopCannotNarrow — край и модуль-владелец пущены;
@@ -62,4 +63,10 @@ func TestHopAdmits_FollowsTheNarrowingDeclaration(t *testing.T) {
 	for _, p := range []moduleidentity.Profile{moduleidentity.ProfileEdge, moduleidentity.ProfileModuleWriter} {
 		require.Falsef(t, NarrowsCallerArgument(internalCheckMethod, p), "Check сужается для профиля %s", p)
 	}
+}
+
+// Эти записи проверяет сквозная проба Check в internal/restfront.
+func TestCallerBoundaryPoCFrontCoverage(t *testing.T) {
+	require.Equal(t, map[string]struct{}{iamv1.InternalIAMService_Check_FullMethodName: {}},
+		hopMethodSet(profileMethodSets()))
 }

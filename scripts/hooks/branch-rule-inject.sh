@@ -529,7 +529,8 @@ pr_cases() {
 # (kaname) (#704)» (тема — заголовок запроса и « (#M)», merge_commit_title=
 # PR_TITLE), 2952ea7f «kaname#712 edgecredential: …» (тема задана при вливании, ссылки
 # на запрос нет), eb79ba81 «Merge 685 into 296» (API /merges). Коммиттер у всех —
-# площадка. Номера — фикстуры: волна 20, задача 41, запросы 77…86.
+# площадка. Squash создаём отдельным `git merge --squash` и коммитом.
+# Номера фикстур: волна 20, задача 41, запросы 77…90.
 #
 # Площадку изображает подставной `gh` в PATH: он отвечает на тот же вызов
 # `gh api repos/<репозиторий>/commits/<sha>/pulls`, что и в конвейере, строками
@@ -548,6 +549,13 @@ server_fixture() {
         env "${LV_SERVER[@]}" GIT_AUTHOR_DATE="@$((t + dt))" GIT_COMMITTER_DATE="@$((t + dt))" \
             "${G[@]}" merge -q --no-ff "$src" "$@"
     }
+    sm_squash() { # $1 — ветка, $2 — смещение времени, дальше — -m …
+        local b="$1" dt="$2"; shift 2
+        "${G[@]}" checkout -q -b "$b" 20
+        "${G[@]}" merge -q --squash 41
+        env "${LV_SERVER[@]}" GIT_AUTHOR_DATE="@$((t + dt))" GIT_COMMITTER_DATE="@$((t + dt))" \
+            "${G[@]}" commit -q --allow-empty "$@"
+    }
     sm_merge 20s  510 41 -m "#41 приёмка client-revoke (#77)"
     sm_merge 20b  520 41 -m "#41 приёмка client-revoke"
     sm_merge 20u  530 41 -m "#41 приёмка client-revoke (#80)"
@@ -558,6 +566,9 @@ server_fixture() {
     sm_merge 20n  580 41 -m "Merge 41 into 20"
     sm_merge 20a2 590 41 -m "#41 приёмка client-revoke (#85)" -m "Co-authored-by: Ivan <ivan@example.invalid>"
     sm_merge 20e  600 41 -m "#41 приёмка client-revoke (#87)"
+    sm_squash 20z  610 -m "#41 приёмка client-revoke (#88)"
+    sm_squash 20zx 620 -m "#41 приёмка client-revoke (#89)"
+    sm_squash 20za 630 -m "#41 приёмка client-revoke (#90)" -m "Co-authored-by: Ivan <ivan@example.invalid>"
     s() { "${G[@]}" rev-parse "$1"; }
     local when=2026-10-11T22:41:56Z
     {
@@ -572,6 +583,9 @@ server_fixture() {
         printf '%s\t86\t%s\t%s\t20\n' "$(s 22)" "$when" "$(s 22)"
         printf '%s\t86\t%s\t%s\t20\n' "$(s 23)" "$when" "$(s 23)"
         printf '%s\tFAIL\n' "$(s 20e)"
+        printf '%s\t88\t%s\t%s\t20\n' "$(s 20z)" "$when" "$(s 20z)"
+        printf '%s\t89\t%s\t%s\t20\n' "$(s 20zx)" "$when" "$(s 20z)"
+        printf '%s\t90\t%s\t%s\t20\n' "$(s 20za)" "$when" "$(s 20za)"
     } > "$SM_MAP"
     mkdir -p "$SM_BIN"
     cat > "$SM_BIN/gh" <<'GH'
@@ -611,8 +625,8 @@ expect_no_text() {
 
 # Каждое утверждение меняет ОДИН факт против законного «20s»: ответ площадки
 # (нет запроса, не влит, другой merge_commit_sha, другая база, другой номер),
-# форму (без «#<N> »), число родителей (обычный коммит), окружение (без
-# GITHUB_REPOSITORY), исход вызова (площадка не ответила).
+# форму (без «#<N> »), окружение (без GITHUB_REPOSITORY), исход вызова
+# (площадка не ответила). У squash те же признаки запроса и один родитель.
 server_cases() {
     local W=(20 origin/main) h
     pr_run_srv "${W[@]}" 20s "#20 волна" "обычное тело"
@@ -654,15 +668,34 @@ server_cases() {
     expect "серверное слияние: площадка не ответила — отказ" refuse "${h:0:10} слияние не по форме" "$rc" "$out"
     expect_text "серверное слияние: неответ назван" "площадка не ответила" "$out"
 
-    # Близнецы «обычный коммит»: один родитель — признака слияния нет, даже если
-    # площадка называет коммит merge_commit_sha влитого запроса.
+    pr_run_srv "${W[@]}" 20z "#20 волна" "обычное тело"
+    expect "squash: площадка подтвердила вливание волны 41 в эпик 20" pass - "$rc" "$out"
+    expect_text "squash: подтверждённый запрос назван" "слияние запроса #88, подтверждено площадкой" "$out"
+    h="$(git -C "$PP" rev-parse 20z)"
+    pr_run "${W[@]}" 20z "#20 волна" "обычное тело"
+    expect "squash: без сверки номер не прощается" refuse "${h:0:10} «#41» на ветке «20»" "$rc" "$out"
+
+    h="$(git -C "$PP" rev-parse 20zx)"
+    pr_run_srv "${W[@]}" 20zx "#20 волна" "обычное тело"
+    expect "squash: merge_commit_sha запроса другой — отказ" refuse "${h:0:10} «#41» на ветке «20»" "$rc" "$out"
+
+    h="$(git -C "$PP" rev-parse 20za)"
+    pr_run_srv "${W[@]}" 20za "#20 волна" "обычное тело"
+    expect "squash: атрибуция не снимается" refuse "${h:0:10} атрибуция в сообщении" "$rc" "$out"
+    expect_no_text "squash: у подтверждённого с атрибуцией форма снята" "${h:0:10} «#41» на ветке «20»" "$out"
+
     h="$(git -C "$PP" rev-parse 22)"
     pr_run_srv 22 origin/20 22 "#22 задача" "обычное тело"
-    expect "обычный коммит без номера задачи — отказ и при ответе площадки" refuse "${h:0:10} первая строка не начинается" "$rc" "$out"
+    expect "обычный коммит без номера задачи — отказ" refuse "${h:0:10} первая строка не начинается" "$rc" "$out"
+    expect_text "обычный коммит без номера: площадку не спрашивали" "спрошено 0" "$out"
     h="$(git -C "$PP" rev-parse 23)"
     pr_run_srv 23 origin/20 23 "#23 задача" "обычное тело"
-    expect "обычный коммит с чужим номером — отказ и при ответе площадки" refuse "${h:0:10} «#24» на ветке «23»" "$rc" "$out"
-    expect_text "обычный коммит: площадку не спрашивали" "спрошено 0" "$out"
+    expect "однородительский коммит: база запроса 20, голова 23 — отказ" refuse "${h:0:10} «#24» на ветке «23»" "$rc" "$out"
+    expect_text "однородительский коммит: сверка с другой базой не подтверждает вливание" "спрошено 1, подтверждено площадкой 0" "$out"
+
+    pr_run_srv 21 origin/20 21 "#21 задача" "обычное тело"
+    expect "обычный коммит с номером своей задачи" pass - "$rc" "$out"
+    expect_text "обычный коммит с номером своей задачи: площадку не спрашивали" "спрошено 0" "$out"
 }
 
 # expect_text <метка> <текст> <вывод> — вывод НАЗЫВАЕТ предмет, а не только краснеет.

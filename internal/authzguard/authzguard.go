@@ -53,10 +53,13 @@ func RequireAuthenticated(ctx context.Context) error {
 	return nil
 }
 
-// IsSelf — true if principal.ID == targetID.
-func IsSelf(ctx context.Context, targetID string) bool {
+// IsSelf сравнивает тип и идентификатор вызывающего с пользователем или сервисным аккаунтом.
+func IsSelf(ctx context.Context, targetType, targetID string) bool {
+	if targetType != "user" && targetType != "service_account" {
+		return false
+	}
 	p := operations.PrincipalFromContext(ctx)
-	return p.ID != "" && targetID != "" && p.ID == targetID
+	return p.Type == targetType && p.ID == targetID && p.ID != "" && p.ID != operations.AnonymousPrincipalID
 }
 
 // PermissionDenied — canonical PermissionDenied gRPC error (Kachō error text).

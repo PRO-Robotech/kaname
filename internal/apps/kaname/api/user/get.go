@@ -63,7 +63,7 @@ func (u *GetUserUseCase) Execute(ctx context.Context, id domain.UserID) (domain.
 		return domain.User{}, shared.MapRepoErr(iamerr.Wrapf(iamerr.ErrNotFound, "User %s not found", id))
 	}
 	// Self always reads itself.
-	if authzguard.IsSelf(ctx, string(got.ID)) {
+	if authzguard.IsSelf(ctx, "user", string(got.ID)) {
 		return got, nil
 	}
 	// Cross-user: v_get on iam_user:<id> OR cluster-admin.
