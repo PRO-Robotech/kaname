@@ -5,6 +5,7 @@ package migrations_test
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -36,34 +37,42 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		var journalHead int64
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT coalesce(max(sequence_no), 0) FROM kaname.resource_journal`).Scan(&journalHead))
 
+		var expectedEvents, oldIDs []string
 		for _, role := range []struct{ name, canonical string }{
 			{domain.SystemAdminRoleName, domain.SystemAdminRoleID},
 			{domain.SystemViewerRoleName, domain.SystemViewerRoleID},
 		} {
 			require.True(t, ids.HasKnownPrefix(role.canonical))
-		}
-		oldIDs := queryStrings(t, db, `SELECT id FROM kaname.roles WHERE name IN ($1, $2)`,
-			domain.SystemAdminRoleName, domain.SystemViewerRoleName)
-		require.Len(t, oldIDs, 2)
-		for _, id := range oldIDs {
-			require.False(t, ids.HasKnownPrefix(id))
+			var oldID string
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM kaname.roles WHERE name = $1`, role.name).Scan(&oldID))
+			require.False(t, ids.HasKnownPrefix(oldID))
+			oldIDs = append(oldIDs, oldID)
+			expectedEvents = append(expectedEvents, role.canonical+":CREATED", role.canonical+":UPDATED", oldID+":DELETED")
 		}
 		roleImages := func() []string {
 			return queryStrings(t, db, `SELECT (to_jsonb(r) - 'id')::text
 				FROM kaname.roles r WHERE r.name IN ($1, $2)`,
 				domain.SystemAdminRoleName, domain.SystemViewerRoleName)
 		}
-		before := roleImages()
+		queues := func() []string {
+			return queryStrings(t, db, `
+				SELECT 'fga:' || to_jsonb(o)::text FROM kaname.fga_outbox o
+				UNION ALL SELECT 'subject:' || to_jsonb(o)::text FROM kaname.subject_change_outbox o
+				UNION ALL SELECT 'audit:' || to_jsonb(o)::text FROM kaname.audit_outbox o`)
+		}
+		rolesBefore, queuesBefore := roleImages(), queues()
 
 		_, err := provider.UpTo(ctx, systemRoleCutoverVersion)
 		require.NoError(t, err)
-		require.Equal(t, before, roleImages())
-		require.ElementsMatch(t, []string{
-			domain.SystemAdminRoleID + ":CREATED", domain.SystemAdminRoleID + ":UPDATED",
-			domain.SystemViewerRoleID + ":CREATED", domain.SystemViewerRoleID + ":UPDATED",
-			oldIDs[0] + ":DELETED", oldIDs[1] + ":DELETED",
-		}, queryStrings(t, db, `SELECT resource_id || ':' || event_type FROM kaname.resource_journal
-			WHERE sequence_no > $1 AND resource_kind = 'iam_role'`, journalHead))
+		require.Equal(t, rolesBefore, roleImages())
+		require.Equal(t, queuesBefore, queues())
+		var actualEvents string
+		require.NoError(t, db.QueryRowContext(ctx, `
+			SELECT string_agg(resource_id || ':' || event_type, ',' ORDER BY sequence_no)
+			FROM kaname.resource_journal WHERE sequence_no > $1 AND resource_kind = 'iam_role'`, journalHead).Scan(&actualEvents))
+		require.Equal(t, expectedEvents, strings.Split(actualEvents, ","))
+		require.Empty(t, queryStrings(t, db, `SELECT id FROM kaname.roles WHERE id IN ($1, $2)
+			UNION ALL SELECT id FROM kaname.access_bindings WHERE role_id IN ($1, $2)`, oldIDs[0], oldIDs[1]))
 		require.ElementsMatch(t, []string{
 			domain.SystemAdminRoleName + ":" + domain.SystemAdminRoleID,
 			domain.SystemViewerRoleName + ":" + domain.SystemViewerRoleID,
