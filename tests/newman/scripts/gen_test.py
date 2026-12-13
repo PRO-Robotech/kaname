@@ -709,6 +709,8 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         ("iam-system-class-subjects", "SC08-CLASS-NOT-GROUP-MEMBER", "sc08-group", "sc08GrpOpId"),
         ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "create-e30-group", "e30GrpOpId"),
         ("iam-access-binding-redesign", "IAM-ACB-RD-REVOKE-SOFT-OK", "revoke-soft", "rdSoftRevokeOpId"),
+        ("iam-access-binding-revocation-reason", "IAM-AB-URG-E1-REVOCATION-REASON-VISIBLE-OK",
+         "urge1-revoke", "urgE1RevokeOpId"),
         ("iam-membership-read", "IAM-ID2-INVITED-PENDING-OK", "invite-fresh-person", "mbrInvOp"),
     ]
     for collection, case_id, name, op_var in observed:
