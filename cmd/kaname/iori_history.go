@@ -31,12 +31,12 @@ func openIORIHistoryAuthority(cfg config.IORIHistoryConfig) (kanamepg.IORIHistor
 	}
 	block, rest := pem.Decode(verifyPEM)
 	if block == nil || block.Type != "PUBLIC KEY" || len(bytes.TrimSpace(rest)) != 0 {
-		return nil, errors.New("Iori history signing key must be one PEM public key")
+		return nil, errors.New("the Iori history signing key must be one PEM public key")
 	}
 	key, err := x509.ParsePKIXPublicKey(block.Bytes)
 	signingKey, ok := key.(ed25519.PublicKey)
 	if err != nil || !ok {
-		return nil, errors.New("Iori history signing key must use Ed25519")
+		return nil, errors.New("the Iori history signing key must use Ed25519")
 	}
 	rootPEM, err := os.ReadFile(cfg.CAFile)
 	roots := x509.NewCertPool()

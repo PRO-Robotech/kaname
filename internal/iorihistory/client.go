@@ -32,7 +32,7 @@ const (
 )
 
 var (
-	ErrUnavailable = errors.New("Iori registration history has no current installation admission")
+	ErrUnavailable = errors.New("no current installation admission for Iori registration history")
 	installationID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 	timeline       = regexp.MustCompile(`^[0-9A-F]{8}$`)
 	checkpoint     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
