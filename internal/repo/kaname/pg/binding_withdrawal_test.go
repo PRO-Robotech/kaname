@@ -4,8 +4,11 @@
 package pg
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"testing"
 	"testing/synctest"
 
@@ -20,7 +23,13 @@ import (
 )
 
 func TestBindingWithdrawalSerializationExhaustion(t *testing.T) {
-	conflict := &pgconn.PgError{Code: "40001", Message: "full policy population changed"}
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	phases := [authorityEntryAttempts]string{"hold-policy", "recheck-binding-epoch", "commit-withdrawal"}
+	conflict := &pgconn.PgError{Code: "40001", Message: "private SQL text", Detail: "private binding ID"}
 	for _, tc := range []struct {
 		name      string
 		kind      kaname.BindingWithdrawalKind
@@ -34,11 +43,18 @@ func TestBindingWithdrawalSerializationExhaustion(t *testing.T) {
 		{"wrapped", kaname.BindingWithdrawalRevoke, fmt.Errorf("mapped: %w", conflict), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
 			synctest.Test(t, func(t *testing.T) {
 				attempts := 0
 				last := &pgconn.PgError{Code: "40001", Message: "last population conflict"}
 				failures := []error{conflict, tc.middle, last}
-				_, err := runBindingWithdrawalAttempts(t.Context(), tc.kind, func() (domain.AccessBinding, error) {
+				_, err := runBindingWithdrawalAttempts(t.Context(), tc.kind, func(observed *bindingWithdrawalConflict) (domain.AccessBinding, error) {
+					if tc.kind == kaname.BindingWithdrawalExpiry {
+						require.Nil(t, observed)
+					} else {
+						require.NotNil(t, observed)
+					}
+					observed.setPhase(phases[attempts])
 					attempts++
 					return domain.AccessBinding{}, failures[attempts-1]
 				})
@@ -56,6 +72,22 @@ func TestBindingWithdrawalSerializationExhaustion(t *testing.T) {
 					require.Contains(t, mapped.Message(), "binding withdrawal retry exhausted")
 				}
 			})
+			if !tc.canonical {
+				require.Empty(t, logs.String())
+				return
+			}
+			require.NotContains(t, logs.String(), "private")
+			var record struct {
+				Message   string                                            `json:"msg"`
+				Conflicts [authorityEntryAttempts]bindingWithdrawalConflict `json:"serialization_conflicts"`
+			}
+			require.NoError(t, json.Unmarshal(logs.Bytes(), &record))
+			require.Equal(t, "binding "+tc.name+" serialization retry budget exhausted", record.Message)
+			require.Equal(t, [authorityEntryAttempts]bindingWithdrawalConflict{
+				{Phase: phases[0], SQLState: "40001"},
+				{Phase: phases[1], SQLState: "40001"},
+				{Phase: phases[2], SQLState: "40001"},
+			}, record.Conflicts)
 		})
 	}
 }
@@ -63,7 +95,7 @@ func TestBindingWithdrawalSerializationExhaustion(t *testing.T) {
 func TestBindingWithdrawalStopsAfterCleanupFailure(t *testing.T) {
 	failed := preparedEntryFailure(&pgconn.PgError{Code: "40001"}, errors.New("rollback failed"))
 	attempts := 0
-	_, err := runBindingWithdrawalAttempts(t.Context(), kaname.BindingWithdrawalRevoke, func() (domain.AccessBinding, error) {
+	_, err := runBindingWithdrawalAttempts(t.Context(), kaname.BindingWithdrawalRevoke, func(*bindingWithdrawalConflict) (domain.AccessBinding, error) {
 		attempts++
 		return domain.AccessBinding{}, failed
 	})

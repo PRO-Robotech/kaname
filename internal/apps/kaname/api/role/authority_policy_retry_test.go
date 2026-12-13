@@ -22,12 +22,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-type createRoleConflictFactory struct {
+type roleConflictFactory struct {
 	kaname.RoleAuthorityWriterFactory
 	fail func(context.Context, kaname.RoleMutationRequest, domain.Subject) error
 }
 
-func (f createRoleConflictFactory) RoleMutationWriter(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) (kaname.SemanticAuthorityWriter, error) {
+func (f roleConflictFactory) RoleMutationWriter(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) (kaname.SemanticAuthorityWriter, error) {
 	return nil, f.fail(ctx, request, actor)
 }
 
@@ -46,7 +46,7 @@ func TestRoleMutationAttemptsLogClosedCreateConflict(t *testing.T) {
 	const actorID = "sva00000000000000001"
 	const roleID = "rol00000000000000001"
 	ctx := operations.WithPrincipal(t.Context(), operations.Principal{Type: "service_account", ID: actorID})
-	factory := createRoleConflictFactory{fail: func(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) error {
+	factory := roleConflictFactory{fail: func(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) error {
 		require.True(t, request.Create && request.Rules)
 		require.Equal(t, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: actorID}, actor)
 		conflict := kaname.RoleMutationConflictFromContext(ctx)
@@ -80,6 +80,56 @@ func TestRoleMutationAttemptsLogClosedCreateConflict(t *testing.T) {
 	require.Equal(t, want, record.Conflicts)
 }
 
+func TestRoleUpdateRetryExhaustionLogsClosedPhases(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	const actorID = "sva00000000000000001"
+	const roleID = "rol00000000000000001"
+	ctx := operations.WithPrincipal(t.Context(), operations.Principal{Type: "service_account", ID: actorID})
+	phases := [3]string{"hold-policy", "recheck-binding-epoch", "commit-role"}
+	calls := 0
+	factory := roleConflictFactory{fail: func(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) error {
+		require.True(t, request.Update)
+		require.False(t, request.Create || request.Rules)
+		require.Equal(t, []string{"description"}, request.UpdateMask)
+		require.Equal(t, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: actorID}, actor)
+		conflict := kaname.RoleMutationConflictFromContext(ctx)
+		require.NotNil(t, conflict)
+		*conflict = kaname.RoleMutationConflict{Phase: phases[calls], Source: "private source"}
+		calls++
+		return &pgconn.PgError{Code: "40001", Message: "private SQL text", Detail: "private detail"}
+	}}
+	selection := rolePolicySelection{configured: true, factory: factory}
+	_, err := selection.runUpdate(ctx, nil, domain.Role{ID: roleID}, false, []string{"description"}, "private-version", nil,
+		func(context.Context, Writer) (domain.Role, error) {
+			t.Fatal("an exhausted writer must not run the mutation")
+			return domain.Role{}, nil
+		})
+	require.Equal(t, len(phases), calls)
+	require.Equal(t, codes.Aborted, status.Code(err))
+	require.Equal(t, iamerr.SerializationConflictSyncText, status.Convert(err).Message())
+	require.NotContains(t, logs.String(), "private")
+	require.NotContains(t, logs.String(), actorID)
+	require.NotContains(t, logs.String(), roleID)
+
+	var record struct {
+		Message      string                         `json:"msg"`
+		RetryClasses [3]string                      `json:"retry_classes"`
+		Conflicts    [3]kaname.RoleMutationConflict `json:"serialization_conflicts"`
+	}
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &record))
+	require.Equal(t, "role update retry budget exhausted", record.Message)
+	require.Equal(t, [3]string{"40001", "40001", "40001"}, record.RetryClasses)
+	require.Equal(t, [3]kaname.RoleMutationConflict{
+		{Phase: phases[0]},
+		{Phase: phases[1]},
+		{Phase: phases[2]},
+	}, record.Conflicts)
+}
+
 // Повтор включает ошибки, пришедшие уже из тела/Commit; mapped repo conflict
 // теряет PgError, поэтому одного errors.As на драйвер было бы недостаточно.
 func TestRoleMutationAttemptsRestartAfterReturnedWriterConflict(t *testing.T) {
@@ -89,7 +139,7 @@ func TestRoleMutationAttemptsRestartAfterReturnedWriterConflict(t *testing.T) {
 	} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			calls := 0
-			got, err := roleMutationAttempts(context.Background(), func() (domain.Role, error) {
+			got, err := roleMutationAttempts(context.Background(), false, func() (domain.Role, error) {
 				calls++
 				if calls == 1 {
 					return domain.Role{}, fmt.Errorf("body or commit: %w", failure)
@@ -117,7 +167,7 @@ func TestRoleMutationAttemptsBoundedAndPreservesTerminalFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			_, err := roleMutationAttempts(context.Background(), func() (domain.Role, error) { calls++; return domain.Role{}, tc.failure })
+			_, err := roleMutationAttempts(context.Background(), false, func() (domain.Role, error) { calls++; return domain.Role{}, tc.failure })
 			require.Equal(t, tc.calls, calls)
 			if tc.name == "exhausted" {
 				require.ErrorIs(t, err, iamerr.ErrAborted)
@@ -130,7 +180,7 @@ func TestRoleMutationAttemptsBoundedAndPreservesTerminalFailure(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
-	_, err := roleMutationAttempts(ctx, func() (domain.Role, error) { calls++; cancel(); return domain.Role{}, &pgconn.PgError{Code: "40001"} })
+	_, err := roleMutationAttempts(ctx, false, func() (domain.Role, error) { calls++; cancel(); return domain.Role{}, &pgconn.PgError{Code: "40001"} })
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, calls)
 }
