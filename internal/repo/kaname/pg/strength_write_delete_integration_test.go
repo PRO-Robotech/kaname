@@ -450,16 +450,11 @@ func TestStrengthWriteDelete_Report(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	prov := scalegrid.TakeProvenance(strengthWDRunCommand, nil)
-	prov.GridText = wdGridText()
-	// Отпечаток берётся СВОЙ: предмет этого замера — материализатор, а не запрос
-	// вердикта. Отпечаток читающего прибора краснел бы здесь на чужой правке и
-	// молчал бы на своей.
-	if root, rerr := scalegrid.AbsPathOf(""); rerr == nil {
-		if fp, ferr := scalegrid.ComputeWriteDeleteFingerprint(strings.TrimSuffix(root, "/")); ferr == nil {
-			prov.Fingerprint = fp
-		}
+	prov := scalegrid.TakeProvenanceOf(strengthWDRunCommand, nil, scalegrid.ComputeWriteDeleteFingerprint)
+	if err := prov.Ready(); err != nil {
+		t.Fatalf("провенанс замера записи и удаления: %v", err)
 	}
+	prov.GridText = wdGridText()
 
 	started := time.Now()
 	var results []wdResult

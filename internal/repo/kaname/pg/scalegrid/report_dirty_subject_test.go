@@ -55,6 +55,7 @@ func dirtyBase(t *testing.T) Provenance {
 	return Provenance{
 		treeRoot: root, TreeRev: "abc123", When: time.Now(), CPUCores: 1,
 		RunCommand: "make scale-grid-full", GridText: "  ось N: 100\n",
+		Fingerprint: Fingerprint{Composition: "C1", Content: "C2"},
 	}
 }
 

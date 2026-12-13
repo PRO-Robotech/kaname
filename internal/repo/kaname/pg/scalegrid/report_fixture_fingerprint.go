@@ -3,10 +3,7 @@
 
 package scalegrid
 
-import (
-	"fmt"
-	"path"
-)
+import "path"
 
 // Два читающих отчёта используют общий файл orchestration и общие измерители:
 // даже fullgrid вызывает sumLoops из strength. Список явно замыкает эти пути,
@@ -86,21 +83,11 @@ func ComputeStrengthGridFingerprint(root string) (Fingerprint, error) {
 
 // Ошибка определения происхождения не превращается в отчёт без отпечатка.
 func TakeFullGridProvenance(runCommand string, grid [][]Point) (Provenance, error) {
-	p := TakeProvenance(runCommand, grid)
-	if p.treeRoot == "" {
-		return p, fmt.Errorf("scalegrid: корень происхождения полной сетки не установлен")
-	}
-	fp, err := ComputeFullGridFingerprint(p.treeRoot)
-	p.Fingerprint = fp
-	return p, err
+	p := TakeProvenanceOf(runCommand, grid, ComputeFullGridFingerprint)
+	return p, p.Ready()
 }
 
 func TakeStrengthGridProvenance(runCommand string) (Provenance, error) {
-	p := TakeProvenance(runCommand, nil)
-	if p.treeRoot == "" {
-		return p, fmt.Errorf("scalegrid: корень происхождения прочности не установлен")
-	}
-	fp, err := ComputeStrengthGridFingerprint(p.treeRoot)
-	p.Fingerprint = fp
-	return p, err
+	p := TakeProvenanceOf(runCommand, nil, ComputeStrengthGridFingerprint)
+	return p, p.Ready()
 }
