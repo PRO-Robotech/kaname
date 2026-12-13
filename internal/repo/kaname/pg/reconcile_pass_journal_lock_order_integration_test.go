@@ -15,7 +15,7 @@ import (
 )
 
 // Два полных прохода одного субъекта пересекаются на двух объектах.
-// Допуск #1034 ставит второй проход в очередь до захвата строк факта (#617).
+// Допуск kaname#1034 ставит второй проход в очередь до захвата строк факта (kaname#617).
 func TestReconcilePassesOfOneSubjectWaitForAdmissionAndCommit(t *testing.T) {
 	skipShort(t)
 	for _, tc := range []struct {
