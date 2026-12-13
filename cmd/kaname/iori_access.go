@@ -12,7 +12,6 @@ import (
 	internaliamapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
-	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/observability/metrics"
@@ -28,7 +27,6 @@ type ioriCheckAuthorizer struct {
 	gate          *authzguard.IORIReadGate
 	next          internaliamapp.Authorizer
 	registrations *kanamepg.Repository
-	plans         *authzmodel.Plans
 	metrics       *metrics.Registry
 }
 
@@ -65,14 +63,11 @@ func (a ioriCheckAuthorizer) CheckRelation(ctx context.Context, req service.Chec
 func (a ioriCheckAuthorizer) checkOnSnapshot(ctx context.Context, req service.CheckRelationRequest,
 	tx pgx.Tx, decisionAt time.Time,
 ) (*service.CheckResult, error) {
-	plans := a.plans
-	if snapshot, ok := authzsnapshot.FromContext(ctx); ok {
-		plans = snapshot.Plans
-	}
-	if tx == nil || plans == nil || decisionAt.IsZero() {
+	snapshot, pinned := authzsnapshot.FromContext(ctx)
+	if tx == nil || !pinned || decisionAt.IsZero() {
 		return nil, iamerr.ErrUnavailable
 	}
-	verdict := authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, plans, decisionAt), personmarks.NewTransaction(tx))
+	verdict := authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, snapshot.Plans, decisionAt), personmarks.NewTransaction(tx))
 	var checker internaliamapp.Authorizer = service.NewAuthorizeService(service.AuthorizeServiceConfig{
 		Relations: verdict, ClusterAdminChecker: verdict, Now: func() time.Time { return decisionAt },
 	})

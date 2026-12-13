@@ -8,14 +8,18 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
-	"slices"
 	"testing"
+	"time"
 
 	"github.com/PRO-Robotech/corelib/ids"
-	"gopkg.in/yaml.v3"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
+	"github.com/PRO-Robotech/kaname/internal/manifest"
+	"github.com/PRO-Robotech/kaname/internal/modelrender"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
 )
@@ -150,7 +154,7 @@ func (s *ioriScopeStub) ReadIORIObjectScope(_ context.Context, kind, object stri
 
 func TestIORIScopeChecksExactClassProjectAndAccount(t *testing.T) {
 	w := newIORIReaders(t)
-	check := w.ca.PeerContext(t, ioriCheckSAN)
+	check := pinIORIPublication(t, w.ca.PeerContext(t, ioriCheckSAN), ioriPublication(t, 2))
 	reg := w.ca.PeerContext(t, ioriRegistrationSAN)
 	otherProject, otherAcct := ids.NewID("prj"), ids.NewID("acc")
 	unavailable := errors.New("scope read failed")
@@ -179,6 +183,7 @@ func TestIORIScopeChecksExactClassProjectAndAccount(t *testing.T) {
 		{name: "malformed resource ID", subject: "user:usr_example", kind: "iori_config", object: "icf-example", relation: "v_useconfig"},
 		{name: "Secret permission on Config", subject: "user:usr_example", kind: "iori_config", object: "icf-00000000000000001", relation: "v_usesecret"},
 		{name: "Iori permission on Project", subject: "user:usr_example", kind: "project", object: w.project, relation: "v_useconfig"},
+		{name: "other native Project verb is outside reader scope", subject: "user:usr_example", kind: "project", object: w.project, relation: "v_update"},
 		{name: "generic Check cannot cross to Account", subject: "user:usr_example", kind: "account", object: w.acct, relation: "admin"},
 		{name: "group subject", subject: "group:grp_example#member", kind: "project", object: w.project, relation: "viewer"},
 		{name: "controller permission requires service account", subject: "user:usr_example", kind: "iori_environment", object: "ien-00000000000000001", relation: "v_readcontrollertarget"},
@@ -215,7 +220,7 @@ func TestIORIScopeChecksExactClassProjectAndAccount(t *testing.T) {
 
 func TestIORIRequestScopeDoesNotReplaceSharedScope(t *testing.T) {
 	w := newIORIReaders(t)
-	ctx := w.ca.PeerContext(t, ioriCheckSAN)
+	ctx := pinIORIPublication(t, w.ca.PeerContext(t, ioriCheckSAN), ioriPublication(t, 2))
 	shared := &ioriScopeStub{project: w.project, account: w.acct, active: true}
 	closed := &ioriScopeStub{project: w.project, account: w.acct}
 	gate := NewIORIReadGate(w.roster, w.grants, shared)
@@ -249,46 +254,98 @@ func TestIORIProjectGrantsAreExplicitPerReader(t *testing.T) {
 	}
 }
 
-func TestIORIRelationCeilingMatchesCatalogRevision2(t *testing.T) {
-	// Exact deploy/kaname/iori.iam.yaml from Iori f9965f48f6827acffcbe2551320c072d7cb5965d.
-	model, err := os.ReadFile("testdata/iori-revision-2.iam.yaml")
+func TestIORICheckUsesOnlyPinnedPublishedVerbsAndSubjectTypes(t *testing.T) {
+	w := newIORIReaders(t)
+	peer := w.ca.PeerContext(t, ioriCheckSAN)
+	previous := ioriPublication(t, 2)
+	current := ioriPublication(t, 3)
+	const subject, environment, relation = "user:usr_example", "iori_environment:ien-00000000000000001", "v_readingresslogs"
+	for _, tc := range []struct {
+		name        string
+		publication *authzsnapshot.Snapshot
+		subject     string
+		object      string
+		relation    string
+		allowed     bool
+		wantErr     error
+	}{
+		{name: "missing pin", subject: subject, object: environment, relation: relation, wantErr: authzsnapshot.ErrUnconfirmed},
+		{name: "verb absent from older publication", publication: &previous, subject: subject, object: environment, relation: relation},
+		{name: "published verb accepts a user", publication: &current, subject: subject, object: environment, relation: relation, allowed: true},
+		{name: "published verb excludes service accounts", publication: &current, subject: "service_account:sva_example", object: environment, relation: relation},
+		{name: "same verb on another resource", publication: &current, subject: subject, object: "iori_application:iap-00000000000000001", relation: relation},
+		{name: "a model relation alone cannot expose a tier", publication: &current, subject: subject, object: environment, relation: "parent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := peer
+			if tc.publication != nil {
+				ctx = pinIORIPublication(t, ctx, *tc.publication)
+			}
+			scope := &ioriScopeStub{project: w.project, account: w.acct, active: true}
+			gate := NewIORIReadGate(w.roster, w.grants, scope)
+			matched, allowed, err := gate.Check(ctx, tc.subject, tc.object, tc.relation)
+			if !matched || allowed != tc.allowed || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("matched=%v allowed=%v err=%v; want matched=true allowed=%v err=%v", matched, allowed, err, tc.allowed, tc.wantErr)
+			}
+			if (scope.calls == 1) != tc.allowed {
+				t.Fatalf("unexpected scope lookup count %d", scope.calls)
+			}
+		})
+	}
+	if ioriCheckRelation(&current, "another-module", "iori_environment", relation, "user") {
+		t.Fatal("another module may ask about Iori's published verb")
+	}
+}
+
+func ioriPublication(t *testing.T, revision int64) authzsnapshot.Snapshot {
+	t.Helper()
+	// Exact Iori manifests from f9965f48 (revision 2) and 5e041158 (revision 3).
+	digests := map[int64]string{
+		2: "8706ecc59baf26fbecb055e14f1ad9b841d5b47a39c68919d129f77560bc687e",
+		3: "9bd362eb15d8adaf0042b5b2f83aa095b5ac82255a41b176cc57a2aa2d4f915b",
+	}
+	model, err := os.ReadFile(fmt.Sprintf("testdata/iori-revision-%d.iam.yaml", revision))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if digest := fmt.Sprintf("%x", sha256.Sum256(model)); digest != "8706ecc59baf26fbecb055e14f1ad9b841d5b47a39c68919d129f77560bc687e" {
-		t.Fatalf("unexpected Iori revision 2 catalog SHA-256 %s", digest)
+	digest := fmt.Sprintf("%x", sha256.Sum256(model))
+	if digest != digests[revision] {
+		t.Fatalf("unexpected Iori revision %d catalog SHA-256 %s", revision, digest)
 	}
-	var manifest struct {
-		Resources []struct {
-			ObjectType string `yaml:"objectType"`
-			Verbs      []struct {
-				Class    string   `yaml:"class"`
-				Subjects []string `yaml:"subjects"`
-			} `yaml:"verbs"`
-		} `yaml:"resources"`
-	}
-	if err := yaml.Unmarshal(model, &manifest); err != nil {
+	document, err := manifest.Load(model)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ioriRelations) != len(manifest.Resources)+1 || !maps.Equal(ioriRelations["project"], map[string]bool{
-		"viewer": true, "editor": true, "admin": true, "v_get": true,
-	}) {
-		t.Fatal("decision reader scopes differ from the Iori classes and four Project relations")
+	rows, err := modulecatalog.RowsOf(document)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, resource := range manifest.Resources {
-		expected := make(map[string]bool, len(resource.Verbs))
-		for _, verb := range resource.Verbs {
-			relation := "v_" + verb.Class
-			expected[relation] = true
-			if len(verb.Subjects) > 0 && ioriSubject("user:usr_example", relation) != slices.Contains(verb.Subjects, "user") {
-				t.Errorf("user restriction differs for %s on %s", relation, resource.ObjectType)
-			}
-			if !ioriSubject("service_account:sva_example", relation) {
-				t.Errorf("service account refused for %s on %s", relation, resource.ObjectType)
-			}
-		}
-		if !maps.Equal(ioriRelations[resource.ObjectType], expected) {
-			t.Errorf("relations for %s differ: got %v, want %v", resource.ObjectType, ioriRelations[resource.ObjectType], expected)
-		}
+	facts, err := catalog.NewFacts(catalog.Halves{Live: catalog.Rows{
+		Modules: []string{rows.Module}, Resources: rows.Resources, Verbs: rows.Verbs,
+	}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	dsl := authzmodel.DSL
+	for _, resource := range document.Resources {
+		block, err := modelrender.Render(resource)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dsl += "\n\n" + string(block)
+	}
+	plans, err := authzmodel.New(dsl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return authzsnapshot.Snapshot{Revision: revision, Digest: digest, ConfirmedAt: time.Now(), Facts: facts, Plans: plans}
+}
+
+func pinIORIPublication(t *testing.T, ctx context.Context, snapshot authzsnapshot.Snapshot) context.Context {
+	t.Helper()
+	pinned, err := authzsnapshot.WithContext(ctx, &snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pinned
 }

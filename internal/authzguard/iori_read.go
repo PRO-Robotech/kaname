@@ -11,6 +11,9 @@ import (
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
 
+	"github.com/PRO-Robotech/kaname/internal/authzmap"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname"
 )
@@ -52,11 +55,20 @@ func (g *IORIReadGate) Check(ctx context.Context, subject, object, relation stri
 	if err := ctx.Err(); err != nil {
 		return true, false, err
 	}
-	if reader.Profile != moduleidentity.ProfileIORICheck || !ioriSubject(subject, relation) {
+	kind, id, named := strings.Cut(subject, ":")
+	if reader.Profile != moduleidentity.ProfileIORICheck || !named || !ioriIdentifier.MatchString(id) ||
+		(kind != string(domain.SubjectTypeUser) && kind != string(domain.SubjectTypeServiceAccount)) {
 		return true, false, nil
 	}
 	target, valid := kaname.ParseRegistrationTarget(object)
-	if !valid || !ioriRelations[target.Type][relation] {
+	if !valid || target.Type == "account" {
+		return true, false, nil
+	}
+	snapshot, pinned := authzsnapshot.FromContext(ctx)
+	if !pinned {
+		return true, false, authzsnapshot.ErrUnconfirmed
+	}
+	if !ioriCheckRelation(snapshot, reader.CatalogModule, target.Type, relation, kind) {
 		return true, false, nil
 	}
 	if target.Type == "project" {
@@ -85,41 +97,17 @@ var errIORIScopeUnavailable = errors.New("iori object scope reader unavailable")
 
 var ioriIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$`)
 
-func ioriSubject(subject, relation string) bool {
-	kind, id, ok := strings.Cut(subject, ":")
-	if !ok || !ioriIdentifier.MatchString(id) {
-		return false
+func ioriCheckRelation(snapshot *authzsnapshot.Snapshot, module, objectType, relation, kind string) bool {
+	// The reader may also ask about these native relations on its enrolled Project.
+	if objectType == "project" {
+		switch relation {
+		case "viewer", "editor", "admin", "v_get":
+			return snapshot.Plans.Declares(objectType, relation)
+		default:
+			return false
+		}
 	}
-	switch relation {
-	case "v_readcontrollertarget", "v_reportassignmentbarrier", "v_reportstatus":
-		return kind == "service_account"
-	default:
-		return kind == "user" || kind == "service_account"
-	}
-}
-
-// This is the reader's ceiling. Every allowed question still goes to the IAM
-// resolver. The four Iori relation sets follow deploy/kaname/iori.iam.yaml.
-var ioriRelations = map[string]map[string]bool{
-	"project": {
-		"viewer": true, "editor": true, "admin": true, "v_get": true,
-	},
-	"iori_application": {
-		"v_confirmapplicationregistration": true, "v_confirmenvironmentregistration": true,
-		"v_listenvironments": true, "v_readapplication": true, "v_readdraft": true,
-		"v_reserveenvironment": true, "v_supportdraft": true,
-	},
-	"iori_environment": {
-		"v_assigncontroller": true, "v_closevaultintent": true, "v_createconfig": true, "v_createsecret": true,
-		"v_listconfigs": true, "v_listsecrets": true, "v_readassignment": true, "v_readaudit": true,
-		"v_readcontrollertarget": true, "v_readenvironment": true, "v_readrevisionstatus": true,
-		"v_readspechistory": true, "v_reportassignmentbarrier": true, "v_reportstatus": true, "v_requestdatabase": true,
-		"v_writespec": true,
-	},
-	"iori_secret": {
-		"v_deletesecret": true, "v_readsecret": true, "v_readsecretvalue": true, "v_updatesecret": true, "v_usesecret": true,
-	},
-	"iori_config": {
-		"v_deleteconfig": true, "v_readconfig": true, "v_readconfigvalues": true, "v_updateconfig": true, "v_useconfig": true,
-	},
+	verb, perObject := strings.CutPrefix(relation, authzmap.VerbRelationPrefix)
+	return perObject && snapshot.Facts.HasModuleObjectVerb(module, objectType, verb) &&
+		snapshot.Plans.EffectDirectAccepts(objectType, relation, kind, "", "")
 }
