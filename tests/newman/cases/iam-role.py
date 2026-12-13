@@ -2248,7 +2248,7 @@ CASES.append(Case(
 
 CASES.append(Case(
     id="IAM-ROL-GET-SRCI04-OLD-ID-REFUSED",
-    title="SRCI-04: прежние id системных ролей не адресуют ничего — Get admin 404, Get viewer 400, выдача на прежний id admin 400 FAILED_PRECONDITION без операции",
+    title="SRCI-04. Прежние id системных ролей недоступны. Get admin возвращает 404, Get viewer возвращает 400, выдача на прежний id admin в FULL возвращает 403 без операции",
     classes=["NEG", "VAL"],
     priority="P0",
     steps=[
@@ -2270,15 +2270,18 @@ CASES.append(Case(
                 *assert_refusal_message("invalid role id '{{systemViewerRolePrevId}}'"),
             ],
         ),
+        # В подписанном FULL проверка права читает роль до структурных ворот.
+        # По kaname#1034 отсутствие источника выдачи даёт общий отказ в доступе.
+        # Ответ 400 из исходной SRCI-04 сохраняется для неподписанного Go-харнесса.
         Step(
             name="srci04-grant-old-admin", method="POST", path="/iam/v1/accessBindings",
             auth="jwtBootstrap", pre_script=_srci_prev_ids_guard(),
             body=_srci_cluster_body("{{systemAdminRolePrevId}}"),
             test_script=[
-                *assert_status(400),
-                *assert_grpc_code(9, "FAILED_PRECONDITION"),
-                *assert_refusal_message("Role {{systemAdminRolePrevId}} not found"),
-                "pm.test('Operation не создана', () => { const j = pm.response.json(); pm.expect(j.done, JSON.stringify(j)).to.not.exist; });",
+                *assert_status(403),
+                *assert_grpc_code(7, "PERMISSION_DENIED"),
+                *assert_refusal_message("permission denied"),
+                "pm.test('Operation не возвращена', () => { const j = pm.response.json(); pm.expect(j.id, JSON.stringify(j)).to.not.exist; pm.expect(j.done, JSON.stringify(j)).to.not.exist; });",
                 # Выдача всё же принята (красное этого шага): её операция и выдача
                 # запоминаются, чтобы кейс убрал за собой и не оставил соседнему
                 # кейсу занятую пару «субъект, роль, кластер».

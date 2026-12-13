@@ -10422,7 +10422,7 @@
       ]
     },
     {
-      "name": "IAM-ROL-GET-SRCI04-OLD-ID-REFUSED — SRCI-04: прежние id системных ролей не адресуют ничего — Get admin 404, Get viewer 400, выдача на прежний id admin 400 FAILED_PRECONDITION без операции",
+      "name": "IAM-ROL-GET-SRCI04-OLD-ID-REFUSED — SRCI-04. Прежние id системных ролей недоступны. Get admin возвращает 404, Get viewer возвращает 400, выдача на прежний id admin в FULL возвращает 403 без операции",
       "description": "class:NEG | class:VAL | priority:P0",
       "item": [
         {
@@ -10710,16 +10710,16 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('status 400', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(400));",
-                  "pm.test('grpc code 9 (FAILED_PRECONDITION)', () => {",
+                  "pm.test('status 403', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(403));",
+                  "pm.test('grpc code 7 (PERMISSION_DENIED)', () => {",
                   "  let j; try { j = pm.response.json(); } catch (e) { j = {}; }",
-                  "  pm.expect(j.code, JSON.stringify(j)).to.eql(9);",
+                  "  pm.expect(j.code, JSON.stringify(j)).to.eql(7);",
                   "});",
                   "pm.test('refusal text is the owner\\'s verbatim tone', () => {",
                   "  let j; try { j = pm.response.json(); } catch (e) { j = {}; }",
-                  "  pm.expect(j.message, JSON.stringify(j)).to.eql('Role ' + pm.environment.get('systemAdminRolePrevId') + ' not found');",
+                  "  pm.expect(j.message, JSON.stringify(j)).to.eql('permission denied');",
                   "});",
-                  "pm.test('Operation не создана', () => { const j = pm.response.json(); pm.expect(j.done, JSON.stringify(j)).to.not.exist; });",
+                  "pm.test('Operation не возвращена', () => { const j = pm.response.json(); pm.expect(j.id, JSON.stringify(j)).to.not.exist; pm.expect(j.done, JSON.stringify(j)).to.not.exist; });",
                   "if (pm.response.code === 200) {",
                   "  pm.environment.unset('srci04LeakOpId');",
                   "  try {",
