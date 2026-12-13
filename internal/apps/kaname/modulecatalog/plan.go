@@ -178,7 +178,12 @@ func (s CatalogState) AfterApplying(d Declared) CatalogState {
 			// приводится к объявленному манифестом (`UpsertResource`), и живая
 			// строка со старым именем после применения не остаётся.
 		default:
-			gone.Resources = append(gone.Resources, r)
+			// Снятый ресурс читается как свидетельство, без действующих
+			// указателей, политики записи и признаков публичной выдачи.
+			gone.Resources = append(gone.Resources, catalog.ResourceRow{
+				Module: r.Module, Resource: r.Resource, ObjectType: r.ObjectType,
+				SupersededBy: r.SupersededBy, ChildRegistration: r.ChildRegistration,
+			})
 		}
 	}
 	for _, r := range s.retired.Resources {

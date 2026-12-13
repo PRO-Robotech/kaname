@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -282,7 +283,12 @@ resources:
 	require.ElementsMatch(t, []string{"read", "sign"}, snapshot.Facts.VerbsOfType(objectType))
 	require.False(t, snapshot.Facts.IsKnownModule("crm"))
 
-	extended := document("erp", "contract", 2, initialVerbs+", {name: approve, class: update}")
+	extended := append(document("erp", "contract", 2, initialVerbs+", {name: approve, class: update}"), []byte(`  - name: attachment
+    objectType: erp_attachment
+    parents: [project]
+    producer: authored
+    verbs: [get]
+`)...)
 	second, err := modulecatalog.PlanCatalogPublication(pinned, writer, "erp", extended, maxBytes)
 	require.NoError(t, err)
 	appliedAudits := auditRowsOfType(t, ctx, rig.admin, modulecatalog.AppliedEventType)
@@ -327,6 +333,86 @@ resources:
 	var parts int
 	require.NoError(t, rig.admin.QueryRow(ctx, `SELECT count(*) FROM kaname.module_part_revision WHERE module='erp'`).Scan(&parts))
 	require.Equal(t, 2, parts)
+
+	// Подтверждённое сужение отбирает действие живого ресурса и снимает
+	// другой тип. У одной роли задействованы все три проекции (kaname#76).
+	rules := domain.Rules{
+		{Module: "erp", Resources: []string{"contract"}, Verbs: []string{"sign"}},
+		{Module: "erp", Resources: []string{"attachment"}, Verbs: []string{"get"}},
+	}
+	perms, err := domain.CompileRules(rules)
+	require.NoError(t, err)
+	contract, err := kanamepg.NewPublishedFullWriterContract(pinned, rig.repo, active)
+	require.NoError(t, err)
+	roleRepo, err := rig.repo.WithFullWriterContract(contract)
+	require.NoError(t, err)
+	seed, err := roleRepo.InstallationAuthorityWriter(pinned, kaname.AuthorityRole)
+	require.NoError(t, err)
+	defer func() { _ = seed.Rollback(ctx) }()
+	role, err := seed.RolesW().Insert(pinned, domain.Role{
+		ID: domain.RoleID(ids.NewID(domain.PrefixRole)), AccountID: domain.AccountID(rig.a),
+		Name: "catalog_withdrawal", Rules: rules, Permissions: perms,
+	})
+	require.NoError(t, err)
+	require.NoError(t, seed.RolesW().ReplaceRuleRefs(pinned, role.ID, domain.RuleRefsOf(rules)))
+	selectors := rules.MaterializingSelectors()
+	require.NoError(t, seed.RolesW().ReplaceRoleVerbs(pinned, role.ID, snapshot.Facts.RoleVerbsFromSelectors(selectors, domain.TenantPolicy())))
+	require.NoError(t, seed.RolesW().ReplaceRuleSelectors(pinned, role.ID, snapshot.Facts.GrantSelectors(selectors, domain.TenantPolicy())))
+	require.NoError(t, seed.Commit(ctx))
+
+	readEffects := func(kind string) []catalogConsequenceRoleEvent {
+		t.Helper()
+		return readCatalogConsequenceRoleEvents(t, ctx, rig.admin, string(role.ID), kind)
+	}
+	created := readEffects("CREATED")
+	require.Len(t, created, 1)
+	require.Empty(t, readEffects("UPDATED"))
+
+	narrowed := document("erp", "contract", 3, "{name: read, class: get}, {name: approve, class: update}")
+	third, err := modulecatalog.PlanCatalogPublication(pinned, writer, "erp", narrowed, maxBytes)
+	require.NoError(t, err)
+	aborted = publicationRollbackRunner{CatalogPublicationTxRunner: writer, failure: abort}
+	_, err = modulecatalog.ApplyCatalogPublication(pinned, aborted, "erp", narrowed, maxBytes, third.StateToken)
+	require.ErrorIs(t, err, abort)
+	require.Empty(t, readEffects("UPDATED"), "откат публикации уносит событие подписки")
+
+	roleProjections := func() (int, int, int) {
+		t.Helper()
+		var refs, verbs, selectors int
+		require.NoError(t, rig.admin.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM kaname.role_rule_ref WHERE role_id=$1),
+			(SELECT count(*) FROM kaname.role_verb WHERE role_id=$1 AND object_type='erp.attachment'),
+			(SELECT count(*) FROM kaname.role_rule_selectors WHERE role_id=$1 AND 'erp.attachment'=ANY(object_types))`,
+			role.ID).Scan(&refs, &verbs, &selectors))
+		return refs, verbs, selectors
+	}
+	refs, verbs, selectorRows := roleProjections()
+	require.Equal(t, 2, refs)
+	require.Positive(t, verbs)
+	require.Positive(t, selectorRows)
+
+	result, err = modulecatalog.ApplyCatalogPublication(pinned, writer, "erp", narrowed, maxBytes, third.StateToken)
+	require.NoError(t, err)
+	require.Equal(t, third.Model, result)
+	require.Equal(t, created, readEffects("UPDATED"))
+	refs, verbs, selectorRows = roleProjections()
+	require.Zero(t, refs)
+	require.Zero(t, verbs)
+	require.Zero(t, selectorRows)
+	activate(4)
+
+	pinned, writer = pin()
+	result, err = modulecatalog.ApplyCatalogPublication(pinned, writer, "erp", narrowed, maxBytes, third.StateToken)
+	require.NoError(t, err)
+	require.Equal(t, third.Model, result)
+	require.Equal(t, created, readEffects("UPDATED"), "повтор редакции не пишет второе событие")
+	snapshot, err = reader.LoadActivePublication(ctx)
+	require.NoError(t, err)
+	_, known = snapshot.Facts.FGAObjectType("erp.attachment")
+	require.False(t, known)
+	require.ElementsMatch(t, []string{"read", "approve"}, snapshot.Facts.VerbsOfType(objectType))
+	_, err = modulecatalog.PlanCatalogPublication(pinned, writer, "erp", document("erp", "contract", 4, initialVerbs), maxBytes)
+	require.ErrorIs(t, err, modulecatalog.ErrBeyondAnchor, "снятое действие не восстанавливается новой редакцией")
 }
 
 type publicationRollbackRunner struct {

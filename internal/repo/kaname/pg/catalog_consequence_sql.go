@@ -228,7 +228,7 @@ const resettleRuleRefSQL = `
 		    FROM dropped d
 		  ON CONFLICT (role_id, object_type, verb, source, cause) DO NOTHING
 		)
-		SELECT (SELECT count(*) FROM dropped)`
+		SELECT count(*), array_agg(DISTINCT role_id) FROM dropped`
 
 // resettleRoleVerbSQL — ВТОРАЯ популяция: снятие выдач глаголов и переселение
 // снятого в сироты ОДНИМ оператором.
@@ -244,7 +244,7 @@ const resettleRoleVerbSQL = `
 		  SELECT d.role_id, d.object_type, d.verb, 'role_verb', $6, $7 FROM dropped d
 		  ON CONFLICT (role_id, object_type, verb, source, cause) DO NOTHING
 		)
-		SELECT (SELECT count(*) FROM dropped)`
+		SELECT count(*), array_agg(DISTINCT role_id) FROM dropped`
 
 // staleRowArrays — вход отбора в форме, которую читает `catalogStaleInputCTE`.
 //

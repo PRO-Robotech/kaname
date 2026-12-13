@@ -15,8 +15,8 @@ import (
 // ParseCatalogPublicationDocument разбирает декларацию типов и действий.
 // module задаёт уже авторизованную цель запроса, а не берётся из документа.
 // Пространство типов выводится на сервере; пользователь не задаёт свой префикс.
-// Сравнение с живой редакцией, запрет сужения и коллизии с другими владельцами
-// проверяются отдельно, под замком каталога, до записи.
+// Сравнение с живой редакцией, сохранение форм и проверка владельцев типов
+// выполняются под замком каталога до записи.
 func ParseCatalogPublicationDocument(module string, document []byte, maxBytes int) (*manifest.Manifest, error) {
 	if !domain.IsWellFormedModuleName(module) || module == "iam" {
 		return nil, errors.New("module: требуется допустимое имя бизнес-модуля")
@@ -43,7 +43,7 @@ func ParseCatalogPublicationDocument(module string, document []byte, maxBytes in
 	case m.Seed != nil:
 		return nil, errors.New("seed: посев применяется отдельной операцией")
 	case len(m.DeprecatedVerbs) != 0:
-		return nil, errors.New("deprecatedVerbs: регистрация каталога добавляет действия")
+		return nil, errors.New("deprecatedVerbs: состав действий задаётся новой редакцией каталога")
 	}
 
 	prefix := strings.ReplaceAll(module, "-", "_") + "_"

@@ -39,8 +39,8 @@ package migrations_test
 // Она не судит прод-код: что КАЖДЫЙ путь, меняющий состав роли, пишет строку
 // роли той же транзакцией, — свойство девяти вызовов трёх `Replace*`, и держится
 // оно адъюдикацией в шапке владельца, а не отсюда. Проба утверждает свойство
-// СХЕМЫ: правка строки роли событие даёт, холостой подъём — не даёт, а запись
-// подтаблицы в обход строки роли не даёт его тоже (остаток, названный в §3).
+// СХЕМЫ: правка строки роли даёт событие, холостой подъём сохраняет журнал.
+// Для отзыва через подтаблицу §3 проверяет явную эмиссию, откат и повторы.
 
 import (
 	"context"
@@ -48,6 +48,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -255,25 +256,53 @@ func TestIntegration_RoleCompositionIsObservableThroughTheRoleRow(t *testing.T) 
 			"наблюдаемость состава — путь арендатора пишет строку роли той же "+
 			"транзакцией, что и подтаблицы")
 
-	// ── §3. ОСТАТОК, НАЗВАННЫЙ ВСЛУХ ────────────────────────────────────────
-	//
-	// Запись подтаблицы В ОБХОД строки роли события не даёт. Производитель у
-	// этого в продукте ОДИН — путь последствий каталога: снятие строки каталога
-	// отбирает у роли глагол либо сегмент (`role_verb`/`role_rule_ref` →
-	// `role_grant_orphan`, `role_rule_selectors` → `role_selector_prune`), и
-	// строку роли он не трогает НИ ОДНИМ оператором.
-	//
-	// Утверждение ПРИБИТО намеренно: пока оно зелено, остаток жив. Закроет его
-	// своя задача — и эта половина перевернётся вместе с ней, а не тихо
-	// разойдётся с деревом.
+	// §3. Путь последствий берёт роль из результата снятия и явно пишет
+	// событие той же транзакцией (kaname#76).
 	truncateJournal(t, ctx, pool)
-	del, err := pool.Exec(ctx,
-		`DELETE FROM kaname.role_verb WHERE role_id = $1`, roleID)
+	conn, err := pool.Acquire(ctx)
 	require.NoError(t, err)
-	require.NotZero(t, del.RowsAffected(),
-		"у роли не оказалось строк проекции: утверждение ниже стало бы вакуумным")
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
 
-	assert.Zero(t, journalRowsOfKind(t, ctx, pool, "iam_role"),
-		"ОСТАТОК: отзыв права через подтаблицу в обход строки роли подписчику "+
-			"не виден — это названный остаток решения #73, а не находка пробы")
+	revoke := func(tx pgx.Tx) {
+		t.Helper()
+		del, err := tx.Exec(ctx, `DELETE FROM kaname.role_verb WHERE role_id = $1`, roleID)
+		require.NoError(t, err)
+		require.NotZero(t, del.RowsAffected(), "у роли нет глаголов для снятия")
+	}
+	emit := func(tx pgx.Tx, want int) {
+		t.Helper()
+		var written int
+		require.NoError(t, tx.QueryRow(ctx, `SELECT kaname.resource_journal_emit_role_composition($1)`,
+			[]string{roleID, roleID, ""}).Scan(&written))
+		require.Equal(t, want, written)
+	}
+
+	savepoint, err := tx.Begin(ctx)
+	require.NoError(t, err)
+	revoke(savepoint)
+	emit(savepoint, 1)
+	emit(savepoint, 0)
+	require.NoError(t, savepoint.Rollback(ctx))
+
+	revoke(tx)
+	emit(tx, 1)
+	emit(tx, 0)
+	require.NoError(t, tx.Commit(ctx))
+	require.EqualValues(t, 1, journalRowsOfKind(t, ctx, pool, "iam_role"))
+	var kind, payloadID string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT event_type, payload->>'id'
+		FROM kaname.resource_journal WHERE resource_kind = 'iam_role' AND resource_id = $1`, roleID).Scan(&kind, &payloadID))
+	require.Equal(t, "UPDATED", kind)
+	require.Equal(t, roleID, payloadID)
+
+	next, err := conn.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = next.Rollback(ctx) }()
+	emit(next, 1)
+	require.NoError(t, next.Rollback(ctx))
+	require.EqualValues(t, 1, journalRowsOfKind(t, ctx, pool, "iam_role"),
+		"откат не оставляет второго события, а новая транзакция не наследует список ролей")
 }
