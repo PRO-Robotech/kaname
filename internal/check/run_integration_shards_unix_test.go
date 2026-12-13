@@ -593,10 +593,10 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			if fields[0] == "2" || fields[0] == "12" || fields[0] == "16" || fields[1] == shardMigrations {
 				require.Equal(t, shardMigrations, fields[1])
 				want, ok := map[string]struct{ mode, hash string }{
-					"1":  {"run", "bbd6247977a194da9236bd2f79ae18dfd2737253342d9e6a77777f33ea5cfd8d"},
+					"1":  {"run", "ecce84ed10608ffd771ec3a0c881f78eabaa50af86d7fab129791efaf8ea3990"},
 					"2":  {"run", "49c8e5d712fbbd635ccf63f240da4f8b6d7b3b65f66748636cedea20c0457ff3"},
-					"12": {"skip", "4b7584cd5f35911fc3c981eb2349b44467413d83bba6931c5df5bc909c82332b"},
-					"16": {"run", "f9a4af9b6089dbe6263b12448aaa7adbbc8eff98d6d58fadb9069014c6acd083"},
+					"12": {"skip", "3c3344ec23120420db9b67b55702e7f0a037fc901008cb3e6a1180982f9ade0d"},
+					"16": {"run", "e4d5329e1acd80300238b05fb12d1acca19342ab80bca47ece3838a2a112b649"},
 				}[fields[0]]
 				require.True(t, ok, "миграции исполняются в шардах 1, 2, 12 и 16")
 				require.Equal(t, want.mode, fields[2])
