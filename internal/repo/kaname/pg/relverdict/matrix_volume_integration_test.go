@@ -95,7 +95,7 @@ const matrixRunCommand = "KACHO_MATRIX_VOLUME=1 go test " +
 	"-count=1 -v -timeout 120m"
 
 // matrixReportPath — куда ложится отчёт, рядом с отчётами соседних приборов.
-const matrixReportPath = "services/iam/internal/repo/kaname/pg/scalegrid/REPORT-R7-3-matrix-volume.txt"
+const matrixReportPath = "internal/repo/kaname/pg/scalegrid/REPORT-R7-3-matrix-volume.txt"
 
 // ── ПРЕДМЕТ ВОПРОСА ──────────────────────────────────────────────────────────
 

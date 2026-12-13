@@ -399,10 +399,10 @@ func TestR7_4_14_InjectionRelationOutsideThePlanIsNotUncovered(t *testing.T) {
 //
 // Предикат, которым это перемеряется за секунду:
 //
-//	ls services/iam/internal/migrations/*.sql | wc -l                  → 1
+//	ls internal/migrations/*.sql | wc -l                  → 1
 //	python3 -c "import json; print(len(json.load(open(
-//	  'services/iam/internal/migrations/retired.json'))['retired']))"  → 170
-//	grep -c 'goose StatementBegin' services/iam/internal/migrations/0001_initial.sql → ≠ 0
+//	  'internal/migrations/retired.json'))['retired']))"  → 170
+//	grep -c 'goose StatementBegin' internal/migrations/0001_initial.sql → ≠ 0
 //
 // Последняя строка — отдельный, независимый довод: даже адресуйся проба не по
 // имени, а по содержимому, разбор блоков Up/Down этой формы не понимает и

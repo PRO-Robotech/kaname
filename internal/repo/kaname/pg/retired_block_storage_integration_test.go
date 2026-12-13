@@ -6,7 +6,7 @@ package pg_test
 // retired_block_storage_integration_test.go — состояние базы после отставки
 // блочного хранения.
 //
-// services/iam/internal/check/retired_block_storage_test.go судит АРТЕФАКТЫ
+// internal/check/retired_block_storage_test.go судит АРТЕФАКТЫ
 // дерева: четыре словаря iam, канонический файл модели, порождённый конфигмап,
 // каталог прав. Ни один из них не видит СТРОКИ. Словарь бывает безупречен, пока
 // девять привязываемых системных ролей всё ещё называют ресурс, их подстановки
@@ -53,7 +53,7 @@ import (
 )
 
 // retiredDottedTypes / retiredRoleNames — the block-storage identities iam has
-// taken off its books. Mirrors services/iam/internal/check/retired_block_storage_test.go;
+// taken off its books. Mirrors internal/check/retired_block_storage_test.go;
 // duplicated deliberately so this gate fails on its own, without importing the
 // package it guards.
 var (

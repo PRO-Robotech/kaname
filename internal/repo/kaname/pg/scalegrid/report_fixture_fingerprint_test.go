@@ -131,7 +131,7 @@ func TestReadReportFingerprintPreservesPostureAndProductBoundary(t *testing.T) {
 		t.Fatalf("семейный helper изменил старую границу продуктового отпечатка: %v", err)
 	}
 	// Неизвестная роль и новый продуктовый файл остаются различимыми.
-	if _, err := fileIdentity("services/iam/internal/unknown/family.go"); err == nil {
+	if _, err := fileIdentity("internal/unknown/family.go"); err == nil {
 		t.Fatal("неизвестная роль принята")
 	}
 	newFile, err := under(standalone, verdictDir+"/new_product_subject.go")

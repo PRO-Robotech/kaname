@@ -167,8 +167,7 @@ func AbsPathOf(rel string) (string, error) {
 	// было два — гейт свежести (через `treeposture`) и вот этот писатель (склейка
 	// с вершиной git). В монорепо они отвечали одинаково, поэтому расхождения не
 	// было видно; после выноса службы отдельным репозиторием читатель нашёл файл,
-	// а писатель — нет: приставка `services/iam/` в этом дереве ничему не
-	// соответствует.
+	// а писатель — нет: приставке модуля в этом дереве ничего не соответствует.
 	//
 	// Цена измерена: пересъёмка отчёта объёма отработала все четыре точки сетки
 	// (944 с на поднятой базе) и не смогла записать результат — «no such file or
@@ -289,9 +288,8 @@ func (p Provenance) splitDirtyBySubject() (inSubject, outside []string, judged b
 	if len(p.DirtyPathList) == 0 || len(p.Fingerprint.Files) == 0 || !filepath.IsAbs(p.treeRoot) {
 		return nil, nil, false
 	}
-	// Состав отпечатка хранит исторические координаты services/iam, а git
-	// в самостоятельном клоне называет пути от корня модуля. Обе стороны
-	// приводятся одним действующим resolver, без собственного снятия префикса.
+	// Состав отпечатка использует пути от корня модуля, а git — от корня
+	// репозитория. Приводим оба набора к координатам репозитория.
 	marker, err := treeposture.PathUnder(p.treeRoot, treeposture.ModuleDirInPlatform()+"/go.mod")
 	if err != nil {
 		return nil, nil, false
@@ -300,11 +298,11 @@ func (p Provenance) splitDirtyBySubject() (inSubject, outside []string, judged b
 	if err != nil || !st.Mode().IsRegular() {
 		return nil, nil, false
 	}
-	coordinate := func(rel string) (string, error) {
+	coordinate := func(rel string, resolve func(string, string) (string, error)) (string, error) {
 		if filepath.IsAbs(rel) {
 			return "", fmt.Errorf("absolute subject coordinate")
 		}
-		abs, err := treeposture.PathUnder(p.treeRoot, rel)
+		abs, err := resolve(p.treeRoot, rel)
 		if err != nil {
 			return "", err
 		}
@@ -317,20 +315,20 @@ func (p Provenance) splitDirtyBySubject() (inSubject, outside []string, judged b
 		}
 		return filepath.ToSlash(local), nil
 	}
-	under := make(map[string]bool, len(p.Fingerprint.Files))
+	subjectPaths := make(map[string]bool, len(p.Fingerprint.Files))
 	for _, rel := range p.Fingerprint.Files {
-		key, err := coordinate(rel)
+		key, err := coordinate(rel, under)
 		if err != nil {
 			return nil, nil, false
 		}
-		under[key] = true
+		subjectPaths[key] = true
 	}
 	for _, rel := range p.DirtyPathList {
-		key, err := coordinate(rel)
+		key, err := coordinate(rel, treeposture.PathUnder)
 		if err != nil {
 			return nil, nil, false
 		}
-		if under[key] {
+		if subjectPaths[key] {
 			inSubject = append(inSubject, rel)
 			continue
 		}

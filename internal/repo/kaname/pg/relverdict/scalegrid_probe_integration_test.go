@@ -108,7 +108,7 @@ const probeRepeats = 21
 // утверждением без второй половины.
 const (
 	baselineRevision   = "3acddcfdf9216440aaa77db505a63a456d7aed98"
-	baselineReportPath = "services/iam/internal/repo/kaname/pg/scalegrid/REPORT-R7-1-S1-scale-grid-before-S2.txt"
+	baselineReportPath = "internal/repo/kaname/pg/scalegrid/REPORT-R7-1-S1-scale-grid-before-S2.txt"
 )
 
 // probeChainDepth — глубина цепи фикстуры. Печатается РЯДОМ с S_набл: без неё

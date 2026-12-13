@@ -29,13 +29,13 @@ var readReportFixtureClosure = []struct{ file, role string }{
 	{verdictDir + "/planrows_live_integration_test.go", "вердикт"},
 	{verdictDir + "/list_page_cost_integration_test.go", "вердикт"},
 	{verdictDir + "/testmain_pgtest_test.go", "вердикт"},
-	{"services/iam/internal/repo/kaname/pg/planrows/planrows.go", "извлекатель-плана"},
-	{"services/iam/internal/repo/kaname/pg/resource_mirror/emitter.go", "производитель-зеркала"},
-	{"services/iam/internal/testsupport/activewayin/activewayin.go", "способ-входа-фикстуры"},
-	{"services/iam/internal/treeposture/treeposture.go", "посадка-модуля"},
+	{"internal/repo/kaname/pg/planrows/planrows.go", "извлекатель-плана"},
+	{"internal/repo/kaname/pg/resource_mirror/emitter.go", "производитель-зеркала"},
+	{"internal/testsupport/activewayin/activewayin.go", "способ-входа-фикстуры"},
+	{"internal/treeposture/treeposture.go", "посадка-модуля"},
 	{migrateDir + "/migrations.go", "миграции"},
-	{"services/iam/go.mod", "зависимости-модуля"},
-	{"services/iam/go.sum", "зависимости-модуля"},
+	{"go.mod", "зависимости-модуля"},
+	{"go.sum", "зависимости-модуля"},
 }
 
 // Дополнительные роли разрешены только для точных обязательных файлов.
