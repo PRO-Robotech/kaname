@@ -1,0 +1,157 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package access_binding_test
+
+// Пробы SRCI-01–04 и SRCI-08 приёмки
+// docs/engineering/acceptance/system-roles-carry-canonical-ids.md (kaname#543).
+
+import (
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/PRO-Robotech/corelib/ids"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+)
+
+// srciMalformed — роли ответа, которым судья формы фундамента отказывает.
+func srciMalformed(roles []*iamv1.Role) []string {
+	var bad []string
+	for _, r := range roles {
+		if !ids.HasKnownPrefix(r.GetId()) {
+			bad = append(bad, r.GetName())
+		}
+	}
+	sort.Strings(bad)
+	return bad
+}
+
+// SRCI-01 — после всей цепочки каждый id роли, который отдаёт List, канонической
+// формы; близнец SRCI-01б — без новой миграции таких ровно две, и это роли предмета.
+func TestSystemRoleIDs_SRCI01_SeededRoleIDsAreCanonical(t *testing.T) {
+	w := newSRCIWorld(t)
+
+	roles := w.listAllRoles()
+	t.Logf("SRCI-01: прочитано ролей %d (голова цепочки %d)", len(roles), w.subj.head())
+	require.GreaterOrEqual(t, len(roles), 48, "НЕ-ВЫПОЛНИЛОСЬ(фикстура): List отдал меньше посеянных ролей")
+
+	byName := map[string]string{}
+	for _, r := range roles {
+		byName[r.GetName()] = r.GetId()
+	}
+	assert.Empty(t, srciMalformed(roles), "SRCI-01: роли, чей id не проходит ids.HasKnownPrefix")
+	assert.Equal(t, domain.SystemAdminRoleID, byName[domain.SystemAdminRoleName], "SRCI-01: id system.admin")
+	assert.Equal(t, domain.SystemViewerRoleID, byName[domain.SystemViewerRoleName], "SRCI-01: id system.viewer")
+}
+
+func TestSystemRoleIDs_SRCI01b_WithoutTheMigrationExactlyTheTwoAreMalformed(t *testing.T) {
+	subj := srciReadSubject(t)
+	w := newSRCIPredecessorWorld(t, subj)
+
+	roles := w.listAllRoles()
+	t.Logf("SRCI-01б: прочитано ролей %d на версии %d", len(roles), subj.preceding())
+	require.GreaterOrEqual(t, len(roles), 48, "НЕ-ВЫПОЛНИЛОСЬ(фикстура): List отдал меньше посеянных ролей")
+	assert.Equal(t, []string{domain.SystemAdminRoleName, domain.SystemViewerRoleName}, srciMalformed(roles),
+		"SRCI-01б: без новой миграции не в форме ровно две роли предмета")
+}
+
+// SRCI-02 — константы домена канонической формы, различны и не совпадают ни с
+// одним из прочих посеянных id; близнец SRCI-02б — прежние id формы не проходят.
+func TestSystemRoleIDs_SRCI02_ConstantsAreCanonical(t *testing.T) {
+	subj := srciReadSubject(t)
+
+	// Близнец SRCI-02б — первым: он же контроль разбора прежних id.
+	assert.False(t, ids.HasKnownPrefix(subj.oldAdmin), "SRCI-02б: прежний id admin проходит судью формы")
+	assert.False(t, ids.HasKnownPrefix(subj.oldViewer), "SRCI-02б: прежний id viewer проходит судью формы")
+
+	assert.True(t, ids.HasKnownPrefix(domain.SystemAdminRoleID), "SRCI-02: SystemAdminRoleID не канонической формы")
+	assert.True(t, ids.HasKnownPrefix(domain.SystemViewerRoleID), "SRCI-02: SystemViewerRoleID не канонической формы")
+	assert.NotEqual(t, domain.SystemAdminRoleID, domain.SystemViewerRoleID, "SRCI-02: значения различны")
+	for _, id := range subj.seeded {
+		if id == subj.oldAdmin || id == subj.oldViewer {
+			continue
+		}
+		assert.NotEqual(t, id, domain.SystemAdminRoleID, "SRCI-02: SystemAdminRoleID совпал с посеянным id")
+		assert.NotEqual(t, id, domain.SystemViewerRoleID, "SRCI-02: SystemViewerRoleID совпал с посеянным id")
+	}
+}
+
+// SRCI-03 — роль читается по НОВОМУ id: Get и GetRoleCompiled.
+func TestSystemRoleIDs_SRCI03_RoleIsReadByTheNewID(t *testing.T) {
+	w := newSRCIWorld(t)
+
+	for _, c := range []struct{ id, name string }{
+		{domain.SystemAdminRoleID, domain.SystemAdminRoleName},
+		{domain.SystemViewerRoleID, domain.SystemViewerRoleName},
+	} {
+		r, err := w.roles.Get(asUser(w.ctx, w.k), &iamv1.GetRoleRequest{RoleId: c.id})
+		require.NoErrorf(t, err, "SRCI-03: Get %s", c.name)
+		assert.Equal(t, c.id, r.GetId(), "SRCI-03: id")
+		assert.Equal(t, c.name, r.GetName(), "SRCI-03: name")
+		assert.True(t, r.GetIsSystem(), "SRCI-03: isSystem")
+
+		compiled, err := w.iiam.GetRoleCompiled(w.ctx, &iamv1.GetRoleCompiledRequest{RoleId: c.id})
+		require.NoErrorf(t, err, "SRCI-03: GetRoleCompiled %s", c.name)
+		assert.Equal(t, c.id, compiled.GetRoleId(), "SRCI-03: GetRoleCompiled.roleId")
+		assert.NotEmpty(t, compiled.GetPermissions(), "SRCI-03: GetRoleCompiled отдал пустой набор")
+	}
+	// Читается ли роль по ИМЕННО новому id, а не по прежнему, — предмет.
+	w.subj.requireSubject(t, "SRCI-03")
+}
+
+// SRCI-04 — прежние id не адресуют ничего: Get admin — NOT_FOUND, Get viewer —
+// INVALID_ARGUMENT, выдача на прежний id admin — FAILED_PRECONDITION без операции.
+// Близнецы — SRCI-03 (Get по новому id) и SRCI-08 (выдача на новый id).
+func TestSystemRoleIDs_SRCI04_OldIDsAddressNothing(t *testing.T) {
+	w := newSRCIWorld(t)
+	old := w.subj
+
+	// Контроль пути: тот же глагол с id той же формы и длины, что у прежнего id
+	// admin, отвечает тем же отказом «нет такой роли» — путь отказа жив.
+	ghost := domain.PrefixRole + strings.Repeat("z", domain.ShortIDLen-len(domain.PrefixRole))
+	_, err := w.roles.Get(asUser(w.ctx, w.k), &iamv1.GetRoleRequest{RoleId: ghost})
+	requireSyncRefusal(t, err, codes.NotFound, "Role "+ghost+" not found", "SRCI-04 контроль: несуществующая роль")
+
+	_, err = w.roles.Get(asUser(w.ctx, w.k), &iamv1.GetRoleRequest{RoleId: old.oldAdmin})
+	assert.Equal(t, codes.NotFound, status.Code(err), "SRCI-04: Get прежнего id admin — код (ошибка %v)", err)
+	assert.Equal(t, "Role "+old.oldAdmin+" not found", status.Convert(err).Message(), "SRCI-04: Get прежнего id admin — текст")
+
+	_, err = w.roles.Get(asUser(w.ctx, w.k), &iamv1.GetRoleRequest{RoleId: old.oldViewer})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "SRCI-04: Get прежнего id viewer — код (ошибка %v)", err)
+	assert.Equal(t, "invalid role id '"+old.oldViewer+"'", status.Convert(err).Message(), "SRCI-04: Get прежнего id viewer — текст")
+
+	before := w.opsCount()
+	op, err := w.ab.Create(asUser(w.ctx, w.k), w.clusterAllInScope(old.oldAdmin))
+	if op != nil {
+		// Операция всё же отчеканена: доводим её до конца, чтобы фон не писал в
+		// базу, которую снимает уборка.
+		awaitOp(t, w.ctx, w.ops, op.GetId())
+	}
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err), "SRCI-04: выдача на прежний id admin — код (ошибка %v)", err)
+	assert.Equal(t, "Role "+old.oldAdmin+" not found", status.Convert(err).Message(), "SRCI-04: выдача на прежний id admin — текст")
+	assert.Equal(t, before, w.opsCount(), "SRCI-04: отказ отчеканил Operation")
+}
+
+// SRCI-08 — исключение суперпользователя следует за новым id; близнец SRCI-08б —
+// новый id наблюдателя суперпользователем не признаётся.
+func TestSystemRoleIDs_SRCI08_SuperuserExceptionFollowsTheNewID(t *testing.T) {
+	w := newSRCIWorld(t)
+	const trunkRule = "GLOBAL scope requires names or labels selector for non-cluster-admin roles"
+
+	before := w.opsCount()
+	_, err := w.ab.Create(asUser(w.ctx, w.k), w.clusterAllInScope(domain.SystemViewerRoleID))
+	requireSyncRefusal(t, err, codes.InvalidArgument, trunkRule, "SRCI-08б: роль наблюдателя на кластере")
+	assert.Equal(t, before, w.opsCount(), "SRCI-08б: отказ отчеканил Operation")
+
+	w.subj.requireSubject(t, "SRCI-08")
+	id := w.createDone(asUser(w.ctx, w.k), w.clusterAllInScope(domain.SystemAdminRoleID), "SRCI-08: выдача system.admin")
+	assert.Equal(t, domain.SystemAdminRoleID, w.getBinding(id).GetRoleId(), "SRCI-08: roleId выдачи — новый id")
+}
