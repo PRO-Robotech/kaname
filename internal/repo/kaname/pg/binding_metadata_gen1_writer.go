@@ -6,8 +6,6 @@ package pg
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"maps"
 	"time"
 
@@ -116,7 +114,7 @@ func (e *EnrolledBindingMetadataWriter) UpdateBindingMetadata(ctx context.Contex
 		}
 		last = err
 	}
-	return domain.AccessBinding{}, false, fmt.Errorf("binding metadata retry exhausted: %w", errors.Join(last, iamerr.ErrAborted))
+	return domain.AccessBinding{}, false, bindingRetryExhausted{message: "binding metadata retry exhausted", cause: last}
 }
 
 func (e *EnrolledBindingMetadataWriter) updateOnce(ctx context.Context, actor domain.Subject, in kaname.BindingMetadataDecision, patch json.RawMessage, commitStarted *bool) (domain.AccessBinding, bool, error) {

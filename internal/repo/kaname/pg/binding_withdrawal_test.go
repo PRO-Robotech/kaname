@@ -12,6 +12,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 func TestBindingWithdrawalSerializationExhaustion(t *testing.T) {
@@ -30,24 +32,28 @@ func TestBindingWithdrawalSerializationExhaustion(t *testing.T) {
 
 	phases := [authorityEntryAttempts]string{"hold-policy", "recheck-binding-epoch", "commit-withdrawal"}
 	conflict := &pgconn.PgError{Code: "40001", Message: "private SQL text", Detail: "private binding ID"}
+	backendStatus, err := status.New(codes.Aborted, "private status message").WithDetails(wrapperspb.String("private status detail"))
+	require.NoError(t, err)
+	backendErr := backendStatus.Err()
 	for _, tc := range []struct {
 		name      string
 		kind      kaname.BindingWithdrawalKind
 		middle    error
+		last      error
 		canonical bool
 	}{
-		{"revoke", kaname.BindingWithdrawalRevoke, conflict, true},
-		{"delete", kaname.BindingWithdrawalDelete, conflict, true},
-		{"expiry", kaname.BindingWithdrawalExpiry, conflict, false},
-		{"mixed", kaname.BindingWithdrawalRevoke, &pgconn.PgError{Code: "40P01"}, false},
-		{"wrapped", kaname.BindingWithdrawalRevoke, fmt.Errorf("mapped: %w", conflict), false},
+		{"revoke", kaname.BindingWithdrawalRevoke, conflict, conflict, true},
+		{"delete", kaname.BindingWithdrawalDelete, conflict, conflict, true},
+		{"expiry", kaname.BindingWithdrawalExpiry, conflict, conflict, false},
+		{"mixed", kaname.BindingWithdrawalRevoke, &pgconn.PgError{Code: "40P01"}, conflict, false},
+		{"wrapped", kaname.BindingWithdrawalRevoke, conflict, fmt.Errorf("private driver wrapper: %w", conflict), false},
+		{"aborted status", kaname.BindingWithdrawalRevoke, conflict, backendErr, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs.Reset()
 			synctest.Test(t, func(t *testing.T) {
 				attempts := 0
-				last := &pgconn.PgError{Code: "40001", Message: "last population conflict"}
-				failures := []error{conflict, tc.middle, last}
+				failures := []error{conflict, tc.middle, tc.last}
 				_, err := runBindingWithdrawalAttempts(t.Context(), tc.kind, func(observed *bindingWithdrawalConflict) (domain.AccessBinding, error) {
 					if tc.kind == kaname.BindingWithdrawalExpiry {
 						require.Nil(t, observed)
@@ -60,17 +66,15 @@ func TestBindingWithdrawalSerializationExhaustion(t *testing.T) {
 				})
 				require.Equal(t, len(failures), attempts)
 				require.ErrorIs(t, err, iamerr.ErrAborted)
-				require.ErrorIs(t, err, last)
-				mapped := status.Convert(shared.MapRepoErr(err))
-				require.Equal(t, codes.Aborted, mapped.Code())
+				require.ErrorIs(t, err, tc.last)
 				var exhausted preparedAttemptsExhausted
-				if tc.canonical {
-					require.ErrorAs(t, err, &exhausted)
-					require.Equal(t, iamerr.SerializationConflictSyncText, mapped.Message())
-				} else {
-					require.False(t, errors.As(err, &exhausted))
-					require.Contains(t, mapped.Message(), "binding withdrawal retry exhausted")
+				require.Equal(t, tc.canonical, errors.As(err, &exhausted))
+				if tc.last != backendErr {
+					var cause *pgconn.PgError
+					require.ErrorAs(t, err, &cause)
+					require.Same(t, conflict, cause)
 				}
+				assertBindingTerminalFailure(t, err, "binding withdrawal retry exhausted", tc.canonical)
 			})
 			if !tc.canonical {
 				require.Empty(t, logs.String())
@@ -90,6 +94,22 @@ func TestBindingWithdrawalSerializationExhaustion(t *testing.T) {
 			}, record.Conflicts)
 		})
 	}
+}
+
+func assertBindingTerminalFailure(t *testing.T, err error, fallback string, canonical bool) {
+	t.Helper()
+	wantSync, wantTerminal := fallback, fallback
+	if canonical {
+		wantSync, wantTerminal = iamerr.SerializationConflictSyncText, iamerr.SerializationConflictTerminalText
+	}
+	public := status.Convert(shared.MapRepoErr(err))
+	require.Equal(t, codes.Aborted, public.Code())
+	require.Equal(t, wantSync, public.Message())
+	op := shared.InlineOperationToProto(&operations.Operation{Done: true, Error: public.Proto()})
+	require.Equal(t, int32(codes.Aborted), op.GetError().GetCode())
+	require.Equal(t, wantTerminal, op.GetError().GetMessage())
+	require.Empty(t, op.GetError().GetDetails())
+	require.NotContains(t, err.Error(), "private")
 }
 
 func TestBindingWithdrawalStopsAfterCleanupFailure(t *testing.T) {

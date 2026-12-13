@@ -6,7 +6,6 @@ package pg
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -91,7 +90,7 @@ func runBindingWithdrawalAttempts(ctx context.Context, kind kaname.BindingWithdr
 		slog.WarnContext(ctx, message, "serialization_conflicts", conflicts)
 		return domain.AccessBinding{}, iamerr.Wrapf(iamerr.ErrAborted, "%w", preparedAttemptsExhausted{preparedConflict{cause: last}})
 	}
-	return domain.AccessBinding{}, fmt.Errorf("binding withdrawal retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
+	return domain.AccessBinding{}, bindingRetryExhausted{message: "binding withdrawal retry exhausted", cause: last}
 }
 func (p *BindingStageParticipant) withdrawBindingOnce(ctx context.Context, id domain.AccessBindingID, kind kaname.BindingWithdrawalKind, actor string, before func(context.Context, kaname.Writer, clients.RelationStore, domain.AccessBinding) error, after func(context.Context, kaname.Writer, domain.AccessBinding) error, conflict *bindingWithdrawalConflict) (_ domain.AccessBinding, err error) {
 	conflict.setPhase("discover-withdrawal")
