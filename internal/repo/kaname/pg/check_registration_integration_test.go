@@ -24,6 +24,16 @@ import (
 
 type ioriHistoryTestAuthority func(iorihistory.Primary) (iorihistory.Fence, error)
 
+type ioriRegistrationQueryCounter struct {
+	pgx.Tx
+	queries int
+}
+
+func (c *ioriRegistrationQueryCounter) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	c.queries++
+	return c.Tx.QueryRow(ctx, query, args...)
+}
+
 func (f ioriHistoryTestAuthority) Confirm(_ context.Context, primary iorihistory.Primary, _ string) (iorihistory.Fence, error) {
 	return f(primary)
 }
@@ -185,7 +195,7 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	require.NoError(t, old.QueryRow(ctx, `SELECT count(*) FROM kaname.iori_registration_history_observation()`).Scan(&observations),
 		"read the primary history observation before decoding it")
 	require.Equal(t, 1, observations, "the durable primary with a bootstrap marker must yield one observation")
-	identity, _, err := observeIORIPrimary(ctx, old)
+	identity, _, _, err := observeIORIPrimary(ctx, old)
 	require.NoError(t, err)
 	fence := iorihistory.Fence{Active: true, Primary: identity, Generation: "1", Revision: "1", MinimumFlushLSN: "0/1"}
 	checkpointRecorded := false
@@ -210,6 +220,9 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 		var position int
 		require.NoError(t, admission.Transaction().QueryRow(ctx, "SELECT position FROM public.iori_test_checkpoint").Scan(&position))
 		require.Equal(t, 1, position, "the decision snapshot must start after the owner's checkpoint confirmation")
+		var transactionTime time.Time
+		require.NoError(t, admission.Transaction().QueryRow(ctx, "SELECT transaction_timestamp()").Scan(&transactionTime))
+		require.True(t, admission.DecisionAt().Equal(transactionTime), "permission conditions keep the exact snapshot clock")
 		require.NoError(t, admission.Confirm(ctx))
 		fence.Revision = "2"
 		require.ErrorIs(t, admission.Confirm(ctx), errIORIRegistrationUnconfirmed, "confirmation must recheck the external revision")
@@ -236,9 +249,11 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	require.Equal(t, project, object.projectID)
 	require.Equal(t, account, object.accountID)
 	require.Equal(t, application, object.ancestors[0])
-	ancestorsLive, err := registrationAncestorsLive(ctx, live, environment, object)
+	liveCount := &ioriRegistrationQueryCounter{Tx: live}
+	ancestorsLive, err := registrationAncestorsLive(ctx, liveCount, environment, object)
 	require.NoError(t, err)
 	require.True(t, ancestorsLive)
+	require.Equal(t, 2, liveCount.queries, "read the application gate and provenance together, then check the project gate")
 	require.NoError(t, live.Rollback(ctx))
 	runtimeTx, err := runtime.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	require.NoError(t, err)
@@ -246,6 +261,9 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	runtimeObject, err := readIORIRegistration(ctx, runtimeTx, environment)
 	require.NoError(t, err)
 	require.Equal(t, kaname.RegistrationConfirmed, runtimeObject.outcome, "the grant-runner permits the narrow reader without table privileges")
+	ancestorsLive, err = registrationAncestorsLive(ctx, runtimeTx, environment, runtimeObject)
+	require.NoError(t, err)
+	require.True(t, ancestorsLive, "the same grant-runner permits the combined parent read")
 	require.NoError(t, runtimeTx.Rollback(ctx))
 
 	// Physical deletions for the parent and its child arrive in one transaction.
@@ -277,9 +295,11 @@ INSERT INTO kaname.projects(id,account_id,name) VALUES ('iori-reg-project','acc1
 	object, err = readIORIRegistration(ctx, sealedParent, environment)
 	require.NoError(t, err)
 	require.Equal(t, kaname.RegistrationConfirmed, object.outcome, "the child's persisted facts did not change")
-	ancestorsLive, err = registrationAncestorsLive(ctx, sealedParent, environment, object)
+	closedCount := &ioriRegistrationQueryCounter{Tx: sealedParent}
+	ancestorsLive, err = registrationAncestorsLive(ctx, closedCount, environment, object)
 	require.NoError(t, err)
 	require.False(t, ancestorsLive, "a parent closed to children cannot support a registration snapshot")
+	require.Equal(t, 1, closedCount.queries, "a closed application stops the parent traversal")
 	require.NoError(t, sealedParent.Rollback(ctx))
 	var parentOpen bool
 	require.NoError(t, runtime.QueryRow(ctx, `SELECT kaname.iori_registration_parent_open('iori.application',$1,'iori.environment',$2,$3)`,

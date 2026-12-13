@@ -47,17 +47,14 @@ func (r *Repository) ReadRegistrationSnapshot(ctx context.Context, query kaname.
 }
 
 func readRegistrationSnapshot(ctx context.Context, tx pgx.Tx, query kaname.RegistrationRead) (kaname.RegistrationReadResult, error) {
-	model, observedAt, err := registrationPublication(ctx, tx)
-	if err != nil || model != query.Model {
-		return kaname.RegistrationReadResult{}, errors.Join(errIORIRegistrationUnconfirmed, err)
-	}
-	account, err := registrationProjectAccount(ctx, tx, query.ProjectID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return registrationOutcome(kaname.RegistrationMissingOrMismatch), nil
-	}
+	observedAt, projectAccount, err := readRegistrationPublicationAndProjectAccount(ctx, tx, query)
 	if err != nil {
 		return kaname.RegistrationReadResult{}, err
 	}
+	if projectAccount == nil {
+		return registrationOutcome(kaname.RegistrationMissingOrMismatch), nil
+	}
+	account := *projectAccount
 	if account != query.AccountID {
 		return registrationOutcome(kaname.RegistrationPermissionDenied), nil
 	}
@@ -159,11 +156,31 @@ func activeRegistrationProject(ctx context.Context, tx pgx.Tx, projectID string)
 	return projectID, accountID, true, nil
 }
 
+const registrationProjectAccountSelect = `SELECT p.account_id FROM ONLY kaname.projects p
+	JOIN ONLY kaname.accounts a ON a.id = p.account_id WHERE p.id = `
+
 func registrationProjectAccount(ctx context.Context, tx pgx.Tx, projectID string) (string, error) {
 	var account string
-	err := tx.QueryRow(ctx, `SELECT p.account_id FROM ONLY kaname.projects p
-		JOIN ONLY kaname.accounts a ON a.id = p.account_id WHERE p.id = $1`, projectID).Scan(&account)
+	err := tx.QueryRow(ctx, registrationProjectAccountSelect+`$1`, projectID).Scan(&account)
 	return account, err
+}
+
+func readRegistrationPublicationAndProjectAccount(ctx context.Context, tx pgx.Tx, input kaname.RegistrationRead) (time.Time, *string, error) {
+	// Evaluate the native project lookup only under the exact active model.
+	// A NULL project account under that model denotes absence.
+	const query = `SELECT head.revision, head.digest, statement_timestamp(),
+		CASE WHEN head.revision = $3 AND head.digest = $4
+			THEN (` + registrationProjectAccountSelect + `$2)
+		END` + activePublicationHead
+	var model kaname.RegistrationModelPin
+	var observedAt time.Time
+	var account *string
+	err := tx.QueryRow(ctx, query, granteffect.ProjectorVersion, input.ProjectID, input.Model.Revision, input.Model.Digest).
+		Scan(&model.Revision, &model.Digest, &observedAt, &account)
+	if err != nil || model != input.Model {
+		return time.Time{}, nil, errors.Join(errIORIRegistrationUnconfirmed, err)
+	}
+	return observedAt, account, nil
 }
 
 func registrationPublication(ctx context.Context, tx pgx.Tx) (model kaname.RegistrationModelPin, observedAt time.Time, err error) {
@@ -225,20 +242,57 @@ LEFT JOIN LATERAL (
 WHERE c.object_type = $1 AND c.dotted = 'iori.' || substring($1 FROM 6)
   AND c.module = 'iori' AND c.live AND c.permanent_project`
 
+// Load the synthetic parent only after its original incarnation gate. The
+// closed branch returns one closed verdict. An open gate with a missing
+// catalogue row still yields ErrNoRows, as in the separate registration read.
+const ioriOpenParentRegistrationSource = `
+WITH barrier AS MATERIALIZED (
+	SELECT kaname.iori_registration_parent_open($4,$2,$5,$6,$7) AS open
+)
+SELECT true, parent.* FROM (` + ioriRegistrationSource + `
+	AND (SELECT open FROM barrier)
+) parent
+UNION ALL SELECT false, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+	NULL, NULL, false, false, false, false, false, false, false
+WHERE NOT (SELECT open FROM barrier)`
+
 func readIORIRegistration(ctx context.Context, tx pgx.Tx, object kaname.RegistrationTarget) (ioriRegistration, error) {
-	relation := "parent"
-	if object.Type == "iori_application" {
-		relation = "project"
-	}
-	var s ioriRegistrationSources
-	err := tx.QueryRow(ctx, ioriRegistrationSource, object.Type, object.ID, relation).Scan(
-		&s.boundProject, &s.journalProject, &s.journalAccount, &s.journalVersion, &s.retired,
-		&s.mirrorProject, &s.mirrorAccount, &s.mirrorVersion, &s.refs, &s.depths, &s.edgesMatchVersion,
-		&s.matchingScope, &s.otherScope, &s.matchingPointer, &s.otherPointer, &s.standingRetirement, &s.ownerReceipt)
+	s, err := scanIORIRegistrationSources(tx.QueryRow(ctx, ioriRegistrationSource,
+		object.Type, object.ID, registrationPointerRelation(object)))
 	if err != nil {
 		return ioriRegistration{}, err
 	}
 	return classifyIORIRegistration(object, s)
+}
+
+func readIORIOpenParent(ctx context.Context, tx pgx.Tx, parent, child kaname.RegistrationTarget,
+	childVersion time.Time,
+) (ioriRegistration, bool, error) {
+	var open bool
+	s, err := scanIORIRegistrationSources(tx.QueryRow(ctx, ioriOpenParentRegistrationSource,
+		parent.Type, parent.ID, registrationPointerRelation(parent), registrationCatalogType(parent),
+		registrationCatalogType(child), child.ID, childVersion), &open)
+	if err != nil || !open {
+		return ioriRegistration{}, false, err
+	}
+	object, err := classifyIORIRegistration(parent, s)
+	return object, true, err
+}
+
+func registrationPointerRelation(object kaname.RegistrationTarget) string {
+	if object.Type == "iori_application" {
+		return "project"
+	}
+	return "parent"
+}
+
+func scanIORIRegistrationSources(row pgx.Row, verdict ...any) (ioriRegistrationSources, error) {
+	var s ioriRegistrationSources
+	err := row.Scan(append(verdict,
+		&s.boundProject, &s.journalProject, &s.journalAccount, &s.journalVersion, &s.retired,
+		&s.mirrorProject, &s.mirrorAccount, &s.mirrorVersion, &s.refs, &s.depths, &s.edgesMatchVersion,
+		&s.matchingScope, &s.otherScope, &s.matchingPointer, &s.otherPointer, &s.standingRetirement, &s.ownerReceipt)...)
+	return s, err
 }
 
 func classifyIORIRegistration(object kaname.RegistrationTarget, s ioriRegistrationSources) (ioriRegistration, error) {
@@ -301,17 +355,14 @@ func registrationAncestorsLive(ctx context.Context, tx pgx.Tx, target kaname.Reg
 	// The last entry is the native Account already proven by the joined primary
 	// read. Check the close barrier for each parent, including the native Project.
 	for i, ancestor := range object.ancestors[:len(object.ancestors)-1] {
-		var open bool
-		err := tx.QueryRow(ctx, `SELECT kaname.iori_registration_parent_open($1,$2,$3,$4,$5)`,
-			registrationCatalogType(ancestor), ancestor.ID, registrationCatalogType(child), child.ID, childVersion).Scan(&open)
-		if err != nil || !open {
-			return false, err
-		}
 		if ancestor.Type == "project" {
-			return true, nil
+			var open bool
+			err := tx.QueryRow(ctx, `SELECT kaname.iori_registration_parent_open($1,$2,$3,$4,$5)`,
+				registrationCatalogType(ancestor), ancestor.ID, registrationCatalogType(child), child.ID, childVersion).Scan(&open)
+			return err == nil && open, err
 		}
-		parent, err := readIORIRegistration(ctx, tx, ancestor)
-		if err != nil {
+		parent, open, err := readIORIOpenParent(ctx, tx, ancestor, child, childVersion)
+		if err != nil || !open {
 			return false, err
 		}
 		if parent.outcome != kaname.RegistrationConfirmed || parent.projectID != object.projectID ||

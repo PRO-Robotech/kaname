@@ -59,19 +59,17 @@ func (a ioriCheckAuthorizer) CheckRelation(ctx context.Context, req service.Chec
 	if scope.admission == nil {
 		return nil, iamerr.ErrUnavailable
 	}
-	return a.checkOnSnapshot(ctx, req, scope.admission.Transaction())
+	return a.checkOnSnapshot(ctx, req, scope.admission.Transaction(), scope.admission.DecisionAt())
 }
 
-func (a ioriCheckAuthorizer) checkOnSnapshot(ctx context.Context, req service.CheckRelationRequest, tx pgx.Tx) (*service.CheckResult, error) {
+func (a ioriCheckAuthorizer) checkOnSnapshot(ctx context.Context, req service.CheckRelationRequest,
+	tx pgx.Tx, decisionAt time.Time,
+) (*service.CheckResult, error) {
 	plans := a.plans
 	if snapshot, ok := authzsnapshot.FromContext(ctx); ok {
 		plans = snapshot.Plans
 	}
-	if tx == nil || plans == nil {
-		return nil, iamerr.ErrUnavailable
-	}
-	var decisionAt time.Time
-	if err := tx.QueryRow(ctx, "SELECT transaction_timestamp()").Scan(&decisionAt); err != nil {
+	if tx == nil || plans == nil || decisionAt.IsZero() {
 		return nil, iamerr.ErrUnavailable
 	}
 	verdict := authzcascade.WrapAdmitted(relverdict.NewTransactionAsker(tx, plans, decisionAt), personmarks.NewTransaction(tx))
