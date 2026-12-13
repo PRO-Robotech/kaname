@@ -120,7 +120,7 @@ func roleLiveness(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id doma
 }
 
 // TestIAMRW1TheProducerRetiresWhatTheManifestStoppedDeclaring — IAM-RW-1-01,
-// -05, -09.
+// -05, -09 и IAM-CCR-10.
 //
 // Роль, убранная из объявленного раздела, помечается снятой; соседняя роль того
 // же модуля и роль ЧУЖОГО модуля не тронуты — оба положительных контроля
@@ -150,6 +150,10 @@ func TestIAMRW1TheProducerRetiresWhatTheManifestStoppedDeclaring(t *testing.T) {
 		moduleroles.BootActorID)
 	require.NoError(t, err, "роль чужого модуля обязана лечь: %s", repOther)
 
+	var journalHead int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT coalesce(max(sequence_no), 0)
+		FROM kaname.resource_journal`).Scan(&journalHead))
+
 	// ── применение, где одной роли больше нет ────────────────────────────────
 	rep, err = applier.Apply(ctx, withdrawalManifest(t, "vpc", stayID), moduleroles.BootActorID)
 	require.NoError(t, err, "применение обязано пройти, а не отказать: %s", rep)
@@ -177,6 +181,16 @@ func TestIAMRW1TheProducerRetiresWhatTheManifestStoppedDeclaring(t *testing.T) {
 		"строка снятой роли обязана ОСТАТЬСЯ: удаление унесло бы ведомости каскадом")
 	assert.Equal(t, 0, countRuleRefs(t, ctx, pool, gone),
 		"проекция сегментов снятой роли обязана уйти — иначе право продолжает действовать")
+
+	var orphans int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM kaname.role_grant_orphan
+		WHERE role_id = $1 AND cause = 'role_retired'`, string(gone)).Scan(&orphans))
+	require.Positive(t, orphans, "снятие роли записывает причину отзыва")
+	var events []string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT ARRAY(SELECT event_type FROM kaname.resource_journal
+		WHERE sequence_no > $1 AND resource_kind = 'iam_role' AND resource_id = $2 ORDER BY sequence_no)`,
+		journalHead, string(gone)).Scan(&events))
+	assert.Equal(t, []string{"UPDATED"}, events, "IAM-CCR-10: снятие роли даёт ровно одно событие")
 }
 
 // TestIAMRW1TheSectionsThreeStatesAreDistinguished — IAM-RW-1-06 и -24.
