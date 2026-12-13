@@ -36,6 +36,12 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		ctx := t.Context()
 		var journalHead int64
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT coalesce(max(sequence_no), 0) FROM kaname.resource_journal`).Scan(&journalHead))
+		journalHistory := func() []string {
+			return queryStrings(t, db, `SELECT to_jsonb(j)::text FROM kaname.resource_journal j
+				WHERE j.sequence_no <= $1`, journalHead)
+		}
+		historyBefore := journalHistory()
+		require.NotEmpty(t, historyBefore, "предшествующий срез журнала должен содержать события")
 
 		var expectedEvents, oldIDs []string
 		for _, role := range []struct{ name, canonical string }{
@@ -47,7 +53,8 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM kaname.roles WHERE name = $1`, role.name).Scan(&oldID))
 			require.False(t, ids.HasKnownPrefix(oldID))
 			oldIDs = append(oldIDs, oldID)
-			expectedEvents = append(expectedEvents, role.canonical+":CREATED", role.canonical+":UPDATED", oldID+":DELETED")
+			expectedEvents = append(expectedEvents, "iam_role:"+role.canonical+":CREATED",
+				"iam_role:"+role.canonical+":UPDATED", "iam_role:"+oldID+":DELETED")
 		}
 		roleImages := func() []string {
 			return queryStrings(t, db, `SELECT (to_jsonb(r) - 'id')::text
@@ -66,10 +73,11 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, rolesBefore, roleImages())
 		require.Equal(t, queuesBefore, queues())
+		require.Equal(t, historyBefore, journalHistory(), "срез журнала до перехода должен остаться неизменным")
 		var actualEvents string
 		require.NoError(t, db.QueryRowContext(ctx, `
-			SELECT string_agg(resource_id || ':' || event_type, ',' ORDER BY sequence_no)
-			FROM kaname.resource_journal WHERE sequence_no > $1 AND resource_kind = 'iam_role'`, journalHead).Scan(&actualEvents))
+			SELECT string_agg(resource_kind || ':' || resource_id || ':' || event_type, ',' ORDER BY sequence_no)
+			FROM kaname.resource_journal WHERE sequence_no > $1`, journalHead).Scan(&actualEvents))
 		require.Equal(t, expectedEvents, strings.Split(actualEvents, ","))
 		require.Empty(t, queryStrings(t, db, `SELECT id FROM kaname.roles WHERE id IN ($1, $2)
 			UNION ALL SELECT id FROM kaname.access_bindings WHERE role_id IN ($1, $2)`, oldIDs[0], oldIDs[1]))
