@@ -931,15 +931,22 @@ migration_additional = [
     "TestIntegration_TheIdentityScopeChainNamesExactlyTheAccountsOfItsMemberships",
     "TestRoleRightsStayNamed_ESC32_ForeignAccountGroupMemberSurvivesTheRollForward",
     "TestTokenFamilySchema_KN_FRV_07_TheBaseAcceptsTheVocabularyAndRefusesTheRest",
+    # CI 49060919718: два TOP из дополнения (195.13 с) переходят в шард 17 (1152.627 с).
+    "TestStockSystemAccountClusterFact",
+    "TestStockSystemAccountOwnerFact",
 ]
 # CI 46643812721, артефакт 15489091282: шард 3 за 1334.85 с прошёл
 # 57 TOP и исчерпал 25 минут на истории регистрации. Две завершённые пробы
-# ниже заняли 138.75 с. Шард 16 завершил часть PG за 631.792 с и получает
-# эти три TOP отдельным вызовом с прежним пределом на пакет.
+# ниже заняли 138.75 с. История запускается отдельным вызовом в шарде 2.
 migration_history = [
     "TestA197_06_ExistingWindowsAreCarriedOverWithoutReset",
     "TestMRW18_DeliveryStillJoiningTheRetiredGroupGetsANamedRefusal",
     "TestRegistrationLineages_ProductMigratorReconcilesBothHistories",
+    # CI 49060919718: три TOP Iori прошли за 182.31 с до таймаута дополнения.
+    # В шарде 2 тот же пакет прошёл за 300.273 с, на main (49038888993) — за 475.232 с.
+    "TestIORIRegistrationAuthorityMigrationRoundTrip",
+    "TestIORIRegistrationAuthorityMigrationPreservesHistoryOnDown",
+    "TestIORIRegistrationAuthorityMigrationDownWaitsForScopeWriter",
 ]
 migrator_cli_history = [
     "TestRegistrationMigrator_AccountWriterHistoryIsIrreversible",
@@ -997,9 +1004,12 @@ migrator_cli_history_filter = pattern(migrator_cli_history)
 # и оставляют запас для задания с обычными пакетами.
 # CI 46433342976, шард 2, артефакт 15389149494. FB21 прошёл за 948.12 с.
 # Из 21 выбранной пробы AB успели пройти 15 до отмены задания на отметке 30 мин.
+# В шарде 2 именованные права AB прошли за 383.723 с (main 49038888993)
+# и 205.638 с (PR 49060919718). Для дополнения миграций остаётся около 1323 с
+# по сумме TOP из PR и недошедших до запуска TOP из main.
 parts = {
     0: (ab, "run", pattern(ab_core), 1200),
-    ab_named_rights_shard: (ab, "run", ab_named_rights_filter, 950),
+    ab_named_rights_shard: (ab, "run", ab_named_rights_filter, 550),
     2: (migration, "run", migration_filter, 1220),
     3: (ab, "run", pattern(ab_delegations), 1300),
     4: (ab, "skip", ab_union, 1150),
@@ -1008,19 +1018,18 @@ parts = {
     pg_remainder_shard: (pg, "skip", pg_union, 1200),
     migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, 300),
     pg_long_tail_shard: (pg, "run", pattern(pg_long_tail), 1205),
-    12: (migration, "skip", migration_union, 900),
+    12: (migration, "skip", migration_union, 1350),
     ab_clock_plans_and_creator_shard: (ab, "run", ab_clock_plans_and_creator_filter, 1300),
     migrator_cli_history_shard: (migrator_cli, "run", migrator_cli_history_filter, 1200),
     pg_additional_shard: (pg, "run", pg_additional_filter, 1020),
-    16: (migration, "run", migration_additional_filter, 1080),
+    16: (migration, "run", migration_additional_filter, 1360),
     ab_fb21_shard: (ab, "run", ab_fb21_filter, 950),
 }
 loads = {index: 0 for index in shards}
 for index, (_, _, _, reserve) in parts.items():
     loads[index] = reserve
-# CI 46836316185: PG прошёл за 1131 с, история миграций оборвалась на 30-й минуте.
-# В шарде именованных прав весь шаг занял 1009 с; успешная история ранее прошла за 404 с.
-loads[ab_named_rights_shard] += 450
+# Резерв истории миграций с Iori: 475.232 с на main и ещё 182.31 с в PR.
+loads[ab_named_rights_shard] += 660
 # Ведомость владельцев сохраняет исторический вес пакета; для специальных
 # частей LPT использует только резервы выше, а не повторно этот полный вес.
 owners = [
