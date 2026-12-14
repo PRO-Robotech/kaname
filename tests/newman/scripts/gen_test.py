@@ -708,6 +708,10 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
     observed = [
         ("iam-system-class-subjects", "SC08-CLASS-NOT-GROUP-MEMBER", "sc08-group", "sc08GrpOpId"),
         ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "create-e30-group", "e30GrpOpId"),
+        ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "mint-e30UserId", "e30UserIdMintOp"),
+        ("iam-rbac-subjects", "RBACSUBJ-PROJ-NEWAUTHOR-LEGACY-FILLED", "mint-e34NewUserId", "e34NewUserIdMintOp"),
+        ("iam-rbac-subjects", "RBACSUBJ-PROJ-LEGACYAUTHOR-SUBJECTS-FILLED", "mint-e34LegUserId", "e34LegUserIdMintOp"),
+        ("iam-rbac-subjects", "RBACSUBJ-LISTBYROLE-OK", "mint-e33UserId", "e33UserIdMintOp"),
         ("iam-access-binding-redesign", "IAM-ACB-RD-REVOKE-SOFT-OK", "revoke-soft", "rdSoftRevokeOpId"),
         ("iam-access-binding-redesign", "IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK", "rg-revoke", "rdAcbRgRevokeOpId"),
         ("iam-role", "IAM-ROL-CR-RULES-VERB-STAR-OK", "create-verb-star", "verbStarCreateOpId"),

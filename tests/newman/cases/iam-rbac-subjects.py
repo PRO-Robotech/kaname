@@ -328,7 +328,7 @@ def teardown_group(group_var, member_vars=(), auth="jwtAccountAdminA"):
     return steps
 
 
-def mint_user(env_var, ext, auth="jwtAccountAdminA", *, retry_unapplied=False):
+def mint_user(env_var, ext, auth="jwtAccountAdminA"):
     """Mint a fresh REAL user via the PUBLIC invite flow (UserService.Invite,
     POST /iam/v1/users:invite), wait for the user row to COMMIT, and stash its id —
     so it can be an AccessBinding subject.
@@ -358,13 +358,15 @@ def mint_user(env_var, ext, auth="jwtAccountAdminA", *, retry_unapplied=False):
     dispatcher goroutine); the response returns before the row is committed. The
     immediately-following binding Create would race the commit and re-trip the 0049
     trigger. So we deterministically wait for the mint Operation to report done (not
-    time.Sleep) — then the user row is committed and usable as a subject. metadata.userId
-    is set synchronously (pre-allocated candidate id) and is stable for a fresh
-    runId-scoped email."""
+    time.Sleep). The accepted metadata names the fresh invite's candidate and the
+    terminal User receipt confirms that ID before it becomes a binding subject.
+    An exact confirmed-unapplied refusal permits one new invite for the same email.
+    """
     op_var = f"{env_var}MintOp"
     name = f"mint-{env_var}"
-    prefix_assertion = (f"pm.test('minted {env_var} has usr prefix', () => "
-                        f"pm.expect(pm.environment.get('{env_var}') || '', 'minted user id').to.match(/^usr[a-z0-9]+$/));")
+    candidate = js_str(f"{env_var}MintCandidate")
+    retired = f"{op_var}Unapplied"
+    pending = js_str(retired + "Pending")
     request = Step(
         name=name,
         method="POST",
@@ -375,52 +377,48 @@ def mint_user(env_var, ext, auth="jwtAccountAdminA", *, retry_unapplied=False):
             "displayName": f"rbac-subjects {ext} {{{{runId}}}}",
         },
         auth=auth,
-        test_script=[*assert_status(200)],
+        pre_script=[
+            f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
+            f"pm.environment.unset({pending});",
+            f"pm.environment.unset({js_str(op_var)});",
+            f"pm.environment.unset({candidate});",
+            f"pm.environment.unset({js_str(env_var)});",
+        ],
+        test_script=[
+            *assert_status(200),
+            "if (pm.response.code !== 200) return;",
+            "const j = pm.response.json();",
+            "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
+            "  j.metadata.accountId === pm.environment.get('accountAId') &&",
+            "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+            "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
+            "pm.test('response identifies the accepted InviteUser Operation and candidate', () => pm.expect(accepted).to.eql(true));",
+            "if (accepted) {",
+            f"  pm.environment.set({js_str(op_var)}, j.id);",
+            f"  pm.environment.set({candidate}, j.metadata.userId);",
+            "}",
+        ],
     )
-    if retry_unapplied:
-        request.pre_script = [f"pm.environment.unset({js_str(op_var)});",
-                              f"pm.environment.unset({js_str(env_var)});"]
-        request.test_script += ["if (pm.response.code !== 200) return;", *save_from_response("j.id", op_var)]
-        completion = assert_op_success(auth=auth, op_var=op_var, poll_cap=POLL_CAP, retry_unapplied_to=name)
-        completion.name = f"mint-poll-{env_var}"
-        completion.test_script += [
-            "if (!(j.done === true && j.response && !j.error)) return;",
-            *save_from_response("j.response.id", env_var),
-            prefix_assertion,
-        ]
-        return [request, completion]
-    request.test_script += [
-        *save_from_response("j.id", op_var),
-        *save_from_response("(j.metadata && j.metadata.userId) || (j.user && j.user.id) || j.id", env_var),
-        prefix_assertion,
+    completion = assert_op_success(auth=auth, op_var=op_var, poll_cap=POLL_CAP,
+                                   retry_unapplied_to=name, retry_once_var=retired)
+    completion.name = f"mint-poll-{env_var}"
+    parse, *checks = completion.test_script
+    assert parse.startswith("const j = ")
+    completion.test_script = [
+        "const j = (() => { try { const result = pm.response.json();",
+        "  const matches = result?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
+        "    result.metadata.accountId === pm.environment.get('accountAId') &&",
+        f"    result.metadata.userId === pm.environment.get({candidate});",
+        "  return matches ? result : undefined; } catch { return undefined; } })();",
+        *checks,
+        f"pm.environment.unset({candidate});",
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' &&",
+        "  j.response.id === j.metadata.userId;",
+        "pm.test('committed User matches the InviteUser Operation metadata', () => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(env_var)}, j.response.id);",
     ]
-    return [
-        request,
-        Step(
-            name=f"mint-poll-{env_var}",
-            method="GET",
-            path="/operations/{{" + op_var + "}}",
-            auth=auth,
-            test_script=[
-                "pm.test('mint poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                f"if (!j.done && pc < {POLL_CAP}) {{",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay ~500ms (Koren #1) */ }",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                f"pm.test('minted {env_var} committed (operation done, no error)', () => {{",
-                "  pm.expect(j.done, JSON.stringify(j)).to.eql(true);",
-                "  pm.expect(j.error, JSON.stringify(j)).to.not.exist;",
-                "});",
-            ],
-        ),
-    ]
+    return [request, completion]
 
 
 # ---------------------------------------------------------------------------
@@ -446,7 +444,7 @@ CASES.append(Case(
         # verifies (subjects[] independence — no double-grant anomaly)
         # Both subjects must be REAL principals (migration 0049 subject_ref_exists):
         # mint a fresh user and create a fresh group, then bind BOTH.
-        *mint_user("e30UserId", "usr-e30", retry_unapplied=True),
+        *mint_user("e30UserId", "usr-e30"),
         Step(
             name="create-e30-group",
             method="POST",
