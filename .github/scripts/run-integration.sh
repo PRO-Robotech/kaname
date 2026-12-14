@@ -1054,10 +1054,11 @@ for donor, recipients in ((pg_remainder_shard, (0, pg_long_tail_shard)), (pg_exp
         loads[donor] -= weight
         loads[recipient] += weight
 # CI 49373570622: шард 10 достиг лимита после cmd/kaname (1070 с) и deploy (297 с).
-# Переносим deploy целиком в шард 1, а seed из шарда 1 в шард 4.
-# Выбор именованных частей сохраняется.
+# В задании 152095019684 шард 1 достиг лимита после deploy (314 с) и 79 из 80 проб AccessBinding.
+# Переносим deploy целиком в шард 4, где максимум за четыре замера был 1185 с.
+# Seed из шарда 1 также идёт в шард 4.
 owner_moves = {
-    (9, "github.com/PRO-Robotech/kaname/deploy"): 0,
+    (9, "github.com/PRO-Robotech/kaname/deploy"): 3,
     (0, "github.com/PRO-Robotech/kaname/internal/apps/kaname/seed"): 3,
 }
 for position, (index, weight, package) in enumerate(owners):
