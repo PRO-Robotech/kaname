@@ -687,10 +687,10 @@ CASES.append(Case(
 ))
 
 
-def _rg_receipt(op_var, operation_type, expected_var, receipt_var, status):
+def _rg_receipt(op_var, operation_type, expected_var, receipt_var, status, *, retry_unapplied_to=None):
     """Record the exact binding from the matching terminal Operation."""
-    finish = assert_op_success(op_var=op_var)
-    finish.test_script += [
+    finish = assert_op_success(op_var=op_var, retry_unapplied_to=retry_unapplied_to)
+    receipt = [
         "if (!(j.done === true && j.response && !j.error)) return;",
         f"const expected = pm.environment.get({js_str(expected_var)});",
         "const committed = pm.response.code === 200 &&",
@@ -702,6 +702,8 @@ def _rg_receipt(op_var, operation_type, expected_var, receipt_var, status):
         f"pm.test({js_str('RG: matching committed binding is ' + status)}, () => pm.expect(Boolean(committed)).to.eql(true));",
         f"if (committed) pm.environment.set({js_str(receipt_var)}, expected);",
     ]
+    # The retry guard's expected ID is for the Operation. Scope the binding ID to the receipt.
+    finish.test_script += ["{", *("  " + line for line in receipt), "}"] if retry_unapplied_to else receipt
     return [poll_operation_until_done(op_var=op_var), finish]
 
 
@@ -740,6 +742,18 @@ for cleanup in (rg_cleanup_first, rg_cleanup_second):
     cleanup[0].pre_script.append("pm.environment.unset('opId');")
 
 
+_rg_revoke = retry_until_authorized(Step(
+    name="rg-revoke",
+    method="POST",
+    path="/iam/v1/accessBindings/{{rdAcbRg1}}:revoke",
+    body={},
+    auth="jwtAccountAdminA",
+    pre_script=["pm.environment.unset('rdAcbRgRevokeOpId');",
+                "pm.environment.unset('rdAcbRgRevoked');"],
+    test_script=[*assert_status(200), *save_from_response("j.id", "rdAcbRgRevokeOpId")],
+))
+
+
 CASES.append(Case(
     id="IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK",
     title="IAM-1-29: после :revoke идентичный Create → новая ACTIVE-строка (новый acb-id; REVOKED слот "
@@ -751,17 +765,9 @@ CASES.append(Case(
         *_seed_role("rg", "rdRoleRg"),
         *_rg_create("rg-cr1", "rdAcbRg1"),
         # revoke the first grant → frees the active-grant UNIQUE slot.
-        retry_until_authorized(Step(
-            name="rg-revoke",
-            method="POST",
-            path="/iam/v1/accessBindings/{{rdAcbRg1}}:revoke",
-            body={},
-            auth="jwtAccountAdminA",
-            pre_script=["pm.environment.unset('rdAcbRgRevokeOpId');",
-                        "pm.environment.unset('rdAcbRgRevoked');"],
-            test_script=[*assert_status(200), *save_from_response("j.id", "rdAcbRgRevokeOpId")],
-        )),
-        *_rg_receipt("rdAcbRgRevokeOpId", "RevokeAccessBinding", "rdAcbRg1", "rdAcbRgRevoked", "REVOKED"),
+        _rg_revoke,
+        *_rg_receipt("rdAcbRgRevokeOpId", "RevokeAccessBinding", "rdAcbRg1", "rdAcbRgRevoked", "REVOKED",
+                     retry_unapplied_to=f"IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK :: {_rg_revoke.name}"),
         # re-grant identical (subject,role,scope,target) → NEW ACTIVE row, new id.
         *_rg_create("rg-cr2", "rdAcbRg2", after_revoke=True),
         Step(
