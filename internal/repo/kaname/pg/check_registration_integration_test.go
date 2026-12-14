@@ -24,9 +24,16 @@ func TestCheckRegistrationNativePrimarySnapshot(t *testing.T) {
 	const confirmed = iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_CONFIRMED
 	const mismatch = iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_MISSING_OR_MISMATCH
 	f := newResourcePublicFixtureWithRegistrationGrant(t, 2)
-	version := time.Now().UTC().Truncate(time.Second)
+	version := time.Unix(time.Now().Unix()-1, 123456000).UTC()
 	resourcePublicRequireNoError(t, f.uc.Register(f.ctx, f.request(0, objectID, version)))
 	resourcePublicRequireNoError(t, f.uc.Register(f.ctx, f.request(0, objectID, version.Add(time.Second))))
+	const sparseID, withoutEdgesID = "account-edge-only", "no-stored-edges"
+	sparse := f.request(0, sparseID, version)
+	sparse.ParentChain = sparse.ParentChain[len(sparse.ParentChain)-1:]
+	empty := f.request(0, withoutEdgesID, version)
+	empty.ParentChain = nil
+	resourcePublicRequireNoError(t, f.uc.Register(f.ctx, sparse))
+	resourcePublicRequireNoError(t, f.uc.Register(f.ctx, empty))
 	owner := lifecycleOwner(f.r)
 	published, err := owner.BootstrapCatalogPublication(f.ctx, f.r.bundle, nil)
 	require.NoError(t, err)
@@ -61,10 +68,15 @@ func TestCheckRegistrationNativePrimarySnapshot(t *testing.T) {
 	require.True(t, proto.Equal(query.GetSourceVersion(), snapshot.GetSourceVersion()))
 	require.False(t, snapshot.GetHistoryComplete())
 	require.Equal(t, a.Account, read(project, confirmed).GetAccountId())
+	// The authoritative parent pointer and scope survive abbreviated delivery.
+	for _, abbreviated := range []*iamv1.RegisterResourceRequest{sparse, empty} {
+		q := proto.CloneOf(query)
+		q.Object, q.SourceVersion = abbreviated.Object, abbreviated.SourceVersion
+		require.Equal(t, q.GetAncestors(), read(q, confirmed).GetAncestors())
+	}
 
 	for _, change := range []func(*iamv1.CheckRegistrationRequest){
 		func(q *iamv1.CheckRegistrationRequest) { q.SourceVersion = timestamppb.New(version) },
-		func(q *iamv1.CheckRegistrationRequest) { q.ModelRevision++ },
 		func(q *iamv1.CheckRegistrationRequest) { q.Object = "vpc_network:never-registered" },
 		func(q *iamv1.CheckRegistrationRequest) {
 			q.ProjectId, q.AccountId, q.Ancestors = b.Project, b.Account, b.ProjectChain()
@@ -78,6 +90,10 @@ func TestCheckRegistrationNativePrimarySnapshot(t *testing.T) {
 		change(q)
 		read(q, mismatch)
 	}
+	staleModel := proto.CloneOf(query)
+	staleModel.ModelRevision++
+	read(staleModel, iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_UNAVAILABLE)
+
 	foreignOwner, err := reader.ReadRegistrationSnapshot(ctx, kaname.RegistrationRead{
 		Service: "vpc", Module: "registry", Target: kaname.RegistrationTarget{Type: "vpc_network", ID: objectID},
 		AccountID: a.Account, ProjectID: a.Project, Version: query.SourceVersion.AsTime(),

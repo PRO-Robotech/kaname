@@ -88,7 +88,7 @@ func registrationRead(req *iamv1.CheckRegistrationRequest) (kaname.RegistrationR
 	}
 	account, validAccount := parseRegistrationTarget("account:" + req.GetAccountId())
 	if !validAccount || len(ancestors) < 2 || len(ancestors) > hierarchy.MaxStoredParentLinks ||
-		version == nil || version.CheckValid() != nil || version.GetNanos() != 0 || !version.AsTime().After(time.Time{}) ||
+		version == nil || version.CheckValid() != nil || version.GetNanos()%int32(time.Microsecond) != 0 || !version.AsTime().After(time.Time{}) ||
 		ancestors[len(ancestors)-2] != project.String() || ancestors[len(ancestors)-1] != account.String() {
 		return kaname.RegistrationRead{}, false
 	}

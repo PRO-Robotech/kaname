@@ -45,9 +45,6 @@ func (r *RegistrationSnapshotReader) ReadRegistrationSnapshot(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	if (kaname.RegistrationModelPin{Revision: published.Revision, Digest: published.Digest}) != query.Model {
-		return nil, nil
-	}
 
 	var accountID string
 	err = tx.QueryRow(ctx, `SELECT p.account_id FROM ONLY kaname.projects p
@@ -64,6 +61,9 @@ func (r *RegistrationSnapshotReader) ReadRegistrationSnapshot(ctx context.Contex
 	allowed, err := registrationAccountAllowed(ctx, tx, published, observedAt, accountID, query.Service)
 	if err != nil || !allowed {
 		return nil, err
+	}
+	if (kaname.RegistrationModelPin{Revision: published.Revision, Digest: published.Digest}) != query.Model {
+		return nil, authzsnapshot.ErrUnconfirmed
 	}
 	snapshot := &kaname.RegistrationSnapshot{
 		Target: query.Target, AccountID: accountID, ProjectID: query.ProjectID,
@@ -135,8 +135,9 @@ func registrationFootprintMatches(ctx context.Context, tx pgx.Tx, target kaname.
 }
 
 // The mirror uses the catalog dictionary. Scope, edges and relation facts use
-// the model dictionary. Stored edge prefixes are legal, so the caller also
-// validates each intervening container's own immediate link and scope. A replay
+// the model dictionary. Registration stores only the supplied subsequence of
+// the canonical path. Relation facts prove each immediate link independently,
+// including when registration omitted that link or supplied no edges. A replay
 // with an unchanged projection can advance the mirror version alone.
 const registrationFootprintSQL = `
 SELECT EXISTS (
@@ -161,15 +162,20 @@ SELECT EXISTS (
     AND NOT EXISTS (SELECT FROM ONLY kaname.resource_registration_scope s
                     WHERE s.object_type = c.object_type AND s.object_id = m.object_id
                       AND (s.project_id, s.account_id) <> ($4, $5))
-    AND e.versions AND e.refs = ($7::text[])[1:cardinality(e.refs)]
-    AND e.depths = ARRAY(SELECT generate_series(1, cardinality(e.refs)))
+    AND coalesce(e.versions, true)
+    AND coalesce(e.refs, ARRAY[]::text[]) = ARRAY(
+      SELECT h.ref FROM unnest($7::text[]) WITH ORDINALITY h(ref, position)
+      WHERE h.ref = ANY(e.refs) ORDER BY h.position
+    )
+    AND coalesce(e.depths, ARRAY[]::integer[]) =
+        ARRAY(SELECT generate_series(1, coalesce(cardinality(e.refs), 0)))
     AND EXISTS (SELECT FROM ONLY kaname.relation_fact f
                 JOIN LATERAL unnest(c.parent_names, c.parent_types) AS p(name, type) ON p.name = f.relation
                 WHERE f.object_type = c.object_type AND f.object_id = m.object_id AND f.condition_name = ''
-                  AND f.subject = e.refs[1] AND p.type = split_part(f.subject, ':', 1)
+                  AND f.subject = ($7::text[])[1] AND p.type = split_part(f.subject, ':', 1)
                   AND f.source_version <= m.source_version)
     AND NOT EXISTS (SELECT FROM ONLY kaname.relation_fact f
                     WHERE f.object_type = c.object_type AND f.object_id = m.object_id
                       AND f.relation = ANY(c.parent_names)
-                      AND (f.subject <> e.refs[1] OR f.condition_name <> '' OR f.source_version > m.source_version))
+                      AND (f.subject <> ($7::text[])[1] OR f.condition_name <> '' OR f.source_version > m.source_version))
 )`

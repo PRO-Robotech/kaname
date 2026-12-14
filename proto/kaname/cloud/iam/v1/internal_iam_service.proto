@@ -420,6 +420,7 @@ message CheckRegistrationRequest {
   string account_id = 2;
   string project_id = 3;
   repeated string ancestors = 4;
+  // Timestamp of the stored registration, at PostgreSQL microsecond precision.
   google.protobuf.Timestamp source_version = 5;
   int64 model_revision = 6;
   string model_digest = 7;

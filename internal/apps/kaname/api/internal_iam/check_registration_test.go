@@ -33,7 +33,7 @@ func registrationRequest(t *testing.T) (context.Context, *iamv1.CheckRegistratio
 	return ctx, &iamv1.CheckRegistrationRequest{
 		Object: "vpc_subnet:subnet/child", ProjectId: "prj-a", AccountId: "acc-a",
 		Ancestors:     []string{"vpc_network:net-a", "project:prj-a", "account:acc-a"},
-		SourceVersion: timestamppb.New(time.Unix(1700000000, 0)),
+		SourceVersion: timestamppb.New(time.Unix(1700000000, 123456000)),
 		TraceId:       "registration-proof", ModelRevision: 4, ModelDigest: "sha256:" + strings.Repeat("a", 64),
 	}
 }
@@ -55,11 +55,11 @@ func TestCheckRegistrationRejectsMalformedQueryOrUnverifiedCallerBeforeRead(t *t
 		"ancestor order": func(q *iamv1.CheckRegistrationRequest) {
 			q.Ancestors[0], q.Ancestors[1] = q.Ancestors[1], q.Ancestors[0]
 		},
-		"ancestor cycle":    func(q *iamv1.CheckRegistrationRequest) { q.Ancestors[0] = q.Object },
-		"unrelated account": func(q *iamv1.CheckRegistrationRequest) { q.Ancestors[2] = "account:acc-other" },
-		"fractional source": func(q *iamv1.CheckRegistrationRequest) { q.SourceVersion.Nanos = 1 },
-		"malformed object":  func(q *iamv1.CheckRegistrationRequest) { q.Object = "vpc_subnet:x:y" },
-		"malformed model":   func(q *iamv1.CheckRegistrationRequest) { q.ModelDigest = "unverified" },
+		"ancestor cycle":         func(q *iamv1.CheckRegistrationRequest) { q.Ancestors[0] = q.Object },
+		"unrelated account":      func(q *iamv1.CheckRegistrationRequest) { q.Ancestors[2] = "account:acc-other" },
+		"sub-microsecond source": func(q *iamv1.CheckRegistrationRequest) { q.SourceVersion.Nanos = 1 },
+		"malformed object":       func(q *iamv1.CheckRegistrationRequest) { q.Object = "vpc_subnet:x:y" },
+		"malformed model":        func(q *iamv1.CheckRegistrationRequest) { q.ModelDigest = "unverified" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			q := proto.CloneOf(good)
