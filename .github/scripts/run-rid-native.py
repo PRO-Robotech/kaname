@@ -64,6 +64,7 @@ RID05_PRIMARY_ROWS_RELATIONS = (
     "service_account_oauth_clients", "service_accounts", "subject_change_outbox", "users", "other",
 )
 RID05_PRIMARY_ROWS_SQLSTATES = ("40001", "40P01", "55P03", "57014")
+PRIMARY_ROWS_FAILURE_CLASSES = ("deadline", "canceled", "timeout", "database", "other", *RID05_PRIMARY_ROWS_SQLSTATES)
 RID05_RECOVERY_READ_ONLY_MARKER = "RID05_RECOVERY_READ_ONLY"
 RID05_RECOVERY_READ_ONLY_SOURCE = "cmd/kaname/installation_newman_deletion_test.go"
 RID05_RECOVERY_VERIFY_MARKER = "RID05_RECOVERY_VERIFY_DIFF"
@@ -84,6 +85,8 @@ RID05_RECOVERY_RELATIONS = frozenset({
     "relation_fact", "resource_mirror", "resource_reconcile_outbox", "role_verb", "roles",
 })
 RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
+RID11_MATERIALIZATION_FAILURE_MARKER = "RID11_MATERIALIZATION_FAILURE"
+RID11_MATERIALIZATION_FAILURE_SOURCE = "cmd/kaname/installation_newman_midrun_test.go"
 RID_BINDING_CONVERGENCE_MARKER = "RID_BINDING_CONVERGENCE"
 RID_BINDING_CONVERGENCE_SOURCE = "cmd/kaname/installation_newman_install_test.go"
 RID_STANDING_CREATOR_MARKER = "RID_STANDING_CREATOR"
@@ -96,9 +99,9 @@ RID_FIXTURE_FAILURES = {
         RID_STANDING_CREATOR_SOURCE, 'require.FailNow(t, "native standing creator provisioning failed")',
         "standingCreator", 1),
 }
+RID11_INPUT_AUTHN_MATRIX_CASE = "every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair"
 RID11_CREATOR_DELETION_LEAVES = frozenset(
-    "every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair"
-    f"/deleted-creator/{mode}/ACTIVE/negative" for mode in ("S1", "S2")
+    f"{RID11_INPUT_AUTHN_MATRIX_CASE}/deleted-creator/{mode}/ACTIVE/negative" for mode in ("S1", "S2")
 )
 RID11_CREATOR_PREPARATION_PHASES = (
     "identity-fixture-entered", "identity-world-prepared", "identity-before-mutation-checked",
@@ -111,7 +114,7 @@ CASES = {
         "foreign-type-ownership-collision",
     }), 0),
     'registry-installation-rid11': ('TestRID_11_InputAuthnAuthorityBackend', frozenset({
-        'every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair',
+        RID11_INPUT_AUTHN_MATRIX_CASE,
         'exact_exit_stage_field_pair_completedPairs;_no_bootstrap_I_fallback_or_self-provision',
         'each_fact-only_legal_twin_succeeds_and_converges;_missing_S1_A_before_writes',
         'real_structured_stdout_stderr_and_absence_of_raw_or_JSON-escaped_credential_key_token_values',
@@ -719,7 +722,7 @@ ASSERTION_FILES = (
     "cmd/kaname/installation_whole_delivery_snapshot_test.go",
     "cmd/kaname/installation_newman_whole_phase_test.go",
     "cmd/kaname/installation_midrun_runtime_test.go",
-    "cmd/kaname/installation_newman_midrun_test.go",
+    RID11_MATERIALIZATION_FAILURE_SOURCE,
     "cmd/kaname/installation_input_authn_native_test.go",
     "cmd/kaname/installation_input_authn_child_test.go",
     "cmd/kaname/installation_newman_input_authn_test.go",
@@ -938,6 +941,7 @@ def bounded_rid_marker(output, marker, bounds):
         RID05_RECOVERY_FAILURE_PHASE_MARKER: RID05_RECOVERY_FAILURE_PHASE_SOURCE,
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
+        RID11_MATERIALIZATION_FAILURE_MARKER: RID11_MATERIALIZATION_FAILURE_SOURCE,
         RID12_NEWMAN_PHASE_MARKER: RID12_NEWMAN_SOURCE,
         "RID10_SNAPSHOT": RID10_SNAPSHOT_SOURCE,
         RID10_PHASE_MARKER: RID10_SNAPSHOT_SOURCE,
@@ -1006,11 +1010,21 @@ def bounded_rid_marker(output, marker, bounds):
     if marker == RID05_PRIMARY_ROWS_MARKER:
         failure = re.fullmatch(
             r"relation=(" + "|".join(RID05_PRIMARY_ROWS_RELATIONS) + r") "
-            r"class=(deadline|canceled|timeout|database|other|" + "|".join(RID05_PRIMARY_ROWS_SQLSTATES) + r")", match[2])
+            r"class=(" + "|".join(PRIMARY_ROWS_FAILURE_CLASSES) + r")", match[2])
         if failure is None:
             return None
         relation, category = failure.groups()
         value = {"relation": relation, "stage": "rows", "class": category}
+        if category in RID05_PRIMARY_ROWS_SQLSTATES:
+            value.update({"class": "database", "sqlstate": category})
+        return int(match[1]), value
+    if marker == RID11_MATERIALIZATION_FAILURE_MARKER:
+        failure = re.fullmatch(
+            r"class=(" + "|".join(PRIMARY_ROWS_FAILURE_CLASSES) + r") context=(active|deadline|canceled)", match[2])
+        if failure is None:
+            return None
+        category, context = failure.groups()
+        value = {"class": category, "context": context}
         if category in RID05_PRIMARY_ROWS_SQLSTATES:
             value.update({"class": "database", "sqlstate": category})
         return int(match[1]), value
@@ -1195,6 +1209,13 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     "process-result-confirmed", "final-checks-completed")
     rid11_creator_sequences = {f"{root_test}/{leaf}": RID11_CREATOR_PREPARATION_PHASES + rid11_phases
                                for leaf in RID11_CREATOR_DELETION_LEAVES if watch_rid11}
+    rid11_materialization_leaf = (
+        f"{root_test}/{RID11_INPUT_AUTHN_MATRIX_CASE}/deleted-creator/S1/ACTIVE/negative"
+        if watch_rid11 and RID11_INPUT_AUTHN_MATRIX_CASE in predicates else None
+    )
+    rid11_materialization_phase = "identity-delete-confirmed"
+    rid11_materialization_progress = RID11_CREATOR_PREPARATION_PHASES.index(rid11_materialization_phase) + 1
+    rid11_materialization_site = None
     rid11_creator_sites = {}
     rid11_progress = {}
     rid11_phase_marker = re.compile(
@@ -1236,6 +1257,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
                     if len(matches) == 1:
                         rid11_creator_sites[phase] = matches[0]
+            if rid11_materialization_leaf and relative == RID11_MATERIALIZATION_FAILURE_SOURCE:
+                producer = (f't.Logf("{RID11_MATERIALIZATION_FAILURE_MARKER} class=%s context=%s", '
+                            'rid09PrimaryRowsFailureClass(err), contextState)')
+                matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                if len(matches) == 1:
+                    rid11_materialization_site = matches[0]
             if (root_test == CASES["registry-installation-rid02"][0]
                     and relative == "cmd/kaname/installation_native_fixture_test.go"):
                 matches = [i for i, line in enumerate(lines, 1)
@@ -1382,6 +1409,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     elif watch_rid09 or watch_rid11:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
         bounded_kinds = tuple(fixture_failures)
+        if rid11_materialization_leaf:
+            bounded_kinds += (RID11_MATERIALIZATION_FAILURE_MARKER,)
     elif root_test == CASES["registry-installation-rid10"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID10_NESTED
                           if not name.endswith("-independent-twin")}
@@ -1430,6 +1459,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                             continue
                         if kind == RID05_RECOVERY_FAILURE_PHASE_MARKER and name not in rid05_recovery_leaves:
                             continue
+                        if kind == RID11_MATERIALIZATION_FAILURE_MARKER and name != rid11_materialization_leaf:
+                            continue
                         if not isinstance(output, str) or kind not in output:
                             continue
                         key = (name, kind)
@@ -1439,6 +1470,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                         if active and watch_rid12 and kind == "RID_PROJECTION":
                             active = (f"installation_newman_whole_projection_test.go:{rid12_projection_line}: "
                                       "RID_PROJECTION ") in output
+                        if kind == RID11_MATERIALIZATION_FAILURE_MARKER:
+                            active = active and rid11_progress.get(name) == rid11_materialization_progress
                         value = bounded_rid_marker(output, kind, bounds) if active else None
                         if value is None or key in bounded_markers:
                             invalid_bounded_markers.add(key)
@@ -1603,6 +1636,13 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         if (result["status"] == "complete" and rid11_progress.get(first, 0) > 0
                 and not any((first, end) in seen for end in ("pass", "skip"))):
             result["lastCompletedRID11Phase"] = rid11_creator_sequences.get(first, rid11_phases)[rid11_progress[first] - 1]
+        materialization_key = (first, RID11_MATERIALIZATION_FAILURE_MARKER)
+        if (first == rid11_materialization_leaf
+                and result.get("lastCompletedRID11Phase") == rid11_materialization_phase
+                and materialization_key in bounded_markers and materialization_key not in invalid_bounded_markers):
+            producer, failure = bounded_markers[materialization_key]
+            if producer == rid11_materialization_site:
+                result["materializationQueryFailure"] = failure
         recovery_phase_key = (first, RID05_RECOVERY_FAILURE_PHASE_MARKER)
         if (result["status"] == "complete" and first in rid05_recovery_leaves and first not in fragmented
                 and not any((first, end) in seen for end in ("pass", "skip"))
