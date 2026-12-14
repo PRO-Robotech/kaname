@@ -609,6 +609,27 @@ func rid11CheckPairs(t *testing.T, w *ridLifecycleWorld) rid11Identity {
 	require.Empty(t, w.delegations(t, f.baseline.SystemID))
 	return issuer
 }
+
+func rid11WaitForCreatorDeletion(t *testing.T, w *ridLifecycleWorld, observe bool) {
+	t.Helper()
+	if !observe {
+		rid03StableNewmanSnapshot(t, w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(w.f.given.ctx, rid03StableNewmanSnapshotBudget)
+	defer cancel()
+	var progress ridNewmanSnapshotStage
+	var complete bool
+	// FailNow still runs deferred functions, so the failing stage survives the fixture check.
+	defer func() {
+		if !complete && t.Failed() {
+			t.Logf("RID11_PRE_STOP_FAILURE reason=%s", progress)
+		}
+	}()
+	rid03StableNewmanSnapshotWithProgress(t, ctx, w, &progress)
+	complete = true
+}
+
 func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid11Proof {
 	observeCreatorDeletion := c.Active && !c.Twin && c.Variant == "deleted-creator"
 	if observeCreatorDeletion {
@@ -662,7 +683,7 @@ func rid11World(t *testing.T, c rid11Case, consumer rid11LivePublicConsumer) rid
 	}
 	if public != nil && !c.Twin && c.Variant == "deleted-creator" {
 		// Дожидаемся записи отложенных изменений удаления до остановки обработчика.
-		rid03StableNewmanSnapshot(t, w)
+		rid11WaitForCreatorDeletion(t, w, observeCreatorDeletion)
 	}
 	if observeCreatorDeletion {
 		t.Log("RID11_PHASE identity-pre-stop-checked")

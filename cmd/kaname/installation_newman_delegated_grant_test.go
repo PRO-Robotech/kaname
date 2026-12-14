@@ -107,24 +107,57 @@ func rid03CaptureNewmanSnapshotWithCensus(t *testing.T, ctx context.Context, f *
 func rid03SnapshotEqual(a, b rid03NewmanSnapshot) bool {
 	return reflect.DeepEqual(a.BusinessAudit, b.BusinessAudit) && reflect.DeepEqual(a.Projection, b.Projection) && reflect.DeepEqual(a.Whole.Delivery, b.Whole.Delivery) && reflect.DeepEqual(a.Whole.OwnCeilings, b.Whole.OwnCeilings) && reflect.DeepEqual(a.Whole.Bookkeeping["operations"], b.Whole.Bookkeeping["operations"]) && reflect.DeepEqual(a.Raw, b.Raw)
 }
+
+const rid03StableNewmanSnapshotBudget = 30 * time.Second
+
+type ridNewmanSnapshotStage string
+
+const (
+	ridNewmanSnapshotDeadline            ridNewmanSnapshotStage = "deadline"
+	ridNewmanSnapshotMaterializationRead ridNewmanSnapshotStage = "materialization-read"
+	ridNewmanSnapshotMaterializationWait ridNewmanSnapshotStage = "materialization-pending"
+	ridNewmanSnapshotCapture             ridNewmanSnapshotStage = "snapshot-capture"
+	ridNewmanSnapshotUnmaterialized      ridNewmanSnapshotStage = "snapshot-unmaterialized"
+	ridNewmanSnapshotUnstable            ridNewmanSnapshotStage = "snapshot-unstable"
+)
+
+func (progress *ridNewmanSnapshotStage) record(stage ridNewmanSnapshotStage) {
+	if progress != nil {
+		*progress = stage
+	}
+}
+
 func rid03StableNewmanSnapshot(t *testing.T, w *ridLifecycleWorld) rid03NewmanSnapshot {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(w.f.given.ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(w.f.given.ctx, rid03StableNewmanSnapshotBudget)
 	defer cancel()
 	return rid03StableNewmanSnapshotWithin(t, ctx, w)
 }
 
 func rid03StableNewmanSnapshotWithin(t *testing.T, ctx context.Context, w *ridLifecycleWorld) rid03NewmanSnapshot {
 	t.Helper()
+	return rid03StableNewmanSnapshotWithProgress(t, ctx, w, nil)
+}
+
+func rid03StableNewmanSnapshotWithProgress(t *testing.T, ctx context.Context, w *ridLifecycleWorld, progress *ridNewmanSnapshotStage) rid03NewmanSnapshot {
+	t.Helper()
 	var previous *rid03NewmanSnapshot
+	progress.record(ridNewmanSnapshotDeadline)
 	for {
 		require.NoError(t, ctx.Err(), "RID03 aggregate primary readiness deadline")
-		ridAwaitNewmanMaterialization(t, ctx, w.f, "RID03 primary baseline")
+		ridAwaitNewmanMaterializationWithProgress(t, ctx, w.f, "RID03 primary baseline", progress)
+		progress.record(ridNewmanSnapshotCapture)
 		s, composed := rid03CaptureNewmanSnapshot(t, ctx, w.f)
 		materialized := rid03MaterializationReady(s)
 		if composed && materialized && previous != nil && rid03SnapshotEqual(*previous, s) {
+			progress.record(ridNewmanSnapshotDeadline)
 			require.NoError(t, ctx.Err())
 			return s
+		}
+		if materialized {
+			progress.record(ridNewmanSnapshotUnstable)
+		} else {
+			progress.record(ridNewmanSnapshotUnmaterialized)
 		}
 		previous = nil
 		if composed && materialized {
