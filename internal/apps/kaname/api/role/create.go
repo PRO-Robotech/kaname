@@ -213,9 +213,9 @@ func (u *CreateRoleUseCase) Execute(ctx context.Context, r domain.Role) (*operat
 }
 
 func (u *CreateRoleUseCase) doCreate(ctx context.Context, r domain.Role, actor string) (*anypb.Any, error) {
-	created, err := u.policy.run(ctx, u.repo, r, true, true,
-		func(ctx context.Context, w Writer) (domain.Role, error) {
-			projection, perr := projectWriterRoleRules(ctx, w, r, u.cat)
+	created, err := u.policy.run(ctx, u.repo, u.cat, r, true, true,
+		func(ctx context.Context, w Writer, cat catalog.Source) (domain.Role, error) {
+			projection, perr := projectWriterRoleRules(ctx, w, r, cat)
 			if perr != nil {
 				return domain.Role{}, perr
 			}
@@ -321,9 +321,6 @@ func (u *CreateRoleUseCase) doCreate(ctx context.Context, r domain.Role, actor s
 	// async at-least-once backstop, driven by the co-committed reconcile event.
 	u.reconcileObject(ctx, "iam.role", string(created.ID))
 
-	// Эхо мутации проецируется тем же набором, что и чтение: иначе `Create`
-	// вернул бы превью, собранное другим источником, чем последующий `Get`.
-	created.TypeVerbs = authzsnapshot.FactsForRequest(ctx, u.cat).RolePreviewLookup()
 	return marshalRole(created)
 }
 

@@ -3,22 +3,11 @@
 
 package domain
 
-// role_effective_verbs.go — redesign-2026 F6. The honest effective-verb preview
-// surfaced by RoleService (authored vs effective). authoredVerbs is the deduped,
-// canonically-ordered union of the verbs the role's rules grant (`*` expands to
-// the verb set OF THE TYPE the rule addresses). effectiveVerbs adds the editor
-// `delete*` qualifier: a role that grants `update` but not `delete`/`*` is
-// editor-tier, and an editor MAY delete the in-scope leaf objects it edits
-// (co-materialized), but NOT the account/project anchor — the verbNote states this
-// verbatim so the least-privilege preview never under-promises.
-//
-// XC-3 S1Ф2 — что здесь изменилось и почему это не косметика. Превью держало
-// СОБСТВЕННЫЙ список глаголов, в который разворачивалась подстановка. Список ни с
-// чем не сверялся: правка словаря материализации его не задевала, и сверяющего у
-// него не было ни одного во всём дереве. Превью — ПУБЛИЧНЫЙ контракт («честный
-// показ того, что роль на самом деле даёт»), поэтому отставший список означал роль,
-// чьё обещание и чья материализация разошлись. Теперь набор приходит от вызывающего
-// ТЕМ ЖЕ путём, что и на эмиссии.
+import "slices"
+
+// Превью включает глаголы действующих сегментов роли. Подстановка раскрывается
+// по ресурсам с действующим якорем. Правила без адресуемых ресурсов используют
+// общий словарь, а явный глагол ярусной пары определяет каталог.
 
 // verbDisplayPrecedence — порядок ПОКАЗА глаголов в превью; глаголы вне этого
 // списка сортируются после, стабильно.
@@ -106,26 +95,83 @@ func (r Rule) ruleVerbSet(lookup TypeVerbLookup) []string {
 	return out
 }
 
-// expandedVerbSet returns the deduped verb set the role grants, with `*` expanded
-// to the verb set of the type(s) the producing rule addresses, plus whether any
-// rule used the `*` wildcard.
-func (r Role) expandedVerbSet(lookup TypeVerbLookup) (set map[string]bool, wildcard bool) {
+type previewSegment struct {
+	objectType string
+	verb       string
+}
+
+type rolePreviewSegments struct {
+	unresolved map[previewSegment]struct{}
+	tierOnly   []string
+}
+
+// SetPreviewSegments records the projection read alongside the role.
+// An empty result records a successful observation.
+func (r *Role) SetPreviewSegments(unresolved []RoleSegment, tierOnly []string) {
+	segments := make(map[previewSegment]struct{}, len(unresolved))
+	for _, segment := range unresolved {
+		segments[previewSegment{objectType: segment.ObjectType, verb: segment.Verb}] = struct{}{}
+	}
+	r.previewSegments = &rolePreviewSegments{unresolved: segments, tierOnly: slices.Clone(tierOnly)}
+}
+
+func (r Role) HasPreviewSegments() bool {
+	return r.previewSegments != nil
+}
+
+func (s *rolePreviewSegments) holds(module, resource, verb string) bool {
+	ref := RoleRuleRef{Module: module, Resource: resource}
+	_, missing := s.unresolved[previewSegment{objectType: ref.Dotted(), verb: verb}]
+	return !missing
+}
+
+func (s *rolePreviewSegments) holdsVerb(rule Rule, verb string, lookup TypeVerbLookup) bool {
+	tierOnly := lookup != nil && slices.Contains(s.tierOnly, verb)
+	for _, resource := range rule.Resources {
+		if s.holds(rule.Module, resource, verb) {
+			return true
+		}
+		if tierOnly {
+			verbs, known := lookup(rule.Module, resource)
+			if known && !slices.Contains(verbs, verb) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// expandedVerbSet includes each verb supported by the observed role projection.
+func (r Role) expandedVerbSet(lookup TypeVerbLookup) (set map[string]bool, wildcardGrant bool) {
 	set = map[string]bool{}
 	for _, rule := range r.Rules {
-		for _, v := range rule.Verbs {
-			if v == "*" {
-				wildcard = true
-				for _, c := range rule.ruleVerbSet(lookup) {
-					set[NormalizeVerb(c)] = true
+		addressed := r.previewSegments != nil && rule.Module != wildcard &&
+			len(rule.Resources) > 0 && !slices.Contains(rule.Resources, wildcard)
+		for _, rawVerb := range rule.Verbs {
+			if rawVerb == wildcard {
+				ruleLookup := lookup
+				if addressed && lookup != nil {
+					ruleLookup = func(module, resource string) ([]string, bool) {
+						if !r.previewSegments.holds(module, resource, "") {
+							return nil, false
+						}
+						return lookup(module, resource)
+					}
+				}
+				verbs := rule.ruleVerbSet(ruleLookup)
+				wildcardGrant = wildcardGrant || !addressed || len(verbs) != 0
+				for _, verb := range verbs {
+					set[NormalizeVerb(verb)] = true
 				}
 				continue
 			}
-			// Приведение ТОЙ ЖЕ точкой, что и на эмиссии: иначе одно слово в двух
-			// написаниях дало бы в превью две записи, а материализация — одну.
-			set[NormalizeVerb(v)] = true
+			verb := NormalizeVerb(rawVerb)
+			if !addressed || r.previewSegments.holdsVerb(rule, verb, lookup) {
+				set[verb] = true
+			}
 		}
 	}
-	return set, wildcard
+	return set, wildcardGrant
 }
 
 // orderVerbs returns the verbs of set in canonical display order, verbs outside
@@ -166,9 +212,8 @@ func OrderVerbsForDisplay(verbs []string) []string {
 	return orderVerbs(set)
 }
 
-// AuthoredVerbs is the deduped, canonically-ordered union of the role's rule verbs
-// (`*` expands to the verb set of the addressed type). Empty for a label-only /
-// rules-less role.
+// AuthoredVerbs returns the displayed verbs from the role's authored rules.
+// With an observed projection, only supported named segments contribute.
 func (r Role) AuthoredVerbs(lookup TypeVerbLookup) []string {
 	set, _ := r.expandedVerbSet(lookup)
 	return orderVerbs(set)

@@ -143,6 +143,7 @@ func waitOps(t *testing.T) {
 
 type rlUpdRepo struct {
 	role     domain.Role
+	verbs    map[domain.RoleID][]domain.RoleVerb
 	updated  domain.Labels
 	reconcil []string
 	// reconcilAll — ПОЛНАЯ тройка каждого со-коммитнутого события реконсайла
@@ -160,6 +161,9 @@ func newRlUpdRepo(initial domain.Labels) *rlUpdRepo {
 			ID: rlUpdRoleID, AccountID: rlUpdAccountID, Name: "targ",
 			Description: "role under test", IsSystem: false, Labels: initial,
 			Rules: domain.Rules{{Module: "iam", Resources: []string{"project"}, Verbs: []string{"get"}}},
+		},
+		verbs: map[domain.RoleID][]domain.RoleVerb{
+			rlUpdRoleID: {{ObjectType: "iam.project", Verb: "get"}},
 		},
 	}
 }
@@ -275,7 +279,8 @@ func (w *rlRoleWtr) RegrainSelectorVerbs(context.Context, domain.RoleID, []domai
 // ReplaceRoleVerbs — дублёр умеет то же, что настоящий писатель: проекция
 // глаголов пишется рядом с селекторами. Дублёр, не умеющий метода, делает
 // невидимым ровно тот путь, ради которого его ставят.
-func (w *rlRoleWtr) ReplaceRoleVerbs(context.Context, domain.RoleID, []domain.RoleVerb) error {
+func (w *rlRoleWtr) ReplaceRoleVerbs(_ context.Context, id domain.RoleID, verbs []domain.RoleVerb) error {
+	w.parent.verbs[id] = verbs
 	return nil
 }
 
@@ -351,12 +356,21 @@ func (w *rlUpdWriter) EmitInviteMail(_ context.Context, intent outboxtypes.Invit
 	return true, nil
 }
 
-// UnresolvedSegments — дублёр ОТКАЗЫВАЕТ, а не отвечает «неразрешённых нет»:
-// заглушка, возвращающая пустое, была бы снисходительнее продукта и молча
-// зеленила бы утверждения о деградации роли. Целость в этих пробах не предмет,
-// поэтому её путь здесь исполняться не должен — а если исполнится, проба упадёт.
-func (r *rlRoleRdr) UnresolvedSegments(context.Context, []domain.RoleSegment) (map[domain.RoleID][]domain.RoleSegment, error) {
-	return nil, stderrors.New("UnresolvedSegments не предмет этих проб")
+func (r *rlRoleRdr) UnresolvedSegments(_ context.Context, declared []domain.RoleSegment) (map[domain.RoleID][]domain.RoleSegment, error) {
+	out := make(map[domain.RoleID][]domain.RoleSegment)
+	for _, s := range declared {
+		found := false
+		for _, v := range r.parent.verbs[s.RoleID] {
+			if v.ObjectType == s.ObjectType && (s.Verb == "" || v.Verb == s.Verb) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out[s.RoleID] = append(out[s.RoleID], s)
+		}
+	}
+	return out, nil
 }
 
 // WithdrawnGrants — дублёр ОТКАЗЫВАЕТ, а не отвечает «отобранного нет»:

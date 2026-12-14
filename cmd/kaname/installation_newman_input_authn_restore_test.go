@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/dto"
@@ -115,6 +116,7 @@ func rid11RestoreRoles(t *testing.T, raw map[string][]rid09PrimaryRow, facts *ca
 		d.Withdrawn = withdrawn[d.ID]
 		d.PrunedSelectorTypes = pruned[d.ID]
 		d.TypeVerbs = facts.RolePreviewLookup()
+		d.SetPreviewSegments(unresolved, authzmap.TierOnlyVerbClasses())
 		d.RuleStates = domain.RuleStatesOf(d.Rules, unresolved, d.Withdrawn)
 		d.Lifecycle = domain.RoleLifecycle{State: domain.RoleLifecycleDeclared}
 		if !rid09PrimaryValue[bool](t, r, "live") {

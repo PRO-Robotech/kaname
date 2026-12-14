@@ -13,9 +13,6 @@ package role
 import (
 	"context"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
@@ -43,48 +40,9 @@ func attachIntegrity(ctx context.Context, rd kanamerepo.Reader, cat catalog.Sour
 	if len(roles) == 0 {
 		return nil
 	}
-	// Набор глаголов типа вешается ЗДЕСЬ же, а не вторым проходом у вызывающего:
-	// оба чтения идут через этого помощника, и второе место разошлось бы с первым
-	// молча — превью читалось бы по-разному в `Get` и в `List` (kacho#1994).
-	//
-	// Источник НЕ провязан — отказ, а не роль без набора: проекция такую роль всё
-	// равно отвергнет, и отказать здесь значит назвать предмет, а не место, где
-	// он проявился.
-	facts := authzsnapshot.FactsForRequest(ctx, cat)
-	if facts == nil {
-		return status.Error(codes.Internal, "internal error")
-	}
-	lookup := facts.RolePreviewLookup()
-	declared := make(map[domain.RoleID]int, len(roles))
-	segments := make([]domain.RoleSegment, 0, len(roles))
-	for _, r := range roles {
-		segs := domain.SegmentsOf(r.ID, r.Rules)
-		declared[r.ID] = len(segs)
-		for _, s := range segs {
-			// Контейнерное действие (kaname#1003, Р2а) проекции «роль → тип ×
-			// глагол» не даёт по построению: его право — отношение на родителе,
-			// и производит его каталог (`catalog_verb.container_relation`), а не
-			// строка `role_verb`. Сегмент, чьё действие каталог объявляет
-			// контейнерным, разрешён самим объявлением; спроси его у `role_verb` —
-			// и роль создателя читалась бы ДЕГРАДИРОВАННОЙ, давая ровно то, что
-			// объявляет (SAC-41).
-			if _, ok := facts.ContainerVerb(s.ObjectType, s.Verb); ok {
-				continue
-			}
-			segments = append(segments, s)
-		}
-	}
-
-	// Срез, а не счётчик: величину роли даёт его длина, а состав нужен правилу
-	// (kacho#1962). Второй вопрос об одном предмете разошёлся бы с первым молча — оба
-	// возвращают правдоподобные числа на любом входе.
-	unresolved := map[domain.RoleID][]domain.RoleSegment{}
-	if len(segments) > 0 {
-		got, err := rd.Roles().UnresolvedSegments(ctx, segments)
-		if err != nil {
-			return shared.MapRepoErr(err)
-		}
-		unresolved = got
+	observed, err := shared.AttachRolePreview(ctx, rd, authzsnapshot.FactsForRequest(ctx, cat), roles)
+	if err != nil {
+		return shared.MapRepoErr(err)
 	}
 	// Ведомость переселения читается ТЕМ ЖЕ вопросом на страницу и в ТОЙ ЖЕ
 	// транзакции: она ОБЪЯСНЯЕТ состояние, поэтому приехать из другого снимка не
@@ -128,19 +86,19 @@ func attachIntegrity(ctx context.Context, rd kanamerepo.Reader, cat catalog.Sour
 
 	for i := range roles {
 		id := roles[i].ID
-		roles[i].Integrity = domain.HealthOf(declared[id], len(unresolved[id]))
+		segments := observed[id]
+		roles[i].Integrity = domain.HealthOf(segments.Declared, len(segments.Unresolved))
 		roles[i].Withdrawn = withdrawn[id]
 		roles[i].PrunedSelectorTypes = pruned[id]
 		// Ключа нет — строки роли не нашлось, и состояние остаётся нулевым:
 		// «этим ответом не вычислено». Подставить «объявлена» значило бы
 		// утверждать о праве по молчанию.
 		roles[i].Lifecycle = lifecycles[id]
-		roles[i].TypeVerbs = lookup
 		// Состояние правила вешается ЗДЕСЬ ЖЕ и из ТЕХ ЖЕ величин, которыми
 		// выведена целость роли выше: иначе слово и счётчики приехали бы из
 		// разных снимков и могли бы не сойтись (kacho#1962). Второго вопроса к
 		// хранилищу это не стоит — ведомость уже прочитана строкой выше.
-		roles[i].RuleStates = domain.RuleStatesOf(roles[i].Rules, unresolved[id], withdrawn[id])
+		roles[i].RuleStates = domain.RuleStatesOf(roles[i].Rules, segments.Unresolved, withdrawn[id])
 	}
 	return nil
 }

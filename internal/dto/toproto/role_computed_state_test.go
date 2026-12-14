@@ -51,7 +51,7 @@ func roleWithComputedState() domain.Role {
 	rules := domain.Rules{{
 		Module: "vpc", Resources: []string{"networks"}, Verbs: []string{"get", "list"},
 	}}
-	return domain.Role{
+	role := domain.Role{
 		ID:        "rolkw55v2z363gpqath1",
 		AccountID: "acc2bkd71802av7dywa8",
 		Name:      "vpc-viewer",
@@ -75,6 +75,8 @@ func roleWithComputedState() domain.Role {
 		}},
 		RuleStates: domain.RuleStatesOf(rules, nil, nil),
 	}
+	role.SetPreviewSegments([]domain.RoleSegment{{ObjectType: "vpc.networks", Verb: "list"}}, nil)
+	return role
 }
 
 func TestRoleReadKeepsAccessLabelsAndSelectorSeparate(t *testing.T) {

@@ -255,6 +255,7 @@ func TestMigration_F52_SystemRolePublicDTOEmptyPermissions(t *testing.T) {
 	// Проба зовёт преобразование напрямую, минуя use-case, поэтому провязывает
 	// сама — тем же производителем, а не своей копией набора.
 	got.TypeVerbs = catalogfixture.Facts().RolePreviewLookup()
+	got.SetPreviewSegments(nil, nil) // The seeded wildcard has no addressable segments.
 
 	var pb *iamv1.Role
 	require.NoError(t, dto.Transfer(dto.FromTo(got, &pb)))

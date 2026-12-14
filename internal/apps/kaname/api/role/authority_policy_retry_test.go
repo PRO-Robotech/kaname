@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -74,15 +75,15 @@ func testRoleMutationAttemptsLogClosedConflict(t *testing.T, create bool) {
 		return &pgconn.PgError{Code: "40001", Message: "private SQL text", Detail: "private SQL detail"}
 	}}
 	selection := rolePolicySelection{configured: true, factory: factory}
-	mutate := func(context.Context, Writer) (domain.Role, error) {
+	mutate := func(context.Context, Writer, catalog.Source) (domain.Role, error) {
 		t.Fatal("an exhausted writer must not run the mutation")
 		return domain.Role{}, nil
 	}
 	var err error
 	if create {
-		_, err = selection.run(ctx, nil, domain.Role{ID: roleID}, true, true, mutate)
+		_, err = selection.run(ctx, nil, nil, domain.Role{ID: roleID}, true, true, mutate)
 	} else {
-		_, err = selection.runUpdate(ctx, nil, domain.Role{ID: roleID}, false, []string{"description"}, version, nil, mutate)
+		_, err = selection.runUpdate(ctx, nil, nil, domain.Role{ID: roleID}, false, []string{"description"}, version, nil, mutate)
 	}
 	require.Equal(t, 3, calls)
 	require.Equal(t, codes.Aborted, status.Code(err))

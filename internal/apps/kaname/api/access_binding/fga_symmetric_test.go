@@ -42,6 +42,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -281,7 +282,9 @@ type abFakeRepo struct {
 	// type-scoped scope_grant emit path (rulesBindingTuples), not the legacy
 	// whole-role anchor collapse. Empty ⇒ legacy permission-only role.
 	roleRules domain.Rules
-	ab        *domain.AccessBinding // last inserted
+	// heldRoleSegments is supplied by tests that project a role echo.
+	heldRoleSegments []domain.RoleSegment
+	ab               *domain.AccessBinding // last inserted
 	// Captured journal (`kaname.fga_outbox`) emit-in-tx tuples — the rows a
 	// trigger folds into `kaname.relation_fact` inside the same transaction.
 	fgaWritten []ab_repo.RelationTuple
@@ -1247,10 +1250,6 @@ func (w *abFakeWriter) EmitInviteMail(_ context.Context, intent outboxtypes.Invi
 	return true, nil
 }
 
-// UnresolvedSegments — дублёр ОТКАЗЫВАЕТ, а не отвечает «неразрешённых нет»:
-// заглушка, возвращающая пустое, была бы снисходительнее продукта и молча
-// зеленила бы утверждения о деградации роли. Целость в этих пробах не предмет,
-// поэтому её путь здесь исполняться не должен — а если исполнится, проба упадёт.
 // WithdrawnGrants — дублёр ОТКАЗЫВАЕТ, а не отвечает «отобранного нет»:
 // заглушка, возвращающая пустое, была бы снисходительнее продукта. Ведомость
 // в этих пробах не предмет, поэтому её путь исполняться не должен — а если
@@ -1266,8 +1265,17 @@ func (r *fakeRoleRdr) PrunedSelectorTypes(context.Context, []domain.RoleID) (map
 	return nil, stderrors.New("PrunedSelectorTypes не предмет этих проб")
 }
 
-func (r *fakeRoleRdr) UnresolvedSegments(context.Context, []domain.RoleSegment) (map[domain.RoleID][]domain.RoleSegment, error) {
-	return nil, stderrors.New("UnresolvedSegments не предмет этих проб")
+func (r *fakeRoleRdr) UnresolvedSegments(_ context.Context, declared []domain.RoleSegment) (map[domain.RoleID][]domain.RoleSegment, error) {
+	if r.repo.heldRoleSegments == nil {
+		return nil, stderrors.New("UnresolvedSegments не предмет этих проб")
+	}
+	unresolved := map[domain.RoleID][]domain.RoleSegment{}
+	for _, segment := range declared {
+		if !slices.Contains(r.repo.heldRoleSegments, segment) {
+			unresolved[segment.RoleID] = append(unresolved[segment.RoleID], segment)
+		}
+	}
+	return unresolved, nil
 }
 
 // Lifecycles — дублёр: жизненное состояние ролей этот путь не спрашивает.

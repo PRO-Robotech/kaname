@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/grantpolicy"
@@ -123,7 +124,19 @@ kaname._authority_role_gen1_apply_v1(jsonb_build_object('type',$1::text,'id',$2:
 				return mapErr(err, "", string(req.Role.Name))
 			}
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		facts, err := e.policy.roleMutationCatalog()
+		if err != nil {
+			return err
+		}
+		roles := []domain.Role{out}
+		if _, err = shared.AttachRolePreview(ctx, &readTx{tx: a.tx}, facts, roles); err != nil {
+			return err
+		}
+		out = roles[0]
+		return nil
 	})
 	if err != nil {
 		return domain.Role{}, err

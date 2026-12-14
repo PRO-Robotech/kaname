@@ -120,4 +120,27 @@ func TestCatalogActionWithdrawalNotifiesRoleWithOnlyRuleReferenceChange(t *testi
 	require.Equal(t, iamv1.WithdrawnGrantSource_WITHDRAWN_GRANT_SOURCE_RULE_REFERENCE, withdrawn[0].GetSource())
 	require.Equal(t, iamv1.WithdrawnGrantCause_WITHDRAWN_GRANT_CAUSE_CATALOG_RETIRED, withdrawn[0].GetCause())
 	require.Empty(t, readRole(neighbor).GetWithdrawnGrants())
+	require.Equal(t, []string{"update", domain.EditorDeleteVerb}, readRole(affected).GetEffectiveVerbs(),
+		"CCR-16: отбор действия живого типа оставляет обе выдачи")
+
+	t.Run("retired_type_preview", func(t *testing.T) {
+		_, err := applier.Apply(ctx, probeManifest(widgets, spare))
+		require.NoError(t, err)
+		got := readRole(affected)
+		require.Len(t, got.GetRules(), 1)
+		require.Equal(t, []string{"update"}, got.GetRules()[0].GetVerbs())
+		require.Empty(t, roleVerbs(affected))
+		require.Empty(t, got.GetAuthoredVerbs(), "CCR-22: отставший снимок не возвращает отозванный глагол")
+		require.Empty(t, got.GetEffectiveVerbs(), "CCR-15: квалификатор исчезает вместе с update")
+		require.Empty(t, got.GetVerbNotes())
+
+		_, err = applier.Apply(ctx, probeManifest(widgets, gadgets, spare))
+		require.NoError(t, err)
+		require.NoError(t, snapshot.Refresh(ctx))
+		require.Empty(t, roleVerbs(affected))
+		revived := readRole(affected)
+		require.Len(t, revived.GetRules(), 1)
+		require.Equal(t, []string{"update"}, revived.GetRules()[0].GetVerbs())
+		require.Empty(t, revived.GetEffectiveVerbs(), "CCR-23: оживление каталога не возвращает выдачу роли")
+	})
 }

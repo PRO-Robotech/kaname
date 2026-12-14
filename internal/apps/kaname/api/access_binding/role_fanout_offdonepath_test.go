@@ -95,10 +95,12 @@ func TestRoleUpdate_FailingMembershipPass_StillReportsTheCommittedChangeAsDone(t
 		WithMembershipFanout(fan).
 		WithGrantAuthority(NewScopeGrantAuthority(repo, nil))
 
-	op, err := uc.Execute(newOwnerContext(ownerID), roleUpdateInput(roleID178b, domain.Rules{
+	rules := domain.Rules{
 		{Module: "compute", Resources: []string{"instance"}, Verbs: []string{"get"},
 			MatchLabels: map[string]string{"env": "prod"}},
-	}))
+	}
+	repo.heldRoleSegments = domain.SegmentsOf(roleID178b, rules)
+	op, err := uc.Execute(newOwnerContext(ownerID), roleUpdateInput(roleID178b, rules))
 	require.NoError(t, err)
 	awaitOpDone(t, opsRepo, op.ID)
 
