@@ -155,11 +155,18 @@ func TestRoleConsequenceJournalRecordsAnotherWithdrawalWithExistingOrphans(t *te
 	require.NoError(t, snapshot.Refresh(ctx))
 	require.Empty(t, snapshotProjectionOf(snapshot.Facts(), applierProbeModule, verdictAppliedRes))
 
+	var journalHead int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT coalesce(max(sequence_no), 0)
+		FROM kaname.resource_journal`).Scan(&journalHead))
 	revived, err := applier.Apply(ctx, full)
 	require.NoError(t, err)
 	require.Equal(t, 1, revived.WrittenResources)
 	require.Equal(t, [3]int{}, projections())
 	require.NoError(t, snapshot.Refresh(ctx))
+	var roleEvents int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM kaname.resource_journal
+		WHERE sequence_no > $1 AND resource_kind = 'iam_role'`, journalHead).Scan(&roleEvents))
+	require.Zero(t, roleEvents, "IAM-CCR-23: оживление без перевыдачи не даёт событий ролей")
 	grants = redeclareRole(t, ctx, pool, repo, snapshot, roleID, tenant.userID, applierProbeModule, verdictAppliedRes)
 	require.Equal(t, []string{"get"}, verbsOf(grants))
 	require.Equal(t, [3]int{1, 1, 1}, projections())
