@@ -715,6 +715,7 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         ("iam-access-binding-redesign", "IAM-ACB-RD-REVOKE-SOFT-OK", "revoke-soft", "rdSoftRevokeOpId"),
         ("iam-access-binding-redesign", "IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK", "rg-revoke", "rdAcbRgRevokeOpId"),
         ("iam-role", "IAM-ROL-CR-RULES-VERB-STAR-OK", "create-verb-star", "verbStarCreateOpId"),
+        ("iam-project", "IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST", "create-child-role-for-authz-first", "authzFirstRoleOpId"),
         ("iam-membership-read", "IAM-ID2-INVITED-PENDING-OK", "invite-fresh-person", "mbrInvOp"),
     ]
     for collection, case_id, name, op_var in observed:

@@ -1369,6 +1369,26 @@ _authz_first_project.test_script += [
     *save_from_response("j.response.id", "authzFirstProjectId"),
 ]
 
+_authz_first_role = assert_op_success(
+    auth="jwtAccountAdminA", op_var="authzFirstRoleOpId",
+    retry_unapplied_to="create-child-role-for-authz-first", retry_once_var="authzFirstRoleUnapplied",
+)
+_authz_first_role_parse, *_authz_first_role_checks = _authz_first_role.test_script
+assert _authz_first_role_parse.startswith("const j = ")
+_authz_first_role.test_script = [
+    "const j = (() => { try { const candidate = pm.response.json();",
+    "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+    "    candidate.metadata.roleId === pm.environment.get('authzFirstRoleCandidateId');",
+    "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+    *_authz_first_role_checks,
+    "pm.environment.unset('authzFirstRoleCandidateId');",
+    "if (!(j.done === true && !j.error && j.response)) return;",
+    "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
+    "  j.response.id === j.metadata.roleId && j.response.projectId === pm.environment.get('authzFirstProjectId');",
+    "pm.test('committed child Role matches the accepted Operation and host project', () => pm.expect(committed).to.eql(true));",
+    "if (committed) pm.environment.set('authzFirstRoleId', j.response.id);",
+]
+
 CASES.append(Case(
     id="IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST",
     title="Delete a NON-EMPTY project as a principal without v_delete → 403|404 (never a 200 envelope); as anonymous → 401",
@@ -1420,15 +1440,34 @@ CASES.append(Case(
                 ],
             },
             auth="jwtAccountAdminA",
+            pre_script=[
+                "if (pm.environment.get('authzFirstRoleUnappliedPending') !== '1') {",
+                "  pm.environment.unset('authzFirstRoleUnapplied');",
+                "  pm.environment.unset('_opOkCount');",
+                "  pm.environment.unset('_opOkStarted');",
+                "}",
+                "pm.environment.unset('authzFirstRoleUnappliedPending');",
+                "pm.environment.unset('authzFirstRoleOpId');",
+                "pm.environment.unset('authzFirstRoleCandidateId');",
+                "pm.environment.unset('authzFirstRoleId');",
+            ],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "authzFirstRoleId"),
+                "const j = pm.response.json();",
+                "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+                "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
+                "pm.test('response identifies the accepted CreateRole Operation and candidate', () => pm.expect(accepted).to.eql(true));",
+                "if (accepted) {",
+                "  pm.environment.set('authzFirstRoleOpId', j.id);",
+                "  pm.environment.set('authzFirstRoleCandidateId', j.metadata.roleId);",
+                "}",
             ],
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
+        poll_operation_until_done(op_var="authzFirstRoleOpId"),
+        _authz_first_role,
         # ОТРИЦАНИЕ 1 — принципал без v_delete: отказ доступа, не FAILED_PRECONDITION.
         # Толерантность 403|404 — производитель (сокрытие существования на крае), а
         # не слабость; 200 сюда не входит ни при каком прочтении.
