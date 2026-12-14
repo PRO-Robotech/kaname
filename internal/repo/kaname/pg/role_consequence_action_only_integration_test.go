@@ -4,6 +4,7 @@
 package pg_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -50,12 +51,12 @@ func TestCatalogActionWithdrawalNotifiesRoleWithOnlyRuleReferenceChange(t *testi
 	actor := declarerCtx(ctx, tenant.userID)
 	ops := operations.NewRepo(pool, "kaname")
 	create := roleapp.NewCreateRoleUseCase(repo, ops, snapshot)
-	declare := func(name, verb string) string {
+	declare := func(t *testing.T, name string, rules domain.Rules) string {
 		t.Helper()
 		op, err := create.Execute(actor, domain.Role{
 			AccountID: domain.AccountID(tenant.accountID),
 			Name:      domain.RoleName(name),
-			Rules:     domain.Rules{{Module: applierProbeModule, Resources: []string{gadgets.Name}, Verbs: []string{verb}}},
+			Rules:     rules,
 		})
 		require.NoError(t, err)
 		require.NotNil(t, op)
@@ -66,8 +67,12 @@ func TestCatalogActionWithdrawalNotifiesRoleWithOnlyRuleReferenceChange(t *testi
 		require.NotEmpty(t, meta.GetRoleId())
 		return meta.GetRoleId()
 	}
-	neighbor := declare("ccr_list_gadgets", "list")
-	affected := declare("ccr_update_gadgets", "update")
+	neighbor := declare(t, "ccr_list_gadgets", domain.Rules{
+		{Module: applierProbeModule, Resources: []string{gadgets.Name}, Verbs: []string{"list"}},
+	})
+	affected := declare(t, "ccr_update_gadgets", domain.Rules{
+		{Module: applierProbeModule, Resources: []string{gadgets.Name}, Verbs: []string{"update"}},
+	})
 	verdict := authzcascade.WrapAdmitted(relverdict.NewAsker(pool), personmarks.New(pool))
 	reader := roleapp.NewGetRoleUseCase(repo, snapshot).WithRelationStore(verdict)
 	handler := roleapp.NewHandler(nil, nil, nil, reader, nil)
@@ -124,8 +129,41 @@ func TestCatalogActionWithdrawalNotifiesRoleWithOnlyRuleReferenceChange(t *testi
 		"CCR-16: отбор действия живого типа оставляет обе выдачи")
 
 	t.Run("retired_type_preview", func(t *testing.T) {
+		mixed := declare(t, "ccr_mixed_explicit", domain.Rules{
+			{Module: applierProbeModule, Resources: []string{gadgets.Name}, Verbs: []string{"get"}},
+			{Module: applierProbeModule, Resources: []string{spare.Name}, Verbs: []string{"get", "list"}},
+		})
+		wildcard := declare(t, "ccr_mixed_wildcard", domain.Rules{
+			{Module: applierProbeModule, Resources: []string{gadgets.Name, spare.Name}, Verbs: []string{"*"}},
+		})
+		require.Contains(t, readRole(wildcard).GetAuthoredVerbs(), "delete",
+			"CCR-22: before retirement the wildcard includes a verb only the retiring type supplies")
+		before := snapshot.Facts()
+
 		_, err := applier.Apply(ctx, probeManifest(widgets, spare))
 		require.NoError(t, err)
+		for _, test := range []struct {
+			id       string
+			declared int32
+		}{
+			{mixed, 3},
+			{wildcard, 2},
+		} {
+			got := readRole(test.id)
+			require.Equal(t, []string{"get", "list"}, got.GetAuthoredVerbs())
+			require.Equal(t, []string{"get", "list"}, got.GetEffectiveVerbs())
+			require.Equal(t, iamv1.RoleHealth_ROLE_HEALTH_DEGRADED, got.GetHealth())
+			require.Equal(t, test.declared, got.GetDeclaredSegments())
+			require.EqualValues(t, 1, got.GetUnresolvedSegments())
+		}
+		var grants []string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT ARRAY(
+			SELECT object_type || ':' || verb FROM kaname.role_verb
+			WHERE role_id = $1 ORDER BY object_type, verb
+		)`, wildcard).Scan(&grants))
+		require.Equal(t, []string{applierProbeModule + ".spare:get", applierProbeModule + ".spare:list"}, grants)
+		require.Same(t, before, snapshot.Facts(), "CCR-22: reads use the original catalog snapshot")
+
 		got := readRole(affected)
 		require.Len(t, got.GetRules(), 1)
 		require.Equal(t, []string{"update"}, got.GetRules()[0].GetVerbs())
@@ -143,4 +181,98 @@ func TestCatalogActionWithdrawalNotifiesRoleWithOnlyRuleReferenceChange(t *testi
 		require.Equal(t, []string{"update"}, revived.GetRules()[0].GetVerbs())
 		require.Empty(t, revived.GetEffectiveVerbs(), "CCR-23: оживление каталога не возвращает выдачу роли")
 	})
+}
+
+// IAM-CCR-25. Ярусный create остаётся в превью при живом каталоге.
+func TestCCR25_TierVerbStaysOnALiveCatalog(t *testing.T) {
+	ctx, pool := catalogPool(t)
+	widgets := probeResource("widgets", "get", "list", "update", "delete")
+	gadgets := probeResource("gadgets", "get", "list", "update", "delete")
+	spare := probeResource("spare", "get", "list")
+	_, err := applierOver(t, pool).Apply(ctx, probeManifest(widgets, gadgets, spare))
+	require.NoError(t, err)
+
+	catRepo := kanamepg.NewCatalogRepo(pool)
+	halves, err := catRepo.ReadCatalogHalves(ctx)
+	require.NoError(t, err)
+	require.Contains(t, halves.Live.Verbs, catalog.VerbRow{
+		Module: applierProbeModule, Resource: gadgets.Name, Verb: "create", PerObject: false,
+	})
+	snapshot, err := catalog.NewSnapshot(halves, catRepo, nil, nil)
+	require.NoError(t, err)
+
+	tenant := seedVerdictTenant(t, ctx, pool)
+	markAddressVerified(t, ctx, pool, tenant.userID)
+	repo := kanamepg.New(pool, nil)
+	writer, err := repo.Writer(ctx)
+	require.NoError(t, err)
+	defer func() { _ = writer.Rollback(ctx) }()
+	require.NoError(t, writer.EmitFGARelationWrite(ctx, []service.RelationTuple{
+		{User: "user:" + tenant.userID, Relation: "owner", Object: "account:" + tenant.accountID},
+	}))
+	require.NoError(t, writer.Commit(ctx))
+
+	actor := declarerCtx(ctx, tenant.userID)
+	ops := operations.NewRepo(pool, "kaname")
+	create := roleapp.NewCreateRoleUseCase(repo, ops, snapshot)
+	verdict := authzcascade.WrapAdmitted(relverdict.NewAsker(pool), personmarks.New(pool))
+	reader := roleapp.NewGetRoleUseCase(repo, snapshot).WithRelationStore(verdict)
+	handler := roleapp.NewHandler(nil, nil, nil, reader, nil)
+
+	objectType := applierProbeModule + "." + gadgets.Name
+	listGrant := []string{objectType + ":list"}
+	for _, test := range []struct {
+		name           string
+		verbs          []string
+		grants         []string
+		unresolvedVerb string
+		health         iamv1.RoleHealth
+	}{
+		{"T_list_and_create", []string{"list", "create"}, listGrant, "create", iamv1.RoleHealth_ROLE_HEALTH_DEGRADED},
+		{"U_create", []string{"create"}, nil, "create", iamv1.RoleHealth_ROLE_HEALTH_EMPTY},
+		{"E_list", []string{"list"}, listGrant, "", iamv1.RoleHealth_ROLE_HEALTH_HEALTHY},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rules := domain.Rules{{Module: applierProbeModule, Resources: []string{gadgets.Name}, Verbs: test.verbs}}
+			op, err := create.Execute(actor, domain.Role{
+				AccountID: domain.AccountID(tenant.accountID),
+				Name:      domain.RoleName("ccr_25_" + strings.ToLower(test.name)),
+				Rules:     rules,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, op)
+			done := awaitOperation(t, ctx, ops, op.ID)
+			require.Nil(t, done.Error)
+			var meta iamv1.CreateRoleMetadata
+			require.NoError(t, done.Metadata.UnmarshalTo(&meta))
+			id := domain.RoleID(meta.GetRoleId())
+
+			got, err := handler.Get(actor, &iamv1.GetRoleRequest{RoleId: string(id)})
+			require.NoError(t, err)
+			require.Equal(t, test.verbs, got.GetAuthoredVerbs())
+			require.Equal(t, test.health, got.GetHealth())
+			require.Empty(t, got.GetWithdrawnGrants())
+
+			var grants []string
+			require.NoError(t, pool.QueryRow(ctx, `SELECT ARRAY(
+				SELECT object_type || ':' || verb FROM kaname.role_verb
+				WHERE role_id = $1 ORDER BY object_type, verb
+			)`, id).Scan(&grants))
+			require.ElementsMatch(t, test.grants, grants)
+
+			rd, err := repo.Reader(ctx)
+			require.NoError(t, err)
+			defer func() { _ = rd.Rollback(ctx) }()
+			segments := domain.SegmentsOf(id, rules)
+			unresolved, err := rd.Roles().UnresolvedSegments(ctx, segments)
+			require.NoError(t, err)
+			var wantUnresolved []domain.RoleSegment
+			if test.unresolvedVerb != "" {
+				wantUnresolved = []domain.RoleSegment{{RoleID: id, ObjectType: objectType, Verb: test.unresolvedVerb}}
+			}
+			require.Equal(t, wantUnresolved, unresolved[id])
+			require.EqualValues(t, len(segments), got.GetDeclaredSegments())
+			require.EqualValues(t, len(wantUnresolved), got.GetUnresolvedSegments())
+		})
+	}
 }
