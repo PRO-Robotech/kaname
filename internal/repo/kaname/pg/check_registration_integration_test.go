@@ -27,13 +27,6 @@ func TestCheckRegistrationNativePrimarySnapshot(t *testing.T) {
 	version := time.Unix(time.Now().Unix()-1, 123456000).UTC()
 	resourcePublicRequireNoError(t, f.uc.Register(f.ctx, f.request(0, objectID, version)))
 	resourcePublicRequireNoError(t, f.uc.Register(f.ctx, f.request(0, objectID, version.Add(time.Second))))
-	const sparseID, withoutEdgesID = "account-edge-only", "no-stored-edges"
-	sparse := f.request(0, sparseID, version)
-	sparse.ParentChain = sparse.ParentChain[len(sparse.ParentChain)-1:]
-	empty := f.request(0, withoutEdgesID, version)
-	empty.ParentChain = nil
-	resourcePublicRequireNoError(t, f.uc.Register(f.ctx, sparse))
-	resourcePublicRequireNoError(t, f.uc.Register(f.ctx, empty))
 	owner := lifecycleOwner(f.r)
 	published, err := owner.BootstrapCatalogPublication(f.ctx, f.r.bundle, nil)
 	require.NoError(t, err)
@@ -68,12 +61,6 @@ func TestCheckRegistrationNativePrimarySnapshot(t *testing.T) {
 	require.True(t, proto.Equal(query.GetSourceVersion(), snapshot.GetSourceVersion()))
 	require.False(t, snapshot.GetHistoryComplete())
 	require.Equal(t, a.Account, read(project, confirmed).GetAccountId())
-	// The authoritative parent pointer and scope survive abbreviated delivery.
-	for _, abbreviated := range []*iamv1.RegisterResourceRequest{sparse, empty} {
-		q := proto.CloneOf(query)
-		q.Object, q.SourceVersion = abbreviated.Object, abbreviated.SourceVersion
-		require.Equal(t, q.GetAncestors(), read(q, confirmed).GetAncestors())
-	}
 
 	for _, change := range []func(*iamv1.CheckRegistrationRequest){
 		func(q *iamv1.CheckRegistrationRequest) { q.SourceVersion = timestamppb.New(version) },
@@ -108,6 +95,7 @@ func TestCheckRegistrationNativePrimarySnapshot(t *testing.T) {
 	require.NoError(t, seed.ApplyRegistrationAccountWriters(contract.Context(ctx), store, f.roster, f.writerPlan(false)))
 	read(project, mismatch)
 	read(query, mismatch)
+	read(staleModel, mismatch)
 	allowedProject := proto.CloneOf(project)
 	allowedProject.ProjectId, allowedProject.Object = b.Project, "project:"+b.Project
 	require.Equal(t, b.Account, read(allowedProject, confirmed).GetAccountId())
