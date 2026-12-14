@@ -881,6 +881,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 			kanamepg.NewSubjectChangeRepo(pool, logger))).
 		// SEC-C — RPC прокси FGA и страж авторизации ReBAC.
 		WithResourceRegistrar(registerResourceUC, regGate).
+		WithRegistrationReader(kanamepg.NewRegistrationSnapshotReader(pool)).
 		// kacho#1142 — авторитет о предъявленном базовом секрете. Край зовёт его на
 		// промахе своего кэша вердикта; отзыв доходит до предъявления тем, что
 		// резолв не находит СНЯТОЙ строки.

@@ -32,12 +32,14 @@ package authzguard
 
 import (
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // Методы внутреннего слушателя, которые называют перечни профилей. Полные имена
 // объявлены здесь один раз: перечни ссылаются на имена, а не повторяют строки.
 const (
 	internalCheckMethod                = "/kaname.cloud.iam.v1.InternalIAMService/Check"
+	internalCheckRegistrationMethod    = iamv1.InternalIAMService_CheckRegistration_FullMethodName
 	internalLookupSubjectMethod        = "/kaname.cloud.iam.v1.InternalIAMService/LookupSubject"
 	internalPollSubjectChangesMethod   = "/kaname.cloud.iam.v1.InternalIAMService/PollSubjectChanges"
 	internalRegisterResourceMethod     = "/kaname.cloud.iam.v1.InternalIAMService/RegisterResource"
@@ -83,6 +85,7 @@ func ProfileMethods(p moduleidentity.Profile) []string {
 		)
 	case moduleidentity.ProfileModuleWriter:
 		return []string{
+			internalCheckRegistrationMethod,
 			internalRegisterResourceMethod,
 			internalUnregisterResourceMethod,
 			internalCloseChildParentMethod,

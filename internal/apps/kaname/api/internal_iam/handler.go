@@ -108,6 +108,8 @@ type Handler struct {
 	registrar resourceRegistrar
 	regGate   relationWriteGate
 
+	registrationReader kaname.RegistrationSnapshotReader
+
 	// Только FULL runner. Незаполненный порт не допускает legacy-закрытия.
 	childParentClose kaname.ChildParentCloseTransactions
 
