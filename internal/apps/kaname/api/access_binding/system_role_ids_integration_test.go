@@ -3,10 +3,11 @@
 
 package access_binding_test
 
-// Пробы SRCI-01–04 и SRCI-08 приёмки
+// Пробы SRCI-01–04, SRCI-07б и SRCI-08 приёмки
 // docs/engineering/acceptance/system-roles-carry-canonical-ids.md (kaname#543).
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -19,6 +20,8 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -138,6 +141,33 @@ func TestSystemRoleIDs_SRCI04_OldIDsAddressNothing(t *testing.T) {
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err), "SRCI-04: выдача на прежний id admin — код (ошибка %v)", err)
 	assert.Equal(t, "Role "+old.oldAdmin+" not found", status.Convert(err).Message(), "SRCI-04: выдача на прежний id admin — текст")
 	assert.Equal(t, before, w.opsCount(), "SRCI-04: отказ отчеканил Operation")
+}
+
+// SRCI-07б — в новой базе выдача system.viewer публикует событие о субъекте.
+func TestSystemRoleIDs_SRCI07b_CreatePublishesSubjectChange(t *testing.T) {
+	w := newSRCIWorld(t)
+	acc := seedAccountByOwner(t, w.ctx, w.pool, "acc-srci-07", w.k)
+	iiam := w.iiam.WithSubjectChange(service.NewSubjectChangeService(kanamepg.NewSubjectChangeRepo(w.pool, nil)))
+
+	before, err := iiam.PollSubjectChanges(w.ctx, &iamv1.PollSubjectChangesRequest{})
+	require.NoError(t, err, "SRCI-07б: начальный курсор")
+	cursor := before.GetHeadId()
+
+	w.createDone(asUser(w.ctx, w.k), &iamv1.CreateAccessBindingRequest{
+		Subjects:  []*iamv1.Subject{userSubject(w.u3)},
+		RoleId:    domain.SystemViewerRoleID,
+		ScopeType: "iam.account",
+		ScopeId:   string(acc),
+		Target:    allInScopeTarget(),
+	}, "SRCI-07б: выдача system.viewer")
+
+	after, err := iiam.PollSubjectChanges(w.ctx, &iamv1.PollSubjectChangesRequest{SinceId: cursor})
+	require.NoError(t, err, "SRCI-07б: опрос после выдачи")
+	assert.Greater(t, after.GetHeadId(), cursor, "SRCI-07б: курсор продвинулся")
+	assert.True(t, slices.ContainsFunc(after.GetChanges(), func(change *iamv1.SubjectChange) bool {
+		return change.GetId() > cursor && change.GetSubjectId() == string(w.u3) &&
+			change.GetSubjectType() == string(domain.SubjectTypeUser) && change.GetOp() == "binding_upsert"
+	}), "SRCI-07б: ожидается событие выдачи о %s, получено %v", w.u3, after.GetChanges())
 }
 
 // SRCI-08 — исключение суперпользователя следует за новым id; близнец SRCI-08б —
