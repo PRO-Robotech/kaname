@@ -4,41 +4,14 @@
 package pg_test
 
 import (
-	"context"
-	"database/sql"
 	"strings"
 	"testing"
-	"time"
 
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
-
-// Other round trips use this prerequisite with fixtures already installed at
-// the current schema. They retain the full downgrade of that fixture.
-func sevenCRUDMigrationDB(t *testing.T, r *protocolRig) (*sql.DB, int64, int64) {
-	t.Helper()
-	stage, previous := historicalMigrationStage(t, "_full_crud_commands_compile_before_clock.sql")
-	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	goose.SetBaseFS(stage.source)
-	require.NoError(t, goose.SetDialect("postgres"))
-	setup, stopSetup := context.WithTimeout(t.Context(), 90*time.Second)
-	defer stopSetup()
-	require.NoError(t, goose.DownToContext(setup, db, ".", stage.version))
-	version, err := goose.GetDBVersionContext(setup, db)
-	require.NoError(t, err)
-	require.Equal(t, stage.version, version)
-
-	assertions, stopAssertions := context.WithTimeout(t.Context(), 30*time.Second)
-	r.ctx = assertions
-	t.Cleanup(stopAssertions)
-	return db, stage.version, previous
-}
 
 func sevenCRUDFunctionState(t *testing.T, r protocolRig) string {
 	t.Helper()

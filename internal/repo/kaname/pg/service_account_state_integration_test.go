@@ -4,11 +4,7 @@ package pg_test
 
 import (
 	"context"
-	"database/sql"
-	"io/fs"
 	"log/slog"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,15 +17,12 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
-	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/bindingset"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -579,62 +572,17 @@ func TestFullServiceAccountStateReadinessPinsSharedCutoffGuard(t *testing.T) {
 	require.Error(t, w.full.ValidateFullAuthorityBundle(w.r.ctx, w.r.bundle))
 }
 
-// Goose исполняет настоящую latest migration; предыдущая версия берётся из FS.
-func saStateMigrationDB(t *testing.T, r *protocolRig) (*sql.DB, int64, int64) {
-	t.Helper()
-	entries, err := fs.ReadDir(migrations.FS, ".")
-	require.NoError(t, err)
-	var own, previous int64
-	var versions []int64
-	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".sql") {
-			continue
-		}
-		head, _, ok := strings.Cut(entry.Name(), "_")
-		require.True(t, ok)
-		n, e := strconv.ParseInt(head, 10, 64)
-		require.NoError(t, e)
-		versions = append(versions, n)
-		if strings.HasSuffix(entry.Name(), "_service_account_state_prepares_all_cutoff_waits.sql") {
-			require.Zero(t, own)
-			own = n
-		}
-	}
-	require.NotZero(t, own)
-	for _, n := range versions {
-		if n < own && n > previous {
-			previous = n
-		}
-	}
-	require.NotZero(t, previous)
-	db := stdlib.OpenDB(*r.admin.Config().ConnConfig)
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	goose.SetBaseFS(migrations.FS)
-	require.NoError(t, goose.SetDialect("postgres"))
-	// Проверяемая версия остаётся в отдельной БД до её удаления фикстурой.
-	setup, stopSetup := context.WithTimeout(t.Context(), 90*time.Second)
-	defer stopSetup()
-	require.NoError(t, goose.DownToContext(setup, db, ".", own))
-	version, err := goose.GetDBVersionContext(setup, db)
-	require.NoError(t, err)
-	require.Equal(t, own, version)
-
-	// Подготовка исторической версии не расходует время самих проверок.
-	assertions, stopAssertions := context.WithTimeout(t.Context(), 30*time.Second)
-	r.ctx = assertions
-	t.Cleanup(stopAssertions)
-	return db, own, previous
-}
 func TestServiceAccountStateMigrationGooseDownUpRestoresExact24(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
-	db, own, previous := saStateMigrationDB(t, &r)
-	t.Cleanup(func() {
-		restore, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
-		defer cancel()
-		require.NoError(t, goose.UpToContext(restore, db, ".", own))
-	})
-	require.NoError(t, goose.DownContext(r.ctx, db, "."))
-	version, err := goose.GetDBVersionContext(r.ctx, db)
+	ctx, admin, _ := authorityTestDB(t)
+	currentCatalogID := semanticBundleDB(t, ctx, admin).Identity().CatalogID
+	stage, previous := historicalMigrationStage(t, "_service_account_state_prepares_all_cutoff_waits.sql")
+	r, _ := writerProtocolRigBeforePreparation(t, stage)
+	provider := historicalMigrationProvider(t, r, stage)
+
+	restoreStagedMigrationAtCleanup(t, provider, stage.version)
+	_, err := provider.Down(r.ctx)
+	require.NoError(t, err)
+	version, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
 	require.Equal(t, previous, version)
 	var readiness, grant string
@@ -650,14 +598,14 @@ func TestServiceAccountStateMigrationGooseDownUpRestoresExact24(t *testing.T) {
 	require.Equal(t, "4b5037c020ac6314ccb6e335658c8ec82ec21829a8e0c4b1d5806b6a2c355eb7", grant)
 	require.True(t, absent)
 	require.True(t, ready)
-	require.NoError(t, goose.UpToContext(r.ctx, db, ".", own))
+	_, err = provider.UpTo(r.ctx, stage.version)
+	require.NoError(t, err)
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_full_contract_storage_v3()`).Scan(&ready))
 	require.True(t, ready)
 	var public, private bool
 	require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,'kaname.authority_sa_state_preflight_v3(text,boolean,text)','EXECUTE'),has_function_privilege(current_user,'kaname._authority_minted_cutoff_key_v3(text)','EXECUTE')`).Scan(&public, &private))
 	require.True(t, public)
 	require.False(t, private)
-	currentCatalogID := r.bundle.Identity().CatalogID
 	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
 	require.NotEqual(t, currentCatalogID, r.bundle.Identity().CatalogID)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
@@ -665,21 +613,24 @@ func TestServiceAccountStateMigrationGooseDownUpRestoresExact24(t *testing.T) {
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
 }
 func TestServiceAccountStateMigrationGooseDownRefusesFullWithoutChanges(t *testing.T) {
-	r, _ := writerProtocolRigBeforePreparation(t)
-	db, own, _ := saStateMigrationDB(t, &r)
-	currentCatalogID := r.bundle.Identity().CatalogID
+	ctx, admin, _ := authorityTestDB(t)
+	currentCatalogID := semanticBundleDB(t, ctx, admin).Identity().CatalogID
+	stage, _ := historicalMigrationStage(t, "_service_account_state_prepares_all_cutoff_waits.sql")
+	r, _ := writerProtocolRigBeforePreparation(t, stage)
+	provider := historicalMigrationProvider(t, r, stage)
+
 	r.bundle = semanticBundleDB(t, r.ctx, r.admin)
 	require.NotEqual(t, currentCatalogID, r.bundle.Identity().CatalogID)
 	require.NoError(t, lifecycleOwner(r).PrepareAuthorityBundle(r.ctx, r.bundle))
 	full, _ := fullContractActivateBeforePublication(t, r)
 	before := rolePrelockMigrationSnapshot(t, r)
-	err := goose.DownContext(r.ctx, db, ".")
+	_, err := provider.Down(r.ctx)
 	var pe *pgconn.PgError
 	require.ErrorAs(t, err, &pe)
 	require.Equal(t, "P1036", pe.Code)
-	version, err := goose.GetDBVersionContext(r.ctx, db)
+	version, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
-	require.Equal(t, own, version)
+	require.Equal(t, stage.version, version)
 	require.Equal(t, before, rolePrelockMigrationSnapshot(t, r))
 	require.NoError(t, full.ValidateFullAuthorityBundle(r.ctx, r.bundle))
 }

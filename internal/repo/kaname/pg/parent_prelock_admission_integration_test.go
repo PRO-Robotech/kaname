@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func parentPrelockRig(t *testing.T) (protocolRig, domain.UserID) {
+func parentPrelockRig(t *testing.T, stage ...migrationStage) (protocolRig, domain.UserID) {
 	t.Helper()
-	r, _ := writerProtocolRigBeforePreparation(t)
+	r, _ := writerProtocolRigBeforePreparation(t, stage...)
 	return r, domain.UserID(bindingPublicOwner(t, r))
 }
 

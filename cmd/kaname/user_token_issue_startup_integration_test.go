@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/corelib/pgtest"
 	authorizeapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/authorize"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
@@ -177,21 +178,28 @@ func TestUserTokenStartupRequiresMigratedCredentialGuard(t *testing.T) {
 	if testing.Short() {
 		t.Skip("requires PostgreSQL")
 	}
-	ctx, owner, _, _ := bootRolesOnLiveBase(t)
-	runtime := fullStartupRuntimePool(t, ctx, owner)
-	primary := kanamepg.New(runtime, nil)
-	svcs := &services{}
-	db := stdlib.OpenDB(*owner.Config().ConnConfig)
+	const (
+		preDeliveryVersion      = 20261121160000
+		registryDeliveryVersion = 20261130153500
+	)
+
+	// Build the historical release directly so later irreversible migrations
+	// are outside the downgrade path.
+	ctx := context.Background()
+	dsn := pgtest.NewEmptyDB(t)
+	migrationConfig, err := pgx.ParseConfig(dsn)
+	require.NoError(t, err)
+	db := stdlib.OpenDB(*migrationConfig)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS, goose.WithTableName("public.goose_db_version"))
 	require.NoError(t, err)
-	latest, err := provider.GetDBVersion(ctx)
+	_, err = provider.UpTo(ctx, registryDeliveryVersion)
 	require.NoError(t, err)
-	require.Greater(t, latest, int64(20261121160000))
-	t.Cleanup(func() {
-		_, err := provider.UpTo(ctx, latest)
-		require.NoError(t, err)
-	})
+
+	owner := poolOn(t, dsn)
+	runtime := fullStartupRuntimePool(t, ctx, owner)
+	primary := kanamepg.New(runtime, nil)
+	svcs := &services{}
 
 	// Match the two-column readiness privilege from authority-runtime-role.sql.
 	login := pgx.Identifier{runtime.Config().ConnConfig.User}.Sanitize()
@@ -201,7 +209,7 @@ func TestUserTokenStartupRequiresMigratedCredentialGuard(t *testing.T) {
 	var canReadID bool
 	require.NoError(t, runtime.QueryRow(ctx, `SELECT max(version_id) FILTER (WHERE is_applied),
  has_column_privilege(current_user,'public.goose_db_version','id','SELECT') FROM public.goose_db_version`).Scan(&version, &canReadID))
-	require.Equal(t, latest, version)
+	require.EqualValues(t, registryDeliveryVersion, version)
 	require.False(t, canReadID)
 	require.NoError(t, svcs.wireUserTokenIssueAdmission(ctx, primary, nil, nil, nil, nil))
 
@@ -209,7 +217,7 @@ func TestUserTokenStartupRequiresMigratedCredentialGuard(t *testing.T) {
 	_, err = owner.Exec(ctx, "GRANT EXECUTE ON FUNCTION "+prewait+" TO "+login)
 	require.NoError(t, err)
 	require.Error(t, svcs.wireUserTokenIssueAdmission(ctx, primary, nil, nil, nil, nil))
-	_, err = provider.DownTo(ctx, 20261121160000)
+	_, err = provider.DownTo(ctx, preDeliveryVersion)
 	require.NoError(t, err)
 	var canPrepare bool
 	require.NoError(t, runtime.QueryRow(ctx,
@@ -217,7 +225,7 @@ func TestUserTokenStartupRequiresMigratedCredentialGuard(t *testing.T) {
 		prewait).Scan(&canPrepare))
 	require.False(t, canPrepare)
 	require.Error(t, svcs.wireUserTokenIssueAdmission(ctx, primary, nil, nil, nil, nil))
-	_, err = provider.UpTo(ctx, latest)
+	_, err = provider.UpTo(ctx, registryDeliveryVersion)
 	require.NoError(t, err)
 	require.NoError(t, svcs.wireUserTokenIssueAdmission(ctx, primary, nil, nil, nil, nil))
 }

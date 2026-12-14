@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -387,22 +386,25 @@ func TestForwardAllocationReceiptReadinessAndPrivateACL(t *testing.T) {
 }
 
 func TestForwardAllocationReceiptGooseRoundTrip(t *testing.T) {
-	r := writerProtocolRig(t)
-	db, own, previous := sevenCRUDMigrationDB(t, &r)
+	stage, previous := historicalMigrationStage(t, "_full_crud_commands_compile_before_clock.sql")
+	r := writerProtocolRig(t, stage)
+	provider := historicalMigrationProvider(t, r, stage)
 	r = fullMeasurementRigContext(t, r)
 	const state = `SELECT jsonb_build_object('functions',(SELECT jsonb_agg(jsonb_build_object('name',proname,'definition',pg_get_functiondef(oid),'acl',proacl,'owner',proowner) ORDER BY proname) FROM pg_proc WHERE pronamespace='kaname'::regnamespace AND proname LIKE '%forward%v4'),'anchor',(SELECT jsonb_build_object('owner',relowner,'acl',relacl) FROM pg_class WHERE oid='kaname.authority_forward_emit_anchor_v4'::regclass))::text`
 	var before, after string
 	require.NoError(t, r.admin.QueryRow(r.ctx, state).Scan(&before))
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", own)) })
-	require.NoError(t, goose.Down(db, "."))
+	restoreStagedMigrationAtCleanup(t, provider, stage.version)
+	_, err := provider.Down(r.ctx)
+	require.NoError(t, err)
 	r = fullMeasurementRigContext(t, r)
-	version, err := goose.GetDBVersion(db)
+	version, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
 	require.Equal(t, previous, version)
 	var absent bool
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT to_regclass('kaname.authority_forward_emit_anchor_v4') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_proc WHERE pronamespace='kaname'::regnamespace AND proname LIKE '%forward%v4')`).Scan(&absent))
 	require.True(t, absent)
-	require.NoError(t, goose.UpTo(db, ".", own))
+	_, err = provider.UpTo(r.ctx, stage.version)
+	require.NoError(t, err)
 	r = fullMeasurementRigContext(t, r)
 	require.NoError(t, r.admin.QueryRow(r.ctx, state).Scan(&after))
 	require.Equal(t, before, after)
