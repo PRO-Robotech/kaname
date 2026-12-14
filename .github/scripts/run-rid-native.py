@@ -1420,7 +1420,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         bounded_kinds = (RID12_NEWMAN_PHASE_MARKER, "RID_PROJECTION")
     premise_reasons = {
         "budget-or-facts", "retired-history", "inventory", "role-index", "user-index", "subject-census",
-        "member-census", "duplicate-member", "member-clock", "binding-status", "binding-lifecycle",
+        "member-census", "duplicate-member", "member-clock-invalid", "member-clock-reversed",
+        "member-clock-after-finish", "binding-status", "binding-lifecycle",
         "binding-subject", "roleless-binding", "role-live", "role-rules", "role-policy", "binding-scope",
         "iam-target", "iam-selector", "subject-type", "subject-user", "subject-reference",
         "account-reference", "desired-tuples", "duplicate-desired", "old-member-state", "missing-object-type",

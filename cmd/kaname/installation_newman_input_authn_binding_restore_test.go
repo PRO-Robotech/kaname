@@ -482,8 +482,14 @@ func rid11BuildBindingRestore(a rid03NewmanSnapshot, facts *catalog.Facts, upper
 		}
 		created, cok := rid03Cell[time.Time](r, "created_at")
 		updated, uok := rid03Cell[time.Time](r, "updated_at")
-		if !cok || !uok || created.IsZero() || updated.Before(created) || updated.After(p.Policy.Start) {
-			return fail("member-clock")
+		if !cok || !uok || created.IsZero() {
+			return fail("member-clock-invalid")
+		}
+		if updated.Before(created) {
+			return fail("member-clock-reversed")
+		}
+		if updated.After(p.Policy.Start) {
+			return fail("member-clock-after-finish")
 		}
 		oldMembers[m] = r
 		materialized[m.Binding] = true

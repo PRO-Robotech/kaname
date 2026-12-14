@@ -708,6 +708,31 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                 self.assertNotIn(field, result)
                 self.assertNotIn("unit-secret", json.dumps(result))
 
+    def test_rid11_binding_premise_reports_only_closed_clock_reasons(self):
+        h = self.hosted
+        source = "cmd/kaname/installation_newman_input_authn_restore_test.go"
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip().startswith('t.Logf("RID11_BINDING_PREMISE '))
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if 'FIXTURE_NOT_ACCEPTED: closed BEFORE binding restoration premise' in line)
+        case = f"{h.RID11_INPUT_AUTHN_MATRIX_CASE}/census/S2/ACTIVE/negative"
+        field = "bindingRestorationPremise"
+
+        def diagnose(reason):
+            marker = f"    {Path(source).name}:{producer}: RID11_BINDING_PREMISE reason={reason}\n"
+            return self.diagnose_role_markers("registry-installation-rid11", [marker], trace=source,
+                                              trace_line=assertion, case=case)
+
+        for reason in ("member-clock-invalid", "member-clock-reversed", "member-clock-after-finish"):
+            with self.subTest(reason=reason):
+                self.assertEqual(diagnose(reason)[field], reason)
+        for reason in ("member-clock", "unit-secret", "member-clock-reversed clock=unit-secret"):
+            with self.subTest(reason=reason):
+                result = diagnose(reason)
+                self.assertNotIn(field, result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
     def test_role_readiness_keeps_only_closed_active_first_failure_marker(self):
         for suite in ("registry-installation-rid07", "registry-installation-rid11"):
             with self.subTest(suite=suite):
