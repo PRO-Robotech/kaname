@@ -275,6 +275,7 @@ migration_shards = (2, 12, 16)
 ab_named_rights_shard = 1
 ab_clock_plans_and_creator_shard = 13
 migrator_cli_tail_shard, migrator_cli_history_shard = 10, 14
+pg_expiry_shard = 6
 pg_remainder_shard = 7
 pg_long_tail_shard = 11
 pg_additional_shard = 15
@@ -972,6 +973,7 @@ ab_union = pattern(ab_core + ab_named_rights + ab_fb21 + ab_delegations + ab_clo
 ab_named_rights_filter = pattern(ab_named_rights)
 ab_fb21_filter = pattern(ab_fb21)
 ab_clock_plans_and_creator_filter = pattern(ab_clock_plans_and_creator)
+pg_expiry_filter = pattern(pg_expiry)
 pg_additional_filter = pattern(pg_additional)
 pg_union = pattern([name for group in pg_parts for name in group])
 migration_filter = pattern(migration_heavy)
@@ -1004,7 +1006,7 @@ parts = {
     3: (ab, "run", pattern(ab_delegations), 1300),
     4: (ab, "skip", ab_union, 1150),
     5: (pg, "run", pattern(pg_heavy), 1300),
-    6: (pg, "run", pattern(pg_expiry), 1250),
+    pg_expiry_shard: (pg, "run", pg_expiry_filter, 1250),
     pg_remainder_shard: (pg, "skip", pg_union, 1200),
     migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, 300),
     pg_long_tail_shard: (pg, "run", pattern(pg_long_tail), 1205),
@@ -1041,13 +1043,16 @@ for package in sorted(set(selected) - partitioned, key=lambda p: (-weights.get(p
 # прошло 1958 TOP без отказов, пока задание не прервал общий предел.
 # Шарды 1 и 12 уже запускают обычные пакеты. Переносим только соседей
 # дополнения после LPT, сохраняя владельцев остальных пакетов.
-for position, (index, weight, package) in enumerate(owners):
-    if index != pg_remainder_shard:
-        continue
-    recipient = min((0, pg_long_tail_shard), key=lambda i: (loads[i], i))
-    owners[position] = (recipient, weight, package)
-    loads[index] -= weight
-    loads[recipient] += weight
+# В двух попытках шард сроков PG исчерпал общий предел после обычных пакетов.
+# Переносим их в шарды 1 и 10 после перераспределения соседей дополнения PG.
+for donor, recipients in ((pg_remainder_shard, (0, pg_long_tail_shard)), (pg_expiry_shard, (0, 9))):
+    for position, (index, weight, package) in enumerate(owners):
+        if index != donor or package in partitioned:
+            continue
+        recipient = min(recipients, key=lambda i: (loads[i], i))
+        owners[position] = (recipient, weight, package)
+        loads[donor] -= weight
+        loads[recipient] += weight
 rows = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 rows += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
 migration_history_unit = (ab_named_rights_shard, migration, "run", migration_history_filter)
@@ -1086,6 +1091,10 @@ if [row for row in rows if row[0] == pg_additional_shard] != [
     (pg_additional_shard, pg, "run", pg_additional_filter),
 ]:
     raise SystemExit("дополнительный шард PG требует точную часть PG")
+if [row for row in rows if row[0] == pg_expiry_shard] != [
+    (pg_expiry_shard, pg, "run", pg_expiry_filter),
+]:
+    raise SystemExit("шард сроков PG выполняет только свою точную часть PG")
 if [row for row in rows if row[0] == pg_remainder_shard] != [
     (pg_remainder_shard, pg, "skip", pg_union),
 ]:

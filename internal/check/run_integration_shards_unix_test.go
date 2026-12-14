@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,6 +32,7 @@ const shardMigrations = "github.com/PRO-Robotech/kaname/internal/migrations"
 const shardMigratorCLI = "github.com/PRO-Robotech/kaname/cmd/migrator"
 const shardSlowPattern = "^(TestFullBind_FB21_GroupAdditionChecksTheLastBindingPage|TestFullBind_FB31_SourceExpiryAfterHeldWriterClockDoesNotShortenGrant)$"
 const shardMatrixSize = 18
+const shardPGExpiryIndex = 6
 const shardFB21Index = 17
 
 // Двойник исполняет контракт аргументов и событий; реальные БД и сроки он не судит.
@@ -133,20 +135,23 @@ func runShardFixture(t *testing.T, script, shard string, plan, moveOwner bool, e
 	}
 	packages := []string{shardAccessBinding}
 	weights := "11 " + shardAccessBinding + "\n"
+	packageWeight := 10
+	if slices.Contains(extra, "FAKE_FULL_MATRIX=1") {
+		packages = append(packages, shardPG, shardMigrations, shardMigratorCLI)
+		weights += "10 " + shardPG + "\n10 " + shardMigrations + "\n31 " + shardMigratorCLI + "\n"
+		// Этот вес отдаёт p5 дополнению PG, а p9 — части сроков PG до переносов.
+		packageWeight = 1200
+	}
 	for i := 0; i < 10; i++ {
 		p := fmt.Sprintf("example.test/p%d", i)
 		packages = append(packages, p)
-		weight := 10
+		weight := packageWeight
 		if moveOwner && i == 0 {
 			weight = 12
 		}
 		weights += fmt.Sprintf("%d %s\n", weight, p)
 	}
 	for _, option := range extra {
-		if option == "FAKE_FULL_MATRIX=1" {
-			packages = append(packages, shardPG, shardMigrations, shardMigratorCLI)
-			weights += "10 " + shardPG + "\n10 " + shardMigrations + "\n31 " + shardMigratorCLI + "\n"
-		}
 		if option == "FAKE_TEST_BINARY_INVENTORY=1" {
 			packages = append(packages, "example.test/container-transitive", "example.test/container-lookalike", "example.test/stand-helper")
 		}
@@ -525,6 +530,10 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			require.Len(t, fields, 3)
 			require.NotEqual(t, strconv.Itoa(shardFB21Index), fields[0], "шард FB21 не получает владельцев пакетов")
 			require.NotEqual(t, "7", fields[0], "дополнение PG не получает соседние пакеты")
+			require.NotEqual(t, strconv.Itoa(shardPGExpiryIndex), fields[0], "шард сроков PG не получает соседние пакеты")
+			if fields[2] == "example.test/p9" {
+				require.Equal(t, "9", fields[0], "p9 уходит в менее загруженный шард после переноса соседей дополнения PG")
+			}
 			owners[fields[2]]++
 		}
 		require.Len(t, owners, 14)
@@ -532,6 +541,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			require.Equal(t, 1, count, name)
 		}
 		units := 0
+		var pgExpiryFilter string
 		for _, row := range rows {
 			fields := strings.Split(row, "\t")
 			require.Len(t, fields, 4)
@@ -602,6 +612,12 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Equal(t, want.mode, fields[2])
 				require.Equal(t, want.hash, fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный выбор проб миграций")
 			}
+			if fields[0] == strconv.Itoa(shardPGExpiryIndex) {
+				require.Equal(t, []string{strconv.Itoa(shardPGExpiryIndex), shardPG, "run"}, fields[:3])
+				pgExpiryFilter = fields[3]
+				require.Equal(t, "294cc937c6c061bd277927b9d39b7dd4a3d2b59ecac70a565fde9ddbbc6f2050",
+					fmt.Sprintf("%x", sha256.Sum256([]byte(pgExpiryFilter))), "точный набор проб сроков PG")
+			}
 			if fields[0] == "15" {
 				require.Equal(t, []string{"15", shardPG, "run"}, fields[:3])
 				require.Len(t, strings.Split(fields[3][2:len(fields[3])-2], "|"), 111)
@@ -630,6 +646,11 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 		}
 		if shard < 8 || shard >= 10 {
 			raw := shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d.json", shard))
+			if shard == shardPGExpiryIndex {
+				require.Len(t, o.calls, 1, "часть сроков PG исполняется одним вызовом")
+				call := o.calls[0]
+				require.Equal(t, []string{"-run", pgExpiryFilter, shardPG}, call[len(call)-3:])
+			}
 			if shard == 7 {
 				require.Len(t, o.calls, 1, "дополнение PG исполняется одним вызовом")
 				require.Equal(t, shardPG, o.calls[0][len(o.calls[0])-1])
@@ -744,7 +765,7 @@ func TestRunIntegrationShardsMatrixNamedPartsFailClosed(t *testing.T) {
 	// Двойники используют отдельные песочницы. Держим не больше двух
 	// одновременно, включая их очистку.
 	slots := make(chan struct{}, 2)
-	for _, shard := range []int{0, 1, 2, 3, 5, 6, 11, 13, 14, 15, 16, shardFB21Index} {
+	for _, shard := range []int{0, 1, 2, 3, 5, shardPGExpiryIndex, 11, 13, 14, 15, 16, shardFB21Index} {
 		for _, defect := range []string{"run-empty", "run-missing", "run-renamed", "run-skipped", "run-one-skipped", "run-duplicate", "run-nonjson", "run-wrong-package"} {
 			t.Run(fmt.Sprintf("%d/%s", shard, defect), func(t *testing.T) {
 				t.Parallel()
@@ -774,6 +795,7 @@ func TestRunIntegrationShardsMatrixPlanRejectsLostDuplicateAndForeignUnits(t *te
 		"rows[0] = (rows[0][0], rows[0][1], 'skip', '^(TestFutureAfterSplit)$')",
 		"parts[12] = (migration, 'skip', '^(TestFutureAfterSplit)$', 900)\nrows = [(s, p, m, parts[12][2] if s == 12 else r) for s, p, m, r in rows]",
 		"owners = [(12 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(12 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
+		"owners = [(6 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(6 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(7 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(7 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(13 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(13 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(14 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(14 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
