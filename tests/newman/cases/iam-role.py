@@ -1285,29 +1285,67 @@ CASES.append(Case(
 # Create a fresh custom role to list its operations.
 # ---------------------------------------------------------------------------
 
-_lsop_create = assert_op_success(
-    auth="jwtAccountAdminA", op_var="lsopCreateOpId", poll_cap=30,
-    retry_unapplied_to="create-for-lsop", retry_once_var="lsopCreateOpUnapplied",
-)
-_lsop_create.name = "poll-create-lsop"
-_lsop_parse, *_lsop_checks = _lsop_create.test_script
-assert _lsop_parse.startswith("const j = ")
-_lsop_create.test_script = [
-    "const j = (() => { try { const candidate = pm.response.json();",
-    "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-    "    candidate.metadata.roleId === pm.environment.get('lsopAcceptedRoleId');",
-    "  return matches ? candidate : undefined; } catch { return undefined; } })();",
-    *_lsop_checks,
-    "pm.environment.unset('lsopAcceptedRoleId');",
-    "if (!(j.done === true && !j.error && j.response)) return;",
-    "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
-    "  j.response.id === j.metadata.roleId && j.response.accountId === pm.environment.get('accountAId');",
-    "pm.test('committed Role matches the Create Operation metadata and account', () => pm.expect(committed).to.eql(true));",
-    "if (committed) {",
-    "  pm.environment.set('lsopOpId', j.id);",
-    "  pm.environment.set('lsopRoleId', j.response.id);",
-    "}",
-]
+def _create_role_with_receipt(name, body, prefix, poll_name, *, poll_cap=POLL_CAP, committed_op_var=None):
+    """Publish a role only after the accepted CreateRole commits for account A."""
+    operation = prefix + "CreateOpId"
+    accepted_role = js_str(prefix + "AcceptedRoleId")
+    retired = prefix + "CreateOpUnapplied"
+    pending = js_str(retired + "Pending")
+    committed_vars = [(js_str(prefix + "RoleId"), "j.response.id")]
+    if committed_op_var is not None:
+        committed_vars.insert(0, (js_str(committed_op_var), "j.id"))
+
+    create = Step(
+        name=name,
+        method="POST",
+        path="/iam/v1/roles",
+        body=body,
+        auth="jwtAccountAdminA",
+        pre_script=[
+            f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
+            f"pm.environment.unset({pending});",
+            f"pm.environment.unset({js_str(operation)}); pm.environment.unset({accepted_role});",
+            " ".join(f"pm.environment.unset({var});" for var, _ in committed_vars),
+        ],
+        test_script=[
+            *assert_status(200),
+            "if (pm.response.code !== 200) return;",
+            *assert_iam_operation_envelope(),
+            "const j = pm.response.json();",
+            "const typed = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+            "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+            "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
+            "pm.test('response is a typed CreateRole Operation', () => pm.expect(typed).to.eql(true));",
+            "if (typed) {",
+            f"  pm.environment.set({js_str(operation)}, j.id);",
+            f"  pm.environment.set({accepted_role}, j.metadata.roleId);",
+            "}",
+        ],
+    )
+    completion = assert_op_success(
+        auth="jwtAccountAdminA", op_var=operation, poll_cap=poll_cap,
+        retry_unapplied_to=name, retry_once_var=retired,
+    )
+    completion.name = poll_name
+    parse, *checks = completion.test_script
+    assert parse.startswith("const j = ")
+    completion.test_script = [
+        "const j = (() => { try { const candidate = pm.response.json();",
+        "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+        f"    candidate.metadata.roleId === pm.environment.get({accepted_role});",
+        "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+        *checks,
+        f"pm.environment.unset({accepted_role});",
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
+        "  j.response.id === j.metadata.roleId && j.response.accountId === pm.environment.get('accountAId');",
+        "pm.test('committed Role matches the Create Operation metadata and account', () => pm.expect(committed).to.eql(true));",
+        "if (committed) {",
+        *(f"  pm.environment.set({var}, {expr});" for var, expr in committed_vars),
+        "}",
+    ]
+    return [create, completion]
+
 
 CASES.append(Case(
     id="IAM-ROL-LSOP-CRUD-OK",
@@ -1316,34 +1354,12 @@ CASES.append(Case(
     priority="P1",
     steps=[
         # Create a temp role to have its operations listed.
-        Step(
-            name="create-for-lsop",
-            method="POST",
-            path="/iam/v1/roles",
-            body={"accountId": "{{accountAId}}", "name": "lsop_role_{{runId}}", "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}]},
-            auth="jwtAccountAdminA",
-            pre_script=[
-                "if (pm.environment.get('lsopCreateOpUnappliedPending') !== '1') pm.environment.unset('lsopCreateOpUnapplied');",
-                "pm.environment.unset('lsopCreateOpUnappliedPending');",
-                "pm.environment.unset('lsopCreateOpId'); pm.environment.unset('lsopAcceptedRoleId');",
-                "pm.environment.unset('lsopOpId'); pm.environment.unset('lsopRoleId');",
-            ],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                *assert_iam_operation_envelope(),
-                "const j = pm.response.json();",
-                "const typed = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-                "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
-                "pm.test('response is a typed CreateRole Operation', () => pm.expect(typed).to.eql(true));",
-                "if (typed) {",
-                "  pm.environment.set('lsopCreateOpId', j.id);",
-                "  pm.environment.set('lsopAcceptedRoleId', j.metadata.roleId);",
-                "}",
-            ],
+        *_create_role_with_receipt(
+            "create-for-lsop",
+            {"accountId": "{{accountAId}}", "name": "lsop_role_{{runId}}",
+             "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}]},
+            "lsop", "poll-create-lsop", poll_cap=30, committed_op_var="lsopOpId",
         ),
-        _lsop_create,
         Step(
             name="list-ops",
             method="GET",
@@ -1465,24 +1481,15 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P1",
     steps=[
-        Step(
-            name="create-verb-star",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
+        *_create_role_with_receipt(
+            "create-verb-star",
+            {
                 "accountId": "{{accountAId}}",
                 "name": "verbstar_{{runId}}",
                 "rules": [{"module": "compute", "resources": ["instance"], "verbs": ["*"]}],
             },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "verbStarRoleId"),
-            ],
+            "verbStar", "poll-op",
         ),
-        poll_operation_until_done(),
         Step(
             name="get-verb-star",
             method="GET",
