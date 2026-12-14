@@ -22,16 +22,25 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-type createRoleConflictFactory struct {
+type roleConflictFactory struct {
 	kaname.RoleAuthorityWriterFactory
 	fail func(context.Context, kaname.RoleMutationRequest, domain.Subject) error
 }
 
-func (f createRoleConflictFactory) RoleMutationWriter(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) (kaname.SemanticAuthorityWriter, error) {
+func (f roleConflictFactory) RoleMutationWriter(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) (kaname.SemanticAuthorityWriter, error) {
 	return nil, f.fail(ctx, request, actor)
 }
 
 func TestRoleMutationAttemptsLogClosedCreateConflict(t *testing.T) {
+	testRoleMutationAttemptsLogClosedConflict(t, true)
+}
+
+func TestRoleMutationAttemptsLogClosedUpdateConflict(t *testing.T) {
+	testRoleMutationAttemptsLogClosedConflict(t, false)
+}
+
+func testRoleMutationAttemptsLogClosedConflict(t *testing.T, create bool) {
+	t.Helper()
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -45,9 +54,16 @@ func TestRoleMutationAttemptsLogClosedCreateConflict(t *testing.T) {
 	calls := 0
 	const actorID = "sva00000000000000001"
 	const roleID = "rol00000000000000001"
+	const version = "private-role-version"
 	ctx := operations.WithPrincipal(t.Context(), operations.Principal{Type: "service_account", ID: actorID})
-	factory := createRoleConflictFactory{fail: func(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) error {
-		require.True(t, request.Create && request.Rules)
+	factory := roleConflictFactory{fail: func(ctx context.Context, request kaname.RoleMutationRequest, actor domain.Subject) error {
+		require.Equal(t, create, request.Create)
+		require.Equal(t, !create, request.Update)
+		require.Equal(t, create, request.Rules)
+		if !create {
+			require.Equal(t, []string{"description"}, request.UpdateMask)
+			require.Equal(t, version, request.ExpectedVersion)
+		}
 		require.Equal(t, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: actorID}, actor)
 		conflict := kaname.RoleMutationConflictFromContext(ctx)
 		require.NotNil(t, conflict)
@@ -58,16 +74,23 @@ func TestRoleMutationAttemptsLogClosedCreateConflict(t *testing.T) {
 		return &pgconn.PgError{Code: "40001", Message: "private SQL text", Detail: "private SQL detail"}
 	}}
 	selection := rolePolicySelection{configured: true, factory: factory}
-	_, err := selection.run(ctx, nil, domain.Role{ID: roleID}, true, true, func(context.Context, Writer) (domain.Role, error) {
+	mutate := func(context.Context, Writer) (domain.Role, error) {
 		t.Fatal("an exhausted writer must not run the mutation")
 		return domain.Role{}, nil
-	})
+	}
+	var err error
+	if create {
+		_, err = selection.run(ctx, nil, domain.Role{ID: roleID}, true, true, mutate)
+	} else {
+		_, err = selection.runUpdate(ctx, nil, domain.Role{ID: roleID}, false, []string{"description"}, version, nil, mutate)
+	}
 	require.Equal(t, 3, calls)
 	require.Equal(t, codes.Aborted, status.Code(err))
 	require.Equal(t, iamerr.SerializationConflictSyncText, status.Convert(err).Message())
 	require.NotContains(t, logs.String(), "private SQL")
 	require.NotContains(t, logs.String(), actorID)
 	require.NotContains(t, logs.String(), roleID)
+	require.NotContains(t, logs.String(), version)
 
 	var record struct {
 		Message      string                         `json:"msg"`

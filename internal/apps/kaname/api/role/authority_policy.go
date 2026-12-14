@@ -266,10 +266,7 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 		return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role mutation preparation unavailable")
 	}
 	actor := grantpolicy.Actor(ctx)
-	var conflict *kaname.RoleMutationConflict
-	if create {
-		ctx, conflict = kaname.WithRoleMutationConflict(ctx)
-	}
+	ctx, conflict := kaname.WithRoleMutationConflict(ctx)
 	return roleMutationAttempts(ctx, func() (out domain.Role, result error) {
 		w, err := factory.RoleMutationWriter(ctx, request, actor)
 		if err != nil {
