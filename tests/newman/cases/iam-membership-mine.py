@@ -286,6 +286,34 @@ CASES.append(Case(
 # страницами не теряет и не повторяет; негодная форма отвергается; посторонние
 # параметры ответа не меняют.
 # ---------------------------------------------------------------------------
+_PAGINATION_INVITE = "account-a-admin-invites-the-person"
+_PAGINATION_INVITE_SCOPE = [
+    "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+    "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' &&",
+    "  j.metadata.accountId === pm.environment.get('accountAId') &&",
+    "  typeof j.metadata.userId === 'string' && j.metadata.userId !== '' &&",
+    "  j.metadata.userId === pm.environment.get('ceremonyUserId');",
+]
+
+# Повтор разрешён для той же пары только после явного отказа операции без применения.
+_pagination_invite_poll = assert_op_success(
+    auth="jwtAccountAdminA", op_var="mineAInvOp", retry_unapplied_to=_PAGINATION_INVITE,
+    poll_cap=60, retry_once_var="mineAInvUnapplied",
+)
+_pagination_invite_poll.name = "poll-mineAInvOp"
+_pagination_poll_parse, *_pagination_poll_checks = _pagination_invite_poll.test_script
+assert _pagination_poll_parse.startswith("const j = ")
+_pagination_invite_poll.test_script = [
+    "const j = (() => {",
+    "  try {",
+    "    const j = pm.response.json();",
+    *("    " + line for line in _PAGINATION_INVITE_SCOPE),
+    "    return target ? j : undefined;",
+    "  } catch { return undefined; }",
+    "})();",
+    *_pagination_poll_checks,
+]
+
 CASES.append(Case(
     id="IAM-ID2-MINE-PAGINATION",
     title="Свой список: pageSize вне предела и негодный pageToken → 400; обход по одной строке полон; ?userId= ответа не меняет",
@@ -293,17 +321,29 @@ CASES.append(Case(
     priority="P0",
     steps=[
         Step(
-            name="account-a-admin-invites-the-person",
+            name=_PAGINATION_INVITE,
             method="POST",
             path="/iam/v1/memberships",
             body={"accountId": "{{accountAId}}", "email": "{{ceremonyEmail}}"},
             auth="jwtAccountAdminA",
+            pre_script=[
+                "if (pm.environment.get('mineAInvUnappliedPending') !== '1') pm.environment.unset('mineAInvUnapplied');",
+                "pm.environment.unset('mineAInvUnappliedPending');",
+                "pm.environment.unset('mineAInvOp');",
+            ],
             test_script=[
                 *assert_status(200),
-                *save_from_response("j.id", "mineAInvOp"),
+                "if (pm.response.code !== 200) return;",
+                _pagination_poll_parse,
+                *_PAGINATION_INVITE_SCOPE,
+                "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
+                "  j.id !== pm.environment.get('mineAInvUnapplied');",
+                "pm.test('операция создания членства называет аккаунт A и человека церемонии', () =>",
+                "  pm.expect(Boolean(accepted), JSON.stringify(j)).to.eql(true));",
+                "if (accepted) pm.environment.set('mineAInvOp', j.id);",
             ],
         ),
-        _poll("mineAInvOp", "jwtAccountAdminA"),
+        _pagination_invite_poll,
         Step(
             name="page-size-out-of-range",
             method="GET",

@@ -229,6 +229,52 @@ case(1, "delete cannot grant; wildcard twin can", [
     *remove("/iam/v1/roles", "escWildcard"), *remove("/iam/v1/roles", "escDelete"),
     *remove("/iam/v1/roles", "escGrantRole"), *remove("/iam/v1/serviceAccounts", "escSa")])
 
+def lawful_twin_update():
+    name = "lawful-twin-real-update"
+    operation = "escLawfulTwinOpId"
+    retry = "escLawfulTwinUnapplied"
+    target_scope = [
+        "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UpdateServiceAccountMetadata' &&",
+        "  typeof j.metadata.serviceAccountId === 'string' && j.metadata.serviceAccountId !== '' &&",
+        "  j.metadata.serviceAccountId === pm.environment.get('escMutationTarget') &&",
+        "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' &&",
+        "  j.metadata.accountId === pm.environment.get('accountAId');",
+    ]
+    completed = assert_op_success(auth=HUMAN, op_var=operation, retry_unapplied_to=name,
+                                  retry_once_var=retry)
+    read, *checks = completed.test_script
+    assert read.startswith("const j = ")
+    completed.test_script = [
+        "const j = (() => {",
+        "  try {",
+        "    const j = pm.response.json();",
+        *("    " + line for line in target_scope),
+        "    return target ? j : undefined;",
+        "  } catch { return undefined; }",
+        "})();",
+        *checks,
+    ]
+    return [
+        Step(name=name, method="PATCH", path="/iam/v1/serviceAccounts/{{escMutationTarget}}", auth=HUMAN,
+             body={"updateMask": "description", "description": "esc-allowed-{{runId}}"},
+             pre_script=[
+                 "if (pm.environment.get('escLawfulTwinUnappliedPending') !== '1') pm.environment.unset('escLawfulTwinUnapplied');",
+                 "pm.environment.unset('escLawfulTwinUnappliedPending');",
+                 "pm.environment.unset('escLawfulTwinOpId');",
+             ],
+             test_script=[
+                 *assert_status(200), "if (pm.response.code !== 200) return;", *assert_operation_envelope(),
+                 "const j = pm.response.json();",
+                 *target_scope,
+                 "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
+                 "  j.id !== pm.environment.get('escLawfulTwinUnapplied');",
+                 "pm.test('accepted update Operation names the target service account', () => pm.expect(accepted).to.eql(true));",
+                 "if (accepted) pm.environment.set('escLawfulTwinOpId', j.id);",
+             ]),
+        completed,
+    ]
+
+
 case(2, "delete-only and update/delete twin", [
     *empty(), *grant("escHold", "escRegistryDelete"),
     check("delete", True, "delete-binding-is-visible"),
@@ -257,8 +303,7 @@ case(2, "delete-only and update/delete twin", [
     *remove("/iam/v1/accessBindings", "escSaHold"),
     *grant("escSaTwinHold", "escSaBoth", account=True),
     check("update", True, "sa-twin-update-policy-visible", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
-    *mutation("lawful-twin-real-update", "/iam/v1/serviceAccounts/{{escMutationTarget}}",
-              {"updateMask": "description", "description": "esc-allowed-{{runId}}"}, HUMAN, method="PATCH"),
+    *lawful_twin_update(),
     Step(name="twin-update-is-observable", method="GET",
          path="/iam/v1/serviceAccounts/{{escMutationTarget}}", auth=OWNER,
          test_script=[*assert_status(200),

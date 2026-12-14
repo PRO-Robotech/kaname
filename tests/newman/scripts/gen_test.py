@@ -591,6 +591,7 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                 ("IAM-ESC-E1", "create-escSaDelete"), ("IAM-ESC-E1", "create-escSaBoth"),
                 ("IAM-ESC-E1", "create-escMemberA"), ("IAM-ESC-E1", "create-escMemberB"),
                 ("IAM-ESC-E1", "create-escGroupRole"),
+                ("IAM-ESC-E2", "lawful-twin-real-update"),
                 ("IAM-ESC-E3", "description-control-rya2")]
     cleanups = {
         "IAM-ESC-E1": ["delete-escHold", "delete-escGranted", "delete-escTwinHold", "delete-escWildcard",
@@ -676,6 +677,14 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                             "definitionTier": {"tierType": "iam.account", "tierId": "{{accountAId}}"},
                             "rules": [{"module": module, "resources": [kind], "verbs": verbs}],
                         }
+                if redirect == ("IAM-ESC-E2", "lawful-twin-real-update"):
+                    assert "/operations/{{escLawfulTwinOpId}}" in item["request"]["url"]["raw"]
+                    for receipt in ("UpdateServiceAccountMetadata", "pm.environment.get('escMutationTarget')",
+                                    "pm.environment.get('accountAId')", "j.id === expected && j.id !== retired",
+                                    "j.response === undefined", "!retired"):
+                        assert receipt in script
+                    assert "escLawfulTwinUnappliedPending" in _script(items[name], "prerequest")
+                    assert "pm.environment.get('jwtHumanEscStepUp')" in _script(item, "prerequest")
                 if redirect == ("IAM-ESC-E3", "description-control-rya2"):
                     submission = _script(items[target[0]], "test")
                     assert "[403,404].includes(pm.response.code) && _arc < 15" in submission
@@ -717,6 +726,7 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         ("iam-role", "IAM-ROL-CR-RULES-VERB-STAR-OK", "create-verb-star", "verbStarCreateOpId"),
         ("iam-project", "IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST", "create-child-role-for-authz-first", "authzFirstRoleOpId"),
         ("iam-membership-read", "IAM-ID2-INVITED-PENDING-OK", "invite-fresh-person", "mbrInvOp"),
+        ("iam-membership-mine", "IAM-ID2-MINE-PAGINATION", "account-a-admin-invites-the-person", "mineAInvOp"),
     ]
     for collection, case_id, name, op_var in observed:
         module = gen.load_cases_module(gen.CASES_DIR / f"{collection}.py", gen._INJECTED,
@@ -731,6 +741,11 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         steps = [item for bare, item in _items(case).items() if bare == name or bare.startswith(f"{name}-rya")]
         assert len(steps) == 1 and steps[0]["request"]["method"] == "POST"
         assert f"setNextRequest({gen.js_str(steps[0]['name'])})" in matching[0][1]
+        if collection == "iam-membership-mine":
+            for receipt in ("CreateMembershipMetadata", "pm.environment.get('accountAId')",
+                            "pm.environment.get('ceremonyUserId')", "j.id === expected && j.id !== retired",
+                            "j.response === undefined", "!retired"):
+                assert receipt in matching[0][1]
 
 
 def test_visibility_role_fixtures_finish_before_the_parity_bindings():
