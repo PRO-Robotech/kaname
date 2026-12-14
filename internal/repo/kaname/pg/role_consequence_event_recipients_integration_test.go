@@ -79,12 +79,18 @@ func TestCatalogConsequenceNotifiesEveryAffectedRoleAndOnlyAffectedRoles(t *test
 	require.NoError(t, err)
 	require.Empty(t, roleEvents(), "восстановление неиспользуемого типа не даёт событий роли")
 
-	withoutReferenced, err := applier.Apply(ctx, probeManifest(spare, kept))
+	narrowed := probeManifest(spare, kept)
+	withoutReferenced, err := applier.Apply(ctx, narrowed)
 	require.NoError(t, err)
 	require.Equal(t, 1, withoutReferenced.RetiredResources)
 	require.Equal(t, 2, withoutReferenced.Resettled.RuleRefs)
 	require.Positive(t, withoutReferenced.Resettled.RoleVerbs)
 	require.Equal(t, 2, withoutReferenced.PrunedSelectorTypes)
-	require.ElementsMatch(t, []string{first + ":UPDATED", second + ":UPDATED"}, roleEvents(),
-		"каждая затронутая роль получает ровно одно событие")
+	want := []string{first + ":UPDATED", second + ":UPDATED"}
+	require.ElementsMatch(t, want, roleEvents(), "каждая затронутая роль получает ровно одно событие")
+
+	repeat, err := applier.Apply(ctx, narrowed)
+	require.NoError(t, err)
+	require.False(t, repeat.Changed())
+	require.ElementsMatch(t, want, roleEvents(), "IAM-CCR-05: повтор не даёт событий ни одной роли")
 }

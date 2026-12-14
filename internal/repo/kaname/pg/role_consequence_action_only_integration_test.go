@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	"github.com/PRO-Robotech/corelib/operations"
 	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationresolver"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -136,6 +138,12 @@ func TestCatalogActionWithdrawalNotifiesRoleWithOnlyRuleReferenceChange(t *testi
 		wildcard := declare(t, "ccr_mixed_wildcard", domain.Rules{
 			{Module: applierProbeModule, Resources: []string{gadgets.Name, spare.Name}, Verbs: []string{"*"}},
 		})
+		const previewRoleName = "ccr_preview_responses"
+		previewRoleID := declare(t, previewRoleName, domain.Rules{
+			{Module: applierProbeModule, Resources: []string{gadgets.Name}, Verbs: []string{"get"}},
+			{Module: applierProbeModule, Resources: []string{spare.Name}, Verbs: []string{"list"}},
+		})
+		require.Equal(t, []string{"get", "list"}, readRole(previewRoleID).GetAuthoredVerbs())
 		require.Contains(t, readRole(wildcard).GetAuthoredVerbs(), "delete",
 			"CCR-22: before retirement the wildcard includes a verb only the retiring type supplies")
 		before := snapshot.Facts()
@@ -171,6 +179,53 @@ func TestCatalogActionWithdrawalNotifiesRoleWithOnlyRuleReferenceChange(t *testi
 		require.Empty(t, got.GetAuthoredVerbs(), "CCR-22: отставший снимок не возвращает отозванный глагол")
 		require.Empty(t, got.GetEffectiveVerbs(), "CCR-15: квалификатор исчезает вместе с update")
 		require.Empty(t, got.GetVerbNotes())
+
+		t.Run("CCR18_preview_across_responses", func(t *testing.T) {
+			update := roleapp.NewUpdateRoleUseCase(repo, ops, snapshot)
+			list := roleapp.NewListRolesUseCase(repo, snapshot).WithRelationStore(verdict)
+			handler := roleapp.NewHandler(nil, update, nil, reader, list)
+
+			getRole, err := handler.Get(actor, &iamv1.GetRoleRequest{RoleId: previewRoleID})
+			require.NoError(t, err)
+			page, err := handler.List(actor, &iamv1.ListRolesRequest{
+				AccountId: tenant.accountID, Filter: `name="` + previewRoleName + `"`,
+			})
+			require.NoError(t, err)
+			require.Len(t, page.GetRoles(), 1)
+
+			const description = "Updated description after catalog withdrawal"
+			op, err := handler.Update(actor, &iamv1.UpdateRoleRequest{
+				RoleId: previewRoleID, Description: description,
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"description"}},
+			})
+			require.NoError(t, err)
+			require.NotEmpty(t, op.GetId())
+			done := awaitOperation(t, ctx, ops, op.GetId())
+			require.Nil(t, done.Error)
+			var updated iamv1.Role
+			require.NoError(t, done.Response.UnmarshalTo(&updated))
+			require.Equal(t, description, updated.GetDescription())
+
+			result, err := operationresolver.New(repo, snapshot, nil).Resolve(ctx, operations.Operation{
+				ID:       done.ID,
+				Metadata: done.Metadata,
+			})
+			require.NoError(t, err)
+			require.Equal(t, operations.OutcomeDone, result.Outcome)
+			var resolved iamv1.Role
+			require.NoError(t, result.Response.UnmarshalTo(&resolved))
+
+			for _, response := range []struct {
+				method string
+				role   *iamv1.Role
+			}{
+				{"Get", getRole}, {"List", page.GetRoles()[0]}, {"Update", &updated}, {"Resolve", &resolved},
+			} {
+				require.Equal(t, previewRoleID, response.role.GetId(), response.method)
+				require.Equal(t, []string{"list"}, response.role.GetAuthoredVerbs(), response.method)
+				require.Equal(t, []string{"list"}, response.role.GetEffectiveVerbs(), response.method)
+			}
+		})
 
 		_, err = applier.Apply(ctx, probeManifest(widgets, gadgets, spare))
 		require.NoError(t, err)
