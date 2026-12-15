@@ -1405,7 +1405,8 @@ def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
 
 def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
                       retry_unapplied_to: Optional[str] = None, *, poll_cap: int = POLL_CAP,
-                      poll_delay_ms: int = 500, retry_once_var: Optional[str] = None) -> Step:
+                      poll_delay_ms: int = 500, retry_once_var: Optional[str] = None,
+                      retry_unapplied_delays_ms: Tuple[int, ...] = ()) -> Step:
     """Опрашивает /operations/{op_var} до done и утверждает успех: response есть, error нет.
 
     The auth parameter ensures the step carries a valid Bearer token; by default
@@ -1423,9 +1424,15 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
     имени шага. Перед шагом стоит опрос — первый же ответ уже done, повтора нет.
 
     KN-RTX-01 permits a new request only after the exact terminal refusal of
-    this operation. An opted-in step keeps its polling budget across both IDs.
-    retry_once_var shares the same allowance and dispatch with the create request.
+    this operation. An opted-in step keeps one polling budget across requests.
+    retry_once_var shares one resubmission with the create request.
+    A delay sequence assigns one terminal resubmission to each entry.
     """
+    if retry_unapplied_delays_ms and (
+        not retry_unapplied_to or retry_once_var or any(delay <= 0 for delay in retry_unapplied_delays_ms)
+    ):
+        raise ValueError("terminal retries need positive delays, a destination, and no shared retry")
+
     identity, retry, before_poll = [], [], []
     read_response = "const j = pm.response.json();"
     if retry_unapplied_to is not None:
@@ -1444,10 +1451,25 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
                 "}",
             ]
             read_response = "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();"
+        retired_value = f"pm.environment.get({retired})"
+        current_id = "j.id === expected && j.id !== retired"
+        remaining = "!retired"
+        remember = f"  pm.environment.set({retired}, j.id);"
+        delay = []
+        if retry_unapplied_delays_ms:
+            retired_value = f"JSON.parse({retired_value} || '[]')"
+            current_id = "expected && j.id === expected && !retired.includes(j.id)"
+            remaining = f"retired.length < {len(retry_unapplied_delays_ms)}"
+            remember = f"  pm.environment.set({retired}, JSON.stringify([...retired, j.id]));"
+            delay = [
+                f"  const wait = {json.dumps(retry_unapplied_delays_ms)}[retired.length];",
+                "  const retryAt = Date.now() + wait;",
+                "  while (Date.now() < retryAt) void 0;",
+            ]
         identity = [
-            f"const retired = pm.environment.get({retired});",
+            f"const retired = {retired_value};",
             f"const expected = pm.environment.get({js_str(op_var)});",
-            "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+            f"const matches = pm.response.code === 200 && j && {current_id};",
             "if (!matches) {",
             "  pm.environment.unset('_opOkCount');",
             "  pm.environment.unset('_opOkStarted');",
@@ -1457,10 +1479,11 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
             "}",
         ]
         retry = [
-            f"if (!retired && pc < {poll_cap} && j.done === true && j.response === undefined && j.error &&",
+            f"if ({remaining} && pc < {poll_cap} && j.done === true && j.response === undefined && j.error &&",
             "    j.error.code === 10 && j.error.message === "
             "'conflicting concurrent change, the operation was not applied; submit a new request') {",
-            f"  pm.environment.set({retired}, j.id);",
+            remember,
+            *delay,
             *dispatch,
             f"  pm.execution.setNextRequest({js_str(retry_unapplied_to)});",
             "  return;",

@@ -26,7 +26,7 @@ def done():
 
 
 def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
-             retry_unapplied=False, retry_binding=False):
+             retry_unapplied=False, retry_binding=False, retry_unapplied_delays_ms=()):
     shared_retry = retry_unapplied and retry_binding
     operation = f"{capture or name.replace('-', '_')}OpId" if retry_unapplied else "opId"
     cleanup_retry = retry_unapplied and method == "DELETE"
@@ -67,7 +67,8 @@ def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
             retry_cap=1 if shared_retry else 2, retry_once_var=retry_var,
         )
     followup = [assert_op_success(op_var=operation, retry_unapplied_to=request.name,
-                                  retry_once_var=retry_var)] if retry_unapplied else done()
+                                  retry_once_var=retry_var,
+                                  retry_unapplied_delays_ms=retry_unapplied_delays_ms)] if retry_unapplied else done()
     steps = [request, *followup]
     if capture:
         # Фиксируем только после успешного завершения, из завершённой операции.
@@ -319,15 +320,37 @@ case(2, "delete-only and update/delete twin", [
     *remove("/iam/v1/accessBindings", "escSaHold", name="delete-restored-escSaHold"),
     *remove("/iam/v1/roles", "escSaBoth"), *remove("/iam/v1/roles", "escSaDelete")])
 
+def description_control():
+    request, completed = mutation(
+        "description-control", "/iam/v1/roles/{{escRole}}",
+        {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN,
+        method="PATCH", retry_unapplied=True, retry_unapplied_delays_ms=(1000, 2000),
+    )
+    # FULL policy population changes can exhaust the writer's serializable
+    # attempts. Recheck the receipt before resubmitting this fixture's PATCH.
+    read, *checks = completed.test_script
+    assert read.startswith("const j = ")
+    completed.test_script = [
+        "const j = (() => {",
+        "  try {",
+        "    const j = pm.response.json();",
+        "    const roleId = pm.environment.get('escRole');",
+        "    return roleId && j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UpdateRoleMetadata'",
+        "      && j.metadata.roleId === roleId ? j : undefined;",
+        "  } catch { return undefined; }",
+        "})();",
+        *checks,
+    ]
+    return [request, completed]
+
+
 ur = {"updateMask": "rules", "rules": [{"module": "registry", "resources": ["registries"], "verbs": ["*"]}]}
 case(3, "role editing has no grant authority; refusal privacy", [
     *empty(), *grant("escHold", "escRole"),
     Step(name="door-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(saved="escT0")),
     *grant("escEditHold", "escRoleEdit", account=True),
-    *mutation("description-control", "/iam/v1/roles/{{escRole}}",
-              {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN,
-              method="PATCH", retry_unapplied=True),
+    *description_control(),
     Step(name="rules-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(same="escT0")),
     *mutation("admin-rules-twin", "/iam/v1/roles/{{escRole}}", ur, method="PATCH"),

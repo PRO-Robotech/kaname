@@ -713,6 +713,110 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
     assert "status 403" in refusal and "refusal bytes equal same-method door refusal" in refusal
 
 
+def test_esc_e3_resubmits_only_two_confirmed_unapplied_description_updates():
+    import subprocess
+
+    case = next(case for case in _esc_fixture().CASES if case.id == "IAM-ESC-E3")
+    items = _items(case)
+    submit = items["description-control-rya2"]
+    poll = items["assert-op-success #3"]
+    deny = items["rules-refusal"]
+    assert submit["request"]["method"] == deny["request"]["method"] == "PATCH"
+    assert submit["request"]["url"] == deny["request"]["url"]
+    assert json.loads(submit["request"]["body"]["raw"]) == {
+        "updateMask": "description", "description": "ESC-E3 control"}
+    assert json.loads(deny["request"]["body"]["raw"])["updateMask"] == "rules"
+    for assertion in ("status 403", "PERMISSION_DENIED", "refusal bytes equal same-method door refusal"):
+        assert assertion in _script(deny, "test")
+
+    scripts = {"poll": _script(poll, "test"), "pollName": poll["name"],
+               "submitName": submit["name"], "cap": gen.POLL_CAP}
+    driver = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const env = new Map();
+const role = 'fixture-role';
+const metadata = {'@type': 'type.googleapis.com/kaname.cloud.iam.v1.UpdateRoleMetadata', roleId: role};
+const refusal = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
+const aborted = id => ({id, done: true, error: refusal, metadata});
+const succeeded = id => ({id, done: true, response: {}, metadata});
+
+function poll(body, code = 200) {
+  let time = 0;
+  const result = {next: null, asserted: []};
+  const pm = {
+    info: {requestName: scripts.pollName},
+    environment: {get: k => env.get(k), set: (k, v) => env.set(k, v), unset: k => env.delete(k)},
+    response: {code, json: () => body},
+    execution: {setNextRequest(name) {result.next = name;}},
+    test(name, fn) {try {fn(); result.asserted.push(true);} catch {result.asserted.push(false);}},
+    expect: actual => ({to: {eql: wanted => assert.equal(actual, wanted)}}),
+  };
+  vm.runInNewContext(`(function(){\n${scripts.poll}\n})()`, {pm, Date: {now: () => time += 100}});
+  result.waitMs = time;
+  return result;
+}
+
+const expectId = id => env.set('description_controlOpId', id);
+function start() {
+  env.clear();
+  env.set('escRole', role);
+  expectId('first');
+}
+function twoRollbacks() {
+  start();
+  assert.equal(poll({id: 'first', done: false, metadata}).next, scripts.pollName);
+  for (const [id, nextId, delay] of [['first', 'second', 1000], ['second', 'third', 2000]]) {
+    const retry = poll(aborted(id));
+    assert.deepEqual([retry.next, retry.asserted], [scripts.submitName, []]);
+    assert(retry.waitMs >= delay && retry.waitMs <= delay + 100);
+    assert.equal(env.get('_opOkCount'), '1');
+    expectId(nextId);
+  }
+}
+function assertFinal(result) {
+  assert.equal(result.next, null);
+  assert(result.asserted.includes(false));
+  assert.equal(env.has('_description_controlOpIdUnapplied'), false);
+}
+
+twoRollbacks();
+assert.deepEqual(poll(succeeded('third')).asserted, [true, true]);
+assert.equal(env.has('_description_controlOpIdUnapplied'), false);
+twoRollbacks();
+assertFinal(poll(aborted('third')));
+for (const staleId of ['first', 'second']) {
+  twoRollbacks();
+  expectId(staleId);
+  assertFinal(poll(succeeded(staleId)));
+}
+for (const [body, code] of [
+  [aborted('wrong-operation'), 200],
+  [{...aborted('first'), metadata: {...metadata, roleId: 'other-role'}}, 200],
+  [{...aborted('first'), metadata: {...metadata, '@type': 'wrong-metadata'}}, 200],
+  [{...aborted('first'), metadata: undefined}, 200],
+  [{...aborted('first'), error: {code: 7, message: 'permission denied'}}, 200],
+  [{...aborted('first'), error: {...refusal, message: 'conflicting concurrent change, retry the request'}}, 200],
+  [{...aborted('first'), response: null}, 200],
+  [aborted('first'), 403],
+  [undefined, 200],
+]) {
+  start();
+  assertFinal(poll(body, code));
+}
+for (const body of [aborted('first'), {id: 'first', done: false, metadata}]) {
+  start();
+  env.set('_opOkStarted', scripts.pollName);
+  env.set('_opOkCount', String(scripts.cap));
+  assertFinal(poll(body));
+}
+"""
+    proc = subprocess.run(["node", "-e", driver], input=json.dumps(scripts),
+                          capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
     observed = [
         ("iam-system-class-subjects", "SC08-CLASS-NOT-GROUP-MEMBER", "sc08-group", "sc08GrpOpId"),
