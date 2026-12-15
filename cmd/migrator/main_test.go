@@ -67,7 +67,6 @@ func TestLegitimateFlagsSurviveTheArgumentCheck(t *testing.T) {
 		{"--dialect", "bogus", "up"},
 		{"up", "--dialect", "bogus"},
 		{"up", "--dialect", "bogus", "--target", "800001"},
-		{"up", "--sidecar", "--dialect", "bogus"},
 	} {
 		_, _, err := runCommand(t, args, nil)
 		if err == nil {
@@ -79,13 +78,6 @@ func TestLegitimateFlagsSurviveTheArgumentCheck(t *testing.T) {
 		if !strings.Contains(err.Error(), "dialect") {
 			t.Errorf("%v: отказ пришёл не от диалекта, значит проба утверждает не то: %v", args, err)
 		}
-	}
-}
-
-func TestMigrationSidecarRejectsPartialMigration(t *testing.T) {
-	_, _, err := runCommand(t, []string{"up", "--target", "800001", "--sidecar"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "target sidecar") {
-		t.Fatalf("expected mutually exclusive migration flags, got %v", err)
 	}
 }
 

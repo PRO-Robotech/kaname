@@ -296,9 +296,17 @@ exit 1` }}
         - name: migrate
           image: "{{ .Values.image }}"
           imagePullPolicy: {{ .Values.imagePullPolicy }}
-          command: ["/usr/local/bin/kaname-migrator", "up"]
           {{- if $migrationSidecar }}
-          args: ["--sidecar"]
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              /usr/local/bin/kaname-migrator up
+              exec env -i /bin/sh -ec '
+                /bin/sleep infinity &
+                sleeper=$!
+                trap "kill $sleeper 2>/dev/null || :; wait $sleeper || :; exit 0" TERM INT
+                wait "$sleeper"
+              ' kaname-migration-complete
           restartPolicy: Always
           startupProbe:
             exec:
@@ -310,6 +318,8 @@ exit 1` }}
               command: {{ list "/bin/sh" "-c" $migrationReady | toJson }}
             periodSeconds: 5
             failureThreshold: 1
+          {{- else }}
+          command: ["/usr/local/bin/kaname-migrator", "up"]
           {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
