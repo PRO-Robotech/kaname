@@ -66,6 +66,11 @@ func newResourcePublicFixtureWithRegistrationGrant(t *testing.T, maxConns int32)
 
 func setupResourcePublicFixture(t *testing.T, maxConns int32, names [2][]string, registrationGrant bool) resourcePublicFixture {
 	t.Helper()
+	return setupResourcePublicFixtureBeforeActivation(t, maxConns, names, registrationGrant, nil)
+}
+
+func setupResourcePublicFixtureBeforeActivation(t *testing.T, maxConns int32, names [2][]string, registrationGrant bool, beforeActivation func(resourcePublicFixture)) resourcePublicFixture {
+	t.Helper()
 	r := writerProtocolRig(t)
 	cfg := r.runtime.Config()
 	cfg.MaxConns = maxConns
@@ -122,6 +127,9 @@ func setupResourcePublicFixture(t *testing.T, maxConns int32, names [2][]string,
 		for _, scene := range f.scenes {
 			seedResourceParticipantGrant(t, r, scene, source, "vpc", domain.ScopeAccount)
 		}
+	}
+	if beforeActivation != nil {
+		beforeActivation(f)
 	}
 	require.NoError(t, owner.ActivateAuthorityBundle(r.ctx, r.bundle))
 	f.gate = authzguard.NewRelationWriteGate(delegationNativeDoor{r}).WithModuleRoster(f.roster)
