@@ -321,6 +321,10 @@ func NewPublicCallerPolicy(
 // два состояния ЗАПРОСА, известные самому вызывающему до ответа (он либо
 // приложил удостоверение, либо нет), а не два состояния сервера.
 func (p *PublicCallerPolicy) allow(ctx context.Context, fullMethod string) error {
+	module, ok := p.modules.FromContext(ctx)
+	if ok && module.Profile == moduleidentity.ProfileRegistrationReader {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
 	// Публикация модели принадлежит человеку с собственным удостоверением.
 	// Проверка обязательна и для доверенного пересыльщика, и вне боевого режима.
 	if _, publication := catalogPublicationACR(fullMethod); publication {
@@ -399,9 +403,6 @@ func (p *PublicCallerPolicy) allow(ctx context.Context, fullMethod string) error
 		return nil
 	}
 
-	// Признание модуля — объявленная пара перечня (kaname#984), тот же разбор,
-	// что у внутреннего слушателя.
-	module, ok := p.modules.FromContext(ctx)
 	svc := module.Service
 	if !ok {
 		// Проверенного модульного сертификата нет: dev — проход, prod — отказ

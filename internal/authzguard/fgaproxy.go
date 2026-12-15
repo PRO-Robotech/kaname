@@ -53,7 +53,7 @@ const (
 	// посевом (module_identity_seed_test.go) читает её ОТСЮДА, и вписанный
 	// литерал был бы вторым местом об одном предмете — с тем же исходом, ради
 	// которого сверка и заведена.
-	saPrefix = "sva"
+	saPrefix = domain.PrefixServiceAccount
 )
 
 // RelationWriteGate авторизует RegisterResource / UnregisterResource через ReBAC.
@@ -101,7 +101,7 @@ func (g *RelationWriteGate) WithProductionMode(prod bool) *RelationWriteGate {
 // У писателя регистрации нет обхода для незащищённого режима / разработки.
 func (g *RelationWriteGate) Authorize(ctx context.Context) (string, error) {
 	module, ok := g.modules.FromContext(ctx)
-	if !ok {
+	if !ok || module.Profile == moduleidentity.ProfileRegistrationReader {
 		return "", status.Error(codes.PermissionDenied, "permission denied")
 	}
 	return module.Service, nil
@@ -112,7 +112,7 @@ func (g *RelationWriteGate) Authorize(ctx context.Context) (string, error) {
 // в транзакции регистрации; имя из запроса не участвует в признании личности.
 func (g *RelationWriteGate) AuthorizeCatalogModule(ctx context.Context) (string, error) {
 	module, ok := g.modules.FromContext(ctx)
-	if !ok || module.CatalogModule == "" {
+	if !ok || module.Profile == moduleidentity.ProfileRegistrationReader || module.CatalogModule == "" {
 		return "", status.Error(codes.PermissionDenied, "permission denied")
 	}
 	return module.CatalogModule, nil
@@ -146,5 +146,5 @@ func (g *RelationWriteGate) AuthorizeAccount(ctx context.Context, accountID stri
 // разошлась бы с постгресовой молча — полученный идентификатор остался бы
 // синтаксически верным и перестал бы находить строку.
 func ServiceAccountIDForService(svc string) string {
-	return saPrefix + domain.DerivedIDSuffix(svcNamePrefix+svc)
+	return string(domain.SeededServiceAccountID(domain.SvcAccountName(svcNamePrefix + svc)))
 }

@@ -46,7 +46,9 @@ func (h *Handler) WithRegistrationReader(reader kaname.RegistrationSnapshotReade
 
 func (h *Handler) CheckRegistration(ctx context.Context, req *iamv1.CheckRegistrationRequest) (*iamv1.CheckRegistrationResponse, error) {
 	caller, ok := h.modules.FromContext(ctx)
-	if !ok || caller.Profile != moduleidentity.ProfileModuleWriter || caller.CatalogModule == "" {
+	if !ok || caller.CatalogModule == "" ||
+		(caller.Profile != moduleidentity.ProfileModuleWriter &&
+			(caller.Profile != moduleidentity.ProfileRegistrationReader || caller.RegistrationReaderID == "")) {
 		return nil, status.Error(codes.PermissionDenied, "permission denied")
 	}
 	query, ok := registrationRead(req)
@@ -56,7 +58,7 @@ func (h *Handler) CheckRegistration(ctx context.Context, req *iamv1.CheckRegistr
 	if h.registrationReader == nil {
 		return unavailableRegistration(), nil
 	}
-	query.Service, query.Module = caller.Service, caller.CatalogModule
+	query.Service, query.Module, query.ReaderID = caller.Service, caller.CatalogModule, caller.RegistrationReaderID
 	snapshot, err := h.registrationReader.ReadRegistrationSnapshot(ctx, query)
 	if err != nil || ctx.Err() != nil {
 		return unavailableRegistration(), nil

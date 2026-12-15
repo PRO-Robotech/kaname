@@ -13,6 +13,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/hierarchy"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
@@ -58,7 +59,12 @@ func (r *RegistrationSnapshotReader) ReadRegistrationSnapshot(ctx context.Contex
 	if query.AccountID != "" && query.AccountID != accountID {
 		return nil, nil
 	}
-	allowed, err := registrationAccountAllowed(ctx, tx, published, observedAt, accountID, query.Service)
+	var allowed bool
+	if query.ReaderID == "" {
+		allowed, err = registrationAccountAllowed(ctx, tx, published, observedAt, accountID, query.Service)
+	} else {
+		allowed, err = registrationProjectAllowed(ctx, tx, published, observedAt, query.ProjectID, query.ReaderID)
+	}
 	if err != nil || !allowed {
 		return nil, err
 	}
@@ -100,6 +106,33 @@ func registrationAccountAllowed(ctx context.Context, tx pgx.Tx, published *authz
 	}
 	return relverdict.NewTransactionAsker(tx, published.Plans, observedAt).Allowed(
 		ctx, "service_account:"+actor, "account", accountID, "fga_writer", nil)
+}
+
+// registrationProjectAllowed requires the reader's own active binding targeting
+// exactly the Project. It checks that binding and v_get in the same snapshot as
+// the resolved scope and registration.
+func registrationProjectAllowed(ctx context.Context, tx pgx.Tx, published *authzsnapshot.Snapshot, observedAt time.Time, projectID string, readerID domain.ServiceAccountID) (bool, error) {
+	target, err := relverdict.EncodeTarget(domain.AccessTarget{Resources: []domain.ResourceRef{{Type: "iam.project", ID: projectID}}})
+	if err != nil {
+		return false, err
+	}
+	var assigned bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (
+        SELECT 1 FROM ONLY kaname.service_accounts sa
+        JOIN ONLY kaname.access_binding_subjects s ON s.subject_id = sa.id AND s.subject_type = 'service_account'
+        JOIN ONLY kaname.access_bindings b ON b.id = s.binding_id
+        JOIN ONLY kaname.roles r ON r.id = b.role_id AND r.name = 'iam.project.view' AND r.is_system AND r.live
+        WHERE sa.id = $1 AND sa.enabled
+          AND s.resource_type = 'project' AND s.resource_id = $2
+          AND b.resource_type = 'project' AND b.resource_id = $2
+          AND b.status = 'ACTIVE' AND b.revoked_at IS NULL AND (b.expires_at IS NULL OR b.expires_at > $3)
+          AND b.target = $4::jsonb
+    )`, readerID, projectID, observedAt, target).Scan(&assigned)
+	if err != nil || !assigned {
+		return false, err
+	}
+	return relverdict.NewTransactionAsker(tx, published.Plans, observedAt).Allowed(
+		ctx, "service_account:"+string(readerID), "project", projectID, "v_get", nil)
 }
 
 func registrationHierarchyMatches(ctx context.Context, tx pgx.Tx, query kaname.RegistrationRead) (bool, error) {

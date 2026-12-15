@@ -250,6 +250,10 @@ func hopMethodSet(profiles map[moduleidentity.Profile]map[string]struct{}) map[s
 	out := map[string]struct{}{}
 	first := true
 	for _, p := range moduleidentity.Profiles() {
+		// A registration reader can never use the REST hop.
+		if p == moduleidentity.ProfileRegistrationReader {
+			continue
+		}
 		set := profiles[p]
 		if first {
 			for m := range set {
@@ -411,6 +415,15 @@ func (p *CallerPolicy) isOwnFrontHop(san string) bool {
 // Message text is the verbatim, non-leaking "permission denied".
 func (p *CallerPolicy) allow(ctx context.Context, fullMethod string) error {
 	san, verified := grpcsrv.CertIdentityFromContext(ctx)
+	// Признание использует проверенную пару из перечня установки.
+	module, ok := p.modules.FromContext(ctx)
+	// The registration reader's allow-list is terminal in all modes.
+	if ok && module.Profile == moduleidentity.ProfileRegistrationReader {
+		if _, listed := p.profiles[module.Profile][fullMethod]; listed {
+			return nil
+		}
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
 
 	// Arm 3 — explicit per-RPC certificate-identity allow-list. Checked before
 	// everything else and terminal in both directions, so neither dev-mode nor
@@ -426,9 +439,6 @@ func (p *CallerPolicy) allow(ctx context.Context, fullMethod string) error {
 		return nil
 	}
 
-	// Признание — объявленная пара перечня, тот же разбор, что у каждого
-	// другого пути признания вызывающего (kaname#984).
-	module, ok := p.modules.FromContext(ctx)
 	// A registration read depends on the direct module identity. The REST
 	// proxy does not carry that identity and dev mode cannot relax this RPC.
 	if fullMethod == internalCheckRegistrationMethod {

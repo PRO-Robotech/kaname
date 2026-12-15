@@ -75,3 +75,8 @@ func DerivedIDSuffix(seed string) string {
 func SystemRoleID(name RoleName) RoleID {
 	return RoleID(PrefixRole + DerivedIDSuffix(string(name)))
 }
+
+// SeededServiceAccountID addresses a service account installed by name.
+func SeededServiceAccountID(name SvcAccountName) ServiceAccountID {
+	return ServiceAccountID(PrefixServiceAccount + DerivedIDSuffix(string(name)))
+}

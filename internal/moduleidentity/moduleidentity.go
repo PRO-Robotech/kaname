@@ -46,7 +46,10 @@ import (
 	"google.golang.org/grpc/peer"
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
+	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/platformmodules"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // Profile — имя закрытого перечня методов внутреннего слушателя.
@@ -62,11 +65,13 @@ const (
 	ProfileModuleWriter Profile = "module-writer"
 	// ProfileDataPlane — плоскость данных: только вопрос о доступе.
 	ProfileDataPlane Profile = "data-plane"
+	// ProfileRegistrationReader permits exact registration reads over direct gRPC.
+	ProfileRegistrationReader Profile = "registration-reader"
 )
 
 // Profiles — словарь профилей в порядке объявления.
 func Profiles() []Profile {
-	return []Profile{ProfileEdge, ProfileModuleWriter, ProfileDataPlane}
+	return []Profile{ProfileEdge, ProfileModuleWriter, ProfileDataPlane, ProfileRegistrationReader}
 }
 
 // known — знает ли словарь профиль p.
@@ -104,6 +109,8 @@ type Identity struct {
 	// лист этой личности (kaname#988). Пусто — привязки нет: такая запись
 	// законна только вне боевого режима ([Roster.RequireIssuerBinding]).
 	Issuer string
+	// RegistrationReaderID is the separate Kaname principal bound to a reader's certificate.
+	RegistrationReaderID domain.ServiceAccountID
 }
 
 // IssuerSet — доверенные удостоверяющие центры установки: имя → якоря.
@@ -156,8 +163,10 @@ type Roster struct {
 // разбор её не пропускает), поэтому ключ однозначен.
 func pairKey(namespace, account string) string { return namespace + "/" + account }
 
-// EntryShape — форма записи перечня для текстов отказа и справки.
+// EntryShape — общая форма записи перечня для текстов отказа и справки.
 const EntryShape = "<namespace>/<service-account>=<profile>[@<issuer>]"
+
+const registrationReaderEntryShape = "<namespace>/<kacho-module>=registration-reader@<issuer>#<service-account-id>"
 
 // Parse собирает перечень из записей установки без доверенных центров: запись,
 // называющая центр, отвергается как называющая необъявленный.
@@ -183,7 +192,8 @@ func ParseDeclared(entries []string, issuerNames []string) (Roster, error) {
 // ParseWithIssuers собирает перечень из записей установки и её прочитанных
 // доверенных центров.
 //
-// Запись — [EntryShape]. Пробелы по краям срезаются, пустые записи
+// Запись — [EntryShape], у читателя регистрации также обязателен ID учётки.
+// Пробелы по краям срезаются, пустые записи
 // отбрасываются: случайно пустая величина (`""` в переменной окружения) не
 // должна становиться записью. Всякая иная неисправность — ошибка с названной
 // записью: страж старта отвергает установку, а не признаёт меньше, чем она
@@ -255,7 +265,8 @@ func parseEntry(entry string) (Identity, error) {
 		return Identity{}, fmt.Errorf("module identity %q: service account %q does not carry the module "+
 			"prefix %q followed by the service name, so no service name can be read from it", entry, account, AccountPrefix)
 	}
-	profile, issuer, bound := strings.Cut(rest, "@")
+	profile, issuerAndReader, bound := strings.Cut(rest, "@")
+	issuer, readerID, hasReaderID := strings.Cut(issuerAndReader, "#")
 	p := Profile(profile)
 	if !p.known() {
 		return Identity{}, fmt.Errorf("module identity %q: unknown profile %q (known: %s)", entry, profile, profileList())
@@ -264,13 +275,29 @@ func parseEntry(entry string) (Identity, error) {
 		return Identity{}, fmt.Errorf("module identity %q: issuer name %q is not a name "+
 			"(lower-case latin letters, digits and '-', starting and ending with a letter or a digit)", entry, issuer)
 	}
+	if p == ProfileRegistrationReader {
+		if !bound || !hasReaderID || !ids.IsValid(readerID, domain.PrefixServiceAccount) {
+			return Identity{}, fmt.Errorf("module identity %q requires a Kaname service account ID and issuer: write it as %s", entry, registrationReaderEntryShape)
+		}
+	} else if hasReaderID {
+		return Identity{}, fmt.Errorf("module identity %q may bind a Kaname service account ID only for %s", entry, ProfileRegistrationReader)
+	}
 	// Совместимость имён платформы разрешается один раз при сборке доверенного
 	// перечня, до запросов. Новый установленный модуль не требует вшитой записи.
 	catalogModule, known := platformmodules.CatalogModuleOfService(svc)
 	if !known {
 		catalogModule = svc
 	}
-	return Identity{Namespace: ns, Account: account, Service: svc, CatalogModule: catalogModule, Profile: p, Issuer: issuer}, nil
+	if hasReaderID {
+		catalogService, _ := platformmodules.ServiceOfCatalogModule(catalogModule)
+		for _, writer := range []string{svc, catalogModule, catalogService} {
+			if writer != "" && domain.ServiceAccountID(readerID) == domain.SeededServiceAccountID(domain.SvcAccountName(AccountPrefix+writer)) {
+				return Identity{}, fmt.Errorf("module identity %q must use a separate service account for registration reads", entry)
+			}
+		}
+	}
+	return Identity{Namespace: ns, Account: account, Service: svc, CatalogModule: catalogModule, Profile: p, Issuer: issuer,
+		RegistrationReaderID: domain.ServiceAccountID(readerID)}, nil
 }
 
 // profileList — словарь профилей строкой для текста отказа.
@@ -419,7 +446,7 @@ func (r Roster) Require(g Gate) error {
 	}
 	return fmt.Errorf("%s is empty: the installation has not declared its module identities, so no "+
 		"client certificate is recognized as a module — every module call is refused, the edge "+
-		"included; list each module as %s (profiles: %s)", g.Knob, EntryShape, profileList())
+		"included; list each module as %s (profiles: %s). For registration readers use %s", g.Knob, EntryShape, profileList(), registrationReaderEntryShape)
 }
 
 // RequireIssuerBinding — страж привязки боевой посадки (kaname#988): каждая

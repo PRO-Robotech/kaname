@@ -142,6 +142,7 @@ func TestRequire_EmptyRosterRefusesNamingTheKnob(t *testing.T) {
 	err := Roster{}.Require(Gate{Knob: "authn.module-identities"})
 	require.Error(t, err)
 	require.True(t, strings.HasPrefix(err.Error(), "authn.module-identities is empty"), err.Error())
+	require.ErrorContains(t, err, registrationReaderEntryShape)
 
 	r, perr := Parse([]string{"kacho/kacho-vpc=module-writer"})
 	require.NoError(t, perr)

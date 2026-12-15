@@ -26,8 +26,8 @@
 // поток изменений, решения о доступе). Плоскости данных нужен один вопрос о
 // доступе; сужение его области — kaname#987 и kaname#943.
 //
-// Чеканка (`MintBootstrapToken`) не входит ни в один профиль: её судит рукав
-// точных идентификаторов, стоящий выше и терминально.
+// Читатель регистрации вызывает только CheckRegistration по прямому gRPC.
+// Чеканка (`MintBootstrapToken`) допускается по отдельному списку идентификаторов.
 package authzguard
 
 import (
@@ -95,6 +95,8 @@ func ProfileMethods(p moduleidentity.Profile) []string {
 		}
 	case moduleidentity.ProfileDataPlane:
 		return []string{internalCheckMethod}
+	case moduleidentity.ProfileRegistrationReader:
+		return []string{internalCheckRegistrationMethod}
 	default:
 		return nil
 	}

@@ -468,6 +468,9 @@ type AuthNConfig struct {
 
 	// ModuleIdentities — ЛИЧНОСТИ МОДУЛЕЙ установки (kaname#984): записи
 	// `<пространство>/<учётка>=<профиль>`.
+	// `registration-reader` требует форму `<namespace>/<kacho-module>=registration-reader@<issuer>#<service-account-id>`.
+	// ID принадлежит отдельной служебной учётке Kaname. Выдача iam.project.view
+	// указывает единственную пообъектную цель iam.project с ID читаемого Project.
 	//
 	// Домен выше отвечает, чьи предъявители наши; перечень — кто из наших
 	// модуль и что ему позволено звать. Модулем признаётся ТОЛЬКО объявленная

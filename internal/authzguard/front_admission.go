@@ -69,7 +69,7 @@ func NarrowsCallerArgument(fullMethod string, p moduleidentity.Profile) bool {
 // привязкой — не личность, отказ.
 func HopAdmits(modules moduleidentity.Roster, d grpcsrv.TrustDomain, st *tls.ConnectionState) bool {
 	id, ok := modules.FromTLSState(d, st)
-	if !ok {
+	if !ok || id.Profile == moduleidentity.ProfileRegistrationReader {
 		return false
 	}
 	for m := range hopMethodSet(profileMethodSets()) {
@@ -82,13 +82,14 @@ func HopAdmits(modules moduleidentity.Roster, d grpcsrv.TrustDomain, st *tls.Con
 
 // InternalFrontAdmission — допуск предъявителя внутреннего фронта посадки.
 //
-// Боевой режим — [HopAdmits] по перечню установки. Вне боевого режима политика
-// вызывающего слушателя вырождается целиком (пол, перечни профилей и круг края
-// пропускают всех), и допуск фронта вырождается с ней: суд строже слушателя на
-// этой посадке был бы вторым местом об одном предмете.
+// Боевой режим — [HopAdmits] по перечню установки. Вне боевого режима
+// специальный профиль чтения регистрации по-прежнему требует прямой gRPC.
 func InternalFrontAdmission(prodMode bool, modules moduleidentity.Roster, d grpcsrv.TrustDomain) func(*tls.ConnectionState) bool {
 	if !prodMode {
-		return func(*tls.ConnectionState) bool { return true }
+		return func(st *tls.ConnectionState) bool {
+			id, ok := modules.FromTLSState(d, st)
+			return !ok || id.Profile != moduleidentity.ProfileRegistrationReader
+		}
 	}
 	return func(st *tls.ConnectionState) bool { return HopAdmits(modules, d, st) }
 }

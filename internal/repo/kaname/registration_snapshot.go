@@ -6,6 +6,8 @@ package kaname
 import (
 	"context"
 	"time"
+
+	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // RegistrationTarget names an object in the model dictionary. Ownership and
@@ -25,8 +27,10 @@ type RegistrationModelPin struct {
 // RegistrationRead compares client coordinates after deriving Service and
 // CatalogModule from the authenticated installation roster.
 type RegistrationRead struct {
-	Service   string
-	Module    string
+	Service string
+	Module  string
+	// ReaderID is set only by the verified registration-reader profile.
+	ReaderID  domain.ServiceAccountID
 	Target    RegistrationTarget
 	AccountID string
 	ProjectID string

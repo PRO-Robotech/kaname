@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
 )
@@ -55,6 +56,41 @@ func TestFromContext_BindsTheLeafToItsIssuer(t *testing.T) {
 	require.False(t, ok, "лист чужого доверенного центра признан")
 	_, ok = r.FromContext(moduleroster.IdentityContext(edgeSAN))
 	require.False(t, ok, "привязанная личность признана без проверенной цепочки")
+}
+
+func TestRegistrationReaderBindsSeparatePrincipalToVerifiedModule(t *testing.T) {
+	const readerID = "sva0123456789abcdefg"
+	const san = "spiffe://" + moduleroster.DomainName + "/ns/reader/sa/kacho-nlb"
+	ca := moduleroster.NewCA(t, "reader-ca")
+	other := moduleroster.NewCA(t, "other-ca")
+	roster, err := moduleidentity.ParseWithIssuers([]string{"reader/kacho-nlb=registration-reader@internal#" + readerID},
+		moduleidentity.IssuerSet{"internal": {ca.Cert()}, "other": {other.Cert()}})
+	require.NoError(t, err)
+	id, ok := roster.FromContext(ca.PeerContext(t, san))
+	require.True(t, ok)
+	require.Equal(t, moduleidentity.ProfileRegistrationReader, id.Profile)
+	require.Equal(t, domain.ServiceAccountID(readerID), id.RegistrationReaderID)
+	require.Equal(t, "loadbalancer", id.CatalogModule)
+	_, ok = roster.FromContext(other.PeerContext(t, san))
+	require.False(t, ok)
+	_, ok = roster.FromContext(moduleroster.IdentityContext(san))
+	require.False(t, ok)
+
+	for _, entry := range []string{
+		"reader/kacho-nlb=registration-reader",
+		"reader/kacho-nlb=registration-reader@internal",
+		"reader/kacho-nlb=registration-reader@internal#",
+		"reader/kacho-nlb=registration-reader@internal#bad",
+		"reader/kacho-nlb=registration-reader@internal#" + readerID + "#extra",
+		"reader/kacho-nlb=registration-reader@undeclared#" + readerID,
+		"reader/kacho-nlb=registration-reader@internal#" + string(domain.SeededServiceAccountID("kacho-nlb")),
+		"reader/kacho-nlb=registration-reader@internal#" + string(domain.SeededServiceAccountID("kacho-loadbalancer")),
+		"reader/kacho-loadbalancer=registration-reader@internal#" + string(domain.SeededServiceAccountID("kacho-nlb")),
+		"reader/kacho-nlb=module-writer@internal#" + readerID,
+	} {
+		_, err := moduleidentity.ParseDeclared([]string{entry}, []string{"internal"})
+		require.Error(t, err, entry)
+	}
 }
 
 // TestLookup_RefusesABoundIdentity — по одному имени привязанная личность не
