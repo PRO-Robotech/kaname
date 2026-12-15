@@ -30,6 +30,12 @@ func GrantDeclarations() []grantpolicy.CatalogDeclaration {
 			Effect:     grantpolicy.UnchangedAccess,
 		},
 		{
+			// CheckRegistration сверяет действующую регистрацию с запрошенными
+			// координатами в транзакции только для чтения.
+			FullMethod: iamv1.InternalIAMService_CheckRegistration_FullMethodName,
+			Effect:     grantpolicy.UnchangedAccess,
+		},
+		{
 			// ForceLogout снимает действующие сессии и ставит отсечку
 			// отзыва удостоверений субъекта. Назначения и ярусы IAM сохраняются.
 			// Полномочие system_admin на кластере покрывает весь эффект.
