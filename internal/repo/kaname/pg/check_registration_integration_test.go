@@ -215,13 +215,13 @@ func TestCheckRegistrationReaderRequiresLiveExactProjectGrant(t *testing.T) {
 		return binding.GetId()
 	}
 
-	grant("iam.account", r.a, &iamv1.AccessTarget{Target: &iamv1.AccessTarget_AllInScope{AllInScope: true}})
+	grant("iam.account", r.a, &iamv1.AccessTarget{Target: &iamv1.AccessTarget_AllInScope{AllInScope: &iamv1.AccessTargetAllInScope{}}})
 	allowed, err := asker.Allowed(r.ctx, "service_account:"+string(readerID), "project", string(project.ID), "v_get", nil)
 	require.NoError(t, err)
 	require.True(t, allowed, "the broad native grant alone supplies v_get")
 	check(project.ID, mismatch)
 	check(neighbor.ID, mismatch)
-	grant("iam.project", string(project.ID), &iamv1.AccessTarget{Target: &iamv1.AccessTarget_AllInScope{AllInScope: true}})
+	grant("iam.project", string(project.ID), &iamv1.AccessTarget{Target: &iamv1.AccessTarget_AllInScope{AllInScope: &iamv1.AccessTargetAllInScope{}}})
 	check(project.ID, mismatch)
 
 	grantID := grant("iam.project", string(project.ID), &iamv1.AccessTarget{Target: &iamv1.AccessTarget_Resources{
