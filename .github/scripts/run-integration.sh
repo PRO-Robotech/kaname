@@ -1071,10 +1071,11 @@ for donor, recipients in ((pg_remainder_shard, (0, pg_long_tail_shard)), (pg_exp
         owners[position] = (recipient, weight, package)
         loads[donor] -= weight
         loads[recipient] += weight
-# В CI 49517833134 шард 4 достиг лимита после deploy и seed, пока шёл AccessBinding.
-# Deploy целиком получает шард 11. Seed возвращается к исходному владельцу LPT.
+# После запуска 49517833134 deploy был снят с шарда 4. В запуске
+# 49641374687 шард 11 с deploy снова исчерпал лимит во время cmd/migrator.
+# Шард 5 завершался за 18–20 минут. Deploy добавляет около 4,5 минуты.
 owner_moves = {
-    (9, "github.com/PRO-Robotech/kaname/deploy"): 10,
+    (9, "github.com/PRO-Robotech/kaname/deploy"): 4,
 }
 for position, (index, weight, package) in enumerate(owners):
     recipient = owner_moves.get((index, package))

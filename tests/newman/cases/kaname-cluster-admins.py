@@ -487,6 +487,72 @@ CASES.append(Case(
     ],
 ))
 
+def _cap12_disable_steps():
+    target_scope = [
+        "const subject = pm.environment.get('capSvaOffId');",
+        "const account = pm.environment.get('ceremonyCapAdminAccountId');",
+        "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.DisableServiceAccountMetadata' &&",
+        "  Boolean(subject) && j.metadata.serviceAccountId === subject &&",
+        "  Boolean(account) && j.metadata.accountId === account;",
+    ]
+    disable = Step(
+        name="cap12-sa-disable", method="POST",
+        path="/iam/v1/serviceAccounts/{{capSvaOffId}}:disable", body={}, auth=HA2,
+        pre_script=[
+            "pm.environment.unset('cap12DisableOpId');",
+            "pm.environment.unset('cap12DisabledSvaId');",
+        ],
+        test_script=[
+            *assert_status(200), "if (pm.response.code !== 200) return;", *assert_operation_envelope(),
+            "const j = pm.response.json();",
+            *target_scope,
+            "const retired = JSON.parse(pm.environment.get('_cap12DisableOpIdUnapplied') || '[]');",
+            "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
+            "  typeof j.done === 'boolean' && !retired.includes(j.id);",
+            "pm.test('CAP-12 received the Disable Operation for the account and service account', () =>",
+            "  pm.expect(accepted).to.eql(true));",
+            "if (accepted) pm.environment.set('cap12DisableOpId', j.id);",
+        ],
+    )
+    poll = assert_op_success(auth=HA2, op_var="cap12DisableOpId", poll_cap=60,
+                             retry_unapplied_to=disable.name, retry_unapplied_delays_ms=(1000,))
+    poll.name = "poll-cap12DisableOpId"
+    poll.pre_script[:0] = [
+        "if (!pm.environment.get('cap12DisableOpId')) {",
+        "  pm.environment.unset('_cap12DisableOpIdUnapplied');",
+        "  pm.environment.unset('_opOkCount');",
+        "  pm.environment.unset('_opOkStarted');",
+        "}",
+    ]
+    _, *checks = poll.test_script
+    poll.test_script = [
+        "const j = (() => { try { const j = pm.response.json();",
+        *("  " + line for line in target_scope),
+        "  return target && typeof j.done === 'boolean' ? j : undefined; } catch { return undefined; } })();",
+        *checks,
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        "const serviceAccount = j.response;",
+        "const disabled = serviceAccount['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.ServiceAccount' &&",
+        "  serviceAccount.id === j.metadata.serviceAccountId && serviceAccount.accountId === j.metadata.accountId &&",
+        "  serviceAccount.enabled === false;",
+        "pm.test('CAP-12 Disable committed enabled=false for the original service account', () =>",
+        "  pm.expect(disabled).to.eql(true));",
+        "if (disabled) pm.environment.set('cap12DisabledSvaId', serviceAccount.id);",
+    ]
+
+    grant = _grant("cap12-grant-sva-off", M, "{{capSvaOffId}}", subject_type="SERVICE_ACCOUNT", tests=[
+        *_pair(400, CODE_FAILED_PRECONDITION, "CAP-12 sva-off"),
+        *_message("'ServiceAccount ' + " + _env("capSvaOffId") + " + ' is disabled'", "CAP-12 sva-off"),
+    ])
+    grant.pre_script = [
+        "const disabled = pm.environment.get('cap12DisabledSvaId');",
+        "if (!disabled || disabled !== pm.environment.get('capSvaOffId')) {",
+        *report_then_skip("CAP-12 grant requires the disabled service account", "Disable did not commit enabled=false for this account", indent="  "),
+        "}",
+    ]
+    return [disable, poll, grant]
+
+
 CASES.append(Case(
     id="CAP-12-SUBJECT-BARRED",
     title="Назначение заблокированному, неподтверждённому и выключенной учётке — 400/9 с причиной; активным — успех",
@@ -526,14 +592,7 @@ CASES.append(Case(
                  *save_from_response("j.metadata && j.metadata.serviceAccountId", "capSvaOffId"),
              ]),
         _poll("cap12SaOpId", HA2),
-        Step(name="cap12-sa-disable", method="POST",
-             path="/iam/v1/serviceAccounts/{{capSvaOffId}}:disable", body={}, auth=HA2,
-             test_script=[*assert_status(200), *save_from_response("j.id", "cap12DisableOpId")]),
-        _poll("cap12DisableOpId", HA2),
-        _grant("cap12-grant-sva-off", M, "{{capSvaOffId}}", subject_type="SERVICE_ACCOUNT", tests=[
-            *_pair(400, CODE_FAILED_PRECONDITION, "CAP-12 sva-off"),
-            *_message("'ServiceAccount ' + " + _env("capSvaOffId") + " + ' is disabled'", "CAP-12 sva-off"),
-        ]),
+        *_cap12_disable_steps(),
         _list("cap12-list", M, [
             "pm.test('ни одной выдачи barred-субъектам', () => {",
             "  const ids = pm.response.json().admins.map(a => a.subjectId);",
