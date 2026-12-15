@@ -19,7 +19,7 @@ import (
 )
 
 // PeerIsGateway — пир HTTP-слушателя предъявил ПРОВЕРЕННЫЙ сертификат края:
-// объявленная установкой личность, чья служба — api-gateway.
+// объявленная установкой личность со службой api-gateway и профилем edge.
 //
 // Один признак края на все HTTP-слушатели, читающие заголовок, который ставит
 // край: полосу входа (допуск ровно края) и поверхность выдачи (адрес источника,
@@ -31,7 +31,7 @@ import (
 // gRPC-слушателях: лист края, выпущенный не центром края, краем не признаётся.
 func PeerIsGateway(modules moduleidentity.Roster, d grpcsrv.TrustDomain, st *tls.ConnectionState) bool {
 	id, ok := modules.FromTLSState(d, st)
-	return ok && id.Service == GatewayServiceName()
+	return ok && id.Service == GatewayServiceName() && id.Profile == moduleidentity.ProfileEdge
 }
 
 // VerifiedPeerIdentity — идентификатор пира HTTP-слушателя: URI SAN нашего

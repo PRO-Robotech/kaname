@@ -23,7 +23,7 @@
 //     объявленный пересыльщик (kaname#930).
 //
 // Край узнаётся тем же признаком, что у полосы входа и яруса gateway-only:
-// короткое имя службы из SAN проверенного сертификата
+// короткое имя службы из SAN проверенного сертификата и объявленный профиль края
 // ([authzguard.PeerIsGateway]). Сертификат, который слушатель не проверил,
 // личности не доказывает и краем не считается.
 //
@@ -179,7 +179,11 @@ func (r *Rule) forwards(req *http.Request, forwarderSAN string) bool {
 	if authzguard.PeerIsGateway(r.modules, r.trust, req.TLS) {
 		return true
 	}
-	return forwarderSAN != "" && authzguard.VerifiedPeerIdentity(r.trust, req.TLS) == forwarderSAN
+	if forwarderSAN == "" || authzguard.VerifiedPeerIdentity(r.trust, req.TLS) != forwarderSAN {
+		return false
+	}
+	id, declared := r.modules.FromTLSState(r.trust, req.TLS)
+	return !declared || id.Profile != moduleidentity.ProfileRegistrationReader
 }
 
 // AuthorizePoint — источник запроса точки авторизации: форма, которую

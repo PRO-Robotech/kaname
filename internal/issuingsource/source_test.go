@@ -21,8 +21,10 @@ import (
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
 
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/issuingsource"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
 )
 
 const (
@@ -200,6 +202,26 @@ func TestRegistryTokenPointFollowsTheRuleAndLeavesTheCensusClosed(t *testing.T) 
 		"край без годного адреса делит ключ своего пира")
 	requireCells(t, r, nil)
 	require.Len(t, issuingsource.Cells(), 4)
+}
+
+func TestRegistrationReaderCannotForwardSource(t *testing.T) {
+	ca := moduleroster.NewCA(t, "registration-reader-ca")
+	roster, err := moduleidentity.ParseWithIssuers([]string{
+		"reader/kacho-api-gateway=registration-reader@internal#" + string(domain.SeededServiceAccountID("registration-reader")),
+	}, moduleidentity.IssuerSet{"internal": {ca.Cert()}})
+	require.NoError(t, err)
+	trust := grpcsrv.NewTrustDomain(trustDomain)
+	const san = "spiffe://kacho.cloud/ns/reader/sa/kacho-api-gateway"
+	req := request(t, san, xff("203.0.113.7"))
+	req.TLS = ca.ConnectionState(t, san)
+	id, ok := roster.FromTLSState(trust, req.TLS)
+	require.True(t, ok)
+	require.Equal(t, moduleidentity.ProfileRegistrationReader, id.Profile)
+
+	source := issuingsource.New(trust, roster)
+	require.Equal(t, peer, source.AuthorizePoint(req))
+	require.Equal(t, peer, source.TokenPoint(req))
+	require.Equal(t, peer, source.RegistryTokenPoint(san)(req))
 }
 
 // registryForwarderSAN — прокси реестра, объявленный доверенным пересыльщиком

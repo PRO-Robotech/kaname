@@ -293,7 +293,7 @@ func newLaneOver(t *testing.T, verbs loginlanehttp.Lane, cookieDomain string) *l
 		SessionTTL:    24 * time.Hour,
 		CookieDomain:  cookieDomain,
 		TrustDomain:   grpcsrv.NewTrustDomain(trustDomain),
-		Modules:       laneRoster(t),
+		Modules:       laneRoster(t, ca.cert),
 		RefusalDomain: "iam.kaname.cloud",
 		Logger:        slog.New(slog.DiscardHandler),
 	}, verbs)
@@ -629,6 +629,7 @@ func TestLane_F3_29_51_OnlyTheGatewayIsAdmitted(t *testing.T) {
 
 	for name, san := range map[string]string{
 		"из круга, не край": vpcSAN, "вне круга": strangerSAN,
+		"учётка с именем края и профилем читателя регистрации": "spiffe://kacho.cloud/ns/reader/sa/kacho-api-gateway",
 		// kaname#984: учётка края в пространстве, которого установка не
 		// объявляла, — не край.
 		"учётка края в необъявленном пространстве": "spiffe://kacho.cloud/ns/intruder/sa/kacho-api-gateway",
@@ -684,9 +685,13 @@ func TestLane_UnknownPathAndMethod(t *testing.T) {
 
 // laneRoster — перечень личностей проб полосы (kaname#984): край и сосед
 // объявлены парами своих SAN; краем слушатель признаёт только объявленную пару.
-func laneRoster(t *testing.T) moduleidentity.Roster {
+func laneRoster(t *testing.T, issuer *x509.Certificate) moduleidentity.Roster {
 	t.Helper()
-	r, err := moduleidentity.Parse([]string{"kacho/kacho-api-gateway=edge", "kacho/kacho-vpc=module-writer"})
+	r, err := moduleidentity.ParseWithIssuers([]string{
+		"kacho/kacho-api-gateway=edge",
+		"kacho/kacho-vpc=module-writer",
+		"reader/kacho-api-gateway=registration-reader@internal#" + string(domain.SeededServiceAccountID("registration-reader")),
+	}, moduleidentity.IssuerSet{"internal": {issuer}})
 	require.NoError(t, err)
 	return r
 }
