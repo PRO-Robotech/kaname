@@ -84,7 +84,7 @@ for package in (a for a in args if a in packages):
     emit("start")
     names = ["TestComplement", "ExampleComplement", "FuzzComplement"]
     if os.environ.get("FAKE_FULL_MATRIX") == "1":
-        names += ["TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"]
+        names += ["TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit", "TestSystemClass_FutureAfterSplit"]
     if mode == "run":
         names = args[args.index("-run") + 1][2:-2].split("|")
     defect = os.environ.get("FAKE_DEFECT", "")
@@ -502,6 +502,8 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	const unregistrationIndex = "TestUnregistrationLookupUsesIndexes"
 	const migratorRoundTrip = "TestRegistrationMigrator_OriginalLineageDownUpRoundTrips"
 	const migrationLineages = "TestRegistrationLineages_ProductMigratorReconcilesBothHistories"
+	const systemClassFact = "TestSystemClass_RelationFactRefusesTheWildcardSubject"
+	const futureSystemClass = "TestSystemClass_FutureAfterSplit"
 	const metadataBackfill = "TestExternalMetadataRuntimeExecuteBackfillAndRollback"
 	const reconcileMeasurements = "TestFullProtocolReconcileDeltaMeasurements"
 	const groupReservation = "TestGroupAdditionRetriesWithReservedFullPolicyCensus"
@@ -603,14 +605,18 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			if fields[0] == "2" || fields[0] == "12" || fields[0] == "16" || fields[1] == shardMigrations {
 				require.Equal(t, shardMigrations, fields[1])
 				want, ok := map[string]struct{ mode, hash string }{
-					"1":  {"run", "bbd6247977a194da9236bd2f79ae18dfd2737253342d9e6a77777f33ea5cfd8d"},
+					"1":  {"run", "410d26a0a78e8429693c0f1c70600cd80a68c85255771aaa1dacbc6272e3e6da"},
 					"2":  {"run", "49c8e5d712fbbd635ccf63f240da4f8b6d7b3b65f66748636cedea20c0457ff3"},
-					"12": {"skip", "4b7584cd5f35911fc3c981eb2349b44467413d83bba6931c5df5bc909c82332b"},
+					"12": {"skip", "5a32cfc98a7179b15b7dc2261fb65737e33822d98b7c132a5d4195c0e22c26ca"},
 					"16": {"run", "f9a4af9b6089dbe6263b12448aaa7adbbc8eff98d6d58fadb9069014c6acd083"},
 				}[fields[0]]
 				require.True(t, ok, "миграции исполняются в шардах 1, 2, 12 и 16")
 				require.Equal(t, want.mode, fields[2])
 				require.Equal(t, want.hash, fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный выбор проб миграций")
+				if fields[0] == "1" || fields[0] == "12" {
+					require.Regexp(t, fields[3], systemClassFact)
+					require.NotRegexp(t, fields[3], futureSystemClass)
+				}
 			}
 			if fields[0] == strconv.Itoa(shardPGExpiryIndex) {
 				require.Equal(t, []string{strconv.Itoa(shardPGExpiryIndex), shardPG, "run"}, fields[:3])
@@ -694,7 +700,10 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Equal(t, shardMigrations, o.calls[1][len(o.calls[1])-1])
 				require.Equal(t, shardPG, o.calls[2][len(o.calls[2])-1])
 				require.NotContains(t, raw, migrationLineages)
-				require.Contains(t, shardEvidence(t, o, "go-test-partition-1-migrations.json"), migrationLineages)
+				migrationRaw := shardEvidence(t, o, "go-test-partition-1-migrations.json")
+				require.Contains(t, migrationRaw, migrationLineages)
+				require.Contains(t, migrationRaw, systemClassFact)
+				require.NotContains(t, migrationRaw, futureSystemClass)
 				require.Equal(t, "0\n", shardEvidence(t, o, "go-test-partition-1-migrations-exit-code.txt"))
 				pgRaw := shardEvidence(t, o, "go-test-partition-1-pg.json")
 				require.Contains(t, pgRaw, metadataBackfill)
@@ -714,7 +723,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 					require.NotContains(t, raw, moved)
 				}
 			}
-			for _, future := range []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"} {
+			for _, future := range []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit", futureSystemClass} {
 				if shard == 4 || shard == 7 || shard == 10 || shard == 12 {
 					require.Contains(t, raw, future)
 				} else {
@@ -731,7 +740,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	for _, pkg := range []string{shardAccessBinding, shardPG, shardMigrations, shardMigratorCLI} {
 		var selectors []*regexp.Regexp
 		var modes []string
-		candidates := []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", fb21 + "Future", plans, plans + "Future", futureCreator, unregistrationIndex, "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"}
+		candidates := []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", fb21 + "Future", plans, plans + "Future", futureCreator, unregistrationIndex, "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit", futureSystemClass}
 		for _, row := range strings.Split(strings.TrimSpace(execution), "\n") {
 			fields := strings.Split(row, "\t")
 			if fields[1] != pkg {

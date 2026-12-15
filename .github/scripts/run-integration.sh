@@ -942,6 +942,24 @@ migration_history = [
     "TestMRW18_DeliveryStillJoiningTheRetiredGroupGetsANamedRefusal",
     "TestRegistrationLineages_ProductMigratorReconcilesBothHistories",
 ]
+# CI 49430950143: дополнение migrations в шарде 13 исчерпало предел пакета.
+# Эти 13 проб прошли за 412.55 с. Переносим их в уже запущенную часть
+# migrations шарда 2 и исключаем из дополнения. Пределы прежние.
+migration_system_class = [
+    "TestSystemClass_CE21_MoveFollowsARenamedClusterAnchor",
+    "TestSystemClass_ClassReadsOnlyCheckRoundTrips",
+    "TestSystemClass_DownLiftsTheWildcardChecksBeforeTheWildcardReturns",
+    "TestSystemClass_EmittedTuplesRefuseTheWildcardSubject",
+    "TestSystemClass_JournalProjectionAdmitsAClassOnlyOnReads",
+    "TestSystemClass_JournalProjectionRefusesTheWildcardSubject",
+    "TestSystemClass_RelationFactAdmitsAClassOnlyOnReads",
+    "TestSystemClass_RelationFactRefusesTheWildcardSubject",
+    "TestSystemClass_SC40_SystemGrantMovedToAuthenticated",
+    "TestSystemClass_SC42_PublicRepositoryUnchangedAcrossTheMove",
+    "TestSystemClass_SC43_WildcardSubjectIsGone",
+    "TestSystemClass_SC44_MoveMigrationIsRepeatable",
+    "TestSystemClass_SD8291_OldWriterUnpublishAfterMove",
+]
 migrator_cli_history = [
     "TestRegistrationMigrator_AccountWriterHistoryIsIrreversible",
     "TestRegistrationMigrator_ChangedValidatorStillRefusesReconciliation",
@@ -964,7 +982,7 @@ pg_parts = (pg_heavy, pg_expiry, pg_long_tail, pg_additional, pg_rebalanced_to_n
 for groups in (
     (ab_core, ab_named_rights, ab_fb21, ab_delegations, ab_clock_plans_and_creator),
     pg_parts,
-    (migration_heavy, migration_additional, migration_history),
+    (migration_heavy, migration_additional, migration_history, migration_system_class),
 ):
     union = [name for group in groups for name in group]
     if len(union) != len(set(union)):
@@ -978,8 +996,8 @@ pg_additional_filter = pattern(pg_additional)
 pg_union = pattern([name for group in pg_parts for name in group])
 migration_filter = pattern(migration_heavy)
 migration_additional_filter = pattern(migration_additional)
-migration_history_filter = pattern(migration_history)
-migration_union = pattern(migration_heavy + migration_additional + migration_history)
+migration_history_filter = pattern(migration_history + migration_system_class)
+migration_union = pattern(migration_heavy + migration_additional + migration_history + migration_system_class)
 migrator_cli_history_filter = pattern(migrator_cli_history)
 # Плановые резервы LPT ниже не являются временем успешного прогона частей.
 # c39: AB core1139.09 с завершился RED; FB21 package819.668 с PASS.
