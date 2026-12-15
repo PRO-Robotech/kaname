@@ -7,7 +7,7 @@
 //
 // API совпадает с goose-flavour:
 //
-//	kaname-migrator up [--target <номер>]
+//	kaname-migrator up [--target <номер> | --sidecar]
 //	kaname-migrator down [--target <номер>]
 //	kaname-migrator status
 //
@@ -40,7 +40,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // регистрирует "pgx" driver для sql.Open
 	"github.com/spf13/cobra"
@@ -187,6 +189,7 @@ func newRootCmd(migrationsFS fs.FS) *cobra.Command {
 
 func newUpCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 	var target string
+	var sidecar bool
 	cmd := &cobra.Command{
 		Use: "up",
 		// Лишний позиционный аргумент — отказ, а не молчаливый накат: у cobra
@@ -196,7 +199,13 @@ func newUpCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 		Args:  cobraargs.NoExtraArguments,
 		Short: "Apply migrations up to latest (or --target version)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			source, err := registrationMigrationSource(cmd.Context(), opts, migrationsFS, target, false)
+			ctx := cmd.Context()
+			if sidecar {
+				var stop func()
+				ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+				defer stop()
+			}
+			source, err := registrationMigrationSource(ctx, opts, migrationsFS, target, false)
 			if err != nil {
 				return err
 			}
@@ -204,10 +213,28 @@ func newUpCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return r.Up(cmd.Context(), target)
+			if err := r.Up(ctx, target); err != nil || !sidecar {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			// Replace the migrator after success so its database credentials and
+			// connections do not stay in the idle sidecar process. The probes
+			// recognize the new PID 1 by its final argument.
+			return syscall.Exec("/bin/sh", []string{"/bin/sh", "-ec", `
+trap 'if [ -n "${sleeper:-}" ]; then kill "$sleeper" 2>/dev/null || :; wait "$sleeper" || :; fi; exit 0' TERM INT
+while :; do
+  /bin/sleep 3600 &
+  sleeper=$!
+  wait "$sleeper"
+done
+`, "kaname-migration-complete"}, nil)
 		},
 	}
 	cmd.Flags().StringVar(&target, "target", "", "stop at this version (inclusive); default — latest")
+	cmd.Flags().BoolVar(&sidecar, "sidecar", false, "stay ready after applying all migrations in a Kubernetes sidecar")
+	cmd.MarkFlagsMutuallyExclusive("target", "sidecar")
 	return cmd
 }
 

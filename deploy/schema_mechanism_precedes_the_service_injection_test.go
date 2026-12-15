@@ -102,10 +102,11 @@ func replaceOnce(t *testing.T, body, old, new string) string {
 }
 
 const (
-	migratorCommandLine = `          command: ["/usr/local/bin/kaname-migrator", "up"]`
-	serviceCommandLine  = `          command: ["/usr/local/bin/kaname", "serve"]`
-	initImageLine       = `          image: "{{ .Values.image }}"`
-	dockerfileCopyLine  = `COPY --from=builder /kaname-migrator /usr/local/bin/kaname-migrator`
+	migratorCommandLine     = `          command: ["/usr/local/bin/kaname-migrator", "up"]`
+	migratorSidecarArgsLine = `          args: ["--sidecar"]`
+	serviceCommandLine      = `          command: ["/usr/local/bin/kaname", "serve"]`
+	initImageLine           = `          image: "{{ .Values.image }}"`
+	dockerfileCopyLine      = `COPY --from=builder /kaname-migrator /usr/local/bin/kaname-migrator`
 )
 
 func TestSchemaMechanismInjection(t *testing.T) {
@@ -133,6 +134,7 @@ func TestSchemaMechanismInjection(t *testing.T) {
 			name: "подкоманда наката передана через args с глобальным флагом — молчание",
 			mutate: func(t *testing.T, root string) {
 				b := readFixture(t, root, "deploy/templates/deployment.yaml")
+				b = replaceOnce(t, b, migratorSidecarArgsLine+"\n", "")
 				b = replaceOnce(t, b, migratorCommandLine, `          command: ["/usr/local/bin/kaname-migrator"]`+`
           args:
             - "--dialect"
@@ -146,6 +148,7 @@ func TestSchemaMechanismInjection(t *testing.T) {
 			name: "bootstrap с аргументом up оставил схему без наката — находка",
 			mutate: func(t *testing.T, root string) {
 				b := readFixture(t, root, "deploy/templates/deployment.yaml")
+				b = replaceOnce(t, b, migratorSidecarArgsLine+"\n", "")
 				b = replaceOnce(t, b, migratorCommandLine,
 					`          command: ["/usr/local/bin/kaname-migrator", "authority-bundle", "bootstrap"]`+"\n"+
 						`          args: ["--runtime-role", "up", "--image-only"]`)
