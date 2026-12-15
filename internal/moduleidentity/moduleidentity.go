@@ -49,7 +49,7 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/platformmodules"
 
-	"github.com/PRO-Robotech/kaname/internal/domain"
+	iamdomain "github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // Profile — имя закрытого перечня методов внутреннего слушателя.
@@ -110,7 +110,7 @@ type Identity struct {
 	// законна только вне боевого режима ([Roster.RequireIssuerBinding]).
 	Issuer string
 	// RegistrationReaderID is the separate Kaname principal bound to a reader's certificate.
-	RegistrationReaderID domain.ServiceAccountID
+	RegistrationReaderID iamdomain.ServiceAccountID
 }
 
 // IssuerSet — доверенные удостоверяющие центры установки: имя → якоря.
@@ -276,7 +276,7 @@ func parseEntry(entry string) (Identity, error) {
 			"(lower-case latin letters, digits and '-', starting and ending with a letter or a digit)", entry, issuer)
 	}
 	if p == ProfileRegistrationReader {
-		if !bound || !hasReaderID || !ids.IsValid(readerID, domain.PrefixServiceAccount) {
+		if !bound || !hasReaderID || !ids.IsValid(readerID, iamdomain.PrefixServiceAccount) {
 			return Identity{}, fmt.Errorf("module identity %q requires a Kaname service account ID and issuer: write it as %s", entry, registrationReaderEntryShape)
 		}
 	} else if hasReaderID {
@@ -291,13 +291,13 @@ func parseEntry(entry string) (Identity, error) {
 	if hasReaderID {
 		catalogService, _ := platformmodules.ServiceOfCatalogModule(catalogModule)
 		for _, writer := range []string{svc, catalogModule, catalogService} {
-			if writer != "" && domain.ServiceAccountID(readerID) == domain.SeededServiceAccountID(domain.SvcAccountName(AccountPrefix+writer)) {
+			if writer != "" && iamdomain.ServiceAccountID(readerID) == iamdomain.SeededServiceAccountID(iamdomain.SvcAccountName(AccountPrefix+writer)) {
 				return Identity{}, fmt.Errorf("module identity %q must use a separate service account for registration reads", entry)
 			}
 		}
 	}
 	return Identity{Namespace: ns, Account: account, Service: svc, CatalogModule: catalogModule, Profile: p, Issuer: issuer,
-		RegistrationReaderID: domain.ServiceAccountID(readerID)}, nil
+		RegistrationReaderID: iamdomain.ServiceAccountID(readerID)}, nil
 }
 
 // profileList — словарь профилей строкой для текста отказа.
