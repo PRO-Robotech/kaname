@@ -176,7 +176,7 @@ func TestCheckRegistrationReaderRequiresLiveExactProjectGrant(t *testing.T) {
 	check(registryCtx, projectQuery(scene.Project), confirmed)
 }
 
-func seedRegistrationReaderPrincipals(t *testing.T, r protocolRig, roleID domain.RoleID, names ...string) {
+func seedRegistrationReaderPrincipals(t *testing.T, r protocolRig, roleID domain.RoleID, names ...domain.SvcAccountName) {
 	t.Helper()
 	installer, err := lifecycleOwner(r).Writer(r.ctx)
 	require.NoError(t, err)
