@@ -249,9 +249,11 @@ func TestGrantDelegation_GD32_ListenerDoorPassesRevokeAndDeleteButNotUpdate(t *t
 	// kaname#1045 добавляет ChildRegistrationService.Register и InternalIAMService.CloseChildParent.
 	// kaname#1043 добавляет ResourceMetadataService.Get и Update. Полномочия
 	// проверяет обработчик после чтения сохранённой области ресурса.
+	// kaname#1167 добавляет InternalIAMService.CheckRegistration с собственным
+	// допуском проверенного модульного писателя.
 	// AccessBinding.Update по-прежнему обязан отказать в строке c; ACR и
 	// бизнес-полномочия нового Update отдельно проверяют GDU-09 и TLS-близнецы.
-	const wantIAM = 21 + 6 + 1 + 2 + 2
+	const wantIAM = 21 + 6 + 1 + 2 + 2 + 1
 	iamExempt, opExempt := exemptCounts(t)
 	t.Logf("GD-32: освобождённых дверью методов — kaname.cloud.iam.v1 %d, corelib.operation %d (база 21 и 2)", iamExempt, opExempt)
 	row("число освобождённых", iamExempt == wantIAM && opExempt == 2,
