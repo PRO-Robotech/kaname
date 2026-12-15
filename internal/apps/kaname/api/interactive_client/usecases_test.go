@@ -321,7 +321,7 @@ func TestCreate_ProviderUnavailable_LeavesNothingBehind(t *testing.T) {
 	prov := &failingProvider{registerErr: iamerr.Wrapf(iamerr.ErrUnavailable, "identity provider unavailable")}
 	ops := &fakeOps{}
 
-	_, err := NewCreateUseCase(repo, prov, ops, []string{"https://api.example"}, nil).
+	_, err := NewCreateUseCase(repo, prov, ops, "https://api.example", nil, nil).
 		Execute(context.Background(), createReq())
 
 	if st, _ := status.FromError(err); st.Code() != codes.Unavailable {
@@ -347,7 +347,7 @@ func TestCreate_ProviderRejectedTheInput_IsNotAnnouncedRetryable(t *testing.T) {
 	prov := &failingProvider{registerErr: errors.New("provider admin api: status 400: bad redirect_uri")}
 	ops := &fakeOps{}
 
-	_, err := NewCreateUseCase(repo, prov, ops, []string{"https://api.example"}, nil).
+	_, err := NewCreateUseCase(repo, prov, ops, "https://api.example", nil, nil).
 		Execute(context.Background(), createReq())
 
 	if err == nil {
@@ -374,7 +374,7 @@ func TestCreate_InsertFails_CompensatesTheRegistration(t *testing.T) {
 	prov := &failingProvider{}
 	ops := &fakeOps{}
 
-	_, err := NewCreateUseCase(repo, prov, ops, []string{"https://api.example"}, nil).
+	_, err := NewCreateUseCase(repo, prov, ops, "https://api.example", nil, nil).
 		Execute(context.Background(), createReq())
 
 	if st, _ := status.FromError(err); st.Code() != codes.AlreadyExists {

@@ -234,8 +234,14 @@ type CreateInteractiveClientRequest struct {
 	RedirectUris []string `protobuf:"bytes,4,rep,name=redirect_uris,json=redirectUris,proto3" json:"redirect_uris,omitempty"`
 	// Optional post-logout redirect targets; same `https://` rule when present.
 	PostLogoutRedirectUris []string `protobuf:"bytes,5,rep,name=post_logout_redirect_uris,json=postLogoutRedirectUris,proto3" json:"post_logout_redirect_uris,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// One audience for access tokens issued through this client. When provided,
+	// it must exactly match a non-empty value in the installation's
+	// `authn.interactive-client.allowed-audiences` list. Omit the field to use
+	// the installation's interactive-client default. The resulting audience
+	// is immutable and appears as the sole element of `InteractiveClient.audiences`.
+	Audience      *string `protobuf:"bytes,6,opt,name=audience,proto3,oneof" json:"audience,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreateInteractiveClientRequest) Reset() {
@@ -301,6 +307,13 @@ func (x *CreateInteractiveClientRequest) GetPostLogoutRedirectUris() []string {
 		return x.PostLogoutRedirectUris
 	}
 	return nil
+}
+
+func (x *CreateInteractiveClientRequest) GetAudience() string {
+	if x != nil && x.Audience != nil {
+		return *x.Audience
+	}
+	return ""
 }
 
 // CreateInteractiveClientResponse — the response of the Create operation.
@@ -534,16 +547,18 @@ const file_kaname_cloud_iam_v1_internal_interactive_client_service_proto_rawDesc
 	"\x06filter\x18\x03 \x01(\tR\x06filter\"\xa1\x01\n" +
 	"\x1eListInteractiveClientsResponse\x12W\n" +
 	"\x13interactive_clients\x18\x01 \x03(\v2&.kaname.cloud.iam.v1.InteractiveClientR\x12interactiveClients\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xca\x02\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xf8\x02\n" +
 	"\x1eCreateInteractiveClientRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12W\n" +
 	"\x06labels\x18\x03 \x03(\v2?.kaname.cloud.iam.v1.CreateInteractiveClientRequest.LabelsEntryR\x06labels\x12#\n" +
 	"\rredirect_uris\x18\x04 \x03(\tR\fredirectUris\x129\n" +
-	"\x19post_logout_redirect_uris\x18\x05 \x03(\tR\x16postLogoutRedirectUris\x1a9\n" +
+	"\x19post_logout_redirect_uris\x18\x05 \x03(\tR\x16postLogoutRedirectUris\x12\x1f\n" +
+	"\baudience\x18\x06 \x01(\tH\x00R\baudience\x88\x01\x01\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa3\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\v\n" +
+	"\t_audience\"\xa3\x01\n" +
 	"\x1fCreateInteractiveClientResponse\x12U\n" +
 	"\x12interactive_client\x18\x01 \x01(\v2&.kaname.cloud.iam.v1.InteractiveClientR\x11interactiveClient\x12)\n" +
 	"\rclient_secret\x18\x02 \x01(\tB\x04\xc0\xc81\x01R\fclientSecret\"\xbb\x03\n" +
@@ -634,6 +649,7 @@ func file_kaname_cloud_iam_v1_internal_interactive_client_service_proto_init() {
 	}
 	file_kaname_cloud_iam_v1_interactive_client_proto_init()
 	file_kaname_cloud_iam_v1_secret_options_proto_init()
+	file_kaname_cloud_iam_v1_internal_interactive_client_service_proto_msgTypes[3].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

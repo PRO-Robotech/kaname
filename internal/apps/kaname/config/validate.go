@@ -81,6 +81,7 @@ func (c Config) Validate() error {
 	// Величины точки авторизации (kaname#315, П4 и П5) — при собранной
 	// церемонии, а не при включённом эндпоинте: без церемонии точки нет.
 	errs = multierr.Append(errs, c.AuthN.ValidateCeremonyPace())
+	errs = multierr.Append(errs, c.AuthN.InteractiveClient.Validate())
 
 	// Страж докерной полосы выдачи (задача kacho#1184): адресат, которому она
 	// чеканит, обязан входить в перечень адресатов платформы. Полос выдачи по

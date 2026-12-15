@@ -226,16 +226,15 @@ message CreateInteractiveClientRequest {
   // Optional post-logout redirect targets; same `https://` rule when present.
   repeated string post_logout_redirect_uris = 5;
 
-  // NOTE — there is deliberately NO `audiences` field (decision Р2). The
-  // audience is stamped by iam from its own configuration and echoed
-  // output-only. Accepting it would be a field that cannot be set correctly;
-  // accepting it and ignoring it is forbidden outright (api-conventions,
-  // "принято-и-проигнорировано").
+  // One audience for access tokens issued through this client. When provided,
+  // it must exactly match a non-empty value in the installation's
+  // `authn.interactive-client.allowed-audiences` list. Omit the field to use
+  // the installation's interactive-client default. The resulting audience
+  // is immutable and appears as the sole element of `InteractiveClient.audiences`.
+  optional string audience = 6;
   //
-  // NOTE — there is deliberately NO client secret field either, for the same
-  // reason: the secret is minted by the service and shown once in
-  // `CreateInteractiveClientResponse.client_secret`; a secret chosen by the
-  // caller is a value the service cannot vouch for.
+  // The service mints the client secret and returns it once in
+  // `CreateInteractiveClientResponse.client_secret`.
 }
 
 // CreateInteractiveClientResponse — the response of the Create operation.

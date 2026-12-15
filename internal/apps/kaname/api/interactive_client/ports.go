@@ -59,9 +59,8 @@ type ProviderClients interface {
 	Deregister(ctx context.Context, providerClientID string) error
 }
 
-// ProviderClientSpec — what iam asks the provider to register. The caller of the
-// RPC supplies only the first two fields' worth of intent; everything else is
-// iam's decision (Р2 — the audience is stamped, never accepted).
+// ProviderClientSpec — what iam asks the provider to register. The use case
+// resolves the audience against installation policy before calling the provider.
 type ProviderClientSpec struct {
 	Name                   string
 	RedirectURIs           []string

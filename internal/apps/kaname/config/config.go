@@ -411,6 +411,8 @@ type AuthNConfig struct {
 	// авторизации и срок семейства токенов обновления. Величины посадки `own`
 	// без умолчания, не выше потолков фундамента.
 	Ceremony CeremonyConfig `mapstructure:"ceremony"`
+	// InteractiveClient governs audience selection at client registration.
+	InteractiveClient InteractiveClientConfig `mapstructure:"interactive-client"`
 	// TrustedForwarderSANs — ТОЧНЫЕ URI SPIFFE SAN сертификатов клиентов, которым разрешено
 	// ПЕРЕДАВАТЬ идентичность пользователя (метаданные `x-kacho-principal-*`) в iam. Подаются
 	// в grpcsrv.WithTrustedForwarders на ОБОИХ слушателях gRPC

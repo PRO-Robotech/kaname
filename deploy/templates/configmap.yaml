@@ -478,6 +478,16 @@ data:
       trust-domain: {{ . | quote }}
       {{- end }}
 
+      {{- with $authn.interactiveClient }}
+      {{- with .allowedAudiences }}
+      interactive-client:
+        allowed-audiences:
+          {{- range . }}
+          - {{ . | quote }}
+          {{- end }}
+      {{- end }}
+      {{- end }}
+
       {{- $ts := $authn.tokenSigning | default dict }}
       {{- if include "kaname-svc.blockEnabled" (list $ "authn.tokenSigning") }}
       # СВОЯ ЧЕКАНКА ТОКЕНОВ (kacho#897): ключница, подписант, ротация и публикация

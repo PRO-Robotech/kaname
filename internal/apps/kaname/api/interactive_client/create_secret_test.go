@@ -122,7 +122,7 @@ func (r *insertRecordingRepo) Delete(_ context.Context, id domain.InteractiveCli
 // executeCreate — глагол как есть, без суждения о форме ответа: пробы, чей
 // предмет не форма ответа, не краснеют на ней.
 func executeCreate(repo clientRepo, reg ProviderClients, ops *fakeOps, logger *slog.Logger) (*operationpb.Operation, error) {
-	return NewCreateUseCase(repo, reg, ops, []string{"https://api.example"}, logger).
+	return NewCreateUseCase(repo, reg, ops, "https://api.example", nil, logger).
 		Execute(context.Background(), createReq())
 }
 

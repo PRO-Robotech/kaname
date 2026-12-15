@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/audiencepolicy"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 )
@@ -145,11 +147,12 @@ func (uc *ListUseCase) Execute(ctx context.Context, pageSize int64, pageToken, f
 // records it. The client is confidential and its secret is shown once, in the
 // answer of this call (kaname#405).
 type CreateUseCase struct {
-	repo      clientRepo
-	provider  ProviderClients
-	opsRepo   operations.Repo
-	audiences []string
-	logger    *slog.Logger
+	repo             clientRepo
+	provider         ProviderClients
+	opsRepo          operations.Repo
+	defaultAudience  string
+	allowedAudiences []string
+	logger           *slog.Logger
 }
 
 // providerReleaseTimeout — upper bound on the release call. Detached from the
@@ -181,10 +184,17 @@ func (uc *CreateUseCase) releaseProviderClient(ctx context.Context, clientID, re
 	}
 }
 
-// NewCreateUseCase — constructor. `audiences` comes from iam's own configuration
-// (Р2): the caller never supplies it and it is echoed output-only.
-func NewCreateUseCase(r clientRepo, p ProviderClients, ops operations.Repo, audiences []string, logger *slog.Logger) *CreateUseCase {
-	return &CreateUseCase{repo: r, provider: p, opsRepo: ops, audiences: audiences, logger: logger}
+// NewCreateUseCase — constructor. The default and the list of selectable
+// audiences belong to installation policy.
+func NewCreateUseCase(r clientRepo, p ProviderClients, ops operations.Repo, defaultAudience string, allowedAudiences []string, logger *slog.Logger) *CreateUseCase {
+	return &CreateUseCase{
+		repo:             r,
+		provider:         p,
+		opsRepo:          ops,
+		defaultAudience:  defaultAudience,
+		allowedAudiences: slices.Clone(allowedAudiences),
+		logger:           logger,
+	}
 }
 
 // Execute — validate → persist Operation → register at the registry → check
@@ -202,6 +212,14 @@ func NewCreateUseCase(r clientRepo, p ProviderClients, ops operations.Repo, audi
 // receives is always pollable; a failure is recorded on it as a terminal error
 // rather than leaving the caller polling a row that does not exist.
 func (uc *CreateUseCase) Execute(ctx context.Context, req *iamv1.CreateInteractiveClientRequest) (*operationpb.Operation, error) {
+	audience := uc.defaultAudience
+	if req != nil && req.Audience != nil {
+		audience = req.GetAudience()
+		if audience == "" || !audiencepolicy.Contains(uc.allowedAudiences, audience) {
+			return nil, shared.InvalidArg("audience", "Illegal argument audience")
+		}
+	}
+
 	id := ids.NewHyphenID(ids.PrefixInteractiveClientHyphen)
 	c := domain.InteractiveClient{
 		ID: domain.InteractiveClientID(id),
@@ -257,7 +275,7 @@ func (uc *CreateUseCase) Execute(ctx context.Context, req *iamv1.CreateInteracti
 		Name:                   string(c.Name),
 		RedirectURIs:           c.RedirectURIs,
 		PostLogoutRedirectURIs: c.PostLogoutRedirectURIs,
-		Audiences:              uc.audiences,
+		Audiences:              []string{audience},
 		GrantTypes:             grantTypesInteractive,
 	})
 	if err != nil {

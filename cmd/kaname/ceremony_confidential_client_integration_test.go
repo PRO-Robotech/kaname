@@ -38,12 +38,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/PRO-Robotech/corelib/oauthceremony"
 	"github.com/PRO-Robotech/corelib/operations"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/bootstrap_token"
 	interactiveclientapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/interactive_client"
@@ -64,7 +66,7 @@ const icSecretR = "https://api.kacho.local/auth/callback"
 // createClient заводит конфиденциального клиента ГЛАГОЛОМ `Create` своей
 // посадки (сценарий 01) и отдаёт его запись, прочитанную обратно, и секрет из
 // ответа вызова. Отказ заведения — отказ мира: предмет этих проб — обмен.
-func (w *ceremonyWorld) createClient(name string) *ceremonyClient {
+func (w *ceremonyWorld) createClient(name string, audience *string, allowedAudiences []string) *ceremonyClient {
 	w.t.Helper()
 	cfg := loginLaneCfg()
 	provider := mustOwnExecutor(w.t, cfg, kanamepg.NewOAuthCeremonyRepo(w.pool))
@@ -74,14 +76,16 @@ func (w *ceremonyWorld) createClient(name string) *ceremonyClient {
 	handler := interactiveclientapp.NewHandler(
 		interactiveclientapp.NewGetUseCase(repo),
 		interactiveclientapp.NewListUseCase(repo),
-		interactiveclientapp.NewCreateUseCase(repo, provider, ops, []string{"https://api.kacho.local"}, logger),
+		interactiveclientapp.NewCreateUseCase(repo, provider, ops, "https://api.kacho.local", allowedAudiences, logger),
 		interactiveclientapp.NewUpdateUseCase(repo, ops, logger),
 		interactiveclientapp.NewDeleteUseCase(repo, provider, ops, logger),
 		authzcascade.WrapAdmitted(relverdict.NewAsker(w.pool), personmarks.New(w.pool)),
 	)
 
 	ctx := operations.WithPrincipal(w.ctx, operations.Principal{Type: "service_account", ID: bootstrap_token.DeriveIdentity().SvaID})
-	op, err := handler.Create(ctx, &iamv1.CreateInteractiveClientRequest{Name: name, RedirectUris: []string{icSecretR}})
+	op, err := handler.Create(ctx, &iamv1.CreateInteractiveClientRequest{
+		Name: name, RedirectUris: []string{icSecretR}, Audience: audience,
+	})
 	if err != nil {
 		w.fixture("заведение клиента %s глаголом Create: %v", name, err)
 	}
@@ -214,7 +218,7 @@ func TestIntegration_IC06_SecretFromCreatePassesTheExchangeThroughTheRoot(t *tes
 	w := newCeremonyWorld(t, "IC-SECRET-06", "1")
 	w.requireGrant(grantAuthorizationCode)
 	w.requireAuthorizeEndpoint()
-	k := w.createClient("ic-secret-06")
+	k := w.createClient("ic-secret-06", nil, nil)
 
 	ic := w.issueCode(k, icSecretR)
 	form := exchangeForm(ic)
@@ -247,8 +251,8 @@ func TestIntegration_IC07_SecretIsBoundToItsClientThroughTheRoot(t *testing.T) {
 	w := newCeremonyWorld(t, "IC-SECRET-07", "1")
 	w.requireGrant(grantAuthorizationCode)
 	w.requireAuthorizeEndpoint()
-	k1 := w.createClient("ic-secret-07-first")
-	k2 := w.createClient("ic-secret-07-second")
+	k1 := w.createClient("ic-secret-07-first", nil, nil)
+	k2 := w.createClient("ic-secret-07-second", nil, nil)
 	if k1.secret == k2.secret {
 		t.Fatalf("%s: два заведения выдали один секрет", w.id)
 	}
@@ -271,4 +275,40 @@ func TestIntegration_IC07_SecretIsBoundToItsClientThroughTheRoot(t *testing.T) {
 	w.requireOutcomeJournaled(k1, ceremonyhttp.OutcomeExchangeClientRefused, "отказ чужому секрету")
 	w.requireJournalCarriesNoSecret(k1)
 	w.requireJournalCarriesNoSecret(k2)
+}
+
+func TestIntegration_InteractiveClientAudienceSurvivesExchangeAndRefresh(t *testing.T) {
+	w := newCeremonyWorld(t, "interactive-client-audiences", "1")
+	w.requireGrant(grantAuthorizationCode)
+	w.requireGrant(grantRefreshToken)
+	w.requireAuthorizeEndpoint()
+
+	const first = "https://first.example"
+	const second = "https://second.example"
+	allowlist := []string{first, second}
+	k1 := w.createClient("interactive-first", proto.String(first), allowlist)
+	k2 := w.createClient("interactive-second", proto.String(second), allowlist)
+	for _, tc := range []struct {
+		client *ceremonyClient
+		want   string
+	}{{client: k1, want: first}, {client: k2, want: second}} {
+		if !slices.Equal(tc.client.rec.Audiences, []string{tc.want}) {
+			t.Fatalf("stored audiences = %v, want only %q", tc.client.rec.Audiences, tc.want)
+		}
+		pair := w.redeem(w.issueCode(tc.client, icSecretR))
+		refreshed := w.refresh(tc.client, pair.RefreshToken)
+		if refreshed.Code != http.StatusOK {
+			t.Fatalf("refresh for client %s: HTTP %d", tc.client.rec.ClientID, refreshed.Code)
+		}
+		for _, accessToken := range []string{pair.AccessToken, decodeToken(t, w.id, refreshed).AccessToken} {
+			claims := w.bearerClaims(accessToken)
+			w.requireSessionFacts(tc.client.rec.ClientID, claims)
+			if got := audiences(claims); !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("client %s: token audiences = %v, want only %q", tc.client.rec.ClientID, got, tc.want)
+			}
+			if claims["client_id"] != tc.client.rec.ClientID {
+				t.Errorf("client %s: token has client_id %v", tc.client.rec.ClientID, claims["client_id"])
+			}
+		}
+	}
 }

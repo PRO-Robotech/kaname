@@ -18,7 +18,7 @@ import (
 func createNamed(t *testing.T, name string) *iamv1.InteractiveClient {
 	t.Helper()
 	uc := NewCreateUseCase(&fakeRepo{}, &failingProvider{}, &fakeOps{},
-		[]string{"https://api.example"}, nil)
+		"https://api.example", nil, nil)
 
 	req := createReq()
 	req.Name = name

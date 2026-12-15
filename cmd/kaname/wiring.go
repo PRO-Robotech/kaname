@@ -985,11 +985,8 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	publicClusterHandler := clusterpublicapp.NewHandler(internalClusterHandler)
 
 	// ── InternalInteractiveClientService — клиент интерактивного входа (IAM-INT-1) ──
-	// Аудитория каждого регистрируемого этой службой клиента — аудитория КРАЯ,
-	// та же `https://{API_DOMAIN}`, которую запрашивает начальная чеканка и
-	// проверяет шлюз. Это решение iam, а не поле запроса (Р2):
-	// аудиторию от вызывающего можно задать, но нельзя задать правильно, а неверную
-	// край отвергнет намного позже создания клиента.
+	// Без явного выбора клиент получает аудиторию края. Выбор при заведении
+	// ограничен отдельным списком аудиторий интерактивных клиентов.
 	interactiveAudience := os.Getenv("KANAME_INTERACTIVE_CLIENT_AUDIENCE")
 	if interactiveAudience == "" {
 		interactiveAudience = "https://" + cfg.AuthN.ResolveDomain()
@@ -1002,7 +999,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		log.Fatalf("interactive client executor: %v", err)
 	}
 	interactiveCreate := interactiveclientapp.NewCreateUseCase(interactiveRepo, interactiveProvider,
-		opsRepo, []string{interactiveAudience}, logger)
+		opsRepo, interactiveAudience, cfg.AuthN.InteractiveClient.AllowedAudiences, logger)
 	interactiveClientHandler := interactiveclientapp.NewHandler(
 		interactiveclientapp.NewGetUseCase(interactiveRepo),
 		interactiveclientapp.NewListUseCase(interactiveRepo),

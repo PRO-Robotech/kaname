@@ -124,11 +124,10 @@ type InteractiveClient struct {
 	// by the service's registry at Create and immutable, echoed here so the
 	// ceremony can be started against it.
 	ClientId string `protobuf:"bytes,8,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
-	// Audiences stamped into bearers issued through this client. Output-only
-	// (decision Р2): the caller does not supply an audience, iam stamps the
-	// edge's own audience from its configuration. A field that can be set but
-	// cannot be set correctly is a field without a reader; a field that CAN be
-	// set incorrectly breaks the edge silently.
+	// Audiences stamped into access tokens issued through this client. Output-only
+	// and immutable. For newly registered clients, contains the one value resolved
+	// from installation policy at Create. Authorization and token requests use
+	// the registered value.
 	Audiences []string `protobuf:"bytes,9,rep,name=audiences,proto3" json:"audiences,omitempty"`
 	// OAuth2 grant types the token endpoint honours for this client. Output-only —
 	// always exactly `["authorization_code", "refresh_token"]`; this resource
