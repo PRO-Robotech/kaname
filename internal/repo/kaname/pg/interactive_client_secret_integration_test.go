@@ -136,7 +136,7 @@ func (w *icSecretWorld) handlerOver(store icClientStore) *interactiveclient.Hand
 	return interactiveclient.NewHandler(
 		interactiveclient.NewGetUseCase(store),
 		interactiveclient.NewListUseCase(store),
-		interactiveclient.NewCreateUseCase(store, w.provider, w.ops, []string{"https://api.kacho.local"}, w.logger),
+		interactiveclient.NewCreateUseCase(store, w.provider, w.ops, "https://api.kacho.local", nil, w.logger),
 		interactiveclient.NewUpdateUseCase(store, w.ops, w.logger),
 		interactiveclient.NewDeleteUseCase(store, w.provider, w.ops, w.logger),
 		authzcascade.WrapAdmitted(relverdict.NewAsker(w.pool), personmarks.New(w.pool)),
