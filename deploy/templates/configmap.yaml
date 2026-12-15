@@ -200,6 +200,7 @@ data:
       postgres:
         url: {{ printf "postgres://%s@%s:%v/%s" .Values.db.user .Values.db.host .Values.db.port .Values.db.name | quote }}
         max-conns: {{ default 0 .Values.repository.postgres.maxConns }}
+        replica-budget: {{ .Values.replicas }}
         {{- /* ЧИТАЮЩАЯ РЕПЛИКА — необязательная исходящая полоса, и объявить её
         поставкой было НЕЧЕМ (найдено гейтом обратного направления, kacho#2474): ключ
         сюда не рендерился, профиль его не называл, документ о нём молчал.

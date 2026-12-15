@@ -1041,6 +1041,10 @@ jobs:
         if: always()
         run: .github/scripts/stand-own.sh down
 
+      - name: бюджет соединений — отказ и готовность процесса (kaname#113)
+        timeout-minutes: 5
+        run: exec .github/scripts/stand-own.sh connection-budget-proof
+
   # ── ВТОРОЙ ШАРД АВТОНОМНОГО СТЕНДА: ВОЛНА ЦЕРЕМОНИИ (kaname#398) ────────────
   #
   # Коллекции, которым нужен ЧЕЛОВЕЧЕСКИЙ предъявитель, — перечень выводит

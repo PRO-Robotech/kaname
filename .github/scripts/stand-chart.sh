@@ -437,6 +437,8 @@ start_pg() {
 	# отношения не имеющей. Приватная половина копируется в emptyDir и
 	# перекладывается под пользователя базы: секрет монтируется от root, а
 	# Postgres отвергает ключ с групповым и мировым доступом.
+	# Из 160 соединений 157 доступны обычным ролям: одной реплике нужны 80
+	# соединений основного пула, 4 пула записи ролей и 66 вне пулов.
 	if python3 "$SCRIPT_DIR/stand-chart-preload.py" "$CLUSTER" "$WORK/image-preload-unmet" <<EOF | "${KCTL[@]}" apply -f - >/dev/null; then
 apiVersion: v1
 kind: Service
@@ -468,7 +470,7 @@ spec:
       containers:
         - name: postgres
           image: "$PG_IMAGE"
-          args: ["-c","ssl=on","-c","ssl_cert_file=/pgtls/tls.crt","-c","ssl_key_file=/pgtls/tls.key"]
+          args: ["-c","ssl=on","-c","ssl_cert_file=/pgtls/tls.crt","-c","ssl_key_file=/pgtls/tls.key","-c","max_connections=160"]
           env:
             - { name: POSTGRES_USER,     value: iam }
             - name: POSTGRES_PASSWORD

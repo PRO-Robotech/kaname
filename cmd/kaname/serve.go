@@ -190,7 +190,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// та принимает. Стоит СРАЗУ за созданием пула — до того, как процесс начнёт
 	// открывать соединения по работе: проверка, отложенная дальше, узнаёт о
 	// расхождении тогда же, когда о нём узнаёт арендатор.
-	if err := assertConnBudgetFits(ctx, pool, cfg.Repository.Postgres.ReplicaBudget); err != nil {
+	if err := assertConnBudgetFits(ctx, pool, cfg.Repository.Postgres.ReplicaBudget, cfg.APIServer.Subscription.MaxStreams); err != nil {
 		return startupFailureAt(err)
 	}
 

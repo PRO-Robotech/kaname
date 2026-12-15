@@ -11,26 +11,26 @@ package main
 // проверена там, где она живёт (`pkg/db`, на живом Postgres).
 
 import (
+	"math"
 	"strings"
 	"testing"
 
 	coredb "github.com/PRO-Robotech/corelib/db"
 )
 
-// Ровно та посадка, на которой это и намерили: пул 100 на реплику, пять реплик,
-// база принимает 200.
+// На двух репликах пул 8 и 64 потока подписки со слушателями требуют 148 слотов.
 func TestConnBudgetComplaint_RefusesTheMeasuredPosture(t *testing.T) {
-	err := connBudgetComplaint(100, 5, coredb.ConnCeiling{MaxConnections: 200, SuperuserReserved: 3})
+	err := connBudgetComplaint(8, 2, 64, coredb.ConnCeiling{MaxConnections: 100, SuperuserReserved: 3})
 	if err == nil {
-		t.Fatal("500 обещанных соединений против 197 принимаемых — старт разрешён. Служба " +
-			"обещает себе больше, чем база готова дать, и узнаёт об этом отказом ровно " +
-			"тогда, когда соединения понадобились")
+		t.Fatal("148 обещанных соединений против 97 принимаемых — старт разрешён")
 	}
 	// Отказ читает ОПЕРАТОР: он обязан называть ручки и числа.
 	for _, want := range []string{
 		"KANAME_REPOSITORY__POSTGRES__MAX_CONNS",
 		"KANAME_REPOSITORY__POSTGRES__REPLICA_BUDGET",
-		"max_connections", "100", "5", "500",
+		"KANAME_API_SERVER__SUBSCRIPTION__MAX_STREAMS=64",
+		"пул 8 + непуловые 66 = 74 на реплику × 2 реплик = 148",
+		"база принимает 97",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("в отказе нет %q — отказ, не сказавший что чинить, стенд не поднимет:\n%v",
@@ -42,15 +42,47 @@ func TestConnBudgetComplaint_RefusesTheMeasuredPosture(t *testing.T) {
 // ЗАКОННЫЙ БЛИЗНЕЦ: посадка, которая помещается, стартовать не мешает. Без него
 // «отвергнуто» было бы неотличимо от «отвергается всё».
 func TestConnBudgetComplaint_LetsAFittingPostureStart(t *testing.T) {
-	if err := connBudgetComplaint(30, 5, coredb.ConnCeiling{MaxConnections: 200, SuperuserReserved: 3}); err != nil {
-		t.Fatalf("150 обещанных против 197 доступных отвергнуты: %v", err)
+	if err := connBudgetComplaint(8, 1, 64, coredb.ConnCeiling{MaxConnections: 100, SuperuserReserved: 3}); err != nil {
+		t.Fatalf("74 обещанных против 97 доступных отвергнуты: %v", err)
 	}
 }
 
 // Необъявленный бюджет — отказ, а не пропуск: ноль обращает произведение в ноль.
 func TestConnBudgetComplaint_UndeclaredBudgetIsRefused(t *testing.T) {
-	if err := connBudgetComplaint(100, 0, coredb.ConnCeiling{MaxConnections: 200, SuperuserReserved: 3}); err == nil {
+	if err := connBudgetComplaint(8, 0, 64, coredb.ConnCeiling{MaxConnections: 100, SuperuserReserved: 3}); err == nil {
 		t.Error("бюджет реплик не объявлен — старт разрешён: «не объявлено» стало бы " +
 			"означать «не ограничиваем»")
+	}
+}
+
+func TestConnBudgetComplaint_RefusesCombinedPoolWhenPrimaryPoolFits(t *testing.T) {
+	ceiling := coredb.ConnCeiling{MaxConnections: 78, SuperuserReserved: 3}
+	if err := connBudgetComplaint(8, 1, 64, ceiling); err != nil {
+		t.Fatalf("основной пул и 66 непуловых соединений должны помещаться в 75 слотов: %v", err)
+	}
+	err := connBudgetComplaint(8+4, 1, 64, ceiling)
+	if err == nil || !strings.Contains(err.Error(), "пул 12 + непуловые 66 = 78") {
+		t.Fatalf("оба пула и 66 непуловых соединений должны дать отказ на 78 слотах: %v", err)
+	}
+}
+
+func TestConnBudgetComplaint_RefusesInvalidOrOverflowingBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		replicas int
+		streams  int
+	}{
+		{name: "zero streams", replicas: 1},
+		{name: "negative streams", replicas: 1, streams: -1},
+		{name: "listener addition", replicas: 1, streams: math.MaxInt},
+		{name: "pool addition", replicas: 1, streams: math.MaxInt - backgroundDBConnections},
+		{name: "replica multiplication", replicas: math.MaxInt, streams: 64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := connBudgetComplaint(8, tc.replicas, tc.streams, coredb.ConnCeiling{MaxConnections: 100})
+			if err == nil || !strings.HasPrefix(err.Error(), connBudgetPrefix) {
+				t.Fatalf("ожидался диагностируемый отказ, получили %v", err)
+			}
+		})
 	}
 }

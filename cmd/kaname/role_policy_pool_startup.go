@@ -63,7 +63,7 @@ func prepareRolePolicyPool(ctx context.Context, cfg config.Config, primary *pgxp
 	}
 	roleConfig.MinConns = min(roleConfig.MinConns, roleConfig.MaxConns)
 	roleConfig.MinIdleConns = min(roleConfig.MinIdleConns, roleConfig.MaxConns)
-	// До открытия пула проверяем сумму лимитов на одну реплику.
+	// До открытия второго пула проверяем общий бюджет реплик и подписок.
 	total := int64(primary.Config().MaxConns) + int64(roleConfig.MaxConns)
 	if total <= 0 || total > 1<<31-1 {
 		return nil, nil, fmt.Errorf("repository.postgres.role-writer: combined pool cap exceeds int32")
@@ -72,7 +72,7 @@ func prepareRolePolicyPool(ctx context.Context, cfg config.Config, primary *pgxp
 	if err != nil {
 		return nil, nil, fmt.Errorf("role-writer database connection ceiling: %w", err)
 	}
-	if err := connBudgetComplaint(int32(total), cfg.Repository.Postgres.ReplicaBudget, ceiling); err != nil {
+	if err := connBudgetComplaint(int32(total), cfg.Repository.Postgres.ReplicaBudget, cfg.APIServer.Subscription.MaxStreams, ceiling); err != nil {
 		return nil, nil, fmt.Errorf("repository.postgres.role-writer.max-conns included in combined pool cap: %w", err)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, roleConfig)
