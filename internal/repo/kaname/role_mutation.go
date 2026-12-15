@@ -42,7 +42,7 @@ type RoleMutationWriterFactory interface {
 	RoleMutationWriter(context.Context, RoleMutationRequest, domain.Subject) (SemanticAuthorityWriter, error)
 }
 
-// RoleMutationConflict holds fixed diagnostics for a prepared role mutation attempt.
+// RoleMutationConflict holds only fixed phase and source labels for a Create attempt.
 type RoleMutationConflict struct {
 	Phase  string `json:"phase,omitempty"`
 	Source string `json:"source,omitempty"`

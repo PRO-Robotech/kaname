@@ -153,23 +153,15 @@ func (i *ordinaryRegistrationIssuer) recheck(ctx context.Context, proposal *reso
 // require evaluates the standard account registration gate and the held
 // Grant on the same final clock. The effects must come from the independently
 // confirmed recipient census and the exact signed physical program.
-func (i *ordinaryRegistrationIssuer) require(ctx context.Context, gate *authzguard.RelationWriteGate, proposal *resourceDecisionProposal, w *authorityWriteTx,
-	work *granteffect.ProofBudget, effects *ordinaryRegistrationEffectCensus, program registrationSemanticProgram) error {
+func (i *ordinaryRegistrationIssuer) require(ctx context.Context, gate *authzguard.RelationWriteGate, proposal *resourceDecisionProposal, w *authorityWriteTx, work *granteffect.ProofBudget, effects []grantpolicy.RegistrationGrantEffect) error {
 	if i == nil || !i.rechecked || i.stage == nil || i.plan == nil || i.plan.native == nil || i.stage.native == nil ||
 		i.writer != w || i.proposal != proposal || proposal == nil || proposal.prepared != w ||
 		!proposal.lifetime.valid(w, i.plan.native.bundle) || i.plan.nativeBudget != i.stage.source.budget ||
-		w.nativeRead != nil || w.policyGuards != nil || w.producerCaptures != nil || w.producerBudget != nil || work == nil || effects == nil {
+		w.nativeRead != nil || w.policyGuards != nil || w.producerCaptures != nil || w.producerBudget != nil || work == nil {
 		return kaname.ErrSourceUnconfirmed
 	}
-	scoped, err := i.stage.authorizeRegistration(ctx, gate, w, effects.initial != nil)
+	err := i.stage.authorize(ctx, gate, w)
 	w.nativeRead = nil
-	if err != nil {
-		return err
-	}
-	if err := i.stage.refuseRetiredIoriReplay(ctx, w, program); err != nil {
-		return err
-	}
-	residual, err := effects.effectsRequiringGrant(scoped)
 	if err != nil {
 		return err
 	}
@@ -183,5 +175,5 @@ func (i *ordinaryRegistrationIssuer) require(ctx context.Context, gate *authzgua
 		actor:                    i.plan.request.actor,
 		nativeDeclared:           true,
 	}
-	return grantpolicy.RequireResourceRegistrationGrant(ctx, issuer, i.plan.request.actor, work, residual)
+	return grantpolicy.RequireResourceRegistrationGrant(ctx, issuer, i.plan.request.actor, work, effects)
 }

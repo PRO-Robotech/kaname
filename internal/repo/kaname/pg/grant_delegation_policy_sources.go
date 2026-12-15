@@ -203,7 +203,7 @@ func (w *grantDelegationRevokeTx) RefreshGrantDelegationDecision(ctx context.Con
 	if w == nil || w.stage == nil || w.applied {
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
-	if err := w.stage.recheck(ctx, w.authorityWriteTx, "recheck"); err != nil {
+	if err := w.stage.recheck(ctx, w.authorityWriteTx); err != nil {
 		return delegationRevokeStageError(err)
 	}
 	_, err := w.tx.Exec(ctx, `SELECT kaname.authority_binding_withdrawal_sequence_finalize_v3()`)

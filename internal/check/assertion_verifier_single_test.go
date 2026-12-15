@@ -39,8 +39,8 @@ func TestAssertionVerificationIsDeclaredOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("проверка НЕ ИСПОЛНЯЛАСЬ: %v", err)
 	}
-	t.Logf("перепись: файлов осмотрено %d · объявлений сверки %d %v · вызывающих %d %v · проверок истории Iori %d %v",
-		c.Files, len(c.Declarations), c.Declarations, len(c.Callers), c.Callers, len(c.IoriHistoryProofs), c.IoriHistoryProofs)
+	t.Logf("перепись: файлов осмотрено %d · объявлений сверки %d %v · вызывающих %d %v",
+		c.Files, len(c.Declarations), c.Declarations, len(c.Callers), c.Callers)
 	if len(c.Declarations) == 0 {
 		t.Fatalf("проверка НЕ ИСПОЛНЯЛАСЬ: объявлений сверки подписи в %s ноль — предмета нет, и «находок ноль» "+
 			"значило бы «прочитано ноль»", check.AssertionVerifierHomeRel)

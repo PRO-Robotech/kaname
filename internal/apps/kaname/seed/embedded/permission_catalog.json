@@ -3038,7 +3038,7 @@
     "exempt_reason": "INTERNAL_LISTENER"
   },
   {
-    "fqn": "kaname.cloud.iam.v1.InternalIAMService/CheckBasicCredentialLive",
+    "fqn": "kaname.cloud.iam.v1.InternalIAMService/CheckRegistration",
     "permission": "\u003cexempt\u003e",
     "required_relation": "",
     "scope_extractor": {
@@ -3048,7 +3048,7 @@
     "exempt_reason": "INTERNAL_LISTENER"
   },
   {
-    "fqn": "kaname.cloud.iam.v1.InternalIAMService/CheckRegistration",
+    "fqn": "kaname.cloud.iam.v1.InternalIAMService/CheckBasicCredentialLive",
     "permission": "\u003cexempt\u003e",
     "required_relation": "",
     "scope_extractor": {

@@ -230,23 +230,16 @@ func rid10NewmanBaseline(t *testing.T, x *rid10World, p *rid10Proof) *rid10Newma
 
 func ridAwaitNewmanMaterialization(t *testing.T, ctx context.Context, f *installationNativeWorld, phase string) {
 	t.Helper()
-	ridAwaitNewmanMaterializationWithProgress(t, ctx, f, phase, nil)
-}
-
-func ridAwaitNewmanMaterializationWithProgress(t *testing.T, ctx context.Context, f *installationNativeWorld, phase string, progress *ridNewmanSnapshotStage) {
-	t.Helper()
 	poll := time.NewTicker(100 * time.Millisecond)
 	defer poll.Stop()
 	for {
 		var ready bool
-		progress.record(ridNewmanSnapshotMaterializationRead)
 		require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT
 			NOT EXISTS (SELECT FROM kaname.resource_reconcile_outbox WHERE sent_at IS NULL)
 			AND NOT EXISTS (SELECT FROM kaname.access_binding_target_members WHERE verification_status = 'PENDING_VERIFICATION')`).Scan(&ready))
 		if ready {
 			return
 		}
-		progress.record(ridNewmanSnapshotMaterializationWait)
 		select {
 		case <-ctx.Done():
 			t.Fatalf("fixture NOT_ACCEPTED: %s materialization did not converge before the Newman phase", phase)

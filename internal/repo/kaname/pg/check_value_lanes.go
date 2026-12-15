@@ -162,20 +162,6 @@ var checkValueLanes = map[string]*checkTableLanes{
 	// сохранённое происхождение формирует программа БД.
 	"authority_invite_service_origin":        nil,
 	"authority_invite_service_origin_ticket": nil,
-	// Удостоверение истории создаёт программа БД при начальной установке.
-	"authority_iori_registration_history": nil,
-	// Триггер берёт уже проверенные координаты из зеркала и вычисляет отсечку
-	// снятия. Точность версии определяется значением из RegisterResource.
-	"authority_iori_registration_lifecycle": {
-		caller: []string{"authority_iori_registration_lifecycle_source_version_check"},
-		service: []string{
-			"authority_iori_registration_lifecycle_account_id_check",
-			"authority_iori_registration_lifecycle_check",
-			"authority_iori_registration_lifecycle_object_id_check",
-			"authority_iori_registration_lifecycle_object_type_check",
-			"authority_iori_registration_lifecycle_project_id_check",
-		},
-	},
 	// stage-module-seed читает модуль, редакцию и поля действий из доставленного
 	// манифеста. Проверка действий судит и присланные строки, например описание.
 	// Источник документа и контракт выбирает команда из закрытых вариантов,

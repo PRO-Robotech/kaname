@@ -12,7 +12,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
-	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 )
 
 type ordinaryRegistrationRecipients struct {
@@ -222,19 +221,13 @@ func (c *ordinaryRegistrationRecipients) holdProjections(ctx context.Context, pr
 // exact reverse predicates. Each index probe can stop at its first match.
 // Both facts and stored edges feed the native serving graph.
 func (c *ordinaryRegistrationRecipients) holdIncomingEdgeAbsence(ctx context.Context, w *authorityWriteTx) error {
-	var err error
-	root := c.topology.coordinate
-	c.noIncomingEdges, err = registrationIncomingEdgesAbsent(ctx, w, c.source.budget, root.Type, root.ID)
-	return err
-}
-
-func registrationIncomingEdgesAbsent(ctx context.Context, w *authorityWriteTx, budget *relverdict.AdministrativeReadBudget, objectType, objectID string) (bool, error) {
 	if w.fence.mode != kaname.AuthorityFenceGlobal {
-		return false, kaname.ErrSourceUnconfirmed
+		return kaname.ErrSourceUnconfirmed
 	}
-	if err := chargeNativePolicyBudget(budget, 1, 3); err != nil {
-		return false, err
+	if err := chargeNativePolicyBudget(c.source.budget, 1, 3); err != nil {
+		return err
 	}
+	root := c.topology.coordinate
 	const query = `SELECT CASE WHEN EXISTS (
  SELECT FROM pg_catalog.pg_locks
  WHERE pid=pg_catalog.pg_backend_pid() AND locktype='advisory'
@@ -244,7 +237,5 @@ func registrationIncomingEdgesAbsent(ctx context.Context, w *authorityWriteTx, b
 ) AND NOT EXISTS (
  SELECT FROM ONLY kaname.resource_parent_edge WHERE parent_type=$1 AND parent_id=$2
 ) ELSE false END`
-	var absent bool
-	err := w.tx.QueryRow(ctx, query, objectType, objectID).Scan(&absent)
-	return absent, err
+	return w.tx.QueryRow(ctx, query, root.Type, root.ID).Scan(&c.noIncomingEdges)
 }

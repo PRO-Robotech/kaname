@@ -66,7 +66,7 @@ type InternalIAMServiceClient interface {
 	// REST exposed ONLY on the cluster-internal listener.
 	Check(ctx context.Context, in *CheckRequest, opts ...grpc.CallOption) (*CheckResponse, error)
 	// CheckRegistration reads an exact registration on the primary for a direct
-	// mTLS peer with a read grant on the Project. It has no HTTP binding.
+	// mTLS peer authorized to read the registration. It has no HTTP binding.
 	CheckRegistration(ctx context.Context, in *CheckRegistrationRequest, opts ...grpc.CallOption) (*CheckRegistrationResponse, error)
 	// admin force-logout of a user. Records a USER-LEVEL revoke-all cutoff in the
 	// `user_token_revocations` table and the durable `audit_outbox` row for it in
@@ -401,7 +401,7 @@ type InternalIAMServiceServer interface {
 	// REST exposed ONLY on the cluster-internal listener.
 	Check(context.Context, *CheckRequest) (*CheckResponse, error)
 	// CheckRegistration reads an exact registration on the primary for a direct
-	// mTLS peer with a read grant on the Project. It has no HTTP binding.
+	// mTLS peer authorized to read the registration. It has no HTTP binding.
 	CheckRegistration(context.Context, *CheckRegistrationRequest) (*CheckRegistrationResponse, error)
 	// admin force-logout of a user. Records a USER-LEVEL revoke-all cutoff in the
 	// `user_token_revocations` table and the durable `audit_outbox` row for it in

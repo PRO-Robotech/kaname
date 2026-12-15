@@ -5,115 +5,49 @@ package kaname
 
 import (
 	"context"
-	"regexp"
-	"strings"
 	"time"
 )
 
-var (
-	registrationScopeID  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$`)
-	registrationAppID    = regexp.MustCompile(`^iap-[0-9a-hjkmnp-tv-z]{17}$`)
-	registrationEnvID    = regexp.MustCompile(`^ien-[0-9a-hjkmnp-tv-z]{17}$`)
-	registrationSecretID = regexp.MustCompile(`^ise-[0-9a-hjkmnp-tv-z]{17}$`)
-	registrationConfigID = regexp.MustCompile(`^icf-[0-9a-hjkmnp-tv-z]{17}$`)
-)
-
-// RegistrationTarget identifies one supported object in the model dictionary.
+// RegistrationTarget names an object in the model dictionary. Ownership and
+// its scope are proven by the primary reader, not by the token's spelling.
 type RegistrationTarget struct {
 	Type string
 	ID   string
 }
 
-func ParseRegistrationTarget(raw string) (RegistrationTarget, bool) {
-	if len(raw) > len("iori_application:")+128 {
-		return RegistrationTarget{}, false
-	}
-	modelType, id, _ := strings.Cut(raw, ":")
-	return NewRegistrationTarget(modelType, id)
-}
-
-func NewRegistrationTarget(modelType, id string) (RegistrationTarget, bool) {
-	var pattern *regexp.Regexp
-	switch modelType {
-	case "account", "project":
-		pattern = registrationScopeID
-	case "iori_application":
-		pattern = registrationAppID
-	case "iori_environment":
-		pattern = registrationEnvID
-	case "iori_secret":
-		pattern = registrationSecretID
-	case "iori_config":
-		pattern = registrationConfigID
-	}
-	if pattern == nil || len(id) > 128 || !pattern.MatchString(id) {
-		return RegistrationTarget{}, false
-	}
-	return RegistrationTarget{Type: modelType, ID: id}, true
-}
-
-func (o RegistrationTarget) String() string { return o.Type + ":" + o.ID }
-
-func (o RegistrationTarget) AncestorTypes() []string {
-	switch o.Type {
-	case "project":
-		return []string{"account"}
-	case "iori_application":
-		return []string{"project", "account"}
-	case "iori_environment":
-		return []string{"iori_application", "project", "account"}
-	case "iori_secret", "iori_config":
-		return []string{"iori_environment", "iori_application", "project", "account"}
-	default:
-		return nil
-	}
-}
+func (t RegistrationTarget) String() string { return t.Type + ":" + t.ID }
 
 type RegistrationModelPin struct {
 	Revision int64
 	Digest   string
 }
 
-// RegistrationRead carries the authorized account/project and the caller's
-// comparison preconditions. A native Project has no requested source version.
+// RegistrationRead compares client coordinates after deriving Service and
+// CatalogModule from the authenticated installation roster.
 type RegistrationRead struct {
-	Target        RegistrationTarget
-	AccountID     string
-	ProjectID     string
-	Ancestors     []RegistrationTarget
-	SourceVersion time.Time
-	Model         RegistrationModelPin
+	Service   string
+	Module    string
+	Target    RegistrationTarget
+	AccountID string
+	ProjectID string
+	Ancestors []RegistrationTarget
+	Version   time.Time
+	Model     RegistrationModelPin
 }
 
-type RegistrationOutcome uint8
-
-const (
-	RegistrationUnavailable RegistrationOutcome = iota
-	RegistrationConfirmed
-	RegistrationNeverRegistered
-	RegistrationMissingOrMismatch
-	RegistrationPermissionDenied
-)
-
-type RegistrationReadResult struct {
-	Outcome  RegistrationOutcome
-	Snapshot *RegistrationSnapshot
-}
-
+// RegistrationSnapshot contains positive evidence of the current
+// registration. It makes no assertion about the complete lifecycle history.
 type RegistrationSnapshot struct {
-	Target          RegistrationTarget
-	AccountID       string
-	ProjectID       string
-	Ancestors       []RegistrationTarget
-	SourceVersion   time.Time
-	Model           RegistrationModelPin
-	ObservedAt      time.Time
-	Active          bool
-	HistoryComplete bool
+	Target     RegistrationTarget
+	AccountID  string
+	ProjectID  string
+	Ancestors  []RegistrationTarget
+	Version    time.Time
+	Model      RegistrationModelPin
+	ObservedAt time.Time
 }
 
-// RegistrationSnapshotReader resolves the comparison in one read-only primary
-// snapshot. A result without proof carries no object coordinates.
 type RegistrationSnapshotReader interface {
-	ReadRegistrationSnapshot(ctx context.Context, request RegistrationRead) (RegistrationReadResult, error)
+	// A nil snapshot and nil error is the single undisclosed negative outcome.
+	ReadRegistrationSnapshot(context.Context, RegistrationRead) (*RegistrationSnapshot, error)
 }

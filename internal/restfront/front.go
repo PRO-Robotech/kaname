@@ -86,13 +86,13 @@ func NewInternal(ctx context.Context, grpcAddr string, opts []grpc.DialOption, a
 	if err := registerInternalRESTServices(ctx, mux, grpcAddr, opts); err != nil {
 		return nil, err
 	}
-	// The gateway generates a POST fallback for methods without HTTP bindings.
-	// A later registration shadows that exact fallback on the internal mux.
+	// The generator exposes unbound methods by default. Exclude the RPC
+	// that requires the direct module certificate from this REST hop.
 	if err := mux.HandlePath(http.MethodPost, iamv1.InternalIAMService_CheckRegistration_FullMethodName,
 		func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 			http.NotFound(w, r)
 		}); err != nil {
-		return nil, fmt.Errorf("внутренний REST-фронт, закрытие CheckRegistration: %w", err)
+		return nil, fmt.Errorf("исключить CheckRegistration из внутреннего REST-фронта: %w", err)
 	}
 	return admitted(mux, admit), nil
 }

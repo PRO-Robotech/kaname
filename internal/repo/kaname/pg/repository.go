@@ -27,7 +27,6 @@ import (
 // Repository — реализация kaname.Repository поверх pgxpool.
 type Repository struct {
 	fullContract *FullWriterContract
-	ioriHistory  IORIHistoryAuthority
 	master       *pgxpool.Pool
 	slave        *pgxpool.Pool // nil = fallback на master
 }

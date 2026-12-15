@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -109,7 +110,7 @@ func (e *EnrolledBindingCreation) run(ctx context.Context, actor domain.Subject,
 			return domain.AccessBinding{}, domain.Role{}, last
 		}
 	}
-	return domain.AccessBinding{}, domain.Role{}, bindingRetryExhausted{message: "protected binding create retry exhausted", cause: last}
+	return domain.AccessBinding{}, domain.Role{}, fmt.Errorf("protected binding create retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
 }
 
 func (e *enrolledBindingCreateAttempt) enter(ctx context.Context, conn *pgx.Conn, plan *policyPlan, actor domain.Subject,

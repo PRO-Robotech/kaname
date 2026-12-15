@@ -14,8 +14,6 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 type preparedSingleEntryKey struct{}
@@ -106,21 +104,6 @@ func (e preparedConflict) Unwrap() error { return e.cause }
 type preparedAttemptsExhausted struct{ preparedConflict }
 
 func (preparedAttemptsExhausted) PreparedAttemptsExhausted() bool { return true }
-
-// bindingRetryExhausted carries the last cause for diagnosis. Its own status
-// keeps backend messages and status details out of the public operation result.
-type bindingRetryExhausted struct {
-	message string
-	cause   error
-}
-
-func (e bindingRetryExhausted) Error() string        { return e.message }
-func (e bindingRetryExhausted) Unwrap() error        { return e.cause }
-func (e bindingRetryExhausted) Is(target error) bool { return target == iamerr.ErrAborted }
-func (e bindingRetryExhausted) GRPCStatus() *status.Status {
-	return status.New(codes.Aborted, e.message)
-}
-
 func preparedNil[T preparedTransaction](tx T) bool {
 	v := reflect.ValueOf(tx)
 	if !v.IsValid() {

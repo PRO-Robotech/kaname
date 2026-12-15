@@ -499,11 +499,12 @@ func (x *CheckResponse) GetReason() string {
 // own registry. A native Project lookup omits account_id, ancestors and
 // source_version so that Kaname can return the authoritative Account.
 type CheckRegistrationRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Object        string                 `protobuf:"bytes,1,opt,name=object,proto3" json:"object,omitempty"`
-	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	ProjectId     string                 `protobuf:"bytes,3,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
-	Ancestors     []string               `protobuf:"bytes,4,rep,name=ancestors,proto3" json:"ancestors,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Object    string                 `protobuf:"bytes,1,opt,name=object,proto3" json:"object,omitempty"`
+	AccountId string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	ProjectId string                 `protobuf:"bytes,3,opt,name=project_id,json=projectId,proto3" json:"project_id,omitempty"`
+	Ancestors []string               `protobuf:"bytes,4,rep,name=ancestors,proto3" json:"ancestors,omitempty"`
+	// Timestamp of the stored registration, at PostgreSQL microsecond precision.
 	SourceVersion *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=source_version,json=sourceVersion,proto3" json:"source_version,omitempty"`
 	ModelRevision int64                  `protobuf:"varint,6,opt,name=model_revision,json=modelRevision,proto3" json:"model_revision,omitempty"`
 	ModelDigest   string                 `protobuf:"bytes,7,opt,name=model_digest,json=modelDigest,proto3" json:"model_digest,omitempty"`
@@ -599,7 +600,7 @@ func (x *CheckRegistrationRequest) GetTraceId() string {
 }
 
 // The snapshot contains only registration coordinates, in nearest-first order.
-// An absence snapshot is only valid with complete registration history.
+// A server may report NEVER_REGISTERED only if it can prove complete history.
 type RegistrationSnapshot struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Object          string                 `protobuf:"bytes,1,opt,name=object,proto3" json:"object,omitempty"`

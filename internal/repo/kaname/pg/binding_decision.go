@@ -110,7 +110,7 @@ func runBindingDecisionAttempts(ctx context.Context, confirmCreateRollback bool,
 	if allSerializationConflicts && ctx.Err() == nil {
 		return iamerr.Wrapf(iamerr.ErrAborted, "%w", preparedAttemptsExhausted{preparedConflict{cause: last}})
 	}
-	return bindingRetryExhausted{message: "binding decision retry exhausted", cause: last}
+	return fmt.Errorf("binding decision retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
 }
 
 func bindingCreateSerializationSource(stage string, err error) string {

@@ -892,9 +892,12 @@ migration_heavy = [
     "TestReview983_RawEdgeVersusFirstBinding",
 ]
 migration_additional = [
+    # CI 46407945865, шард 13: 38 TOP PASS за 1078.70 с до таймаута.
     "TestAccessBindingPairInSet_MigrationJudgesLyingRows",
+    "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
     "TestBAT1_19_ServiceAccountKindsHoldTheirShape",
     "TestBAT1_20_UpdatesThatBreakTheSecretShapeAreRefused",
+    "TestBindingGenerationDeletionDownPreservesOutstandingWitness",
     "TestCredRcl29_CeilingDefaultsInTheTreeAreTheRevisedOnes",
     "TestCredRcl29_TheRevisedCeilingIsTheOneThatChargingUses",
     "TestCredentialCeilingSeed_APrincipalWithoutCredentialsStartsAtZero",
@@ -929,28 +932,14 @@ migration_additional = [
     "TestRoleRightsStayNamed_ESC32_ForeignAccountGroupMemberSurvivesTheRollForward",
     "TestTokenFamilySchema_KN_FRV_07_TheBaseAcceptsTheVocabularyAndRefusesTheRest",
 ]
-# CI 49068076048, шард 17, артефакт 16657553263: 38 TOP прошли за 1450.20 с,
-# первый StockSystem Account прерван на откате. Две пробы Registry ниже заняли
-# 185.97 с, пара StockSystem прошла за 195.13 с в CI 49060919718.
-# Выносим четыре пробы в шард 15, где история cmd/migrator заняла 844.737 с.
-migration_round_trip = [
-    "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
-    "TestBindingGenerationDeletionDownPreservesOutstandingWitness",
-    "TestStockSystemAccountClusterFact",
-    "TestStockSystemAccountOwnerFact",
-]
 # CI 46643812721, артефакт 15489091282: шард 3 за 1334.85 с прошёл
 # 57 TOP и исчерпал 25 минут на истории регистрации. Две завершённые пробы
-# ниже заняли 138.75 с. История запускается отдельным вызовом в шарде 2.
+# ниже заняли 138.75 с. Шард 16 завершил часть PG за 631.792 с и получает
+# эти три TOP отдельным вызовом с прежним пределом на пакет.
 migration_history = [
     "TestA197_06_ExistingWindowsAreCarriedOverWithoutReset",
     "TestMRW18_DeliveryStillJoiningTheRetiredGroupGetsANamedRefusal",
     "TestRegistrationLineages_ProductMigratorReconcilesBothHistories",
-    # CI 49060919718: три TOP Iori прошли за 182.31 с до таймаута дополнения.
-    # В шарде 2 тот же пакет прошёл за 300.273 с, на main (49038888993) — за 475.232 с.
-    "TestIORIRegistrationAuthorityMigrationRoundTrip",
-    "TestIORIRegistrationAuthorityMigrationPreservesHistoryOnDown",
-    "TestIORIRegistrationAuthorityMigrationDownWaitsForScopeWriter",
 ]
 migrator_cli_history = [
     "TestRegistrationMigrator_AccountWriterHistoryIsIrreversible",
@@ -971,11 +960,10 @@ def pattern(names):
         raise SystemExit("непустые точные имена TOP обязательны")
     return "^(" + "|".join(sorted(names)) + ")$"
 pg_parts = (pg_heavy, pg_expiry, pg_long_tail, pg_additional, pg_rebalanced_to_named_rights, pg_rebalanced_to_fb21)
-migration_parts = (migration_heavy, migration_additional, migration_history, migration_round_trip)
 for groups in (
     (ab_core, ab_named_rights, ab_fb21, ab_delegations, ab_clock_plans_and_creator),
     pg_parts,
-    migration_parts,
+    (migration_heavy, migration_additional, migration_history),
 ):
     union = [name for group in groups for name in group]
     if len(union) != len(set(union)):
@@ -989,8 +977,7 @@ pg_union = pattern([name for group in pg_parts for name in group])
 migration_filter = pattern(migration_heavy)
 migration_additional_filter = pattern(migration_additional)
 migration_history_filter = pattern(migration_history)
-migration_round_trip_filter = pattern(migration_round_trip)
-migration_union = pattern([name for group in migration_parts for name in group])
+migration_union = pattern(migration_heavy + migration_additional + migration_history)
 migrator_cli_history_filter = pattern(migrator_cli_history)
 # Плановые резервы LPT ниже не являются временем успешного прогона частей.
 # c39: AB core1139.09 с завершился RED; FB21 package819.668 с PASS.
@@ -1010,12 +997,9 @@ migrator_cli_history_filter = pattern(migrator_cli_history)
 # и оставляют запас для задания с обычными пакетами.
 # CI 46433342976, шард 2, артефакт 15389149494. FB21 прошёл за 948.12 с.
 # Из 21 выбранной пробы AB успели пройти 15 до отмены задания на отметке 30 мин.
-# В шарде 2 именованные права AB прошли за 383.723 с (main 49038888993)
-# и 205.638 с (PR 49060919718). После переноса в шард 15 для шарда 17
-# остаётся около 1265 с по времени завершившихся TOP в CI 49068076048.
 parts = {
     0: (ab, "run", pattern(ab_core), 1200),
-    ab_named_rights_shard: (ab, "run", ab_named_rights_filter, 550),
+    ab_named_rights_shard: (ab, "run", ab_named_rights_filter, 950),
     2: (migration, "run", migration_filter, 1220),
     3: (ab, "run", pattern(ab_delegations), 1300),
     4: (ab, "skip", ab_union, 1150),
@@ -1024,20 +1008,19 @@ parts = {
     pg_remainder_shard: (pg, "skip", pg_union, 1200),
     migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, 300),
     pg_long_tail_shard: (pg, "run", pattern(pg_long_tail), 1205),
-    12: (migration, "skip", migration_union, 1350),
+    12: (migration, "skip", migration_union, 900),
     ab_clock_plans_and_creator_shard: (ab, "run", ab_clock_plans_and_creator_filter, 1300),
     migrator_cli_history_shard: (migrator_cli, "run", migrator_cli_history_filter, 1200),
     pg_additional_shard: (pg, "run", pg_additional_filter, 1020),
-    16: (migration, "run", migration_additional_filter, 1300),
+    16: (migration, "run", migration_additional_filter, 1080),
     ab_fb21_shard: (ab, "run", ab_fb21_filter, 950),
 }
 loads = {index: 0 for index in shards}
 for index, (_, _, _, reserve) in parts.items():
     loads[index] = reserve
-# Резерв истории миграций с Iori: 475.232 с на main и ещё 182.31 с в PR.
-loads[ab_named_rights_shard] += 660
-# Резерв отдельного вызова миграций после истории cmd/migrator.
-loads[migrator_cli_history_shard] += 400
+# CI 46836316185: PG прошёл за 1131 с, история миграций оборвалась на 30-й минуте.
+# В шарде именованных прав весь шаг занял 1009 с; успешная история ранее прошла за 404 с.
+loads[ab_named_rights_shard] += 450
 # Ведомость владельцев сохраняет исторический вес пакета; для специальных
 # частей LPT использует только резервы выше, а не повторно этот полный вес.
 owners = [
@@ -1068,10 +1051,9 @@ for position, (index, weight, package) in enumerate(owners):
 rows = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 rows += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
 migration_history_unit = (ab_named_rights_shard, migration, "run", migration_history_filter)
-migration_round_trip_unit = (migrator_cli_history_shard, migration, "run", migration_round_trip_filter)
 pg_named_rights_unit = (ab_named_rights_shard, pg, "run", pattern(pg_rebalanced_to_named_rights))
 pg_fb21_unit = (ab_fb21_shard, pg, "run", pattern(pg_rebalanced_to_fb21))
-rows.extend((migration_history_unit, migration_round_trip_unit, pg_named_rights_unit, pg_fb21_unit))
+rows.extend((migration_history_unit, pg_named_rights_unit, pg_fb21_unit))
 # Переносим измеренный вес PG после раскладки, чтобы сохранить владельцев
 # обычных пакетов.
 for index, weight in ((ab_named_rights_shard, 288), (ab_fb21_shard, 173)):
@@ -1089,8 +1071,8 @@ if any(index not in shards for index, _, _ in owners):
     raise SystemExit("неизвестный шард владельца")
 expected = [(index, package, "all", "-") for index, _, package in owners if package not in partitioned]
 expected += [(index, package, mode, regex) for index, (package, mode, regex, _) in parts.items()]
-expected.extend((migration_history_unit, migration_round_trip_unit, pg_named_rights_unit, pg_fb21_unit))
-if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 16:
+expected.extend((migration_history_unit, pg_named_rights_unit, pg_fb21_unit))
+if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 15:
     raise SystemExit("потеря, повтор или чужой фильтр единицы исполнения")
 migration_units = [row for row in rows if row[0] in migration_shards or row[1] == migration]
 if collections.Counter(migration_units) != collections.Counter([
@@ -1098,9 +1080,8 @@ if collections.Counter(migration_units) != collections.Counter([
     (12, migration, "skip", migration_union),
     (16, migration, "run", migration_additional_filter),
     migration_history_unit,
-    migration_round_trip_unit,
 ]):
-    raise SystemExit("migrations требует четыре точные части и их дополнение")
+    raise SystemExit("migrations требует три точные части и их дополнение")
 if [row for row in rows if row[0] == pg_additional_shard] != [
     (pg_additional_shard, pg, "run", pg_additional_filter),
 ]:
@@ -1124,17 +1105,12 @@ if [row for row in rows if row[0] == ab_fb21_shard] != [
     pg_fb21_unit,
 ]:
     raise SystemExit("шард FB21 требует точные части AccessBinding и PG")
-migrator_cli_units = [row for row in rows if row[1] == migrator_cli]
+migrator_cli_units = [row for row in rows if row[0] == migrator_cli_history_shard or row[1] == migrator_cli]
 if collections.Counter(migrator_cli_units) != collections.Counter([
     (migrator_cli_tail_shard, migrator_cli, "skip", migrator_cli_history_filter),
     (migrator_cli_history_shard, migrator_cli, "run", migrator_cli_history_filter),
 ]):
-    raise SystemExit("cmd/migrator требует точный выбор истории и её дополнение")
-if [row for row in rows if row[0] == migrator_cli_history_shard] != [
-    (migrator_cli_history_shard, migrator_cli, "run", migrator_cli_history_filter),
-    migration_round_trip_unit,
-]:
-    raise SystemExit("шард истории cmd/migrator требует точные части cmd/migrator и migrations")
+    raise SystemExit("cmd/migrator требует точный выбор истории и его дополнение")
 if any(not any(index == i for index, _, _, _ in rows) for i in shards):
     raise SystemExit("пустой шард исполнения")
 owner_file.write_text("".join(f"{i}\t{weight}\t{package}\n" for i, weight, package in owners))

@@ -84,11 +84,6 @@ RID05_RECOVERY_RELATIONS = frozenset({
     "relation_fact", "resource_mirror", "resource_reconcile_outbox", "role_verb", "roles",
 })
 RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
-RID11_PRE_STOP_FAILURE_MARKER = "RID11_PRE_STOP_FAILURE"
-RID11_PRE_STOP_FAILURE_REASONS = (
-    "deadline", "materialization-read", "materialization-pending", "snapshot-capture",
-    "snapshot-unmaterialized", "snapshot-unstable",
-)
 RID_BINDING_CONVERGENCE_MARKER = "RID_BINDING_CONVERGENCE"
 RID_BINDING_CONVERGENCE_SOURCE = "cmd/kaname/installation_newman_install_test.go"
 RID_STANDING_CREATOR_MARKER = "RID_STANDING_CREATOR"
@@ -943,7 +938,6 @@ def bounded_rid_marker(output, marker, bounds):
         RID05_RECOVERY_FAILURE_PHASE_MARKER: RID05_RECOVERY_FAILURE_PHASE_SOURCE,
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
-        RID11_PRE_STOP_FAILURE_MARKER: RID11_PHASE_SOURCE,
         RID12_NEWMAN_PHASE_MARKER: RID12_NEWMAN_SOURCE,
         "RID10_SNAPSHOT": RID10_SNAPSHOT_SOURCE,
         RID10_PHASE_MARKER: RID10_SNAPSHOT_SOURCE,
@@ -1038,9 +1032,6 @@ def bounded_rid_marker(output, marker, bounds):
     if marker == RID07_NEWMAN_PHASE_MARKER:
         phase = re.fullmatch(r"phase=(before|after)", match[2])
         return (int(match[1]), phase[1]) if phase else None
-    if marker == RID11_PRE_STOP_FAILURE_MARKER:
-        failure = re.fullmatch(r"reason=(" + "|".join(RID11_PRE_STOP_FAILURE_REASONS) + r")", match[2])
-        return (int(match[1]), {"reason": failure[1]}) if failure else None
     if marker == RID12_NEWMAN_PHASE_MARKER:
         phase = re.fullmatch(r"phase=(before|after-negative|after-positive|after-reorder)", match[2])
         return (int(match[1]), phase[1]) if phase else None
@@ -1204,10 +1195,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     "process-result-confirmed", "final-checks-completed")
     rid11_creator_sequences = {f"{root_test}/{leaf}": RID11_CREATOR_PREPARATION_PHASES + rid11_phases
                                for leaf in RID11_CREATOR_DELETION_LEAVES if watch_rid11}
-    rid11_pre_stop_phase = "identity-delete-confirmed"
-    rid11_pre_stop_progress = RID11_CREATOR_PREPARATION_PHASES.index(rid11_pre_stop_phase) + 1
     rid11_creator_sites = {}
-    rid11_pre_stop_site = None
     rid11_progress = {}
     rid11_phase_marker = re.compile(
         r"[ \t]*installation_input_authn_native_test\.go:([1-9][0-9]{0,5}): RID11_PHASE ([a-z-]+)\n")
@@ -1248,10 +1236,6 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
                     if len(matches) == 1:
                         rid11_creator_sites[phase] = matches[0]
-                producer = f't.Logf("{RID11_PRE_STOP_FAILURE_MARKER} reason=%s", progress)'
-                matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
-                if len(matches) == 1:
-                    rid11_pre_stop_site = matches[0]
             if (root_test == CASES["registry-installation-rid02"][0]
                     and relative == "cmd/kaname/installation_native_fixture_test.go"):
                 matches = [i for i, line in enumerate(lines, 1)
@@ -1398,8 +1382,6 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     elif watch_rid09 or watch_rid11:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
         bounded_kinds = tuple(fixture_failures)
-        if watch_rid11:
-            bounded_kinds += (RID11_PRE_STOP_FAILURE_MARKER,)
     elif root_test == CASES["registry-installation-rid10"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID10_NESTED
                           if not name.endswith("-independent-twin")}
@@ -1454,9 +1436,6 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                         active = ((root_test, "run") in seen and (name, "run") in seen
                                   and not any((subject, end) in seen for subject in (root_test, name)
                                               for end in ("pass", "fail", "skip")))
-                        if kind == RID11_PRE_STOP_FAILURE_MARKER:
-                            active = (active and name in rid11_creator_sequences
-                                      and rid11_progress.get(name) == rid11_pre_stop_progress)
                         if active and watch_rid12 and kind == "RID_PROJECTION":
                             active = (f"installation_newman_whole_projection_test.go:{rid12_projection_line}: "
                                       "RID_PROJECTION ") in output
@@ -1624,12 +1603,6 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         if (result["status"] == "complete" and rid11_progress.get(first, 0) > 0
                 and not any((first, end) in seen for end in ("pass", "skip"))):
             result["lastCompletedRID11Phase"] = rid11_creator_sequences.get(first, rid11_phases)[rid11_progress[first] - 1]
-            pre_stop_key = (first, RID11_PRE_STOP_FAILURE_MARKER)
-            if (result["lastCompletedRID11Phase"] == rid11_pre_stop_phase and first not in fragmented
-                    and pre_stop_key in bounded_markers and pre_stop_key not in invalid_bounded_markers):
-                producer, failure = bounded_markers[pre_stop_key]
-                if producer == rid11_pre_stop_site:
-                    result["rid11PreStopFailure"] = failure
         recovery_phase_key = (first, RID05_RECOVERY_FAILURE_PHASE_MARKER)
         if (result["status"] == "complete" and first in rid05_recovery_leaves and first not in fragmented
                 and not any((first, end) in seen for end in ("pass", "skip"))

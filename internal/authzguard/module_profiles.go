@@ -85,6 +85,7 @@ func ProfileMethods(p moduleidentity.Profile) []string {
 		)
 	case moduleidentity.ProfileModuleWriter:
 		return []string{
+			internalCheckRegistrationMethod,
 			internalRegisterResourceMethod,
 			internalUnregisterResourceMethod,
 			internalCloseChildParentMethod,
@@ -92,10 +93,8 @@ func ProfileMethods(p moduleidentity.Profile) []string {
 			authorizeCheckFullMethod,
 			authorizeBatchCheckFullMethod,
 		}
-	case moduleidentity.ProfileDataPlane, moduleidentity.ProfileIORICheck:
+	case moduleidentity.ProfileDataPlane:
 		return []string{internalCheckMethod}
-	case moduleidentity.ProfileIORIRegistrationRead:
-		return []string{internalCheckRegistrationMethod}
 	default:
 		return nil
 	}

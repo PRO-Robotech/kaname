@@ -13,99 +13,122 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
-type registrationReadPort func(context.Context, kaname.RegistrationRead) (kaname.RegistrationReadResult, error)
+type registrationReadFunc func(context.Context, kaname.RegistrationRead) (*kaname.RegistrationSnapshot, error)
 
-func (f registrationReadPort) ReadRegistrationSnapshot(ctx context.Context, read kaname.RegistrationRead) (kaname.RegistrationReadResult, error) {
-	return f(ctx, read)
+func (f registrationReadFunc) ReadRegistrationSnapshot(ctx context.Context, q kaname.RegistrationRead) (*kaname.RegistrationSnapshot, error) {
+	return f(ctx, q)
 }
 
-type registrationReadGate func(context.Context, string) (string, bool)
-
-func (f registrationReadGate) AuthorizeRegistrationRead(ctx context.Context, projectID string) (string, bool) {
-	return f(ctx, projectID)
-}
-
-func TestCheckRegistrationRequiresExactScopeAndProof(t *testing.T) {
-	ctx := context.Background()
-	const account, project = "acc-canonical", "prj-canonical"
-	gate := registrationReadGate(func(_ context.Context, projectID string) (string, bool) {
-		return account, projectID == project
-	})
-	request := func() *iamv1.CheckRegistrationRequest {
-		return &iamv1.CheckRegistrationRequest{Object: "iori_secret:ise-00000000000000001",
-			ProjectId: project, AccountId: account, ModelRevision: 23, ModelDigest: "sha256:" + strings.Repeat("1", 64),
-			SourceVersion: timestamppb.New(time.Unix(1810000000, 0)), TraceId: "fixture-trace",
-			Ancestors: []string{"iori_environment:ien-00000000000000001", "iori_application:iap-00000000000000001", "project:" + project, "account:" + account}}
+func registrationRequest(t *testing.T) (context.Context, *iamv1.CheckRegistrationRequest) {
+	t.Helper()
+	ctx := moduleroster.IdentityContext(moduleroster.DeclaredVPC)
+	return ctx, &iamv1.CheckRegistrationRequest{
+		Object: "vpc_subnet:subnet/child", ProjectId: "prj-a", AccountId: "acc-a",
+		Ancestors:     []string{"vpc_network:net-a", "project:prj-a", "account:acc-a"},
+		SourceVersion: timestamppb.New(time.Unix(1700000000, 123456000)),
+		TraceId:       "registration-proof", ModelRevision: 4, ModelDigest: "sha256:" + strings.Repeat("a", 64),
 	}
-	for _, tc := range []struct {
-		name string
-		edit func(*iamv1.CheckRegistrationRequest)
-		code codes.Code
-	}{
-		{"foreign project", func(req *iamv1.CheckRegistrationRequest) { req.ProjectId = "prj-foreign" }, codes.PermissionDenied},
-		{"foreign account", func(req *iamv1.CheckRegistrationRequest) { req.AccountId = "acc-foreign" }, codes.PermissionDenied},
-		{"vault name", func(req *iamv1.CheckRegistrationRequest) { req.Object = "iori_secret:business-secret-name" }, codes.InvalidArgument},
-		{"foreign type", func(req *iamv1.CheckRegistrationRequest) { req.Object = "vpc_network:vpc00000000000000001" }, codes.InvalidArgument},
-		{"wrong ancestor order", func(req *iamv1.CheckRegistrationRequest) {
-			req.Ancestors[2], req.Ancestors[3] = req.Ancestors[3], req.Ancestors[2]
-		}, codes.InvalidArgument},
+}
+
+func TestCheckRegistrationRejectsMalformedQueryOrUnverifiedCallerBeforeRead(t *testing.T) {
+	ctx, good := registrationRequest(t)
+	h := NewHandler(nil, nil).WithModuleRoster(moduleroster.Roster(t)).WithRegistrationReader(registrationReadFunc(
+		func(context.Context, kaname.RegistrationRead) (*kaname.RegistrationSnapshot, error) {
+			t.Fatal("inadmissible query reached the primary reader")
+			return nil, nil
+		}))
+	for _, unauthenticated := range []context.Context{t.Context(), (moduleroster.Form{SAN: moduleroster.DeclaredVPC}).Context(t.Context())} {
+		response, err := h.CheckRegistration(unauthenticated, good)
+		require.Nil(t, response)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+	}
+	for name, change := range map[string]func(*iamv1.CheckRegistrationRequest){
+		"project target differs": func(q *iamv1.CheckRegistrationRequest) { q.Object = "project:prj-other" },
+		"ancestor order": func(q *iamv1.CheckRegistrationRequest) {
+			q.Ancestors[0], q.Ancestors[1] = q.Ancestors[1], q.Ancestors[0]
+		},
+		"ancestor cycle":         func(q *iamv1.CheckRegistrationRequest) { q.Ancestors[0] = q.Object },
+		"unrelated account":      func(q *iamv1.CheckRegistrationRequest) { q.Ancestors[2] = "account:acc-other" },
+		"sub-microsecond source": func(q *iamv1.CheckRegistrationRequest) { q.SourceVersion.Nanos = 1 },
+		"malformed object":       func(q *iamv1.CheckRegistrationRequest) { q.Object = "vpc_subnet:x:y" },
+		"malformed model":        func(q *iamv1.CheckRegistrationRequest) { q.ModelDigest = "unverified" },
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := request()
-			tc.edit(req)
-			reader := registrationReadPort(func(context.Context, kaname.RegistrationRead) (kaname.RegistrationReadResult, error) {
-				t.Fatal("unauthorized or invalid input reached the registry")
-				return kaname.RegistrationReadResult{}, nil
-			})
-			response, err := NewHandler(nil, nil).WithRegistrationReader(reader, gate).CheckRegistration(ctx, req)
-			require.Equal(t, tc.code, status.Code(err))
+		t.Run(name, func(t *testing.T) {
+			q := proto.CloneOf(good)
+			change(q)
+			response, err := h.CheckRegistration(ctx, q)
 			require.Nil(t, response)
+			require.Equal(t, codes.InvalidArgument, status.Code(err))
 		})
 	}
-	for _, tc := range []struct {
-		name     string
-		outcome  kaname.RegistrationOutcome
-		complete bool
-		want     iamv1.CheckRegistrationOutcome
-	}{
-		{"active", kaname.RegistrationConfirmed, true, iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_CONFIRMED},
-		{"unknown active history", kaname.RegistrationConfirmed, false, iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_UNAVAILABLE},
-		{"proven absence", kaname.RegistrationNeverRegistered, true, iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_NEVER_REGISTERED},
-		{"unproven absence", kaname.RegistrationNeverRegistered, false, iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_UNAVAILABLE},
-		{"foreign stored scope", kaname.RegistrationPermissionDenied, false, iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_PERMISSION_DENIED},
-		{"retired", kaname.RegistrationMissingOrMismatch, true, iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_MISSING_OR_MISMATCH},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reader := registrationReadPort(func(_ context.Context, q kaname.RegistrationRead) (kaname.RegistrationReadResult, error) {
-				require.Equal(t, account, q.AccountID)
-				require.Equal(t, project, q.ProjectID)
-				return kaname.RegistrationReadResult{Outcome: tc.outcome, Snapshot: &kaname.RegistrationSnapshot{
-					Target: q.Target, AccountID: q.AccountID, ProjectID: q.ProjectID, Ancestors: q.Ancestors,
-					Model: q.Model, ObservedAt: time.Unix(1810000001, 0), SourceVersion: q.SourceVersion,
-					Active: tc.outcome == kaname.RegistrationConfirmed, HistoryComplete: tc.complete,
-				}}, nil
-			})
-			response, err := NewHandler(nil, nil).WithRegistrationReader(reader, gate).CheckRegistration(ctx, request())
+}
+
+func TestCheckRegistrationConfirmsExactNativeProjectAndOwnedResource(t *testing.T) {
+	ctx, resource := registrationRequest(t)
+	project := proto.CloneOf(resource)
+	project.Object, project.AccountId, project.Ancestors, project.SourceVersion = "project:prj-a", "", nil, nil
+	for _, req := range []*iamv1.CheckRegistrationRequest{project, resource} {
+		t.Run(req.Object, func(t *testing.T) {
+			h := NewHandler(nil, nil).WithModuleRoster(moduleroster.Roster(t)).WithRegistrationReader(registrationReadFunc(
+				func(_ context.Context, q kaname.RegistrationRead) (*kaname.RegistrationSnapshot, error) {
+					require.Equal(t, "vpc", q.Service)
+					require.Equal(t, "vpc", q.Module)
+					s := &kaname.RegistrationSnapshot{Target: q.Target, AccountID: "acc-a", ProjectID: q.ProjectID,
+						Ancestors: q.Ancestors, Version: q.Version, Model: q.Model, ObservedAt: time.Now()}
+					if q.Target.Type == "project" {
+						require.Empty(t, q.AccountID)
+						s.Ancestors = []kaname.RegistrationTarget{{Type: "account", ID: "acc-a"}}
+					}
+					return s, nil
+				}))
+			response, err := h.CheckRegistration(ctx, req)
 			require.NoError(t, err)
-			require.Equal(t, tc.want, response.GetOutcome())
-			if tc.want == iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_CONFIRMED ||
-				tc.want == iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_NEVER_REGISTERED {
-				require.Equal(t, request().GetAncestors(), response.GetSnapshot().GetAncestors())
-			} else {
-				require.Nil(t, response.GetSnapshot())
+			require.Equal(t, iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_CONFIRMED, response.GetOutcome())
+			s := response.GetSnapshot()
+			require.Equal(t, req.GetObject(), s.GetObject())
+			require.Equal(t, "acc-a", s.GetAccountId())
+			require.Equal(t, "prj-a", s.GetProjectId())
+			require.True(t, s.GetActive())
+			require.False(t, s.GetHistoryComplete())
+			require.NoError(t, s.GetObservedAt().CheckValid())
+			ancestors := req.GetAncestors()
+			if req == project {
+				ancestors = []string{"account:acc-a"}
 			}
+			require.Equal(t, ancestors, s.GetAncestors())
+			require.True(t, proto.Equal(req.GetSourceVersion(), s.GetSourceVersion()))
 		})
 	}
-	reader := registrationReadPort(func(context.Context, kaname.RegistrationRead) (kaname.RegistrationReadResult, error) {
-		return kaname.RegistrationReadResult{}, errors.New("private storage failure")
-	})
-	response, err := NewHandler(nil, nil).WithRegistrationReader(reader, gate).CheckRegistration(ctx, request())
-	require.NoError(t, err)
-	require.Equal(t, registrationUnavailable(), response)
+}
+
+func TestCheckRegistrationNegativesCarryNoEvidence(t *testing.T) {
+	ctx, req := registrationRequest(t)
+	for _, test := range []struct {
+		name    string
+		value   *kaname.RegistrationSnapshot
+		err     error
+		outcome iamv1.CheckRegistrationOutcome
+	}{
+		{name: "unknown scope or resource", outcome: iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_MISSING_OR_MISMATCH},
+		{name: "primary unavailable", err: errors.New("private driver details"), outcome: iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_UNAVAILABLE},
+		{name: "invalid positive", value: &kaname.RegistrationSnapshot{AccountID: "acc-other"}, outcome: iamv1.CheckRegistrationOutcome_CHECK_REGISTRATION_OUTCOME_UNAVAILABLE},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := NewHandler(nil, nil).WithModuleRoster(moduleroster.Roster(t)).WithRegistrationReader(registrationReadFunc(
+				func(context.Context, kaname.RegistrationRead) (*kaname.RegistrationSnapshot, error) {
+					return test.value, test.err
+				}))
+			response, err := h.CheckRegistration(ctx, req)
+			require.NoError(t, err)
+			require.Equal(t, &iamv1.CheckRegistrationResponse{Outcome: test.outcome}, response)
+		})
+	}
 }

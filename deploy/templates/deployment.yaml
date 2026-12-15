@@ -229,22 +229,10 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       {{- $tls := .Values.tls | default dict }}
-      {{- $ioriHistory := index (.Values.authn | default dict) "ioriHistory" | default dict }}
       volumes:
         - name: config
           configMap:
             name: {{ .Values.name }}-config
-        {{- if or $ioriHistory.installationId $ioriHistory.origin $ioriHistory.secretName }}
-        - name: iori-history
-          secret:
-            secretName: {{ required "authn.ioriHistory.secretName is required" $ioriHistory.secretName | quote }}
-            defaultMode: 0440
-            items:
-              - {key: ca.pem, path: ca.pem}
-              - {key: tls.crt, path: tls.crt}
-              - {key: tls.key, path: tls.key}
-              - {key: signing.pub, path: signing.pub}
-        {{- end }}
         {{- if $tls.secretName }}
         # МАТЕРИАЛ TLS СЛУШАТЕЛЕЙ. Ручки самих рёбер приезжают переменными
         # окружения (карта `env` профиля) — их читает `config.LoadMTLS` через
@@ -444,11 +432,6 @@ spec:
             - name: config
               mountPath: /etc/kaname
               readOnly: true
-            {{- if or $ioriHistory.installationId $ioriHistory.origin $ioriHistory.secretName }}
-            - name: iori-history
-              mountPath: /run/kaname/iori-history
-              readOnly: true
-            {{- end }}
             {{- if $tls.secretName }}
             - name: tls-server
               mountPath: {{ printf "%s/server" (required "tls.mountPath не задан при объявленном tls.secretName: путь монтирования обязан быть назван явно — иначе ручки рёбер называют файлы, которых в поде нет" $tls.mountPath) | quote }}

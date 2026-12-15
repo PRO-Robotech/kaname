@@ -483,14 +483,6 @@ type AuthNConfig struct {
 	// `authn.module-identities` (список).
 	ModuleIdentities []string `mapstructure:"module-identities"`
 
-	// IORIProjectGrants restricts the dedicated read profiles to explicitly
-	// installed namespace/service-account=project/account entries.
-	IORIProjectGrants []string `mapstructure:"iori-project-grants"`
-
-	// IORIHistory pins the separate installation owner of the PostgreSQL
-	// recovery fence. An unconfigured owner leaves only the Iori reads closed.
-	IORIHistory IORIHistoryConfig `mapstructure:"iori-history"`
-
 	// ClientIssuers — ДОВЕРЕННЫЕ УДОСТОВЕРЯЮЩИЕ ЦЕНТРЫ установки поимённо
 	// (kaname#988): записи `<имя>=<путь к PEM с сертификатами центра>`.
 	//

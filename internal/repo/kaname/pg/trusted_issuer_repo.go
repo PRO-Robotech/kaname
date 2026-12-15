@@ -49,7 +49,7 @@ func NewTrustedIssuerRepo(pool *pgxpool.Pool) *TrustedIssuerRepo {
 const resolveTrustedIssuerQuery = `
 SELECT t.sa_oauth_client_id, t.issuer, t.subject, t.public_key_pem, t.key_algorithm, t.expires_at,
        c.sva_id, c.expires_at,
-       COALESCE(s.enabled, FALSE), c.declared_audiences
+       COALESCE(s.enabled, FALSE)
   FROM kaname.federated_trusted_issuers t
   JOIN kaname.service_account_oauth_clients c ON c.id = t.sa_oauth_client_id
   LEFT JOIN kaname.service_accounts s ON s.id = c.sva_id
@@ -71,13 +71,12 @@ func (r *TrustedIssuerRepo) ResolveTrustedIssuer(ctx context.Context, issuer, su
 		trustExpires     *time.Time
 		clientExpires    *time.Time
 		ownerActiveState bool
-		audiences        []string
 	)
 	err := r.pool.QueryRow(ctx, resolveTrustedIssuerQuery, issuer, subject).Scan(
 		&trust.ClientID, &trust.Issuer, &trust.Subject,
 		&trust.PublicKeyPEM, &trust.Algorithm, &trustExpires,
 		&ownerID, &clientExpires,
-		&ownerActiveState, &audiences,
+		&ownerActiveState,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.TrustedIssuer{}, domain.AssertionClient{}, domain.ErrTrustedIssuerUnknown
@@ -97,9 +96,6 @@ func (r *TrustedIssuerRepo) ResolveTrustedIssuer(ctx context.Context, issuer, su
 		// Ключевого материала у федеративной строки нет by construction:
 		// подпись проверяется ключом ИЗДАТЕЛЯ, взятым из записи доверия.
 		OwnerActive: ownerActiveState,
-	}
-	if len(audiences) > 0 {
-		client.DeclaredAudiences = audiences
 	}
 	if clientExpires != nil {
 		client.ExpiresAt = clientExpires.Unix()

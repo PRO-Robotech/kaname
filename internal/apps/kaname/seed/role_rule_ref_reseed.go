@@ -147,8 +147,8 @@ func ReseedSystemRoleRuleRefs(
 		if err := ctx.Err(); err != nil {
 			return census, errors.Join(append(failures, err)...)
 		}
-		refs, rerr := replaceRuleRefsInOwnTx(ctx, repo, rr.id)
-		if rerr != nil {
+		refs := domain.RuleRefsOf(rr.rules)
+		if rerr := replaceRuleRefsInOwnTx(ctx, repo, rr.id, refs); rerr != nil {
 			// Фиксируем исход работы до вызова наблюдателя: отмена после
 			// последней законченной роли уже не прерывает обход.
 			interrupted := ctx.Err()
@@ -167,7 +167,7 @@ func ReseedSystemRoleRuleRefs(
 		}
 		census.Completed = i == len(roles)-1
 		census.Reseeded++
-		census.Refs += refs
+		census.Refs += len(refs)
 		if obs != nil {
 			obs.IncRuleRefReseed(RuleRefReseedOutcomeReseeded)
 		}
@@ -182,7 +182,6 @@ func ReseedSystemRoleRuleRefs(
 }
 
 // replaceRuleRefsInOwnTx — одна роль, одна транзакция порта записи.
-// Текущие правила читаются под замком до сравнения и возможной замены проекции.
 //
 // Замена «снять всё, положить текущее» обязана быть атомарной по той же причине,
 // что у соседней полосы: читатель не вправе увидеть пустой промежуток, в котором
@@ -195,25 +194,13 @@ func replaceRuleRefsInOwnTx(
 	ctx context.Context,
 	repo kanamerepo.Repository,
 	roleID string,
-) (int, error) {
-	count := 0
+	refs []domain.RoleRuleRef,
+) error {
 	if err := shared.DoWithInstallationWriteTxVoid(ctx, repo, kanamerepo.AuthorityRole,
 		func(ctx context.Context, w kanamerepo.Writer) error {
-			role := w.RolesW()
-			id := domain.RoleID(roleID)
-			rules, _, live, err := role.RulesForRegrain(ctx, id)
-			if err != nil || !live {
-				return err
-			}
-			refs := domain.RuleRefsOf(rules)
-			count = len(refs)
-			matches, err := role.RuleRefsMatch(ctx, id, refs)
-			if err != nil || matches {
-				return err
-			}
-			return role.ReplaceRuleRefs(ctx, id, refs)
+			return w.RolesW().ReplaceRuleRefs(ctx, domain.RoleID(roleID), refs)
 		}); err != nil {
-		return 0, fmt.Errorf("пересчёт проекции сегментов роли %s: %w", roleID, err)
+		return fmt.Errorf("пересчёт проекции сегментов роли %s: %w", roleID, err)
 	}
-	return count, nil
+	return nil
 }

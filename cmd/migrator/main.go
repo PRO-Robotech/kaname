@@ -37,7 +37,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -188,7 +187,6 @@ func newRootCmd(migrationsFS fs.FS) *cobra.Command {
 
 func newUpCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 	var target string
-	var freshIORIHistory bool
 	cmd := &cobra.Command{
 		Use: "up",
 		// Лишний позиционный аргумент — отказ, а не молчаливый накат: у cobra
@@ -198,9 +196,6 @@ func newUpCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 		Args:  cobraargs.NoExtraArguments,
 		Short: "Apply migrations up to latest (or --target version)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if freshIORIHistory && target != "" {
-				return errors.New("--fresh-iori-history requires the complete initial migration")
-			}
 			source, err := registrationMigrationSource(cmd.Context(), opts, migrationsFS, target, false)
 			if err != nil {
 				return err
@@ -209,14 +204,10 @@ func newUpCmd(opts *rootOptions, migrationsFS fs.FS) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if freshIORIHistory {
-				return migrateWithFreshIORIHistory(cmd.Context(), opts, func() error { return r.Up(cmd.Context(), target) })
-			}
 			return r.Up(cmd.Context(), target)
 		},
 	}
 	cmd.Flags().StringVar(&target, "target", "", "stop at this version (inclusive); default — latest")
-	cmd.Flags().BoolVar(&freshIORIHistory, "fresh-iori-history", false, "Start complete Iori registration history during a virgin installation")
 	return cmd
 }
 

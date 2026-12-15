@@ -32,7 +32,6 @@ type bindingWithdrawalStage struct {
 	delegation  domain.GrantDelegation
 	policy      *policyPlan
 	policyOwner *GrantPolicyWriters
-	conflict    *bindingWithdrawalConflict
 }
 
 // Ограничивает опережающее чтение 16 записями по bindingStagePage кортежей.
@@ -338,20 +337,18 @@ func (s *bindingWithdrawalStage) open(ctx context.Context, owner *GroupMembershi
 	if err != nil {
 		return nil, err
 	}
-	if err = s.recheck(ctx, w, "hold"); err != nil {
+	if err = s.recheck(ctx, w); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		return nil, preparedEntryFailure(err, w.Rollback(cleanup))
 	}
 	return w, nil
 }
-func (s *bindingWithdrawalStage) recheck(ctx context.Context, w *authorityWriteTx, phase string) error {
-	s.conflict.setPhase(phase + "-preflight")
+func (s *bindingWithdrawalStage) recheck(ctx context.Context, w *authorityWriteTx) error {
 	if err := grantMutationPreflight(ctx, w.tx, "withdrawal"); err != nil {
 		return err
 	}
 	if s.policy != nil {
-		s.conflict.setPhase(phase + "-policy")
 		if err := s.policyOwner.protectPolicyPlan(ctx, w, s.policy); err != nil {
 			return err
 		}
@@ -361,7 +358,6 @@ func (s *bindingWithdrawalStage) recheck(ctx context.Context, w *authorityWriteT
 		return err
 	}
 	var at time.Time
-	s.conflict.setPhase(phase + "-binding-epoch")
 	if err = w.tx.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_lock($1::text[],$2::jsonb)`, s.scopeAccounts(), encoded).Scan(&at); err != nil {
 		return err
 	}

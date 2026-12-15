@@ -653,59 +653,6 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                 self.assertNotIn("lastCompletedRID11Phase", result)
                 self.assertNotIn("unit-secret", json.dumps(result))
 
-    def test_rid11_pre_stop_failure_is_bound_to_active_deleted_creator_phase(self):
-        h = self.hosted
-        source = h.ROOT / h.RID11_PHASE_SOURCE
-        lines = source.read_text(encoding="utf-8").splitlines()
-        marker = h.RID11_PRE_STOP_FAILURE_MARKER
-        producer = next(i for i, line in enumerate(lines, 1)
-                        if line.strip() == f't.Logf("{marker} reason=%s", progress)')
-
-        def phase_record(phase):
-            line = next(i for i, source_line in enumerate(lines, 1)
-                        if source_line.strip() == f't.Log("RID11_PHASE {phase}")')
-            return f"    {source.name}:{line}: RID11_PHASE {phase}\n"
-
-        phases = h.RID11_CREATOR_PREPARATION_PHASES
-        prefix = [phase_record(phase) for phase in phases[:phases.index("identity-delete-confirmed") + 1]]
-        leaves = sorted(h.RID11_CREATOR_DELETION_LEAVES)
-
-        def failure_record(reason, line=producer):
-            return f"    {source.name}:{line}: {marker} reason={reason}\n"
-
-        def diagnose(outputs, *, case=leaves[0], **options):
-            return self.diagnose_role_markers("registry-installation-rid11", outputs, trace=None,
-                                              case=case, **options)
-
-        for leaf in leaves:
-            for reason in ("deadline", "materialization-read", "materialization-pending", "snapshot-capture",
-                           "snapshot-unmaterialized", "snapshot-unstable"):
-                with self.subTest(leaf=leaf, reason=reason):
-                    result = diagnose(prefix + [failure_record(reason)], case=leaf)
-                    self.assertEqual(result["rid11PreStopFailure"], {"reason": reason})
-
-        good = failure_record("materialization-pending")
-        variants = (
-            (prefix + [good], {"end": "pass"}),
-            (prefix + [good], {"end": "skip"}),
-            (prefix + [good], {"active": False}),
-            (prefix + [good], {"after_end": True}),
-            (prefix + [good], {"case": leaves[0].replace("/ACTIVE/", "/absent/")}),
-            (prefix + [good], {"suffix": "invalid-json"}),
-            (prefix + [good, good], {}),
-            (prefix[:-1] + [good, prefix[-1]], {}),
-            (prefix + [phase_record("identity-pre-stop-checked"), good], {}),
-            (prefix + [good, phase_record("identity-pre-stop-checked")], {}),
-            (prefix + [failure_record("snapshot-unstable", producer + 1)], {}),
-            (prefix + [failure_record("unit-secret")], {}),
-            (prefix + [failure_record("snapshot-unstable private=unit-secret")], {}),
-        )
-        for outputs, options in variants:
-            with self.subTest(outputs=outputs, options=options):
-                result = diagnose(outputs, **options)
-                self.assertNotIn("rid11PreStopFailure", result)
-                self.assertNotIn("unit-secret", json.dumps(result))
-
     def test_role_readiness_keeps_only_closed_active_first_failure_marker(self):
         for suite in ("registry-installation-rid07", "registry-installation-rid11"):
             with self.subTest(suite=suite):

@@ -5,7 +5,6 @@ package pg
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"sync/atomic"
@@ -67,17 +66,13 @@ func TestBindingCreateRetryRequiresConfirmedRollback(t *testing.T) {
 				})
 				require.Equal(t, tc.wantAttempts, attempts)
 				require.ErrorIs(t, err, conflict)
-				var exhausted preparedAttemptsExhausted
-				require.Equal(t, tc.canonical, errors.As(err, &exhausted))
-				if tc.wantAttempts == 1 {
-					require.Same(t, tc.first, err)
-					return
+				public := status.Convert(shared.MapRepoErr(err))
+				if tc.canonical {
+					require.Equal(t, codes.Aborted, public.Code())
+					require.Equal(t, iamerr.SerializationConflictSyncText, public.Message())
+				} else {
+					require.NotEqual(t, iamerr.SerializationConflictSyncText, public.Message())
 				}
-				require.ErrorIs(t, err, iamerr.ErrAborted)
-				var cause *pgconn.PgError
-				require.ErrorAs(t, err, &cause)
-				require.Same(t, conflict, cause)
-				assertBindingTerminalFailure(t, err, "binding decision retry exhausted", tc.canonical)
 			})
 		})
 	}

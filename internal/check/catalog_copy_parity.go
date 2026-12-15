@@ -303,7 +303,7 @@ var catalogPendingEntries = []CatalogPendingEntry{
 	},
 	{
 		OwnFQN:  "kaname.cloud.iam.v1.InternalIAMService/CheckRegistration",
-		Why:     "прямой mTLS RPC чтения регистрации объявлен контрактом Kaname; каталог края порождает строку без HTTP-привязки",
+		Why:     "чтение регистрации объявлено внутренним gRPC-контрактом службы без HTTP-привязки",
 		Removal: "копия края содержит этот RPC после обновления пина Kaname и генерации каталога",
 		Refs:    "PRO-Robotech/kaname#1167",
 	},

@@ -125,7 +125,7 @@ func roleMutationRetryClass(err error) string {
 	return ""
 }
 
-func roleMutationAttempts(ctx context.Context, create bool, attempt func() (domain.Role, error)) (domain.Role, error) {
+func roleMutationAttempts(ctx context.Context, attempt func() (domain.Role, error)) (domain.Role, error) {
 	var err error
 	var retryClasses [3]string
 	conflict := kaname.RoleMutationConflictFromContext(ctx)
@@ -150,10 +150,7 @@ func roleMutationAttempts(ctx context.Context, create bool, attempt func() (doma
 			return domain.Role{}, err
 		}
 		if conflict != nil && retryClasses[n] == "40001" {
-			conflicts[n].Phase = conflict.Phase
-			if create {
-				conflicts[n].Source = conflict.Source
-			}
+			conflicts[n] = *conflict
 		}
 		if n+1 < len(retryClasses) {
 			if waitErr := shared.WaitSerializationRetry(ctx, err, n+1); waitErr != nil {
@@ -165,11 +162,7 @@ func roleMutationAttempts(ctx context.Context, create bool, attempt func() (doma
 	if conflict != nil {
 		fields = append(fields, "serialization_conflicts", conflicts)
 	}
-	message := "role mutation retry budget exhausted"
-	if !create {
-		message = "role update retry budget exhausted"
-	}
-	slog.WarnContext(ctx, message, fields...)
+	slog.WarnContext(ctx, "role mutation retry budget exhausted", fields...)
 	if retryClasses == [3]string{"40001", "40001", "40001"} {
 		// PostgreSQL rolled back each attempt. Use the shared serialization
 		// refusal so the terminal Operation can safely direct a new request.
@@ -273,8 +266,11 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 		return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role mutation preparation unavailable")
 	}
 	actor := grantpolicy.Actor(ctx)
-	ctx, conflict := kaname.WithRoleMutationConflict(ctx)
-	return roleMutationAttempts(ctx, create, func() (out domain.Role, result error) {
+	var conflict *kaname.RoleMutationConflict
+	if create {
+		ctx, conflict = kaname.WithRoleMutationConflict(ctx)
+	}
+	return roleMutationAttempts(ctx, func() (out domain.Role, result error) {
 		w, err := factory.RoleMutationWriter(ctx, request, actor)
 		if err != nil {
 			return out, err
@@ -291,7 +287,9 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 		}()
 		// Фабрика уже удерживает весь mutation footprint и взяла final DB clock.
 		// Сама роль и её проекции пока OLD: собственная запись не доказывает право.
-		conflict.Phase = "check-role-authority"
+		if conflict != nil {
+			conflict.Phase = "check-role-authority"
+		}
 		if len(moves) != 0 {
 			approval, ok := w.(preparedSelectorMoveApproval)
 			if !ok {
@@ -307,7 +305,9 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 				if !ok || approval == nil {
 					return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role content approval unavailable")
 				}
-				conflict.Phase = "record-role-approval"
+				if conflict != nil {
+					conflict.Phase = "record-role-approval"
+				}
 				err = approval.RecordRoleContentApproval(ctx)
 			}
 		} else {
@@ -316,7 +316,9 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 		if err != nil {
 			return out, err
 		}
-		conflict.Phase = "apply-role"
+		if conflict != nil {
+			conflict.Phase = "apply-role"
+		}
 		out, err = body(ctx, w)
 		if err != nil {
 			return domain.Role{}, err
@@ -333,7 +335,9 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 		if err = ctx.Err(); err != nil {
 			return domain.Role{}, err
 		}
-		conflict.Phase = "commit-role"
+		if conflict != nil {
+			conflict.Phase = "commit-role"
+		}
 		if err = w.Commit(ctx); err != nil {
 			return domain.Role{}, err
 		}

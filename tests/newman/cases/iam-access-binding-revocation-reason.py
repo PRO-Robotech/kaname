@@ -122,9 +122,9 @@ CASES.append(Case(
              path="/iam/v1/accessBindings/{{urgE1Acb}}:revoke", body={},
              auth="jwtAccountAdminAStepUp",
              test_script=[*assert_status(200), *_assert_iam_op(),
-                          *save_from_response("j.id", "urgE1RevokeOpId")]),
-        assert_op_success(auth="jwtAccountAdminAStepUp", op_var="urgE1RevokeOpId",
-                          retry_unapplied_to="urge1-revoke"),
+                          *save_from_response("j.id", "opId")]),
+        poll_operation_until_done(auth="jwtAccountAdminAStepUp"),
+        assert_op_success(auth="jwtAccountAdminAStepUp"),
         Step(
             name="urge1-get",
             method="GET",

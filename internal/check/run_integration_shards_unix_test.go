@@ -497,8 +497,6 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	const unregistrationIndex = "TestUnregistrationLookupUsesIndexes"
 	const migratorRoundTrip = "TestRegistrationMigrator_OriginalLineageDownUpRoundTrips"
 	const migrationLineages = "TestRegistrationLineages_ProductMigratorReconcilesBothHistories"
-	const stockCluster = "TestStockSystemAccountClusterFact"
-	const stockOwner = "TestStockSystemAccountOwnerFact"
 	const metadataBackfill = "TestExternalMetadataRuntimeExecuteBackfillAndRollback"
 	const reconcileMeasurements = "TestFullProtocolReconcileDeltaMeasurements"
 	const groupReservation = "TestGroupAdditionRetriesWithReservedFullPolicyCensus"
@@ -520,7 +518,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 		}
 		require.Equal(t, execution, plan, "все задания строят один полный план")
 		rows := strings.Split(strings.TrimSpace(plan), "\n")
-		require.Len(t, rows, 30, "14 владельцев и 16 дополнительных единиц")
+		require.Len(t, rows, 29, "14 владельцев и 15 дополнительных единиц")
 		owners := make(map[string]int)
 		for _, row := range strings.Split(strings.TrimSpace(shardEvidence(t, o, "shard-plan.tsv")), "\n") {
 			fields := strings.Split(row, "\t")
@@ -595,13 +593,12 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			if fields[0] == "2" || fields[0] == "12" || fields[0] == "16" || fields[1] == shardMigrations {
 				require.Equal(t, shardMigrations, fields[1])
 				want, ok := map[string]struct{ mode, hash string }{
-					"1":  {"run", "ecce84ed10608ffd771ec3a0c881f78eabaa50af86d7fab129791efaf8ea3990"},
+					"1":  {"run", "bbd6247977a194da9236bd2f79ae18dfd2737253342d9e6a77777f33ea5cfd8d"},
 					"2":  {"run", "49c8e5d712fbbd635ccf63f240da4f8b6d7b3b65f66748636cedea20c0457ff3"},
-					"12": {"skip", "3c3344ec23120420db9b67b55702e7f0a037fc901008cb3e6a1180982f9ade0d"},
-					"14": {"run", "45e61c9f3d98b74403c75f19794434a07d050745727afb7dad490e6e7ca6cd2f"},
-					"16": {"run", "7e9bffaa613dc83681d5ca2d9cb5c199d56ec91e80c1771ef8a19bbefee6a999"},
+					"12": {"skip", "4b7584cd5f35911fc3c981eb2349b44467413d83bba6931c5df5bc909c82332b"},
+					"16": {"run", "f9a4af9b6089dbe6263b12448aaa7adbbc8eff98d6d58fadb9069014c6acd083"},
 				}[fields[0]]
-				require.True(t, ok, "миграции исполняются в шардах 1, 2, 12, 14 и 16")
+				require.True(t, ok, "миграции исполняются в шардах 1, 2, 12 и 16")
 				require.Equal(t, want.mode, fields[2])
 				require.Equal(t, want.hash, fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный выбор проб миграций")
 			}
@@ -611,10 +608,10 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Equal(t, "f7edc2e56f822397bd854043d9360a1e12952cdd1f731ed577fb1dd93bb040a0",
 					fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный выбор дополнительной части PG")
 			}
-			if fields[1] == shardMigratorCLI || fields[0] == "14" && fields[1] != shardMigrations {
+			if fields[0] == "14" || fields[1] == shardMigratorCLI {
 				require.Equal(t, shardMigratorCLI, fields[1])
 				mode, ok := map[string]string{"10": "skip", "14": "run"}[fields[0]]
-				require.True(t, ok, "cmd/migrator исполняется в шардах 10 и 14")
+				require.True(t, ok, "cmd/migrator исполняется в шарде 10 и отдельном шарде 14")
 				require.Equal(t, mode, fields[2])
 				require.Equal(t, "cf82e7656194dedf30ad00293a0671b75c584d7764032702b0e4ba876a60b6d5",
 					fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный набор проб истории cmd/migrator")
@@ -667,14 +664,8 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.NotContains(t, raw, migratorRoundTrip)
 			}
 			if shard == 14 {
-				require.Len(t, o.calls, 2, "история cmd/migrator и выделенные миграции имеют отдельные вызовы")
-				require.Equal(t, shardMigratorCLI, o.calls[0][len(o.calls[0])-1])
-				require.Equal(t, shardMigrations, o.calls[1][len(o.calls[1])-1])
+				require.Len(t, o.calls, 1, "в отдельном шарде истории cmd/migrator один вызов")
 				require.Contains(t, raw, migratorRoundTrip)
-				migrationsRaw := shardEvidence(t, o, "go-test-partition-14-migrations.json")
-				require.Contains(t, migrationsRaw, stockCluster)
-				require.Contains(t, migrationsRaw, stockOwner)
-				require.Equal(t, "0\n", shardEvidence(t, o, "go-test-partition-14-migrations-exit-code.txt"))
 			}
 			if shard == 1 {
 				require.Len(t, o.calls, 3, "AccessBinding, история миграций и пробы PG имеют отдельные вызовы")
@@ -711,7 +702,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			}
 		}
 	}
-	want := map[string]int{shardAccessBinding: 6, shardPG: 7, shardMigrations: 5, shardMigratorCLI: 2}
+	want := map[string]int{shardAccessBinding: 6, shardPG: 7, shardMigrations: 4, shardMigratorCLI: 2}
 	for i := 0; i < 10; i++ {
 		want[fmt.Sprintf("example.test/p%d", i)] = 1
 	}

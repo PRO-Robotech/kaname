@@ -132,13 +132,11 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 		return nil, kaname.ErrInvalidAuthorityFencePlan
 	}
 	phase := "acquire-connection"
-	if conflict := kaname.RoleMutationConflictFromContext(ctx); conflict != nil {
+	if conflict := kaname.RoleMutationConflictFromContext(ctx); conflict != nil && request.Create {
 		defer func() {
 			if err != nil {
 				conflict.Phase = phase
-				if request.Create {
-					conflict.Source = roleMutationSerializationSource(phase, err)
-				}
+				conflict.Source = roleMutationSerializationSource(phase, err)
 			}
 		}()
 	}

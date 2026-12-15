@@ -69,7 +69,7 @@ service InternalIAMService {
   }
 
   // CheckRegistration reads an exact registration on the primary for a direct
-  // mTLS peer with a read grant on the Project. It has no HTTP binding.
+  // mTLS peer authorized to read the registration. It has no HTTP binding.
   rpc CheckRegistration(CheckRegistrationRequest) returns (CheckRegistrationResponse) {
     option (corelib.authz.v1.permission) = "<exempt>";
     option (corelib.authz.v1.exempt_reason) = "INTERNAL_LISTENER";
@@ -420,6 +420,7 @@ message CheckRegistrationRequest {
   string account_id = 2;
   string project_id = 3;
   repeated string ancestors = 4;
+  // Timestamp of the stored registration, at PostgreSQL microsecond precision.
   google.protobuf.Timestamp source_version = 5;
   int64 model_revision = 6;
   string model_digest = 7;
@@ -436,7 +437,7 @@ enum CheckRegistrationOutcome {
 }
 
 // The snapshot contains only registration coordinates, in nearest-first order.
-// An absence snapshot is only valid with complete registration history.
+// A server may report NEVER_REGISTERED only if it can prove complete history.
 message RegistrationSnapshot {
   string object = 1;
   string account_id = 2;
