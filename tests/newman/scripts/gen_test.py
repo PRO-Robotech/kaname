@@ -679,11 +679,15 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                         }
                 if redirect == ("IAM-ESC-E2", "lawful-twin-real-update"):
                     assert "/operations/{{escLawfulTwinOpId}}" in item["request"]["url"]["raw"]
+                    retired = "JSON.parse(pm.environment.get('_escLawfulTwinOpIdUnapplied') || '[]')"
                     for receipt in ("UpdateServiceAccountMetadata", "pm.environment.get('escMutationTarget')",
-                                    "pm.environment.get('accountAId')", "j.id === expected && j.id !== retired",
-                                    "j.response === undefined", "!retired"):
+                                    "pm.environment.get('accountAId')", retired,
+                                    "j.id === expected && !retired.includes(j.id)", "j.response === undefined",
+                                    "retired.length < 2", "[1000, 2000][retired.length]"):
                         assert receipt in script
-                    assert "escLawfulTwinUnappliedPending" in _script(items[name], "prerequest")
+                    submit = _script(items[name], "test")
+                    assert retired in submit and "!retired.includes(j.id)" in submit
+                    assert "pm.environment.unset('escLawfulTwinOpId')" in _script(items[name], "prerequest")
                     assert "pm.environment.get('jwtHumanEscStepUp')" in _script(item, "prerequest")
                 if redirect == ("IAM-ESC-E3", "description-control-rya2"):
                     submission = _script(items[target[0]], "test")

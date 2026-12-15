@@ -1038,68 +1038,179 @@ CASES.append(Case(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Atomic grant→Check propagation — the core of this suite. Each case grants
-# a binding (or activates JIT, or approves break-glass), then probes the Check
-# endpoint asserting the tuple is visible within a small poll window — proving
-# fga_outbox emit-in-tx + drainer + push-drain chain works end-to-end.
+# Atomic grant→Check propagation. The internal Check reads the native verdict;
+# binding rules are projected by Kaname's reconciler after the writer commits.
 # ─────────────────────────────────────────────────────────────────────────────
 
+# The confirmed account-B owner has no membership or fixture grant in account A.
+# Another case uses userNOBId for the same role and scope, so that binding cannot
+# establish a fresh grant. This case updates neither the person nor their account.
+_FRESH_GRANT_SUBJECT = "userAABId"
+_FRESH_GRANT_AUTH = "jwtAccountAdminA"
+_FRESH_GRANT_OP = "_abCreateChk_opId"
+_FRESH_GRANT_CANDIDATE = "_abCreateChk_candidate"
+_FRESH_GRANT_ID = "_abCreateChk_abId"
+_FRESH_GRANT_PRE_DENIED = "_abCreateChk_preDenied"
+_FRESH_GRANT_DELETE_OP = "_abCreateChk_delOpId"
+
+
+def _fresh_grant_operation(name, op_var, auth, metadata_match, terminal_checks):
+    poll = assert_op_success(auth=auth, op_var=op_var, poll_cap=30)
+    poll.name = name
+    parse, *success = poll.test_script
+    poll.test_script = [
+        *assert_status(200),
+        "if (pm.response.code !== 200) return;",
+        parse,
+        f"const matches = j && j.id === pm.environment.get('{op_var}') && typeof j.done === 'boolean' && ({metadata_match});",
+        "pm.test('Operation ID and metadata match the mutation receipt', () => pm.expect(matches).to.eql(true));",
+        "if (!matches) return;",
+        *success,
+        "if (j.done !== true || j.error || !j.response) return;",
+        *terminal_checks,
+    ]
+    return poll
+
+
+_fresh_grant_check = poll_check_allowed_step(
+    name="probe-check",
+    subject_expr=f"'user:' + pm.environment.get('{_FRESH_GRANT_SUBJECT}')",
+    object_expr="'account:' + pm.environment.get('accountAId')",
+    relation="viewer",
+)
+_fresh_grant_check.pre_script = [
+    f"if (!pm.environment.get('{_FRESH_GRANT_ID}')) {{",
+    *report_then_skip("Check requires a committed fresh grant", "The Create Operation did not prove a new binding", indent="  "),
+    "}",
+    *_fresh_grant_check.pre_script,
+]
 
 CASES.append(Case(
     id="AUTHZGCP-AB-CREATE-CHECK-VISIBLE",
-    title="AccessBinding Create grant → Check returns allowed within drainer window",
+    title="Account viewer Check denies before a fresh AccessBinding Create and allows after it commits",
     classes=["FGA", "GRANT-CHAIN"],
     priority="P0",
     steps=[
         Step(
-            name="aaa-create-binding",
+            name="check-before-grant",
             method="POST",
-            path="/iam/v1/accessBindings",
+            path="/iam/v1/internal/iam:check",
+            auth="jwtBootstrap",
+            body={
+                "subjectId": "user:{{" + _FRESH_GRANT_SUBJECT + "}}",
+                "relation": "viewer",
+                "object": "account:{{accountAId}}",
+            },
+            pre_script=[
+                f"pm.environment.unset('{_FRESH_GRANT_PRE_DENIED}');",
+                *_internal_url_override("/iam/v1/internal/iam:check"),
+                f"const subject = pm.environment.get('{_FRESH_GRANT_SUBJECT}') || '';",
+                "const account = pm.environment.get('accountAId') || '';",
+                "if (!/^usr[a-z0-9]+$/.test(subject) || !/^acc[a-z0-9]+$/.test(account)) {",
+                *report_then_skip("Check requires the verified user and account fixtures",
+                                  "The seed must supply the user ID and account ID", indent="  "),
+                "}",
+            ],
+            test_script=[
+                *assert_status(200),
+                "if (pm.response.code !== 200) return;",
+                "const j = pm.response.json();",
+                "const denied = (j.allowed === false || j.allowed === undefined) &&",
+                "  typeof j.reason === 'string' && j.reason.length > 0 && j.reason !== 'email_not_verified';",
+                "pm.test('viewer denied before the grant for an admitted user', () =>",
+                "  pm.expect(denied, JSON.stringify(j)).to.eql(true));",
+                f"if (denied) pm.environment.set('{_FRESH_GRANT_PRE_DENIED}', '1');",
+            ],
+        ),
+        retry_binding_create_before_operation(
+            name="aaa-create-binding",
             body={
                 "subjectType": "user",
-                "subjectId": "{{userNOBId}}",
+                "subjectId": "{{" + _FRESH_GRANT_SUBJECT + "}}",
                 "roleId": ROLE_VIEW,
                 "scopeType": "iam.account",
                 "scopeId": "{{accountAId}}",
                 "target": {"allInScope": {}},
             },
-            auth="jwtAccountAdminA",
+            auth=_FRESH_GRANT_AUTH,
+            retry_cap=1,
+            reject_operation_metadata=True,
+            pre_script=[
+                f"pm.environment.unset('{_FRESH_GRANT_OP}');",
+                f"pm.environment.unset('{_FRESH_GRANT_CANDIDATE}');",
+                f"pm.environment.unset('{_FRESH_GRANT_ID}');",
+                f"if (pm.environment.get('{_FRESH_GRANT_PRE_DENIED}') !== '1') {{",
+                *report_then_skip("Create requires the pre-grant denial", "The fresh viewer tuple has not been ruled out", indent="  "),
+                "}",
+            ],
             test_script=[
                 *assert_status(200),
-                *save_from_response("j.id", "_abCreateChk_opId"),
-            ],
-        ),
-        Step(
-            name="poll-op-done",
-            method="GET",
-            path="/operations/{{_abCreateChk_opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
+                "if (pm.response.code !== 200) return;",
                 "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay ~500ms (Koren #1) */ }",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
+                "const accepted = typeof j?.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                "  j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata' &&",
+                "  j.metadata.accountId === pm.environment.get('accountAId') &&",
+                "  typeof j.metadata.accessBindingId === 'string' && /^acb[a-z0-9]+$/.test(j.metadata.accessBindingId);",
+                "pm.test('Create returns its Operation and account binding candidate', () => pm.expect(accepted).to.eql(true));",
+                "if (accepted) {",
+                f"  pm.environment.set('{_FRESH_GRANT_OP}', j.id);",
+                f"  pm.environment.set('{_FRESH_GRANT_CANDIDATE}', j.metadata.accessBindingId);",
                 "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "pm.test('op done', () => pm.expect(j.done).to.eql(true));",
             ],
         ),
-        # Probe Check on the api-gateway cluster-internal REST listener
-        # (InternalIAMService.Check, /iam/v1/internal/iam:check) — the prior
-        # /iam/v1/check path is NOT in the route catalog (AuthorizeService maps to
-        # /iam/v1/authorize:check) so it always 403s "catalog: no entry for method"
-        # and can never read a real `allowed`. Poll until the fresh grant's tuple
-        # converges allowed=true (fga_outbox emit-in-tx + drainer chain works).
-        poll_check_allowed_step(
-            name="probe-check",
-            subject_expr="'user:' + pm.environment.get('userNOBId')",
-            object_expr="'account:' + pm.environment.get('accountAId')",
-            relation="viewer",
+        _fresh_grant_operation(
+            "poll-create-op", _FRESH_GRANT_OP, _FRESH_GRANT_AUTH,
+            "j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata' && "
+            "j.metadata.accountId === pm.environment.get('accountAId') && "
+            f"j.metadata.accessBindingId === pm.environment.get('{_FRESH_GRANT_CANDIDATE}')",
+            [
+                "const b = j.response;",
+                "const committed = b['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
+                "  b.id === j.metadata.accessBindingId && b.status === 'ACTIVE' &&",
+                f"  b.subjectType === 'user' && b.subjectId === pm.environment.get('{_FRESH_GRANT_SUBJECT}') &&",
+                f"  b.roleId === '{ROLE_VIEW}' && b.scopeType === 'iam.account' &&",
+                "  b.scopeId === pm.environment.get('accountAId') && !!b.target?.allInScope;",
+                "pm.test('committed AccessBinding matches the requested user, role and scope', () =>",
+                "  pm.expect(committed, JSON.stringify(b)).to.eql(true));",
+                f"if (committed) pm.environment.set('{_FRESH_GRANT_ID}', b.id);",
+            ],
+        ),
+        _fresh_grant_check,
+        # Bootstrap can delete this case's committed binding even if viewer
+        # materialization failed. Capture never promotes a provisional ID.
+        Step(
+            name="cleanup-fresh-binding",
+            method="DELETE",
+            path="/iam/v1/accessBindings/{{" + _FRESH_GRANT_ID + "}}",
+            auth="jwtBootstrap",
+            pre_script=[
+                f"pm.environment.unset('{_FRESH_GRANT_DELETE_OP}');",
+                f"if (!pm.environment.get('{_FRESH_GRANT_ID}')) {{",
+                *report_then_skip("Cleanup requires the committed binding ID",
+                                  "Create did not return this case's committed AccessBinding", indent="  "),
+                "}",
+            ],
+            test_script=[
+                *assert_status(200),
+                "if (pm.response.code !== 200) return;",
+                "const j = pm.response.json();",
+                "const accepted = typeof j?.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                "  j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.DeleteAccessBindingMetadata' &&",
+                "  j.metadata.accountId === pm.environment.get('accountAId') &&",
+                f"  j.metadata.accessBindingId === pm.environment.get('{_FRESH_GRANT_ID}');",
+                "pm.test('Delete returns an Operation for the committed binding', () => pm.expect(accepted).to.eql(true));",
+                f"if (accepted) pm.environment.set('{_FRESH_GRANT_DELETE_OP}', j.id);",
+            ],
+        ),
+        _fresh_grant_operation(
+            "poll-cleanup-op", _FRESH_GRANT_DELETE_OP, "jwtBootstrap",
+            "j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.DeleteAccessBindingMetadata' && "
+            "j.metadata.accountId === pm.environment.get('accountAId') && "
+            f"j.metadata.accessBindingId === pm.environment.get('{_FRESH_GRANT_ID}')",
+            [
+                "pm.test('Delete committed for the fresh binding', () =>",
+                "  pm.expect(j.response['@type']).to.eql('type.googleapis.com/google.protobuf.Empty'));",
+            ],
         ),
     ],
 ))

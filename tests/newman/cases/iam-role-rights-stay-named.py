@@ -233,7 +233,7 @@ case(1, "delete cannot grant; wildcard twin can", [
 def lawful_twin_update():
     name = "lawful-twin-real-update"
     operation = "escLawfulTwinOpId"
-    retry = "escLawfulTwinUnapplied"
+    retired = js_str(f"_{operation}Unapplied")
     target_scope = [
         "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UpdateServiceAccountMetadata' &&",
         "  typeof j.metadata.serviceAccountId === 'string' && j.metadata.serviceAccountId !== '' &&",
@@ -242,7 +242,14 @@ def lawful_twin_update():
         "  j.metadata.accountId === pm.environment.get('accountAId');",
     ]
     completed = assert_op_success(auth=HUMAN, op_var=operation, retry_unapplied_to=name,
-                                  retry_once_var=retry)
+                                  retry_unapplied_delays_ms=(1000, 2000))
+    completed.pre_script[:0] = [
+        f"if (!pm.environment.get({js_str(operation)})) {{",
+        f"  pm.environment.unset({retired});",
+        "  pm.environment.unset('_opOkCount');",
+        "  pm.environment.unset('_opOkStarted');",
+        "}",
+    ]
     read, *checks = completed.test_script
     assert read.startswith("const j = ")
     completed.test_script = [
@@ -258,19 +265,16 @@ def lawful_twin_update():
     return [
         Step(name=name, method="PATCH", path="/iam/v1/serviceAccounts/{{escMutationTarget}}", auth=HUMAN,
              body={"updateMask": "description", "description": "esc-allowed-{{runId}}"},
-             pre_script=[
-                 "if (pm.environment.get('escLawfulTwinUnappliedPending') !== '1') pm.environment.unset('escLawfulTwinUnapplied');",
-                 "pm.environment.unset('escLawfulTwinUnappliedPending');",
-                 "pm.environment.unset('escLawfulTwinOpId');",
-             ],
+             pre_script=[f"pm.environment.unset({js_str(operation)});"],
              test_script=[
                  *assert_status(200), "if (pm.response.code !== 200) return;", *assert_operation_envelope(),
                  "const j = pm.response.json();",
                  *target_scope,
+                 f"const retired = JSON.parse(pm.environment.get({retired}) || '[]');",
                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
-                 "  j.id !== pm.environment.get('escLawfulTwinUnapplied');",
+                 "  !retired.includes(j.id);",
                  "pm.test('accepted update Operation names the target service account', () => pm.expect(accepted).to.eql(true));",
-                 "if (accepted) pm.environment.set('escLawfulTwinOpId', j.id);",
+                 f"if (accepted) pm.environment.set({js_str(operation)}, j.id);",
              ]),
         completed,
     ]
