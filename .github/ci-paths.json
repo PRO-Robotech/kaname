@@ -14,6 +14,7 @@
   "ci.yml:prverdict",
   "ci.yml:trunkverdict",
   "e2e-newman.yml:changes",
+  "e2e-newman.yml:srci04-initializer",
   "e2e-newman.yml:prverdict",
   "e2e-newman.yml:trunkverdict",
   "docker-build.yml:changes",

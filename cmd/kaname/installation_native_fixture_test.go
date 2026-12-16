@@ -103,6 +103,7 @@ type nativeWorldOptions struct {
 	watchRID11Admission bool
 	accessLabelGiven    *nativeAccessLabelGiven
 	rid02Diagnostics    bool
+	restoreOperator     bool
 }
 
 func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL string, moduleWriter, earlyLifecycle bool, options nativeWorldOptions) *installationNativeWorld {
@@ -212,9 +213,21 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	require.NoError(t, err)
 	require.Equal(t, baseline.SystemID, string(system))
 	require.Equal(t, []domain.AccountID{domain.AccountID(tenantID)}, tenants, "actual initial snapshot contains only O's tenant")
-	// Адрес почты O и любой явный профиль сроков — штатные входы запуска.
 	// Аудитория, издатель, полномочия и политика шлюза сохраняют профиль стенда.
-	overrides["KANAME_BOOTSTRAP_ROOT_EMAIL"] = w.email
+	adminsBeforeBase := len(baseline.AdminGrants)
+	if options.restoreOperator {
+		// Штатное восстановление выполняется владельцем до активации
+		// писателей. BootstrapRoot не участвует в получении прав K.
+		overrides["KANAME_BOOTSTRAP_ROOT_EMAIL"] = ""
+		requireSRCI04RestorationRole(t, w)
+		_, err = pool.Exec(ctx, `SELECT kaname.restore_cluster_admin('user', $1)`, string(w.user))
+		require.NoError(t, err, "restore K before starting authority writers")
+		requireNativeAuthority(t, w, "user", string(w.user), 1)
+		baseline.requirePreserved(t, w, 0, 1)
+		adminsBeforeBase++
+	} else {
+		overrides["KANAME_BOOTSTRAP_ROOT_EMAIL"] = w.email
+	}
 	environment, err = nativeSessionEnvironment(stand, overrides, moduleWriter)
 	require.NoError(t, err)
 	stand.StartMailbox(t, ctx, environment)
@@ -232,7 +245,7 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 		writeRIDStockPremise(t, evidence, "before-base", beforeBase, nil)
 		require.JSONEq(t, string(f.stockCatalog), string(beforeBase.Catalog), "Given must preserve the migration catalog")
 		requireRIDNoDeliveredIdentities(t, beforeBase, 0)
-		require.Equal(t, 1, beforeBase.AdminGrants, "O not bootstrapped before base")
+		require.Equal(t, adminsBeforeBase, beforeBase.AdminGrants, "admin grants before native serve")
 	}
 	givenWriters := 0
 	if options.accessLabelGiven != nil {
@@ -276,7 +289,7 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	authority, cancelAuthority := context.WithTimeout(ctx, 60*time.Second)
 	err = wire.AwaitOperatorAdmin(authority, f.operator)
 	cancelAuthority()
-	require.NoError(t, err, "actual asynchronous bootstrap must grant O before provisioning C")
+	require.NoError(t, err, "native listener must observe the operator grant before provisioning C")
 	requireNativeAuthority(t, w, "user", string(w.user), 1)
 	baseline.requirePreserved(t, w, givenWriters, 1)
 	requireNativeNoDelivery(t, w)

@@ -23,6 +23,10 @@ PACKAGE = "github.com/PRO-Robotech/kaname/cmd/kaname"
 # Имена прямых подтестов после замены пробелов на подчёркивания в testing.T.Run.
 CATALOG_PUBLICATION_SUITE = "catalog-publication-two-replicas"
 CATALOG_PUBLICATION_TEST = "TestCatalogPublicationTwoNativeReplicas"
+SRCI04_INITIALIZER_SUITE = "srci04-restored-initializer"
+SRCI04_INITIALIZER_TEST = "TestSRCI04NativeRestoredOperatorFixture"
+SRCI04_INITIALIZER_CHILD = "RestoredThroughFULL"
+SRCI04_INITIALIZER_IDENTITY = f"{SRCI04_INITIALIZER_TEST}/{SRCI04_INITIALIZER_CHILD}"
 RID04_REFUSAL_CASE = "new_grant_and_apply_denied;_old_G_and_GD_ACTIVE_and_no_self-restoration"
 RID04_RECOVERY_CASE = "O_explicit_GrantAdmin_only_->_same_request_succeeds_with_same_delegationId"
 RID04_READ_ONLY_PHASES = {
@@ -109,6 +113,7 @@ RID11_CREATOR_PREPARATION_PHASES = (
     "identity-base-stopped",
 )
 CASES = {
+    SRCI04_INITIALIZER_SUITE: (SRCI04_INITIALIZER_TEST, frozenset({SRCI04_INITIALIZER_CHILD}), 0),
     CATALOG_PUBLICATION_SUITE: (CATALOG_PUBLICATION_TEST, frozenset({
         "anonymous", "non-operator", "invalid-document", "revision-collision", "type-ownership-collision",
         "foreign-type-ownership-collision",
@@ -577,6 +582,8 @@ def cleanup(evidence, env, before, root_test):
     need(before is not None)
     ownerships = sorted(evidence.glob("*/pg-ownership.json"))
     need(ownerships)
+    if root_test == SRCI04_INITIALIZER_TEST:
+        need(len(ownerships) == 1)
     containers, volumes, mounts_by_container = set(), set(), {}
     natural = True
 
@@ -613,6 +620,8 @@ def cleanup(evidence, env, before, root_test):
         need(set(identity) == {"testIdentity"} and isinstance(name, str) and
              (name.startswith(root_test + "/") or
               root_test == CATALOG_PUBLICATION_TEST and name == root_test))
+        if root_test == SRCI04_INITIALIZER_TEST:
+            need(name == SRCI04_INITIALIZER_IDENTITY)
         need(path.parent.name == "case-" + hashlib.sha256(name.encode()).hexdigest())
         owned = read_receipt(path)
         need(set(owned) == {"containerId", "mounts"})
@@ -2117,6 +2126,25 @@ def judge_publication_receipt(evidence, artifact_hashes):
             "postgresResourceCaps": expected_caps, **observed}
 
 
+def judge_srci04_initializer(evidence, test):
+    # The standard Go judge verifies RUN/PASS and the package terminal; exactly
+    # two nodes also excludes any extra nested case from this diagnostic suite.
+    need(test["passedTests"] == 2)
+    identity = SRCI04_INITIALIZER_IDENTITY
+    root = evidence / ("case-" + hashlib.sha256(identity.encode()).hexdigest())
+    need(root.is_dir() and not root.is_symlink())
+    need(list(evidence.glob("*/pg-ownership.json")) == [root / "pg-ownership.json"])
+    need(not any(evidence.rglob("newman")))
+    identity_path = root / "test-identity.json"
+    need(identity_path.is_file() and not identity_path.is_symlink() and identity_path.stat().st_size <= 256)
+    raw_identity = identity_path.read_bytes()
+    # The fixture writes this one-field compact Go JSON object. Compare the
+    # bytes so duplicate keys cannot parse as the expected identity.
+    need(raw_identity == json.dumps({"testIdentity": identity}, separators=(",", ":")).encode("ascii"))
+    return {"scope": "initializer-only", "testIdentity": identity,
+            "identityReceiptSHA256": hashlib.sha256(raw_identity).hexdigest()}
+
+
 def hosted_memory_scope():
     # Читаем предел области процесса из ядра. GOMEMLIMIT не ограничивает RSS
     # и не подтверждает условие запуска полосы входа.
@@ -2148,6 +2176,8 @@ def main():
     os.umask(0o077)
     root_test, predicates, phase_count = CASES[args.suite]
     publication_suite = args.suite == CATALOG_PUBLICATION_SUITE
+    initializer_suite = args.suite == SRCI04_INITIALIZER_SUITE
+    native_only = publication_suite or initializer_suite
     group = args.rid11_group
     need(group is None or args.suite == "registry-installation-rid11")
     mode = args.rid11_mode
@@ -2157,6 +2187,8 @@ def main():
     partition = args.partition
     need(partition is None or partition in NATIVE_PARTITIONS.get(args.suite, {}))
     go_test_filter = "^" + root_test + "$"
+    if initializer_suite:
+        go_test_filter += "/^" + SRCI04_INITIALIZER_CHILD + "$"
     selected_phases = None
     extra = NATIVE_EXTRA_SECONDS.get(args.suite, 0)
     test_seconds = TEST_SECONDS + extra
@@ -2179,8 +2211,9 @@ def main():
     started = False
     before = None
     try:
-        if args.require_hosted_memory_scope:
+        if args.require_hosted_memory_scope or initializer_suite:
             summary["status"] = "hosted-memory-scope-invalid"
+            need(args.require_hosted_memory_scope)
             summary["nativeProcessScope"] = hosted_memory_scope()
             summary["status"] = "precondition-failed"
         need(sys.platform == "linux" and ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0)
@@ -2190,7 +2223,7 @@ def main():
         signal.signal(signal.SIGTERM, interrupted)
         for tool in ("go", "docker", "bash", "openssl", "python3"):
             need(shutil.which(tool))
-        if not publication_suite:
+        if not native_only:
             node = Path(os.environ["KANAME_RID_NODE_BINARY"])
             module = Path(os.environ["KANAME_RID_NEWMAN_MODULE"])
             need(node.is_absolute() and module.is_absolute())
@@ -2220,7 +2253,7 @@ def main():
         artifact_hashes = {name: sha(bins / name) for name in ("kaname", "kaname-migrator", "rid-tests")}
         expected = {"testExecutableSHA256": artifact_hashes["rid-tests"]}
         collector_sha = None
-        if not publication_suite:
+        if not native_only:
             runner = ROOT / "tests/newman/scripts/run-rid-native.cjs"
             collection = ROOT / "tests/newman/collections" / (args.suite + ".postman_collection.json")
             collector = ROOT / "tests/newman/scripts/collect-rid-native.py"
@@ -2287,6 +2320,9 @@ def main():
                    KANAME_RID_MIGRATOR=str(bins / "kaname-migrator"))
         if publication_suite:
             env["KANAME_CATALOG_PUBLICATION_ACCEPTANCE"] = "1"
+        elif initializer_suite:
+            env["KANAME_SRCI04_NATIVE_ACCEPTANCE"] = "1"
+            summary["producerSHA256"] = sha(Path(__file__).resolve())
         else:
             env.update(KANAME_RID_ACCEPTANCE="1", KANAME_RID_NEWMAN="1",
                        KANAME_RID_NODE_BINARY=str(node), KANAME_RID_NEWMAN_MODULE=str(module),
@@ -2313,7 +2349,7 @@ def main():
                     summary["testDiagnostics"] = test_diagnostics(
                         private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
         summary["testExitCode"] = rc if type(rc) is int and -255 <= rc <= 255 else None
-        if rc != 0:
+        if rc != 0 and not initializer_suite:
             summary["testDiagnostics"] = test_diagnostics(
                 private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
         need(rc == 0)
@@ -2321,13 +2357,17 @@ def main():
         try:
             summary["test"] = judge_test(private / "test.jsonl", root_test, predicates, nested_selection=nested_selection)
         except (Rejected, ValueError, OSError, TypeError, RecursionError):
-            summary["testDiagnostics"] = test_diagnostics(
-                private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
+            if not initializer_suite:
+                summary["testDiagnostics"] = test_diagnostics(
+                    private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
             raise
         summary["status"] = "receipt-proof-failed"
         need(all(sha(bins / name) == value for name, value in artifact_hashes.items()))
         if publication_suite:
             summary["publication"] = judge_publication_receipt(evidence, artifact_hashes)
+        elif initializer_suite:
+            initializer_receipt = judge_srci04_initializer(evidence, summary["test"])
+            need(sha(Path(__file__).resolve()) == summary["producerSHA256"])
         else:
             need(sha(node) == expected["nodeSHA256"] and tree_sha(module) == expected["toolTreeSHA256"])
             need(sha(runner) == expected["runnerSHA256"] and sha(collector) == collector_sha)
@@ -2357,6 +2397,13 @@ def main():
         need(summary["cleanup"]["ok"])
         need(subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT,
                                      stderr=subprocess.DEVNULL).decode().strip() == source_tree)
+        if initializer_suite:
+            need(summary["cleanup"]["containers"] == 1)
+            need(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                                         stderr=subprocess.DEVNULL).decode().strip() == source)
+            need(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"],
+                                             cwd=ROOT, stderr=subprocess.DEVNULL))
+            summary["initializer"] = initializer_receipt
         summary.update(ok=True, status="passed")
     except (Exception, KeyboardInterrupt):
         # Исключения могут содержать закрытые пути/ответы: наружу идёт только стадия отказа.
