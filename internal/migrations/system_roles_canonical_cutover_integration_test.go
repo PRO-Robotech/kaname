@@ -104,6 +104,7 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 			WithSubjectChange(service.NewSubjectChangeService(changeRepo))
 		beforeChanges, err := changeReader.PollSubjectChanges(ctx, &iamv1.PollSubjectChangesRequest{})
 		require.NoError(t, err, "SRCI-07: cursor before cutover")
+		require.NotNil(t, beforeChanges)
 
 		_, err = provider.UpTo(ctx, systemRoleCutoverVersion)
 		require.NoError(t, err)
@@ -111,6 +112,7 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 			SinceId: beforeChanges.GetHeadId(),
 		})
 		require.NoError(t, err, "SRCI-07: resume after cutover")
+		require.NotNil(t, afterChanges)
 		require.Empty(t, afterChanges.GetChanges(), "SRCI-07: role ID cutover must not publish subject changes")
 		require.Equal(t, beforeChanges.GetHeadId(), afterChanges.GetHeadId(), "SRCI-07: subject cursor stays at the same position")
 		require.Equal(t, rolesBefore, roleImages())
@@ -149,15 +151,9 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 				queryStrings(t, db, `SELECT key FROM kaname.authority_policy_epoch
 					WHERE key IN ('role:' || $1, 'carriers:role:' || $1, 'carrier_latch:role:' || $1)`, id))
 		}
+		requireSystemRoleCutoverDownRefuses(t, db, provider)
 		openFullSystemRoleCutover(t, dsn)
-
-		beforeDown := snapshotSystemRoleCutover(t, db)
-		_, err = provider.Down(ctx)
-		requireSystemRoleCutoverRefusal(t, err, "system role ID cutover is irreversible; use a fresh installation")
-		version, err := provider.GetDBVersion(ctx)
-		require.NoError(t, err)
-		require.Equal(t, systemRoleCutoverVersion, version)
-		require.Equal(t, beforeDown, snapshotSystemRoleCutover(t, db))
+		requireSystemRoleCutoverDownRefuses(t, db, provider)
 	})
 
 	t.Run("active_predecessor_refuses_without_changes", func(t *testing.T) {
@@ -177,6 +173,18 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		require.Equal(t, systemRoleCutoverPredecessor, version)
 		require.Equal(t, beforeUp, snapshotSystemRoleCutover(t, db))
 	})
+}
+
+func requireSystemRoleCutoverDownRefuses(t *testing.T, db *sql.DB, provider *goose.Provider) {
+	t.Helper()
+	ctx := t.Context()
+	before := snapshotSystemRoleCutover(t, db)
+	_, err := provider.Down(ctx)
+	requireSystemRoleCutoverRefusal(t, err, "system role ID cutover is irreversible; use a fresh installation")
+	version, err := provider.GetDBVersion(ctx)
+	require.NoError(t, err)
+	require.Equal(t, systemRoleCutoverVersion, version)
+	require.Equal(t, before, snapshotSystemRoleCutover(t, db))
 }
 
 func requireSystemRoleCutoverRefusal(t *testing.T, err error, message string) {
