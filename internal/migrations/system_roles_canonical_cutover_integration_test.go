@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
@@ -150,11 +151,13 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		}
 		openFullSystemRoleCutover(t, dsn)
 
+		beforeDown := snapshotSystemRoleCutover(t, db)
 		_, err = provider.Down(ctx)
-		require.ErrorContains(t, err, "system role ID cutover is irreversible")
+		requireSystemRoleCutoverRefusal(t, err, "system role ID cutover is irreversible; use a fresh installation")
 		version, err := provider.GetDBVersion(ctx)
 		require.NoError(t, err)
 		require.Equal(t, systemRoleCutoverVersion, version)
+		require.Equal(t, beforeDown, snapshotSystemRoleCutover(t, db))
 	})
 
 	t.Run("active_predecessor_refuses_without_changes", func(t *testing.T) {
@@ -163,20 +166,39 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		roles := func() []string {
 			return queryStrings(t, db, `SELECT to_jsonb(r)::text FROM kaname.roles r`)
 		}
-		before := roles()
-		journal := func() []string {
-			return queryStrings(t, db, `SELECT coalesce(max(sequence_no), 0)::text FROM kaname.resource_journal`)
-		}
+		beforeActivation := roles()
 		openFullSystemRoleCutover(t, dsn)
-		journalBefore := journal()
+		require.Equal(t, beforeActivation, roles())
+		beforeUp := snapshotSystemRoleCutover(t, db)
 		_, err := provider.UpTo(ctx, systemRoleCutoverVersion)
-		require.ErrorContains(t, err, "system role ID cutover requires a fresh installation")
+		requireSystemRoleCutoverRefusal(t, err, "system role ID cutover requires a fresh installation")
 		version, err := provider.GetDBVersion(ctx)
 		require.NoError(t, err)
 		require.Equal(t, systemRoleCutoverPredecessor, version)
-		require.Equal(t, before, roles())
-		require.Equal(t, journalBefore, journal())
+		require.Equal(t, beforeUp, snapshotSystemRoleCutover(t, db))
 	})
+}
+
+func requireSystemRoleCutoverRefusal(t *testing.T, err error, message string) {
+	t.Helper()
+	var refusal *pgconn.PgError
+	require.ErrorAs(t, err, &refusal)
+	require.Equal(t, "55000", refusal.Code)
+	require.Equal(t, message, refusal.Message)
+}
+
+func snapshotSystemRoleCutover(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows := queryStrings(t, db, `
+        SELECT 'role:' || to_jsonb(r)::text FROM kaname.roles r
+        UNION ALL SELECT 'binding:' || to_jsonb(b)::text FROM kaname.access_bindings b
+        UNION ALL SELECT 'journal:' || to_jsonb(j)::text FROM kaname.resource_journal j
+        UNION ALL SELECT 'epoch:' || to_jsonb(e)::text FROM kaname.authority_policy_epoch e
+        UNION ALL SELECT 'fga:' || to_jsonb(o)::text FROM kaname.fga_outbox o
+        UNION ALL SELECT 'subject:' || to_jsonb(o)::text FROM kaname.subject_change_outbox o
+        UNION ALL SELECT 'audit:' || to_jsonb(o)::text FROM kaname.audit_outbox o`)
+	require.NotEmpty(t, rows, "system role cutover fixture has no state")
+	return rows
 }
 
 func systemRoleCutoverPredecessorDB(t *testing.T) (*sql.DB, *goose.Provider, string) {
