@@ -53,6 +53,7 @@ type installationNativeWorld struct {
 	stockCatalog       json.RawMessage
 	consumerAdmission  *rid11ConsumerAdmissionWatch
 	protectedAuthority *nativeRIDProtectedAuthority
+	srci04RecipientID  string
 }
 
 func newInstallationNativeWorld(t *testing.T) *installationNativeWorld {
@@ -104,6 +105,7 @@ type nativeWorldOptions struct {
 	accessLabelGiven    *nativeAccessLabelGiven
 	rid02Diagnostics    bool
 	restoreOperator     bool
+	srci04SeedRecipient bool
 }
 
 func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL string, moduleWriter, earlyLifecycle bool, options nativeWorldOptions) *installationNativeWorld {
@@ -239,6 +241,11 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	f.given, f.session, f.wire = w, session, wire
 	f.baseline, f.tenantID = baseline, tenantID
 	f.secrets = append(f.secrets, w.ic1.secret, w.session.bearer.CookieValue())
+	if options.srci04SeedRecipient {
+		require.True(t, options.restoreOperator && f.protectedAuthority != nil, "SRCI-04 restored fixture required")
+		// Complete the second person's Given before the initial authority enrollment.
+		f.srci04RecipientID = seedSRCI04Recipient(t, f)
+	}
 	if checkStockBase {
 		beforeBase := readRIDStockPremise(t, w)
 		f.stockLegacyGroup = append(json.RawMessage{}, beforeBase.LegacyGroup...)

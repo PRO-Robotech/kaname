@@ -69,12 +69,16 @@ on:
         description: Изолированная проверка восстановления администратора до FULL
         type: boolean
         default: false
+      srci04_signed_public:
+        description: Публичные проверки SRCI-04 и SRCI-08 после восстановления администратора и перехода в FULL
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: e2e-newman-${{ github.ref }}${{ inputs.srci04_initializer && '-srci04-initializer' || '' }}
+  group: e2e-newman-${{ github.ref }}${{ inputs.srci04_signed_public && '-srci04-signed-public' || (inputs.srci04_initializer && '-srci04-initializer' || '') }}
   cancel-in-progress: true
 
 # Используемые поставщики инструментов; эти объявления также питают bootstrap нативного исполнителя.
@@ -116,7 +120,7 @@ jobs:
   # запросе в main, на push и ручном запуске — полный прогон. Пропуск даёт `skipped`,
   # а сводный вердикт `prverdict` на черновике красный по построению.
   changes:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.srci04_initializer }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.srci04_initializer && !inputs.srci04_signed_public) }}
     name: выбор затронутого (e2e-newman)
     runs-on: ubuntu-24.04
     # Полный поставщик сохранён: до 420 с на индекс снимка и конечный общий бюджет остальных стадий.
@@ -2057,10 +2061,13 @@ jobs:
         run: .github/scripts/stand-chart.sh down || true
 
   srci04-initializer:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.srci04_initializer }}
-    name: SRCI-04 — восстановленный администратор до и после FULL
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.srci04_initializer || inputs.srci04_signed_public) }}
+    name: ${{ inputs.srci04_signed_public && 'SRCI-04 и SRCI-08 — публичные проверки FULL' || 'SRCI-04 — восстановленный администратор до и после FULL' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      KANAME_SRCI04_SUITE: ${{ inputs.srci04_signed_public && 'srci04-signed-public' || 'srci04-restored-initializer' }}
+      KANAME_SRCI04_OUTPUT: ${{ inputs.srci04_signed_public && 'srci04-public' || 'srci04-initializer' }}
     permissions:
       contents: read
     steps:
@@ -2071,6 +2078,18 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: вычислить ключ проверяемого APT-кэша
+        id: runner-apt-cache-key
+        run: |
+          . .github/scripts/stand-runner-bootstrap.sh
+          digest="$(runner_apt_cache_key)"
+          [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]]
+          printf 'key=kaname-apt-v2-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/kaname-runner/apt-cache
+          key: ${{ steps.runner-apt-cache-key.outputs.key }}
       - name: инструменты нативной фикстуры
         run: |
           export KANAME_RUNNER_GO="$(sed -n 's/^toolchain go//p' go.mod)"
@@ -2078,7 +2097,11 @@ jobs:
           runner_bootstrap "$PWD" "$RUNNER_TEMP/kaname-runner"
           npm install -g newman@6.2.2
           go mod download
-      - name: восстановление администратора и штатный переход FULL
+      - name: контроль границ запроса и отчёта SRCI-04
+        if: inputs.srci04_signed_public
+        run: |
+          node --test tests/newman/scripts/srci04-inline-policy-unit.cjs tests/newman/scripts/srci04-inline-followup-unit.cjs
+      - name: ${{ inputs.srci04_signed_public && 'публичные запросы восстановленного администратора в FULL' || 'восстановление администратора и штатный переход FULL' }}
         id: srci04-native
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -2086,15 +2109,15 @@ jobs:
           export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
           export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
           bash .github/scripts/run-rid-native-hosted.sh \
-            --suite srci04-restored-initializer \
-            --private-dir "$RUNNER_TEMP/srci04-initializer-private" \
-            --out "$RUNNER_TEMP/srci04-initializer-summary.json"
+            --suite "$KANAME_SRCI04_SUITE" \
+            --private-dir "$RUNNER_TEMP/$KANAME_SRCI04_OUTPUT-private" \
+            --out "$RUNNER_TEMP/$KANAME_SRCI04_OUTPUT-summary.json"
       - name: сводка изолированной проверки SRCI-04
         if: ${{ !cancelled() && steps.srci04-native.outcome != 'skipped' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
         with:
-          name: srci04-restored-initializer
-          path: ${{ runner.temp }}/srci04-initializer-summary.json
+          name: ${{ env.KANAME_SRCI04_SUITE }}
+          path: ${{ runner.temp }}/${{ env.KANAME_SRCI04_OUTPUT }}-summary.json
           if-no-files-found: error
 
   # RID-01 поднимает собственную нативную фикстуру установки Kaname.

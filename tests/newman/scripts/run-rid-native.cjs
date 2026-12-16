@@ -64,6 +64,237 @@ function assertCache(tree) {
     if (actual !== runner && !tree.regular.has(actual)) throw new Error('unattested-require-cache');
   }
 }
+// Keep this fixed profile in the attested runner file.
+const srci04RefusalPolicy = (() => {
+  const caseId = 'IAM-ROL-GET-SRCI04-OLD-ID-REFUSED';
+  const refusalSource = Object.freeze({
+    caseId,
+    basename: 'iam-role-srci04-refusal.postman_collection.json',
+    collectionSHA256: '6bdc1ec88fcfe92771b42d534685889c6fc05a32934785131db50b4388c42512',
+    publicOrigin: 'https://localhost:9098',
+  });
+  const itemName = caseId + ' :: srci04-grant-old-admin';
+  const requestPath = '/iam/v1/accessBindings';
+  const requestBody = '{"subjectType": "user", "subjectId": "{{userNOBId}}", ' +
+    '"roleId": "{{systemAdminRolePrevId}}", "scopeType": "iam.cluster", ' +
+    '"scopeId": "cluster_root", "target": {"allInScope": {}}}';
+
+  function matchesRefusalSource({caseId, basename, collectionSHA256, publicOrigin, collection}) {
+    if (caseId !== refusalSource.caseId || basename !== refusalSource.basename ||
+        collectionSHA256 !== refusalSource.collectionSHA256 || publicOrigin !== refusalSource.publicOrigin ||
+        !Array.isArray(collection?.item) || collection.item.length !== 1 ||
+        !Array.isArray(collection.variable) || collection.variable.length !== 0) return false;
+    const [folder] = collection.item;
+    if (typeof folder?.name !== 'string' || !folder.name.startsWith(caseId + ' — ') ||
+        folder.request !== undefined || !Array.isArray(folder.item) || folder.item.length !== 1) return false;
+    const [item] = folder.item;
+    return item?.name === itemName && item.item === undefined &&
+      item.request?.method === 'POST' && item.request.url?.raw === '{{baseUrl}}' + requestPath &&
+      item.request.body?.mode === 'raw' && item.request.body.raw === requestBody;
+  }
+
+  function matchesRefusalRequest(name, method, rawURL) {
+    return name === itemName && method === 'POST' && rawURL === refusalSource.publicOrigin + requestPath;
+  }
+
+  const expectedCounts = Object.freeze({
+    declaredRequests: 1, uniqueRequests: 1, requests: 1, assertions: 5,
+    unanswered: 0, failed: 0, skipped: 0, failureCount: 0, wrongOrigin: 0,
+    unexpectedItems: 0, emptyAssertionRequests: 0,
+  });
+  const assertionNames = ['assertion-0', 'assertion-1', 'assertion-2', 'assertion-3', 'assertion-4'];
+
+  function matchesRefusalResult(counts, executions) {
+    if (!counts || !Object.entries(expectedCounts).every(([key, value]) => counts[key] === value) ||
+        !Array.isArray(counts.missing) || counts.missing.length !== 0 ||
+        !Array.isArray(executions) || executions.length !== 1) return false;
+    const [execution] = executions;
+    if (execution?.item?.name !== itemName || execution.sourceLeafIndex !== 0 ||
+        execution.request?.method !== 'POST' || execution.actualExpectedOrigin !== true ||
+        execution.response?.code !== 403 || Object.hasOwn(execution, 'requestError') ||
+        !Array.isArray(execution.assertions) || execution.assertions.length !== assertionNames.length) return false;
+    return assertionNames.every((name, index) => {
+      const assertion = execution.assertions[index];
+      return assertion?.assertion === name && assertion.skipped === false &&
+        Object.hasOwn(assertion, 'assertion') && Object.hasOwn(assertion, 'skipped') &&
+        Object.keys(assertion).length === 2;
+    });
+  }
+
+  // Call admit from beforeRequest and stop synchronously on false. The summary
+  // checks the same exact request without consuming another admission attempt.
+  function createRefusalGate() {
+    let attempts = 0;
+    let admitted = false;
+    return {
+      admit(name, method, rawURL) {
+        attempts++;
+        if (attempts !== 1) return false;
+        admitted = matchesRefusalRequest(name, method, rawURL);
+        return admitted;
+      },
+      acceptsResult(counts, executions) {
+        return attempts === 1 && admitted && matchesRefusalResult(counts, executions);
+      },
+    };
+  }
+  function matchesPrivateVariables(variables) {
+    if (!variables || typeof variables !== 'object' || Array.isArray(variables)) return false;
+    const required = ['jwtRIDOperator', 'systemAdminRolePrevId', 'systemViewerRolePrevId', 'userNOBId'];
+    return Object.keys(variables).sort().join(',') === required.join(',') &&
+      required.every((key) => typeof variables[key] === 'string' && variables[key].length > 0) &&
+      Buffer.byteLength(variables.jwtRIDOperator, 'utf8') <= 16384 &&
+      ['systemAdminRolePrevId', 'systemViewerRolePrevId', 'userNOBId'].every((key) =>
+        /^[A-Za-z0-9_-]{1,128}$/.test(variables[key]));
+  }
+  return {refusalSource, matchesRefusalSource, matchesRefusalRequest, createRefusalGate, matchesPrivateVariables};
+})();
+const srci04FollowupPolicy = (() => {
+  const followupSource = Object.freeze({
+    basename: 'iam-role-srci04-followup.postman_collection.json',
+    collectionSHA256: '059621018867ed4494e38d17927c74126cf90b2083e15953f885f46b839909e1',
+    publicOrigin: srci04RefusalPolicy.refusalSource.publicOrigin,
+  });
+  const readsCase = srci04RefusalPolicy.refusalSource.caseId;
+  const controlsCase = 'IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID';
+  const folders = [
+    {caseId: readsCase, offset: 0, leaves: [
+      {name: 'srci04-get-old-admin', method: 'GET', path: '/iam/v1/roles/', id: 'systemAdminRolePrevId', status: 404, checks: 4},
+      {name: 'srci04-get-old-viewer', method: 'GET', path: '/iam/v1/roles/', id: 'systemViewerRolePrevId', status: 400, checks: 4},
+    ]},
+    {caseId: controlsCase, offset: 2, leaves: [
+      {name: 'srci08-list', method: 'GET', path: '/iam/v1/roles?pageSize=1000', status: 200, checks: 5},
+      {name: 'srci08b-viewer-refused', method: 'POST', path: '/iam/v1/accessBindings', status: 400, checks: 4},
+      {name: 'srci08-admin-granted', method: 'POST', path: '/iam/v1/accessBindings', status: 200, checks: 1},
+      {name: 'assert-op-success', method: 'GET', path: '/operations/', id: 'srci08OpId', status: 200, checks: 2, poll: true},
+      {name: 'srci08-get-binding', method: 'GET', path: '/iam/v1/accessBindings/', id: 'srci08AcbId', status: 200, checks: 3},
+      {name: 'srci08-cleanup', method: 'DELETE', path: '/iam/v1/accessBindings/', id: 'srci08AcbId', status: 200, checks: 1},
+      {name: 'assert-op-success #2', method: 'GET', path: '/operations/', id: 'srci08DelOpId', status: 200, checks: 2, poll: true},
+    ]},
+  ];
+  const pollCap = 50;
+  const operationId = /^iop[0-9abcdefghjkmnpqrstvwxyz]{17}$/;
+  const bindingId = /^acb[0-9abcdefghjkmnpqrstvwxyz]{17}$/;
+  const emptyCounts = ['unanswered', 'failed', 'skipped', 'failureCount', 'wrongOrigin',
+    'unexpectedItems', 'emptyAssertionRequests'];
+
+  function selects(caseId, basename) {
+    return basename === followupSource.basename && folders.some(folder => folder.caseId === caseId);
+  }
+
+  function matchesSource({caseId, basename, collectionSHA256, publicOrigin, collection}) {
+    if (!selects(caseId, basename) || collectionSHA256 !== followupSource.collectionSHA256 ||
+        publicOrigin !== followupSource.publicOrigin ||
+        !Array.isArray(collection?.item) || collection.item.length !== folders.length ||
+        !Array.isArray(collection.variable) || collection.variable.length !== 0) return false;
+    return folders.every(({caseId, leaves}, folderIndex) => {
+      const folder = collection.item[folderIndex];
+      if (typeof folder?.name !== 'string' || !folder.name.startsWith(caseId + ' — ') ||
+          folder.request !== undefined || !Array.isArray(folder.item) || folder.item.length !== leaves.length) return false;
+      return leaves.every((leaf, index) => {
+        const item = folder.item[index];
+        const idTemplate = leaf.id ? '{{' + leaf.id + '}}' : '';
+        return item?.name === caseId + ' :: ' + leaf.name && item.item === undefined &&
+          item.request?.method === leaf.method && item.request.url?.raw === '{{baseUrl}}' + leaf.path + idTemplate;
+      });
+    });
+  }
+
+  function createGate(caseId, {systemAdminRolePrevId, systemViewerRolePrevId}) {
+    const folder = folders.find(entry => entry.caseId === caseId);
+    if (!folder) throw new Error('invalid-srci04-followup-case');
+    const ids = {systemAdminRolePrevId, systemViewerRolePrevId};
+    let refused = false;
+    let active = null;
+    let leafIndex = 0;
+    let waits = 0;
+    const records = [];
+
+    function reject() {
+      refused = true;
+      return false;
+    }
+
+    function admit(name, method, rawURL) {
+      const leaf = folder.leaves[leafIndex];
+      if (refused || active || !leaf || (leaf.id && !ids[leaf.id])) return reject();
+      const resolvedURL = followupSource.publicOrigin + leaf.path + (leaf.id ? ids[leaf.id] : '');
+      if (name !== caseId + ' :: ' + leaf.name || method !== leaf.method || rawURL !== resolvedURL) return reject();
+      active = {leaf, name, rawURL, sourceLeafIndex: folder.offset + leafIndex};
+      return true;
+    }
+
+    function observe(error, name, response) {
+      if (refused || !active || error || name !== active.name || response?.code !== active.leaf.status) return reject();
+      const {leaf} = active;
+      let waiting = false;
+      try {
+        if (leaf.name === 'srci08-admin-granted') {
+          const body = response.json();
+          if (typeof body?.id !== 'string' || !operationId.test(body.id) ||
+              typeof body.metadata?.accessBindingId !== 'string' || !bindingId.test(body.metadata.accessBindingId)) return reject();
+          ids.srci08OpId = body.id;
+          ids.srci08AcbId = body.metadata.accessBindingId;
+        }
+        if (leaf.name === 'srci08-cleanup') {
+          const body = response.json();
+          if (typeof body?.id !== 'string' || !operationId.test(body.id) || body.id === ids.srci08OpId) return reject();
+          ids.srci08DelOpId = body.id;
+        }
+        if (leaf.poll) {
+          const body = response.json();
+          if (body?.id !== ids[leaf.id] || (body.done !== undefined && typeof body.done !== 'boolean')) return reject();
+          waiting = body.done !== true;
+          if (waiting ? waits >= pollCap : (!body.response || body.error)) return reject();
+        }
+      } catch (_) {
+        return reject();
+      }
+
+      records.push({...active, checks: waiting ? 1 : leaf.checks});
+      active = null;
+      if (waiting) {
+        waits++;
+      } else {
+        waits = 0;
+        leafIndex++;
+      }
+      return true;
+    }
+
+    function matchesExecution(index, name, method, rawURL) {
+      const record = records[index];
+      return !!record && name === record.name && method === record.leaf.method && rawURL === record.rawURL;
+    }
+
+    function acceptsResult(counts, executions) {
+      if (refused || active || leafIndex !== folder.leaves.length || !counts ||
+          counts.declaredRequests !== folder.leaves.length || counts.uniqueRequests !== folder.leaves.length ||
+          counts.requests !== records.length || !emptyCounts.every(key => counts[key] === 0) ||
+          !Array.isArray(counts.missing) || counts.missing.length !== 0 ||
+          !Array.isArray(executions) || executions.length !== records.length) return false;
+      let assertionCount = 0;
+      for (const [index, record] of records.entries()) {
+        const execution = executions[index];
+        if (execution?.item?.name !== record.name || execution.sourceLeafIndex !== record.sourceLeafIndex ||
+            execution.request?.method !== record.leaf.method || execution.response?.code !== record.leaf.status ||
+            execution.actualExpectedOrigin !== true || Object.hasOwn(execution, 'requestError') ||
+            !Array.isArray(execution.assertions) || execution.assertions.length !== record.checks) return false;
+        for (const [number, assertion] of execution.assertions.entries()) {
+          if (assertion?.assertion !== 'assertion-' + number || assertion.skipped !== false ||
+              !Object.hasOwn(assertion, 'assertion') || !Object.hasOwn(assertion, 'skipped') ||
+              Object.keys(assertion).length !== 2) return false;
+        }
+        assertionCount += record.checks;
+      }
+      return counts.assertions === assertionCount;
+    }
+
+    return {admit, observe, matchesExecution, acceptsResult};
+  }
+
+  return {followupSource, selects, matchesSource, createGate};
+})();
 const expiredKeyCase = 'registry-installation-rid01-EXPIRED-KEY-REFUSAL';
 const rid01Cases = new Set(['CLEAN-BEFORE','CLEAN-INSTALLED','S1-EXACT-IDENTITIES','RENEWAL-BEFORE',
   'EXPIRED-ACCESS-TOKEN','RENEWAL-AFTER','EXPIRED-KEY-REFUSAL','VALID-KEY-TWIN']
@@ -476,13 +707,20 @@ async function main() {
   const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   chunks = null;
   const [collectionPath, packagePath, caPath, certPath, keyPath, caseId] = process.argv.slice(2);
+  const basename = collectionPath ? path.basename(collectionPath) : '';
+  const srci04Followup = srci04FollowupPolicy.selects(caseId, basename);
+  const srci04Refusal = !srci04Followup && caseId === srci04RefusalPolicy.refusalSource.caseId;
+  const srci04 = srci04Refusal || srci04Followup;
   if (!collectionPath || !packagePath || !caPath || !certPath || !keyPath ||
-      !/^registry-installation-rid(?:0[1-9]|1[012])-[A-Z0-9-]+$/.test(caseId || '')) {
+      (!srci04 && !/^registry-installation-rid(?:0[1-9]|1[012])-[A-Z0-9-]+$/.test(caseId || ''))) {
     fail('invalid-static-run-input'); return;
   }
-  const stem = caseId.match(/^registry-installation-rid\d\d/)[0];
+  const stem = srci04 ? null : caseId.match(/^registry-installation-rid\d\d/)[0];
+  let expectedBasename = stem + '.postman_collection.json';
+  if (srci04Refusal) expectedBasename = srci04RefusalPolicy.refusalSource.basename;
+  if (srci04Followup) expectedBasename = srci04FollowupPolicy.followupSource.basename;
   if (!path.isAbsolute(collectionPath) ||
-      path.basename(collectionPath) !== stem + '.postman_collection.json' ||
+      basename !== expectedBasename ||
       !path.isAbsolute(packagePath) || !path.isAbsolute(caPath) ||
       !path.isAbsolute(certPath) || !path.isAbsolute(keyPath)) {
     fail('invalid-source-paths'); return;
@@ -505,6 +743,18 @@ async function main() {
   const collectionBytes = fs.readFileSync(collectionPath);
   if (digest(collectionBytes) !== expected.collectionSHA256) { fail('external-collection-identity-mismatch'); return; }
   const collection = JSON.parse(collectionBytes);
+  if (srci04Refusal && !srci04RefusalPolicy.matchesRefusalSource({
+    caseId, basename, collectionSHA256: expected.collectionSHA256,
+    publicOrigin: input.ownRestBaseUrl, collection,
+  })) {
+    fail('invalid-srci04-refusal-source'); return;
+  }
+  if (srci04Followup && !srci04FollowupPolicy.matchesSource({
+    caseId, basename, collectionSHA256: expected.collectionSHA256,
+    publicOrigin: input.ownRestBaseUrl, collection,
+  })) {
+    fail('invalid-srci04-followup-source'); return;
+  }
   const folders = collection.item.filter((x) => x.name.startsWith(caseId + ' — '));
   if (folders.length !== 1) { fail('case-folder-missing-or-ambiguous'); return; }
   const folder = folders[0];
@@ -527,7 +777,13 @@ async function main() {
   }
   let origin, policy;
   try {
-    clientSecretNames(stem, caseId, input.variables);
+    if (srci04) {
+      if (!srci04RefusalPolicy.matchesPrivateVariables(input.variables) || input.requestPolicy != null) {
+        throw new Error('invalid-srci04-variables');
+      }
+    } else {
+      clientSecretNames(stem, caseId, input.variables);
+    }
     origin = ownedOrigin(input.ownRestBaseUrl);
     policy = requestPolicy(caseId, input.ownRestBaseUrl, input.requestPolicy, input.variables);
     if (policy.token && !names.includes(policy.token.requestName)) throw new Error('missing-token-leaf');
@@ -559,6 +815,11 @@ async function main() {
     timeoutScript: 3000, iterationCount: 1, bail: false,
   };
   const rid03Starts=[],rid03Ends=[];
+  const refusalGate = srci04Refusal ? srci04RefusalPolicy.createRefusalGate() : null;
+  const followupGate = srci04Followup ? srci04FollowupPolicy.createGate(caseId, {
+    systemAdminRolePrevId: input.variables.systemAdminRolePrevId,
+    systemViewerRolePrevId: input.variables.systemViewerRolePrevId,
+  }) : null;
   newman.run(options, (error, summary) => {
     try {
       if (!summary || !summary.run) { fail('newman-no-actual-summary'); return; }
@@ -573,7 +834,14 @@ async function main() {
         if (!ex.response || ex.requestError) unanswered++;
         let sameOrigin = false;
         if (ex.request && ex.request.url) {
-          sameOrigin = allowedRequest(policy, names, name, ex.request.method, ex.request.url.toString());
+          const rawURL = ex.request.url.toString();
+          if (refusalGate) {
+            sameOrigin = srci04RefusalPolicy.matchesRefusalRequest(name, ex.request.method, rawURL);
+          } else if (followupGate) {
+            sameOrigin = followupGate.matchesExecution(executions.length, name, ex.request.method, rawURL);
+          } else {
+            sameOrigin = allowedRequest(policy, names, name, ex.request.method, rawURL);
+          }
         }
         if (!sameOrigin) wrongOrigin++;
         const results = (ex.assertions || []).map((a, index) => {
@@ -603,7 +871,12 @@ async function main() {
       const failureCount = (summary.run.failures || []).length;
       const stats = summary.run.stats || {};
       const emptyAssertionRequests = executions.filter((x) => !x.assertions.length).length;
-      const ok = !error && requests > 0 && !unanswered && assertions > 0 &&
+      const counts = {declaredRequests: names.length, uniqueRequests: observed.size,
+                      requests, unanswered, assertions, failed, skipped, failureCount,
+                      wrongOrigin, unexpectedItems, missing, emptyAssertionRequests};
+      const ok = (!refusalGate || refusalGate.acceptsResult(counts, executions)) &&
+        (!followupGate || followupGate.acceptsResult(counts, executions)) &&
+        !error && requests > 0 && !unanswered && assertions > 0 &&
         !failed && !skipped && !failureCount && !wrongOrigin && !unexpectedItems &&
         !missing.length && !emptyAssertionRequests &&
         (!stats.requests || (stats.requests.failed || 0) === 0) &&
@@ -627,9 +900,7 @@ async function main() {
         toolTree: {algorithm: 'rid-tool-tree-v1', beforeSHA256: beforeTree.sha256, afterSHA256: afterTree.sha256,
                    files: beforeTree.files, bytes: beforeTree.bytes, requireCacheAttested: true},
         caSHA256: digest(fs.readFileSync(caPath)), actualOrigin: origin.origin,
-        counts: {declaredRequests: names.length, uniqueRequests: observed.size,
-                 requests, unanswered, assertions, failed, skipped, failureCount,
-                 wrongOrigin, unexpectedItems, missing, emptyAssertionRequests},
+        counts,
         // Preserve only the immutable on-disk definition, never summary.environment.
         collection: JSON.parse(collectionBytes.toString('utf8')),
         run: {stats: {requests: {total: requests, failed: unanswered},
@@ -642,14 +913,24 @@ async function main() {
   }).on('beforeRequest', (error, args) => {
     let allowed = false;
     try {
-      allowed = !error && args && args.item && args.request && args.request.url &&
-        allowedRequest(policy, names, args.item.name, args.request.method, args.request.url.toString());
+      if (!error && args && args.item && args.request && args.request.url) {
+        const {item, request} = args;
+        const rawURL = request.url.toString();
+        if (refusalGate) {
+          allowed = refusalGate.admit(item.name, request.method, rawURL);
+        } else if (followupGate) {
+          allowed = followupGate.admit(item.name, request.method, rawURL);
+        } else {
+          allowed = allowedRequest(policy, names, item.name, request.method, rawURL);
+        }
+      }
     } catch (_) { /* Never emit an SDK URL/error/header/body. */ }
     if (!allowed) stopBeforeNetwork();
     if(rid03ObservedCases.has(caseId) && args.item.name===caseId+' :: actual-action-resource-Get')rid03Starts.push(Date.now());
   }).on('request', (error,args)=>{
+    if (followupGate) followupGate.observe(error, args?.item?.name, args?.response);
     if(rid03ObservedCases.has(caseId) && args && args.item && args.item.name===caseId+' :: actual-action-resource-Get')rid03Ends.push(Date.now());
   });
 }
-module.exports = {clientSecretNames, ownedOrigin, requestPolicy, allowedRequest, validatePermitFrame, rid03GetObservation};
+module.exports = {clientSecretNames, ownedOrigin, requestPolicy, allowedRequest, validatePermitFrame, rid03GetObservation, srci04RefusalPolicy, srci04FollowupPolicy};
 if (require.main === module) main().catch(() => fail('client-precondition-or-execution-failed'));

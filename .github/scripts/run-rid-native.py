@@ -27,6 +27,35 @@ SRCI04_INITIALIZER_SUITE = "srci04-restored-initializer"
 SRCI04_INITIALIZER_TEST = "TestSRCI04NativeRestoredOperatorFixture"
 SRCI04_INITIALIZER_CHILD = "RestoredThroughFULL"
 SRCI04_INITIALIZER_IDENTITY = f"{SRCI04_INITIALIZER_TEST}/{SRCI04_INITIALIZER_CHILD}"
+SRCI04_PUBLIC_SUITE = "srci04-signed-public"
+SRCI04_PUBLIC_TEST = "TestSRCI04NativePublicRoleCases"
+SRCI04_PUBLIC_IDENTITY = f"{SRCI04_PUBLIC_TEST}/{SRCI04_INITIALIZER_CHILD}"
+SRCI04_REFUSAL_CASE = "IAM-ROL-GET-SRCI04-OLD-ID-REFUSED"
+SRCI08_CONTROLS_CASE = "IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID"
+SRCI04_PUBLIC_COLLECTIONS = {
+    "refusal": "6bdc1ec88fcfe92771b42d534685889c6fc05a32934785131db50b4388c42512",
+    "followup": "059621018867ed4494e38d17927c74126cf90b2083e15953f885f46b839909e1",
+}
+# Independent exact leaf census. Only captured Operation polls may repeat.
+# Leaf rows are name, source index, method, status, terminal assertions, pending cap.
+SRCI04_PUBLIC_PHASES = (
+    ("srci04-refusal", "refusal", SRCI04_REFUSAL_CASE, (
+        ("srci04-grant-old-admin", 0, "POST", 403, 5, 0),
+    )),
+    ("srci04-reads", "followup", SRCI04_REFUSAL_CASE, (
+        ("srci04-get-old-admin", 0, "GET", 404, 4, 0),
+        ("srci04-get-old-viewer", 1, "GET", 400, 4, 0),
+    )),
+    ("srci08-controls", "followup", SRCI08_CONTROLS_CASE, (
+        ("srci08-list", 2, "GET", 200, 5, 0),
+        ("srci08b-viewer-refused", 3, "POST", 400, 4, 0),
+        ("srci08-admin-granted", 4, "POST", 200, 1, 0),
+        ("assert-op-success", 5, "GET", 200, 2, 50),
+        ("srci08-get-binding", 6, "GET", 200, 3, 0),
+        ("srci08-cleanup", 7, "DELETE", 200, 1, 0),
+        ("assert-op-success #2", 8, "GET", 200, 2, 50),
+    )),
+)
 RID04_REFUSAL_CASE = "new_grant_and_apply_denied;_old_G_and_GD_ACTIVE_and_no_self-restoration"
 RID04_RECOVERY_CASE = "O_explicit_GrantAdmin_only_->_same_request_succeeds_with_same_delegationId"
 RID04_READ_ONLY_PHASES = {
@@ -114,6 +143,7 @@ RID11_CREATOR_PREPARATION_PHASES = (
 )
 CASES = {
     SRCI04_INITIALIZER_SUITE: (SRCI04_INITIALIZER_TEST, frozenset({SRCI04_INITIALIZER_CHILD}), 0),
+    SRCI04_PUBLIC_SUITE: (SRCI04_PUBLIC_TEST, frozenset({SRCI04_INITIALIZER_CHILD}), 3),
     CATALOG_PUBLICATION_SUITE: (CATALOG_PUBLICATION_TEST, frozenset({
         "anonymous", "non-operator", "invalid-document", "revision-collision", "type-ownership-collision",
         "foreign-type-ownership-collision",
@@ -582,7 +612,7 @@ def cleanup(evidence, env, before, root_test):
     need(before is not None)
     ownerships = sorted(evidence.glob("*/pg-ownership.json"))
     need(ownerships)
-    if root_test == SRCI04_INITIALIZER_TEST:
+    if root_test in (SRCI04_INITIALIZER_TEST, SRCI04_PUBLIC_TEST):
         need(len(ownerships) == 1)
     containers, volumes, mounts_by_container = set(), set(), {}
     natural = True
@@ -622,6 +652,8 @@ def cleanup(evidence, env, before, root_test):
               root_test == CATALOG_PUBLICATION_TEST and name == root_test))
         if root_test == SRCI04_INITIALIZER_TEST:
             need(name == SRCI04_INITIALIZER_IDENTITY)
+        if root_test == SRCI04_PUBLIC_TEST:
+            need(name == SRCI04_PUBLIC_IDENTITY)
         need(path.parent.name == "case-" + hashlib.sha256(name.encode()).hexdigest())
         owned = read_receipt(path)
         need(set(owned) == {"containerId", "mounts"})
@@ -2145,6 +2177,183 @@ def judge_srci04_initializer(evidence, test):
             "identityReceiptSHA256": hashlib.sha256(raw_identity).hexdigest()}
 
 
+def read_srci04_private(path, limit):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            need(key not in result)
+            result[key] = value
+        return result
+
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size <= limit)
+    raw = path.read_bytes()
+    need(len(raw) <= limit)
+    doc = json.loads(raw, object_pairs_hook=unique)
+    need(type(doc) is dict)
+    return raw, doc
+
+
+def prepare_srci04_public(private, env, node, module, executable_sha):
+    scripts = ROOT / "tests/newman/scripts"
+    runner = scripts / "run-rid-native.cjs"
+    seed_path = ROOT / "tests/authz-fixtures/seed_own_stand.py"
+    spec = importlib.util.spec_from_file_location("srci04_owned_stand_seed", seed_path)
+    seed = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(seed)
+    roles = seed.system_role_prev_ids(seed.tree_migrations())
+    admin, viewer = roles["systemAdminRolePrevId"], roles["systemViewerRolePrevId"]
+    need(admin != viewer and all(re.fullmatch(r"rol[0-9a-z]+", role) for role in (admin, viewer)))
+    env.update(KANAME_SRCI04_PUBLIC_ACCEPTANCE="1", KANAME_SRCI04_PREVIOUS_ADMIN_ROLE_ID=admin,
+               KANAME_SRCI04_PREVIOUS_VIEWER_ROLE_ID=viewer)
+
+    expected = {"nodeSHA256": sha(node), "runnerSHA256": sha(runner),
+                "toolTreeSHA256": tree_sha(module), "testExecutableSHA256": executable_sha}
+    package_sha = sha(module / "package.json")
+    collections = {}
+    for selection, digest in SRCI04_PUBLIC_COLLECTIONS.items():
+        path = private / f"iam-role-srci04-{selection}.postman_collection.json"
+        need(command([sys.executable, "-B", str(scripts / "srci04_public_fixture.py"), selection],
+                     env, path, timeout=30) == 0)
+        need(sha(path) == digest)
+        path.chmod(0o400)
+        manifest = private / f"srci04-{selection}-expected-identities.json"
+        write_json(manifest, dict(expected, collectionSHA256=digest))
+        manifest.chmod(0o400)
+        prefix = f"KANAME_SRCI04_{selection.upper()}_"
+        env[prefix + "COLLECTION"] = str(path)
+        env[prefix + "EXPECTED_IDENTITIES_FILE"] = str(manifest)
+        collections[selection] = (path, manifest)
+    return expected, package_sha, collections
+
+
+def judge_srci04_parent(path):
+    raw, audit = read_srci04_private(path, 16384)
+    required = ("allFourStreams", "actualFD5Secrets", "nodeIdentity", "preStdinIdentity",
+                "postACKIdentity", "nodeAbsent", "groupAbsent", "toolTree", "allToolIdentityReads")
+    need(set(audit) == {"Checks", "Streams", "Errors"} and audit["Errors"] in (None, []))
+    need(all(audit["Checks"].get(key) is True for key in required))
+    streams = audit["Streams"]
+    need(all(type(streams[key]) is int and streams[key] == 4
+             for key in ("Requested", "Metadata", "Read", "JWTChecks", "PEMChecks")))
+    need(type(streams["SecretChecks"]) is int and streams["SecretChecks"] > 0
+         and streams["Errors"] in (None, []))
+    _, terminal = read_srci04_private(path.parent / "terminal.json", 16384)
+    need(set(terminal) == {"pid", "exited", "exitCode"} and terminal["exited"] is True)
+    need(type(terminal["pid"]) is int and terminal["pid"] > 0)
+    need(type(terminal["exitCode"]) is int and terminal["exitCode"] == 0)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def match_srci04_census(actual, expected):
+    return type(actual) is dict and actual == expected and all(
+        type(actual[key]) is type(value) for key, value in expected.items())
+
+
+def judge_srci04_phase(report, label, case, leaves, collection, digest, expected, package_sha, ca_sha, run_id):
+    raw, doc = read_srci04_private(report, 262144)
+    need(type(doc.get("schemaVersion")) is int and doc["schemaVersion"] == 1 and doc["ok"] is True)
+    need(doc["caseId"] == case and doc["producer"] == {
+        "runId": run_id, "testExecutableSHA256": expected["testExecutableSHA256"]})
+    need(doc["collectionSHA256"] == digest and doc["collection"] == collection)
+    folders = [folder["name"] for folder in collection["item"] if folder["name"].startswith(case + " — ")]
+    need(folders == [doc["selectedFolder"]])
+    need(doc["caSHA256"] == ca_sha and doc["actualOrigin"] == "https://localhost:9098")
+    need(doc["newmanVersion"] == "6.2.2" and doc["newmanPackageSHA256"] == package_sha)
+    need(all(doc[key] == expected[key] for key in ("nodeSHA256", "runnerSHA256", "toolTreeSHA256")))
+    tree = doc["toolTree"]
+    need(tree["algorithm"] == "rid-tool-tree-v1" and tree["requireCacheAttested"] is True)
+    need(tree["beforeSHA256"] == tree["afterSHA256"] == expected["toolTreeSHA256"])
+    need(type(tree["files"]) is int and 0 < tree["files"] <= 32768
+         and type(tree["bytes"]) is int and 0 < tree["bytes"] <= 256 * 1048576)
+
+    actual = doc["run"]["executions"]
+    need(type(actual) is list)
+    index, assertions = 0, 0
+    outcomes = []
+    for short_name, source_index, method, status, terminal_checks, poll_limit in leaves:
+        name = f"{case} :: {short_name}"
+        start = index
+        while index < len(actual) and actual[index]["item"] == {"name": name}:
+            index += 1
+        pending = index - start - 1
+        need(0 <= pending <= poll_limit)
+        for offset, row in enumerate(actual[start:index]):
+            need("requestError" not in row and row["actualExpectedOrigin"] is True)
+            need(type(row["sourceLeafIndex"]) is int and row["sourceLeafIndex"] == source_index)
+            need(row["request"] == {"method": method, "url": {"raw": "[runtime URL withheld]"}})
+            need(match_srci04_census(row["response"], {"code": status}))
+            checks = terminal_checks if offset == pending else 1
+            actual_checks = row["assertions"]
+            need(type(actual_checks) is list and len(actual_checks) == checks)
+            for ordinal, check in enumerate(actual_checks):
+                need(match_srci04_census(check, {"assertion": f"assertion-{ordinal}", "skipped": False}))
+            assertions += checks
+        outcomes.append({"step": short_name, "status": status, "terminalAssertions": terminal_checks,
+                         "pendingPolls": pending})
+    need(index == len(actual))
+    counters = dict.fromkeys(("unanswered", "failed", "skipped", "failureCount", "wrongOrigin",
+                              "unexpectedItems", "emptyAssertionRequests"), 0)
+    counters.update(declaredRequests=len(leaves), uniqueRequests=len(leaves), requests=index,
+                    assertions=assertions, missing=[])
+    need(match_srci04_census(doc["counts"], counters))
+    stats = doc["run"]["stats"]
+    need(match_srci04_census(stats["requests"], {"total": index, "failed": 0}))
+    need(match_srci04_census(stats["assertions"], {"total": assertions, "failed": 0, "skipped": 0}))
+    return {"phase": label, "case": case, "requests": index, "assertions": assertions,
+            "reportSHA256": hashlib.sha256(raw).hexdigest(), "outcomes": outcomes}
+
+
+def judge_srci04_public(evidence, test, prepared, node, module, run_id):
+    expected, package_sha, collections = prepared
+    identity = SRCI04_PUBLIC_TEST + "/" + SRCI04_INITIALIZER_CHILD
+    root = evidence / ("case-" + hashlib.sha256(identity.encode()).hexdigest())
+    need(root.is_dir() and not root.is_symlink() and test["passedTests"] == 2)
+    need(test["directPredicates"] == [SRCI04_INITIALIZER_CHILD])
+    _, identity_doc = read_srci04_private(root / "test-identity.json", 256)
+    need(identity_doc == {"testIdentity": identity})
+    need(list(evidence.glob("*/pg-ownership.json")) == [root / "pg-ownership.json"])
+    need(not (root / "pki").is_symlink())
+    ca = root / "pki" / "ca.crt"
+    need(ca.is_file() and not ca.is_symlink())
+    ca_sha = sha(ca)
+
+    runner = ROOT / "tests/newman/scripts/run-rid-native.cjs"
+    need(sha(node) == expected["nodeSHA256"] and sha(runner) == expected["runnerSHA256"])
+    need(tree_sha(module) == expected["toolTreeSHA256"] and sha(module / "package.json") == package_sha)
+    parsed = {}
+    for selection, (path, manifest) in collections.items():
+        digest = SRCI04_PUBLIC_COLLECTIONS[selection]
+        raw, parsed[selection] = read_srci04_private(path, 262144)
+        need(hashlib.sha256(raw).hexdigest() == digest)
+        _, manifest_doc = read_srci04_private(manifest, 4096)
+        need(manifest_doc == dict(expected, collectionSHA256=digest))
+
+    labels = [root / f"newman-{phase[0]}" for phase in SRCI04_PUBLIC_PHASES]
+    reports = [label / "newman/stdout" for label in labels]
+    audits = [label / "newman/parent-structured-audit.json" for label in labels]
+    operations = labels[0] / "srci04-operations.json"
+    need(sorted(evidence.rglob("newman/stdout")) == sorted(reports))
+    need(sorted(evidence.rglob("newman/parent-structured-audit.json")) == sorted(audits))
+    need(list(evidence.rglob("srci04-operations.json")) == [operations])
+    phases = []
+    for (label, selection, case, leaves), report, audit in zip(SRCI04_PUBLIC_PHASES, reports, audits):
+        need(not report.parent.parent.is_symlink() and not report.parent.is_symlink())
+        phase = judge_srci04_phase(report, label, case, leaves, parsed[selection],
+                                  SRCI04_PUBLIC_COLLECTIONS[selection], expected, package_sha, ca_sha, run_id)
+        phase["parentAuditSHA256"] = judge_srci04_parent(audit)
+        phases.append(phase)
+    operation_raw, operation_doc = read_srci04_private(operations, 4096)
+    before, after = operation_doc["operationsBefore"], operation_doc["operationsAfter"]
+    need(type(before) is int and type(after) is int and 0 <= before == after)
+    need(operation_doc == {
+        "runId": run_id, "caseId": SRCI04_REFUSAL_CASE, "leaf": "srci04-grant-old-admin",
+        "operationsBefore": before, "operationsAfter": after, "newmanReceiptSHA256": phases[0]["reportSHA256"]})
+    return {"scope": "signed-public-SRCI04-SRCI08", "testIdentity": identity, "phases": phases,
+            "refusalOperations": {"before": before, "after": after,
+                                  "receiptSHA256": hashlib.sha256(operation_raw).hexdigest()}}
+
+
 def hosted_memory_scope():
     # Читаем предел области процесса из ядра. GOMEMLIMIT не ограничивает RSS
     # и не подтверждает условие запуска полосы входа.
@@ -2177,6 +2386,7 @@ def main():
     root_test, predicates, phase_count = CASES[args.suite]
     publication_suite = args.suite == CATALOG_PUBLICATION_SUITE
     initializer_suite = args.suite == SRCI04_INITIALIZER_SUITE
+    public_suite = args.suite == SRCI04_PUBLIC_SUITE
     native_only = publication_suite or initializer_suite
     group = args.rid11_group
     need(group is None or args.suite == "registry-installation-rid11")
@@ -2187,7 +2397,7 @@ def main():
     partition = args.partition
     need(partition is None or partition in NATIVE_PARTITIONS.get(args.suite, {}))
     go_test_filter = "^" + root_test + "$"
-    if initializer_suite:
+    if initializer_suite or public_suite:
         go_test_filter += "/^" + SRCI04_INITIALIZER_CHILD + "$"
     selected_phases = None
     extra = NATIVE_EXTRA_SECONDS.get(args.suite, 0)
@@ -2211,7 +2421,7 @@ def main():
     started = False
     before = None
     try:
-        if args.require_hosted_memory_scope or initializer_suite:
+        if args.require_hosted_memory_scope or initializer_suite or public_suite:
             summary["status"] = "hosted-memory-scope-invalid"
             need(args.require_hosted_memory_scope)
             summary["nativeProcessScope"] = hosted_memory_scope()
@@ -2253,7 +2463,11 @@ def main():
         artifact_hashes = {name: sha(bins / name) for name in ("kaname", "kaname-migrator", "rid-tests")}
         expected = {"testExecutableSHA256": artifact_hashes["rid-tests"]}
         collector_sha = None
-        if not native_only:
+        if public_suite:
+            summary["status"] = "signed-public-setup-failed"
+            public_prepared = prepare_srci04_public(private, env, node, module, artifact_hashes["rid-tests"])
+            expected = public_prepared[0]
+        elif not native_only:
             runner = ROOT / "tests/newman/scripts/run-rid-native.cjs"
             collection = ROOT / "tests/newman/collections" / (args.suite + ".postman_collection.json")
             collector = ROOT / "tests/newman/scripts/collect-rid-native.py"
@@ -2323,6 +2537,10 @@ def main():
         elif initializer_suite:
             env["KANAME_SRCI04_NATIVE_ACCEPTANCE"] = "1"
             summary["producerSHA256"] = sha(Path(__file__).resolve())
+        elif public_suite:
+            env.update(KANAME_RID_NODE_BINARY=str(node), KANAME_RID_NEWMAN_MODULE=str(module),
+                       KANAME_RID_RUN_ID=run_id)
+            summary["producerSHA256"] = sha(Path(__file__).resolve())
         else:
             env.update(KANAME_RID_ACCEPTANCE="1", KANAME_RID_NEWMAN="1",
                        KANAME_RID_NODE_BINARY=str(node), KANAME_RID_NEWMAN_MODULE=str(module),
@@ -2349,7 +2567,7 @@ def main():
                     summary["testDiagnostics"] = test_diagnostics(
                         private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
         summary["testExitCode"] = rc if type(rc) is int and -255 <= rc <= 255 else None
-        if rc != 0 and not initializer_suite:
+        if rc != 0 and not (initializer_suite or public_suite):
             summary["testDiagnostics"] = test_diagnostics(
                 private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
         need(rc == 0)
@@ -2357,7 +2575,7 @@ def main():
         try:
             summary["test"] = judge_test(private / "test.jsonl", root_test, predicates, nested_selection=nested_selection)
         except (Rejected, ValueError, OSError, TypeError, RecursionError):
-            if not initializer_suite:
+            if not (initializer_suite or public_suite):
                 summary["testDiagnostics"] = test_diagnostics(
                     private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
             raise
@@ -2367,6 +2585,9 @@ def main():
             summary["publication"] = judge_publication_receipt(evidence, artifact_hashes)
         elif initializer_suite:
             initializer_receipt = judge_srci04_initializer(evidence, summary["test"])
+            need(sha(Path(__file__).resolve()) == summary["producerSHA256"])
+        elif public_suite:
+            public_receipt = judge_srci04_public(evidence, summary["test"], public_prepared, node, module, run_id)
             need(sha(Path(__file__).resolve()) == summary["producerSHA256"])
         else:
             need(sha(node) == expected["nodeSHA256"] and tree_sha(module) == expected["toolTreeSHA256"])
@@ -2404,6 +2625,13 @@ def main():
             need(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"],
                                              cwd=ROOT, stderr=subprocess.DEVNULL))
             summary["initializer"] = initializer_receipt
+        if public_suite:
+            need(summary["cleanup"]["containers"] == 1)
+            need(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                                         stderr=subprocess.DEVNULL).decode().strip() == source)
+            need(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"],
+                                             cwd=ROOT, stderr=subprocess.DEVNULL))
+            summary["signedPublic"] = public_receipt
         summary.update(ok=True, status="passed")
     except (Exception, KeyboardInterrupt):
         # Исключения могут содержать закрытые пути/ответы: наружу идёт только стадия отказа.

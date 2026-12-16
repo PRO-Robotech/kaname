@@ -65,7 +65,11 @@ func ridNewmanHash(t *testing.T, path string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 func TestRIDNewmanOwnedPublicChild(t *testing.T) {
-	path := os.Getenv(ridNewmanInputEnv)
+	runOwnedNewmanChild(t, os.Getenv(ridNewmanInputEnv), false)
+}
+
+func runOwnedNewmanChild(t *testing.T, path string, srci04Public bool) {
+	t.Helper()
 	if path == "" {
 		t.Skip("private owned Newman public client entrypoint")
 	}
@@ -91,6 +95,12 @@ func TestRIDNewmanOwnedPublicChild(t *testing.T) {
 	require.NoError(t, err)
 	var in ridNewmanToolInput
 	require.NoError(t, json.Unmarshal(raw, &in))
+	if srci04Public {
+		_, valid := srci04PublicProfileForInput(in)
+		require.True(t, valid, "exact SRCI-04 public source required")
+	} else {
+		require.False(t, srci04KnownPublicCase(in.CaseID), "SRCI-04 requires its dedicated child entrypoint")
+	}
 	require.Equal(t, in.NodeSHA, ridNewmanHash(t, in.Node))
 	require.Equal(t, in.ScriptSHA, ridNewmanHash(t, in.Script))
 	require.Equal(t, in.CollectionSHA, ridNewmanHash(t, in.Collection))
@@ -123,10 +133,16 @@ func TestRIDNewmanOwnedPublicChild(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, in.PublicOrigin == data.PublicOrigin, "payload public origin differs from parent-bound input")
 	require.True(t, reflect.DeepEqual(in.RequestPolicy, policy), "payload request policy differs from parent-bound input")
-	require.NoError(t, ridNewmanValidateRequestPolicy(in.CaseID, data.PublicOrigin, policy, data.Variables))
-	stem := strings.SplitN(in.CaseID, "-", 4)
-	require.Len(t, stem, 4)
-	bearers, err := ridNewmanClientSecrets(strings.Join(stem[:3], "-"), in.CaseID, data.Variables)
+	var bearers []string
+	if srci04Public {
+		require.True(t, bytes.Equal(bytes.TrimSpace(data.RequestPolicy), []byte("null")), "SRCI-04 public cases require a null token policy")
+		bearers, err = srci04PublicClientSecrets(data.Variables)
+	} else {
+		require.NoError(t, ridNewmanValidateRequestPolicy(in.CaseID, data.PublicOrigin, policy, data.Variables))
+		stem := strings.SplitN(in.CaseID, "-", 4)
+		require.Len(t, stem, 4)
+		bearers, err = ridNewmanClientSecrets(strings.Join(stem[:3], "-"), in.CaseID, data.Variables)
+	}
 	require.NoError(t, err)
 	// Настоящий O, привязанный к фазе C и непрозрачные секреты утверждения захватываются до
 	// чтения ключа TLS и до передачи их байтов любому процессу Node.
@@ -366,6 +382,7 @@ func ridRunNewmanPhaseModeObserved(t *testing.T, f *installationNativeWorld, ste
 	require.Contains(t, []string{"", "normal-permit", "reject-missing-permit", "node-kill", "group-kill"}, probe)
 
 	t.Helper()
+	require.False(t, srci04KnownPublicCase(caseID), "SRCI-04 requires its dedicated parent entrypoint")
 	if os.Getenv("KANAME_RID_NEWMAN") != "1" {
 		rid08Write(t, f.session.Root, "newman-"+label, map[string]any{"state": "NOT_EXECUTED", "caseId": caseID, "wholeDoDAccepted": false})
 		return ridNewmanReceipt{}
@@ -416,10 +433,34 @@ func ridRunNewmanPhaseModeObserved(t *testing.T, f *installationNativeWorld, ste
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(payload), 1<<20)
 
+	prepared := preparedOwnedNewmanRun{input: in, tree: tree, payload: payload, bearers: bearers}
+	return runPreparedOwnedNewman(t, f, label, prepared, budget, observer, false)
+}
+
+type preparedOwnedNewmanRun struct {
+	input   ridNewmanToolInput
+	tree    ridNewmanTree
+	payload []byte
+	bearers []string
+}
+
+func runPreparedOwnedNewman(t *testing.T, f *installationNativeWorld, label string, prepared preparedOwnedNewmanRun, budget context.Context, observer func() error, srci04Public bool) ridNewmanReceipt {
+	t.Helper()
+	in, tree, payload, bearers := prepared.input, prepared.tree, prepared.payload, prepared.bearers
+	probe := in.Probe
+	inputEnv, childEntry := ridNewmanInputEnv, "TestRIDNewmanOwnedPublicChild"
+	observeRefusal := false
+	if srci04Public {
+		profile, valid := srci04PublicProfileForInput(in)
+		require.True(t, valid && profile.label == label && budget == nil && observer == nil,
+			"closed SRCI-04 public admission required")
+		inputEnv, childEntry = srci04PublicChildInputEnv, "TestSRCI04NewmanOwnedPublicRoleChild"
+		observeRefusal = profile.label == srci04RefusalLabel
+	}
 	if budget != nil {
 		require.NoError(t, ridNewmanBudgetCheck(budget))
 	}
-	c := startRIDInstallationChild(t, f, "newman-"+label, in, f.session.Environment, ridNewmanInputEnv, "TestRIDNewmanOwnedPublicChild", "3m")
+	c := startRIDInstallationChild(t, f, "newman-"+label, in, f.session.Environment, inputEnv, childEntry, "3m")
 	// Родитель создаёт оба обязательных потока и устанавливает резервный аудит
 	// ДО того, как допуск управляющей нагрузки сможет создать любой процесс Node.
 	dir := filepath.Join(c.dir, "newman")
@@ -535,6 +576,10 @@ func ridRunNewmanPhaseModeObserved(t *testing.T, f *installationNativeWorld, ste
 	} else {
 		require.NoError(t, ridNewmanBudgetCheck(budget))
 	}
+	var refusalWitness srci04OperationsWitness
+	if observeRefusal {
+		refusalWitness = srci04ObserveBeforePermit(t, ctx, c, in)
+	}
 	if budget == nil {
 		c.release(t, ridNewmanPermitMessage(probe))
 	} else {
@@ -580,6 +625,11 @@ func ridRunNewmanPhaseModeObserved(t *testing.T, f *installationNativeWorld, ste
 		require.NoError(t, ridNewmanBudgetCheck(budget))
 	}
 	c.wait(t, false)
+	if observeRefusal {
+		proof := refusalWitness.afterVerifiedReap(t, ctx, auditResult)
+		rid08Write(t, c.dir, "srci04-operations", proof)
+		return ridNewmanReceipt{}
+	}
 	raw, err := os.ReadFile(filepath.Join(c.dir, "newman", "stdout"))
 	require.NoError(t, err)
 	var receipt ridNewmanReceipt
@@ -589,6 +639,10 @@ func ridRunNewmanPhaseModeObserved(t *testing.T, f *installationNativeWorld, ste
 	require.NoError(t, observationErr)
 	receipt.RID03ActGetObservation = observation
 	require.True(t, receipt.OK)
+	if srci04Public {
+		requireSRCI04CleanParentAudit(t, auditResult)
+		return receipt
+	}
 
 	if budget != nil {
 		require.NoError(t, ridNewmanBudgetCheck(budget))
