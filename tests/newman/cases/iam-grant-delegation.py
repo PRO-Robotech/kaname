@@ -201,6 +201,72 @@ def _denied(case):
     ]
 
 
+def _registry_metadata_steps():
+    """Обычные метки реестра, зарегистрированного посевом в проекте аккаунта A."""
+    path = "/iam/v1/resourceMetadata/registry.registries?resourceId={{gdRegistryId}}"
+    same_resource = "r.resourceType === 'registry.registries' && r.resourceId === pm.environment.get('gdRegistryId')"
+    snapshot = "const original = JSON.parse(pm.environment.get('gdE1RegistryLabels'));"
+    probe_labels = [
+        "const run = pm.environment.get('runId');",
+        "const value = original['newman-route-probe'] === run ? run + '-repeat' : run;",
+        "const labels = {...original, 'newman-route-probe': value};",
+    ]
+    require_snapshot = [
+        "if (!pm.environment.get('gdE1RegistryLabels')) {",
+        *report_then_skip("чтение меток перед правкой", "исходная карта меток реестра не получена", indent="  "),
+        "  return;",
+        "}",
+    ]
+
+    def update(name, restore=False):
+        proposed = "original" if restore else "labels"
+        proposed_map = [snapshot] if restore else [snapshot, *probe_labels]
+        return Step(
+            name=name, method="PATCH", path=path, auth=OWNER,
+            body={"updateMask": "labels", "labels": {}},
+            pre_script=[
+                *require_snapshot, *proposed_map,
+                f"pm.request.body.update(JSON.stringify({{updateMask: 'labels', labels: {proposed}}}));",
+            ],
+            test_script=[
+                *assert_status(200), "if (pm.response.code !== 200) return;",
+                *assert_operation_envelope(), *proposed_map,
+                "const op = pm.response.json();",
+                "pm.test('операция меток завершилась успешно и вернула состояние реестра', () => {",
+                "  pm.expect(op.done).to.eql(true);",
+                "  pm.expect(op.error || null).to.eql(null);",
+                "  const r = op.response;",
+                f"  pm.expect(!!r && {same_resource}).to.eql(true);",
+                f"  pm.expect(r.labels || {{}}).to.eql({proposed});",
+                "});",
+            ],
+        )
+
+    return [
+        Step(name="gde1-get-registry-metadata", method="GET", path=path, auth=OWNER,
+             pre_script=["pm.environment.unset('gdE1RegistryLabels');"],
+             test_script=[
+                 *assert_status(200), "if (pm.response.code !== 200) return;",
+                 "const r = pm.response.json();",
+                 f"const same = {same_resource};",
+                 "pm.test('Get вернул метаданные посеянного реестра', () => pm.expect(same).to.eql(true));",
+                 "if (same) pm.environment.set('gdE1RegistryLabels', JSON.stringify(r.labels || {}));",
+             ]),
+        update("gde1-patch-registry-labels"),
+        Step(name="gde1-read-updated-registry-labels", method="GET", path=path, auth=OWNER,
+             pre_script=require_snapshot,
+             test_script=[
+                 *assert_status(200), "if (pm.response.code !== 200) return;", snapshot, *probe_labels,
+                 "const r = pm.response.json();",
+                 "pm.test('Get читает записанные обычные метки реестра', () => {",
+                 f"  pm.expect({same_resource}).to.eql(true);",
+                 "  pm.expect(r.labels || {}).to.eql(labels);",
+                 "});",
+             ]),
+        update("gde1-restore-registry-labels", restore=True),
+    ]
+
+
 # ===========================================================================
 # GD-E1 — делегирование заводится и отзывается через край
 # ===========================================================================
@@ -242,6 +308,7 @@ CASES.append(Case(
                  "pm.test('GD-E1: после отзыва status REVOKED', () =>",
                  "  pm.expect(pm.response.json().status, pm.response.text()).to.eql('REVOKED'));",
              ]),
+        *_registry_metadata_steps(),
     ],
 ))
 
