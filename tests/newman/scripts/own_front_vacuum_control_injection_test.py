@@ -130,6 +130,13 @@ def main():
           census["миров исполнено"] == 2 + census["целей объявлено"], str(census))
     check("в W_today проходит МЕНЬШЕ, чем в W_hiding — иначе миры не различаются",
           census["прошло в W_today"] < census["прошло в W_hiding"], str(census))
+    positive_steps = {"own-public-front-batch-check-account-owner", "own-public-front-expand-account-viewers"}
+    positive_items = [(name, script) for name, script in gate.collection_items(base) if name in positive_steps]
+    result = gate.run_world(positive_items, gate.W_HIDING)
+    for step in sorted(positive_steps):
+        checks = [outcome for (name, _), outcome in result.items() if name == step]
+        check(f"[{step}] законный ответ проходит статус и проверку тела",
+              len(checks) >= 2 and all(outcome["passed"] for outcome in checks), str(checks)[:300])
 
     steps = sorted({s for (s, _t) in gate.TARGETS})
     print(f"ось 1 — снят контроль, по одному шагу (шагов с целями: {len(steps)})")
@@ -203,10 +210,14 @@ def main():
 
     print("ось 7 — законный близнец оси 6: известная цепочка судит по существу")
     got = gate.run_world([("synth", "pm.test('y', () => pm.expect(1).to.eql(1));"
-                                    "pm.test('z', () => pm.expect(1).to.eql(2));")],
+                                    "pm.test('z', () => pm.expect(1).to.eql(2));"
+                                    "pm.test('property', () => pm.expect({value: true}).to.have.property('value', false));"
+                                    "pm.test('length', () => pm.expect([1, 2]).to.have.lengthOf(1));")],
                          {"synth": (200, "{}")})
     check("верное утверждение проходит", got[("synth", "y")]["passed"], str(got[("synth", "y")]))
     check("неверное утверждение падает", not got[("synth", "z")]["passed"], str(got[("synth", "z")]))
+    check("сравнивается значение свойства", not got[("synth", "property")]["passed"], str(got[("synth", "property")]))
+    check("сравнивается длина массива", not got[("synth", "length")]["passed"], str(got[("synth", "length")]))
 
     print("ось 8 — ЗАГОЛОВКИ ответа моделируются, и модель не снисходительнее продукта")
     # Заголовок — часть ответа, и утверждения набора о подсказке аутентификации

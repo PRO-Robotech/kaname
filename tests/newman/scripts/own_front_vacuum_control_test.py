@@ -118,6 +118,7 @@ OP_ABSENT = "iopdeadbeefdeadbeef00"
 
 ENV_SEED = {
     "existingAccountId": ACCOUNT_A,
+    "accountAId": ACCOUNT_A,
     "accountBId": ACCOUNT_B,
     "userAAAId": USER_A,
     "svaAId": SVA_A,
@@ -208,6 +209,10 @@ W_HIDING = {
     "internal-path-on-internal-front": ONE_REFUSAL,
     "own-public-front-serves-rest": (200, _j({"id": ACCOUNT_A, "name": "acct-a",
                                               "createdAt": "2026-01-01T00:00:00Z"})),
+    "own-public-front-batch-check-account-owner": (200, _j({"responses": [{"allowed": True}]})),
+    "own-public-front-expand-account-viewers": (200, _j({
+        "resource": {"type": "account", "id": ACCOUNT_A},
+        "relation": "viewer", "tree": {"leaves": [f"user:{USER_A}"]}})),
     "malformed-credential": CRED_REFUSAL,
     "expired-shaped-credential": CRED_REFUSAL,
     "bare-and-bridged-principal-headers": (200, _j({"subject": f"service_account:{SVA_A}",
@@ -373,7 +378,8 @@ function includes(hay, needle) {
   if (Array.isArray(hay)) return hay.some(v => deepEqual(v, needle));
   throw new Error('shim: include over ' + typeOf(hay));
 }
-const CHAIN = new Set(['to', 'be', 'and', 'have', 'that', 'with', 'is', 'which']);
+// eql уже сравнивает содержимое, поэтому deep перед eql не меняет проверку.
+const CHAIN = new Set(['to', 'be', 'and', 'have', 'that', 'with', 'is', 'which', 'deep']);
 function expectOf(actual, msg) {
   const st = { neg: false };
   function verdict(ok, what) {
@@ -385,14 +391,22 @@ function expectOf(actual, msg) {
         ' | actual=' + JSON.stringify(actual) + (msg === undefined ? '' : ' | ' + String(msg)));
     }
   }
+  const include = (x) => (verdict(includes(actual, x), 'include ' + JSON.stringify(x)), proxy);
   const api = {
     eql: (e) => (verdict(deepEqual(actual, e), 'eql ' + JSON.stringify(e)), proxy),
     equal: (e) => (verdict(deepEqual(actual, e), 'equal ' + JSON.stringify(e)), proxy),
     a: (t) => (verdict(typeOf(actual) === t, 'a(' + t + ')'), proxy),
     an: (t) => (verdict(typeOf(actual) === t, 'an(' + t + ')'), proxy),
-    include: (x) => (verdict(includes(actual, x), 'include ' + JSON.stringify(x)), proxy),
-    property: (p) => (verdict(actual !== null && actual !== undefined &&
-      Object.prototype.hasOwnProperty.call(actual, p), 'property ' + p), proxy),
+    include,
+    includes: include,
+    lengthOf: (n) => (verdict((typeof actual === 'string' || Array.isArray(actual)) &&
+      actual.length === n, 'lengthOf ' + n), proxy),
+    property: (p, ...expected) => {
+      const present = actual !== null && actual !== undefined && Object.prototype.hasOwnProperty.call(actual, p);
+      verdict(present && (expected.length === 0 || deepEqual(actual[p], expected[0])),
+        'property ' + p + (expected.length ? ' = ' + JSON.stringify(expected[0]) : ''));
+      return proxy;
+    },
     oneOf: (arr) => (verdict(arr.some(v => deepEqual(actual, v)), 'oneOf ' + JSON.stringify(arr)), proxy),
     match: (re) => (verdict(re.test(String(actual)), 'match ' + re), proxy),
   };
