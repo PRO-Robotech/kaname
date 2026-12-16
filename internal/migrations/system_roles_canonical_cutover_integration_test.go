@@ -20,12 +20,15 @@ import (
 	"github.com/PRO-Robotech/corelib/pagetoken"
 	"github.com/PRO-Robotech/corelib/pgtest"
 	"github.com/PRO-Robotech/corelib/subscription"
+	internaliamapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/internal_iam"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/subscriptionjournal"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 const (
@@ -92,8 +95,23 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, journalHead, cursor.Settled)
 
+		changePool, err := pgxpool.New(ctx, dsn)
+		require.NoError(t, err)
+		t.Cleanup(changePool.Close)
+		changeRepo := kanamepg.NewSubjectChangeRepo(changePool, nil)
+		changeReader := internaliamapp.NewHandler(nil, nil).
+			WithSubjectChange(service.NewSubjectChangeService(changeRepo))
+		beforeChanges, err := changeReader.PollSubjectChanges(ctx, &iamv1.PollSubjectChangesRequest{})
+		require.NoError(t, err, "SRCI-07: cursor before cutover")
+
 		_, err = provider.UpTo(ctx, systemRoleCutoverVersion)
 		require.NoError(t, err)
+		afterChanges, err := changeReader.PollSubjectChanges(ctx, &iamv1.PollSubjectChangesRequest{
+			SinceId: beforeChanges.GetHeadId(),
+		})
+		require.NoError(t, err, "SRCI-07: resume after cutover")
+		require.Empty(t, afterChanges.GetChanges(), "SRCI-07: role ID cutover must not publish subject changes")
+		require.Equal(t, beforeChanges.GetHeadId(), afterChanges.GetHeadId(), "SRCI-07: subject cursor stays at the same position")
 		require.Equal(t, rolesBefore, roleImages())
 		require.Equal(t, queuesBefore, queues())
 		require.Equal(t, historyBefore, journalHistory(), "срез журнала до перехода должен остаться неизменным")
