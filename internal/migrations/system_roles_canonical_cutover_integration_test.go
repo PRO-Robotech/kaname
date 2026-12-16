@@ -197,16 +197,25 @@ func requireSystemRoleCutoverRefusal(t *testing.T, err error, message string) {
 
 func snapshotSystemRoleCutover(t *testing.T, db *sql.DB) []string {
 	t.Helper()
-	rows := queryStrings(t, db, `
-        SELECT 'role:' || to_jsonb(r)::text FROM kaname.roles r
-        UNION ALL SELECT 'binding:' || to_jsonb(b)::text FROM kaname.access_bindings b
-        UNION ALL SELECT 'journal:' || to_jsonb(j)::text FROM kaname.resource_journal j
-        UNION ALL SELECT 'epoch:' || to_jsonb(e)::text FROM kaname.authority_policy_epoch e
-        UNION ALL SELECT 'fga:' || to_jsonb(o)::text FROM kaname.fga_outbox o
-        UNION ALL SELECT 'subject:' || to_jsonb(o)::text FROM kaname.subject_change_outbox o
-        UNION ALL SELECT 'audit:' || to_jsonb(o)::text FROM kaname.audit_outbox o`)
-	require.NotEmpty(t, rows, "system role cutover fixture has no state")
-	return rows
+	// Record each relation even when it has no rows. ONLY scans each table's
+	// own storage, so catalogued partitions and inherited tables count once.
+	queries := queryStrings(t, db, `
+		WITH relations AS (
+			SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) AS qualified_name,
+			       c.relkind, c.relispopulated
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'kaname' AND c.relkind IN ('r', 'p', 'm')
+		)
+		SELECT pg_catalog.format('SELECT pg_catalog.jsonb_build_array(%L::text)::text', qualified_name)
+		       || CASE WHEN relkind = 'p' OR (relkind = 'm' AND NOT relispopulated) THEN ''
+		               ELSE pg_catalog.format(
+		                   ' UNION ALL SELECT pg_catalog.jsonb_build_array(%L::text, (r.*)::text)::text FROM %s%s AS r',
+		                   qualified_name, CASE WHEN relkind = 'r' THEN 'ONLY ' ELSE '' END, qualified_name)
+		          END
+		FROM relations`)
+	require.NotEmpty(t, queries, "system role cutover fixture has no relations")
+	return queryStrings(t, db, strings.Join(queries, "\nUNION ALL\n"))
 }
 
 func systemRoleCutoverPredecessorDB(t *testing.T) (*sql.DB, *goose.Provider, string) {
