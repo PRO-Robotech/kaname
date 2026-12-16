@@ -185,6 +185,12 @@ func newSRCIPredecessorWorld(t *testing.T, subj srciSubject) *srciWorld {
 	if testing.Short() {
 		t.Skip("нужен Postgres: пропуск в -short")
 	}
+	dsn, _ := openSRCIPredecessorDB(t, subj.preceding())
+	return wireSRCIWorld(t, dsn, subj)
+}
+
+func openSRCIPredecessorDB(t *testing.T, version int64) (string, *sql.DB) {
+	t.Helper()
 	dsn := pgtest.NewEmptyDB(t)
 	db, err := sql.Open("pgx", dsn)
 	require.NoError(t, err)
@@ -192,9 +198,41 @@ func newSRCIPredecessorWorld(t *testing.T, subj srciSubject) *srciWorld {
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.FS,
 		goose.WithTableName("public.goose_db_version"), goose.WithDisableGlobalRegistry(true))
 	require.NoError(t, err)
-	_, err = provider.UpTo(t.Context(), subj.preceding())
-	require.NoError(t, err, "НЕ-ВЫПОЛНИЛОСЬ(фикстура): накат до %d", subj.preceding())
-	return wireSRCIWorld(t, dsn, subj)
+	_, err = provider.UpTo(t.Context(), version)
+	require.NoError(t, err, "НЕ-ВЫПОЛНИЛОСЬ(фикстура): накат до %d", version)
+	applied, err := provider.GetDBVersion(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, version, applied, "НЕ-ВЫПОЛНИЛОСЬ(фикстура): версия предшественника")
+	return dsn, db
+}
+
+func readSRCIPredecessorRules(t *testing.T, subj srciSubject) map[string]domain.Rules {
+	t.Helper()
+	_, db := openSRCIPredecessorDB(t, subj.preceding())
+	rows, err := db.QueryContext(t.Context(), `
+		SELECT name, rules
+		FROM kaname.roles
+		WHERE name IN ($1, $2) AND is_system AND live AND cluster_id = $3`,
+		domain.SystemAdminRoleName, domain.SystemViewerRoleName, domain.ClusterSingletonID)
+	require.NoError(t, err, "SRCI-03: read authored rules from the pristine predecessor")
+	defer func() { _ = rows.Close() }()
+
+	byName := make(map[string]domain.Rules, 2)
+	for rows.Next() {
+		var name string
+		var raw []byte
+		require.NoError(t, rows.Scan(&name, &raw))
+		require.NotContains(t, byName, name, "SRCI-03: duplicate predecessor role")
+		rules, err := domain.DecodeRules(raw)
+		require.NoErrorf(t, err, "SRCI-03: decode predecessor rules for %s", name)
+		require.NotEmptyf(t, rules, "SRCI-03: empty predecessor rules for %s", name)
+		byName[name] = rules
+	}
+	require.NoError(t, rows.Err())
+	require.Contains(t, byName, domain.SystemAdminRoleName)
+	require.Contains(t, byName, domain.SystemViewerRoleName)
+	t.Logf("SRCI-03: read authored rules for both roles from pristine migration version %d", subj.preceding())
+	return byName
 }
 
 func wireSRCIWorld(t *testing.T, dsn string, subj srciSubject) *srciWorld {

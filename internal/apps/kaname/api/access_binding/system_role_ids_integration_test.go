@@ -90,36 +90,50 @@ func TestSystemRoleIDs_SRCI02_ConstantsAreCanonical(t *testing.T) {
 
 // SRCI-03 — роль читается по НОВОМУ id: Get и GetRoleCompiled.
 func TestSystemRoleIDs_SRCI03_RoleIsReadByTheNewID(t *testing.T) {
-	w := newSRCIWorld(t)
+	if testing.Short() {
+		t.Skip("нужен Postgres: пропуск в -short")
+	}
+	subj := srciReadSubject(t)
+	authored := readSRCIPredecessorRules(t, subj)
+	w := wireSRCIWorld(t, setupTestDB(t), subj)
 
 	for _, c := range []struct{ id, name string }{
 		{domain.SystemAdminRoleID, domain.SystemAdminRoleName},
 		{domain.SystemViewerRoleID, domain.SystemViewerRoleName},
 	} {
-		r, err := w.roles.Get(asUser(w.ctx, w.k), &iamv1.GetRoleRequest{RoleId: c.id})
-		require.NoErrorf(t, err, "SRCI-03: Get %s", c.name)
-		assert.Equal(t, c.id, r.GetId(), "SRCI-03: id")
-		assert.Equal(t, c.name, r.GetName(), "SRCI-03: name")
-		assert.True(t, r.GetIsSystem(), "SRCI-03: isSystem")
+		t.Run(c.name, func(t *testing.T) {
+			expectedRules := authored[c.name]
+			t.Run("GetRules", func(t *testing.T) {
+				r, err := w.roles.Get(asUser(w.ctx, w.k), &iamv1.GetRoleRequest{RoleId: c.id})
+				require.NoError(t, err)
+				assert.Equal(t, c.id, r.GetId(), "SRCI-03: id")
+				assert.Equal(t, c.name, r.GetName(), "SRCI-03: name")
+				assert.True(t, r.GetIsSystem(), "SRCI-03: isSystem")
 
-		compiled, err := w.iiam.GetRoleCompiled(w.ctx, &iamv1.GetRoleCompiledRequest{RoleId: c.id})
-		require.NoErrorf(t, err, "SRCI-03: GetRoleCompiled %s", c.name)
-		assert.Equal(t, c.id, compiled.GetRoleId(), "SRCI-03: GetRoleCompiled.roleId")
+				// The generated Go JSON tags use the stored rule field names.
+				rawRules, err := json.Marshal(r.GetRules())
+				require.NoError(t, err, "SRCI-03: encode Get.rules")
+				actualRules, err := domain.DecodeRules(rawRules)
+				require.NoError(t, err, "SRCI-03: decode Get.rules for comparison")
+				assert.ElementsMatch(t, expectedRules, actualRules,
+					"SRCI-03: Get.rules differs from the predecessor's authored rules")
+			})
+			t.Run("GetRoleCompiled", func(t *testing.T) {
+				compiled, err := w.iiam.GetRoleCompiled(w.ctx, &iamv1.GetRoleCompiledRequest{RoleId: c.id})
+				require.NoError(t, err)
+				assert.Equal(t, c.id, compiled.GetRoleId(), "SRCI-03: GetRoleCompiled.roleId")
 
-		// Derive the F5 projection from the public response independently of the stored permissions.
-		rawRules, err := json.Marshal(r.GetRules())
-		require.NoErrorf(t, err, "SRCI-03: rules JSON for %s", c.name)
-		rules, err := domain.DecodeRules(rawRules)
-		require.NoErrorf(t, err, "SRCI-03: decode rules for %s", c.name)
-		projected, err := domain.CompileRules(rules)
-		require.NoErrorf(t, err, "SRCI-03: compile public rules for %s", c.name)
-		require.NotEmptyf(t, projected, "SRCI-03: empty expected projection for %s", c.name)
-		expected := make([]string, len(projected))
-		for index, permission := range projected {
-			expected[index] = string(permission)
-		}
-		assert.ElementsMatchf(t, expected, compiled.GetPermissions(),
-			"SRCI-03: F5 projection differs from public rules for %s", c.name)
+				projected, err := domain.CompileRules(expectedRules)
+				require.NoError(t, err, "SRCI-03: compile the predecessor's authored rules")
+				require.NotEmpty(t, projected, "SRCI-03: empty expected F5 projection")
+				expected := make([]string, len(projected))
+				for index, permission := range projected {
+					expected[index] = string(permission)
+				}
+				assert.ElementsMatch(t, expected, compiled.GetPermissions(),
+					"SRCI-03: F5 projection differs from the predecessor's authored rules")
+			})
+		})
 	}
 	// Читается ли роль по ИМЕННО новому id, а не по прежнему, — предмет.
 	w.subj.requireSubject(t, "SRCI-03")
