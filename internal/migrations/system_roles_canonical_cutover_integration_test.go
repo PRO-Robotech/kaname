@@ -4,21 +4,28 @@
 package migrations_test
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
+	subscriptionv1 "github.com/PRO-Robotech/corelib/api/corelib/subscription"
 	"github.com/PRO-Robotech/corelib/ids"
+	"github.com/PRO-Robotech/corelib/listnarrow/narrowtest"
+	"github.com/PRO-Robotech/corelib/pagetoken"
 	"github.com/PRO-Robotech/corelib/pgtest"
+	"github.com/PRO-Robotech/corelib/subscription"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/subscriptionjournal"
 )
 
 const (
@@ -68,17 +75,49 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 				UNION ALL SELECT 'audit:' || to_jsonb(o)::text FROM kaname.audit_outbox o`)
 		}
 		rolesBefore, queuesBefore := roleImages(), queues()
+		gate, err := subscriptionjournal.ProjectGate()
+		require.NoError(t, err)
+		// The isolated fixture tests cursor replay and owner mapping. Subscriber
+		// authorization is outside SRCI-12 and remains a separate contract.
+		journal, err := subscription.NewServer(subscription.Config{
+			Journal: subscriptionjournal.Journal(), DSN: dsn, ProjectGate: gate,
+			Narrower:   narrowtest.Allowing(oldIDs[0], oldIDs[1], domain.SystemAdminRoleID, domain.SystemViewerRoleID),
+			MaxStreams: 1, StreamBudget: 10 * time.Second, IdlePoll: 50 * time.Millisecond,
+		})
+		require.NoError(t, err)
+		before, _ := readSystemRoleCutoverJournal(t, journal, &subscriptionv1.SubscriptionRequest{
+			Start: &subscriptionv1.SubscriptionRequest_Anchor{Anchor: subscriptionv1.SubscriptionAnchor_CURRENT_END},
+		}, 0)
+		cursor, ok := pagetoken.DecodeSubscriptionPosition(before.GetPosition())
+		require.True(t, ok)
+		require.Equal(t, journalHead, cursor.Settled)
 
-		_, err := provider.UpTo(ctx, systemRoleCutoverVersion)
+		_, err = provider.UpTo(ctx, systemRoleCutoverVersion)
 		require.NoError(t, err)
 		require.Equal(t, rolesBefore, roleImages())
 		require.Equal(t, queuesBefore, queues())
 		require.Equal(t, historyBefore, journalHistory(), "срез журнала до перехода должен остаться неизменным")
 		var actualEvents string
+		var journalAfter int64
 		require.NoError(t, db.QueryRowContext(ctx, `
-			SELECT string_agg(resource_kind || ':' || resource_id || ':' || event_type, ',' ORDER BY sequence_no)
-			FROM kaname.resource_journal WHERE sequence_no > $1`, journalHead).Scan(&actualEvents))
+			SELECT string_agg(resource_kind || ':' || resource_id || ':' || event_type, ',' ORDER BY sequence_no), max(sequence_no)
+			FROM kaname.resource_journal WHERE sequence_no > $1`, journalHead).Scan(&actualEvents, &journalAfter))
 		require.Equal(t, expectedEvents, strings.Split(actualEvents, ","))
+		resumed, events := readSystemRoleCutoverJournal(t, journal, &subscriptionv1.SubscriptionRequest{
+			Start: &subscriptionv1.SubscriptionRequest_Position{Position: before.GetPosition()},
+		}, len(expectedEvents))
+		require.Equal(t, before.GetPosition(), resumed.GetPosition())
+		lastPosition := journalHead
+		delivered := make([]string, 0, len(events))
+		for _, event := range events {
+			position, ok := pagetoken.DecodeSubscriptionPosition(event.GetPosition())
+			require.True(t, ok)
+			require.Greater(t, position.Settled, lastPosition)
+			lastPosition = position.Settled
+			delivered = append(delivered, event.GetKind()+":"+event.GetResourceId()+":"+event.GetChange().String())
+		}
+		require.Equal(t, expectedEvents, delivered)
+		require.Equal(t, journalAfter, lastPosition)
 		require.Empty(t, queryStrings(t, db, `SELECT id FROM kaname.roles WHERE id IN ($1, $2)
 			UNION ALL SELECT id FROM kaname.access_bindings WHERE role_id IN ($1, $2)`, oldIDs[0], oldIDs[1]))
 		require.ElementsMatch(t, []string{
@@ -150,4 +189,41 @@ func openFullSystemRoleCutover(t *testing.T, dsn string) {
 	require.NoError(t, repo.StageFullAuthorityBundle(ctx, bundle))
 	require.NoError(t, repo.ActivateFullAuthorityBundle(ctx, bundle))
 	require.NoError(t, repo.ValidateFullAuthorityBundle(ctx, bundle))
+}
+
+// cutoverSubscriptionStream captures messages from the real read/mapping path.
+type cutoverSubscriptionStream struct {
+	subscriptionv1.InternalSubscriptionService_SubscribeServer
+	ctx      context.Context
+	cancel   context.CancelFunc
+	limit    int
+	messages []*subscriptionv1.SubscriptionMessage
+}
+
+func (s *cutoverSubscriptionStream) Context() context.Context { return s.ctx }
+
+func (s *cutoverSubscriptionStream) Send(message *subscriptionv1.SubscriptionMessage) error {
+	s.messages = append(s.messages, message)
+	if len(s.messages) == s.limit {
+		s.cancel()
+	}
+	return nil
+}
+
+func readSystemRoleCutoverJournal(t *testing.T, journal *subscription.Server, request *subscriptionv1.SubscriptionRequest, count int) (*subscriptionv1.SubscriptionOpened, []*subscriptionv1.SubscriptionEvent) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(narrowtest.Caller(), 10*time.Second)
+	defer cancel()
+	stream := &cutoverSubscriptionStream{ctx: ctx, cancel: cancel, limit: 1 + count}
+	require.NoError(t, journal.Subscribe(request, stream))
+	require.Len(t, stream.messages, stream.limit)
+	opened := stream.messages[0].GetOpened()
+	require.NotNil(t, opened)
+	events := make([]*subscriptionv1.SubscriptionEvent, 0, count)
+	for _, message := range stream.messages[1:] {
+		event := message.GetEvent()
+		require.NotNil(t, event)
+		events = append(events, event)
+	}
+	return opened, events
 }
