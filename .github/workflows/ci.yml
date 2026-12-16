@@ -649,6 +649,9 @@ jobs:
       - name: контроли публикации диагностики standalone
         id: race_diagnostic_controls
         run: python3 .github/scripts/standalone-diagnostics_test.py
+      - name: образ PostgreSQL для контейнерных проб
+        run: bash .github/scripts/preload-test-images.sh postgres:16-alpine
+
       - name: полный самостоятельный прогон
         timeout-minutes: 330
         env:
@@ -874,6 +877,9 @@ jobs:
           pathlib.Path("ci-test-evidence/integration/context.json").write_text(
               json.dumps(data, indent=2, sort_keys=True) + "\n")
           PYMETA
+
+      - name: образ PostgreSQL для контейнерных проб
+        run: bash .github/scripts/preload-test-images.sh postgres:16-alpine
 
       - name: контейнерные пробы
         env:

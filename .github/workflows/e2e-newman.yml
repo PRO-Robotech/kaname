@@ -327,6 +327,9 @@ jobs:
       # ПРОГОНЩИК ВЫНОСИТ ВЕРДИКТ, значит его способность УПАСТЬ доказывается ДО
       # того, как вердикту поверят. Инъекция идёт по каждой оси в обе стороны,
       # включая законных близнецов и третий исход.
+      - name: образ Ubuntu для пробы APT-кэша
+        run: bash .github/scripts/preload-test-images.sh "$KANAME_RUNNER_IMAGE"
+
       - name: APT-кэш — подписи, полнота и установка без сети
         run: python3 .github/scripts/stand-runner-apt-cache-test.py --image "$KANAME_RUNNER_IMAGE"
 
@@ -651,6 +654,9 @@ jobs:
       - name: различение исходов подъёма способно упасть (самопроба инъекцией)
         timeout-minutes: 5
         run: .github/scripts/stand-own.sh --self-test
+
+      - name: образ PostgreSQL для контейнерных проб
+        run: bash .github/scripts/preload-test-images.sh postgres:16-alpine
 
       - name: подъём стенда (своя база + свой УЦ, без платформы)
         timeout-minutes: 15
@@ -1143,6 +1149,9 @@ jobs:
       - name: различение исходов подъёма способно упасть (самопроба инъекцией)
         timeout-minutes: 5
         run: .github/scripts/stand-own.sh --self-test
+
+      - name: образ PostgreSQL для контейнерных проб
+        run: bash .github/scripts/preload-test-images.sh postgres:16-alpine
 
       - name: подъём стенда (своя база + свой УЦ, без платформы)
         timeout-minutes: 15
