@@ -243,6 +243,7 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	f.secrets = append(f.secrets, w.ic1.secret, w.session.bearer.CookieValue())
 	if options.srci04SeedRecipient {
 		require.True(t, options.restoreOperator && f.protectedAuthority != nil, "SRCI-04 restored fixture required")
+		t.Log("SRCI04_PUBLIC_PROGRESS base-given")
 		// Complete the second person's Given before the initial authority enrollment.
 		f.srci04RecipientID = seedSRCI04Recipient(t, f)
 	}

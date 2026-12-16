@@ -59,6 +59,7 @@ func TestSRCI04NativePublicRoleCases(t *testing.T) {
 		requireSRCI04Recipient(t, f, recipient)
 		require.True(t, f.operator.UserID() == string(f.given.user) && f.operator.UserID() != recipient &&
 			f.wire.PublicURL == srci04PublicOrigin, "verified restored FULL operator and separate fixture recipient required")
+		t.Log("SRCI04_PUBLIC_PROGRESS recipient-ready")
 		runSRCI04NewmanPublicRoleCases(t, f, map[string]any{
 			"jwtRIDOperator":         f.operator.Bearer(),
 			"systemAdminRolePrevId":  admin,
@@ -176,17 +177,22 @@ func runSRCI04NewmanPublicRoleCases(t *testing.T, f *installationNativeWorld, va
 		require.True(t, err == nil && len(payload) <= 1<<20, "bounded private SRCI-04 input required")
 		prepared[i] = preparedOwnedNewmanRun{input: phaseInput, tree: tree, payload: payload, bearers: bearers}
 	}
+	t.Log("SRCI04_PUBLIC_PROGRESS tools-verified")
 
 	for i, profile := range srci04PublicNewmanProfiles {
 		receipt := runPreparedOwnedNewman(t, f, profile.label, prepared[i], nil, nil, true)
 		switch profile.label {
+		case srci04RefusalLabel:
+			t.Log("SRCI04_PUBLIC_PROGRESS refusal-receipt")
 		case srci04ReadsLabel:
 			require.True(t, receipt.Counts.DeclaredRequests == 2 && receipt.Counts.Requests == 2 &&
 				receipt.Counts.Assertions == 8, "SRCI-04 historical reads evidence incomplete")
+			t.Log("SRCI04_PUBLIC_PROGRESS reads-receipt")
 		case srci08ControlsLabel:
 			requests := receipt.Counts.Requests
 			require.True(t, receipt.Counts.DeclaredRequests == 7 && requests >= 7 && requests <= 107 &&
 				receipt.Counts.Assertions == 18+requests-7, "SRCI-08 public controls evidence incomplete")
+			t.Log("SRCI04_PUBLIC_PROGRESS controls-receipt")
 		}
 	}
 }

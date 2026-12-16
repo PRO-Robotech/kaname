@@ -30,6 +30,10 @@ SRCI04_INITIALIZER_IDENTITY = f"{SRCI04_INITIALIZER_TEST}/{SRCI04_INITIALIZER_CH
 SRCI04_PUBLIC_SUITE = "srci04-signed-public"
 SRCI04_PUBLIC_TEST = "TestSRCI04NativePublicRoleCases"
 SRCI04_PUBLIC_IDENTITY = f"{SRCI04_PUBLIC_TEST}/{SRCI04_INITIALIZER_CHILD}"
+SRCI04_PUBLIC_PROGRESS_PHASES = (
+    "base-given", "full-restored", "recipient-ready", "tools-verified",
+    "refusal-ack", "refusal-receipt", "reads-ack", "reads-receipt", "controls-ack", "controls-receipt",
+)
 SRCI04_REFUSAL_CASE = "IAM-ROL-GET-SRCI04-OLD-ID-REFUSED"
 SRCI08_CONTROLS_CASE = "IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID"
 SRCI04_PUBLIC_COLLECTIONS = {
@@ -724,6 +728,12 @@ ASSERTION_FILES = (
     "cmd/kaname/installation_newman_delegated_evidence_test.go",
     "cmd/kaname/installation_newman_delegated_observation_test.go",
     "cmd/kaname/installation_native_fixture_test.go",
+    "cmd/kaname/installation_srci04_native_fixture_test.go",
+    "cmd/kaname/installation_srci04_newman_public_roles_test.go",
+    "cmd/kaname/installation_srci04_operations_witness_test.go",
+    "cmd/kaname/installation_srci04_recipient_test.go",
+    "cmd/kaname/ceremony_world_integration_test.go",
+    "cmd/kaname/installation_native_protected_base_test.go",
     "cmd/kaname/installation_native_concurrency_test.go",
     "cmd/kaname/installation_repeat_draft_test.go",
     "cmd/kaname/installation_newman_repeat_test.go",
@@ -1228,6 +1238,11 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     rid08_progress = {}
     rid08_phase_marker = re.compile(
         r"[ \t]*installation_snapshot_native_test\.go:([1-9][0-9]{0,5}): RID08_PHASE ([a-z-]+)\n")
+    watch_srci04_public = root_test == SRCI04_PUBLIC_TEST
+    srci04_progress = 0
+    srci04_phase_marker = re.compile(
+        r"[ \t]*(installation_(?:srci04_(?:native_fixture|newman_public_roles)|native_fixture|newman_bridge)_test\.go)"
+        r":([1-9][0-9]{0,5}): SRCI04_PUBLIC_PROGRESS ([a-z-]+)\n")
     watch_rid11 = root_test == CASES["registry-installation-rid11"][0]
     watch_rid09 = root_test == CASES["registry-installation-rid09"][0]
     watch_rid12 = root_test == CASES["registry-installation-rid12"][0]
@@ -1622,6 +1637,15 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                             rid08_progress[name] = count + 1
                         else:
                             rid08_progress[name] = -1
+                    if (watch_srci04_public and name == SRCI04_PUBLIC_IDENTITY and isinstance(output, str)
+                            and "SRCI04_PUBLIC_PROGRESS" in output):
+                        marker = srci04_phase_marker.fullmatch(output)
+                        if (marker is not None and 0 <= srci04_progress < len(SRCI04_PUBLIC_PROGRESS_PHASES)
+                                and int(marker[2]) <= bounds.get("cmd/kaname/" + marker[1], 0)
+                                and marker[3] == SRCI04_PUBLIC_PROGRESS_PHASES[srci04_progress]):
+                            srci04_progress += 1
+                        else:
+                            srci04_progress = -1
                     if watch_rid11 and isinstance(output, str) and "RID11_PHASE" in output:
                         phase = rid11_phase_marker.fullmatch(output)
                         count = rid11_progress.get(name, 0)
@@ -1673,6 +1697,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         else:
             site = sites.get(first, {"status": "not-observed"})
         result["firstFailureSite"] = {"test": first, **site}
+        if result["status"] == "complete" and watch_srci04_public and srci04_progress > 0:
+            result["lastCompletedSRCI04PublicPhase"] = SRCI04_PUBLIC_PROGRESS_PHASES[srci04_progress - 1]
         if result["status"] == "complete" and rid08_progress.get(first, 0) > 0:
             result["lastCompletedRID08Phase"] = rid08_phases[rid08_progress[first] - 1]
         if (result["status"] == "complete" and rid11_progress.get(first, 0) > 0
@@ -2239,7 +2265,8 @@ def judge_srci04_parent(path):
     need(type(streams["SecretChecks"]) is int and streams["SecretChecks"] > 0
          and streams["Errors"] in (None, []))
     _, terminal = read_srci04_private(path.parent / "terminal.json", 16384)
-    need(set(terminal) == {"pid", "exited", "exitCode"} and terminal["exited"] is True)
+    need(set(terminal) == {"pid", "exited", "exitCode", "signaled", "signal"})
+    need(terminal["exited"] is True and terminal["signaled"] is False and terminal["signal"] == "signal -1")
     need(type(terminal["pid"]) is int and terminal["pid"] > 0)
     need(type(terminal["exitCode"]) is int and terminal["exitCode"] == 0)
     return hashlib.sha256(raw).hexdigest()
@@ -2567,7 +2594,7 @@ def main():
                     summary["testDiagnostics"] = test_diagnostics(
                         private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
         summary["testExitCode"] = rc if type(rc) is int and -255 <= rc <= 255 else None
-        if rc != 0 and not (initializer_suite or public_suite):
+        if rc != 0 and not initializer_suite:
             summary["testDiagnostics"] = test_diagnostics(
                 private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
         need(rc == 0)
@@ -2575,7 +2602,7 @@ def main():
         try:
             summary["test"] = judge_test(private / "test.jsonl", root_test, predicates, nested_selection=nested_selection)
         except (Rejected, ValueError, OSError, TypeError, RecursionError):
-            if not (initializer_suite or public_suite):
+            if not initializer_suite:
                 summary["testDiagnostics"] = test_diagnostics(
                     private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
             raise

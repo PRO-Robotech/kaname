@@ -49,6 +49,9 @@ func newSRCI04RestoredFullFixture(t *testing.T, seedRecipient bool) *installatio
 	requireSRCI04RestorationRole(t, f.given)
 	require.Equal(t, userID, f.operator.UserID())
 	require.Equal(t, before, restoredGrant(), "FULL preserves the restored grant")
+	if seedRecipient {
+		t.Log("SRCI04_PUBLIC_PROGRESS full-restored")
+	}
 	return f
 }
 

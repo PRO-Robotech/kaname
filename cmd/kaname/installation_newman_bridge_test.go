@@ -552,6 +552,16 @@ func runPreparedOwnedNewman(t *testing.T, f *installationNativeWorld, label stri
 		require.NoError(t, ridNewmanBudgetCheck(budget))
 	}
 	ridNewmanParentObserveNodeStage(t, c, in, true)
+	if srci04Public {
+		switch label {
+		case srci04RefusalLabel:
+			t.Log("SRCI04_PUBLIC_PROGRESS refusal-ack")
+		case srci04ReadsLabel:
+			t.Log("SRCI04_PUBLIC_PROGRESS reads-ack")
+		case srci08ControlsLabel:
+			t.Log("SRCI04_PUBLIC_PROGRESS controls-ack")
+		}
+	}
 	if probe == "group-kill" {
 		require.NoError(t, c.kill())
 		absenceCtx, absenceCancel := context.WithTimeout(ctx, 10*time.Second)
