@@ -1,17 +1,16 @@
+<!-- Сгенерировано scripts/validate-cases.py --write из cases/*.py и CASES-INDEX-NOTES.md. -->
+
 # kaname — CASES-INDEX
 
 Каталог кейсов newman-набора iam. Источник истины — модули `cases/*.py`;
 коллекции в `collections/` **генерируются** `scripts/gen.py`. Этот файл —
-производный каталог, и сверяет его с деревом `scripts/validate-cases.py`
-(общее тело — `tests/newman/kacholib/casesindex.py`).
+производный каталог. Его порождает и сверяет с деревом `scripts/validate-cases.py`
+(обход источника использует тот же загрузчик, что и генерация коллекций).
 
-**Что держит сверщик.** Итог и число по КАЖДОМУ модулю совпадают с деревом;
-ни один заголовок не называет модуль, которого нет; каждый идентификатор
-каталогизирован — литерально здесь, либо суффикс-паттерном `*-<СУФФИКС>`,
-либо тегом `# index: <ref>` рядом со строкой `id=` в модуле кейсов.
-Уникальность идентификаторов держит хребет генератора
-(`kacholib/gen_shared.py`, `_scan_suite`) — она проверяется и на каждой
-генерации, а не только здесь.
+**Что держит сверщик.** Каталог содержит каждый ID из модулей генератора.
+Итог, число кейсов по модулям и список ID сверяются побайтно с результатом
+генерации. Повторные ID и пустой обход дают ошибку. Для исчезнувшего из PR ID
+нужна запись в `RETIRED-CASES.json` со ссылкой на Go-тест или снятый RPC.
 
 **Чего сверщик НЕ держит.** Он не судит СМЫСЛ записи: что против
 идентификатора написана правда, машинно не решается. Перечень ниже назван
@@ -24,8 +23,7 @@
 суффикс-паттерн сворачивает десятки кейсов в одну запись. У iam сегментом
 больше (`IAM-<РЕСУРС>-…`), и замер это подтверждает: отрезание первого
 сегмента даёт 729 различных суффиксов на 729 кейсов — то есть ноль
-свёртки. Паттерн остаётся доступен как escape (`*-<СУФФИКС>`, отрезаются два
-сегмента), но каталог на нём не строится.
+свёртки. Поэтому генератор каталога перечисляет каждый ID целиком.
 
 Всего кейсов: 1338
 
@@ -39,14 +37,13 @@
 | `cases/docker-lane-credential-kind.py` | 2 |
 | `cases/iam-access-binding-account-scope.py` | 9 |
 | `cases/iam-access-binding-include-revoked.py` | 2 |
-| `cases/iam-access-binding-revocation-reason.py` | 2 |
 | `cases/iam-access-binding-redesign.py` | 20 |
+| `cases/iam-access-binding-revocation-reason.py` | 2 |
 | `cases/iam-account-redesign.py` | 9 |
 | `cases/iam-account.py` | 58 |
 | `cases/iam-authz-grant-check-propagation.py` | 10 |
 | `cases/iam-flat-authz-vbc.py` | 2 |
 | `cases/iam-grant-delegation.py` | 20 |
-| `cases/iam-role-rights-stay-named.py` | 4 |
 | `cases/iam-group.py` | 33 |
 | `cases/iam-invite-grant-fga.py` | 4 |
 | `cases/iam-invite-resend.py` | 4 |
@@ -61,25 +58,26 @@
 | `cases/iam-rbac-subjects.py` | 14 |
 | `cases/iam-read-authz-vget.py` | 3 |
 | `cases/iam-role-redesign.py` | 10 |
+| `cases/iam-role-rights-stay-named.py` | 4 |
 | `cases/iam-role.py` | 47 |
-| `cases/iam-service-account.py` | 28 |
 | `cases/iam-service-account-creator.py` | 5 |
+| `cases/iam-service-account.py` | 28 |
 | `cases/iam-subject-privileges-read.py` | 6 |
 | `cases/iam-system-class-subjects.py` | 21 |
 | `cases/iam-system-grant-visibility.py` | 1 |
 | `cases/iam-token-facade-conformance.py` | 5 |
 | `cases/iam-user.py` | 47 |
 | `cases/iam-whoami.py` | 3 |
+| `cases/kaname-access-keys.py` | 57 |
+| `cases/kaname-address-verification.py` | 13 |
 | `cases/kaname-authorization-code.py` | 14 |
+| `cases/kaname-cluster-admins.py` | 17 |
+| `cases/kaname-email-change.py` | 4 |
 | `cases/kaname-login-lane.py` | 24 |
+| `cases/kaname-own-rest-front.py` | 22 |
 | `cases/kaname-recovery-lane.py` | 20 |
 | `cases/kaname-registration.py` | 2 |
-| `cases/kaname-address-verification.py` | 13 |
-| `cases/kaname-email-change.py` | 4 |
-| `cases/kaname-access-keys.py` | 57 |
-| `cases/kaname-cluster-admins.py` | 17 |
 | `cases/kaname-second-factor.py` | 23 |
-| `cases/kaname-own-rest-front.py` | 22 |
 | `cases/label-revoke-iam.py` | 2 |
 | `cases/rbac-subject-channel-equivalence.py` | 8 |
 | `cases/rbac-visibility-set.py` | 7 |
@@ -404,7 +402,7 @@
 - `AUTHZ-FAILCLOSED-LIST-NEVER-EMPTY-200`
 - `AUTHZ-FAILCLOSED-UNKNOWN-KEY-TWIN`
 
-## `cases/basic-access-token.py` — 2 кейса
+## `cases/basic-access-token.py` — 2 кейсов
 
 > Case-set basic-access-token — БАЗОВЫЙ ТОКЕН ДОСТУПА (задача kacho#1142).
 
@@ -642,7 +640,6 @@
 - `INVGRANT-TE3-ARMNAMES-ACCOUNT-PARITY`
 - `INVGRANT-TE4-PROJECT-ANCHOR-VIEWER-RC1`
 
-
 ## `cases/iam-invite-resend.py` — 4 кейсов
 
 > Повторная отправка письма приглашения — UserService.ResendInvite (приёмка ID-MAIL-1, §10 п. 9; MAIL-36, MAIL-37, MAIL-38, MAIL-25).
@@ -651,7 +648,6 @@
 - `IAM-USR-RESEND-SAME-OUTCOME`
 - `IAM-USR-RESEND-NEG-NOT-IN-ACCOUNT`
 - `IAM-USR-RESEND-NEG-MALFORMED-ID`
-
 
 ## `cases/iam-list-visibility.py` — 3 кейсов
 
@@ -694,8 +690,8 @@
 > Case-set: PermissionCatalogService.ListPermissionCatalog.
 
 - `CONF-G-01-catalog-happy`
-- `CONF-G-03-catalog-retired-successor`
 - `NEG-G-02-catalog-anonymous-unauthenticated`
+- `CONF-G-03-catalog-retired-successor`
 
 ## `cases/iam-project.py` — 36 кейсов
 
@@ -1124,15 +1120,15 @@
 - `IAM-RECOVERY-OK-UNDELIVERED-AGE-VISIBLE`
 - `IAM-RECOVERY-NEG-PACED-PER-RECIPIENT`
 - `IAM-RECOVERY-NEG-PACED-PER-SOURCE`
-- `IAM-RECOVERY-OK-SILENT-MAIL-NODE-SAME-ANSWER`
 - `IAM-RECOVERY-OK-WAYLESS-UNVERIFIED-GETS-CODE`
 - `IAM-RECOVERY-OK-WAYLESS-FIRST-PASSWORD-VERIFIES-ADDRESS`
 - `IAM-RECOVERY-NEG-BLOCKED-UNVERIFIED-WITH-PASSWORD-NO-CODE`
-- `IAM-RECOVERY-NEG-PENDING-WITHOUT-PASSWORD-NO-CODE`
 - `IAM-RECOVERY-OK-WAYLESS-COMPLETION-CREATES-THE-ROW`
+- `IAM-RECOVERY-NEG-PENDING-WITHOUT-PASSWORD-NO-CODE`
+- `IAM-RECOVERY-OK-SILENT-MAIL-NODE-SAME-ANSWER`
 - `IAM-RECOVERY-OK-UNVERIFIED-ADDRESS-CLAIMED`
 
-## `cases/kaname-registration.py` — 2 кейса
+## `cases/kaname-registration.py` — 2 кейсов
 
 > Регистрация нашей полосой (Ф4, kacho#1270): глагол `POST /iam/v1/auth/register`
 > собственного слушателя формы и сессия, которую он выдаёт. Адресуется
@@ -1178,6 +1174,14 @@
 > (сессии старше окна свежести) заводит ПЕРВЫЙ кейс модуля, исход судится в
 > конце — окно выжидает весь набор.
 
+
+> Сброс способов входа администратором облака (kaname#925): LMR-01, LMR-03…05
+> приёмки `cloud-administrator-resets-login-methods.md` ред. 5 и Ф12-30 приёмки
+> второго фактора — на собственном фронте службы; администратор облака — надзор
+> облака посева церемонии стенда чарта, распорядители и посторонний — свои люди
+> кейса с кодом по времени.
+
+- `IAM-ACCESSKEY-OK-KN747-15-16-GIVEN-SESSIONS`
 - `IAM-ACCESSKEY-OK-REGISTRATION-CHALLENGE-NAMES-THE-CONTRACT`
 - `IAM-ACCESSKEY-OK-REGISTER-LIST-ASSERT`
 - `IAM-ACCESSKEY-NEG-REGISTRATION-CHALLENGE-AXIS`
@@ -1220,7 +1224,6 @@
 - `IAM-ACCESSKEY-NEG-KN747-06-ENROLL-WITH-KEY-AT-LEVEL-ONE`
 - `IAM-ACCESSKEY-NEG-KN747-07-CONFIRM-FROM-LEVEL-ONE`
 - `IAM-ACCESSKEY-OK-KN747-08-CONFIRM-FROM-KEY-SESSION`
-- `IAM-ACCESSKEY-OK-KN747-15-16-GIVEN-SESSIONS`
 - `IAM-ACCESSKEY-NEG-KN747-15-STALE-LEVEL-TWO`
 - `IAM-ACCESSKEY-NEG-KN747-16-STALE-LEVEL-ONE`
 - `IAM-ACCESSKEY-OK-SUA-GIVEN-PASSWORD-AND-KEY`
@@ -1231,13 +1234,6 @@
 - `IAM-ACCESSKEY-NEG-SUA-21-NO-KEY-IS-REGISTERED`
 - `IAM-ACCESSKEY-BVA-SUA-70-SIXTH-PRESENTATION-REFUSED`
 - `IAM-ACCESSKEY-OK-SUA-CLEANUP-KEYS`
-
-> Сброс способов входа администратором облака (kaname#925): LMR-01, LMR-03…05
-> приёмки `cloud-administrator-resets-login-methods.md` ред. 5 и Ф12-30 приёмки
-> второго фактора — на собственном фронте службы; администратор облака — надзор
-> облака посева церемонии стенда чарта, распорядители и посторонний — свои люди
-> кейса с кодом по времени.
-
 - `IAM-ACCESSKEY-OK-LMR-01-ADMIN-RESET-REMOVES-EVERY-KEY`
 - `IAM-ACCESSKEY-NEG-LMR-04-NOTHING-TO-RESET`
 - `IAM-ACCESSKEY-OK-LMR-05-RECOVERY-AFTER-RESET`
@@ -1261,26 +1257,26 @@
 > подтверждённым адресом; служба стенда без этих путей (404) — «условие не
 > создано».
 
-- `IAM-ADDRVERIFY-OK-REGISTRATION-OPENS-THE-POSITION`
-- `IAM-ADDRVERIFY-OK-LETTER-ONLY-ON-REQUEST`
-- `IAM-ADDRVERIFY-OK-LOGOUT-FOR-BOTH`
-- `IAM-ADDRVERIFY-NEG-PASSWORD-CHANGE-REFUSED`
-- `IAM-ADDRVERIFY-OK-CORRECT-CODE-IN-TIME`
-- `IAM-ADDRVERIFY-NEG-WRONG-CODE`
-- `IAM-ADDRVERIFY-OK-INVITEE-SNAPSHOT-NAMES-TWO-ACCOUNTS`
-- `IAM-ADDRVERIFY-OK-OWN-SESSIONS-LISTED-AND-ENDED`
 
 > Текст отказа, называющий снимающий его шаг (EV-14), и позиции регистрации Ф4,
 > наблюдаемые снимком «кто я» и чтениями фронта под токеном нашей церемонии
 > (Ф4-01, Ф4-11…13, Ф4-21…23, Ф4-26; kaname#925).
 
+- `IAM-ADDRVERIFY-OK-REGISTRATION-OPENS-THE-POSITION`
+- `IAM-ADDRVERIFY-OK-LETTER-ONLY-ON-REQUEST`
+- `IAM-ADDRVERIFY-OK-LOGOUT-FOR-BOTH`
+- `IAM-ADDRVERIFY-NEG-PASSWORD-CHANGE-REFUSED`
+- `IAM-ADDRVERIFY-OK-CORRECT-CODE-IN-TIME`
 - `IAM-ADDRVERIFY-OK-REFUSAL-NAMES-THE-STEP-THAT-LIFTS-IT`
+- `IAM-ADDRVERIFY-NEG-WRONG-CODE`
+- `IAM-ADDRVERIFY-OK-INVITEE-SNAPSHOT-NAMES-TWO-ACCOUNTS`
 - `IAM-ADDRVERIFY-OK-REGISTRATION-HAS-FOUR-CONSEQUENCES`
 - `IAM-ADDRVERIFY-OK-FIRST-ACTION-IN-OWN-ACCOUNT`
 - `IAM-ADDRVERIFY-NEG-REGISTRATION-REFUSAL-HIDES-OCCUPANCY-AND-PACE`
 - `IAM-ADDRVERIFY-OK-INVITEE-REGISTERS-BY-THE-SAME-LANE`
+- `IAM-ADDRVERIFY-OK-OWN-SESSIONS-LISTED-AND-ENDED`
 
-## `cases/kaname-email-change.py` — 4 кейса
+## `cases/kaname-email-change.py` — 4 кейсов
 
 > Смена адреса почты с подтверждением с нового адреса (kaname#635, приёмка
 > `email-change-is-confirmed-from-the-new-address.md`, позиции уровня E EC-25…EC-27 и EC-35):
@@ -1369,7 +1365,7 @@
 - `CAP-20-ONE-WRITE-PATH`
 - `CAP-21-FRONT-SEPARATION`
 
-## `cases/kaname-own-rest-front.py` — 22 кейса
+## `cases/kaname-own-rest-front.py` — 22 кейсов
 
 > Собственный REST-фронт службы (KAN-REST-1): два сокета, а не один с разбором
 > пути. Адресуется ОТДЕЛЬНЫМИ переменными окружения — край платформы и
@@ -1411,14 +1407,14 @@
 - `IAM-SAC-KEY-AUTHZ-E4`
 - `IAM-SAC-CR-AUTHZ-E5`
 
-## `cases/iam-role-rights-stay-named.py` — 4 кейса
+## `cases/iam-role-rights-stay-named.py` — 4 кейсов
+
+ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакция 4.
 
 - `IAM-ESC-E1`
 - `IAM-ESC-E2`
 - `IAM-ESC-E3`
 - `IAM-ESC-E4`
-
-ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакция 4.
 
 ## `cases/registry-installation-rid08.py` — 6 кейсов
 
@@ -1488,8 +1484,6 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid10-RETIREMENT-RECOVERED`
 - `registry-installation-rid10-RETIREMENT-TWIN`
 
----
-
 ## `cases/registry-installation-rid07.py` — 32 кейсов
 
 > Публичное наблюдение конфликтующих и совпадающих осей до и после повторного применения в S1/S2.
@@ -1526,8 +1520,6 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid07-DELEGATEDBY-S2-NEGATIVE-AFTER`
 - `registry-installation-rid07-DELEGATEDBY-S2-TWIN-BEFORE`
 - `registry-installation-rid07-DELEGATEDBY-S2-TWIN-AFTER`
-
----
 
 ## `cases/registry-installation-rid12.py` — 65 кейсов
 
@@ -1599,8 +1591,6 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid12-EMPTY-NO-GD-AFTER`
 - `registry-installation-rid12-ROLES17-TWIN-AFTER-REORDER`
 
----
-
 ## `cases/registry-installation-rid01.py` — 8 кейсов
 
 > Публичные последствия чистой установки, точных личностей, обновления токена и отказа с истёкшим ключом.
@@ -1614,9 +1604,7 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid01-EXPIRED-KEY-REFUSAL`
 - `registry-installation-rid01-VALID-KEY-TWIN`
 
----
-
-## `cases/registry-installation-rid03.py` — 44 кейса
+## `cases/registry-installation-rid03.py` — 44 кейсов
 
 > Выдача через установленную доверенность: реальные ACT и независимые VERIFY в S1/S2, отказы вне осей и разрешённые близнецы.
 
@@ -1665,9 +1653,6 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid03-S2-ANONYMOUS-TWIN-ACT`
 - `registry-installation-rid03-S2-ANONYMOUS-TWIN-VERIFY`
 
-
----
-
 ## `cases/registry-installation-rid04.py` — 14 кейсов
 
 > Materialized creator retirement, real I refusal, O-only full census, explicit O recovery and same public request twin. Native fullserve/admin boundaries are integration-only.
@@ -1686,9 +1671,6 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid04-S2-RESTORED-GRANT-ACT`
 - `registry-installation-rid04-S2-RESTORED-GRANT-VERIFY`
 - `registry-installation-rid04-S2-RESTORED-REAPPLY`
-
-
----
 
 ## `cases/registry-installation-rid05.py` — 30 кейсов
 
@@ -1758,7 +1740,7 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid06-S2-EXPLICIT-RECOVERY-ACT`
 - `registry-installation-rid06-S2-EXPLICIT-RECOVERY-VERIFY`
 
-## cases/registry-installation-rid11.py — 128
+## `cases/registry-installation-rid11.py` — 128 кейсов
 
 Same 62 native RID11 worlds; 124 BEFORE/AFTER + 4 same-C-live checkpoints. Startup/fault evidence remains integration-only. Only 12 literal negative AFTER phases request normal shared issuance; all other requests use the owned public front.
 

@@ -3,55 +3,78 @@
 # Copyright (c) PRO-Robotech
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-"""tests/newman/scripts/validate-cases.py — сверщик каталога кейсов iam.
+"""Сводит CASES-INDEX с источниками. Для пересборки передайте --write."""
 
-ТЕЛО ОБЩЕЕ, ЗДЕСЬ — ТОЛЬКО РЕШЕНИЯ НАБОРА. Сверщик кейсов был у шести наборов из
-семи, и шесть копий уже разошлись (по содержимому их четыре разных). Седьмая
-копия сделала бы расхождение семикратным, поэтому общее живёт в
-`tests/newman/kacholib/casesindex.py` — рядом с хребтом генератора, который эти
-же наборы уже делят.
-
-Решения iam, и каждое — под расхождение, которое в дереве ЕСТЬ:
-
-  * `strip_segments=2`. Суффикс-паттерн у шести наборов режет один сегмент
-    (`NLB-CR-CRUD-OK` → `*-CR-CRUD-OK`), потому что ресурс стоит первым. У iam
-    сегментом больше (`IAM-WAI-GT-CRUD-OK`), и отрезание одного оставляет ресурс
-    внутри паттерна, то есть не сворачивает НИЧЕГО: замер по дереву — 729
-    идентификаторов дают 729 различных суффиксов при одном сегменте и 488 при
-    двух. Двойка здесь — аналог соседской единицы, а не послабление.
-
-  * Освобождённых модулей НЕТ. Шесть наборов освобождают `internal-*.py`
-    (каталогизированы заметкой, а не таблицей). У iam модулей с таким именем в
-    дереве ноль, и заводить освобождение «на будущее» нельзя: запись, которой
-    нечего исключать, — находка, и она унаследует следующую слепую зону.
-
-Запуск (чистый Python, без сети):
-
-    python3 tests/newman/scripts/validate-cases.py
-    python3 tests/newman/scripts/gen.py --validate   # то же самое
-
-Конвейер находит этот файл ОБХОДОМ (`services/*/tests/newman/scripts/validate-cases.py`),
-поэтому он попадает под гейт по построению, а не после того, как кто-то вспомнит;
-что обход остаётся обходом, залочено `tools/newmancensus`.
-"""
 from __future__ import annotations
 
-import sys
+import argparse
 from pathlib import Path
+import re
+import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = ROOT / "scripts"
-INDEX_FILE = ROOT / "docs" / "CASES-INDEX.md"
+import gen
+from case_inventory import case_census
 
-# Генератор набора кладёт общий слой на sys.path и объявляет связывание `_RUN`.
-# Сверщик обязан видеть ровно то, что увидит генерация, поэтому модули и кейсы
-# берутся ЕГО отбором и ЕГО загрузчиком — своих рук здесь нет намеренно
-# (`TestNewmanConsumersReachTheSpineThroughTheSuiteBinding`).
-sys.path.insert(0, str(SCRIPTS_DIR))
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+INDEX_FILE = DOCS / "CASES-INDEX.md"
+NOTES_FILE = DOCS / "CASES-INDEX-NOTES.md"
+MODULE = re.compile(r"^## `(cases/[A-Za-z0-9_.-]+\.py)`$", re.MULTILINE)
 
-import gen  # noqa: E402 — после провязки sys.path
-import casesindex  # noqa: E402 — общий слой, положен на путь генератором
+
+def render_index(modules, source):
+    intro, *parts = MODULE.split(source)
+    if not intro.strip() or len(parts) % 2:
+        raise ValueError("неверная форма заметок каталога")
+    notes = {}
+    for module, text in zip(parts[::2], parts[1::2], strict=True):
+        if module not in modules or module in notes:
+            raise ValueError(f"заметки для отсутствующего или повторного модуля: {module}")
+        notes[module] = text.strip("\n")
+
+    total = sum(map(len, modules.values()))
+    lines = [
+        "<!-- Сгенерировано scripts/validate-cases.py --write из cases/*.py и CASES-INDEX-NOTES.md. -->",
+        "",
+        intro.strip(),
+        "",
+        f"Всего кейсов: {total}",
+        "",
+        "## Перепись по модулям",
+        "",
+        "| модуль | кейсов |",
+        "|---|---:|",
+        *(f"| `{module}` | {len(ids)} |" for module, ids in modules.items()),
+        "",
+        "---",
+    ]
+    # Авторские заметки задают порядок разделов. Новый модуль без заметок
+    # попадает в конец в порядке обхода генератора.
+    for module in (*notes, *(name for name in modules if name not in notes)):
+        ids = modules[module]
+        lines.extend(("", f"## `{module}` — {len(ids)} кейсов", ""))
+        if notes.get(module):
+            lines.extend((notes[module], ""))
+        lines.extend(f"- `{case_id}`" for case_id in ids)
+    return ("\n".join(lines) + "\n").encode()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write", action="store_true", help="пересобрать CASES-INDEX.md")
+    args = parser.parse_args(argv)
+    try:
+        modules = case_census(gen._RUN)
+        print(f"validate-cases: {sum(map(len, modules.values()))} кейсов в {len(modules)} модулях")
+        generated = render_index(modules, NOTES_FILE.read_text(encoding="utf-8"))
+        if args.write:
+            INDEX_FILE.write_bytes(generated)
+        elif INDEX_FILE.read_bytes() != generated:
+            raise ValueError("CASES-INDEX.md расходится с источниками — запустите validate-cases.py --write")
+    except (OSError, ValueError) as err:
+        print(f"validate-cases: {err}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(casesindex.main(gen._RUN, INDEX_FILE, strip_segments=2))
+    sys.exit(main())

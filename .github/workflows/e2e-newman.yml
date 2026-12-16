@@ -385,7 +385,8 @@ jobs:
             echo "::error title=Генератор отказал::код $rc"
             exit 1
           fi
-          if ! git diff --quiet -- tests/newman/collections; then
+          if ! git diff --quiet -- tests/newman/collections ||
+             [ -n "$(git ls-files --others --exclude-standard -- tests/newman/collections)" ]; then
             echo "::error title=Дерево и генератор разошлись::перегенерация изменила коллекции"
             git diff --stat -- tests/newman/collections
             git diff -- tests/newman/collections | head -60
@@ -395,6 +396,12 @@ jobs:
 
       - name: каталог кейсов сходится с деревом
         run: python3 tests/newman/scripts/validate-cases.py
+
+      - name: исчезнувшие кейсы имеют запись снятия
+        if: github.event_name == 'pull_request'
+        env:
+          REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 tests/newman/scripts/check-case-retirements.py --request-head "$REQUEST_HEAD"
 
       # Пробы набора: генератор, лексер, форма захвата тела, вердиктный слой и его
       # три исхода. Прогонщик печатает ВСЕ ТРИ числа (исполнено, провалено, НЕ
