@@ -7,6 +7,7 @@ package access_binding_test
 // docs/engineering/acceptance/system-roles-carry-canonical-ids.md (kaname#543).
 
 import (
+	"encoding/json"
 	"slices"
 	"sort"
 	"strings"
@@ -104,7 +105,21 @@ func TestSystemRoleIDs_SRCI03_RoleIsReadByTheNewID(t *testing.T) {
 		compiled, err := w.iiam.GetRoleCompiled(w.ctx, &iamv1.GetRoleCompiledRequest{RoleId: c.id})
 		require.NoErrorf(t, err, "SRCI-03: GetRoleCompiled %s", c.name)
 		assert.Equal(t, c.id, compiled.GetRoleId(), "SRCI-03: GetRoleCompiled.roleId")
-		assert.NotEmpty(t, compiled.GetPermissions(), "SRCI-03: GetRoleCompiled отдал пустой набор")
+
+		// Derive the F5 projection from the public response independently of the stored permissions.
+		rawRules, err := json.Marshal(r.GetRules())
+		require.NoErrorf(t, err, "SRCI-03: rules JSON for %s", c.name)
+		rules, err := domain.DecodeRules(rawRules)
+		require.NoErrorf(t, err, "SRCI-03: decode rules for %s", c.name)
+		projected, err := domain.CompileRules(rules)
+		require.NoErrorf(t, err, "SRCI-03: compile public rules for %s", c.name)
+		require.NotEmptyf(t, projected, "SRCI-03: empty expected projection for %s", c.name)
+		expected := make([]string, len(projected))
+		for index, permission := range projected {
+			expected[index] = string(permission)
+		}
+		assert.ElementsMatchf(t, expected, compiled.GetPermissions(),
+			"SRCI-03: F5 projection differs from public rules for %s", c.name)
 	}
 	// Читается ли роль по ИМЕННО новому id, а не по прежнему, — предмет.
 	w.subj.requireSubject(t, "SRCI-03")
