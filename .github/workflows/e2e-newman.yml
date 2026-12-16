@@ -2904,6 +2904,7 @@ jobs:
       - stand-ceremony
       - edgeselftests
       - chart-own
+      - srci04-initializer
       - rid01
       - rid02
       - rid03
@@ -3004,7 +3005,8 @@ jobs:
             "${{ needs.rid11.result == 'skipped' && 'rid11-not-run' || needs.rid11.result }}" \
             "${{ needs.rid12-shards.result == 'skipped' && 'rid12-shards-not-run' || needs.rid12-shards.result }}" \
             "${{ needs.rid12.result == 'skipped' && 'rid12-not-run' || needs.rid12.result }}" \
-            "${{ needs.chart-own.result }}" || rc=$?
+            "${{ needs.chart-own.result }}" \
+            "${{ needs.srci04-initializer.result }}" || rc=$?
           case "$rc" in
             0) echo "ствол зелен — держателя заводить не из чего" ;;
             1) echo "::error title=СТВОЛ КРАСЕН::держатель заведён либо дополнен в трекере. Пока он открыт, ствол считается красным; закрывать — с артефактом починки"; exit 1 ;;
