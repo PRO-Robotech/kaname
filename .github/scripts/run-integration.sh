@@ -1071,11 +1071,11 @@ for donor, recipients in ((pg_remainder_shard, (0, pg_long_tail_shard)), (pg_exp
         owners[position] = (recipient, weight, package)
         loads[donor] -= weight
         loads[recipient] += weight
-# После запуска 49517833134 deploy был снят с шарда 4. В запуске
-# 49641374687 шард 11 с deploy снова исчерпал лимит во время cmd/migrator.
-# Шард 5 завершался за 18–20 минут. Deploy добавляет около 4,5 минуты.
+# CI 49790638623: deploy занял 288 с, а шард 5 исчерпал 30 минут
+# на хвосте AccessBinding. Шард 6 завершился за 17 минут 28 секунд.
+# Переносим только deploy, сохраняя набор проб и прежние пределы.
 owner_moves = {
-    (9, "github.com/PRO-Robotech/kaname/deploy"): 4,
+    (9, "github.com/PRO-Robotech/kaname/deploy"): 5,
 }
 for position, (index, weight, package) in enumerate(owners):
     recipient = owner_moves.get((index, package))
