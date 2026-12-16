@@ -403,8 +403,17 @@ func (w *ceremonyWorld) requireCodeStoreIsTheOnlyOne() {
 // входа). Прочитан обратно: посев без проверки — фикстура на слово.
 func (w *ceremonyWorld) seedPerson() {
 	w.t.Helper()
+	w.seedPersonWithAccount("")
+}
+
+// If an existing account is supplied, seed a member and preserve its owner.
+func (w *ceremonyWorld) seedPersonWithAccount(existingAccount string) {
+	w.t.Helper()
 	w.user = domain.UserID(ids.NewID("usr"))
-	account := ids.NewID("acc")
+	account := existingAccount
+	if account == "" {
+		account = ids.NewID("acc")
+	}
 	w.email = strings.ToLower(string(w.user)) + "@line-a-1.invalid"
 
 	tx, err := w.pool.Begin(w.ctx)
@@ -424,9 +433,11 @@ func (w *ceremonyWorld) seedPerson() {
 		string(w.user), "ext-"+string(w.user), w.email, "ceremony person", account); err != nil {
 		w.fixture("посев человека: %v", err)
 	}
-	if _, err := tx.Exec(w.ctx, `INSERT INTO accounts (id, name, owner_user_id) VALUES ($1, $2, $3)`,
-		account, "acc-"+strings.ToLower(account[3:9]), string(w.user)); err != nil {
-		w.fixture("посев аккаунта: %v", err)
+	if existingAccount == "" {
+		if _, err := tx.Exec(w.ctx, `INSERT INTO accounts (id, name, owner_user_id) VALUES ($1, $2, $3)`,
+			account, "acc-"+strings.ToLower(account[3:9]), string(w.user)); err != nil {
+			w.fixture("посев аккаунта: %v", err)
+		}
 	}
 	activewayin.Seed(w.t, w.ctx, tx)
 	if err := tx.Commit(w.ctx); err != nil {
