@@ -127,7 +127,7 @@ func grantOn(t *testing.T, db *sql.DB, bindingID, subjectUserID, roleID, resType
 	return bindingID
 }
 
-func queryStrings(t *testing.T, db queryer, query string, args ...any) []string {
+func queryStrings(t *testing.T, db *sql.DB, query string, args ...any) []string {
 	t.Helper()
 	rows, err := db.Query(query, args...)
 	require.NoError(t, err)

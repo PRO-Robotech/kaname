@@ -166,7 +166,14 @@ func TestSystemRoleIDs_SRCI07b_CreatePublishesSubjectChange(t *testing.T) {
 
 	before, err := iiam.PollSubjectChanges(w.ctx, &iamv1.PollSubjectChangesRequest{})
 	require.NoError(t, err, "SRCI-07б: начальный курсор")
+	require.NotNil(t, before)
 	cursor := before.GetHeadId()
+	fromCursor := &iamv1.PollSubjectChangesRequest{SinceId: cursor}
+	baseline, err := iiam.PollSubjectChanges(w.ctx, fromCursor)
+	require.NoError(t, err, "SRCI-07б: опрос непосредственно перед выдачей")
+	require.NotNil(t, baseline)
+	require.Empty(t, baseline.GetChanges(), "SRCI-07б: до выдачи нет новых изменений")
+	require.Equal(t, cursor, baseline.GetHeadId(), "SRCI-07б: до выдачи курсор не меняется")
 
 	w.createDone(asUser(w.ctx, w.k), &iamv1.CreateAccessBindingRequest{
 		Subjects:  []*iamv1.Subject{userSubject(w.u3)},
@@ -176,8 +183,9 @@ func TestSystemRoleIDs_SRCI07b_CreatePublishesSubjectChange(t *testing.T) {
 		Target:    allInScopeTarget(),
 	}, "SRCI-07б: выдача system.viewer")
 
-	after, err := iiam.PollSubjectChanges(w.ctx, &iamv1.PollSubjectChangesRequest{SinceId: cursor})
+	after, err := iiam.PollSubjectChanges(w.ctx, fromCursor)
 	require.NoError(t, err, "SRCI-07б: опрос после выдачи")
+	require.NotNil(t, after)
 	assert.Greater(t, after.GetHeadId(), cursor, "SRCI-07б: курсор продвинулся")
 	assert.True(t, slices.ContainsFunc(after.GetChanges(), func(change *iamv1.SubjectChange) bool {
 		return change.GetId() > cursor && change.GetSubjectId() == string(w.u3) &&

@@ -18,12 +18,17 @@ import (
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // TestFreshRoleCutoverCanonicalGrantJudgments checks ordinary API use after a
 // clean installation. There is no pre-cutover binding or legacy ID write.
 func TestFreshRoleCutoverCanonicalGrantJudgments(t *testing.T) {
+	t.Run("SRCI-05", checkCanonicalGrantJudgments)
+}
+
+func checkCanonicalGrantJudgments(t *testing.T) {
 	w := newSRCIWorld(t)
 	ctx := w.ctx
 	owner := mustSeedUser(t, ctx, w.pool, "freshowner")
@@ -124,6 +129,10 @@ func TestFreshRoleCutoverCanonicalGrantJudgments(t *testing.T) {
 // TestFreshRoleCutoverRefusalPreservesExistingCanonicalBinding checks the
 // forward-only behavior: a failed Down leaves a legitimate new-ID grant intact.
 func TestFreshRoleCutoverRefusalPreservesExistingCanonicalBinding(t *testing.T) {
+	t.Run("SRCI-10b", checkCutoverRefusalPreservesCanonicalBinding)
+}
+
+func checkCutoverRefusalPreservesCanonicalBinding(t *testing.T) {
 	if testing.Short() {
 		t.Skip("нужен Postgres: пропуск в -short")
 	}
@@ -158,6 +167,7 @@ func TestFreshRoleCutoverRefusalPreservesExistingCanonicalBinding(t *testing.T) 
 		return row
 	}
 	row := snapshot()
+	state := iampgtest.SnapshotKanameRows(t, db)
 
 	_, err = provider.Down(ctx)
 	var refusal *pgconn.PgError
@@ -168,6 +178,7 @@ func TestFreshRoleCutoverRefusalPreservesExistingCanonicalBinding(t *testing.T) 
 	version, err = provider.GetDBVersion(ctx)
 	require.NoError(t, err)
 	require.Equal(t, cutoverVersion, version)
+	require.Equal(t, state, iampgtest.SnapshotKanameRows(t, db), "B4 stored state changed after the refusal")
 	require.True(t, proto.Equal(before, w.getBinding(id)), "B4 API response changed after the refusal")
 	require.Equal(t, row, snapshot(), "B4 stored row changed after the refusal")
 	t.Logf("B4: CreateAccessBinding committed; Down refused with SQLSTATE %s; version %d and API/SQL binding snapshots unchanged", refusal.Code, version)

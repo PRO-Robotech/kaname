@@ -29,6 +29,7 @@ import (
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/subscriptionjournal"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -47,11 +48,12 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		ctx := t.Context()
 		var journalHead int64
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT coalesce(max(sequence_no), 0) FROM kaname.resource_journal`).Scan(&journalHead))
-		journalHistory := func() []string {
+		journalHistory := func(t *testing.T) []string {
+			t.Helper()
 			return queryStrings(t, db, `SELECT to_jsonb(j)::text FROM kaname.resource_journal j
 				WHERE j.sequence_no <= $1`, journalHead)
 		}
-		historyBefore := journalHistory()
+		historyBefore := journalHistory(t)
 		require.NotEmpty(t, historyBefore, "предшествующий срез журнала должен содержать события")
 
 		var expectedEvents, oldIDs []string
@@ -67,18 +69,24 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 			expectedEvents = append(expectedEvents, "iam_role:"+role.canonical+":CREATED",
 				"iam_role:"+role.canonical+":UPDATED", "iam_role:"+oldID+":DELETED")
 		}
-		roleImages := func() []string {
+		var otherRoleCount int
+		otherRolesErr := db.QueryRowContext(ctx, `SELECT count(*) FROM kaname.roles WHERE id NOT IN ($1, $2)`,
+			oldIDs[0], oldIDs[1]).Scan(&otherRoleCount)
+		roleImages := func(t *testing.T) []string {
+			t.Helper()
 			return queryStrings(t, db, `SELECT (to_jsonb(r) - 'id')::text
 				FROM kaname.roles r WHERE r.name IN ($1, $2)`,
 				domain.SystemAdminRoleName, domain.SystemViewerRoleName)
 		}
-		queues := func() []string {
+		bindingsAndQueues := func(t *testing.T) []string {
+			t.Helper()
 			return queryStrings(t, db, `
-				SELECT 'fga:' || to_jsonb(o)::text FROM kaname.fga_outbox o
-				UNION ALL SELECT 'subject:' || to_jsonb(o)::text FROM kaname.subject_change_outbox o
-				UNION ALL SELECT 'audit:' || to_jsonb(o)::text FROM kaname.audit_outbox o`)
+				SELECT 'binding:' || (b.*)::text FROM kaname.access_bindings b
+				UNION ALL SELECT 'fga:' || (o.*)::text FROM kaname.fga_outbox o
+				UNION ALL SELECT 'subject:' || (o.*)::text FROM kaname.subject_change_outbox o
+				UNION ALL SELECT 'audit:' || (o.*)::text FROM kaname.audit_outbox o`)
 		}
-		rolesBefore, queuesBefore := roleImages(), queues()
+		rolesBefore, bindingsAndQueuesBefore := roleImages(t), bindingsAndQueues(t)
 		gate, err := subscriptionjournal.ProjectGate()
 		require.NoError(t, err)
 		// The isolated fixture tests cursor replay and owner mapping. Subscriber
@@ -92,9 +100,6 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		before, _ := readSystemRoleCutoverJournal(t, journal, &subscriptionv1.SubscriptionRequest{
 			Start: &subscriptionv1.SubscriptionRequest_Anchor{Anchor: subscriptionv1.SubscriptionAnchor_CURRENT_END},
 		}, 0)
-		cursor, ok := pagetoken.DecodeSubscriptionPosition(before.GetPosition())
-		require.True(t, ok)
-		require.Equal(t, journalHead, cursor.Settled)
 
 		changePool, err := pgxpool.New(ctx, dsn)
 		require.NoError(t, err)
@@ -102,89 +107,138 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		changeRepo := kanamepg.NewSubjectChangeRepo(changePool, nil)
 		changeReader := internaliamapp.NewHandler(nil, nil).
 			WithSubjectChange(service.NewSubjectChangeService(changeRepo))
-		beforeChanges, err := changeReader.PollSubjectChanges(ctx, &iamv1.PollSubjectChangesRequest{})
-		require.NoError(t, err, "SRCI-07: cursor before cutover")
-		require.NotNil(t, beforeChanges)
+		beforeChanges, beforeChangesErr := changeReader.PollSubjectChanges(ctx, &iamv1.PollSubjectChangesRequest{})
 
 		_, err = provider.UpTo(ctx, systemRoleCutoverVersion)
 		require.NoError(t, err)
-		afterChanges, err := changeReader.PollSubjectChanges(ctx, &iamv1.PollSubjectChangesRequest{
-			SinceId: beforeChanges.GetHeadId(),
+
+		t.Run("SRCI-05", func(t *testing.T) {
+			version, err := provider.GetDBVersion(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, systemRoleCutoverVersion, version)
+			require.Equal(t, rolesBefore, roleImages(t))
+			require.ElementsMatch(t, []string{
+				domain.SystemAdminRoleName + ":" + domain.SystemAdminRoleID,
+				domain.SystemViewerRoleName + ":" + domain.SystemViewerRoleID,
+			}, queryStrings(t, db, `SELECT name || ':' || id FROM kaname.roles WHERE name IN ($1, $2)`,
+				domain.SystemAdminRoleName, domain.SystemViewerRoleName))
+			require.Empty(t, queryStrings(t, db, `SELECT id FROM kaname.roles WHERE id IN ($1, $2)
+				UNION ALL SELECT id FROM kaname.access_bindings WHERE role_id IN ($1, $2)`, oldIDs[0], oldIDs[1]))
+			for _, id := range []string{domain.SystemAdminRoleID, domain.SystemViewerRoleID} {
+				require.ElementsMatch(t, []string{"role:" + id, "carriers:role:" + id, "carrier_latch:role:" + id},
+					queryStrings(t, db, `SELECT key FROM kaname.authority_policy_epoch
+						WHERE key IN ('role:' || $1, 'carriers:role:' || $1, 'carrier_latch:role:' || $1)`, id))
+			}
 		})
-		require.NoError(t, err, "SRCI-07: resume after cutover")
-		require.NotNil(t, afterChanges)
-		require.Empty(t, afterChanges.GetChanges(), "SRCI-07: role ID cutover must not publish subject changes")
-		require.Equal(t, beforeChanges.GetHeadId(), afterChanges.GetHeadId(), "SRCI-07: subject cursor stays at the same position")
-		require.Equal(t, rolesBefore, roleImages())
-		require.Equal(t, queuesBefore, queues())
-		require.Equal(t, historyBefore, journalHistory(), "срез журнала до перехода должен остаться неизменным")
-		var actualEvents string
-		var journalAfter int64
-		require.NoError(t, db.QueryRowContext(ctx, `
-			SELECT string_agg(resource_kind || ':' || resource_id || ':' || event_type, ',' ORDER BY sequence_no), max(sequence_no)
-			FROM kaname.resource_journal WHERE sequence_no > $1`, journalHead).Scan(&actualEvents, &journalAfter))
-		require.Equal(t, expectedEvents, strings.Split(actualEvents, ","))
-		resumed, events := readSystemRoleCutoverJournal(t, journal, &subscriptionv1.SubscriptionRequest{
-			Start: &subscriptionv1.SubscriptionRequest_Position{Position: before.GetPosition()},
-		}, len(expectedEvents))
-		require.Equal(t, before.GetPosition(), resumed.GetPosition())
-		lastPosition := journalHead
-		delivered := make([]string, 0, len(events))
-		for _, event := range events {
-			position, ok := pagetoken.DecodeSubscriptionPosition(event.GetPosition())
+
+		t.Run("SRCI-07_NoSubjectChangesOnCutover", func(t *testing.T) {
+			require.NoError(t, beforeChangesErr, "cursor before cutover")
+			require.NotNil(t, beforeChanges)
+			afterChanges, err := changeReader.PollSubjectChanges(t.Context(), &iamv1.PollSubjectChangesRequest{
+				SinceId: beforeChanges.GetHeadId(),
+			})
+			require.NoError(t, err, "resume after cutover")
+			require.NotNil(t, afterChanges)
+			require.Empty(t, afterChanges.GetChanges(), "role ID cutover must not publish subject changes")
+			require.Equal(t, beforeChanges.GetHeadId(), afterChanges.GetHeadId(), "subject cursor stays at the same position")
+			require.Equal(t, bindingsAndQueuesBefore, bindingsAndQueues(t))
+		})
+
+		t.Run("SRCI-12_ReplaysCanonicalRoleChanges", func(t *testing.T) {
+			cursor, ok := pagetoken.DecodeSubscriptionPosition(before.GetPosition())
 			require.True(t, ok)
-			require.Greater(t, position.Settled, lastPosition)
-			lastPosition = position.Settled
-			delivered = append(delivered, event.GetKind()+":"+event.GetResourceId()+":"+event.GetChange().String())
-		}
-		require.Equal(t, expectedEvents, delivered)
-		require.Equal(t, journalAfter, lastPosition)
-		require.Empty(t, queryStrings(t, db, `SELECT id FROM kaname.roles WHERE id IN ($1, $2)
-			UNION ALL SELECT id FROM kaname.access_bindings WHERE role_id IN ($1, $2)`, oldIDs[0], oldIDs[1]))
-		require.ElementsMatch(t, []string{
-			domain.SystemAdminRoleName + ":" + domain.SystemAdminRoleID,
-			domain.SystemViewerRoleName + ":" + domain.SystemViewerRoleID,
-		}, queryStrings(t, db, `SELECT name || ':' || id FROM kaname.roles WHERE name IN ($1, $2)`,
-			domain.SystemAdminRoleName, domain.SystemViewerRoleName))
-		for _, id := range []string{domain.SystemAdminRoleID, domain.SystemViewerRoleID} {
-			require.ElementsMatch(t, []string{"role:" + id, "carriers:role:" + id, "carrier_latch:role:" + id},
-				queryStrings(t, db, `SELECT key FROM kaname.authority_policy_epoch
-					WHERE key IN ('role:' || $1, 'carriers:role:' || $1, 'carrier_latch:role:' || $1)`, id))
-		}
-		requireSystemRoleCutoverDownRefuses(t, db, provider)
-		openFullSystemRoleCutover(t, dsn)
-		requireSystemRoleCutoverDownRefuses(t, db, provider)
+			require.Equal(t, journalHead, cursor.Settled)
+			require.Equal(t, historyBefore, journalHistory(t), "срез журнала до перехода должен остаться неизменным")
+			var journalAfter int64
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT max(sequence_no) FROM kaname.resource_journal`).Scan(&journalAfter))
+			resumed, events := readSystemRoleCutoverJournal(t, journal, &subscriptionv1.SubscriptionRequest{
+				Start: &subscriptionv1.SubscriptionRequest_Position{Position: before.GetPosition()},
+			}, len(expectedEvents))
+			require.Equal(t, before.GetPosition(), resumed.GetPosition())
+			lastPosition := journalHead
+			delivered := make([]string, 0, len(events))
+			for _, event := range events {
+				position, ok := pagetoken.DecodeSubscriptionPosition(event.GetPosition())
+				require.True(t, ok)
+				require.Greater(t, position.Settled, lastPosition)
+				lastPosition = position.Settled
+				delivered = append(delivered, event.GetKind()+":"+event.GetResourceId()+":"+event.GetChange().String())
+			}
+			require.Equal(t, expectedEvents, delivered)
+			require.Equal(t, journalAfter, lastPosition)
+		})
+
+		t.Run("SRCI-12b_NoUnrelatedJournalEvents", func(t *testing.T) {
+			require.NoError(t, otherRolesErr)
+			require.Positive(t, otherRoleCount, "the predecessor must include unrelated roles")
+			require.Equal(t, historyBefore, journalHistory(t), "срез журнала до перехода должен остаться неизменным")
+			var actualEvents string
+			require.NoError(t, db.QueryRowContext(t.Context(), `
+				SELECT coalesce(string_agg(resource_kind || ':' || resource_id || ':' || event_type,
+					',' ORDER BY sequence_no), '')
+				FROM kaname.resource_journal WHERE sequence_no > $1`, journalHead).Scan(&actualEvents))
+			require.Equal(t, strings.Join(expectedEvents, ","), actualEvents)
+		})
+
+		t.Run("SRCI-10", func(t *testing.T) {
+			beforeActivationOK := t.Run("before_activation", func(t *testing.T) {
+				requireSystemRoleCutoverDownRefuses(t, db, provider)
+			})
+			t.Run("after_activation", func(t *testing.T) {
+				if !beforeActivationOK {
+					t.Skip("the first Down did not verify preservation of the same fixture")
+				}
+				openFullSystemRoleCutover(t, dsn)
+				requireSystemRoleCutoverDownRefuses(t, db, provider)
+			})
+		})
 	})
 
 	t.Run("active_predecessor_refuses_without_changes", func(t *testing.T) {
-		db, provider, dsn := systemRoleCutoverPredecessorDB(t)
-		ctx := t.Context()
-		roles := func() []string {
-			return queryStrings(t, db, `SELECT to_jsonb(r)::text FROM kaname.roles r`)
-		}
-		beforeActivation := roles()
-		openFullSystemRoleCutover(t, dsn)
-		require.Equal(t, beforeActivation, roles())
-		beforeUp := snapshotSystemRoleCutover(t, db)
-		_, err := provider.UpTo(ctx, systemRoleCutoverVersion)
-		requireSystemRoleCutoverRefusal(t, err, "system role ID cutover requires a fresh installation")
-		version, err := provider.GetDBVersion(ctx)
-		require.NoError(t, err)
-		require.Equal(t, systemRoleCutoverPredecessor, version)
-		require.Equal(t, beforeUp, snapshotSystemRoleCutover(t, db))
+		t.Run("SRCI-11", func(t *testing.T) {
+			db, provider, dsn := systemRoleCutoverPredecessorDB(t)
+			ctx := t.Context()
+			roles := func() []string {
+				return queryStrings(t, db, `SELECT to_jsonb(r)::text FROM kaname.roles r`)
+			}
+			beforeActivation := roles()
+			openFullSystemRoleCutover(t, dsn)
+			require.Equal(t, beforeActivation, roles())
+			legacyRoleIDs := queryStrings(t, db, `SELECT id FROM kaname.roles WHERE name IN ($1, $2)`,
+				domain.SystemAdminRoleName, domain.SystemViewerRoleName)
+			require.Len(t, legacyRoleIDs, 2)
+			for _, id := range legacyRoleIDs {
+				require.False(t, ids.HasKnownPrefix(id), "expected a legacy ID before Up")
+			}
+			require.Empty(t, queryStrings(t, db, `SELECT id FROM kaname.roles WHERE id IN ($1, $2)`,
+				domain.SystemAdminRoleID, domain.SystemViewerRoleID))
+			versionBefore, err := provider.GetDBVersion(ctx)
+			require.NoError(t, err)
+			require.Equal(t, systemRoleCutoverPredecessor, versionBefore)
+			beforeUp := iampgtest.SnapshotKanameRows(t, db)
+			_, err = provider.UpTo(ctx, systemRoleCutoverVersion)
+			requireSystemRoleCutoverRefusal(t, err, "system role ID cutover requires a fresh installation")
+			version, err := provider.GetDBVersion(ctx)
+			require.NoError(t, err)
+			require.Equal(t, versionBefore, version)
+			require.Equal(t, beforeUp, iampgtest.SnapshotKanameRows(t, db))
+		})
 	})
 }
 
 func requireSystemRoleCutoverDownRefuses(t *testing.T, db *sql.DB, provider *goose.Provider) {
 	t.Helper()
 	ctx := t.Context()
-	before := snapshotSystemRoleCutover(t, db)
-	_, err := provider.Down(ctx)
+	versionBefore, err := provider.GetDBVersion(ctx)
+	require.NoError(t, err)
+	require.Equal(t, systemRoleCutoverVersion, versionBefore)
+	before := iampgtest.SnapshotKanameRows(t, db)
+	_, err = provider.Down(ctx)
 	requireSystemRoleCutoverRefusal(t, err, "system role ID cutover is irreversible; use a fresh installation")
 	version, err := provider.GetDBVersion(ctx)
 	require.NoError(t, err)
-	require.Equal(t, systemRoleCutoverVersion, version)
-	require.Equal(t, before, snapshotSystemRoleCutover(t, db))
+	require.Equal(t, versionBefore, version)
+	require.Equal(t, before, iampgtest.SnapshotKanameRows(t, db))
 }
 
 func requireSystemRoleCutoverRefusal(t *testing.T, err error, message string) {
@@ -193,39 +247,6 @@ func requireSystemRoleCutoverRefusal(t *testing.T, err error, message string) {
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, "55000", refusal.Code)
 	require.Equal(t, message, refusal.Message)
-}
-
-func snapshotSystemRoleCutover(t *testing.T, db *sql.DB) []string {
-	t.Helper()
-	tx, err := db.BeginTx(t.Context(), &sql.TxOptions{
-		Isolation: sql.LevelRepeatableRead,
-		ReadOnly:  true,
-	})
-	require.NoError(t, err)
-	defer func() { _ = tx.Rollback() }()
-
-	// Record each relation even when it has no rows. ONLY scans each table's
-	// own storage, so catalogued partitions and inherited tables count once.
-	queries := queryStrings(t, tx, `
-		WITH relations AS (
-			SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) AS qualified_name,
-			       c.relkind, c.relispopulated
-			FROM pg_catalog.pg_class c
-			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-			WHERE c.relkind IN ('r', 'p', 'm')
-			  AND (n.nspname = 'kaname' OR (n.nspname = 'public' AND c.relname = 'goose_db_version'))
-		)
-		SELECT pg_catalog.format('SELECT pg_catalog.jsonb_build_array(%L::text)::text', qualified_name)
-		       || CASE WHEN relkind = 'p' OR (relkind = 'm' AND NOT relispopulated) THEN ''
-		               ELSE pg_catalog.format(
-		                   ' UNION ALL SELECT pg_catalog.jsonb_build_array(%L::text, (r.*)::text)::text FROM %s%s AS r',
-		                   qualified_name, CASE WHEN relkind = 'r' THEN 'ONLY ' ELSE '' END, qualified_name)
-		          END
-		FROM relations`)
-	require.NotEmpty(t, queries, "system role cutover fixture has no relations")
-	rows := queryStrings(t, tx, strings.Join(queries, "\nUNION ALL\n"))
-	require.NoError(t, tx.Commit())
-	return rows
 }
 
 func systemRoleCutoverPredecessorDB(t *testing.T) (*sql.DB, *goose.Provider, string) {
