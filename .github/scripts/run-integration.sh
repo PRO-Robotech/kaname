@@ -259,9 +259,9 @@ echo ""
 # Матрица CI использует только известные тяжёлые TOP и точные дополнения.
 # Неизвестные будущие Test/Example/Fuzz остаются в дополнениях; перечня всего дерева нет.
 partition_units_file=""
-if [ "$shard_total" = 18 ]; then
+if [ "$shard_total" = 18 ] || [ "$shard_total" = 19 ]; then
     printf '%s\n' "$pkgs" > "$work/selected-packages.txt" || exit 2
-    python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" <<'PYMATRIX' || exit 2
+    python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" "$shard_total" <<'PYMATRIX' || exit 2
 import collections, pathlib, re, sys
 selected_file, weights_file, owner_file, execution_file = map(pathlib.Path, sys.argv[1:5])
 default_weight = int(sys.argv[5])
@@ -270,7 +270,8 @@ ab = "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 pg = "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 migration = "github.com/PRO-Robotech/kaname/internal/migrations"
 migrator_cli = "github.com/PRO-Robotech/kaname/cmd/migrator"
-shards = range(18)
+deploy = "github.com/PRO-Robotech/kaname/deploy"
+shards = range(int(sys.argv[6]))
 migration_shards = (2, 12, 16)
 ab_named_rights_shard = 1
 ab_clock_plans_and_creator_shard = 13
@@ -280,8 +281,9 @@ pg_remainder_shard = 7
 pg_long_tail_shard = 11
 pg_additional_shard = 15
 ab_fb21_shard = 17
+deploy_shard = 18
 dedicated_shards = (*migration_shards, ab_named_rights_shard, ab_clock_plans_and_creator_shard,
-                    migrator_cli_history_shard, pg_additional_shard, ab_fb21_shard)
+                    migrator_cli_history_shard, pg_additional_shard, ab_fb21_shard, deploy_shard)
 if len(selected) != len(set(selected)) or not {ab, pg, migration, migrator_cli} <= set(selected):
     raise SystemExit("матрица требует неповторный отбор с AB, PG, migrations и cmd/migrator")
 weights = {}
@@ -1071,14 +1073,18 @@ for donor, recipients in ((pg_remainder_shard, (0, pg_long_tail_shard)), (pg_exp
         owners[position] = (recipient, weight, package)
         loads[donor] -= weight
         loads[recipient] += weight
-# CI 49790638623: deploy занял 288 с, а шард 5 исчерпал 30 минут
-# на хвосте AccessBinding. Шард 6 завершился за 17 минут 28 секунд.
-# Переносим только deploy, сохраняя набор проб и прежние пределы.
+# CI 49790638623: шард 5 исчерпал 30 минут на AccessBinding после deploy.
+# CI 49803658845: шард 6 исчерпал 30 минут на PG после deploy (298.805 с).
+# Вес deploy участвует в прежней раскладке LPT. Перенос в шард 19 после
+# перераспределения соседей PG сохраняет остальных владельцев. Для вызова
+# с 18 шардами сохраняется прежний перенос.
 owner_moves = {
-    (9, "github.com/PRO-Robotech/kaname/deploy"): 5,
+    (9, deploy): 5,
 }
 for position, (index, weight, package) in enumerate(owners):
     recipient = owner_moves.get((index, package))
+    if deploy_shard in shards and package == deploy:
+        recipient = deploy_shard
     if recipient is None:
         continue
     owners[position] = (recipient, weight, package)
@@ -1110,6 +1116,10 @@ expected += [(index, package, mode, regex) for index, (package, mode, regex, _) 
 expected.extend((migration_history_unit, pg_named_rights_unit, pg_fb21_unit))
 if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 15:
     raise SystemExit("потеря, повтор или чужой фильтр единицы исполнения")
+if deploy_shard in shards and [row for row in rows if row[0] == deploy_shard or row[1] == deploy] != [
+    (deploy_shard, deploy, "all", "-"),
+]:
+    raise SystemExit("шард deploy требует весь пакет deploy отдельным вызовом")
 migration_units = [row for row in rows if row[0] in migration_shards or row[1] == migration]
 if collections.Counter(migration_units) != collections.Counter([
     (2, migration, "run", migration_filter),
