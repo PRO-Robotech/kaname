@@ -197,15 +197,23 @@ func requireSystemRoleCutoverRefusal(t *testing.T, err error, message string) {
 
 func snapshotSystemRoleCutover(t *testing.T, db *sql.DB) []string {
 	t.Helper()
+	tx, err := db.BeginTx(t.Context(), &sql.TxOptions{
+		Isolation: sql.LevelRepeatableRead,
+		ReadOnly:  true,
+	})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+
 	// Record each relation even when it has no rows. ONLY scans each table's
 	// own storage, so catalogued partitions and inherited tables count once.
-	queries := queryStrings(t, db, `
+	queries := queryStrings(t, tx, `
 		WITH relations AS (
 			SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) AS qualified_name,
 			       c.relkind, c.relispopulated
 			FROM pg_catalog.pg_class c
 			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-			WHERE n.nspname = 'kaname' AND c.relkind IN ('r', 'p', 'm')
+			WHERE c.relkind IN ('r', 'p', 'm')
+			  AND (n.nspname = 'kaname' OR (n.nspname = 'public' AND c.relname = 'goose_db_version'))
 		)
 		SELECT pg_catalog.format('SELECT pg_catalog.jsonb_build_array(%L::text)::text', qualified_name)
 		       || CASE WHEN relkind = 'p' OR (relkind = 'm' AND NOT relispopulated) THEN ''
@@ -215,7 +223,9 @@ func snapshotSystemRoleCutover(t *testing.T, db *sql.DB) []string {
 		          END
 		FROM relations`)
 	require.NotEmpty(t, queries, "system role cutover fixture has no relations")
-	return queryStrings(t, db, strings.Join(queries, "\nUNION ALL\n"))
+	rows := queryStrings(t, tx, strings.Join(queries, "\nUNION ALL\n"))
+	require.NoError(t, tx.Commit())
+	return rows
 }
 
 func systemRoleCutoverPredecessorDB(t *testing.T) (*sql.DB, *goose.Provider, string) {
