@@ -141,13 +141,16 @@ func TestSystemRoleIDs_SRCI04_OldIDsAddressNothing(t *testing.T) {
 	_, err = w.roles.Get(asUser(w.ctx, w.k), &iamv1.GetRoleRequest{RoleId: old.oldAdmin})
 	assert.Equal(t, codes.NotFound, status.Code(err), "SRCI-04: Get прежнего id admin — код (ошибка %v)", err)
 	assert.Equal(t, "Role "+old.oldAdmin+" not found", status.Convert(err).Message(), "SRCI-04: Get прежнего id admin — текст")
+	assert.Empty(t, fieldViolations(status.Convert(err)), "SRCI-04: Get прежнего id admin без нарушений полей")
 
 	_, err = w.roles.Get(asUser(w.ctx, w.k), &iamv1.GetRoleRequest{RoleId: old.oldViewer})
 	assert.Equal(t, codes.InvalidArgument, status.Code(err), "SRCI-04: Get прежнего id viewer — код (ошибка %v)", err)
 	assert.Equal(t, "invalid role id '"+old.oldViewer+"'", status.Convert(err).Message(), "SRCI-04: Get прежнего id viewer — текст")
+	assert.Empty(t, fieldViolations(status.Convert(err)), "SRCI-04: Get прежнего id viewer без нарушений полей")
 
 	before := w.opsCount()
 	op, err := w.ab.Create(asUser(w.ctx, w.k), w.clusterAllInScope(old.oldAdmin))
+	assert.Nil(t, op, "SRCI-04: структурный отказ не возвращает Operation")
 	if op != nil {
 		// Операция всё же отчеканена: доводим её до конца, чтобы фон не писал в
 		// базу, которую снимает уборка.
@@ -155,6 +158,7 @@ func TestSystemRoleIDs_SRCI04_OldIDsAddressNothing(t *testing.T) {
 	}
 	assert.Equal(t, codes.FailedPrecondition, status.Code(err), "SRCI-04: выдача на прежний id admin — код (ошибка %v)", err)
 	assert.Equal(t, "Role "+old.oldAdmin+" not found", status.Convert(err).Message(), "SRCI-04: выдача на прежний id admin — текст")
+	assert.Empty(t, fieldViolations(status.Convert(err)), "SRCI-04: структурный отказ без нарушений полей")
 	assert.Equal(t, before, w.opsCount(), "SRCI-04: отказ отчеканил Operation")
 }
 
