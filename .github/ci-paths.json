@@ -10,6 +10,7 @@
  ],
  "always": [
   "ci.yml:changes",
+  "ci.yml:standalone_race",
   "ci.yml:prverdict",
   "ci.yml:trunkverdict",
   "e2e-newman.yml:changes",

@@ -88,12 +88,16 @@ on:
         description: база сравнения контрактов — ветка, в которую идёт запрос
         type: string
         default: main
+      standalone_race:
+        description: Самостоятельный прогон с детектором гонок и контейнерами
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.standalone_race && '-standalone-race' || '' }}
   cancel-in-progress: true
 
 # СТАТУС НЕ ТЕРЯЕТСЯ В ТРУБЕ. Умолчание для `run:` — `bash -e {0}`, то есть БЕЗ
@@ -114,6 +118,7 @@ jobs:
   # запросе в main, на push и ручном запуске — полный прогон. Пропуск даёт `skipped`,
   # а сводный вердикт `prverdict` на черновике красный по построению.
   changes:
+    if: ${{ !inputs.standalone_race }}
     name: выбор затронутого (ci)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -610,6 +615,66 @@ jobs:
         with:
           name: standalone-diagnostics
           path: ${{ steps.diagnostic_export.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # Ручная приёмка по kaname#76 выполняет саму цель на GitHub-раннере с Docker.
+  # Клон содержит только Kaname, а обычный CI сохраняет короткие вложенные пробы.
+  standalone_race:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.standalone_race }}
+    name: самостоятельный прогон с детектором гонок и контейнерами
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: установка Buf 1.72.0
+        env:
+          GOBIN: ${{ runner.temp }}/buf-bin
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.72.0
+          test "$("$GOBIN/buf" --version)" = 1.72.0
+          echo "$GOBIN" >> "$GITHUB_PATH"
+      - uses: azure/setup-helm@b9e51907a09c216f16ebe8536098329208112  # v4.3.0
+        with:
+          version: v3.22.1
+      - name: контроли публикации диагностики standalone
+        id: race_diagnostic_controls
+        run: python3 .github/scripts/standalone-diagnostics_test.py
+      - name: полный самостоятельный прогон
+        timeout-minutes: 330
+        env:
+          CGO_ENABLED: "1"
+          GOFLAGS: -mod=readonly -p=2 -timeout=120m
+          GOWORK: "off"
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+          STANDALONE_DIAGNOSTICS_DIR: ${{ runner.temp }}/standalone-race-private
+        run: |
+          test -z "$PLATFORM_TREE"
+          docker info --format '{{.ServerVersion}}'
+          git rev-parse HEAD 'HEAD^{tree}'
+          printf '%s\n' "$GOFLAGS"
+          make test-standalone ARGS="-race"
+      - name: очистка диагностики полного прогона
+        id: race_diagnostic_export
+        if: ${{ always() && steps.race_diagnostic_controls.outcome == 'success' }}
+        run: |
+          python3 .github/scripts/standalone-diagnostics.py \
+            "$RUNNER_TEMP"/standalone-race-private/producer-* "$RUNNER_TEMP/standalone-race-public"
+      - name: очищенная диагностика полного прогона
+        if: ${{ always() && steps.race_diagnostic_export.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: standalone-race-diagnostics
+          path: ${{ steps.race_diagnostic_export.outputs.path }}
           if-no-files-found: error
           retention-days: 7
 
@@ -1204,6 +1269,7 @@ jobs:
       - lint
       - proto
       - standalone
+      - standalone_race
       - gosec
       - integration
       - integrationshard
@@ -1247,6 +1313,7 @@ jobs:
             "${{ needs.lint.result }}" \
             "${{ needs.proto.result }}" \
             "${{ needs.standalone.result }}" \
+            "${{ needs.standalone_race.result }}" \
             "${{ needs.gosec.result }}" \
             "${{ needs.integration.result }}" \
             "${{ needs.integrationshard.result }}" \
