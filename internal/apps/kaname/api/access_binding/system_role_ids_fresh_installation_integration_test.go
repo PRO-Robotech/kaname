@@ -5,6 +5,7 @@ package access_binding_test
 
 import (
 	"database/sql"
+	"log/slog"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -12,12 +13,20 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/pgtest"
 
 	accessbindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 	groupapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
+	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
+	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/granteffect"
 	"github.com/PRO-Robotech/kaname/internal/migrations"
+	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/iampgtest"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -154,16 +163,49 @@ func checkCutoverRefusalPreservesCanonicalBinding(t *testing.T) {
 	require.Equal(t, cutoverVersion, version, "must test Down from the cutover itself")
 
 	w := wireSRCIWorld(t, dsn, subj)
-	id := w.createDone(asUser(w.ctx, w.k), w.clusterAllInScope(domain.SystemAdminRoleID), "B4")
+	halves, err := kanamepg.NewCatalogRepo(w.pool).ReadCatalogHalves(ctx)
+	require.NoError(t, err)
+	bundle, err := granteffect.NewBundle(ctx, authzmodel.DSL, halves, granteffect.ProjectorVersion)
+	require.NoError(t, err)
+	facts, err := catalog.NewFacts(halves)
+	require.NoError(t, err)
+	plans, err := authzmodel.New(bundle.ModelSource())
+	require.NoError(t, err)
+
+	runtime := fbOpenAuthorityLogin(t, ctx, w.pool, "")
+	repo := fbActivateFullResourceWriter(t, ctx, w.repo, kanamepg.New(runtime, nil), bundle)
+	require.NoError(t, repo.ValidateFullAuthorityBundle(ctx, bundle))
+	writers, err := kanamepg.NewGrantPolicyWriters(ctx, repo, bundle)
+	require.NoError(t, err)
+
+	logger := slog.Default()
+	door := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(runtime, plans), personmarks.New(runtime))
+	w.ops = operations.NewRepo(runtime, "kaname")
+	// The grant and its outbox commit together. This fixture has no background
+	// materializer, so the rollback comparison observes a settled database.
+	create := accessbindingapp.NewCreateAccessBindingUseCase(repo, w.ops, catalog.Fixed{F: facts}).
+		WithRelationStore(door, logger).
+		WithRegisteredKeys(kanamepg.NewRegisteredKeys(runtime)).
+		WithBindingDecisions(writers)
+	get := accessbindingapp.NewGetAccessBindingUseCase(repo).
+		WithRelationStore(door, logger).
+		WithRelationQueries(door)
+	w.ab = accessbindingapp.NewHandler(create, nil, get, nil, nil, nil, nil)
+
+	id := w.createDone(asUser(ctx, w.k), w.clusterAllInScope(domain.SystemAdminRoleID), "B4")
 	before := w.getBinding(id)
 	require.Equal(t, id, before.GetId())
 	require.Equal(t, domain.SystemAdminRoleID, before.GetRoleId())
 
 	snapshot := func() string {
 		t.Helper()
-		var row string
-		require.NoError(t, db.QueryRowContext(ctx,
-			`SELECT to_jsonb(b)::text FROM kaname.access_bindings b WHERE b.id = $1`, id).Scan(&row))
+		var row, roleID string
+		var capabilityVersion int16
+		require.NoError(t, db.QueryRowContext(ctx, `
+			SELECT to_jsonb(b)::text, b.role_id, b.grant_capability_version
+			FROM kaname.access_bindings b WHERE b.id = $1`, id).Scan(&row, &roleID, &capabilityVersion))
+		require.Equal(t, domain.SystemAdminRoleID, roleID, "B4 stored canonical role")
+		require.Equal(t, int16(1), capabilityVersion, "B4 committed through the FULL writer")
 		return row
 	}
 	row := snapshot()
@@ -181,5 +223,5 @@ func checkCutoverRefusalPreservesCanonicalBinding(t *testing.T) {
 	require.Equal(t, state, iampgtest.SnapshotKanameRows(t, db), "B4 stored state changed after the refusal")
 	require.True(t, proto.Equal(before, w.getBinding(id)), "B4 API response changed after the refusal")
 	require.Equal(t, row, snapshot(), "B4 stored row changed after the refusal")
-	t.Logf("B4: CreateAccessBinding committed; Down refused with SQLSTATE %s; version %d and API/SQL binding snapshots unchanged", refusal.Code, version)
+	t.Logf("B4: FULL CreateAccessBinding committed; Down refused with SQLSTATE %s; version %d and API/SQL snapshots unchanged", refusal.Code, version)
 }

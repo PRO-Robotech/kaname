@@ -57,10 +57,11 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 		require.NotEmpty(t, historyBefore, "предшествующий срез журнала должен содержать события")
 
 		var expectedEvents, oldIDs []string
-		for _, role := range []struct{ name, canonical string }{
+		roles := []struct{ name, canonical string }{
 			{domain.SystemAdminRoleName, domain.SystemAdminRoleID},
 			{domain.SystemViewerRoleName, domain.SystemViewerRoleID},
-		} {
+		}
+		for _, role := range roles {
 			require.True(t, ids.HasKnownPrefix(role.canonical))
 			var oldID string
 			require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM kaname.roles WHERE name = $1`, role.name).Scan(&oldID))
@@ -109,8 +110,19 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 			WithSubjectChange(service.NewSubjectChangeService(changeRepo))
 		beforeChanges, beforeChangesErr := changeReader.PollSubjectChanges(ctx, &iamv1.PollSubjectChangesRequest{})
 
+		beforeCensus := iampgtest.SnapshotKanameJSONRows(t, db)
 		_, err = provider.UpTo(ctx, systemRoleCutoverVersion)
 		require.NoError(t, err)
+
+		t.Run("SRCI-06_FullCatalogInventory", func(t *testing.T) {
+			seedIDs := seededCutoverRoleIDs(t)
+			roleIDs := make([]cutoverIDs, 0, len(roles))
+			for idx, role := range roles {
+				require.Equal(t, seedIDs[role.name], oldIDs[idx], role.name)
+				roleIDs = append(roleIDs, cutoverIDs{old: oldIDs[idx], canonical: role.canonical})
+			}
+			assertRoleCutoverCensus(t, beforeCensus, iampgtest.SnapshotKanameJSONRows(t, db), roleIDs, journalHead, expectedEvents)
+		})
 
 		t.Run("SRCI-05", func(t *testing.T) {
 			version, err := provider.GetDBVersion(t.Context())
@@ -226,6 +238,8 @@ func TestSystemRolesCanonicalCutover(t *testing.T) {
 	})
 }
 
+// Read the original role INSERTs using the same column/value parsing as the
+// role-permission test. The existing name transition maps seed names to current names.
 func requireSystemRoleCutoverDownRefuses(t *testing.T, db *sql.DB, provider *goose.Provider) {
 	t.Helper()
 	ctx := t.Context()
