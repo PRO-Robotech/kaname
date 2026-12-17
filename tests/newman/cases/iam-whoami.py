@@ -45,10 +45,11 @@ Contract:
   - Anonymous → 401 UNAUTHENTICATED (16) — handler is authoritative gate
     because the catalog marks WhoAmI as <exempt>.
 
-Acceptance scenarios (три, по числу кейсов набора):
+Анонимный вызов проверяет шаг anonymous-is-rejected в IBT-10.
+
+Acceptance scenarios (два в этом наборе):
   IAM-WAI-GT-CRUD-OK   — jwtHumanCeremony → 200, subject == "user:<ceremonyUserId>",
     userId == ceremonyUserId, accounts содержит ceremonyAccountId.
-  IAM-WAI-GT-AUTHZ-ANON-DENY — без предъявителя → 401, код 16.
   IAM-WAI-GT-CRUD-NOB  — jwtHumanCeremonyNoBindings → 200, accounts пуст
     (`<exempt>`: ручка открыта всякому АУТЕНТИФИЦИРОВАННОМУ, выдач не требует).
 
@@ -116,32 +117,6 @@ CASES.append(Case(
                 "  pm.expect(found, 'ceremonyAccountId membership entry').to.be.an('object');",
                 "});",
                 *assert_created_at_seconds("pm.response.json().checkedAt"),
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-WAI-GT-AUTHZ-ANON-DENY — anonymous WhoAmI → 401 UNAUTHENTICATED
-# Handler is authoritative gate (catalog marks WhoAmI as <exempt> for FGA).
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-WAI-GT-AUTHZ-ANON-DENY",
-    title="GET /iam/v1/me as anonymous (no Bearer) → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P0",
-    steps=[
-        Step(
-            name="whoami-anon",
-            method="GET",
-            path="/iam/v1/me",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
             ],
         ),
     ],

@@ -353,32 +353,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-USR-LS-AUTHZ-ANON-DENY — List as anonymous → 401
-# List is scope-filter-exempt at gateway but IAM anti-anon interceptor blocks anon.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-USR-LS-AUTHZ-ANON-DENY",
-    title="List users as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="list-anon",
-            method="GET",
-            path="/iam/v1/users?accountId={{accountAId}}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-USR-LS-AUTHZ-SCOPE-NONMEMBER-EMPTY — non-member gets 200 + empty list (scope-filter)
 # jwtPureNoBindings is not a member of accountAId → scope-filter returns 200 + empty, not 403.
 # ---------------------------------------------------------------------------

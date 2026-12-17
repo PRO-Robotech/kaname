@@ -336,32 +336,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-GRP-CR-AUTHZ-ANON-DENY — anonymous Create → 401 Unauthenticated
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-GRP-CR-AUTHZ-ANON-DENY",
-    title="Create group as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="create-anon",
-            method="POST",
-            path="/iam/v1/groups",
-            body={"accountId": "{{accountAId}}", "name": "anongrp{{runId}}"},
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-GRP-CR-AUTHZ-NONADMIN-DENY — jwtNoBindings has no editor on accountA → 403
 # ---------------------------------------------------------------------------
 
@@ -508,31 +482,6 @@ CASES.append(Case(
                 "    pm.expect((j.groups || []).some(g => g.id === gid), 'crudGroupId in list').to.be.true;",
                 "  }",
                 "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-GRP-LS-AUTHZ-ANON-DENY — anonymous List → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-GRP-LS-AUTHZ-ANON-DENY",
-    title="List groups as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="list-anon",
-            method="GET",
-            path="/iam/v1/groups?accountId={{accountAId}}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
             ],
         ),
     ],

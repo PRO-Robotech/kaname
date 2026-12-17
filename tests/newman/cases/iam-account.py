@@ -648,32 +648,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-ACC-GT-AUTHZ-ANON-DENY — anonymous Get → 401 Unauthenticated
-# Get is authz-gated (required_relation: viewer on account).
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ACC-GT-AUTHZ-ANON-DENY",
-    title="Get account as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="get-anon",
-            method="GET",
-            path="/iam/v1/accounts/{{accountAId}}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-ACC-GT-AUTHZ-FOREIGN-DENY — cross-account Get → 404 hide-existence
 # jwtNoBindings has no v_get relation on accountAId → read-deny is surfaced as
 # NotFound (BUG-2: was 403 PERMISSION_DENIED; gateway now hides existence for
@@ -724,32 +698,6 @@ CASES.append(Case(
             "  pm.expect(accounts.indexOf(aId) !== -1, 'seen ids: ' + accounts.length).to.be.true;",
             "});",
         ]),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-ACC-LS-AUTHZ-ANON-DENY — List as anonymous → 401
-# List is <exempt> from gateway authz but IAM anti-anon interceptor blocks anon.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ACC-LS-AUTHZ-ANON-DENY",
-    title="List accounts as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="list-anon",
-            method="GET",
-            path="/iam/v1/accounts",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
     ],
 ))
 

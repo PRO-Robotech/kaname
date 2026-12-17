@@ -1,5 +1,44 @@
 {
+  "IAM-ACC-GT-AUTHZ-ANON-DENY": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
+  "IAM-ACC-LS-AUTHZ-ANON-DENY": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
+  "IAM-GRP-CR-AUTHZ-ANON-DENY": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
+  "IAM-GRP-LS-AUTHZ-ANON-DENY": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
+  "IAM-PRJ-CR-AUTHZ-ANON-DENY": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
   "IAM-PRJ-CR-NEG-NAME-DUP": {
     "go": "internal/apps/kaname/api/project/create_duplicate_name_integration_test.go::TestCreateProjectDuplicateNameCompletesWithAlreadyExists"
+  },
+  "IAM-PRJ-LS-AUTHZ-ANON-DENY": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
+  "IAM-ROL-CR-RULES-EMPTY-DENY": {
+    "go": "internal/restfront/role_create_validation_test.go::TestRoleCreateValidationHTTPMapping"
+  },
+  "IAM-ROL-LS-AUTHZ-ANON": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
+  "IAM-ROLE-F52-PERMS-REJECTED": {
+    "go": "internal/restfront/role_create_validation_test.go::TestRoleCreateValidationHTTPMapping"
+  },
+  "IAM-SVA-CR-AUTHZ-ANON-DENY": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
+  "IAM-SVA-LS-AUTHZ-ANON-DENY": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
+  "IAM-USR-LS-AUTHZ-ANON-DENY": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
+  "IAM-WAI-GT-AUTHZ-ANON-DENY": {
+    "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
   }
 }

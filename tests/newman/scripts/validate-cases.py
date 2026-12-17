@@ -18,7 +18,15 @@ from case_inventory import case_census
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 INDEX_FILE = DOCS / "CASES-INDEX.md"
 NOTES_FILE = DOCS / "CASES-INDEX-NOTES.md"
-MODULE = re.compile(r"^## `(cases/[A-Za-z0-9_.-]+\.py)`$", re.MULTILINE)
+MODULE = re.compile(r"^## `(cases/(?:owned/)?[A-Za-z0-9_.-]+\.py)`$", re.MULTILINE)
+
+
+def case_count(n):
+    if n % 10 == 1 and n % 100 != 11:
+        return f"{n} кейс"
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return f"{n} кейса"
+    return f"{n} кейсов"
 
 
 def render_index(modules, source):
@@ -33,7 +41,7 @@ def render_index(modules, source):
 
     total = sum(map(len, modules.values()))
     lines = [
-        "<!-- Сгенерировано scripts/validate-cases.py --write из cases/*.py и CASES-INDEX-NOTES.md. -->",
+        "<!-- Сгенерировано scripts/validate-cases.py --write из cases/ и CASES-INDEX-NOTES.md. -->",
         "",
         intro.strip(),
         "",
@@ -51,7 +59,7 @@ def render_index(modules, source):
     # попадает в конец в порядке обхода генератора.
     for module in (*notes, *(name for name in modules if name not in notes)):
         ids = modules[module]
-        lines.extend(("", f"## `{module}` — {len(ids)} кейсов", ""))
+        lines.extend(("", f"## `{module}` — {case_count(len(ids))}", ""))
         if notes.get(module):
             lines.extend((notes[module], ""))
         lines.extend(f"- `{case_id}`" for case_id in ids)
@@ -64,7 +72,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         modules = case_census(gen._RUN)
-        print(f"validate-cases: {sum(map(len, modules.values()))} кейсов в {len(modules)} модулях")
+        print(f"validate-cases: {case_count(sum(map(len, modules.values())))} в {len(modules)} модулях")
         generated = render_index(modules, NOTES_FILE.read_text(encoding="utf-8"))
         if args.write:
             INDEX_FILE.write_bytes(generated)

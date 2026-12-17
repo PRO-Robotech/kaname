@@ -17,6 +17,8 @@ def load_script(name):
 def main():
     catalog = load_script("validate-cases")
     retirement = load_script("check-case-retirements")
+    for n, word in ((1, "кейс"), (2, "кейса"), (11, "кейсов"), (14, "кейсов"), (21, "кейс"), (24, "кейса")):
+        assert catalog.case_count(n) == f"{n} {word}"
     before = {"IAM-ONE", "IAM-TWO"}
     after = {"IAM-ONE"}
     try:
@@ -29,20 +31,47 @@ def main():
     record = {"IAM-TWO": {"go": "permission_test.go::TestPermission"}}
     assert retirement.new_records(before, after, {}, record) == record
 
-    module = Path("example.py")
-    catalog.gen._RUN = SimpleNamespace(
-        case_cls=SimpleNamespace,
-        case_modules=lambda: [module],
-        load=lambda _: SimpleNamespace(CASES=[SimpleNamespace(id="IAM-ONE")]),
-    )
     with TemporaryDirectory() as directory:
         root = Path(directory)
+        cases_dir = root / "cases"
+        owned_dir = cases_dir / "owned"
+        owned_dir.mkdir(parents=True)
+        owned = owned_dir / "full.py"
+        owned.touch()
+        run = SimpleNamespace(
+            case_cls=SimpleNamespace,
+            cases_dir=cases_dir,
+            case_modules=lambda: [cases_dir / "example.py"],
+            load=lambda p: SimpleNamespace(CASES=[SimpleNamespace(id="IAM-FULL" if p == owned else "IAM-ONE")]),
+        )
+        catalog.gen._RUN = run
+        complete = catalog.case_census(run)
+        assert complete == {"cases/example.py": ["IAM-ONE"], "cases/owned/full.py": ["IAM-FULL"]}
+        assert retirement.current_cases() == {"IAM-ONE", "IAM-FULL"}
+        assert retirement.new_records({"IAM-ONE", "IAM-FULL"}, retirement.current_cases(), {}, {}) == {}
+        owned.unlink()
+        try:
+            retirement.new_records({"IAM-ONE", "IAM-FULL"}, retirement.current_cases(), {}, {})
+        except ValueError as error:
+            assert "IAM-FULL" in str(error)
+        else:
+            raise AssertionError("an owned case disappeared without a record")
+        owned.touch()
+        (owned_dir / "duplicate.py").touch()
+        try:
+            catalog.case_census(run)
+        except ValueError as error:
+            assert "IAM-ONE" in str(error)
+        else:
+            raise AssertionError("an owned case repeated a regular ID")
+        (owned_dir / "duplicate.py").unlink()
         catalog.NOTES_FILE = root / "notes.md"
         catalog.NOTES_FILE.write_text("# Notes\n\n## `cases/example.py`\n\n> Kept note.\n")
         catalog.INDEX_FILE = root / "index.md"
         assert catalog.main(["--write"]) == 0
         first = catalog.INDEX_FILE.read_bytes()
         assert b"> Kept note." in first and b"IAM-ONE" in first
+        assert b"cases/owned/full.py" in first and b"IAM-FULL" in first
         assert catalog.main(["--write"]) == 0
         assert catalog.INDEX_FILE.read_bytes() == first
         catalog.INDEX_FILE.write_bytes(first.replace(b"IAM-ONE", b"IAM-MISSING"))

@@ -1,9 +1,10 @@
-<!-- Сгенерировано scripts/validate-cases.py --write из cases/*.py и CASES-INDEX-NOTES.md. -->
+<!-- Сгенерировано scripts/validate-cases.py --write из cases/ и CASES-INDEX-NOTES.md. -->
 
 # kaname — CASES-INDEX
 
-Каталог кейсов newman-набора iam. Источник истины — модули `cases/*.py`;
-коллекции в `collections/` **генерируются** `scripts/gen.py`. Этот файл —
+Каталог Newman включает модули `cases/*.py` и `cases/owned/*.py`.
+Первые генерирует `scripts/gen.py`. Коллекцию FULL из `owned/` проверяет
+`scripts/case-logic-census.py` через тот же генератор. Этот файл —
 производный каталог. Его порождает и сверяет с деревом `scripts/validate-cases.py`
 (обход источника использует тот же загрузчик, что и генерация коллекций).
 
@@ -18,14 +19,29 @@
 своего модуля и в самом кейсе. Это сказано вслух, чтобы «каталог зелёный»
 не читалось шире сделанного.
 
-**Почему перечень литеральный, а не по паттернам, как у соседей.** У шести
-наборов идентификатор устроен `<РЕСУРС>-<ГЛАГОЛ>-<КЛАСС>-<ВАРИАНТ>`, и
-суффикс-паттерн сворачивает десятки кейсов в одну запись. У iam сегментом
-больше (`IAM-<РЕСУРС>-…`), и замер это подтверждает: отрезание первого
-сегмента даёт 729 различных суффиксов на 729 кейсов — то есть ноль
-свёртки. Поэтому генератор каталога перечисляет каждый ID целиком.
+Каждый ID приведён целиком, чтобы по нему можно было найти сценарий
+в исходном модуле, отчёте Newman и журнале снятия.
 
-Всего кейсов: 1337
+В #656 сняты повторные анонимные запросы. Для каждой строки в Newman остался
+живой вызов с проверкой HTTP 401 и кода 16 в JSON. В Go те же два утверждения
+и выбор RPC проверяет [TestAnonymousCallerHTTPMapping](../../../internal/restfront/anonymous_caller_test.go).
+Имена подтестов совпадают со снятыми ID. Для IBT-10 указан отдельный шаг.
+
+| Снятый кейс | Оставшийся вызов |
+| --- | --- |
+| `IAM-ACC-GT-AUTHZ-ANON-DENY` | `AUTHZ-ACCT-GT-OWN-ANON` |
+| `IAM-ACC-LS-AUTHZ-ANON-DENY` | `AUTHZ-ACCT-LS-ANON` |
+| `IAM-GRP-CR-AUTHZ-ANON-DENY` | `AUTHZ-GRP-CR-A-ANON` |
+| `IAM-GRP-LS-AUTHZ-ANON-DENY` | `AUTHZ-GRP-LS-A-ANON` |
+| `IAM-PRJ-CR-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-CR-A-ANON` |
+| `IAM-PRJ-LS-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-LS-A-ANON` |
+| `IAM-ROL-LS-AUTHZ-ANON` | `AUTHZ-ROLE-LS-ANON` |
+| `IAM-SVA-CR-AUTHZ-ANON-DENY` | `AUTHZ-SA-CR-A-ANON` |
+| `IAM-SVA-LS-AUTHZ-ANON-DENY` | `AUTHZ-SA-LS-A-ANON` |
+| `IAM-USR-LS-AUTHZ-ANON-DENY` | `AUTHZ-USR-LS-A-ANON` |
+| `IAM-WAI-GT-AUTHZ-ANON-DENY` | `IBT-10-ONLY-FACADE-ISSUED-RS256-IS-ACCEPTED` · `anonymous-is-rejected` |
+
+Всего кейсов: 1325
 
 ## Перепись по модулям
 
@@ -40,11 +56,11 @@
 | `cases/iam-access-binding-redesign.py` | 20 |
 | `cases/iam-access-binding-revocation-reason.py` | 2 |
 | `cases/iam-account-redesign.py` | 9 |
-| `cases/iam-account.py` | 58 |
+| `cases/iam-account.py` | 56 |
 | `cases/iam-authz-grant-check-propagation.py` | 10 |
 | `cases/iam-flat-authz-vbc.py` | 2 |
 | `cases/iam-grant-delegation.py` | 20 |
-| `cases/iam-group.py` | 33 |
+| `cases/iam-group.py` | 31 |
 | `cases/iam-invite-grant-fga.py` | 4 |
 | `cases/iam-invite-resend.py` | 4 |
 | `cases/iam-list-visibility.py` | 3 |
@@ -52,22 +68,22 @@
 | `cases/iam-membership-mine.py` | 3 |
 | `cases/iam-membership-read.py` | 7 |
 | `cases/iam-permission-catalog.py` | 3 |
-| `cases/iam-project.py` | 35 |
+| `cases/iam-project.py` | 33 |
 | `cases/iam-rbac-rules-labels.py` | 2 |
 | `cases/iam-rbac-scope-grant.py` | 2 |
 | `cases/iam-rbac-subjects.py` | 14 |
 | `cases/iam-read-authz-vget.py` | 3 |
 | `cases/iam-role-redesign.py` | 10 |
 | `cases/iam-role-rights-stay-named.py` | 4 |
-| `cases/iam-role.py` | 47 |
+| `cases/iam-role.py` | 44 |
 | `cases/iam-service-account-creator.py` | 5 |
-| `cases/iam-service-account.py` | 28 |
+| `cases/iam-service-account.py` | 26 |
 | `cases/iam-subject-privileges-read.py` | 6 |
 | `cases/iam-system-class-subjects.py` | 21 |
 | `cases/iam-system-grant-visibility.py` | 1 |
 | `cases/iam-token-facade-conformance.py` | 5 |
-| `cases/iam-user.py` | 47 |
-| `cases/iam-whoami.py` | 3 |
+| `cases/iam-user.py` | 46 |
+| `cases/iam-whoami.py` | 2 |
 | `cases/kaname-access-keys.py` | 57 |
 | `cases/kaname-address-verification.py` | 13 |
 | `cases/kaname-authorization-code.py` | 14 |
@@ -93,10 +109,11 @@
 | `cases/registry-installation-rid10.py` | 6 |
 | `cases/registry-installation-rid11.py` | 128 |
 | `cases/registry-installation-rid12.py` | 65 |
+| `cases/owned/iam-published-full-positive.py` | 1 |
 
 ---
 
-## `cases/authz-deny.py` — 293 кейсов
+## `cases/authz-deny.py` — 293 кейса
 
 > Case-set authz-deny для kaname.
 
@@ -394,7 +411,7 @@
 - `AUTHZ-DATA-LEAK-USR-LS-INV`
 - `AUTHZ-REVOKE-ENFORCED-A-INV`
 
-## `cases/authz-failclosed.py` — 3 кейсов
+## `cases/authz-failclosed.py` — 3 кейса
 
 > Case-set authz-failclosed — отказ, когда вердикта взять неоткуда.
 
@@ -402,14 +419,14 @@
 - `AUTHZ-FAILCLOSED-LIST-NEVER-EMPTY-200`
 - `AUTHZ-FAILCLOSED-UNKNOWN-KEY-TWIN`
 
-## `cases/basic-access-token.py` — 2 кейсов
+## `cases/basic-access-token.py` — 2 кейса
 
 > Case-set basic-access-token — БАЗОВЫЙ ТОКЕН ДОСТУПА (задача kacho#1142).
 
 - `IAM-BAT-SECRET-LIFECYCLE-OK`
 - `IAM-BAT-SECRET-TTL-ABOVE-CEILING-NEG`
 
-## `cases/docker-lane-credential-kind.py` — 2 кейсов
+## `cases/docker-lane-credential-kind.py` — 2 кейса
 
 > Case-set docker-lane-credential-kind — ДОКЕР-ПОЛОСА ПРИНИМАЕТ ОДИН ВИД (kacho#1143).
 
@@ -430,14 +447,14 @@
 - `IAM-AB-SIA-16-WRONG-PREFIX-NEG`
 - `IAM-AB-SIA-14-FORMAT-BEFORE-EMPTY-GRANT-NEG`
 
-## `cases/iam-access-binding-include-revoked.py` — 2 кейсов
+## `cases/iam-access-binding-include-revoked.py` — 2 кейса
 
 > Case-set: флаг `includeRevoked` — на КАЖДОЙ поверхности, которая его принимает.
 
 - `IAM-AB-REV-01-BY-ACCOUNT-INCLUDE-REVOKED-OK`
 - `IAM-AB-REV-02-BY-ROLE-INCLUDE-REVOKED-OK`
 
-## `cases/iam-access-binding-revocation-reason.py` — 2 кейсов
+## `cases/iam-access-binding-revocation-reason.py` — 2 кейса
 
 > Case-set: причина отзыва выдачи на крае (`AccessBinding.revocationReason`).
 
@@ -483,7 +500,7 @@
 - `IAM-PRJ-RD-UP-ACCOUNT-IMMUTABLE-NEG`
 - `IAM-PRJ-RD-CR-DUP-NAME-PER-ACCOUNT`
 
-## `cases/iam-account.py` — 58 кейсов
+## `cases/iam-account.py` — 56 кейсов
 
 > Case-set для AccountService.
 
@@ -498,10 +515,8 @@
 - `IAM-ACC-GT-CRUD-OK`
 - `IAM-ACC-GT-NEG-NOTFOUND`
 - `IAM-ACC-GT-NEG-ID-MALFORMED`
-- `IAM-ACC-GT-AUTHZ-ANON-DENY`
 - `IAM-ACC-GT-AUTHZ-FOREIGN-DENY`
 - `IAM-ACC-LS-CRUD-OK`
-- `IAM-ACC-LS-AUTHZ-ANON-DENY`
 - `IAM-ACC-LS-AUTHZ-SCOPE-INVITED-ADMIN-SEES`
 - `IAM-ACC-LS-AUTHZ-SECL-CROSS-USER-ISOLATION`
 - `IAM-ACC-LS-BVA-PAGESIZE-0`
@@ -561,7 +576,7 @@
 - `AUTHZGCP-AB-CREATE-CHECK-VISIBLE`
 - `AUTHZGCP-AB-DELETE-CHECK-INVISIBLE`
 
-## `cases/iam-flat-authz-vbc.py` — 2 кейсов
+## `cases/iam-flat-authz-vbc.py` — 2 кейса
 
 > Case-set for the flat verb-bearing authz model (iam) — black-box
 
@@ -593,20 +608,18 @@
 - `IAM-GDU-REPEAT-UNCHANGED`
 - `IAM-GDU-REVOKED-UPDATE-DENIED`
 
-## `cases/iam-group.py` — 33 кейсов
+## `cases/iam-group.py` — 31 кейс
 
 > Case-set для GroupService + member management.
 
 - `IAM-GRP-CR-CRUD-OK`
 - `IAM-GRP-CR-NEG-NAME-INVALID`
 - `IAM-GRP-CR-NEG-ACCOUNT-MISSING`
-- `IAM-GRP-CR-AUTHZ-ANON-DENY`
 - `IAM-GRP-CR-AUTHZ-NONADMIN-DENY`
 - `IAM-GRP-GT-CRUD-OK`
 - `IAM-GRP-GT-NEG-NOTFOUND`
 - `IAM-GRP-GT-AUTHZ-FOREIGN-DENY`
 - `IAM-GRP-LS-CRUD-OK`
-- `IAM-GRP-LS-AUTHZ-ANON-DENY`
 - `IAM-GRP-LS-AUTHZ-SCOPE-FILTER`
 - `IAM-GRP-LS-BVA-PAGESIZE-0`
 - `IAM-GRP-LS-BVA-PAGESIZE-1`
@@ -631,7 +644,7 @@
 - `IAM-GRP-DL-AUTHZ-ANON-DENY`
 - `IAM-GRP-LSOP-CRUD-OK`
 
-## `cases/iam-invite-grant-fga.py` — 4 кейсов
+## `cases/iam-invite-grant-fga.py` — 4 кейса
 
 > RC-1 — anchor-grant FGA materialization (e2e, black-box) — GREEN BY THE RIGHT REASON.
 
@@ -640,7 +653,7 @@
 - `INVGRANT-TE3-ARMNAMES-ACCOUNT-PARITY`
 - `INVGRANT-TE4-PROJECT-ANCHOR-VIEWER-RC1`
 
-## `cases/iam-invite-resend.py` — 4 кейсов
+## `cases/iam-invite-resend.py` — 4 кейса
 
 > Повторная отправка письма приглашения — UserService.ResendInvite (приёмка ID-MAIL-1, §10 п. 9; MAIL-36, MAIL-37, MAIL-38, MAIL-25).
 
@@ -649,7 +662,7 @@
 - `IAM-USR-RESEND-NEG-NOT-IN-ACCOUNT`
 - `IAM-USR-RESEND-NEG-MALFORMED-ID`
 
-## `cases/iam-list-visibility.py` — 3 кейсов
+## `cases/iam-list-visibility.py` — 3 кейса
 
 > Case-set iam-list-visibility — страница списка есть страница ВИДИМОГО (задача kacho#645).
 
@@ -657,7 +670,7 @@
 - `IAM-645-LIST-VISIBLE-PAGE-ACCOUNTS`
 - `IAM-645-LIST-VISIBLE-PAGE-USERS`
 
-## `cases/iam-membership-create.py` — 3 кейсов
+## `cases/iam-membership-create.py` — 3 кейса
 
 > Case-set создания членства (kaname#181; IAM-ID-1 §4 S3.2, сценарии -01/-02/-05).
 
@@ -665,7 +678,7 @@
 - `IAM-ID1-MBR-CREATE-SECOND-ACCOUNT`
 - `IAM-ID1-MBR-CREATE-NEG-AUTHZ`
 
-## `cases/iam-membership-mine.py` — 3 кейсов
+## `cases/iam-membership-mine.py` — 3 кейса
 
 > Case-set СВОЕГО списка членств (IAM-ID-2, стадия S2; kaname#206).
 
@@ -685,7 +698,7 @@
 - `IAM-ID2-ORACLE-EMPTY`
 - `IAM-ID2-ORACLE-GET-404`
 
-## `cases/iam-permission-catalog.py` — 3 кейсов
+## `cases/iam-permission-catalog.py` — 3 кейса
 
 > Case-set: PermissionCatalogService.ListPermissionCatalog.
 
@@ -693,7 +706,7 @@
 - `NEG-G-02-catalog-anonymous-unauthenticated`
 - `CONF-G-03-catalog-retired-successor`
 
-## `cases/iam-project.py` — 35 кейсов
+## `cases/iam-project.py` — 33 кейса
 
 > Case-set для ProjectService.
 
@@ -710,7 +723,6 @@
 - `IAM-PRJ-CR-CRUD-OK`
 - `IAM-PRJ-CR-NEG-NAME-INVALID`
 - `IAM-PRJ-CR-NEG-ACCOUNT-MISSING`
-- `IAM-PRJ-CR-AUTHZ-ANON-DENY`
 - `IAM-PRJ-CR-AUTHZ-NONADMIN-DENY`
 - `IAM-PRJ-CR-BVA-NAME-MIN`
 - `IAM-PRJ-CR-BVA-NAME-MAX`
@@ -720,7 +732,6 @@
 - `IAM-PRJ-GT-AUTHZ-ANON-DENY`
 - `IAM-PRJ-GT-AUTHZ-FOREIGN-DENY`
 - `IAM-PRJ-LS-CRUD-OK`
-- `IAM-PRJ-LS-AUTHZ-ANON-DENY`
 - `IAM-PRJ-LS-AUTHZ-INVITED-ADMIN-SEES`
 - `IAM-PRJ-LS-AUTHZ-SECL-CROSS-USER-ISOLATION`
 - `IAM-PRJ-LS-NEG-PAGINATION-CONSISTENT`
@@ -743,14 +754,14 @@
 - `IAM-PRJ-LSOP-CRUD-OK`
 - `IAM-PRJ-LSOP-NEG-NOTFOUND`
 
-## `cases/iam-rbac-rules-labels.py` — 2 кейсов
+## `cases/iam-rbac-rules-labels.py` — 2 кейса
 
 > RBAC rules model — black-box matchLabels suite.
 
 - `RBACLBL-FED-ACCEPTED`
 - `RBACLBL-IAMTYPE-ACCEPTED`
 
-## `cases/iam-rbac-scope-grant.py` — 2 кейсов
+## `cases/iam-rbac-scope-grant.py` — 2 кейса
 
 > RBAC explicit model — black-box FGA Check matrix.
 
@@ -776,7 +787,7 @@
 - `RBACSUBJ-EXPAND-VAL-PAIR`
 - `RBACSUBJ-EXPAND-VAL-RELATION`
 
-## `cases/iam-read-authz-vget.py` — 3 кейсов
+## `cases/iam-read-authz-vget.py` — 3 кейса
 
 > Case-set для read-authz v_get (iam) — black-box через api-gateway.
 
@@ -799,7 +810,13 @@
 - `IAM-ROL-RD-DL-SYSTEM-NEG`
 - `IAM-ROL-RD-CR-UNKNOWN-RESOURCE-TOKEN-NEG`
 
-## `cases/iam-role.py` — 47 кейсов
+## `cases/iam-role.py` — 44 кейса
+
+> `IAM-ROLE-F52-PERMS-REJECTED` снят в пользу `IAM-ROL-CR-NEG-PERMISSIONS-REJECTED`,
+> а `IAM-ROL-CR-RULES-EMPTY-DENY` в пользу `IAM-ROL-RD-CR-EMPTY-RULES-REJECT-NEG`.
+> Оставшиеся запросы того же администратора проверяют HTTP 400, код 3 и текст
+> отказа. Оба ответа проверяет [TestRoleCreateValidationHTTPMapping](../../../internal/restfront/role_create_validation_test.go)
+> с настоящими обработчиками REST и Role.Create до записи операции.
 
 > Case-set для RoleService.
 
@@ -817,7 +834,6 @@
 - `IAM-ROL-LS-SYSTEM-ONLY-NO-ACCOUNT`
 - `IAM-ROL-LS-SYSTEM-PLUS-CUSTOM-WITH-ACCOUNT`
 - `IAM-ROL-LS-NEG-NO-FOREIGN-CUSTOM`
-- `IAM-ROL-LS-AUTHZ-ANON`
 - `IAM-ROL-LS-BVA-PAGESIZE-0`
 - `IAM-ROL-LS-BVA-PAGESIZE-1`
 - `IAM-ROL-LS-BVA-PAGESIZE-MAX`
@@ -838,10 +854,8 @@
 - `IAM-ROL-CR-RULES-FEEDGATE-IAMROLE-OK`
 - `IAM-ROL-CR-RULES-FEEDGATE-IAMPROJECT-OK`
 - `IAM-ROL-CR-RULES-XOR-DENY`
-- `IAM-ROL-CR-RULES-EMPTY-DENY`
 - `IAM-ROL-CR-RULES-CAP-OVER-DENY`
 - `IAM-ROLE-F52-RULES-PUBLIC`
-- `IAM-ROLE-F52-PERMS-REJECTED`
 - `IAM-ROL-CR-PROJECT-SCOPED`
 - `IAM-ROL-CR-NEG-BOTH-SCOPES`
 - `IAM-ROL-CR-NEG-NO-SCOPE`
@@ -851,7 +865,7 @@
 - `IAM-ROL-GET-SRCI04-OLD-ID-REFUSED`
 - `IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID`
 
-## `cases/iam-service-account.py` — 28 кейсов
+## `cases/iam-service-account.py` — 26 кейсов
 
 > Case-set для ServiceAccountService.
 
@@ -859,13 +873,11 @@
 - `IAM-SVA-CR-NEG-NAME-INVALID`
 - `IAM-SVA-CR-NEG-NAME-DUP`
 - `IAM-SVA-CR-NEG-PROJECT-MISSING`
-- `IAM-SVA-CR-AUTHZ-ANON-DENY`
 - `IAM-SVA-CR-AUTHZ-NONADMIN-DENY`
 - `IAM-SVA-GT-CRUD-OK`
 - `IAM-SVA-GT-NEG-NOTFOUND`
 - `IAM-SVA-GT-AUTHZ-FOREIGN-DENY`
 - `IAM-SVA-LS-CRUD-OK`
-- `IAM-SVA-LS-AUTHZ-ANON-DENY`
 - `IAM-SVA-LS-AUTHZ-SCOPE-NONMEMBER-EMPTY`
 - `IAM-SVA-LS-BVA-PAGESIZE-0`
 - `IAM-SVA-LS-BVA-PAGESIZE-1`
@@ -895,7 +907,7 @@
 - `IAM-ACB-LSP-VAL`
 - `IAM-ACB-LSP-PAGE-BEFORE-IDENTITY`
 
-## `cases/iam-system-class-subjects.py` — 21 кейсов
+## `cases/iam-system-class-subjects.py` — 21 кейс
 
 > Case-set: «аноним» и «вошедший» — системный класс субъекта привязки прав.
 
@@ -921,7 +933,7 @@
 - `SC28-CLUSTER-CLASS-GRANT-UNREACHABLE`
 - `SC53-CLUSTER-ADMINS-NO-CLASS-ROW`
 
-## `cases/iam-system-grant-visibility.py` — 1 кейсов
+## `cases/iam-system-grant-visibility.py` — 1 кейс
 
 > Case-set: встроенный доступ платформы ВИДЕН на поверхности выдач.
 
@@ -937,7 +949,7 @@
 - `IBT-10-ONLY-FACADE-ISSUED-RS256-IS-ACCEPTED`
 - `IAM-BAT-REVOKE-CONF-REVOKEDAT-SECONDS`
 
-## `cases/iam-user.py` — 47 кейсов
+## `cases/iam-user.py` — 46 кейсов
 
 > Case-set для UserService.
 
@@ -946,7 +958,6 @@
 - `IAM-USR-GT-AUTHZ-ANON-DENY`
 - `IAM-USR-GT-AUTHZ-FOREIGN-DENY`
 - `IAM-USR-LS-CRUD-OK`
-- `IAM-USR-LS-AUTHZ-ANON-DENY`
 - `IAM-USR-LS-AUTHZ-SCOPE-NONMEMBER-EMPTY`
 - `IAM-USR-SETUP-INVITE-INV-TO-B`
 - `IAM-USR-LS-AUTHZ-MEMBER-NO-OVERSHOW`
@@ -989,15 +1000,14 @@
 - `IAM-USR-TOK-READ-NEG-ACCOUNT-ADMIN`
 - `IAM-USR-TOK-READ-NEG-TENANT`
 
-## `cases/iam-whoami.py` — 3 кейсов
+## `cases/iam-whoami.py` — 2 кейса
 
 > Case-set для AuthorizeService.WhoAmI.
 
 - `IAM-WAI-GT-CRUD-OK`
-- `IAM-WAI-GT-AUTHZ-ANON-DENY`
 - `IAM-WAI-GT-CRUD-NOB`
 
-## `cases/label-revoke-iam.py` — 2 кейсов
+## `cases/label-revoke-iam.py` — 2 кейса
 
 > IAM-native label clear via updateMask=labels — revokes ARM_LABELS grant (e2e, black-box).
 
@@ -1057,7 +1067,7 @@
 - `IAM-AUTHCODE-NEG-REFRESH-REPLAY-REVOKES-FAMILY`
 - `IAM-AUTHCODE-NEG-CODE-EXPIRED`
 
-## `cases/kaname-login-lane.py` — 24 кейсов
+## `cases/kaname-login-lane.py` — 24 кейса
 
 > Полоса входа паролем и наша сессия (Ф3, kacho#1269): собственный слушатель
 > формы службы, поднимается только посадкой `own` и допускает ровно край по SAN
@@ -1137,7 +1147,7 @@
 - `IAM-RECOVERY-OK-SILENT-MAIL-NODE-SAME-ANSWER`
 - `IAM-RECOVERY-OK-UNVERIFIED-ADDRESS-CLAIMED`
 
-## `cases/kaname-registration.py` — 2 кейсов
+## `cases/kaname-registration.py` — 2 кейса
 
 > Регистрация нашей полосой (Ф4, kacho#1270): глагол `POST /iam/v1/auth/register`
 > собственного слушателя формы и сессия, которую он выдаёт. Адресуется
@@ -1285,7 +1295,7 @@
 - `IAM-ADDRVERIFY-OK-INVITEE-REGISTERS-BY-THE-SAME-LANE`
 - `IAM-ADDRVERIFY-OK-OWN-SESSIONS-LISTED-AND-ENDED`
 
-## `cases/kaname-email-change.py` — 4 кейсов
+## `cases/kaname-email-change.py` — 4 кейса
 
 > Смена адреса почты с подтверждением с нового адреса (kaname#635, приёмка
 > `email-change-is-confirmed-from-the-new-address.md`, позиции уровня E EC-25…EC-27 и EC-35):
@@ -1305,7 +1315,7 @@
 - `IAM-EMAILCHANGE-NEG-STALE-SESSION-STEP-UP`
 - `IAM-EMAILCHANGE-NEG-LEVEL-TWO-HOLDER-STEP-UP`
 
-## `cases/kaname-second-factor.py` — 23 кейсов
+## `cases/kaname-second-factor.py` — 23 кейса
 
 > Второй фактор (Ф12, kacho#1281): шесть глаголов семейства на том же слушателе
 > формы, что вход, и поле `secondFactor` формы входа. Адресуется `loginLaneBaseUrl`;
@@ -1374,7 +1384,7 @@
 - `CAP-20-ONE-WRITE-PATH`
 - `CAP-21-FRONT-SEPARATION`
 
-## `cases/kaname-own-rest-front.py` — 22 кейсов
+## `cases/kaname-own-rest-front.py` — 22 кейса
 
 > Собственный REST-фронт службы (KAN-REST-1): два сокета, а не один с разбором
 > пути. Адресуется ОТДЕЛЬНЫМИ переменными окружения — край платформы и
@@ -1416,7 +1426,7 @@
 - `IAM-SAC-KEY-AUTHZ-E4`
 - `IAM-SAC-CR-AUTHZ-E5`
 
-## `cases/iam-role-rights-stay-named.py` — 4 кейсов
+## `cases/iam-role-rights-stay-named.py` — 4 кейса
 
 ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакция 4.
 
@@ -1436,7 +1446,7 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid08-FAULT-TWIN-N3`
 - `registry-installation-rid08-RETRY-N3`
 
-## `cases/registry-installation-rid02.py` — 4 кейсов
+## `cases/registry-installation-rid02.py` — 4 кейса
 
 Публичные снимки до и после перестановки осей в тех же S1/S2 мирах; полные страницы и Get сверяются с независимым primary-снимком.
 
@@ -1445,7 +1455,7 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid02-S2-BEFORE-REORDER`
 - `registry-installation-rid02-S2-AFTER-REORDER`
 
-## `cases/registry-installation-rid09.py` — 32 кейсов
+## `cases/registry-installation-rid09.py` — 32 кейса
 
 Публичные снимки до и после preflight для всех четырёх ошибок, обоих порядков манифестов и законных близнецов; каталог, роли, SA, группы, членства, привязки и доверенности сверяются с primary.
 
@@ -1493,7 +1503,7 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid10-RETIREMENT-RECOVERED`
 - `registry-installation-rid10-RETIREMENT-TWIN`
 
-## `cases/registry-installation-rid07.py` — 32 кейсов
+## `cases/registry-installation-rid07.py` — 32 кейса
 
 > Публичное наблюдение конфликтующих и совпадающих осей до и после повторного применения в S1/S2.
 
@@ -1613,7 +1623,7 @@ ESC-E1…E4 приёмки role-rights-stay-within-what-is-named, редакци
 - `registry-installation-rid01-EXPIRED-KEY-REFUSAL`
 - `registry-installation-rid01-VALID-KEY-TWIN`
 
-## `cases/registry-installation-rid03.py` — 44 кейсов
+## `cases/registry-installation-rid03.py` — 44 кейса
 
 > Выдача через установленную доверенность: реальные ACT и независимые VERIFY в S1/S2, отказы вне осей и разрешённые близнецы.
 
@@ -1881,3 +1891,7 @@ Same 62 native RID11 worlds; 124 BEFORE/AFTER + 4 same-C-live checkpoints. Start
 - `registry-installation-rid11-CENSUS-S2-ACTIVE-NEGATIVE-AFTER`
 - `registry-installation-rid11-CENSUS-S2-ACTIVE-TWIN-BEFORE`
 - `registry-installation-rid11-CENSUS-S2-ACTIVE-TWIN-AFTER`
+
+## `cases/owned/iam-published-full-positive.py` — 1 кейс
+
+- `IAM-PUBLISHED-FULL-POSITIVE`

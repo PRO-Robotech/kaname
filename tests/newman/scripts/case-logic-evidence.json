@@ -129,16 +129,6 @@
       "sha256": "b339ed5f8c4776718267f9d932b936f3600ffb1c1863524c84e2020f6cfa7249",
       "declaration_line": 99
     },
-    "account_duplicate": {
-      "test": "internal/repo/kaname/pg/account_integration_test.go::TestAccount_02_Create_DuplicateName",
-      "sha256": "4ac23d0d6bcd422030b2b87e058e88ba70ac3a7366f3d20a4d651fe92b4df6d0",
-      "declaration_line": 153
-    },
-    "group_add": {
-      "test": "internal/repo/kaname/pg/group_integration_test.go::TestGroup_22_AddMember_Happy_Idempotent",
-      "sha256": "e25cd9554e95d262a53bfadb7160b203944ebfdb43dc207cc3b91a0578153cbc",
-      "declaration_line": 81
-    },
     "account_invalid_name": {
       "test": "internal/apps/kaname/api/account/create_test.go::TestCreate_Sync_InvalidName",
       "sha256": "5130348878f7329498750153287d8d05832ba15599f62fc984fe7e3b268adc44",
@@ -148,6 +138,21 @@
       "test": "internal/apps/kaname/api/project/create_test.go::TestCreateProject_Sync_InvalidName",
       "sha256": "d23d5e2cbcd2e528889ee30ab38a15d7073a29fb2752d4bfff83d348a1b145b1",
       "declaration_line": 72
+    },
+    "account_create_operation": {
+      "test": "internal/repo/kaname/pg/account_creation_enrolled_integration_test.go::TestAccountCreationEnrolledPublicOperation",
+      "sha256": "f75b7bbc6776345481408e62be31757b23c5ec11fc31a09a9d4b816747189750",
+      "declaration_line": 28
+    },
+    "group_repeat_operation": {
+      "test": "internal/repo/kaname/pg/group_membership_participant_integration_test.go::TestGroupMembershipParticipantActualWorkersPreparedAndStrict",
+      "sha256": "1d3bde06936c6857e5ce0fba467948ffa5237b79c39a2b95c1ba59da72c3cbfd",
+      "declaration_line": 54
+    },
+    "sa_create_operation": {
+      "test": "internal/repo/kaname/pg/authority_seven_crud_public_usecases_integration_test.go::TestFullSevenCRUDServiceAccountCreatePublic",
+      "sha256": "f08cb1f8f0db4b80953927349419e8bf74698ee660e5d5c3333d573a73684714",
+      "declaration_line": 419
     }
   },
   "cases": {
@@ -425,39 +430,46 @@
     },
     "IAM-ACC-CR-NEG-NAME-DUP": {
       "folder_sha256": "e4d254cfff277959dba17122923cc9c8ba292ea6c0fb547b6bb2a37785266d83",
-      "transfer_candidate": true,
-      "remaining_coverage": "Для переноса нужен тест публичного сервисного Create с реальным worker и чтением сохранённой Operation до done. Проверить код 6 и полное равенство доставленного текста. Оставить живые POST и GET согласно #655.",
+      "transfer_candidate": false,
+      "remaining_coverage": "POST создания аккаунта и чтение операции служат живыми проверками #655. Newman проверяет HTTP 200 и текст в JSON.",
       "comparisons": [
         {
           "request_index": 1,
           "request": "IAM-ACC-CR-NEG-NAME-DUP :: assert-op-error",
-          "result": "partial_match",
-          "newman": ["pm.test('error code 6 (ALREADY_EXISTS)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6));", "const opMsg = (j.error && j.error.message) || '';"],
-          "go": {"account_duplicate": [164, 167, 168, 172, 175, 176]},
-          "note": "Повтор имени на PostgreSQL даёт ErrAlreadyExists (два разных владельца в фикстуре Go, тот же человек в Newman). Go проверяет включение текста ошибки репозитория, Newman — точный текст Operation.error и завершение операции."
+          "result": "same_service_property",
+          "newman": [
+            "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+            "pm.test('error code 6 (ALREADY_EXISTS)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6));",
+            "pm.expect(opMsg, JSON.stringify(j)).to.eql('Account with name crud-' + pm.environment.get('runId') + ' already exists');"
+          ],
+          "go": {"account_create_operation": [197, 198, 200, 201, 203, 204, 205]},
+          "note": "Повтор Create с тем же именем завершается отдельной операцией. Проверены завершение, код AlreadyExists и полный текст с исходным именем."
         }
       ]
     },
     "IAM-GRP-AM-IDEMPOTENT-DUP": {
       "folder_sha256": "95efe74e79d5eb3a093ca1a27d85b76d77d8f561ba697cc0db07b2e48865c427",
-      "transfer_candidate": true,
-      "remaining_coverage": "Проверить операцию повтора с тем же участником и точный список memberId до и после. Сохранить публичный контракт AddMember, GetOperation и ListMembers.",
+      "transfer_candidate": false,
+      "remaining_coverage": "ListMembers служит живой проверкой #655. На публичной границе остаются HTTP 200, формат ID и сериализация операции, затем список участников.",
       "comparisons": [
         {
           "request_index": 1,
           "request": "IAM-GRP-AM-IDEMPOTENT-DUP :: poll-dup-add",
-          "result": "partial_match",
-          "newman": ["pm.test('operation carries no error — re-adding an existing member is a no-op, not an error', () => {"],
-          "go": {"group_add": [100, 102, 110, 113, 115]},
-          "note": "Повторное добавление того же пользователя принимается без ошибки на уровне записи. Прямой вызов репозитория не проверяет терминал Operation после повтора."
+          "result": "same_service_property",
+          "newman": [
+            "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+            "pm.expect(j.error && j.error.code, JSON.stringify(j)).to.be.oneOf([undefined, null, 0]);"
+          ],
+          "go": {"group_repeat_operation": [108, 109, 111, 113, 114, 115, 116]},
+          "note": "Повтор AddMember с тем же пользователем проходит до конца собственной операции без ошибки."
         },
         {
           "request_index": 2,
           "request": "IAM-GRP-AM-IDEMPOTENT-DUP :: dup-add-leaves-one-row",
-          "result": "partial_match",
+          "result": "same_service_property",
           "newman": ["pm.expect(mine.length, JSON.stringify(ms)).to.eql(1);"],
-          "go": {"group_add": [102, 107, 113, 120, 122]},
-          "note": "Go после двух исходных пользователей и повтора проверяет длину всего набора. Newman проверяет число записей именно с повторённым ID."
+          "go": {"group_repeat_operation": [119, 121, 122, 123, 124, 125, 126]},
+          "note": "После повтора проверены отсутствие следующей страницы, единственный участник, его тип и ID."
         }
       ]
     },
@@ -488,6 +500,25 @@
           "newman": ["pm.expect(j.code, JSON.stringify(j)).to.eql(3);", "pm.expect(j.id || '').to.not.match(/^iop/);"],
           "go": {"project_invalid_name": [76, 78, 79, 81]},
           "note": "Прямой use case отказывает до операции с кодом INVALID_ARGUMENT. Имя Go содержит также подчёркивание, так что один регистр отдельно не проверен."
+        }
+      ]
+    },
+    "IAM-SVA-CR-NEG-NAME-DUP": {
+      "folder_sha256": "40372f4000f1699faf364de822f8e10c6cb78cec3f29b60d929efe9b0e791ec9",
+      "transfer_candidate": false,
+      "remaining_coverage": "В Newman остаётся проверка отображения отказа ServiceAccount с точным текстом после HTTP 200.",
+      "comparisons": [
+        {
+          "request_index": 1,
+          "request": "IAM-SVA-CR-NEG-NAME-DUP :: assert-op-error",
+          "result": "same_service_property",
+          "newman": [
+            "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+            "pm.test('error code 6 (ALREADY_EXISTS)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6));",
+            "pm.expect(opMsg, JSON.stringify(j)).to.eql('ServiceAccount with name sva-' + pm.environment.get('runId') + ' already exists');"
+          ],
+          "go": {"sa_create_operation": [439, 440, 442, 444, 445, 447, 448, 449, 669, 670]},
+          "note": "Повтор Create с тем же именем завершается отдельной операцией. Проверены завершение, код AlreadyExists и полный текст с исходным именем."
         }
       ]
     }

@@ -432,6 +432,22 @@ func TestFullSevenCRUDServiceAccountCreatePublic(t *testing.T) {
 	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.service_accounts WHERE id=$1 AND account_id=$2 AND name=$3 AND enabled AND created_by_type='user' AND created_by_id=$4`, id, w.r.a, string(w.sa.Name), w.actor))
 	sevenCRUDFact(t, w, "account:"+w.r.a, "account", "iam_service_account:"+id, true)
 	sevenCRUDCommitted(t, w, "iam.service_account.created", "iam_service_account", "iam.serviceAccount", id)
+
+	// IAM-SVA-CR-NEG-NAME-DUP: тот же аккаунт, имя и вызывающий, новый запрос.
+	handler := saapp.NewHandler(saapp.NewCreateServiceAccountUseCase(w.full, w.ops).
+		WithServiceAccountCreateWriter(w.factory), nil, nil, nil, nil, nil, nil)
+	duplicate, err := handler.Create(declarerCtx(w.ctx, w.actor), &iamv1.CreateServiceAccountRequest{
+		AccountId: w.r.a, Name: string(w.sa.Name), Description: "duplicate request",
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, duplicate.GetId())
+	require.NotEqual(t, op.ID, duplicate.GetId())
+	refused := sevenCRUDOwnOperation(t, w, duplicate.GetId())
+	require.Nil(t, refused.Response)
+	require.NotNil(t, refused.Error)
+	require.Equal(t, int32(codes.AlreadyExists), refused.Error.Code)
+	require.Equal(t, "ServiceAccount with name "+string(w.sa.Name)+" already exists", refused.Error.Message)
+	require.Equal(t, 1, sevenCRUDCount(t, w, "SELECT count(*) FROM kaname.service_accounts WHERE account_id=$1 AND name=$2", w.r.a, string(w.sa.Name)))
 }
 
 func TestFullSevenCRUDProjectDeletePublic(t *testing.T) {

@@ -321,32 +321,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-SVA-CR-AUTHZ-ANON-DENY — anonymous Create → 401 Unauthenticated
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-SVA-CR-AUTHZ-ANON-DENY",
-    title="Create SA as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="create-anon",
-            method="POST",
-            path="/iam/v1/serviceAccounts",
-            body={"accountId": "{{accountAId}}", "name": "anonsva{{runId}}"},
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-SVA-CR-AUTHZ-NONADMIN-DENY — jwtNoBindings has no editor on accountA → 403
 # ---------------------------------------------------------------------------
 
@@ -503,31 +477,6 @@ CASES.append(Case(
                 "    pm.expect((j.serviceAccounts || []).some(s => s.id === sid), 'crudSvaId in list').to.be.true;",
                 "  }",
                 "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-SVA-LS-AUTHZ-ANON-DENY — anonymous List → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-SVA-LS-AUTHZ-ANON-DENY",
-    title="List serviceAccounts as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="list-anon",
-            method="GET",
-            path="/iam/v1/serviceAccounts?accountId={{accountAId}}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
             ],
         ),
     ],

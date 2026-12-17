@@ -11,8 +11,11 @@ CASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]+")
 def case_census(run):
     modules = {}
     seen = set()
-    for path in run.case_modules():
-        module = f"cases/{path.name}"
+    # Нативные коллекции исполняются отдельной фикстурой. Их ID входят
+    # в тот же каталог, что и при чтении базы PR из Git.
+    owned = sorted(p for p in (run.cases_dir / "owned").glob("*.py") if not p.name.startswith("_"))
+    for path in [*run.case_modules(), *owned]:
+        module = "cases/" + path.relative_to(run.cases_dir).as_posix()
         ids = []
         for case in run.load(path).CASES:
             if (not isinstance(case, run.case_cls) or not isinstance(case.id, str)

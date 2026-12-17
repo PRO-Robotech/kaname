@@ -66,16 +66,16 @@ def url_of(leaf):
 
 def collect():
     modules = case_census(gen._RUN)
-    expected = {Path(module).stem + SUFFIX for module in modules}
-    actual = {p.name for p in gen._RUN.out_dir.glob("*" + SUFFIX)}
+    expected = {Path(module).relative_to("cases").with_suffix(SUFFIX).as_posix() for module in modules}
+    actual = {p.relative_to(gen._RUN.out_dir).as_posix() for p in gen._RUN.out_dir.rglob("*" + SUFFIX)}
     if expected != actual:
         raise ValueError(f"коллекции и модули расходятся: {sorted(expected ^ actual)}")
 
     cases = {}
     collections = {}
-    for path in gen._RUN.case_modules():
-        module = f"cases/{path.name}"
-        name = path.stem + SUFFIX
+    for module in modules:
+        path = SUITE / module
+        name = path.relative_to(gen._RUN.cases_dir).with_suffix(SUFFIX).as_posix()
         collection_path = gen._RUN.out_dir / name
         collection = read_json(collection_path)
         generated = gen._RUN.collection(path.stem, gen._RUN.load(path).CASES)
@@ -173,17 +173,22 @@ def route_evidence(cases, collections):
     if len(seen) != 98:
         raise ValueError("неполная перепись постоянных пингов #655")
 
-    # Отдельная нативная фикстура FULL не входит в исходное множество переноса #656.
-    stem = "iam-published-full-positive"
-    owned = gen._RUN.load(SUITE / "cases" / "owned" / (stem + ".py"))
-    generated = gen._RUN.collection(stem, owned.CASES)
-    if generated != read_json(gen._RUN.out_dir / "owned" / (stem + SUFFIX)):
-        raise ValueError("коллекция FULL расходится с генератором")
-    steps = [leaf["name"].split(" :: ")[-1] for leaf in leaves(generated["item"])]
-    if steps != [entry[0] for entry in data["publishedFull"]] or len(steps) != 3:
-        raise ValueError("селекторы FULL расходятся с коллекцией")
+    # При той же нумерации из каталога сравниваем и три отдельных запроса FULL.
+    name = "owned/iam-published-full-positive" + SUFFIX
+    if collections[name]["leaf_count"] != len(data["publishedFull"]):
+        raise ValueError("состав FULL расходится с коллекцией")
+    for pos, (step, template, _) in enumerate(data["publishedFull"]):
+        case_id, index = positions.pop((name, pos))
+        leaf = cases[case_id]["requests"][index]
+        if (leaf["name"] != f"{case_id} :: {step}" or leaf["request"]["method"] != "POST"
+                or url_of(leaf) != "{{baseUrl}}" + template.replace("{module}", "erp")):
+            raise ValueError(f"селектор FULL расходится с коллекцией: {step}")
+        seen.add(("POST", template))
+        pins[case_id].append(dict(method="POST", path_template=template, request_index=index, lane="full"))
+    if len(seen) != 101:
+        raise ValueError("неполная перепись пингов #655")
     return pins, dict(catalog_sha256=digest(catalog.read_bytes()), verified_selectors=len(seen),
-                      assigned_cases=len(pins), additional_full_requests=len(steps))
+                      assigned_cases=len(pins), full_requests=collections[name]["leaf_count"])
 
 
 def report(cases, collections, evidence, pins, routes):

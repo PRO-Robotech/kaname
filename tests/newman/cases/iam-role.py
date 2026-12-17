@@ -703,32 +703,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-ROL-LS-AUTHZ-ANON — List as anonymous → 401
-# catalog-read is still blocked by IAM anti-anon interceptor for anonymous.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ROL-LS-AUTHZ-ANON",
-    title="List roles as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="list-anon",
-            method="GET",
-            path="/iam/v1/roles",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-ROL-LS-BVA-PAGESIZE-0 — pageSize=0 → 200 (default applied)
 # ---------------------------------------------------------------------------
 
@@ -1711,27 +1685,6 @@ CASES.append(Case(
     ],
 ))
 
-# Empty rules[] → 400 (must be non-empty).
-CASES.append(Case(
-    id="IAM-ROL-CR-RULES-EMPTY-DENY",
-    title="Create custom role with empty rules[] → 400 INVALID_ARGUMENT (must be non-empty)",
-    classes=["NEG", "VAL"],
-    priority="P1",
-    steps=[
-        Step(
-            name="create-empty-rules",
-            method="POST",
-            path="/iam/v1/roles",
-            body={"accountId": "{{accountAId}}", "name": "emptyrules_{{runId}}", "rules": []},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
-            ],
-        ),
-    ],
-))
-
 
 # Rules are validated against the CLOSED permission catalog.
 #
@@ -1842,39 +1795,6 @@ CASES.append(Case(
                 "  const j = pm.response.json();",
                 "  pm.expect((j.permissions || []).length, JSON.stringify(j)).to.eql(0);",
                 "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-ROLE-F52-PERMS-REJECTED — Role.Create with a non-empty `permissions`
-# array in the body → 400 INVALID_ARGUMENT (permissions is compiled/output-only;
-# rules[] is the only writable policy surface).
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ROLE-F52-PERMS-REJECTED",
-    title="Role.Create with non-empty permissions[] in the body → 400 INVALID_ARGUMENT (permissions write-rejected)",
-    classes=["NEG", "VAL", "CLEANCUT"],
-    priority="P0",
-    steps=[
-        # permissions is write-rejected; rules is the only writable surface
-        Step(
-            name="create-role-with-permissions",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "f52permrole_{{runId}}",
-                "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}],
-                "permissions": ["iam.user.*.read"],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
             ],
         ),
     ],

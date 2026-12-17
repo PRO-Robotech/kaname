@@ -1,7 +1,8 @@
 # kaname — CASES-INDEX
 
-Каталог кейсов newman-набора iam. Источник истины — модули `cases/*.py`;
-коллекции в `collections/` **генерируются** `scripts/gen.py`. Этот файл —
+Каталог Newman включает модули `cases/*.py` и `cases/owned/*.py`.
+Первые генерирует `scripts/gen.py`. Коллекцию FULL из `owned/` проверяет
+`scripts/case-logic-census.py` через тот же генератор. Этот файл —
 производный каталог. Его порождает и сверяет с деревом `scripts/validate-cases.py`
 (обход источника использует тот же загрузчик, что и генерация коллекций).
 
@@ -16,12 +17,27 @@
 своего модуля и в самом кейсе. Это сказано вслух, чтобы «каталог зелёный»
 не читалось шире сделанного.
 
-**Почему перечень литеральный, а не по паттернам, как у соседей.** У шести
-наборов идентификатор устроен `<РЕСУРС>-<ГЛАГОЛ>-<КЛАСС>-<ВАРИАНТ>`, и
-суффикс-паттерн сворачивает десятки кейсов в одну запись. У iam сегментом
-больше (`IAM-<РЕСУРС>-…`), и замер это подтверждает: отрезание первого
-сегмента даёт 729 различных суффиксов на 729 кейсов — то есть ноль
-свёртки. Поэтому генератор каталога перечисляет каждый ID целиком.
+Каждый ID приведён целиком, чтобы по нему можно было найти сценарий
+в исходном модуле, отчёте Newman и журнале снятия.
+
+В #656 сняты повторные анонимные запросы. Для каждой строки в Newman остался
+живой вызов с проверкой HTTP 401 и кода 16 в JSON. В Go те же два утверждения
+и выбор RPC проверяет [TestAnonymousCallerHTTPMapping](../../../internal/restfront/anonymous_caller_test.go).
+Имена подтестов совпадают со снятыми ID. Для IBT-10 указан отдельный шаг.
+
+| Снятый кейс | Оставшийся вызов |
+| --- | --- |
+| `IAM-ACC-GT-AUTHZ-ANON-DENY` | `AUTHZ-ACCT-GT-OWN-ANON` |
+| `IAM-ACC-LS-AUTHZ-ANON-DENY` | `AUTHZ-ACCT-LS-ANON` |
+| `IAM-GRP-CR-AUTHZ-ANON-DENY` | `AUTHZ-GRP-CR-A-ANON` |
+| `IAM-GRP-LS-AUTHZ-ANON-DENY` | `AUTHZ-GRP-LS-A-ANON` |
+| `IAM-PRJ-CR-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-CR-A-ANON` |
+| `IAM-PRJ-LS-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-LS-A-ANON` |
+| `IAM-ROL-LS-AUTHZ-ANON` | `AUTHZ-ROLE-LS-ANON` |
+| `IAM-SVA-CR-AUTHZ-ANON-DENY` | `AUTHZ-SA-CR-A-ANON` |
+| `IAM-SVA-LS-AUTHZ-ANON-DENY` | `AUTHZ-SA-LS-A-ANON` |
+| `IAM-USR-LS-AUTHZ-ANON-DENY` | `AUTHZ-USR-LS-A-ANON` |
+| `IAM-WAI-GT-AUTHZ-ANON-DENY` | `IBT-10-ONLY-FACADE-ISSUED-RS256-IS-ACCEPTED` · `anonymous-is-rejected` |
 
 ## `cases/authz-deny.py`
 
@@ -142,6 +158,12 @@
 > Case-set для RoleService — IAM-1 REDESIGN (authz-core: definitionTier + catalog).
 
 ## `cases/iam-role.py`
+
+> `IAM-ROLE-F52-PERMS-REJECTED` снят в пользу `IAM-ROL-CR-NEG-PERMISSIONS-REJECTED`,
+> а `IAM-ROL-CR-RULES-EMPTY-DENY` в пользу `IAM-ROL-RD-CR-EMPTY-RULES-REJECT-NEG`.
+> Оставшиеся запросы того же администратора проверяют HTTP 400, код 3 и текст
+> отказа. Оба ответа проверяет [TestRoleCreateValidationHTTPMapping](../../../internal/restfront/role_create_validation_test.go)
+> с настоящими обработчиками REST и Role.Create до записи операции.
 
 > Case-set для RoleService.
 

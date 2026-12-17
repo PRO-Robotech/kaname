@@ -250,32 +250,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-PRJ-CR-AUTHZ-ANON-DENY — anonymous Create → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-CR-AUTHZ-ANON-DENY",
-    title="Create project as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="create-anon",
-            method="POST",
-            path="/iam/v1/projects",
-            body={"accountId": "{{accountAId}}", "name": "anon-prj-{{runId}}"},
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-PRJ-CR-AUTHZ-NONADMIN-DENY — non-admin (jwtNoBindings) Create in accountA → 403
 # ---------------------------------------------------------------------------
 
@@ -544,31 +518,6 @@ CASES.append(Case(
                 "  const pid = pm.environment.get('crudProjectId');",
                 "  pm.expect((j.projects || []).some(p => p.id === pid), 'crudProjectId in list').to.be.true;",
                 "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-PRJ-LS-AUTHZ-ANON-DENY — List as anonymous → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-LS-AUTHZ-ANON-DENY",
-    title="List projects as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="list-anon",
-            method="GET",
-            path="/iam/v1/projects?accountId={{accountAId}}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
             ],
         ),
     ],
