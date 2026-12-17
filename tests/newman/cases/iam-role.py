@@ -1377,22 +1377,14 @@ CASES.append(Case(
     classes=["NEG", "PAGE", "VAL"],
     priority="P1",
     steps=[
-        Step(
-            name="seed-lsop-role",
-            method="POST",
-            path="/iam/v1/roles",
-            body={"accountId": "{{accountAId}}", "name": "lsoptok_{{runId}}",
-                  "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}]},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "lsopTokRoleId"),
-            ],
+        # При подтверждённом откате повторяем только подготовку роли.
+        # Чтение с неверным маркером отправляется один раз.
+        *_create_role_with_receipt(
+            "seed-lsop-role",
+            {"accountId": "{{accountAId}}", "name": "lsoptok_{{runId}}",
+             "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}]},
+            "lsopTok", "poll-create-lsop-token",
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         # ОКНО ПРАВ НА СВЕЖЕЙ РОЛИ ЗАКРЫВАЕТ ЧТЕНИЕ ТОГО ЖЕ ПЕРЕЧНЯ БЕЗ МАРКЕРА, а не
         # повтор отрицания (kaname#393): цель проверки прав — сама роль, и до
         # материализации её прав владельца шлюз ответил бы 403/404 вместо 400
@@ -1437,8 +1429,8 @@ CASES.append(Case(
             ],
         ),
         Step(name="cleanup-lsop-role", method="DELETE", path="/iam/v1/roles/{{lsopTokRoleId}}",
-             auth="jwtAccountAdminA", test_script=[*save_from_response("j.id", "opId")]),
-        poll_operation_until_done(required=False),
+             auth="jwtAccountAdminA", test_script=[*save_from_response("j.id", "lsopTokDeleteOpId")]),
+        poll_operation_until_done(auth="jwtAccountAdminA", required=False, op_var="lsopTokDeleteOpId"),
     ],
 ))
 

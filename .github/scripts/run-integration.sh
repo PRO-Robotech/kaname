@@ -1075,18 +1075,32 @@ for donor, recipients in ((pg_remainder_shard, (0, pg_long_tail_shard)), (pg_exp
         loads[recipient] += weight
 # CI 49790638623: шард 5 исчерпал 30 минут на AccessBinding после deploy.
 # CI 49803658845: шард 6 исчерпал 30 минут на PG после deploy (298.805 с).
-# Вес deploy участвует в прежней раскладке LPT. Перенос в шард 19 после
-# перераспределения соседей PG сохраняет остальных владельцев. Для вызова
-# с 18 шардами сохраняется прежний перенос.
-owner_moves = {
-    (9, deploy): 5,
-}
+# CI 49948631616, артефакт 17071095554. В шарде 5 четыре обычных
+# пакета заняли 275 с без сборки, затем дополнение AccessBinding заняло
+# 1280 с. Задание отменилось на 30-й минуте. Шарды 9–11 заняли 1703, 1608
+# и 1739 с, шард 19 с deploy — 348 с. Перенос после LPT сохраняет
+# прежний план для 18 шардов и все фильтры разделённых пакетов.
+internal = "github.com/PRO-Robotech/kaname/internal/"
+api = internal + "apps/kaname/api/"
+deploy_group = {deploy}
+owner_moves = {(9, deploy): 5}
+if deploy_shard in shards:
+    for source, packages in (
+        (4, (api + "internal_iam", internal + "authzguard", api + "readauthz", internal + "repo/kaname/pg/fga_outbox")),
+        (8, (internal + "subscriptionjournal",)),
+        (9, (api + "registration", api + "cluster", internal + "observability/metrics")),
+        (10, (api + "humansession",)),
+    ):
+        for package in packages:
+            owner_moves[source, package] = deploy_shard
 for position, (index, weight, package) in enumerate(owners):
     recipient = owner_moves.get((index, package))
     if deploy_shard in shards and package == deploy:
         recipient = deploy_shard
     if recipient is None:
         continue
+    if recipient == deploy_shard:
+        deploy_group.add(package)
     owners[position] = (recipient, weight, package)
     loads[index] -= weight
     loads[recipient] += weight
@@ -1116,10 +1130,11 @@ expected += [(index, package, mode, regex) for index, (package, mode, regex, _) 
 expected.extend((migration_history_unit, pg_named_rights_unit, pg_fb21_unit))
 if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 15:
     raise SystemExit("потеря, повтор или чужой фильтр единицы исполнения")
-if deploy_shard in shards and [row for row in rows if row[0] == deploy_shard or row[1] == deploy] != [
-    (deploy_shard, deploy, "all", "-"),
-]:
-    raise SystemExit("шард deploy требует весь пакет deploy отдельным вызовом")
+if deploy_shard in shards:
+    actual = [row for row in rows if row[0] == deploy_shard or row[1] in deploy_group]
+    required = [(deploy_shard, package, "all", "-") for package in deploy_group]
+    if collections.Counter(actual) != collections.Counter(required):
+        raise SystemExit("шард deploy требует точный набор целых пакетов")
 migration_units = [row for row in rows if row[0] in migration_shards or row[1] == migration]
 if collections.Counter(migration_units) != collections.Counter([
     (2, migration, "run", migration_filter),
@@ -1348,13 +1363,15 @@ run_tests() {
     log="$destination/$label.log"
     if [ -n "$evidence" ] || [ -n "$partition_mode" ] || [ -n "$partition_units_file" ]; then
         rc=0
+        # При set -u Bash 3.2 считает пустой массив необъявленным.
         # shellcheck disable=SC2086
-        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p 1 -json "${filter[@]}" $packages > "$raw" 2>&1 || rc=$?
+        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p 1 -json ${filter[@]+"${filter[@]}"} $packages > "$raw" 2>&1 || rc=$?
         printf '%s\n' "$rc" > "$destination/$label-exit-code.txt" || return 2
         decode_rc=0
-        python3 - "$raw" "$log" "$mode" "$part_package" "$pattern" <<'PYDECODE' || decode_rc=$?
+        python3 - "$raw" "$log" "$mode" "$part_package" "$pattern" "$packages" <<'PYDECODE' || decode_rc=$?
 import collections, json, pathlib, re, sys
-raw, log, mode, package, pattern = sys.argv[1:]
+raw, log, mode, package, pattern, packages = sys.argv[1:]
+package_events = collections.defaultdict(list)
 bad = False
 tops = collections.defaultdict(list)
 with pathlib.Path(raw).open() as source, pathlib.Path(log).open("w") as target:
@@ -1377,9 +1394,16 @@ with pathlib.Path(raw).open() as source, pathlib.Path(log).open("w") as target:
             bad = True
         name = event.get("Test", "")
         action = event.get("Action")
+        if not name and action in ("start", "pass", "fail", "skip"):
+            package_events[event.get("Package")].append(action)
         if mode and event.get("Package") == package and name and "/" not in name:
             if action in ("run", "pass", "fail", "skip"):
                 tops[name].append(action)
+# В общем вызове отсутствие пакета целиком не видно из его тестовых событий.
+# Каждый аргумент должен дать ровно одну законченную пару на уровне пакета.
+if not mode and package_events != {p: ["start", "pass"] for p in packages.split()}:
+    print("поток не подтверждает состав запуска целых пакетов", file=sys.stderr)
+    bad = True
 if mode:
     # Package PASS без исполненного именованного TOP не свидетельствует о части.
     if mode == "run":

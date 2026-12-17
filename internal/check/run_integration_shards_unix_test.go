@@ -77,6 +77,8 @@ if outcome == "incomplete":
     print("{broken")
 real_fail = os.environ.get("FAKE_FIRST_FAIL" if mode == "all" else "FAKE_SECOND_FAIL") == "1"
 for package in (a for a in args if a in packages):
+    if mode == "all" and os.environ.get("FAKE_DEFECT") == "all-missing-deploy" and package.endswith("/deploy"):
+        continue
     def emit(action, name=None):
         identity = "example.test/foreign" if os.environ.get("FAKE_DEFECT") == "run-wrong-package" and mode == "run" else package
         event = {"Package": identity, "Action": action}
@@ -84,6 +86,9 @@ for package in (a for a in args if a in packages):
             event["Test"] = name
         print(json.dumps(event))
     emit("start")
+    if mode == "all" and os.environ.get("FAKE_DEFECT") == "all-repeat-deploy" and package.endswith("/deploy"):
+        emit("pass")
+        emit("start")
     names = ["TestComplement", "ExampleComplement", "FuzzComplement"]
     if os.environ.get("FAKE_FULL_MATRIX") == "1":
         names += ["TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit", "TestSystemClass_FutureAfterSplit"]
@@ -164,6 +169,22 @@ func runShardFixture(t *testing.T, script, shard string, plan, moveOwner bool, e
 			require.Positive(t, weight)
 			packages = append(packages, shardMigrations)
 			weights += fmt.Sprintf("%d %s\n", weight, shardMigrations)
+		}
+	}
+	if slices.Contains(extra, "FAKE_MEASURED_PACKAGES=1") {
+		// Набор из CI 49948631616. Два пакета получают вес по умолчанию.
+		data, err := os.ReadFile(filepath.Join(module, ".github/integration-shard-weights.txt"))
+		require.NoError(t, err)
+		weights = string(data)
+		packages = []string{
+			"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleseed",
+			"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime",
+		}
+		for _, line := range strings.Split(weights, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && !strings.HasPrefix(fields[0], "#") {
+				packages = append(packages, fields[1])
+			}
 		}
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".github/integration-shard-weights.txt"), []byte(weights), 0o600))
@@ -835,6 +856,58 @@ func TestRunIntegrationShardsMatrixPlanRejectsLostDuplicateAndForeignUnits(t *te
 			o := runShardFixture(t, script, fmt.Sprintf("0/%d", shardMatrixSize), true, false, "FAKE_FULL_MATRIX=1")
 			require.Equal(t, 2, o.rc, o.output)
 			require.Empty(t, o.calls)
+		})
+	}
+}
+
+func TestRunIntegrationShardsMeasuredWholePackages(t *testing.T) {
+	const base = "github.com/PRO-Robotech/kaname/internal/"
+	const api = base + "apps/kaname/api/"
+	// Индексы с нуля в плане из 18 частей. Переносятся только эти целые пакеты и deploy.
+	sources := map[string]string{
+		api + "internal_iam":               "4",
+		base + "authzguard":                "4",
+		api + "readauthz":                  "4",
+		base + "repo/kaname/pg/fga_outbox": "4",
+		base + "subscriptionjournal":       "8",
+		api + "registration":               "9",
+		api + "cluster":                    "9",
+		base + "observability/metrics":     "9",
+		api + "humansession":               "10",
+	}
+	script := runIntegrationSource(t)
+	old := runShardFixture(t, script, "0/18", true, false, "FAKE_MEASURED_PACKAGES=1")
+	require.Zero(t, old.rc, old.output)
+	current := runShardFixture(t, script, "18/19", false, false, "FAKE_MEASURED_PACKAGES=1")
+	require.Zero(t, current.rc, current.output)
+	plan := strings.Split(strings.TrimSpace(shardEvidence(t, old, "execution-plan.tsv")), "\n")
+	moved := map[string]string{}
+	expected := []string{shardDeploy}
+	for i, row := range plan {
+		fields := strings.Split(row, "\t")
+		pkg := fields[1]
+		if from, ok := sources[pkg]; ok {
+			require.Equal(t, from, fields[0], pkg)
+			moved[pkg] = fields[0]
+			expected = append(expected, pkg)
+		} else if pkg != shardDeploy {
+			continue
+		}
+		require.Equal(t, []string{"all", "-"}, fields[2:])
+		plan[i] = "18\t" + pkg + "\tall\t-"
+	}
+	require.Equal(t, sources, moved)
+	require.Equal(t, strings.Join(plan, "\n")+"\n", shardEvidence(t, current, "execution-plan.tsv"))
+	require.Len(t, current.calls, 1)
+	require.Len(t, current.calls[0], 9+len(expected))
+	require.Equal(t, []string{"test", "-tags=integration", "-race", "-count=1", "-timeout", "25m", "-p", "1", "-json"}, current.calls[0][:9])
+	require.ElementsMatch(t, expected, current.calls[0][9:])
+	require.Equal(t, strings.Join(current.calls[0][9:], "\n")+"\n", shardEvidence(t, current, "executed-packages.txt"))
+	for _, defect := range []string{"all-missing-deploy", "all-repeat-deploy"} {
+		t.Run(defect, func(t *testing.T) {
+			broken := runShardFixture(t, script, "18/19", false, false, "FAKE_MEASURED_PACKAGES=1", "FAKE_DEFECT="+defect)
+			require.Equal(t, 2, broken.rc, broken.output)
+			require.Equal(t, "0\n", shardEvidence(t, broken, "go-test-packages-exit-code.txt"))
 		})
 	}
 }

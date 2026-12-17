@@ -832,6 +832,7 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         ("iam-access-binding-redesign", "IAM-ACB-RD-REVOKE-SOFT-OK", "revoke-soft", "rdSoftRevokeOpId"),
         ("iam-access-binding-redesign", "IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK", "rg-revoke", "rdAcbRgRevokeOpId"),
         ("iam-role", "IAM-ROL-CR-RULES-VERB-STAR-OK", "create-verb-star", "verbStarCreateOpId"),
+        ("iam-role", "IAM-ROL-LSOP-NEG-PAGE-TOKEN-GARBAGE", "seed-lsop-role", "lsopTokCreateOpId"),
         ("iam-project", "IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST", "create-child-role-for-authz-first", "authzFirstRoleOpId"),
         ("iam-membership-read", "IAM-ID2-INVITED-PENDING-OK", "invite-fresh-person", "mbrInvOp"),
         ("iam-membership-mine", "IAM-ID2-MINE-PAGINATION", "account-a-admin-invites-the-person", "mineAInvOp"),
