@@ -23,7 +23,7 @@ ARTIFACTS = {
     "kind_entry": "own-landing-newman-report-entry",
     "keys": "own-landing-newman-report-keys",
 }
-LANE_COUNTS = {"own": 32, "delegation": 7, "subjects": 18, "identity": 31, "kind_entry": 1, "keys": 8}
+LANE_COUNTS = {"own": 32, "delegation": 7, "subjects": 19, "identity": 30, "kind_entry": 1, "keys": 8}
 PUBLISHED = "iam-published-full-positive"
 RID11 = "registry-installation-rid11"
 RID11_KEY = "GET", "/iam/v1/serviceAccounts/{service_account_id}/keys"

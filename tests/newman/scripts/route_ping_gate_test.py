@@ -6,6 +6,7 @@
 import argparse
 import json
 from pathlib import Path
+from runpy import run_path
 import subprocess
 import sys
 import tempfile
@@ -79,6 +80,30 @@ def gate_result(root, artifacts, run_id):
     result = json.loads(process.stdout)
     require(process.returncode == {"passed": 0, "red": 1}.get(result["status"]), "нет вердикта гейта")
     return result
+
+
+def test_route_pings_cannot_be_resubmitted_by_a_later_step():
+    # A terminal NotApplied can send the case back to a POST that already
+    # returned 200. Both submissions would then count as route witnesses.
+    leaves = run_path(str(GATE))["leaves"]
+    pins = json.loads(GATE.with_name("route-ping-gate-data.json").read_bytes())
+    positions = {}
+    for _, _, _, stem, position, *_ in pins["ordinary"]:
+        positions.setdefault(stem, []).append(position)
+
+    repeated = []
+    for stem, selected in positions.items():
+        path = GATE.parent.parent / "collections" / f"{stem}.postman_collection.json"
+        items = [item for _, item in leaves(json.loads(path.read_bytes())["item"])]
+        for position in selected:
+            name = items[position]["name"]
+            later = "\n".join(
+                line for item in items[position + 1:] for event in item.get("event", [])
+                if event["listen"] == "test" for line in event["script"]["exec"]
+            )
+            if f"setNextRequest('{name}')" in later or f'setNextRequest("{name}")' in later:
+                repeated.append((stem, position, name))
+    assert not repeated
 
 
 def test_empty_without_stand(tmp_path):
