@@ -279,6 +279,11 @@
       "sha256": "918d5938221779ff523ec4cda4b6bac74da9343de5e049e2d8d164e5d5820601",
       "declaration_line": 101
     },
+    "full_names": {
+      "test": "cmd/kaname/account_name_boundaries_integration_test.go::TestFullStartupAccountNameBoundaries",
+      "sha256": "41dc90b97fa84cfceccec90e1513cc5f38a2b8e45faa1046f1e7bc20e3dc8604",
+      "declaration_line": 24
+    },
     "rsv_create": {
       "test": "internal/apps/kaname/api/account/reserved_prefix_test.go::TestCreateAccount_F4_29_ReservedPrefixRejected",
       "sha256": "b339ed5f8c4776718267f9d932b936f3600ffb1c1863524c84e2020f6cfa7249",
@@ -513,7 +518,7 @@
     "IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE": {
       "folder_sha256": "98900a495c5dc4006949c9fbc05a2511db5e97d8412331e3c7df43666055d5a0",
       "verdict": "partial",
-      "remaining_coverage": "Оставить публичный статус и список, подтверждающий отсутствие аккаунта. Положительный близнец создаёт аккаунт для Ф4-30.",
+      "remaining_coverage": "В Newman сохраняются HTTP-статусы, текст в JSON и проверка публичного списка. Положительный близнец создаёт аккаунт для Ф4-30.",
       "comparisons": [
         {
           "request_index": 0,
@@ -524,31 +529,39 @@
             "pm.expect(j.message, JSON.stringify(j)).to.eql('Illegal argument name: prefix \\'personal-cloud-\\' is reserved for personal accounts');",
             "pm.expect(j.id, JSON.stringify(j)).to.be.undefined;"
           ],
-          "go": {"rsv_create": [46, 65, 67, 70, 71]},
+          "go": {"rsv_create": [46, 65, 67, 70, 71], "full_names": [55, 59, 60, 61, 62]},
           "note": "Тот же синхронный отказ по префиксу, код 3, точный текст и отсутствие операции. HTTP-статус и сериализация — отдельные наблюдения."
+        },
+        {
+          "request_index": 1,
+          "request": "IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE :: f429-reserved-account-absent",
+          "result": "same_service_property",
+          "newman": ["pm.expect(names, JSON.stringify(names)).to.not.include(want);"],
+          "go": {"full_names": [54, 59, 60, 61, 62, 64, 65]},
+          "note": "Сразу после отказа в PostgreSQL нет строки с этим именем. Публичный список дополнительно проверяет отображение аккаунтов."
         },
         {
           "request_index": 2,
           "request": "IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE :: f429-bad-form-keeps-the-form-refusal",
-          "result": "partial_match",
+          "result": "same_service_property",
           "newman": ["pm.expect(m, m).to.match(/^Illegal argument name: must match /);", "pm.expect(m, m).to.not.include('is reserved for personal accounts');"],
-          "go": {"rsv_create": [84, 86, 89, 90, 91]},
-          "note": "Неверная форма проверяется прежде резерва. Newman требует начало ответа с именем поля, Go проверяет включение must match и отдельное неравенство тексту резерва."
+          "go": {"rsv_create": [84, 86, 89, 90, 91], "full_names": [66, 67, 68, 69, 70, 71]},
+          "note": "Оба теста отличают ошибку формы от резерва. В FULL проверены начало сообщения с именем поля и отсутствие текста резерва."
         },
         {
           "request_index": 5,
           "request": "IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE :: f429-twin-created",
           "result": "same_service_property",
           "newman": ["pm.expect(pm.response.json().name).to.eql('personal-cloud' + pm.environment.get('rsvTail'));"],
-          "go": {"rsv_create": [76, 77, 78]},
-          "note": "Законный близнец сохраняет переданное имя без дефиса на границе префикса."
+          "go": {"rsv_create": [76, 77, 78], "full_names": [48, 49, 74, 75, 77, 79, 82]},
+          "note": "После завершения Create Go читает из PostgreSQL то же разрешённое имя без дефиса на границе префикса."
         }
       ]
     },
     "IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME": {
       "folder_sha256": "33934b3c2b4de4d9fa4c950aab15aa5de6b35aea78f9eb5f081c415f614800f9",
       "verdict": "partial",
-      "remaining_coverage": "Оставить публичное чтение. В Go проверено принятие операций близнецов, в Newman читаются сохранённые имя и метка. Кейс восстанавливает фикстуру и снимает созданный аккаунт.",
+      "remaining_coverage": "В Newman остаются PATCH с масками в JSON, публичное чтение с Bearer и восстановление окружения. Go читает сохранённые имя и метки после каждой операции.",
       "comparisons": [
         {
           "request_index": 0,
@@ -559,7 +572,7 @@
             "pm.expect(j.message, JSON.stringify(j)).to.eql('Illegal argument name: prefix \\'personal-cloud-\\' is reserved for personal accounts');",
             "pm.expect(j.id, JSON.stringify(j)).to.be.undefined;"
           ],
-          "go": {"rsv_update": [46, 113, 117, 120, 121]},
+          "go": {"rsv_update": [46, 113, 117, 120, 121], "full_names": [55, 106, 107, 108, 109]},
           "note": "Тот же синхронный отказ по префиксу, код 3, точный текст и отсутствие операции. HTTP-статус и сериализация — отдельные наблюдения."
         },
         {
@@ -567,24 +580,24 @@
           "request": "IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME :: f430-name-unchanged",
           "result": "same_service_property",
           "newman": ["pm.expect(pm.response.json().name).to.eql('personal-cloud' + pm.environment.get('rsvTail'));"],
-          "go": {"rsv_update": [111, 117, 122]},
-          "note": "После отказа сохраняется имя до попытки переименования. Go наблюдает fixture repo, Newman читает публичный ответ."
+          "go": {"rsv_update": [111, 117, 122], "full_names": [48, 49, 82, 106, 110]},
+          "note": "После отказа прежнее имя проверено в PostgreSQL и в публичном ответе."
         },
         {
           "request_index": 4,
           "request": "IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME :: f430-twin-renamed",
-          "result": "partial_match",
+          "result": "same_service_property",
           "newman": ["pm.expect(pm.response.json().name).to.eql('personal-cloudz' + pm.environment.get('rsvTail'));"],
-          "go": {"rsv_update": [127, 130, 132, 133]},
-          "note": "Go требует операцию, не подтверждая завершённое сохранение нового имени."
+          "go": {"rsv_update": [127, 130, 132, 133], "full_names": [48, 49, 111, 112, 113, 114, 115]},
+          "note": "После разрешённого переименования операция завершается успешно. Go читает новое имя по ID из PostgreSQL."
         },
         {
           "request_index": 10,
           "request": "IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME :: f430-personal-account-after",
-          "result": "partial_match",
+          "result": "same_service_property",
           "newman": ["pm.expect(j.name).to.eql(pm.environment.get('rsvPersonalName'));", "pm.expect((j.labels || {}).f430).to.eql(pm.environment.get('rsvTail'));"],
-          "go": {"rsv_update": [140, 143, 145, 146, 152, 155, 157, 158]},
-          "note": "Go подтверждает приём масок labels/name. Чтения итоговых метки и имени нет."
+          "go": {"rsv_update": [140, 143, 145, 146, 152, 155, 157, 158], "full_names": [48, 49, 50, 53, 117, 119, 120, 121, 123, 124, 125, 127, 128]},
+          "note": "Смена меток и повтор текущего имени завершаются успешно. После каждого шага в PostgreSQL проверяются исходное имя и метка. Отдельно проверено восстановление пустых меток."
         }
       ]
     },
@@ -636,30 +649,30 @@
     "IAM-ACC-CR-NEG-NAME-INVALID": {
       "folder_sha256": "b2367534dd3a4b47e1ba003d2f29d3623dc771e9b5d6fe401149ed6f672b9494",
       "verdict": "partial",
-      "remaining_coverage": "Сохранить публичное отображение синхронного INVALID_ARGUMENT в HTTP 400 и отсутствие конверта. Для Account проверяется и имя поля в отказе.",
+      "remaining_coverage": "Публичный HTTP 400, JSON без конверта операции и имя поля в отказе исключают ложный успех на отказе по другому аргументу.",
       "comparisons": [
         {
           "request_index": 0,
           "request": "IAM-ACC-CR-NEG-NAME-INVALID :: create-invalid",
           "result": "same_service_property",
-          "newman": ["pm.expect(j.code, JSON.stringify(j)).to.eql(3);", "pm.expect(j.id || '').to.not.match(/^iop/);"],
-          "go": {"account_invalid_name": [80, 90, 92, 95]},
-          "note": "Прямой use case отказывает на том же классе имени в верхнем регистре с кодом INVALID_ARGUMENT до операции. Newman дополнительно держит HTTP-статус и имя поля."
+          "newman": ["pm.expect(j.code, JSON.stringify(j)).to.eql(3);", "pm.test('rejection names the invalid field (name)', () => pm.expect(pm.response.json().message||'', JSON.stringify(pm.response.json())).to.include('Illegal argument name'));", "pm.expect(j.id || '').to.not.match(/^iop/);"],
+          "go": {"account_invalid_name": [80, 90, 92, 95], "full_names": [66, 67, 68, 69, 70]},
+          "note": "FULL отвергает имя с заглавными буквами до выдачи операции. Текст отказа указывает на поле name."
         }
       ]
     },
     "IAM-PRJ-CR-NEG-NAME-INVALID": {
       "folder_sha256": "771a224686026aa5bdb94fb9e3e87726e9b576c801008fe4ebc6b38080d70f63",
       "verdict": "partial",
-      "remaining_coverage": "Сохранить публичное отображение синхронного INVALID_ARGUMENT в HTTP 400 и отсутствие конверта. Для Account проверяется и имя поля в отказе.",
+      "remaining_coverage": "В Newman сохраняются HTTP 400 и JSON-ответ без конверта операции.",
       "comparisons": [
         {
           "request_index": 0,
           "request": "IAM-PRJ-CR-NEG-NAME-INVALID :: create-invalid-name",
-          "result": "partial_match",
+          "result": "same_service_property",
           "newman": ["pm.expect(j.code, JSON.stringify(j)).to.eql(3);", "pm.expect(j.id || '').to.not.match(/^iop/);"],
-          "go": {"project_invalid_name": [76, 78, 79, 81]},
-          "note": "Прямой use case отказывает до операции с кодом INVALID_ARGUMENT. Имя Go содержит также подчёркивание, так что один регистр отдельно не проверен."
+          "go": {"project_invalid_name": [76, 78, 79, 81], "full_names": [84, 85, 86, 87, 89, 90, 92, 96, 98]},
+          "note": "Существующий аккаунт и одно имя проекта в двух регистрах. В FULL проверены синхронный отказ по имени без операции и сохранение строчного варианта."
         }
       ]
     },
