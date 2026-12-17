@@ -881,6 +881,7 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
     observed = [
         ("iam-system-class-subjects", "SC08-CLASS-NOT-GROUP-MEMBER", "sc08-group", "sc08GrpOpId"),
         ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "create-e30-group", "e30GrpOpId"),
+        ("rbac-visibility-set", "IAM-SET-GRP-LABEL-EXACT-OK", "create-stgrm2", "setGrpPM2Op"),
         ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "mint-e30UserId", "e30UserIdMintOp"),
         ("iam-rbac-subjects", "RBACSUBJ-PROJ-NEWAUTHOR-LEGACY-FILLED", "mint-e34NewUserId", "e34NewUserIdMintOp"),
         ("iam-rbac-subjects", "RBACSUBJ-PROJ-LEGACYAUTHOR-SUBJECTS-FILLED", "mint-e34LegUserId", "e34LegUserIdMintOp"),
@@ -913,9 +914,29 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
                 assert receipt in matching[0][1]
 
 
-def test_visibility_role_fixtures_finish_before_the_parity_bindings():
+def test_visibility_fixtures_retry_only_rolled_back_creates_and_finish_before_parity_bindings():
     fixture = gen.load_cases_module(gen.CASES_DIR / "rbac-visibility-set.py", gen._INJECTED,
                                     before=gen._reset_step_name_counters)
+    for kind, stem, field, count in (("Group", "stgr", "groupId", 10),
+                                     ("ServiceAccount", "stsa", "serviceAccountId", 10),
+                                     ("Role", "strl", "roleId", 8)):
+        seen = 0
+        for case in fixture.CASES:
+            items = _items(case)
+            order = list(items)
+            for i, name in enumerate(order):
+                if not name.startswith("create-" + stem):
+                    continue
+                seen += 1
+                create = items[name]
+                assert "_provisionalIds" not in _script(create, "test")
+                assert f"Create{kind}Metadata" in _script(create, "test")
+                poll = _script(items[order[i + 1]], "test")
+                assert f"setNextRequest({gen.js_str(create['name'])})" in poll
+                for check in ("j.id === expected && j.id !== retired", "!retired", "j.response === undefined",
+                              "j.error.code === 10", f"j.metadata.{field}", "j.response.id === id"):
+                    assert check in poll
+        assert seen == count
     for kind, prefix in (("GRP", "setGrp"), ("SVA", "setSva")):
         case = next(case for case in fixture.CASES if case.id == f"IAM-SET-{kind}-LIST-READ-PARITY")
         items = _items(case)

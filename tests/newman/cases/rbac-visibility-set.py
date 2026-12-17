@@ -429,32 +429,37 @@ def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jw
 
 
 def _create_bylabel_role(role_var, role_op, body, auth):
-    create_name = f"create-{role_var}"
-    retired = role_op + "Unapplied"
+    return _create_label_fixture(role_var, role_op, body, auth, create_name=f"create-{role_var}",
+                                 path="/iam/v1/roles", kind="Role", id_field="roleId", prefix="rol")
+
+
+def _create_label_fixture(id_var, op_var, body, auth, *, create_name, path, kind, id_field, prefix):
+    """Retry one confirmed rollback and expose only a committed fixture to List and teardown."""
+    retired = op_var + "Unapplied"
     pending = js_str(retired + "Pending")
-    metadata_type = js_str("type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata")
-    completion = assert_op_success(auth=auth, op_var=role_op, retry_unapplied_to=create_name,
+    metadata_type = js_str(f"type.googleapis.com/kaname.cloud.iam.v1.Create{kind}Metadata")
+    completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=create_name,
                                    retry_once_var=retired, poll_cap=POLL_CAP)
-    completion.name = f"poll-{role_op}"
+    completion.name = f"poll-{op_var}"
     completion.test_script += [
         "if (!(j.done === true && j.response && !j.error)) return;",
-        "const id = j.metadata && j.metadata.roleId;",
+        f"const id = j.metadata && j.metadata.{id_field};",
         f"const committed = j.metadata && j.metadata['@type'] === {metadata_type} && "
-        "typeof id === 'string' && /^rol[a-z0-9]+$/.test(id) && j.response.id === id;",
-        "pm.test('created role matches the Operation metadata', () => pm.expect(Boolean(committed)).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(role_var)}, id);",
+        f"typeof id === 'string' && /^{prefix}[a-z0-9]+$/.test(id) && j.response.id === id;",
+        f"pm.test('created {kind[0].lower() + kind[1:]} matches the Operation metadata', () => pm.expect(Boolean(committed)).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(id_var)}, id);",
     ]
     return [
-        Step(name=create_name, method="POST", path="/iam/v1/roles", body=body, auth=auth,
+        Step(name=create_name, method="POST", path=path, body=body, auth=auth,
              pre_script=[f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
-                         f"pm.environment.unset({pending});", f"pm.environment.unset({js_str(role_var)});"],
+                         f"pm.environment.unset({pending});", f"pm.environment.unset({js_str(id_var)});"],
              test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
                           *assert_operation_envelope(),
                           "const j = pm.response.json();",
                           "const accepted = typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && "
                           f"typeof j.done === 'boolean' && j.metadata && j.metadata['@type'] === {metadata_type};",
-                          "pm.test('Role.Create returned its Operation metadata', () => pm.expect(Boolean(accepted)).to.eql(true));",
-                          f"if (accepted) pm.environment.set({js_str(role_op)}, j.id);"]),
+                          f"pm.test('{kind}.Create returned its Operation metadata', () => pm.expect(Boolean(accepted)).to.eql(true));",
+                          f"if (accepted) pm.environment.set({js_str(op_var)}, j.id);"]),
         completion,
     ]
 
@@ -797,17 +802,20 @@ CASES.append(Case(
 # живой глагол, что взяли `iam-role` (FEEDGATE-IAMROLE) и `iam-rbac-rules-labels`.
 TYPE_SPECS = {
     "serviceAccount": {"path": "/iam/v1/serviceAccounts", "key": "serviceAccounts",
-                       "idmeta": "serviceAccountId", "rule_res": "serviceAccount",
+                       "idmeta": "serviceAccountId", "kind": "ServiceAccount", "prefix": "sva",
+                       "rule_res": "serviceAccount",
                        "stem": "stsa", "sep": "-", "extra": None,
                        "grant_verbs": ["get", "list"]},
     "group": {"path": "/iam/v1/groups", "key": "groups",
-              "idmeta": "groupId", "rule_res": "group", "stem": "stgr", "sep": "-", "extra": None,
+              "idmeta": "groupId", "kind": "Group", "prefix": "grp",
+              "rule_res": "group", "stem": "stgr", "sep": "-", "extra": None,
               "grant_verbs": ["get", "list"]},
     # Role.Create requires >=1 rule; a benign rule on the OBJECT role does not affect
     # whether the SELECTOR by-label rule materializes it (selection is by the object's
     # labels, not by its own rules).
     "role": {"path": "/iam/v1/roles", "key": "roles",
-             "idmeta": "roleId", "rule_res": "role", "stem": "strl", "sep": "_",
+             "idmeta": "roleId", "kind": "Role", "prefix": "rol",
+             "rule_res": "role", "stem": "strl", "sep": "_",
              "extra": {"rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}]},
              "grant_verbs": ["list"]},
 }
@@ -824,14 +832,9 @@ def mk_obj(spec, short, label_key, id_var, op_var):
         body.update(spec["extra"])
     if label_key:
         body["labels"] = {label_key: "{{runId}}"}
-    return [
-        Step(name="create-" + short, method="POST", path=spec["path"], body=body,
-             auth="jwtAccountAdminA",
-             test_script=[*assert_status(200),
-                          *save_from_response(f"j.metadata && j.metadata.{spec['idmeta']}", id_var),
-                          *save_from_response("j.id", op_var)]),
-        poll_op(op_var, out_id_var=id_var),
-    ]
+    return _create_label_fixture(
+        id_var, op_var, body, "jwtAccountAdminA", create_name="create-" + short,
+        path=spec["path"], kind=spec["kind"], id_field=spec["idmeta"], prefix=spec["prefix"])
 
 
 def grant_bylabel_generic(spec, role_var, acb_var, role_op, bind_op, verbs, role_name,
