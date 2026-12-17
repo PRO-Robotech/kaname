@@ -22,6 +22,24 @@
 Каждый ID приведён целиком, чтобы по нему можно было найти сценарий
 в исходном модуле, отчёте Newman и журнале снятия.
 
+## Сверка повторов #656
+
+Из корня репозитория запустите
+`python3 -B tests/newman/scripts/case-logic-census.py --require-clean`.
+С ключом `--json` отчёт содержит координаты каждого запроса, сопоставления
+с Go и назначения для #655. Ведомость `scripts/case-logic-evidence.json`
+собрана по исходникам Kaname. Основания сохранения записаны по коллекциям.
+Для частичных совпадений отдельно указаны строки утверждений и оставшийся
+предмет публичной проверки. Решение по конкретному кейсу имеет приоритет.
+
+Доля дублей равна числу действующих кейсов с вердиктом `duplicate`,
+делённому на число всех действующих кейсов. Повторные запросы внутри кейса
+и несколько назначений маршрутов не увеличивают его вес. Для `partial`
+остаются отдельные публичные проверки. Если есть непроверенные кейсы,
+маршруты без сверки или незавершённые переносы в Go, доля остаётся
+неопределённой и `--require-clean` возвращает ошибку. Изменение проверенной
+коллекции требует повторной сверки. Живые вызовы подтверждают отчёты #655.
+
 В #656 сняты повторные анонимные запросы. Для каждой строки в Newman остался
 живой вызов с проверкой HTTP 401 и кода 16 в JSON. В Go те же два утверждения
 и выбор RPC проверяет [TestAnonymousCallerHTTPMapping](../../../internal/restfront/anonymous_caller_test.go).
@@ -47,7 +65,7 @@
 | `IAM-USR-LS-AUTHZ-ANON-DENY` | `AUTHZ-USR-LS-A-ANON` |
 | `IAM-WAI-GT-AUTHZ-ANON-DENY` | `IBT-10-ONLY-FACADE-ISSUED-RS256-IS-ACCEPTED` · `anonymous-is-rejected` |
 
-Всего кейсов: 1314
+Всего кейсов: 1312
 
 ## Перепись по модулям
 
@@ -92,10 +110,10 @@
 | `cases/iam-whoami.py` | 2 |
 | `cases/kaname-access-keys.py` | 57 |
 | `cases/kaname-address-verification.py` | 13 |
-| `cases/kaname-authorization-code.py` | 14 |
+| `cases/kaname-authorization-code.py` | 13 |
 | `cases/kaname-cluster-admins.py` | 17 |
 | `cases/kaname-email-change.py` | 4 |
-| `cases/kaname-login-lane.py` | 24 |
+| `cases/kaname-login-lane.py` | 23 |
 | `cases/kaname-own-rest-front.py` | 22 |
 | `cases/kaname-recovery-lane.py` | 20 |
 | `cases/kaname-registration.py` | 2 |
@@ -1050,7 +1068,14 @@
 - `IAM-SET-SVA-LIST-READ-PARITY`
 - `IAM-SET-GRP-LIST-READ-PARITY`
 
-## `cases/kaname-authorization-code.py` — 14 кейсов
+## `cases/kaname-authorization-code.py` — 13 кейсов
+
+> `IAM-AUTHCODE-BVA-STATE-AT-FLOOR` повторял вход и положительный контроль
+> `authorize-state-22-control` из `IAM-AUTHCODE-NEG-STATE-BELOW-FLOOR`.
+> [TestLINEA1_30_StateAtOrAboveFloorIssuesCode](../../../cmd/kaname/ceremony_authorize_integration_test.go)
+> проверяет 302, цель, единственный непустой code, единственный исходный
+> state и отсутствие error. Шаги формы и входа дополнительно проверяют
+> [TestLane_F3_35 и TestLane_F3_01](../../../internal/handler/loginlanehttp/handler_test.go).
 
 > Церемония `authorization_code` нашими силами (приёмка LINE-A-1, kaname#423):
 > точка авторизации и полосы `authorization_code`/`refresh_token` поверхности
@@ -1059,12 +1084,10 @@
 > `loginLaneBaseUrl` и `ownRestBaseUrl`; конфиденциальных клиентов набор не
 > заводит, а читает посеянными (`oauthClient*`, `oauthOtherClient*`,
 > `oauthRedirectUri*`). Непосеянный ключ — «условие не создано» помеченным
-> утверждением. Шага конвейера, который её гоняет, пока нет: держатель и
-> препятствия названы ведомостью переписи долга
-> (`.github/scripts/newman-suite-debt.py`).
+> утверждением. Коллекцию запускает задание `chart-own` в части `entry`
+> процесса `e2e-newman.yml`.
 
 - `IAM-AUTHCODE-OK-ISSUE-EXCHANGE-ACCEPT`
-- `IAM-AUTHCODE-BVA-STATE-AT-FLOOR`
 - `IAM-AUTHCODE-NEG-STATE-BELOW-FLOOR`
 - `IAM-AUTHCODE-NEG-NO-SESSION`
 - `IAM-AUTHCODE-NEG-REDIRECT-UNREGISTERED`
@@ -1078,7 +1101,14 @@
 - `IAM-AUTHCODE-NEG-REFRESH-REPLAY-REVOKES-FAMILY`
 - `IAM-AUTHCODE-NEG-CODE-EXPIRED`
 
-## `cases/kaname-login-lane.py` — 24 кейса
+## `cases/kaname-login-lane.py` — 23 кейса
+
+> Вместо `IAM-LOGINLANE-NEG-WRONG-PASSWORD` те же четыре утверждения
+> проверяет шаг `f02-wrong-password` в `IAM-LOGINLANE-NEG-REFUSAL-ONE-FOR-ALL`
+> с положительным контролем. Для HTTP 401, кода 16, текста и отсутствия
+> Set-Cookie есть [проверка обработчика](../../../internal/handler/loginlanehttp/handler_test.go).
+> [Проверка службы](../../../internal/apps/kaname/api/humansession/usecase_test.go)
+> `TestLogin_F3_02_OneRefusalForEveryCause` различает причины отказа.
 
 > Полоса входа паролем и наша сессия (Ф3, kacho#1269): собственный слушатель
 > формы службы, поднимается только посадкой `own` и допускает ровно край по SAN
@@ -1093,7 +1123,6 @@
 > входа паролем.
 
 - `IAM-LOGINLANE-OK-CSRF-ISSUED`
-- `IAM-LOGINLANE-NEG-WRONG-PASSWORD`
 - `IAM-LOGINLANE-OK-LOGIN-LOGOUT-REPRESENT`
 - `IAM-LOGINLANE-NEG-CSRF-MISSING`
 - `IAM-LOGINLANE-NEG-REFUSAL-ONE-FOR-ALL`

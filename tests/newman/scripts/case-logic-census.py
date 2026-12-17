@@ -7,6 +7,8 @@
 --json добавляет строки всех кейсов, координаты и ручные сопоставления.
 route_witness означает подтверждённый селектор #655. Живой исход проверяет свой гейт.
 unreviewed означает, что соответствие Go ещё предстоит проверить.
+Доля считается по всем действующим кейсам после полной ручной сверки.
+Пока есть пробелы, результат неизвестен. Снятые кейсы учитывает журнал #654.
 """
 
 import argparse
@@ -117,6 +119,12 @@ def review_go_sources(reviews):
 
 
 def case_review(case_id, case, evidence, go_sources):
+    if not isinstance(evidence, dict) or evidence.get("verdict") not in {"partial", "duplicate", "needs_port"}:
+        raise ValueError(f"{case_id}: нет вердикта сверки с Go")
+    verdict = evidence["verdict"]
+    remaining = evidence["remaining_coverage"]
+    if not isinstance(remaining, str) or bool(remaining.strip()) != (verdict != "duplicate"):
+        raise ValueError(f"{case_id}: вердикт расходится с описанием оставшихся проверок")
     if case["fingerprint"] != evidence["folder_sha256"]:
         raise ValueError(f"{case_id}: папка изменилась после проверки")
     if not evidence["comparisons"]:
@@ -124,6 +132,10 @@ def case_review(case_id, case, evidence, go_sources):
     for match in evidence["comparisons"]:
         if match["result"] not in {"same_service_property", "partial_match", "gap"}:
             raise ValueError(f"{case_id}: неизвестный результат сопоставления")
+        if verdict == "duplicate" and match["result"] != "same_service_property":
+            raise ValueError(f"{case_id}: неполное совпадение не доказывает дубль")
+        if match["result"] == "gap" and verdict != "needs_port":
+            raise ValueError(f"{case_id}: описан пробел без переноса в Go")
         if not match["newman"] or not match["go"]:
             raise ValueError(f"{case_id}: отсутствуют координаты сопоставления")
         index = match["request_index"]
@@ -197,6 +209,8 @@ def report(cases, collections, evidence, pins, routes):
     if set(reviews) - set(cases) or set(boundaries) - set(collections):
         raise ValueError("ведомость #656 ссылается на отсутствующий кейс или коллекцию")
     for name, detail in boundaries.items():
+        if not isinstance(detail.get("note"), str) or not detail["note"].strip():
+            raise ValueError(f"{name}: нет обоснования пограничной проверки")
         if collections[name]["sha256"] != detail["sha256"]:
             raise ValueError(f"{name}: коллекция пограничных проверок изменилась")
 
@@ -208,9 +222,9 @@ def report(cases, collections, evidence, pins, routes):
         review = reviews.get(case_id)
         boundary = boundaries.get(case["collection"])
         required = pins.get(case_id, [])
-        if review:
+        if case_id in reviews:
             case_review(case_id, case, review, go_sources)
-            verdict = "partial"
+            verdict = review["verdict"]
             for comparison in review["comparisons"]:
                 comparison_counts[comparison["result"]] += len(comparison["newman"])
         elif boundary:
@@ -228,19 +242,25 @@ def report(cases, collections, evidence, pins, routes):
                                           name=leaf["name"], method=leaf["request"]["method"], url=url_of(leaf))
                                      for i, leaf in enumerate(case["requests"])]))
 
+    # Учитываем кейс один раз, даже если у него несколько шагов или назначений.
+    # Пинг доказывает вызов маршрута, но не отсутствие повтора утверждений.
+    unknown = counts["unreviewed"] + counts["route_witness"] + counts["needs_port"]
     summary = dict(collections=len(collections), cases=len(cases),
                    declared_requests=sum(c["leaf_count"] for c in collections.values()),
                    verdicts=dict(sorted(counts.items())),
                    assertion_comparisons=dict(sorted(comparison_counts.items())),
                    transfer_candidates=[case_id for case_id, review in reviews.items()
-                                        if review["transfer_candidate"]],
-                   route_assignments=routes, duplicate_share=None)
+                                        if review["verdict"] in {"duplicate", "needs_port"}],
+                   route_assignments=routes, duplicates=counts["duplicate"], unresolved=unknown,
+                   duplicate_share=counts["duplicate"] / len(cases) if cases and not unknown else None)
     return dict(summary=summary, collections=collections, go_tests=evidence["go_tests"], cases=output)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="вывести также все строки переписи")
+    parser.add_argument("--require-clean", action="store_true",
+                        help="для приёмки #656 требовать полной сверки и нулевой доли дублей")
     parser.add_argument("--expect-cases", type=int, help="сверить ожидаемое число кейсов")
     args = parser.parse_args()
     try:
@@ -250,6 +270,9 @@ def main():
         pins, routes = route_evidence(cases, collections)
         result = report(cases, collections, read_json(EVIDENCE), pins, routes)
         print(json.dumps(result if args.json else result["summary"], ensure_ascii=False, indent=2))
+        if args.require_clean and result["summary"]["duplicate_share"] != 0:
+            print("case-logic-census: сверка неполна или остались дубли", file=sys.stderr)
+            return 1
     except (OSError, ValueError, KeyError, IndexError, TypeError) as err:
         print(f"case-logic-census: {err}", file=sys.stderr)
         return 1

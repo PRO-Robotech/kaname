@@ -56,9 +56,9 @@ Coverage (техники: классы эквивалентности · гра�
 токена обновления · угадывание ошибок):
   IAM-AUTHCODE-OK-ISSUE-EXCHANGE-ACCEPT     — 02→10→18: код выдан перенаправлением,
                                               обмен даёт наш токен, фронт его принимает
-  IAM-AUTHCODE-BVA-STATE-AT-FLOOR           — 30: `state` ровно 22 знака → код (граница)
-  IAM-AUTHCODE-NEG-STATE-BELOW-FLOOR        — 29: `state` нет либо 21 знак → только
-                                              `error=invalid_request` (граница снизу)
+  IAM-AUTHCODE-NEG-STATE-BELOW-FLOOR        — 29: при отсутствии state и при 21 знаке
+                                              только error=invalid_request.
+                                              30: при 22 знаках один код и исходный state.
   IAM-AUTHCODE-NEG-NO-SESSION               — 03: сессии нет → 302 на адрес возврата
                                               с error=login_required и state (Р11
                                               ceremony-pace, kaname#525); близнец с
@@ -599,22 +599,6 @@ CASES.append(Case(
             "pm.test('10: получатель токена назван', () => pm.expect([].concat(c.aud || []).length, 'aud').to.be.above(0));",
         ]),
         _present(_T, "present-to-own-front", token_var=_v(_T, "AccessToken1"), accepted=True),
-    ],
-))
-
-# ───────────────────────────────────────────────────────────────────────────
-# 30: `state` РОВНО на поле — код выдаётся (граница сверху).
-# ───────────────────────────────────────────────────────────────────────────
-_T = "Sf"
-CASES.append(Case(
-    id="IAM-AUTHCODE-BVA-STATE-AT-FLOOR",
-    title="30: state ровно 22 знака — код выдан, state возвращён дословно",
-    classes=["BVA"],
-    priority="P1",
-    steps=[
-        *_login(_T),
-        _authorize(_T, "1", "authorize-state-22", state_len=_STATE_FLOOR,
-                   test_script=_code_issued(_T, "1", "30")),
     ],
 ))
 

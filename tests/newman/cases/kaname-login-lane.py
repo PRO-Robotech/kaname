@@ -50,8 +50,6 @@ Test-first: кейсы написаны против слушателя, кот�
 Coverage:
   IAM-LOGINLANE-OK-CSRF-ISSUED          — контекст формы выдаётся и признак — строка; повтор
                                           контекст не меняет (Ф3-35)
-  IAM-LOGINLANE-NEG-WRONG-PASSWORD      — неверный пароль → 401 code 16 одним текстом, без
-                                          носителя (Ф3-02, половина «не тот пароль»)
   IAM-LOGINLANE-OK-LOGIN-LOGOUT-REPRESENT — вход выдаёт носитель; выход завершает сессию
                                           на стороне службы; СОХРАНЁННЫЙ носитель после выхода
                                           отвергается (Ф3-01, Ф3-15)
@@ -295,29 +293,6 @@ CASES.append(Case(
                 "pm.expect(pm.response.headers.all().filter(h => h.key.toLowerCase() === 'set-cookie' "
                 "&& h.value.startsWith('kaname_form=')).length, JSON.stringify(pm.response.headers.all())).to.eql(0));",
             ],
-        ),
-    ],
-))
-
-# ───────────────────────────────────────────────────────────────────────────
-# ОТРИЦАНИЕ: неверный пароль — один текст, носителя нет (Ф3-03).
-# ───────────────────────────────────────────────────────────────────────────
-CASES.append(Case(
-    id="IAM-LOGINLANE-NEG-WRONG-PASSWORD",
-    title="Неверный пароль: 401 одним текстом, носитель сессии не выдан",
-    classes=["NEG", "SEC"],
-    priority="P0",
-    steps=[
-        Step(
-            name="login-wrong-password",
-            method="POST",
-            path=_LOGIN,
-            body={"email": "{{loginLaneEmail}}", "password": "not-the-password-{{runId}}",
-                  "csrfToken": "{{loginLaneCsrfLogin}}"},
-            pre_script=[*_lane(_LOGIN), *_with_cookies(("kaname_form", "loginLaneFormCookie"))],
-            insecure_tls=True,
-            auth="anonymous",
-            test_script=_refusal(401, 16, "authentication failed", "WRONG-PW"),
         ),
     ],
 ))

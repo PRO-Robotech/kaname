@@ -11,6 +11,9 @@
   "IAM-ACC-LS-AUTHZ-ANON-DENY": {
     "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
   },
+  "IAM-AUTHCODE-BVA-STATE-AT-FLOOR": {
+    "go": "cmd/kaname/ceremony_authorize_integration_test.go::TestLINEA1_30_StateAtOrAboveFloorIssuesCode"
+  },
   "IAM-GRP-CR-AUTHZ-ANON-DENY": {
     "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
   },
@@ -19,6 +22,9 @@
   },
   "IAM-GRP-LS-AUTHZ-ANON-DENY": {
     "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
+  },
+  "IAM-LOGINLANE-NEG-WRONG-PASSWORD": {
+    "go": "internal/handler/loginlanehttp/handler_test.go::TestLane_F3_02_RefusalsAreFixedTextsWithoutSetCookie"
   },
   "IAM-PRJ-CR-AUTHZ-ANON-DENY": {
     "go": "internal/restfront/anonymous_caller_test.go::TestAnonymousCallerHTTPMapping"
