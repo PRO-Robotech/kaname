@@ -63,12 +63,18 @@ func TestAnonymousCallerHTTPMapping(t *testing.T) {
 		{"IAM-ACC-LS-AUTHZ-ANON-DENY", http.MethodGet, "accounts", "", iamv1.AccountService_List_FullMethodName},
 		{"IAM-GRP-CR-AUTHZ-ANON-DENY", http.MethodPost, "groups", creation, iamv1.GroupService_Create_FullMethodName},
 		{"IAM-GRP-LS-AUTHZ-ANON-DENY", http.MethodGet, "groups" + query, "", iamv1.GroupService_List_FullMethodName},
+		{"IAM-GRP-DL-AUTHZ-ANON-DENY", http.MethodDelete, "groups/grp00000000000notfnd", "", iamv1.GroupService_Delete_FullMethodName},
 		{"IAM-PRJ-CR-AUTHZ-ANON-DENY", http.MethodPost, "projects", creation, iamv1.ProjectService_Create_FullMethodName},
 		{"IAM-PRJ-LS-AUTHZ-ANON-DENY", http.MethodGet, "projects" + query, "", iamv1.ProjectService_List_FullMethodName},
+		{"IAM-PRJ-GT-AUTHZ-ANON-DENY", http.MethodGet, "projects/prj00000000000000001", "", iamv1.ProjectService_Get_FullMethodName},
+		{"IAM-PRJ-UP-AUTHZ-ANON-DENY", http.MethodPatch, "projects/prj00000000000000001", `{"description":"anon","updateMask":"description"}`, iamv1.ProjectService_Update_FullMethodName},
+		{"IAM-PRJ-DL-AUTHZ-ANON-DENY", http.MethodDelete, "projects/prj00000000000notfnd", "", iamv1.ProjectService_Delete_FullMethodName},
 		{"IAM-ROL-LS-AUTHZ-ANON", http.MethodGet, "roles", "", iamv1.RoleService_List_FullMethodName},
 		{"IAM-SVA-CR-AUTHZ-ANON-DENY", http.MethodPost, "serviceAccounts", creation, iamv1.ServiceAccountService_Create_FullMethodName},
 		{"IAM-SVA-LS-AUTHZ-ANON-DENY", http.MethodGet, "serviceAccounts" + query, "", iamv1.ServiceAccountService_List_FullMethodName},
+		{"IAM-SVA-DL-AUTHZ-ANON-DENY", http.MethodDelete, "serviceAccounts/sva00000000000notfnd", "", iamv1.ServiceAccountService_Delete_FullMethodName},
 		{"IAM-USR-LS-AUTHZ-ANON-DENY", http.MethodGet, "users" + query, "", iamv1.UserService_List_FullMethodName},
+		{"IAM-USR-GT-AUTHZ-ANON-DENY", http.MethodGet, "users/usr00000000000000001", "", iamv1.UserService_Get_FullMethodName},
 		{"IAM-WAI-GT-AUTHZ-ANON-DENY", http.MethodGet, "me", "", iamv1.AuthorizeService_WhoAmI_FullMethodName},
 	} {
 		t.Run(tc.id, func(t *testing.T) {

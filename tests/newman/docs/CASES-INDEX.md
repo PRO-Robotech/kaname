@@ -32,16 +32,22 @@
 | `IAM-ACC-GT-AUTHZ-ANON-DENY` | `AUTHZ-ACCT-GT-OWN-ANON` |
 | `IAM-ACC-LS-AUTHZ-ANON-DENY` | `AUTHZ-ACCT-LS-ANON` |
 | `IAM-GRP-CR-AUTHZ-ANON-DENY` | `AUTHZ-GRP-CR-A-ANON` |
+| `IAM-GRP-DL-AUTHZ-ANON-DENY` | `AUTHZ-GRP-DL-A-ANON` |
 | `IAM-GRP-LS-AUTHZ-ANON-DENY` | `AUTHZ-GRP-LS-A-ANON` |
 | `IAM-PRJ-CR-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-CR-A-ANON` |
+| `IAM-PRJ-DL-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-DL-A-ANON` |
+| `IAM-PRJ-GT-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-GT-A1-ANON` |
 | `IAM-PRJ-LS-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-LS-A-ANON` |
+| `IAM-PRJ-UP-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-UP-A1-ANON` |
 | `IAM-ROL-LS-AUTHZ-ANON` | `AUTHZ-ROLE-LS-ANON` |
 | `IAM-SVA-CR-AUTHZ-ANON-DENY` | `AUTHZ-SA-CR-A-ANON` |
+| `IAM-SVA-DL-AUTHZ-ANON-DENY` | `AUTHZ-SA-DL-A-ANON` |
 | `IAM-SVA-LS-AUTHZ-ANON-DENY` | `AUTHZ-SA-LS-A-ANON` |
+| `IAM-USR-GT-AUTHZ-ANON-DENY` | `AUTHZ-USR-GT-A-ANON` |
 | `IAM-USR-LS-AUTHZ-ANON-DENY` | `AUTHZ-USR-LS-A-ANON` |
 | `IAM-WAI-GT-AUTHZ-ANON-DENY` | `IBT-10-ONLY-FACADE-ISSUED-RS256-IS-ACCEPTED` · `anonymous-is-rejected` |
 
-Всего кейсов: 1325
+Всего кейсов: 1314
 
 ## Перепись по модулям
 
@@ -53,14 +59,14 @@
 | `cases/docker-lane-credential-kind.py` | 2 |
 | `cases/iam-access-binding-account-scope.py` | 9 |
 | `cases/iam-access-binding-include-revoked.py` | 2 |
-| `cases/iam-access-binding-redesign.py` | 20 |
+| `cases/iam-access-binding-redesign.py` | 19 |
 | `cases/iam-access-binding-revocation-reason.py` | 2 |
 | `cases/iam-account-redesign.py` | 9 |
-| `cases/iam-account.py` | 56 |
+| `cases/iam-account.py` | 55 |
 | `cases/iam-authz-grant-check-propagation.py` | 10 |
 | `cases/iam-flat-authz-vbc.py` | 2 |
 | `cases/iam-grant-delegation.py` | 20 |
-| `cases/iam-group.py` | 31 |
+| `cases/iam-group.py` | 30 |
 | `cases/iam-invite-grant-fga.py` | 4 |
 | `cases/iam-invite-resend.py` | 4 |
 | `cases/iam-list-visibility.py` | 3 |
@@ -68,21 +74,21 @@
 | `cases/iam-membership-mine.py` | 3 |
 | `cases/iam-membership-read.py` | 7 |
 | `cases/iam-permission-catalog.py` | 3 |
-| `cases/iam-project.py` | 33 |
+| `cases/iam-project.py` | 30 |
 | `cases/iam-rbac-rules-labels.py` | 2 |
 | `cases/iam-rbac-scope-grant.py` | 2 |
 | `cases/iam-rbac-subjects.py` | 14 |
 | `cases/iam-read-authz-vget.py` | 3 |
 | `cases/iam-role-redesign.py` | 10 |
 | `cases/iam-role-rights-stay-named.py` | 4 |
-| `cases/iam-role.py` | 44 |
+| `cases/iam-role.py` | 41 |
 | `cases/iam-service-account-creator.py` | 5 |
-| `cases/iam-service-account.py` | 26 |
+| `cases/iam-service-account.py` | 25 |
 | `cases/iam-subject-privileges-read.py` | 6 |
 | `cases/iam-system-class-subjects.py` | 21 |
 | `cases/iam-system-grant-visibility.py` | 1 |
 | `cases/iam-token-facade-conformance.py` | 5 |
-| `cases/iam-user.py` | 46 |
+| `cases/iam-user.py` | 45 |
 | `cases/iam-whoami.py` | 2 |
 | `cases/kaname-access-keys.py` | 57 |
 | `cases/kaname-address-verification.py` | 13 |
@@ -461,9 +467,14 @@
 - `IAM-AB-URG-E1-REVOCATION-REASON-VISIBLE-OK`
 - `IAM-AB-URG-E2-ACTIVE-HAS-NO-REASON-OK`
 
-## `cases/iam-access-binding-redesign.py` — 20 кейсов
+## `cases/iam-access-binding-redesign.py` — 19 кейсов
 
 > Case-set для AccessBindingService — IAM-1 REDESIGN (authz-core: scope+target+revoke).
+
+> В #656 снят `IAM-ACB-RD-LS-PAGESIZE-OVER-NEG`. Для `pageSize=2000`
+> [TestAccessBindingListPageSizeHTTPMapping](../../../internal/restfront/access_binding_page_size_test.go)
+> проверяет HTTP 400, код 3, поле и описание диапазона. Тот же отказ при `-1`
+> и ответ 200 при `1000` остаются в `IAM-ACB-RD-LS-PAGESIZE-NEGATIVE-VALUE-NEG`.
 
 - `IAM-ACB-RD-CR-SCOPE-ALLINSCOPE-OK`
 - `IAM-ACB-RD-CR-TARGET-RESOURCES-OK`
@@ -481,7 +492,6 @@
 - `IAM-ACB-RD-REVOKE-SOFT-OK`
 - `IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK`
 - `IAM-ACB-RD-LS-PAGETOKEN-GARBAGE-NEG`
-- `IAM-ACB-RD-LS-PAGESIZE-OVER-NEG`
 - `IAM-ACB-RD-LS-PAGESIZE-NEGATIVE-VALUE-NEG`
 - `IAM-ACB-RD-LS-FILTER-UNKNOWN-KEY-NEG`
 - `IAM-ACB-RD-LS-FILTER-WHITELIST-OK`
@@ -500,14 +510,18 @@
 - `IAM-PRJ-RD-UP-ACCOUNT-IMMUTABLE-NEG`
 - `IAM-PRJ-RD-CR-DUP-NAME-PER-ACCOUNT`
 
-## `cases/iam-account.py` — 56 кейсов
+## `cases/iam-account.py` — 55 кейсов
+
+> В #656 для `IAM-ACC-CR-NEG-OWNER-MISSING` остаётся
+> `IAM-ACC-RD-CR-OWNER-INBODY-ATTACKER-NEG` с тем же переданным владельцем.
+> HTTP 400, код 3, причину и отсутствие ID операции проверяет также
+> [TestAccountCreateOwnerInBodyHTTPMapping](../../../internal/restfront/account_create_validation_test.go).
 
 > Case-set для AccountService.
 
 - `IAM-ACC-CR-CRUD-OK`
 - `IAM-ACC-CR-NEG-NAME-INVALID`
 - `IAM-ACC-CR-NEG-NAME-DUP`
-- `IAM-ACC-CR-NEG-OWNER-MISSING`
 - `IAM-ACC-CR-AUTHZ-ANON-DENY`
 - `IAM-ACC-CR-AUTHZ-OWNER-MISMATCH-DENY`
 - `IAM-ACC-CR-BVA-NAME-OVER`
@@ -608,7 +622,7 @@
 - `IAM-GDU-REPEAT-UNCHANGED`
 - `IAM-GDU-REVOKED-UPDATE-DENIED`
 
-## `cases/iam-group.py` — 31 кейс
+## `cases/iam-group.py` — 30 кейсов
 
 > Case-set для GroupService + member management.
 
@@ -641,7 +655,6 @@
 - `IAM-GRP-LM-AUTHZ-FOREIGN-DENY`
 - `IAM-GRP-DL-CRUD-OK`
 - `IAM-GRP-DL-NEG-NOTFOUND`
-- `IAM-GRP-DL-AUTHZ-ANON-DENY`
 - `IAM-GRP-LSOP-CRUD-OK`
 
 ## `cases/iam-invite-grant-fga.py` — 4 кейса
@@ -706,7 +719,7 @@
 - `NEG-G-02-catalog-anonymous-unauthenticated`
 - `CONF-G-03-catalog-retired-successor`
 
-## `cases/iam-project.py` — 33 кейса
+## `cases/iam-project.py` — 30 кейсов
 
 > Case-set для ProjectService.
 
@@ -729,7 +742,6 @@
 - `IAM-PRJ-CR-BVA-NAME-OVER`
 - `IAM-PRJ-GT-CRUD-OK`
 - `IAM-PRJ-GT-NEG-NOTFOUND`
-- `IAM-PRJ-GT-AUTHZ-ANON-DENY`
 - `IAM-PRJ-GT-AUTHZ-FOREIGN-DENY`
 - `IAM-PRJ-LS-CRUD-OK`
 - `IAM-PRJ-LS-AUTHZ-INVITED-ADMIN-SEES`
@@ -742,12 +754,10 @@
 - `IAM-PRJ-UP-CRUD-OK`
 - `IAM-PRJ-UP-NEG-NOTFOUND`
 - `IAM-PRJ-UP-NEG-IMMUTABLE-ACCOUNT`
-- `IAM-PRJ-UP-AUTHZ-ANON-DENY`
 - `IAM-PRJ-UP-AUTHZ-NONADMIN-DENY`
 - `IAM-PRJ-DL-CRUD-OK`
 - `IAM-PRJ-DL-NEG-NOTFOUND`
 - `IAM-PRJ-DL-NEG-HAS-CHILDREN`
-- `IAM-PRJ-DL-AUTHZ-ANON-DENY`
 - `IAM-PRJ-DL-NEG-MALFORMED-PREFIX`
 - `IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST`
 - `IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS`
@@ -810,13 +820,19 @@
 - `IAM-ROL-RD-DL-SYSTEM-NEG`
 - `IAM-ROL-RD-CR-UNKNOWN-RESOURCE-TOKEN-NEG`
 
-## `cases/iam-role.py` — 44 кейса
+## `cases/iam-role.py` — 41 кейс
 
-> `IAM-ROLE-F52-PERMS-REJECTED` снят в пользу `IAM-ROL-CR-NEG-PERMISSIONS-REJECTED`,
-> а `IAM-ROL-CR-RULES-EMPTY-DENY` в пользу `IAM-ROL-RD-CR-EMPTY-RULES-REJECT-NEG`.
-> Оставшиеся запросы того же администратора проверяют HTTP 400, код 3 и текст
-> отказа. Оба ответа проверяет [TestRoleCreateValidationHTTPMapping](../../../internal/restfront/role_create_validation_test.go)
-> с настоящими обработчиками REST и Role.Create до записи операции.
+> В #656 проверки `IAM-ROLE-F52-PERMS-REJECTED` и `IAM-ROL-CR-NEG-PERMISSIONS-REJECTED`
+> сохраняет `IAM-ROL-RD-CR-PERMISSIONS-INPUT-REJECT-NEG`. Для `IAM-ROL-CR-RULES-EMPTY-DENY`
+> остаётся `IAM-ROL-RD-CR-EMPTY-RULES-REJECT-NEG`, для `IAM-ROL-CR-NEG-BOTH-SCOPES` —
+> `IAM-ROL-RD-CR-LEGACY-BOTH-SCOPES-XOR-NEG`. Запросы того же администратора
+> проверяют HTTP 400, код 3 и точный текст отказа. Те же ответы проверяет
+> [TestRoleCreateValidationHTTPMapping](../../../internal/restfront/role_create_validation_test.go).
+>
+> Вместо `IAM-ROL-LS-BVA-PAGESIZE-MAX` тот же GET с `pageSize=1000` в
+> `IAM-ROL-RD-LS-CANONICAL-CATALOG-OK` проверяет HTTP 200 и содержимое ответа.
+> [TestRoleListMaxPageSizeHTTP](../../../internal/apps/kaname/api/role/list_page_size_http_test.go)
+> проверяет HTTP 200 на верхней границе.
 
 > Case-set для RoleService.
 
@@ -824,7 +840,6 @@
 - `IAM-ROL-CR-NEG-NAME-INVALID`
 - `IAM-ROL-CR-NEG-RULE-INVALID`
 - `IAM-ROL-CR-NEG-MODULE-UNKNOWN`
-- `IAM-ROL-CR-NEG-PERMISSIONS-REJECTED`
 - `IAM-ROL-CR-AUTHZ-FOREIGN-ACCOUNT-DENY`
 - `IAM-ROL-CR-AUTHZ-ANON-DENY`
 - `IAM-ROL-CR-AUTHZ-NONADMIN-DENY`
@@ -836,7 +851,6 @@
 - `IAM-ROL-LS-NEG-NO-FOREIGN-CUSTOM`
 - `IAM-ROL-LS-BVA-PAGESIZE-0`
 - `IAM-ROL-LS-BVA-PAGESIZE-1`
-- `IAM-ROL-LS-BVA-PAGESIZE-MAX`
 - `IAM-ROL-LS-BVA-PAGESIZE-OVER`
 - `IAM-ROL-UP-CRUD-OK`
 - `IAM-ROL-UP-NEG-SYSTEM-NO-PATH`
@@ -857,7 +871,6 @@
 - `IAM-ROL-CR-RULES-CAP-OVER-DENY`
 - `IAM-ROLE-F52-RULES-PUBLIC`
 - `IAM-ROL-CR-PROJECT-SCOPED`
-- `IAM-ROL-CR-NEG-BOTH-SCOPES`
 - `IAM-ROL-CR-NEG-NO-SCOPE`
 - `IAM-ROL-UP-T33-LABELS-OK`
 - `IAM-ROL-CR-T33-NEG-BADLABELS`
@@ -865,7 +878,7 @@
 - `IAM-ROL-GET-SRCI04-OLD-ID-REFUSED`
 - `IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID`
 
-## `cases/iam-service-account.py` — 26 кейсов
+## `cases/iam-service-account.py` — 25 кейсов
 
 > Case-set для ServiceAccountService.
 
@@ -889,7 +902,6 @@
 - `IAM-SVA-UP-AUTHZ-NONADMIN-DENY`
 - `IAM-SVA-DL-CRUD-OK`
 - `IAM-SVA-DL-NEG-NOTFOUND`
-- `IAM-SVA-DL-AUTHZ-ANON-DENY`
 - `IAM-SVA-LSOP-CRUD-OK`
 - `IAM-SVA-LSOP-NEG-NOTFOUND`
 - `IAM-SVA-DIS-CRUD-OK`
@@ -949,13 +961,12 @@
 - `IBT-10-ONLY-FACADE-ISSUED-RS256-IS-ACCEPTED`
 - `IAM-BAT-REVOKE-CONF-REVOKEDAT-SECONDS`
 
-## `cases/iam-user.py` — 46 кейсов
+## `cases/iam-user.py` — 45 кейсов
 
 > Case-set для UserService.
 
 - `IAM-USR-GT-CRUD-OK`
 - `IAM-USR-GT-NEG-NOTFOUND`
-- `IAM-USR-GT-AUTHZ-ANON-DENY`
 - `IAM-USR-GT-AUTHZ-FOREIGN-DENY`
 - `IAM-USR-LS-CRUD-OK`
 - `IAM-USR-LS-AUTHZ-SCOPE-NONMEMBER-EMPTY`

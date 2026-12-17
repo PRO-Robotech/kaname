@@ -890,36 +890,10 @@ CASES.append(Case(
 ))
 
 
-CASES.append(Case(
-    id="IAM-ACB-RD-LS-PAGESIZE-OVER-NEG",
-    title="IAM-1-32: List ?pageSize=2000 (>1000) → 400 INVALID_ARGUMENT 'page_size must be in [0..1000]' "
-          "(отвергается, НЕ clamp'ится)",
-    classes=["NEG", "BVA", "PAGE"],
-    priority="P1",
-    steps=[
-        Step(
-            name="ls-pagesize-over",
-            method="GET",
-            path="/iam/v1/accessBindings?pageSize=2000",
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
-                # the specific range text lives in details[].fieldViolations[].description
-                # (top-level message is the generic 'invalid argument') → match the full body.
-                "pm.test('page_size range text', () => pm.expect(JSON.stringify(pm.response.json()).toLowerCase(), pm.response.text()).to.include('page_size must be in [0..1000]'));",
-            ],
-        ),
-    ],
-))
-
-
-# ОТРИЦАТЕЛЬНЫЙ page_size — вторая половина диапазона, и до сих пор её не отправлял
-# НИКТО. Суффикс -NEG у соседнего кейса означает «негативная проба», а не
-# «отрицательное значение»: единственный его шаг посылает 2000. Отрицательная граница
-# при этом вела себя иначе, чем верхняя — она НЕ отвергалась: сужение int64→int32
-# насыщало её в 0, а 0 в контракте значит «применить умолчание», поэтому вызывающий
-# получал первую страницу и об этом не узнавал.
+# Верхнюю и нижнюю границы отказа (2000 и -1) проверяет
+# TestAccessBindingListPageSizeHTTPMapping. Через живой фронт оставляем -1
+# и разрешённые 1000. Раньше сужение int64→int32 превращало -1 в 0,
+# поэтому вместо отказа вызывающий получал страницу по умолчанию.
 #
 # Шесть полос ListBy* того же сервиса несли ту же дыру и в придачу отвечали на
 # мусорную страницу кодом ПРАВ, а не кодом формата. Здесь их шагов нет намеренно:

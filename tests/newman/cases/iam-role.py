@@ -313,45 +313,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-ROL-CR-NEG-PERMISSIONS-REJECTED — body carries the output-only `permissions`
-# field → 400 InvalidArgument "Illegal argument permissions (compiled/output-only)".
-# `permissions` is the
-# COMPILED form and is output-only. Create/Update reject any non-empty
-# `permissions` on input SYNCHRONOUSLY (before the Operation is created).
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ROL-CR-NEG-PERMISSIONS-REJECTED",
-    title="Create custom role with output-only `permissions` field populated → 400 INVALID_ARGUMENT (compiled/output-only)",
-    classes=["NEG", "VAL"],
-    priority="P0",
-    steps=[
-        Step(
-            name="create-with-permissions",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "permrole_{{runId}}",
-                "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}],
-                "permissions": ["iam.user.*.read"],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                # `permissions` is compiled/output-only → rejected SYNC (before Operation).
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
-                "pm.test('message: permissions is compiled/output-only', () => {",
-                "  const j = pm.response.json();",
-                "  pm.expect((j.message || '').toLowerCase(), JSON.stringify(j)).to.contain('compiled/output-only');",
-                "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-ROL-CR-AUTHZ-FOREIGN-ACCOUNT-DENY — Create a custom role scoped to a
 # foreign / non-existent account → sync 403 PERMISSION_DENIED, before any
 # existence-check.
@@ -742,27 +703,6 @@ CASES.append(Case(
                 *assert_status(200),
                 "pm.test('at most 1 item', () => { const j = pm.response.json(); pm.expect((j.roles||[]).length).to.be.at.most(1); });",
             ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-ROL-LS-BVA-PAGESIZE-MAX — pageSize=1000 → 200
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ROL-LS-BVA-PAGESIZE-MAX",
-    title="List roles pageSize=1000 (boundary max) → 200",
-    classes=["BVA", "PAGE"],
-    priority="P2",
-    steps=[
-        Step(
-            name="ls-ps1000",
-            method="GET",
-            path="/iam/v1/roles?pageSize=1000",
-            auth="jwtAccountAdminA",
-            test_script=[*assert_status(200)],
         ),
     ],
 ))
@@ -1874,37 +1814,6 @@ CASES.append(Case(
                 "  const j = pm.response.json();",
                 "  pm.expect(j.accountId || '', JSON.stringify(j)).to.eql('');",
                 "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-ROL-CR-NEG-BOTH-SCOPES — scope XOR: account_id AND project_id both set →
-# 400 INVALID_ARGUMENT (a custom role is account- XOR project-scoped). No role.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ROL-CR-NEG-BOTH-SCOPES",
-    title="Create role with BOTH accountId and projectId → 400 INVALID_ARGUMENT (scope XOR)",
-    classes=["NEG", "VAL"],
-    priority="P0",
-    steps=[
-        Step(
-            name="create-both-scopes",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "projectId": "prj0000000000000abcd",
-                "name": "bothscope_{{runId}}",
-                "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
             ],
         ),
     ],

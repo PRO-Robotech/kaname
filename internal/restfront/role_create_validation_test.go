@@ -19,7 +19,7 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
-// Оба отказа синхронные. Обработчик обязан вернуть причину до записи роли
+// Отказы синхронные. Обработчик обязан вернуть причину до записи роли
 // и операции. Живой запрос с полномочиями администратора остаётся в Newman.
 func TestRoleCreateValidationHTTPMapping(t *testing.T) {
 	mux := newPublicMux()
@@ -32,6 +32,16 @@ func TestRoleCreateValidationHTTPMapping(t *testing.T) {
 			"IAM-ROLE-F52-PERMS-REJECTED",
 			`{"accountId":"acc0000000000000abcd","name":"f52permrole_example","rules":[{"module":"iam","resources":["user"],"verbs":["get"]}],"permissions":["iam.user.*.read"]}`,
 			"Illegal argument permissions (compiled/output-only)",
+		},
+		{
+			"IAM-ROL-CR-NEG-PERMISSIONS-REJECTED",
+			`{"accountId":"acc0000000000000abcd","name":"permrole_example","rules":[{"module":"iam","resources":["user"],"verbs":["get"]}],"permissions":["iam.user.*.read"]}`,
+			"Illegal argument permissions (compiled/output-only)",
+		},
+		{
+			"IAM-ROL-CR-NEG-BOTH-SCOPES",
+			`{"accountId":"acc0000000000000abcd","projectId":"prj0000000000000abcd","name":"bothscope_example","rules":[{"module":"iam","resources":["project"],"verbs":["get"]}]}`,
+			"Illegal argument: exactly one of account_id / project_id (a custom role is account- XOR project-scoped)",
 		},
 		{
 			"IAM-ROL-CR-RULES-EMPTY-DENY",

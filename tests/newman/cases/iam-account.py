@@ -381,41 +381,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-ACC-CR-NEG-OWNER-MISSING — REPURPOSED for IAM-1 F1 (redesign-2026):
-#   owner_user_id° is OUTPUT-ONLY derived-from-caller. The AS-IS "owner required /
-#   unknown owner → error" path is REMOVED — supplying ANY ownerUserId in the Create
-#   body is now a sync INVALID_ARGUMENT (before the Operation is minted). See
-#   cases/iam-account-redesign.py::IAM-ACC-RD-CR-OWNER-* for the full F1 coverage.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ACC-CR-NEG-OWNER-MISSING",
-    title="IAM-1-02: Account.Create с ownerUserId в теле → sync 400 INVALID_ARGUMENT 'Illegal argument "
-          "ownerUserId (derived from caller)' (owner° output-only — old required/unknown-owner путь удалён)",
-    classes=["NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="create-owner-in-body",
-            method="POST",
-            path="/iam/v1/accounts",
-            body={"name": "badowner-{{runId}}", "description": "owner-in-body reject", "ownerUserId": "usr00000000000000bad"},
-            # Вызывающий обязан быть тем, кто ИНАЧЕ создал бы аккаунт: только тогда
-            # снятие проверки поля сделало бы кейс красным. Под машинным предъявителем
-            # отказ пришёл бы про род принципала и кейс остался бы зелёным навсегда.
-            auth=_HUMAN,
-            test_script=[
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
-                "pm.test('derived-from-caller reject text', () => pm.expect(pm.response.json().message||'', JSON.stringify(pm.response.json())).to.include('Illegal argument ownerUserId (derived from caller)'));",
-                "pm.test('no Operation minted', () => pm.expect((pm.response.json().id)||'').to.not.match(/^iop/));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-ACC-CR-AUTHZ-ANON-DENY — anonymous caller → 401 Unauthenticated
 # Account.Create is <exempt> from gateway authz but still blocked by the IAM
 # anti-anonymous interceptor → 401 UNAUTHENTICATED (16).

@@ -30,12 +30,18 @@
 | `IAM-ACC-GT-AUTHZ-ANON-DENY` | `AUTHZ-ACCT-GT-OWN-ANON` |
 | `IAM-ACC-LS-AUTHZ-ANON-DENY` | `AUTHZ-ACCT-LS-ANON` |
 | `IAM-GRP-CR-AUTHZ-ANON-DENY` | `AUTHZ-GRP-CR-A-ANON` |
+| `IAM-GRP-DL-AUTHZ-ANON-DENY` | `AUTHZ-GRP-DL-A-ANON` |
 | `IAM-GRP-LS-AUTHZ-ANON-DENY` | `AUTHZ-GRP-LS-A-ANON` |
 | `IAM-PRJ-CR-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-CR-A-ANON` |
+| `IAM-PRJ-DL-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-DL-A-ANON` |
+| `IAM-PRJ-GT-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-GT-A1-ANON` |
 | `IAM-PRJ-LS-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-LS-A-ANON` |
+| `IAM-PRJ-UP-AUTHZ-ANON-DENY` | `AUTHZ-PRJ-UP-A1-ANON` |
 | `IAM-ROL-LS-AUTHZ-ANON` | `AUTHZ-ROLE-LS-ANON` |
 | `IAM-SVA-CR-AUTHZ-ANON-DENY` | `AUTHZ-SA-CR-A-ANON` |
+| `IAM-SVA-DL-AUTHZ-ANON-DENY` | `AUTHZ-SA-DL-A-ANON` |
 | `IAM-SVA-LS-AUTHZ-ANON-DENY` | `AUTHZ-SA-LS-A-ANON` |
+| `IAM-USR-GT-AUTHZ-ANON-DENY` | `AUTHZ-USR-GT-A-ANON` |
 | `IAM-USR-LS-AUTHZ-ANON-DENY` | `AUTHZ-USR-LS-A-ANON` |
 | `IAM-WAI-GT-AUTHZ-ANON-DENY` | `IBT-10-ONLY-FACADE-ISSUED-RS256-IS-ACCEPTED` · `anonymous-is-rejected` |
 
@@ -71,11 +77,21 @@
 
 > Case-set для AccessBindingService — IAM-1 REDESIGN (authz-core: scope+target+revoke).
 
+> В #656 снят `IAM-ACB-RD-LS-PAGESIZE-OVER-NEG`. Для `pageSize=2000`
+> [TestAccessBindingListPageSizeHTTPMapping](../../../internal/restfront/access_binding_page_size_test.go)
+> проверяет HTTP 400, код 3, поле и описание диапазона. Тот же отказ при `-1`
+> и ответ 200 при `1000` остаются в `IAM-ACB-RD-LS-PAGESIZE-NEGATIVE-VALUE-NEG`.
+
 ## `cases/iam-account-redesign.py`
 
 > Case-set для AccountService + ProjectService — IAM-1 REDESIGN (tenancy-tree).
 
 ## `cases/iam-account.py`
+
+> В #656 для `IAM-ACC-CR-NEG-OWNER-MISSING` остаётся
+> `IAM-ACC-RD-CR-OWNER-INBODY-ATTACKER-NEG` с тем же переданным владельцем.
+> HTTP 400, код 3, причину и отсутствие ID операции проверяет также
+> [TestAccountCreateOwnerInBodyHTTPMapping](../../../internal/restfront/account_create_validation_test.go).
 
 > Case-set для AccountService.
 
@@ -159,11 +175,17 @@
 
 ## `cases/iam-role.py`
 
-> `IAM-ROLE-F52-PERMS-REJECTED` снят в пользу `IAM-ROL-CR-NEG-PERMISSIONS-REJECTED`,
-> а `IAM-ROL-CR-RULES-EMPTY-DENY` в пользу `IAM-ROL-RD-CR-EMPTY-RULES-REJECT-NEG`.
-> Оставшиеся запросы того же администратора проверяют HTTP 400, код 3 и текст
-> отказа. Оба ответа проверяет [TestRoleCreateValidationHTTPMapping](../../../internal/restfront/role_create_validation_test.go)
-> с настоящими обработчиками REST и Role.Create до записи операции.
+> В #656 проверки `IAM-ROLE-F52-PERMS-REJECTED` и `IAM-ROL-CR-NEG-PERMISSIONS-REJECTED`
+> сохраняет `IAM-ROL-RD-CR-PERMISSIONS-INPUT-REJECT-NEG`. Для `IAM-ROL-CR-RULES-EMPTY-DENY`
+> остаётся `IAM-ROL-RD-CR-EMPTY-RULES-REJECT-NEG`, для `IAM-ROL-CR-NEG-BOTH-SCOPES` —
+> `IAM-ROL-RD-CR-LEGACY-BOTH-SCOPES-XOR-NEG`. Запросы того же администратора
+> проверяют HTTP 400, код 3 и точный текст отказа. Те же ответы проверяет
+> [TestRoleCreateValidationHTTPMapping](../../../internal/restfront/role_create_validation_test.go).
+>
+> Вместо `IAM-ROL-LS-BVA-PAGESIZE-MAX` тот же GET с `pageSize=1000` в
+> `IAM-ROL-RD-LS-CANONICAL-CATALOG-OK` проверяет HTTP 200 и содержимое ответа.
+> [TestRoleListMaxPageSizeHTTP](../../../internal/apps/kaname/api/role/list_page_size_http_test.go)
+> проверяет HTTP 200 на верхней границе.
 
 > Case-set для RoleService.
 

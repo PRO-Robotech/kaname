@@ -413,31 +413,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-PRJ-GT-AUTHZ-ANON-DENY — Get as anonymous → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-GT-AUTHZ-ANON-DENY",
-    title="Get project as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="get-anon",
-            method="GET",
-            path="/iam/v1/projects/{{crudProjectId}}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-PRJ-GT-AUTHZ-FOREIGN-DENY — Get crudProjectId as jwtNoBindings → 404 or 403
 # ProjectService.Get is owner-only: a non-owner non-anonymous caller gets
 # NOT_FOUND (or PERMISSION_DENIED via FGA no-path). It does NOT consult
@@ -804,32 +779,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-PRJ-UP-AUTHZ-ANON-DENY — Update as anonymous → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-UP-AUTHZ-ANON-DENY",
-    title="Update project as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="update-anon",
-            method="PATCH",
-            path="/iam/v1/projects/{{crudProjectId}}",
-            body={"description": "anon", "updateMask": "description"},
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-PRJ-UP-AUTHZ-NONADMIN-DENY — Update as jwtNoBindings → 403
 # ---------------------------------------------------------------------------
 
@@ -1123,31 +1072,6 @@ CASES.append(Case(
         # операции, а не о строке. Иначе положительный контроль зеленел бы на
         # удалении, которое ничего не удаляет.
         get_until_gone("/iam/v1/projects/{{childHostProjectId}}", "Project"),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-PRJ-DL-AUTHZ-ANON-DENY — Delete as anonymous → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-DL-AUTHZ-ANON-DENY",
-    title="Delete project as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="delete-anon",
-            method="DELETE",
-            path="/iam/v1/projects/prj00000000000notfnd",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
     ],
 ))
 

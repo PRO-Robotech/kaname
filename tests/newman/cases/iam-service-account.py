@@ -796,31 +796,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-SVA-DL-AUTHZ-ANON-DENY — Delete as anonymous → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-SVA-DL-AUTHZ-ANON-DENY",
-    title="Delete SA as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="delete-anon",
-            method="DELETE",
-            path=f"/iam/v1/serviceAccounts/{GARBAGE_SVA}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-SVA-LSOP-CRUD-OK — ListOperations for an SA → 200, operations array
 # Create a fresh SA since crudSvaId was deleted above.
 # ---------------------------------------------------------------------------

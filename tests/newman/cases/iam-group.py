@@ -1321,32 +1321,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-GRP-DL-AUTHZ-ANON-DENY — Delete as anonymous → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-GRP-DL-AUTHZ-ANON-DENY",
-    title="Delete group as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="delete-anon",
-            method="DELETE",
-            # crudGroupId was deleted above; use GARBAGE_GRP for anon-deny probe.
-            path=f"/iam/v1/groups/{GARBAGE_GRP}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-GRP-LSOP-CRUD-OK — ListOperations for a group → 200, operations array
 # Create a fresh group for this probe (crudGroupId was deleted above).
 # ---------------------------------------------------------------------------
