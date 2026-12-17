@@ -70,7 +70,7 @@ func TestSRCI04NativePublicRoleCases(t *testing.T) {
 }
 
 func TestSRCI04NewmanOwnedPublicRoleChild(t *testing.T) {
-	runOwnedNewmanChild(t, os.Getenv(srci04PublicChildInputEnv), true)
+	runOwnedNewmanChild(t, os.Getenv(srci04PublicChildInputEnv), ownedNewmanSRCI04)
 }
 
 func srci04KnownPublicCase(caseID string) bool {
@@ -180,7 +180,7 @@ func runSRCI04NewmanPublicRoleCases(t *testing.T, f *installationNativeWorld, va
 	t.Log("SRCI04_PUBLIC_PROGRESS tools-verified")
 
 	for i, profile := range srci04PublicNewmanProfiles {
-		receipt := runPreparedOwnedNewman(t, f, profile.label, prepared[i], nil, nil, true)
+		receipt := runPreparedOwnedNewman(t, f, profile.label, prepared[i], nil, nil, ownedNewmanSRCI04)
 		switch profile.label {
 		case srci04RefusalLabel:
 			t.Log("SRCI04_PUBLIC_PROGRESS refusal-receipt")

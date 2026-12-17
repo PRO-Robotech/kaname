@@ -1,0 +1,5 @@
+{
+  "IAM-PRJ-CR-NEG-NAME-DUP": {
+    "go": "internal/apps/kaname/api/project/create_duplicate_name_integration_test.go::TestCreateProjectDuplicateNameCompletesWithAlreadyExists"
+  }
+}

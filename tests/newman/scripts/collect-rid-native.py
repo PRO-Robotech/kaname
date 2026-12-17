@@ -48,6 +48,34 @@ RID11_GROUP_VARIANTS = {
 }
 RID11_GROUP_PHASE_COUNTS = {"input": 32, "identity": 36, "proof-authority": 32, "availability": 28}
 
+RID11_KEY_LIST_CASE = "registry-installation-rid11-DELETED-CREATOR-S2-ABSENT-NEGATIVE-KEY-REVOKED-C-LIVE"
+RID11_KEY_LIST_STEP = "same-live-C-all-key-pages-empty"
+RID11_KEY_LIST_NAME = f"{RID11_KEY_LIST_CASE} :: {RID11_KEY_LIST_STEP}"
+RID11_KEY_LIST_CURSOR = {"position": 14, "length": 15, "iteration": 0}
+RID11_KEY_LIST_SOURCE_INDEX = 674
+
+
+def rid11_key_list_contract(collection):
+    folders = [folder for folder in collection["item"] if folder["name"].split(" — ", 1)[0] == RID11_KEY_LIST_CASE]
+    need(len(folders) == 1, "missing RID11 key list source phase")
+    leaf_index, size = (RID11_KEY_LIST_CURSOR[key] for key in ("position", "length"))
+    local = list(flatten(folders[0]["item"]))
+    full = list(flatten(collection["item"]))
+    need(len(local) == size and len(full) > RID11_KEY_LIST_SOURCE_INDEX, "wrong RID11 key list source census")
+    leaf = local[leaf_index]
+    need(leaf is full[RID11_KEY_LIST_SOURCE_INDEX] and leaf["name"] == RID11_KEY_LIST_NAME and
+         leaf["request"]["method"] == "GET" and
+         leaf["request"]["url"]["raw"] == "{{baseUrl}}/iam/v1/serviceAccounts/{{rid11Creator}}/keys?pageSize=2",
+         "wrong RID11 key list source leaf")
+    return {
+        "method": "GET", "pathTemplate": "/iam/v1/serviceAccounts/{service_account_id}/keys",
+        "selector": {"suite": "registry-installation-rid11", "group": "identity", "mode": "s2",
+                     "caseID": RID11_KEY_LIST_CASE, "step": RID11_KEY_LIST_STEP,
+                     "caseLeaf": leaf_index, "caseLeaves": size, "sourceLeafIndex": RID11_KEY_LIST_SOURCE_INDEX},
+        "httpStatus": 200, "attempts": 1, "passedAssertions": 2,
+        "phaseSHA256": digest(RID11_KEY_LIST_CASE.encode()),
+    }
+
 
 def rid11_phase_groups(collection):
     """Возвращает группы только для полной канонической коллекции RID11.
@@ -125,7 +153,8 @@ def rid12_phase_groups(collection):
     return groups
 
 
-def combine(collection_path, reports, run_id, executable_sha, expected, *, rid11_group=None, selected_phases=None):
+def combine(collection_path, reports, run_id, executable_sha, expected, *, rid11_group=None, selected_phases=None,
+            require_rid11_key_list=False):
     required = {"nodeSHA256", "runnerSHA256", "toolTreeSHA256", "collectionSHA256", "testExecutableSHA256"}
     need(isinstance(expected, dict) and set(expected) == required and
          all(isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v) for v in expected.values()),
@@ -159,6 +188,11 @@ def combine(collection_path, reports, run_id, executable_sha, expected, *, rid11
         need(type(selected_phases) is frozenset and selected_phases and selected_phases <= phases.keys(),
              "selected phases must be a nonempty subset of the canonical phase IDs")
         required_phases = selected_phases
+    rid11_route = None
+    if require_rid11_key_list:
+        need(stem == "registry-installation-rid11" and
+             required_phases == rid11_mode_phase_groups(collection)["identity-s2"],
+             "RID11 key list requires the exact identity-s2 shard")
     required_names = set().union(*(phases[case_id] for case_id in required_phases))
     seen_phases = set()
     executions, sources = [], []
@@ -220,7 +254,25 @@ def combine(collection_path, reports, run_id, executable_sha, expected, *, rid11
              "reported phase counts disagree with actual executions")
         seen_phases.add(case_id)
         assertions += phase_assertions
-        sources.append({"phase": case_id, "reportSHA256": digest(report_raw),
+        report_sha = digest(report_raw)
+        if require_rid11_key_list:
+            if case_id == RID11_KEY_LIST_CASE:
+                rows = [ex for ex in actual if ex["item"]["name"] == RID11_KEY_LIST_NAME]
+                need(doc.get("rid11KeyListObserved") is True and len(rows) == 1,
+                     "missing or ambiguous RID11 key list observation")
+                row = rows[0]
+                rid11_route = rid11_key_list_contract(collection)
+                need(row.get("nativeCursor") == RID11_KEY_LIST_CURSOR and
+                     row["sourceLeafIndex"] == RID11_KEY_LIST_SOURCE_INDEX and
+                     row["request"]["method"] == rid11_route["method"] and
+                     type(row["response"]["code"]) is int and row["response"]["code"] == rid11_route["httpStatus"] and
+                     row["assertions"] == [{"assertion": f"assertion-{i}", "skipped": False}
+                                           for i in range(rid11_route["passedAssertions"])],
+                     "RID11 key list observation does not match the collected execution")
+                rid11_route["reportSHA256"] = report_sha
+            else:
+                need("rid11KeyListObserved" not in doc, "unexpected RID11 key list observation")
+        sources.append({"phase": case_id, "reportSHA256": report_sha,
                         "requests": len(actual), "uniqueRequests": len(seen), "assertions": phase_assertions})
     need(seen_phases == required_phases, "not every required phase report is present")
     need({ex["item"]["name"] for ex in executions} == required_names, "required collection phases have missing execution")
@@ -234,6 +286,9 @@ def combine(collection_path, reports, run_id, executable_sha, expected, *, rid11
                           "assertions": {"total": assertions, "failed": 0, "skipped": 0}},
                 "failures": [], "executions": executions},
     }
+    if require_rid11_key_list:
+        need(rid11_route is not None, "RID11 key list observation missing from complete shard")
+        result["rid11Route"] = rid11_route
     if rid11_group is not None:
         result["rid11Group"] = rid11_group
     return result

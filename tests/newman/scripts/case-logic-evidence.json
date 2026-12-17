@@ -1,0 +1,495 @@
+{
+  "boundary_collections": {
+    "docker-lane-credential-kind.postman_collection.json": {
+      "sha256": "8a5628b34d43d542c53bcf77ddc762581bcde1232f09558591149fee0c7985a6",
+      "note": "Реальный слушатель реестра выдаёт challenge для выбранной посадки, затем принимает собственный базовый секрет. Ключевой материал и неверный секрет получают один отказ. Во втором кейсе реальные запросы под пустой настройкой анонимного принципала и с удостоверением дают разные исходы. Форма отказа покрыта Go internal/handler/registrytokenhttp/key_material_refusal_test.go:99, отдельная сборка пустой настройки в cmd/kaname/serve_registry_token_anonymous_test.go:167."
+    },
+    "iam-invite-grant-fga.postman_collection.json": {
+      "sha256": "7b53679900b926a2845eb569d4efbcdae7564b2286306c198010e17400230254",
+      "note": "Во всех четырёх кейсах свежая SA не проходит Check до публичной выдачи. Затем живая REST Operation и повторный Check проверяют материализацию на нужном якоре, ARM_NAMES и изоляцию другого аккаунта. Go internal/repo/kaname/pg/upsert_invite_grant_fga_integration_test.go:147 держит совместную запись кортежа и аудита, не наблюдая работающий live Check после дрейна."
+    },
+    "iam-membership-mine.postman_collection.json": {
+      "sha256": "1dd09d4d5972f8218eea06f235ef4cd4d8aa41829f0061b5828e353de5aceb45",
+      "note": "Свой вход и роль приглашённого различают invitedBy и владельца. Полный обход курсором на публичном запросе проверяет отсутствие влияния параметра userId и неанонимный близнец для 401. Go internal/apps/kaname/api/membership/list_mine_test.go:87,107,145,178 проверяет переданный principal/аргументы, отказ до store и форму страницы с наблюдением репозитория."
+    },
+    "iam-membership-read.postman_collection.json": {
+      "sha256": "43094fb92d29bd28980ee3e019972eff0cf20f398302d3d8e4821da41da43436",
+      "note": "Публичный List/Get сравнивает поля строки и видит PENDING под обычной сессией уровня 1 после invite на уровне 2. Паритет чужого и отсутствующего объекта проверяется по телу ответа. Валидация URL, фильтра и токена различает тот же вход под уполномоченным и неуполномоченным Bearer. Go internal/apps/kaname/api/membership/usecase_test.go:100,128,156,185 проверяет аргументы и отказ на уровне use case."
+    },
+    "iam-role-rights-stay-named.postman_collection.json": {
+      "sha256": "68d1aa70d68be3ff95f88eb6d0eb2a07acbe05cf781f2500408bc457fb0310a6",
+      "note": "IAM-ESC-E1–E4, собственный REST. Один человек и та же цель: delete → отказ выдачи, wildcard → успех; delete-only → отказ PATCH и неизменный полный GET, update+delete → сохранённое описание, возврат на delete-only → успешный DELETE/404; описание роли доступно редактору, расширение rules даёт тот же HTTP-ответ побайтно, что исходный отказ двери; пустая группа допускает AddMember, группа с выдачей требует authority, чужая и отсутствующая учётки дают одинаковый Operation.error. Go internal/apps/kaname/api/access_binding/role_rights_stay_named_a_integration_test.go:23,126,144, role_rights_stay_named_b_integration_test.go:109,150, role_rights_stay_named_c_integration_test.go:63,87,108 и full_bind_remaining_contract_integration_test.go:296 проверяют gRPC и политику, HTTP-близнецы и равенство тела остаются в Newman. run 49906479658, identity attempt 2, 155/155 листьев, preclean принят."
+    },
+    "iam-service-account-creator.postman_collection.json": {
+      "sha256": "ad3b203059523d8b2545962151f137465d040e079caf2156c8aed55f8ad77908",
+      "note": "IAM-SAC-E1–E5, собственный REST. Найти встроенную роль и выдать её настоящему OAuth service account; создать ресурс, выпустить и отозвать его ключ, удалить ресурс; при тех же телах отвергнуть Create проекта/группы/роли у создателя и принять у администратора; ключ другой учётке того же аккаунта и Create в другом аккаунте отклоняются с HTTP 403/code 7. Go internal/apps/kaname/api/access_binding/service_account_creator_a_grant_integration_test.go:21, service_account_creator_b_manage_integration_test.go:78,99,162 и service_account_creator_c_narrow_integration_test.go:133 проверяют правило и контролируемую сервисную цепочку. Newman проверяет живого предъявителя, REST-дверь и собственные Operation/Get. run 49906479658, subjects attempt 1, 34/34 листьев, preclean принят."
+    },
+    "kaname-email-change.postman_collection.json": {
+      "sha256": "8de48d4927a52b5aac16c99552665ca97451fbc9b0b61a07236d0455f2c34312",
+      "note": "Все четыре кейса доходят до живого приёмника писем. Проверяются противоположные адресаты кода и уведомления, паритет занятого и свободного адреса, и ровно одна отправка после снятия отказа свежести или уровня. Go internal/handler/loginlanehttp/email_change_integration_test.go:306,396 и email_change_level_integration_test.go:165 проверяет HTTP-поведение и наличие строк доставки в фикстуре. Newman читает доставленное письмо и реальный новый носитель."
+    },
+    "kaname-registration.postman_collection.json": {
+      "sha256": "4289f7f085c2ac64ea93a8c02b2a53ff19105331ca6188033a229f36d5cc4cb6",
+      "note": "Реальный POST формы регистрирует свежий адрес, выдаёт cookie и контекст. Немедленное предъявление различает известное положение подтверждения от отсутствующего носителя и затем завершает эту сессию. Занятый адрес и его другой регистр отвергаются без носителя через тот же слушатель. Go internal/handler/loginlanehttp/register_test.go:26 и internal/apps/kaname/api/registration/register_integration_test.go:310 подтверждают форму и валидацию адреса отдельно."
+    },
+    "registry-installation-rid01.postman_collection.json": {
+      "sha256": "ee27534e5c02f3774aa8eaca2819df7bd25d4025661fda57c3ccca8365427ba3",
+      "note": "8 публичных фаз первой установки, исходного снимка и обновления того же C. Просроченный Bearer даёт /me 401, обновлённый Bearer показывает исходный C, а свежая клиентская assertion с просроченным ключом даёт /token 401 invalid_client. Полные List/Get подтверждают теми же ID исходную доставку и сохранение проекции. rid01 → cmd/kaname/installation_rid_integration_test.go:40 → installation_newman_install_test.go:283 и installation_native_renewal_test.go:102,139."
+    },
+    "registry-installation-rid02.postman_collection.json": {
+      "sha256": "176305574908d6c55043f212efd9bca6b0266f130dd4b9917a7fc79eefe1f337",
+      "note": "4 публичные фазы до/после перестановки осей в S1 и S2. Во всех фазах просматривается полный Account/List по страницам 2, включая SYS и отличный от него system-tenant в S2, и проверяется JSON всех SYS SA и GD, включая пустой GD вне множества допуска. Независимый Go REST-обход SA/GD использует заранее известный список аккаунтов. rid02 → cmd/kaname/installation_rid_integration_test.go:48 → installation_repeat_draft_test.go:52,82 и installation_newman_repeat_test.go:40."
+    },
+    "registry-installation-rid03.postman_collection.json": {
+      "sha256": "5a758fca1767cdf7a8278629a9f8f1fb96cf34c54c810777cbd36ff9650aae33",
+      "note": "44 фазы ACT/VERIFY в S1/S2. Реальное действие I/C или системного класса в своём мире проверяет отказ без Operation либо точный Operation/Get и материализацию GD/AB, включая delegationId и объект. Ролевой, целевой, субъектный, issuer-only и authenticated/anonymous близнецы сопоставлены с независимым O-чтением. rid03, пять разделов → cmd/kaname/installation_rid_integration_test.go:64 и installation_newman_delegated_grant_test.go:194,394,601."
+    },
+    "registry-installation-rid04.postman_collection.json": {
+      "sha256": "efde2229a27d49ba11ebd24b0acbf9f8ec486a522f78adb73a87bff0bc4f17f5",
+      "note": "14 фаз S1/S2 до снятия полномочия C, после отказа и явного восстановления. Настоящий I получает 403 без Operation, затем тот же I получает успешный ответ с исходным delegationId, а O получает точный owner-hidden 404 для Operation. Публичный снимок связывает старые G/GD с состояниями до и после. rid04 → cmd/kaname/installation_rid_integration_test.go:74 и installation_newman_retirement_test.go:102,122,434,454."
+    },
+    "registry-installation-rid05.postman_collection.json": {
+      "sha256": "fae0ff5b6fafd860cbef146864e3157c0e2a2459561fc42e1f63e628372efe35",
+      "note": "30 фаз S1/S2. Пустая полная выдача ключей живого C, публичный 404 исходного C после Delete, старый ключ с /token 401, отдельный C2 с тем же именем. Публичный Delete и его Operation различают активную ссылку и revoke-only близнеца. После явного восстановления проверяются новая выдача и граница владельца операции. rid05 retirement/recovery → cmd/kaname/installation_rid_integration_test.go:80 и installation_newman_deletion_test.go:275,356,486,493."
+    },
+    "registry-installation-rid06.postman_collection.json": {
+      "sha256": "3d5d397de3f8090d607f51384c7aada4a819108cfc418d837e937d7b330896ad",
+      "note": "30 фаз S1/S2 вокруг реального барьера перед первой парой. O вызывает Revoke и читает терминал прежде, чем Go отпускает старый запуск. Публичный снимок различает последовательный отказ, no-revoke близнеца и явное восстановление. C/I видят свои результат и Operation, O получает 404 на чужой Operation. rid06 → cmd/kaname/installation_rid_integration_test.go:87, installation_revoke_full_startup_test.go:480,487,502,556 и installation_newman_revoke_test.go:185,207,406."
+    },
+    "registry-installation-rid07.postman_collection.json": {
+      "sha256": "3b28e2c8f44edcf25d821b5e6e827fec816a98b461ec005b16b54a2020edfdc3",
+      "note": "32 публичных снимка по ROLEIDS/TARGETTYPES/SUBJECTTYPES/DELEGATEDBY × S1/S2 × conflict/twin × до/после. По всем страницам собственный фронт возвращает те же ACTIVE/REVOKED G/GD, точный конфликтный элемент оси и автора; для совпадающего ввода сохраняются ID. Причину FAILED_PRECONDITION подтверждает native-ветвь. rid07 exact/conflict → cmd/kaname/installation_rid_integration_test.go:94, installation_pair_conflict_native_test.go:34,194 и installation_newman_conflict_test.go:166."
+    },
+    "registry-installation-rid08.postman_collection.json": {
+      "sha256": "4548cd5c1201d886e0fcf77de5b2720ab6ffdc7469f1bbf0da2dbfc1172ce1fd",
+      "note": "6 фаз: N3 до допуска D, N4 после повторного запуска, пустой N0, сбой второй страницы, близнец и повтор. Newman проверяет публичный Account/List на всех страницах 2 в той же фазе, exact SA/GD List/Get и 404 удалённого аккаунта, включая отсутствие D среди первых пар. Go независимо измеряет настоящий час и читает SA/GD, получая accounts из primary. rid08 → cmd/kaname/installation_rid_integration_test.go:109, installation_snapshot_native_test.go:96,176,281 и installation_snapshot_public_test.go:110."
+    },
+    "registry-installation-rid09.postman_collection.json": {
+      "sha256": "0cf24d9384d639e7ac552808d8b17b5b60f6b7c1d9238c74e5eb5565ab949efe",
+      "note": "32 публичных снимка четырёх осей в обоих порядках поставки и их lawful twins. До и после Newman сверяет полный JSON каталога и List/Get с независимым primary, исчерпывает страницы участников всех групп, включая пустые; Go отдельно доказывает preflight, отсутствие частичной записи и успех законных поставок. rid09-shards → rid09 → cmd/kaname/installation_rid_integration_test.go:199, installation_whole_delivery_native_test.go:230 и installation_newman_whole_phase_test.go:85."
+    },
+    "registry-installation-rid10.postman_collection.json": {
+      "sha256": "db0f4e9d1bd9213dd2c5c21256a8224bf680989b02875c0567f97739a0a6385f",
+      "note": "6 фаз двух миров fault/retirement: partial, recovered и twin. Обычный O видит полный снимок, а тот же C как владелец получает все inventoried Operation/Get с точным JSON, Any и терминальным INTERNAL internal error только в fault. Фазы разделены реальными точками отказа, снятия полномочия и восстановления. rid10 → cmd/kaname/installation_rid_integration_test.go:224, installation_midrun_runtime_test.go:320,360,416,452 и installation_newman_midrun_test.go:306."
+    },
+    "registry-installation-rid11.postman_collection.json": {
+      "sha256": "30e353fcb239ae4385bad149e39174e10a8f82328634ad3f963447b00c24d413",
+      "note": "128 фаз в 62 мирах варианта, режима, наличия пары и negative/twin. Полная публичная проекция различает ожидаемое появление I/GD и неподменённый исходный C; специальные листья проверяют 404 C, нулевой список ключей живого C и 401 по тому же предъявленному удостоверению. Условие native start/fault подтверждается Go. rid11-shards → rid11 → cmd/kaname/installation_rid_integration_test.go:290, installation_input_authn_native_test.go:64,612 и installation_newman_input_authn_test.go:269."
+    },
+    "registry-installation-rid12.postman_collection.json": {
+      "sha256": "2ca498ef94f38ef4e47076e252d0c2c042bdeabcc7ada1bdc7e63d4c88239668",
+      "note": "65 публичных фаз 32 миров закрытой формы: неизвестное поле, пустые/дублированные оси, пределы 16/16/4, enum/catalog, две формы no-GD и повтор с переставленными осями. Go проверяет конкретный недопустимый ввод и отсутствие записи, Newman сравнивает полную JSON-проекцию и пустые или материализованные GD во всех публичных страницах. rid12-shards → rid12 → cmd/kaname/installation_rid_integration_test.go:470, installation_closed_shape_native_test.go:44,176 и installation_newman_closed_shape_test.go:110."
+    },
+    "authz-deny.postman_collection.json": {
+      "sha256": "95e6d91ada1026c2663e4cddac0ce3cc448a99c83e14f32ace72045dbe094b42",
+      "note": "Матрица предъявителя × действие × область проверяет результат через собственный фронт. Ручные кейсы дополнительно связывают разрешение со своим объектом и наблюдают отсечку после отзыва на том же фронте."
+    },
+    "authz-failclosed.postman_collection.json": {
+      "sha256": "84e05b9bc1e329485d98756c3589622375e7d9cbde6ac115caf8adcb03071692",
+      "note": "Реальный разрыв связи с хранилищем и подлинный Bearer различают отказ чтения, отказ списка и более ранний отказ удостоверения на собственном фронте."
+    },
+    "kaname-own-rest-front.postman_collection.json": {
+      "sha256": "092eda7f9af65df39ab553c96202baa40519953ffaa085a67e9e31f6437a6769",
+      "note": "Кейсы различают публичный и внутренний слушатели, маршрутизацию, предъявителей, HTTP-порядок проверок, проволочную форму отказа и доступность операции через тот же фронт."
+    }
+  },
+  "go_tests": {
+    "fresh": {
+      "test": "internal/apps/kaname/api/user/create_membership_outcome_test.go::TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow",
+      "sha256": "e4d2f204d503dffb2ca7747e603916c0bdc41fd3758fc2d922a90a3f689dcd0c",
+      "declaration_line": 81
+    },
+    "reverse": {
+      "test": "internal/apps/kaname/api/user/create_membership_outcome_test.go::TestIntegration_KAN181_InviteThenCreateMembershipIsOneRow",
+      "sha256": "e4d2f204d503dffb2ca7747e603916c0bdc41fd3758fc2d922a90a3f689dcd0c",
+      "declaration_line": 183
+    },
+    "second": {
+      "test": "internal/apps/kaname/api/user/create_membership_outcome_test.go::TestIntegration_KAN181_KnownEmailIntoSecondAccountKeepsOneUserRow",
+      "sha256": "e4d2f204d503dffb2ca7747e603916c0bdc41fd3758fc2d922a90a3f689dcd0c",
+      "declaration_line": 222
+    },
+    "shape": {
+      "test": "internal/apps/kaname/api/user/create_membership_test.go::TestInvite_KAN181_CreateMembershipMintsCreateMembershipMetadata",
+      "sha256": "fa8f032060ce70a1e6ac3d653eb07e357a327da8a5ffa3c48f0d9bd661f79c8a",
+      "declaration_line": 72
+    },
+    "pending_repo": {
+      "test": "internal/repo/kaname/pg/identity_is_global_integration_test.go::TestIntegration_OnePersonTwoAccountsIsOneRowTwoMemberships",
+      "sha256": "918d5938221779ff523ec4cda4b6bac74da9343de5e049e2d8d164e5d5820601",
+      "declaration_line": 101
+    },
+    "rsv_create": {
+      "test": "internal/apps/kaname/api/account/reserved_prefix_test.go::TestCreateAccount_F4_29_ReservedPrefixRejected",
+      "sha256": "b339ed5f8c4776718267f9d932b936f3600ffb1c1863524c84e2020f6cfa7249",
+      "declaration_line": 62
+    },
+    "rsv_update": {
+      "test": "internal/apps/kaname/api/account/reserved_prefix_test.go::TestUpdateAccount_F4_30_ReservedPrefixRejectedOnRename",
+      "sha256": "b339ed5f8c4776718267f9d932b936f3600ffb1c1863524c84e2020f6cfa7249",
+      "declaration_line": 99
+    },
+    "account_duplicate": {
+      "test": "internal/repo/kaname/pg/account_integration_test.go::TestAccount_02_Create_DuplicateName",
+      "sha256": "4ac23d0d6bcd422030b2b87e058e88ba70ac3a7366f3d20a4d651fe92b4df6d0",
+      "declaration_line": 153
+    },
+    "group_add": {
+      "test": "internal/repo/kaname/pg/group_integration_test.go::TestGroup_22_AddMember_Happy_Idempotent",
+      "sha256": "e25cd9554e95d262a53bfadb7160b203944ebfdb43dc207cc3b91a0578153cbc",
+      "declaration_line": 81
+    },
+    "account_invalid_name": {
+      "test": "internal/apps/kaname/api/account/create_test.go::TestCreate_Sync_InvalidName",
+      "sha256": "5130348878f7329498750153287d8d05832ba15599f62fc984fe7e3b268adc44",
+      "declaration_line": 75
+    },
+    "project_invalid_name": {
+      "test": "internal/apps/kaname/api/project/create_test.go::TestCreateProject_Sync_InvalidName",
+      "sha256": "d23d5e2cbcd2e528889ee30ab38a15d7073a29fb2752d4bfff83d348a1b145b1",
+      "declaration_line": 72
+    }
+  },
+  "cases": {
+    "IAM-ID1-MBR-CREATE-OK": {
+      "folder_sha256": "84b55f58b106206d2c242ee3de2312a7a3d6b34a095341248d2e5fea0559c463",
+      "transfer_candidate": false,
+      "remaining_coverage": "Go подтверждает Create → Invite → Create для той же пары, включая метаданные, ответ второго Invite и ID третьего Create. Сохранить публичные Bearer, POST/GET, конверт Operation и сериализацию List.",
+      "comparisons": [
+        {
+          "request_index": 0,
+          "request": "IAM-ID1-MBR-CREATE-OK :: create-membership",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.metadata && j.metadata.accountId, JSON.stringify(j)).to.eql(pm.environment.get('accountAId'));"],
+          "go": {"fresh": [98, 100, 101, 102], "shape": [77, 84, 87]},
+          "note": "В типизированных исходных метаданных находится переданный аккаунт A."
+        },
+        {
+          "request_index": 0,
+          "request": "IAM-ID1-MBR-CREATE-OK :: create-membership",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.metadata && j.metadata.userId, JSON.stringify(j)).to.match(/^usr[a-z0-9]+$/);"],
+          "go": {"fresh": [100, 101, 103], "shape": [88, 89]},
+          "note": "Go проверяет более узкий вид ID кандидата: ^usr[0-9a-z]{17}$."
+        },
+        {
+          "request_index": 1,
+          "request": "IAM-ID1-MBR-CREATE-OK :: poll-mbrCreateOp",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.done, JSON.stringify(j)).to.eql(true);", "pm.expect(j.error, JSON.stringify(j)).to.not.exist;"],
+          "go": {"fresh": [69, 71, 72, 98, 105], "shape": [55, 59, 60, 91, 92]},
+          "note": "Тот же успешный терминальный исход операции на уровне сервиса. В Go состояние читает fakeUsrOps, отсутствующее JSON-поле через GET не проверяется."
+        },
+        {
+          "request_index": 2,
+          "request": "IAM-ID1-MBR-CREATE-OK :: read-create-response",
+          "result": "partial_match",
+          "newman": ["pm.expect(m, JSON.stringify(j)).to.be.an('object');"],
+          "go": {"fresh": [69, 73, 74, 105], "shape": [93, 94, 95]},
+          "note": "Go проверяет тип Membership через распаковку protobuf Any. Форма объекта в публичном JSON проверяется Newman."
+        },
+        {
+          "request_index": 2,
+          "request": "IAM-ID1-MBR-CREATE-OK :: read-create-response",
+          "result": "same_service_property",
+          "newman": [
+            "pm.expect(m.id, JSON.stringify(m)).to.match(/^mbr-[0-9a-z]{17}$/);",
+            "pm.expect(m.accountId, JSON.stringify(m)).to.eql(pm.environment.get('accountAId'));",
+            "pm.expect(m.state, JSON.stringify(m)).to.eql('PENDING');"
+          ],
+          "go": {"fresh": [95, 98, 105, 108, 109, 110]},
+          "note": "Для того же вызова с неизвестным email совпадают точный формат ID, аккаунт A и PENDING."
+        },
+        {
+          "request_index": 2,
+          "request": "IAM-ID1-MBR-CREATE-OK :: read-create-response",
+          "result": "same_service_property",
+          "newman": ["pm.expect(m.userId, JSON.stringify(m)).to.match(/^usr[a-z0-9]+$/);"],
+          "go": {"fresh": [103, 105, 106, 107], "shape": [88, 97, 98]},
+          "note": "Тест с неизвестным email проверяет более строгий формат metadata.userId и затем равенство response.userId этому значению."
+        },
+        {
+          "request_index": 2,
+          "request": "IAM-ID1-MBR-CREATE-OK :: read-create-response",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.response && j.response.userId, JSON.stringify(j)).to.eql(j.metadata && j.metadata.userId);"],
+          "go": {"fresh": [101, 105, 106, 107], "shape": [84, 91, 93, 94, 97, 98]},
+          "note": "Для неизвестного email ответ содержит ровно ID кандидата из метаданных той же операции."
+        },
+        {
+          "request_index": 3,
+          "request": "IAM-ID1-MBR-CREATE-OK :: list-shows-the-membership",
+          "result": "same_service_property",
+          "newman": [
+            "pm.expect(j.memberships, JSON.stringify(j)).to.be.an('array').with.lengthOf(1);",
+            "pm.expect(j.memberships[0].id, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedId'));",
+            "pm.expect(j.memberships[0].state, JSON.stringify(j)).to.eql('PENDING');"
+          ],
+          "go": {"fresh": [44, 46, 50, 53, 54, 55, 113, 114, 115, 116]},
+          "note": "Реальный репозиторий использует тот же фильтр userId в A; Go утверждает ровно одну строку, тот же ID и PENDING. Вход в REST List и JSON остаются у Newman."
+        },
+        {
+          "request_index": 5,
+          "request": "IAM-ID1-MBR-CREATE-OK :: poll-mbrInviteOp",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.done, JSON.stringify(j)).to.eql(true);", "pm.expect(j.error, JSON.stringify(j)).to.not.exist;"],
+          "go": {"fresh": [98, 119, 120, 121, 122]},
+          "note": "Тот же второй вызов Invite успешно завершается после Create; Go читает терминальный исход из fakeUsrOps."
+        },
+        {
+          "request_index": 6,
+          "request": "IAM-ID1-MBR-CREATE-OK :: invite-returned-the-same-person",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.response && j.response.id, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedUserId'));"],
+          "go": {"fresh": [105, 106, 119, 123, 124, 125]},
+          "note": "После Create ответ того же Invite распаковывается как User. Его ID совпадает с исходным ID человека из ответа Create."
+        },
+        {
+          "request_index": 7,
+          "request": "IAM-ID1-MBR-CREATE-OK :: list-still-one-row",
+          "result": "same_service_property",
+          "newman": [
+            "pm.expect(j.memberships, JSON.stringify(j)).to.be.an('array').with.lengthOf(1);",
+            "pm.expect(j.memberships[0].id, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedId'));"
+          ],
+          "go": {"fresh": [119, 127, 128, 133, 134, 135]},
+          "note": "После того же порядка Create → Invite фильтр аккаунта A даёт ровно одну строку с первоначальным ID. Проверка count(*) дополнительно доказывает отсутствие второй строки пары."
+        },
+        {
+          "request_index": 8,
+          "request": "IAM-ID1-MBR-CREATE-OK :: repeat-via-memberships",
+          "result": "same_service_property",
+          "newman": [
+            "pm.expect(j.metadata && j.metadata.accountId, JSON.stringify(j)).to.eql(pm.environment.get('accountAId'));",
+            "pm.expect(j.metadata && j.metadata.userId, JSON.stringify(j)).to.match(/^usr[a-z0-9]+$/);"
+          ],
+          "go": {"fresh": [103, 106, 107, 119, 137, 140, 141, 142]},
+          "note": "Третий вызов Create после Create → Invite выдаёт метаданные аккаунта A, а ID пользователя равен ранее проверенному ID с префиксом usr."
+        },
+        {
+          "request_index": 9,
+          "request": "IAM-ID1-MBR-CREATE-OK :: poll-mbrRepeatOp",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.done, JSON.stringify(j)).to.eql(true);", "pm.expect(j.error, JSON.stringify(j)).to.not.exist;"],
+          "go": {"fresh": [69, 71, 72, 137, 138, 143]},
+          "note": "Третья операция Create на той же паре обслуживается до успешного терминала. Go читает терминал из fakeUsrOps, Newman — из публичного GET."
+        },
+        {
+          "request_index": 10,
+          "request": "IAM-ID1-MBR-CREATE-OK :: repeat-answers-the-same-membership",
+          "result": "same_service_property",
+          "newman": [
+            "pm.expect(j.response && j.response.id, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedId'));",
+            "pm.expect(j.response && j.response.userId, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedUserId'));"
+          ],
+          "go": {"fresh": [105, 106, 137, 143, 144, 145], "reverse": [199, 205, 206, 209, 211, 212, 214]},
+          "note": "После Create → Invite → Create третий ответ содержит тот же ID членства и человека. Обратный порядок остаётся отдельной пробой."
+        }
+      ]
+    },
+    "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT": {
+      "folder_sha256": "0866cd13d926ad99a5a86db723a81b9998e8d682bc9445bdc72fcb9a5e3db373",
+      "transfer_candidate": false,
+      "remaining_coverage": "Подпроба second-account-keeps-first-membership-id покрывает PENDING, ID человека, отличие ID B и сохранность ID A. Сохранить публичный MembershipService/Create, чтение со стороны A и форму операции.",
+      "comparisons": [
+        {
+          "request_index": 0,
+          "request": "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT :: create-membership-in-b",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.metadata && j.metadata.userId, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedUserId'));"],
+          "go": {"fresh": [147, 151, 152, 153, 154, 156, 157, 159], "second": [233, 244, 245, 251, 252, 253]},
+          "note": "Администратор B создаёт членство существующего PENDING-человека. Типизированные метаданные операции B называют исходный ID человека. Отдельный Go-тест подтверждает вариант ACTIVE."
+        },
+        {
+          "request_index": 1,
+          "request": "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT :: poll-mbrSecondOp",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.done, JSON.stringify(j)).to.eql(true);", "pm.expect(j.error, JSON.stringify(j)).to.not.exist;"],
+          "go": {"fresh": [69, 71, 72, 151, 154, 155, 161, 164]},
+          "note": "Операция для того же PENDING-человека успешно завершается в B. Go наблюдает fakeUsrOps, а Newman читает операцию по публичному GET."
+        },
+        {
+          "request_index": 2,
+          "request": "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT :: second-membership-response",
+          "result": "same_service_property",
+          "newman": [
+            "pm.expect(m.accountId, JSON.stringify(m)).to.eql(pm.environment.get('accountBId'));",
+            "pm.expect(m.userId, JSON.stringify(m)).to.eql(pm.environment.get('mbrCreatedUserId'));"
+          ],
+          "go": {"fresh": [154, 161, 162, 163, 164], "pending_repo": [118, 122, 125, 129, 134, 137]},
+          "note": "Ответ Create в B называет аккаунт B и исходный ID человека, а членство остаётся PENDING. Репозиторный тест независимо подтверждает идентичность строки человека."
+        },
+        {
+          "request_index": 2,
+          "request": "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT :: second-membership-response",
+          "result": "same_service_property",
+          "newman": ["pm.expect(m.id, JSON.stringify(m)).to.not.eql(pm.environment.get('mbrCreatedId'));"],
+          "go": {"fresh": [147, 148, 150, 161, 165, 166]},
+          "note": "При записи в B тест проверяет, что ID ответа отличается от исходного ID членства A."
+        },
+        {
+          "request_index": 3,
+          "request": "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT :: membership-in-a-is-intact",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.memberships, JSON.stringify(j)).to.be.an('array').with.lengthOf(1);"],
+          "go": {"fresh": [44, 53, 54, 55, 148, 149, 173, 174]},
+          "note": "Репозиторный List по исходному ID пользователя в A после записи в B возвращает ровно одну строку. Вид публичного массива остаётся у Newman."
+        },
+        {
+          "request_index": 3,
+          "request": "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT :: membership-in-a-is-intact",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.memberships[0].id, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedId'));"],
+          "go": {"fresh": [147, 148, 150, 154, 173, 174, 175, 176]},
+          "note": "Сохранён ID исходного PENDING-членства A. После записи в B повторное чтение A возвращает тот же ID и состояние."
+        }
+      ]
+    },
+    "IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE": {
+      "folder_sha256": "98900a495c5dc4006949c9fbc05a2511db5e97d8412331e3c7df43666055d5a0",
+      "transfer_candidate": false,
+      "remaining_coverage": "Оставить публичный статус и список, подтверждающий отсутствие аккаунта. Положительный близнец создаёт аккаунт для Ф4-30.",
+      "comparisons": [
+        {
+          "request_index": 0,
+          "request": "IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE :: f429-create-reserved",
+          "result": "same_service_property",
+          "newman": [
+            "pm.expect(j.code, JSON.stringify(j)).to.eql(3);",
+            "pm.expect(j.message, JSON.stringify(j)).to.eql('Illegal argument name: prefix \\'personal-cloud-\\' is reserved for personal accounts');",
+            "pm.expect(j.id, JSON.stringify(j)).to.be.undefined;"
+          ],
+          "go": {"rsv_create": [46, 65, 67, 70, 71]},
+          "note": "Тот же синхронный отказ по префиксу, код 3, точный текст и отсутствие операции. HTTP-статус и сериализация — отдельные наблюдения."
+        },
+        {
+          "request_index": 2,
+          "request": "IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE :: f429-bad-form-keeps-the-form-refusal",
+          "result": "partial_match",
+          "newman": ["pm.expect(m, m).to.match(/^Illegal argument name: must match /);", "pm.expect(m, m).to.not.include('is reserved for personal accounts');"],
+          "go": {"rsv_create": [84, 86, 89, 90, 91]},
+          "note": "Неверная форма проверяется прежде резерва. Newman требует начало ответа с именем поля, Go проверяет включение must match и отдельное неравенство тексту резерва."
+        },
+        {
+          "request_index": 5,
+          "request": "IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE :: f429-twin-created",
+          "result": "same_service_property",
+          "newman": ["pm.expect(pm.response.json().name).to.eql('personal-cloud' + pm.environment.get('rsvTail'));"],
+          "go": {"rsv_create": [76, 77, 78]},
+          "note": "Законный близнец сохраняет переданное имя без дефиса на границе префикса."
+        }
+      ]
+    },
+    "IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME": {
+      "folder_sha256": "33934b3c2b4de4d9fa4c950aab15aa5de6b35aea78f9eb5f081c415f614800f9",
+      "transfer_candidate": false,
+      "remaining_coverage": "Оставить публичное чтение. В Go проверено принятие операций близнецов, в Newman читаются сохранённые имя и метка. Кейс восстанавливает фикстуру и снимает созданный аккаунт.",
+      "comparisons": [
+        {
+          "request_index": 0,
+          "request": "IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME :: f430-rename-reserved",
+          "result": "same_service_property",
+          "newman": [
+            "pm.expect(j.code, JSON.stringify(j)).to.eql(3);",
+            "pm.expect(j.message, JSON.stringify(j)).to.eql('Illegal argument name: prefix \\'personal-cloud-\\' is reserved for personal accounts');",
+            "pm.expect(j.id, JSON.stringify(j)).to.be.undefined;"
+          ],
+          "go": {"rsv_update": [46, 113, 117, 120, 121]},
+          "note": "Тот же синхронный отказ по префиксу, код 3, точный текст и отсутствие операции. HTTP-статус и сериализация — отдельные наблюдения."
+        },
+        {
+          "request_index": 1,
+          "request": "IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME :: f430-name-unchanged",
+          "result": "same_service_property",
+          "newman": ["pm.expect(pm.response.json().name).to.eql('personal-cloud' + pm.environment.get('rsvTail'));"],
+          "go": {"rsv_update": [111, 117, 122]},
+          "note": "После отказа сохраняется имя до попытки переименования. Go наблюдает fixture repo, Newman читает публичный ответ."
+        },
+        {
+          "request_index": 4,
+          "request": "IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME :: f430-twin-renamed",
+          "result": "partial_match",
+          "newman": ["pm.expect(pm.response.json().name).to.eql('personal-cloudz' + pm.environment.get('rsvTail'));"],
+          "go": {"rsv_update": [127, 130, 132, 133]},
+          "note": "Go требует операцию, не подтверждая завершённое сохранение нового имени."
+        },
+        {
+          "request_index": 10,
+          "request": "IAM-ACC-F4-30-RESERVED-PREFIX-ON-RENAME :: f430-personal-account-after",
+          "result": "partial_match",
+          "newman": ["pm.expect(j.name).to.eql(pm.environment.get('rsvPersonalName'));", "pm.expect((j.labels || {}).f430).to.eql(pm.environment.get('rsvTail'));"],
+          "go": {"rsv_update": [140, 143, 145, 146, 152, 155, 157, 158]},
+          "note": "Go подтверждает приём масок labels/name. Чтения итоговых метки и имени нет."
+        }
+      ]
+    },
+    "IAM-ACC-CR-NEG-NAME-DUP": {
+      "folder_sha256": "e4d254cfff277959dba17122923cc9c8ba292ea6c0fb547b6bb2a37785266d83",
+      "transfer_candidate": true,
+      "remaining_coverage": "Для переноса нужен тест публичного сервисного Create с реальным worker и чтением сохранённой Operation до done. Проверить код 6 и полное равенство доставленного текста. Оставить живые POST и GET согласно #655.",
+      "comparisons": [
+        {
+          "request_index": 1,
+          "request": "IAM-ACC-CR-NEG-NAME-DUP :: assert-op-error",
+          "result": "partial_match",
+          "newman": ["pm.test('error code 6 (ALREADY_EXISTS)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6));", "const opMsg = (j.error && j.error.message) || '';"],
+          "go": {"account_duplicate": [164, 167, 168, 172, 175, 176]},
+          "note": "Повтор имени на PostgreSQL даёт ErrAlreadyExists (два разных владельца в фикстуре Go, тот же человек в Newman). Go проверяет включение текста ошибки репозитория, Newman — точный текст Operation.error и завершение операции."
+        }
+      ]
+    },
+    "IAM-GRP-AM-IDEMPOTENT-DUP": {
+      "folder_sha256": "95efe74e79d5eb3a093ca1a27d85b76d77d8f561ba697cc0db07b2e48865c427",
+      "transfer_candidate": true,
+      "remaining_coverage": "Проверить операцию повтора с тем же участником и точный список memberId до и после. Сохранить публичный контракт AddMember, GetOperation и ListMembers.",
+      "comparisons": [
+        {
+          "request_index": 1,
+          "request": "IAM-GRP-AM-IDEMPOTENT-DUP :: poll-dup-add",
+          "result": "partial_match",
+          "newman": ["pm.test('operation carries no error — re-adding an existing member is a no-op, not an error', () => {"],
+          "go": {"group_add": [100, 102, 110, 113, 115]},
+          "note": "Повторное добавление того же пользователя принимается без ошибки на уровне записи. Прямой вызов репозитория не проверяет терминал Operation после повтора."
+        },
+        {
+          "request_index": 2,
+          "request": "IAM-GRP-AM-IDEMPOTENT-DUP :: dup-add-leaves-one-row",
+          "result": "partial_match",
+          "newman": ["pm.expect(mine.length, JSON.stringify(ms)).to.eql(1);"],
+          "go": {"group_add": [102, 107, 113, 120, 122]},
+          "note": "Go после двух исходных пользователей и повтора проверяет длину всего набора. Newman проверяет число записей именно с повторённым ID."
+        }
+      ]
+    },
+    "IAM-ACC-CR-NEG-NAME-INVALID": {
+      "folder_sha256": "b2367534dd3a4b47e1ba003d2f29d3623dc771e9b5d6fe401149ed6f672b9494",
+      "transfer_candidate": false,
+      "remaining_coverage": "Сохранить публичное отображение синхронного INVALID_ARGUMENT в HTTP 400 и отсутствие конверта. Для Account проверяется и имя поля в отказе.",
+      "comparisons": [
+        {
+          "request_index": 0,
+          "request": "IAM-ACC-CR-NEG-NAME-INVALID :: create-invalid",
+          "result": "same_service_property",
+          "newman": ["pm.expect(j.code, JSON.stringify(j)).to.eql(3);", "pm.expect(j.id || '').to.not.match(/^iop/);"],
+          "go": {"account_invalid_name": [80, 90, 92, 95]},
+          "note": "Прямой use case отказывает на том же классе имени в верхнем регистре с кодом INVALID_ARGUMENT до операции. Newman дополнительно держит HTTP-статус и имя поля."
+        }
+      ]
+    },
+    "IAM-PRJ-CR-NEG-NAME-INVALID": {
+      "folder_sha256": "771a224686026aa5bdb94fb9e3e87726e9b576c801008fe4ebc6b38080d70f63",
+      "transfer_candidate": false,
+      "remaining_coverage": "Сохранить публичное отображение синхронного INVALID_ARGUMENT в HTTP 400 и отсутствие конверта. Для Account проверяется и имя поля в отказе.",
+      "comparisons": [
+        {
+          "request_index": 0,
+          "request": "IAM-PRJ-CR-NEG-NAME-INVALID :: create-invalid-name",
+          "result": "partial_match",
+          "newman": ["pm.expect(j.code, JSON.stringify(j)).to.eql(3);", "pm.expect(j.id || '').to.not.match(/^iop/);"],
+          "go": {"project_invalid_name": [76, 78, 79, 81]},
+          "note": "Прямой use case отказывает до операции с кодом INVALID_ARGUMENT. Имя Go содержит также подчёркивание, так что один регистр отдельно не проверен."
+        }
+      ]
+    }
+  }
+}

@@ -666,6 +666,69 @@ async function validatedInputACK(caseId, runId) {
     stream.on('error',()=>{clearTimeout(timer);reject(new Error('node-permit-unavailable'));});
   });
 }
+// Only the ordered positive requests from this exact collection may reach the fixture.
+const publishedFullPositivePolicy = (() => {
+  const caseId = 'IAM-PUBLISHED-FULL-POSITIVE';
+  const basename = 'iam-published-full-positive.postman_collection.json';
+  const collectionSHA256 = '5448c24fd688fe2366473b778fcb2520f43de09044568dabbaf5f1ac0cd68dfd';
+  const publicOrigin = 'https://localhost:9098';
+  const leaves = [
+    ['register-child', '/iam/v1/childRegistrations:register', 2],
+    ['plan-publication', '/iam/v1/catalog/modules/erp:planPublication', 2],
+    ['apply-publication', '/iam/v1/catalog/modules/erp:applyPublication', 3],
+  ].map(([step, route, assertions]) => ({name: caseId + ' :: ' + step, route, assertions}));
+
+  function matchesSource(actualSHA256, origin, collection) {
+    if (actualSHA256 !== collectionSHA256 || origin !== publicOrigin ||
+        !Array.isArray(collection?.item) || collection.item.length !== 1 ||
+        !Array.isArray(collection.variable) || collection.variable.length !== 0) return false;
+    const [folder] = collection.item;
+    return typeof folder?.name === 'string' && folder.name.startsWith(caseId + ' — ') &&
+      folder.request === undefined && Array.isArray(folder.item) && folder.item.length === leaves.length &&
+      leaves.every(({name, route}, index) => {
+        const item = folder.item[index];
+        return item?.name === name && item.item === undefined && item.request?.method === 'POST' &&
+          item.request.url?.raw === '{{baseUrl}}' + route;
+      });
+  }
+
+  function matchesPrivateVariables(variables) {
+    if (!variables || typeof variables !== 'object' || Array.isArray(variables) ||
+        Object.keys(variables).sort().join(',') !==
+          'jwtRIDOperator,publishedFullChildId,publishedFullDocumentBase64') return false;
+    const {jwtRIDOperator, publishedFullChildId, publishedFullDocumentBase64} = variables;
+    if (typeof jwtRIDOperator !== 'string' || !jwtRIDOperator || Buffer.byteLength(jwtRIDOperator) > 16384 ||
+        publishedFullChildId !== 'public-parent/candidate' ||
+        typeof publishedFullDocumentBase64 !== 'string' || publishedFullDocumentBase64.length !== 284) return false;
+    const document = Buffer.from(publishedFullDocumentBase64, 'base64');
+    return document.toString('base64') === publishedFullDocumentBase64 &&
+      digest(document) === '98ee34d0f866f7aeb43d3c58ccb004f9f44f5dd3960c1edcebb06374f707d901';
+  }
+
+  function matchesExecution(index, name, method, rawURL) {
+    const leaf = leaves[index];
+    return !!leaf && leaf.name === name && method === 'POST' && rawURL === publicOrigin + leaf.route;
+  }
+
+  function createGate() {
+    let next = 0;
+    return {
+      admit(name, method, rawURL) {
+        return matchesExecution(next++, name, method, rawURL);
+      },
+      matchesExecution,
+      acceptsResult(executions) {
+        return next === leaves.length && executions.length === leaves.length &&
+          leaves.every(({assertions}, index) => {
+            const row = executions[index];
+            return row.actualExpectedOrigin && row.response?.code === 200 && row.assertions.length === assertions;
+          });
+      },
+    };
+  }
+  return Object.freeze({caseId, basename, matchesSource, matchesPrivateVariables, createGate});
+})();
+
 const rid03ObservedCases = new Set([
  'registry-installation-rid03-S1-GRANT-ACT','registry-installation-rid03-S1-ROLE-TWIN-ACT','registry-installation-rid03-S1-TARGET-TWIN-ACT','registry-installation-rid03-S1-SUBJECT-TWIN-ACT','registry-installation-rid03-S1-ANONYMOUS-TWIN-ACT',
  'registry-installation-rid03-S2-GRANT-ACT','registry-installation-rid03-S2-ROLE-TWIN-ACT','registry-installation-rid03-S2-TARGET-TWIN-ACT','registry-installation-rid03-S2-SUBJECT-TWIN-ACT','registry-installation-rid03-S2-ANONYMOUS-TWIN-ACT',
@@ -696,6 +759,32 @@ function rid03GetObservation(caseId, executions, starts, ends) {
          targetType:target[0].type,targetId:target[0].id,startedAt:new Date(start).toISOString(),completedAt:new Date(end).toISOString()};
 }
 
+const rid11KeyListCase = 'registry-installation-rid11-DELETED-CREATOR-S2-ABSENT-NEGATIVE-KEY-REVOKED-C-LIVE';
+const rid11KeyListName = rid11KeyListCase + ' :: same-live-C-all-key-pages-empty';
+function rid11KeyListObserved(caseId, names, allNames, executions, publicOrigin, variables) {
+  if (caseId !== rid11KeyListCase || names.length !== 15 || names[14] !== rid11KeyListName ||
+      allNames[674] !== rid11KeyListName) return false;
+  const expected = variables.rid11Expected;
+  const operator = variables.jwtRIDOperator;
+  if (expected?.caseId !== caseId || expected.mode !== 'S2' || expected.creatorAbsent !== false ||
+      typeof expected.creatorId !== 'string' || !expected.creatorId || typeof operator !== 'string' || !operator) {
+    return false;
+  }
+  const rows = executions.filter(({item}) => item?.name === rid11KeyListName);
+  if (rows.length !== 1) return false;
+  const [{cursor, request, response, requestError, assertions}] = rows;
+  if (cursor?.position !== 14 || cursor.length !== 15 || cursor.iteration !== 0 ||
+      requestError || request?.method !== 'GET' || response?.code !== 200 ||
+      !Array.isArray(assertions) || assertions.length !== 2 ||
+      assertions.some(check => !check || check.error || check.skipped) ||
+      assertions.filter(check => check.assertion === 'status 200').length !== 1) return false;
+  try {
+    const expectedURL = publicOrigin + '/iam/v1/serviceAccounts/' + encodeURIComponent(expected.creatorId) +
+      '/keys?pageSize=2';
+    return request.url.toString() === expectedURL && request.headers.get('Authorization') === 'Bearer ' + operator;
+  } catch (_) { return false; }
+}
+
 async function main() {
   // Await parent admission before ANY early validation/exit or HTTP request.
   let chunks = [], length = 0;
@@ -711,16 +800,19 @@ async function main() {
   const srci04Followup = srci04FollowupPolicy.selects(caseId, basename);
   const srci04Refusal = !srci04Followup && caseId === srci04RefusalPolicy.refusalSource.caseId;
   const srci04 = srci04Refusal || srci04Followup;
+  const publishedFullPositive = caseId === publishedFullPositivePolicy.caseId;
   if (!collectionPath || !packagePath || !caPath || !certPath || !keyPath ||
-      (!srci04 && !/^registry-installation-rid(?:0[1-9]|1[012])-[A-Z0-9-]+$/.test(caseId || ''))) {
+      (!srci04 && !publishedFullPositive && !/^registry-installation-rid(?:0[1-9]|1[012])-[A-Z0-9-]+$/.test(caseId || ''))) {
     fail('invalid-static-run-input'); return;
   }
-  const stem = srci04 ? null : caseId.match(/^registry-installation-rid\d\d/)[0];
+  const stem = srci04 || publishedFullPositive ? null : caseId.match(/^registry-installation-rid\d\d/)[0];
   let expectedBasename = stem + '.postman_collection.json';
   if (srci04Refusal) expectedBasename = srci04RefusalPolicy.refusalSource.basename;
   if (srci04Followup) expectedBasename = srci04FollowupPolicy.followupSource.basename;
+  if (publishedFullPositive) expectedBasename = publishedFullPositivePolicy.basename;
   if (!path.isAbsolute(collectionPath) ||
       basename !== expectedBasename ||
+      (publishedFullPositive && collectionPath !== path.resolve(__dirname, '../collections/owned', expectedBasename)) ||
       !path.isAbsolute(packagePath) || !path.isAbsolute(caPath) ||
       !path.isAbsolute(certPath) || !path.isAbsolute(keyPath)) {
     fail('invalid-source-paths'); return;
@@ -755,6 +847,11 @@ async function main() {
   })) {
     fail('invalid-srci04-followup-source'); return;
   }
+  if (publishedFullPositive && !publishedFullPositivePolicy.matchesSource(
+    expected.collectionSHA256, input.ownRestBaseUrl, collection,
+  )) {
+    fail('invalid-published-full-positive-source'); return;
+  }
   const folders = collection.item.filter((x) => x.name.startsWith(caseId + ' — '));
   if (folders.length !== 1) { fail('case-folder-missing-or-ambiguous'); return; }
   const folder = folders[0];
@@ -780,6 +877,10 @@ async function main() {
     if (srci04) {
       if (!srci04RefusalPolicy.matchesPrivateVariables(input.variables) || input.requestPolicy != null) {
         throw new Error('invalid-srci04-variables');
+      }
+    } else if (publishedFullPositive) {
+      if (!publishedFullPositivePolicy.matchesPrivateVariables(input.variables) || input.requestPolicy !== null) {
+        throw new Error('invalid-published-full-positive-variables');
       }
     } else {
       clientSecretNames(stem, caseId, input.variables);
@@ -812,9 +913,10 @@ async function main() {
     reporters: [], insecure: false, sslExtraCaCerts: caPath,
     sslClientCert: certPath, sslClientKey: keyPath,
     ignoreRedirects: true, timeout: 90000, timeoutRequest: 5000,
-    timeoutScript: 3000, iterationCount: 1, bail: false,
+    timeoutScript: 3000, iterationCount: 1, bail: publishedFullPositive,
   };
   const rid03Starts=[],rid03Ends=[];
+  const positiveGate = publishedFullPositive ? publishedFullPositivePolicy.createGate() : null;
   const refusalGate = srci04Refusal ? srci04RefusalPolicy.createRefusalGate() : null;
   const followupGate = srci04Followup ? srci04FollowupPolicy.createGate(caseId, {
     systemAdminRolePrevId: input.variables.systemAdminRolePrevId,
@@ -823,6 +925,9 @@ async function main() {
   newman.run(options, (error, summary) => {
     try {
       if (!summary || !summary.run) { fail('newman-no-actual-summary'); return; }
+      const rid11KeyList = rid11KeyListObserved(
+        caseId, names, allNames, summary.run.executions || [], origin.origin, input.variables,
+      );
       const observed = new Set(), executions = [];
       let requests = 0, unanswered = 0, assertions = 0, failed = 0, skipped = 0;
       let wrongOrigin = 0, unexpectedItems = 0;
@@ -839,6 +944,8 @@ async function main() {
             sameOrigin = srci04RefusalPolicy.matchesRefusalRequest(name, ex.request.method, rawURL);
           } else if (followupGate) {
             sameOrigin = followupGate.matchesExecution(executions.length, name, ex.request.method, rawURL);
+          } else if (positiveGate) {
+            sameOrigin = positiveGate.matchesExecution(executions.length, name, ex.request.method, rawURL);
           } else {
             sameOrigin = allowedRequest(policy, names, name, ex.request.method, rawURL);
           }
@@ -876,6 +983,7 @@ async function main() {
                       wrongOrigin, unexpectedItems, missing, emptyAssertionRequests};
       const ok = (!refusalGate || refusalGate.acceptsResult(counts, executions)) &&
         (!followupGate || followupGate.acceptsResult(counts, executions)) &&
+        (!positiveGate || positiveGate.acceptsResult(executions)) &&
         !error && requests > 0 && !unanswered && assertions > 0 &&
         !failed && !skipped && !failureCount && !wrongOrigin && !unexpectedItems &&
         !missing.length && !emptyAssertionRequests &&
@@ -892,6 +1000,7 @@ async function main() {
       const actGet=rid03GetObservation(caseId,summary.run.executions||[],rid03Starts,rid03Ends);
       const receipt = {
         ...(actGet ? {rid03ActGet:actGet} : {}),
+        ...(ok && rid11KeyList ? {rid11KeyListObserved: true} : {}),
         schemaVersion: 1, ok, caseId, selectedFolder: folder.name,
         producer: {runId: input.runId, testExecutableSHA256: input.testExecutableSHA256},
         collectionSHA256: digest(collectionBytes), newmanVersion: pkg.version,
@@ -920,6 +1029,8 @@ async function main() {
           allowed = refusalGate.admit(item.name, request.method, rawURL);
         } else if (followupGate) {
           allowed = followupGate.admit(item.name, request.method, rawURL);
+        } else if (positiveGate) {
+          allowed = positiveGate.admit(item.name, request.method, rawURL);
         } else {
           allowed = allowedRequest(policy, names, item.name, request.method, rawURL);
         }
@@ -932,5 +1043,5 @@ async function main() {
     if(rid03ObservedCases.has(caseId) && args && args.item && args.item.name===caseId+' :: actual-action-resource-Get')rid03Ends.push(Date.now());
   });
 }
-module.exports = {clientSecretNames, ownedOrigin, requestPolicy, allowedRequest, validatePermitFrame, rid03GetObservation, srci04RefusalPolicy, srci04FollowupPolicy};
+module.exports = {clientSecretNames, ownedOrigin, requestPolicy, allowedRequest, validatePermitFrame, rid03GetObservation, srci04RefusalPolicy, srci04FollowupPolicy, publishedFullPositivePolicy, rid11KeyListObserved};
 if (require.main === module) main().catch(() => fail('client-precondition-or-execution-failed'));

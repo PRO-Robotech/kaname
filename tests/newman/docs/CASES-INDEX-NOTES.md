@@ -111,6 +111,16 @@
 
 > Case-set для ProjectService.
 
+>
+> Публичную проверку снятого `IAM-PRJ-CR-NEG-NAME-DUP` сохраняет
+> `IAM-PRJ-RD-CR-DUP-NAME-PER-ACCOUNT`. Сервис принимает второй Create в том же
+> аккаунте. При чтении этой операции кейс проверяет код 6 и полный текст ошибки.
+> Тот же сценарий проверяет успешный Create с таким именем в другом аккаунте.
+> Go-тест читает сохранённую операцию по её ID и проверяет, что исходная запись
+> сохранила ID и описание, а второй проект не появился.
+> [Сценарий Newman](../cases/iam-account-redesign.py) ·
+> [Go-тест](../../../internal/apps/kaname/api/project/create_duplicate_name_integration_test.go)
+
 ## `cases/iam-rbac-rules-labels.py`
 
 > RBAC rules model — black-box matchLabels suite.

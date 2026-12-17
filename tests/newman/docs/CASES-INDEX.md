@@ -25,7 +25,7 @@
 сегмента даёт 729 различных суффиксов на 729 кейсов — то есть ноль
 свёртки. Поэтому генератор каталога перечисляет каждый ID целиком.
 
-Всего кейсов: 1338
+Всего кейсов: 1337
 
 ## Перепись по модулям
 
@@ -52,7 +52,7 @@
 | `cases/iam-membership-mine.py` | 3 |
 | `cases/iam-membership-read.py` | 7 |
 | `cases/iam-permission-catalog.py` | 3 |
-| `cases/iam-project.py` | 36 |
+| `cases/iam-project.py` | 35 |
 | `cases/iam-rbac-rules-labels.py` | 2 |
 | `cases/iam-rbac-scope-grant.py` | 2 |
 | `cases/iam-rbac-subjects.py` | 14 |
@@ -693,13 +693,22 @@
 - `NEG-G-02-catalog-anonymous-unauthenticated`
 - `CONF-G-03-catalog-retired-successor`
 
-## `cases/iam-project.py` — 36 кейсов
+## `cases/iam-project.py` — 35 кейсов
 
 > Case-set для ProjectService.
 
+>
+> Публичную проверку снятого `IAM-PRJ-CR-NEG-NAME-DUP` сохраняет
+> `IAM-PRJ-RD-CR-DUP-NAME-PER-ACCOUNT`. Сервис принимает второй Create в том же
+> аккаунте. При чтении этой операции кейс проверяет код 6 и полный текст ошибки.
+> Тот же сценарий проверяет успешный Create с таким именем в другом аккаунте.
+> Go-тест читает сохранённую операцию по её ID и проверяет, что исходная запись
+> сохранила ID и описание, а второй проект не появился.
+> [Сценарий Newman](../cases/iam-account-redesign.py) ·
+> [Go-тест](../../../internal/apps/kaname/api/project/create_duplicate_name_integration_test.go)
+
 - `IAM-PRJ-CR-CRUD-OK`
 - `IAM-PRJ-CR-NEG-NAME-INVALID`
-- `IAM-PRJ-CR-NEG-NAME-DUP`
 - `IAM-PRJ-CR-NEG-ACCOUNT-MISSING`
 - `IAM-PRJ-CR-AUTHZ-ANON-DENY`
 - `IAM-PRJ-CR-AUTHZ-NONADMIN-DENY`

@@ -184,36 +184,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-PRJ-CR-NEG-NAME-DUP — duplicate name per-account → Operation.error ALREADY_EXISTS
-# Depends on IAM-PRJ-CR-CRUD-OK having created "prj-{{runId}}" successfully.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-CR-NEG-NAME-DUP",
-    title="Create project with duplicate name in same account → Operation.error ALREADY_EXISTS (6)",
-    classes=["NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="create-dup",
-            method="POST",
-            path="/iam/v1/projects",
-            body={"accountId": "{{accountAId}}", "name": "prj-{{runId}}", "description": "dup-name"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "opId"),
-            ],
-        ),
-        # Текст владельца ЦЕЛИКОМ: «already exists» несут пять разных отказов iam,
-        # и утверждение об общей части проходило на отказе о ЧУЖОМ ресурсе (kacho#1748).
-        assert_op_error(6, "ALREADY_EXISTS",
-                        msg_text="Project with name prj-{{runId}} already exists"),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-PRJ-CR-NEG-ACCOUNT-MISSING — аккаунт без пути прав → отказ на краю
 # ---------------------------------------------------------------------------
 

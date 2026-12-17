@@ -140,6 +140,7 @@ def load_contract(root, collection_path):
     need(set(unique_requests) == set().union(*hashes.values()))
     return {
         "suite": suite, "worlds": worlds, "deadlines": deadlines, "phaseCount": phase_count,
+        **({"rid11Route": impl.rid11_key_list_contract(collection)} if suite == RID11 else {}),
         "selectors": selectors, "predicates": predicates,
         "phaseHashes": hashes, "uniqueRequests": unique_requests,
         "collectionSHA256": digest(raw),
@@ -159,11 +160,13 @@ def aggregate(receipts, revision, tree, contract):
     totals = {"phases": 0, "requests": 0, "assertions": 0}
     groups = []
     merged_phases = []
+    rid11_route = None
     for group, world_count in worlds.items():
         raw = receipts[group]
         doc = decode(raw)
         selector = contract["selectors"][group]
-        exact_keys(doc, TOP_KEYS | selector.keys())
+        rid11_key_list_shard = suite == RID11 and group == "identity-s2"
+        exact_keys(doc, TOP_KEYS | selector.keys() | ({"rid11Route"} if rid11_key_list_shard else set()))
         need(all(doc[key] == expected for key, expected in selector.items()))
         need(type(doc["schemaVersion"]) is int and doc["schemaVersion"] == 1)
         need(doc["ok"] is True and doc["suite"] == suite and doc["status"] == "passed")
@@ -229,17 +232,30 @@ def aggregate(receipts, revision, tree, contract):
             actual_counts["requests"] += phase["requests"]
             actual_counts["assertions"] += phase["assertions"]
         need(observed == contract["phaseHashes"][group] and counts == actual_counts)
+        shard_receipt_sha = digest(raw)
+        if rid11_key_list_shard:
+            projection = contract["rid11Route"]
+            selected = [phase for phase in phases if phase["phaseSHA256"] == projection["phaseSHA256"]]
+            need(len(selected) == 1 and selected[0]["uniqueRequests"] == projection["selector"]["caseLeaves"])
+            route = doc["rid11Route"]
+            exact_keys(route, projection.keys() | {"reportSHA256"})
+            need(all(type(route[key]) is type(value) and route[key] == value for key, value in projection.items()))
+            need(all(type(route["selector"][key]) is int for key in ("caseLeaf", "caseLeaves", "sourceLeafIndex")))
+            need(route["reportSHA256"] == selected[0]["reportSHA256"])
+            rid11_route = {**route, "shardReceiptSHA256": shard_receipt_sha}
         phase_ids.update(observed)
         for name in totals:
             totals[name] += actual_counts[name]
         merged_phases.extend(dict(phase) for phase in phases)
-        groups.append({**selector, "receiptSHA256": digest(raw), "runIdSHA256": run_id,
+        groups.append({**selector, "receiptSHA256": shard_receipt_sha, "runIdSHA256": run_id,
                        "artifactSHA256": dict(artifacts), "testExecutableSHA256": identities["testExecutableSHA256"],
                        "counts": dict(counts), "worlds": world_count, "passedTests": verdict["passedTests"],
                        "testElapsedMilliseconds": doc["testElapsedMilliseconds"]})
     need(len(phase_ids) == totals["phases"] == len(reports) == contract["phaseCount"] and len(run_ids) == len(worlds))
     world_count = sum(worlds.values())
+    need(suite != RID11 or rid11_route is not None)
     return {"schemaVersion": 1, "ok": True, "status": "passed", "suite": suite,
+            **({"rid11Route": rid11_route} if rid11_route is not None else {}),
             "sourceRevision": revision, "sourceTree": tree, "counts": totals, "worlds": world_count,
             "sharedIdentities": common, "collectorSHA256": contract["collectorSHA256"],
             "producerSHA256": contract["producerSHA256"], "groups": groups,

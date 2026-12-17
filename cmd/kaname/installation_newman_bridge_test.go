@@ -24,6 +24,14 @@ import (
 
 const ridNewmanInputEnv = "KANAME_RID_NEWMAN_CHILD_INPUT"
 
+type ownedNewmanKind uint8
+
+const (
+	ownedNewmanRID ownedNewmanKind = iota + 1
+	ownedNewmanSRCI04
+	ownedNewmanPublishedFull
+)
+
 type ridNewmanToolInput struct {
 	Probe                                                                            string
 	PublicOrigin                                                                     string
@@ -65,10 +73,10 @@ func ridNewmanHash(t *testing.T, path string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 func TestRIDNewmanOwnedPublicChild(t *testing.T) {
-	runOwnedNewmanChild(t, os.Getenv(ridNewmanInputEnv), false)
+	runOwnedNewmanChild(t, os.Getenv(ridNewmanInputEnv), ownedNewmanRID)
 }
 
-func runOwnedNewmanChild(t *testing.T, path string, srci04Public bool) {
+func runOwnedNewmanChild(t *testing.T, path string, kind ownedNewmanKind) {
 	t.Helper()
 	if path == "" {
 		t.Skip("private owned Newman public client entrypoint")
@@ -95,11 +103,17 @@ func runOwnedNewmanChild(t *testing.T, path string, srci04Public bool) {
 	require.NoError(t, err)
 	var in ridNewmanToolInput
 	require.NoError(t, json.Unmarshal(raw, &in))
-	if srci04Public {
+	switch kind {
+	case ownedNewmanSRCI04:
 		_, valid := srci04PublicProfileForInput(in)
 		require.True(t, valid, "exact SRCI-04 public source required")
-	} else {
-		require.False(t, srci04KnownPublicCase(in.CaseID), "SRCI-04 requires its dedicated child entrypoint")
+	case ownedNewmanPublishedFull:
+		require.True(t, publishedFullPositiveProfileForInput(in), "exact Published FULL public source required")
+	case ownedNewmanRID:
+		require.False(t, srci04KnownPublicCase(in.CaseID) || in.CaseID == publishedFullPositiveCaseID,
+			"public source requires its dedicated child entrypoint")
+	default:
+		t.Fatal("unknown owned Newman child profile")
 	}
 	require.Equal(t, in.NodeSHA, ridNewmanHash(t, in.Node))
 	require.Equal(t, in.ScriptSHA, ridNewmanHash(t, in.Script))
@@ -134,10 +148,14 @@ func runOwnedNewmanChild(t *testing.T, path string, srci04Public bool) {
 	require.True(t, in.PublicOrigin == data.PublicOrigin, "payload public origin differs from parent-bound input")
 	require.True(t, reflect.DeepEqual(in.RequestPolicy, policy), "payload request policy differs from parent-bound input")
 	var bearers []string
-	if srci04Public {
+	switch kind {
+	case ownedNewmanSRCI04:
 		require.True(t, bytes.Equal(bytes.TrimSpace(data.RequestPolicy), []byte("null")), "SRCI-04 public cases require a null token policy")
 		bearers, err = srci04PublicClientSecrets(data.Variables)
-	} else {
+	case ownedNewmanPublishedFull:
+		require.True(t, bytes.Equal(bytes.TrimSpace(data.RequestPolicy), []byte("null")), "Published FULL requires a null token policy")
+		bearers, err = publishedFullPositiveClientSecrets(data.Variables)
+	case ownedNewmanRID:
 		require.NoError(t, ridNewmanValidateRequestPolicy(in.CaseID, data.PublicOrigin, policy, data.Variables))
 		stem := strings.SplitN(in.CaseID, "-", 4)
 		require.Len(t, stem, 4)
@@ -382,7 +400,8 @@ func ridRunNewmanPhaseModeObserved(t *testing.T, f *installationNativeWorld, ste
 	require.Contains(t, []string{"", "normal-permit", "reject-missing-permit", "node-kill", "group-kill"}, probe)
 
 	t.Helper()
-	require.False(t, srci04KnownPublicCase(caseID), "SRCI-04 requires its dedicated parent entrypoint")
+	require.False(t, srci04KnownPublicCase(caseID) || caseID == publishedFullPositiveCaseID,
+		"public source requires its dedicated parent entrypoint")
 	if os.Getenv("KANAME_RID_NEWMAN") != "1" {
 		rid08Write(t, f.session.Root, "newman-"+label, map[string]any{"state": "NOT_EXECUTED", "caseId": caseID, "wholeDoDAccepted": false})
 		return ridNewmanReceipt{}
@@ -434,7 +453,7 @@ func ridRunNewmanPhaseModeObserved(t *testing.T, f *installationNativeWorld, ste
 	require.LessOrEqual(t, len(payload), 1<<20)
 
 	prepared := preparedOwnedNewmanRun{input: in, tree: tree, payload: payload, bearers: bearers}
-	return runPreparedOwnedNewman(t, f, label, prepared, budget, observer, false)
+	return runPreparedOwnedNewman(t, f, label, prepared, budget, observer, ownedNewmanRID)
 }
 
 type preparedOwnedNewmanRun struct {
@@ -444,18 +463,29 @@ type preparedOwnedNewmanRun struct {
 	bearers []string
 }
 
-func runPreparedOwnedNewman(t *testing.T, f *installationNativeWorld, label string, prepared preparedOwnedNewmanRun, budget context.Context, observer func() error, srci04Public bool) ridNewmanReceipt {
+func runPreparedOwnedNewman(t *testing.T, f *installationNativeWorld, label string, prepared preparedOwnedNewmanRun, budget context.Context, observer func() error, kind ownedNewmanKind) ridNewmanReceipt {
 	t.Helper()
 	in, tree, payload, bearers := prepared.input, prepared.tree, prepared.payload, prepared.bearers
 	probe := in.Probe
-	inputEnv, childEntry := ridNewmanInputEnv, "TestRIDNewmanOwnedPublicChild"
+	var inputEnv, childEntry string
 	observeRefusal := false
-	if srci04Public {
+	switch kind {
+	case ownedNewmanRID:
+		require.False(t, srci04KnownPublicCase(in.CaseID) || in.CaseID == publishedFullPositiveCaseID,
+			"public source requires its dedicated parent entrypoint")
+		inputEnv, childEntry = ridNewmanInputEnv, "TestRIDNewmanOwnedPublicChild"
+	case ownedNewmanSRCI04:
 		profile, valid := srci04PublicProfileForInput(in)
 		require.True(t, valid && profile.label == label && budget == nil && observer == nil,
 			"closed SRCI-04 public admission required")
 		inputEnv, childEntry = srci04PublicChildInputEnv, "TestSRCI04NewmanOwnedPublicRoleChild"
 		observeRefusal = profile.label == srci04RefusalLabel
+	case ownedNewmanPublishedFull:
+		require.True(t, publishedFullPositiveProfileForInput(in) && label == publishedFullPositiveLabel &&
+			budget == nil && observer == nil, "closed Published FULL public admission required")
+		inputEnv, childEntry = publishedFullPositiveChildInputEnv, publishedFullPositiveChildEntry
+	default:
+		t.Fatal("unknown owned Newman parent profile")
 	}
 	if budget != nil {
 		require.NoError(t, ridNewmanBudgetCheck(budget))
@@ -552,7 +582,7 @@ func runPreparedOwnedNewman(t *testing.T, f *installationNativeWorld, label stri
 		require.NoError(t, ridNewmanBudgetCheck(budget))
 	}
 	ridNewmanParentObserveNodeStage(t, c, in, true)
-	if srci04Public {
+	if kind == ownedNewmanSRCI04 {
 		switch label {
 		case srci04RefusalLabel:
 			t.Log("SRCI04_PUBLIC_PROGRESS refusal-ack")
@@ -649,8 +679,16 @@ func runPreparedOwnedNewman(t *testing.T, f *installationNativeWorld, label stri
 	require.NoError(t, observationErr)
 	receipt.RID03ActGetObservation = observation
 	require.True(t, receipt.OK)
-	if srci04Public {
+	switch kind {
+	case ownedNewmanSRCI04:
 		requireSRCI04CleanParentAudit(t, auditResult)
+		return receipt
+	case ownedNewmanPublishedFull:
+		require.False(t, t.Failed(), "verified Published FULL owned process terminal required")
+		require.True(t, auditResult != nil && len(auditResult.Errors) == 0, "verified Published FULL parent audit required")
+		for _, check := range []string{"allFourStreams", "actualFD5Secrets", "nodeIdentity", "preStdinIdentity", "postACKIdentity", "nodeAbsent", "groupAbsent", "toolTree", "allToolIdentityReads"} {
+			require.True(t, auditResult.Checks[check], "Published FULL parent audit check failed: %s", check)
+		}
 		return receipt
 	}
 

@@ -400,6 +400,9 @@ jobs:
       - name: каталог кейсов сходится с деревом
         run: python3 tests/newman/scripts/validate-cases.py
 
+      - name: сверить перепись Newman с исходниками Go и назначениями маршрутов
+        run: python3 -B tests/newman/scripts/case-logic-census.py
+
       - name: исчезнувшие кейсы имеют запись снятия
         if: github.event_name == 'pull_request'
         env:
@@ -2885,6 +2888,97 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  published-full-positive:
+    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'published-full-positive') }}
+    needs: [changes]
+    name: Newman — регистрация и публикация в FULL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/kaname-runner/apt-cache
+          key: ${{ needs.changes.outputs.runner_apt_cache_key }}
+      - name: инструменты нативной фикстуры
+        run: |
+          export KANAME_RUNNER_GO="$(sed -n 's/^toolchain go//p' go.mod)"
+          . .github/scripts/stand-runner-bootstrap.sh
+          runner_bootstrap "$PWD" "$RUNNER_TEMP/kaname-runner"
+          npm install -g newman@6.2.2
+          go mod download
+      - name: самопроверка публичных запросов FULL и их отчёта
+        run: |
+          node --test tests/newman/scripts/published-full-positive-policy-unit.cjs
+          python3 -B tests/newman/scripts/published_full_positive_producer_test.py
+      - name: регистрация, планирование и применение публикации
+        id: published-full
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
+          export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
+          bash .github/scripts/run-rid-native-hosted.sh \
+            --suite iam-published-full-positive \
+            --private-dir "$RUNNER_TEMP/iam-published-full-positive-private" \
+            --out "$RUNNER_TEMP/iam-published-full-positive-summary.json"
+      - name: сводка проверки FULL
+        if: ${{ !cancelled() && steps.published-full.outcome != 'skipped' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: iam-published-full-positive
+          overwrite: true
+          path: ${{ runner.temp }}/iam-published-full-positive-summary.json
+          if-no-files-found: error
+
+  route-pings:
+    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'route-pings') }}
+    needs: [changes, stand, stand-ceremony, chart-own, rid11, published-full-positive]
+    name: Newman — живые вызовы публичных маршрутов
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: собрать отчёты этого запуска
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name own-front-newman-report \
+            --name ceremony-wave-newman-report-delegation \
+            --name ceremony-wave-newman-report-subjects \
+            --name ceremony-wave-newman-report-identity \
+            --name own-landing-newman-report-entry \
+            --name own-landing-newman-report-keys \
+            --name registry-installation-rid11 \
+            --name registry-installation-rid11-identity-s2 \
+            --name iam-published-full-positive \
+            --dir "$RUNNER_TEMP/route-ping-artifacts"
+      - name: сверить назначенные вызовы и полученные ответы
+        run: |
+          python3 -B tests/newman/scripts/route-ping-gate.py \
+            --root "$GITHUB_WORKSPACE" --run-id "$GITHUB_RUN_ID" \
+            --artifacts "$RUNNER_TEMP/route-ping-artifacts"
+      - name: пустая выдача, снятие пинга и дублирование
+        run: |
+          python3 -B tests/newman/scripts/route_ping_gate_test.py \
+            --root "$GITHUB_WORKSPACE" --run-id "$GITHUB_RUN_ID" \
+            --artifacts "$RUNNER_TEMP/route-ping-artifacts"
+
   trunkverdict:
     name: вердикт ствола — красное не остаётся без читателя
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -2929,6 +3023,8 @@ jobs:
       - rid11
       - rid12-shards
       - rid12
+      - published-full-positive
+      - route-pings
       - changes
       - prverdict
     runs-on: ubuntu-24.04
@@ -3012,6 +3108,8 @@ jobs:
             "${{ needs.rid09.result == 'skipped' && 'rid09-not-run' || needs.rid09.result }}" \
             "${{ needs.rid11-shards.result == 'skipped' && 'rid11-shards-not-run' || needs.rid11-shards.result }}" \
             "${{ needs.rid11.result == 'skipped' && 'rid11-not-run' || needs.rid11.result }}" \
+            "${{ needs.published-full-positive.result == 'skipped' && 'published-full-positive-not-run' || needs.published-full-positive.result }}" \
+            "${{ needs.route-pings.result == 'skipped' && 'route-pings-not-run' || needs.route-pings.result }}" \
             "${{ needs.rid12-shards.result == 'skipped' && 'rid12-shards-not-run' || needs.rid12-shards.result }}" \
             "${{ needs.rid12.result == 'skipped' && 'rid12-not-run' || needs.rid12.result }}" \
             "${{ needs.chart-own.result }}" \
@@ -3030,7 +3128,7 @@ jobs:
   prverdict:
     name: сводный вердикт запроса (e2e-newman)
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09-shards, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, stand, stand-ceremony-shards, stand-ceremony, suite]
+    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09-shards, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, published-full-positive, route-pings, stand, stand-ceremony-shards, stand-ceremony, suite]
     runs-on: ubuntu-24.04
     # Полный поставщик сохранён: до 420 с на индекс снимка и конечный общий бюджет остальных стадий.
     timeout-minutes: 15

@@ -75,9 +75,9 @@ func membershipOf(t *testing.T, ops *fakeUsrOps, op *operations.Operation) *iamv
 	return m
 }
 
-// TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow — новый глагол
-// заводит строку членства, видимую списком аккаунта; повтор ПРЕЖНИМ глаголом
-// той же пары строку не удваивает (предикат п. 3).
+// TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow проверяет
+// переиспользование человека и членства в аккаунте A (IAM-ID1-MBR-CREATE-OK)
+// и сохранение ID членства A после записи в B (IAM-ID1-MBR-CREATE-SECOND-ACCOUNT).
 func TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test (requires Docker)")
@@ -97,8 +97,14 @@ func TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow(t *testing.T) {
 	// ── новый глагол ─────────────────────────────────────────────────────────
 	op, err := uc.CreateMembership(ctx, membershipapp.CreateInput{AccountID: acc, Email: email})
 	require.NoError(t, err)
+	metadata := &iamv1.CreateMembershipMetadata{}
+	require.NoError(t, op.Metadata.UnmarshalTo(metadata))
+	assert.Equal(t, string(acc), metadata.GetAccountId())
+	require.Regexp(t, `^usr[0-9a-z]{17}$`, metadata.GetUserId())
+
 	created := membershipOf(t, ops, op)
 	uid := domain.UserID(created.GetUserId())
+	require.Equal(t, metadata.GetUserId(), string(uid))
 	assert.Equal(t, string(acc), created.GetAccountId())
 	assert.Equal(t, iamv1.Membership_PENDING, created.GetState(), "неизвестная почта: приглашён, не входил")
 	assert.Regexp(t, `^mbr-[0-9a-z]{17}$`, created.GetId())
@@ -114,6 +120,9 @@ func TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow(t *testing.T) {
 	require.NoError(t, err)
 	done2 := awaitUsrOp(t, ops, op2.ID)
 	require.Nil(t, done2.Error)
+	invited := &iamv1.User{}
+	require.NoError(t, done2.Response.UnmarshalTo(invited))
+	assert.Equal(t, string(uid), invited.GetId())
 
 	assert.Equal(t, 1, countRows(t, ctx, pool,
 		`SELECT count(*) FROM kaname.memberships WHERE user_id = $1 AND account_id = $2`, string(uid), string(acc)),
@@ -124,6 +133,48 @@ func TestIntegration_KAN181_CreateMembershipThenInviteIsOneRow(t *testing.T) {
 	again := listedMemberships(t, ctx, repo, acc, uid)
 	require.Len(t, again, 1)
 	assert.Equal(t, created.GetId(), string(again[0].ID), "идентификатор членства переиспользуется")
+
+	repeatOp, err := uc.CreateMembership(ctx, membershipapp.CreateInput{AccountID: acc, Email: email})
+	require.NoError(t, err)
+	repeatMetadata := &iamv1.CreateMembershipMetadata{}
+	require.NoError(t, repeatOp.Metadata.UnmarshalTo(repeatMetadata))
+	assert.Equal(t, string(acc), repeatMetadata.GetAccountId())
+	assert.Equal(t, string(uid), repeatMetadata.GetUserId())
+	repeated := membershipOf(t, ops, repeatOp)
+	assert.Equal(t, created.GetId(), repeated.GetId())
+	assert.Equal(t, string(uid), repeated.GetUserId())
+
+	t.Run("second-account-keeps-first-membership-id", func(t *testing.T) {
+		beforeB := listedMemberships(t, ctx, repo, acc, uid)
+		require.Len(t, beforeB, 1)
+		require.Equal(t, created.GetId(), string(beforeB[0].ID))
+		require.Equal(t, domain.MembershipStatePending, beforeB[0].State)
+		adminB, accB := seedUserWithAccount(t, ctx, pool, "cm1b")
+		ctxB := operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: string(adminB)})
+		opB, err := uc.CreateMembership(ctxB, membershipapp.CreateInput{AccountID: accB, Email: email})
+		require.NoError(t, err)
+		metadataB := &iamv1.CreateMembershipMetadata{}
+		require.NoError(t, opB.Metadata.UnmarshalTo(metadataB))
+		assert.Equal(t, string(accB), metadataB.GetAccountId())
+		assert.Equal(t, string(uid), metadataB.GetUserId())
+
+		inB := membershipOf(t, ops, opB)
+		assert.Equal(t, string(accB), inB.GetAccountId())
+		assert.Equal(t, string(uid), inB.GetUserId())
+		assert.Equal(t, iamv1.Membership_PENDING, inB.GetState())
+		assert.Regexp(t, `^mbr-[0-9a-z]{17}$`, inB.GetId())
+		assert.NotEqual(t, created.GetId(), inB.GetId())
+
+		rowsB := listedMemberships(t, ctxB, repo, accB, uid)
+		require.Len(t, rowsB, 1)
+		assert.Equal(t, inB.GetId(), string(rowsB[0].ID))
+		assert.Equal(t, domain.MembershipStatePending, rowsB[0].State)
+
+		afterB := listedMemberships(t, ctx, repo, acc, uid)
+		require.Len(t, afterB, 1)
+		assert.Equal(t, created.GetId(), string(afterB[0].ID), "создание членства в B сохраняет ID членства в A")
+		assert.Equal(t, domain.MembershipStatePending, afterB[0].State)
+	})
 }
 
 // TestIntegration_KAN181_InviteThenCreateMembershipIsOneRow — ЗЕРКАЛО: порядок

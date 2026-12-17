@@ -53,6 +53,15 @@ def _local_titles(sel) -> list[str]:
 
 
 class Selection(unittest.TestCase):
+    def test_route_ping_inputs_select_every_producer(self):
+        for script in ("run-rid-native.py", "run-rid-native-hosted.sh", "aggregate-rid-native-shards.py",
+                       "preclean-execution-proof.py", "redact-newman-report.py", "preload-test-images.sh"):
+            with self.subTest(script=script):
+                sel = affected.select(MAP, [f".github/scripts/{script}"])
+                for job in ("route-pings", "published-full-positive", "stand", "chart-own",
+                            "stand-ceremony-shards", "stand-ceremony", "rid11-shards", "rid11"):
+                    self.assertIn(f"e2e-newman.yml:{job}", sel.jobs)
+
     def test_newman_case_selects_only_newman_and_its_tree_gates(self):
         sel = affected.select(MAP, [NEWMAN_CASE])
         self.assertFalse(sel.full)
