@@ -12238,7 +12238,14 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
                   "const retired = pm.environment.get('_blkPendingIdOpIdUnapplied');",
                   "const expected = pm.environment.get('blkPendingIdOpId');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -12269,6 +12276,9 @@
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
                   "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.response.id);",
@@ -12695,6 +12705,8 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('ubkPendingIdOpId');",
+                  "pm.environment.unset('ubkPendingId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -12728,145 +12740,18 @@
                   "    .to.be.a('number');",
                   "});",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
                   "pm.test('IAM Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id must start with iop').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('ubkPendingIdOpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.userId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('ubkPendingId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('ubkPendingId') === -1) _pv.push('ubkPendingId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('ubkPendingIdOpId', String(v));",
                   "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-USR-UBK-NEG-PENDING :: poll-op",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{opId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
-                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// poll-counter reset on first entry (request-name-scoped flag);",
-                  "// re-invocations via setNextRequest skip the reset.",
-                  "if (pm.environment.get('_pollStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_pollCount', '0');",
-                  "  pm.environment.set('_pollStarted', pm.info.requestName);",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "pm.test('poll status 200', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
-                  "if (pm.response.code !== 200) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "const j = pm.response.json();",
-                  "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_pollCount', String(pc + 1));",
-                  "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_pollCount');",
-                  "pm.environment.unset('_pollStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "if (j.error) pm.environment.set('lastOpError', JSON.stringify(j.error));",
-                  "else pm.environment.unset('lastOpError');",
-                  "if (j.response) pm.environment.set('lastOpResponse', JSON.stringify(j.response));"
                 ]
               }
             }
@@ -12883,13 +12768,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{ubkPendingIdOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{ubkPendingIdOpId}}"
               ]
             }
           },
@@ -12913,19 +12798,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{ubkPendingIdOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'ubkPendingIdOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('ubkPendingIdOpId')) {",
+                  "  pm.test('operation id ubkPendingIdOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('ubkPendingIdOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -12956,7 +12841,24 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
+                  "const retired = pm.environment.get('_ubkPendingIdOpIdUnapplied');",
+                  "const expected = pm.environment.get('ubkPendingIdOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.environment.unset('_ubkPendingIdOpIdUnapplied');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
                   "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                   "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
                   "if (!j.done && pc < 50) {",
@@ -12965,10 +12867,26 @@
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('_ubkPendingIdOpIdUnapplied', j.id);",
+                  "  pm.execution.setNextRequest('IAM-USR-UBK-NEG-PENDING :: invite-unblockprobe');",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_ubkPendingIdOpIdUnapplied');",
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
+                  "try {",
+                  "  const j = pm.response.json();",
+                  "  const v = (j.response.id);",
+                  "  if (v !== undefined && v !== null) pm.environment.set('ubkPendingId', String(v));",
+                  "} catch (e) {}"
                 ]
               }
             }
@@ -13554,6 +13472,8 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('crossVictimIdOpId');",
+                  "pm.environment.unset('crossVictimId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -13587,145 +13507,18 @@
                   "    .to.be.a('number');",
                   "});",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
                   "pm.test('IAM Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id must start with iop').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('crossVictimIdOpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.userId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('crossVictimId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('crossVictimId') === -1) _pv.push('crossVictimId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('crossVictimIdOpId', String(v));",
                   "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-USR-BLK-NEG-CROSS-ACCOUNT :: poll-op",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{opId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
-                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// poll-counter reset on first entry (request-name-scoped flag);",
-                  "// re-invocations via setNextRequest skip the reset.",
-                  "if (pm.environment.get('_pollStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_pollCount', '0');",
-                  "  pm.environment.set('_pollStarted', pm.info.requestName);",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "pm.test('poll status 200', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
-                  "if (pm.response.code !== 200) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "const j = pm.response.json();",
-                  "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_pollCount', String(pc + 1));",
-                  "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_pollCount');",
-                  "pm.environment.unset('_pollStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "if (j.error) pm.environment.set('lastOpError', JSON.stringify(j.error));",
-                  "else pm.environment.unset('lastOpError');",
-                  "if (j.response) pm.environment.set('lastOpResponse', JSON.stringify(j.response));"
                 ]
               }
             }
@@ -13742,13 +13535,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{crossVictimIdOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{crossVictimIdOpId}}"
               ]
             }
           },
@@ -13772,19 +13565,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{crossVictimIdOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'crossVictimIdOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('crossVictimIdOpId')) {",
+                  "  pm.test('operation id crossVictimIdOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('crossVictimIdOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -13815,7 +13608,24 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
+                  "const retired = pm.environment.get('_crossVictimIdOpIdUnapplied');",
+                  "const expected = pm.environment.get('crossVictimIdOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.environment.unset('_crossVictimIdOpIdUnapplied');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
                   "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                   "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
                   "if (!j.done && pc < 50) {",
@@ -13824,10 +13634,26 @@
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('_crossVictimIdOpIdUnapplied', j.id);",
+                  "  pm.execution.setNextRequest('IAM-USR-BLK-NEG-CROSS-ACCOUNT :: invite-crossprobe');",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_crossVictimIdOpIdUnapplied');",
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
+                  "try {",
+                  "  const j = pm.response.json();",
+                  "  const v = (j.response.id);",
+                  "  if (v !== undefined && v !== null) pm.environment.set('crossVictimId', String(v));",
+                  "} catch (e) {}"
                 ]
               }
             }
@@ -14134,6 +13960,8 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('govVictimIdOpId');",
+                  "pm.environment.unset('govVictimId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -14167,145 +13995,18 @@
                   "    .to.be.a('number');",
                   "});",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
                   "pm.test('IAM Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id must start with iop').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('govVictimIdOpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.userId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('govVictimId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('govVictimId') === -1) _pv.push('govVictimId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('govVictimIdOpId', String(v));",
                   "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-USR-GOV-NEG-ACCOUNT-ADMIN :: poll-op",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{opId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
-                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// poll-counter reset on first entry (request-name-scoped flag);",
-                  "// re-invocations via setNextRequest skip the reset.",
-                  "if (pm.environment.get('_pollStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_pollCount', '0');",
-                  "  pm.environment.set('_pollStarted', pm.info.requestName);",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "pm.test('poll status 200', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
-                  "if (pm.response.code !== 200) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "const j = pm.response.json();",
-                  "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_pollCount', String(pc + 1));",
-                  "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_pollCount');",
-                  "pm.environment.unset('_pollStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "if (j.error) pm.environment.set('lastOpError', JSON.stringify(j.error));",
-                  "else pm.environment.unset('lastOpError');",
-                  "if (j.response) pm.environment.set('lastOpResponse', JSON.stringify(j.response));"
                 ]
               }
             }
@@ -14322,13 +14023,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{govVictimIdOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{govVictimIdOpId}}"
               ]
             }
           },
@@ -14352,19 +14053,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{govVictimIdOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'govVictimIdOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('govVictimIdOpId')) {",
+                  "  pm.test('operation id govVictimIdOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('govVictimIdOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -14395,7 +14096,24 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
+                  "const retired = pm.environment.get('_govVictimIdOpIdUnapplied');",
+                  "const expected = pm.environment.get('govVictimIdOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.environment.unset('_govVictimIdOpIdUnapplied');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
                   "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                   "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
                   "if (!j.done && pc < 50) {",
@@ -14404,10 +14122,26 @@
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('_govVictimIdOpIdUnapplied', j.id);",
+                  "  pm.execution.setNextRequest('IAM-USR-GOV-NEG-ACCOUNT-ADMIN :: invite-govprobe');",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_govVictimIdOpIdUnapplied');",
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
+                  "try {",
+                  "  const j = pm.response.json();",
+                  "  const v = (j.response.id);",
+                  "  if (v !== undefined && v !== null) pm.environment.set('govVictimId', String(v));",
+                  "} catch (e) {}"
                 ]
               }
             }
@@ -14968,7 +14702,14 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
                   "const retired = pm.environment.get('_exclVictimIdOpIdUnapplied');",
                   "const expected = pm.environment.get('exclVictimIdOpId');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -14999,6 +14740,9 @@
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
                   "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.response.id);",
@@ -16232,6 +15976,8 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('holdVictimIdOpId');",
+                  "pm.environment.unset('holdVictimId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -16265,145 +16011,18 @@
                   "    .to.be.a('number');",
                   "});",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
                   "pm.test('IAM Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id must start with iop').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('holdVictimIdOpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.userId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('holdVictimId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('holdVictimId') === -1) _pv.push('holdVictimId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('holdVictimIdOpId', String(v));",
                   "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-USR-EXCL-NEG-LIVE-GRANT :: poll-op",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{opId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
-                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// poll-counter reset on first entry (request-name-scoped flag);",
-                  "// re-invocations via setNextRequest skip the reset.",
-                  "if (pm.environment.get('_pollStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_pollCount', '0');",
-                  "  pm.environment.set('_pollStarted', pm.info.requestName);",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "pm.test('poll status 200', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
-                  "if (pm.response.code !== 200) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "const j = pm.response.json();",
-                  "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_pollCount', String(pc + 1));",
-                  "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_pollCount');",
-                  "pm.environment.unset('_pollStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "if (j.error) pm.environment.set('lastOpError', JSON.stringify(j.error));",
-                  "else pm.environment.unset('lastOpError');",
-                  "if (j.response) pm.environment.set('lastOpResponse', JSON.stringify(j.response));"
                 ]
               }
             }
@@ -16420,13 +16039,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{holdVictimIdOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{holdVictimIdOpId}}"
               ]
             }
           },
@@ -16450,19 +16069,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{holdVictimIdOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'holdVictimIdOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('holdVictimIdOpId')) {",
+                  "  pm.test('operation id holdVictimIdOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('holdVictimIdOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -16493,7 +16112,24 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
+                  "const retired = pm.environment.get('_holdVictimIdOpIdUnapplied');",
+                  "const expected = pm.environment.get('holdVictimIdOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.environment.unset('_holdVictimIdOpIdUnapplied');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
                   "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                   "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
                   "if (!j.done && pc < 50) {",
@@ -16502,10 +16138,26 @@
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('_holdVictimIdOpIdUnapplied', j.id);",
+                  "  pm.execution.setNextRequest('IAM-USR-EXCL-NEG-LIVE-GRANT :: invite-holdprobe');",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_holdVictimIdOpIdUnapplied');",
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
+                  "try {",
+                  "  const j = pm.response.json();",
+                  "  const v = (j.response.id);",
+                  "  if (v !== undefined && v !== null) pm.environment.set('holdVictimId', String(v));",
+                  "} catch (e) {}"
                 ]
               }
             }
@@ -17141,6 +16793,8 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('freeVictimIdOpId');",
+                  "pm.environment.unset('freeVictimId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -17174,145 +16828,18 @@
                   "    .to.be.a('number');",
                   "});",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
                   "pm.test('IAM Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id must start with iop').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('freeVictimIdOpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.userId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('freeVictimId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('freeVictimId') === -1) _pv.push('freeVictimId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('freeVictimIdOpId', String(v));",
                   "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-USR-EXCL-NEG-LIVE-GRANT :: poll-op #2",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{opId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
-                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// poll-counter reset on first entry (request-name-scoped flag);",
-                  "// re-invocations via setNextRequest skip the reset.",
-                  "if (pm.environment.get('_pollStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_pollCount', '0');",
-                  "  pm.environment.set('_pollStarted', pm.info.requestName);",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "pm.test('poll status 200', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
-                  "if (pm.response.code !== 200) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "const j = pm.response.json();",
-                  "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_pollCount', String(pc + 1));",
-                  "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_pollCount');",
-                  "pm.environment.unset('_pollStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "if (j.error) pm.environment.set('lastOpError', JSON.stringify(j.error));",
-                  "else pm.environment.unset('lastOpError');",
-                  "if (j.response) pm.environment.set('lastOpResponse', JSON.stringify(j.response));"
                 ]
               }
             }
@@ -17329,13 +16856,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{freeVictimIdOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{freeVictimIdOpId}}"
               ]
             }
           },
@@ -17359,19 +16886,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{freeVictimIdOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'freeVictimIdOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('freeVictimIdOpId')) {",
+                  "  pm.test('operation id freeVictimIdOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('freeVictimIdOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -17402,7 +16929,24 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
+                  "const retired = pm.environment.get('_freeVictimIdOpIdUnapplied');",
+                  "const expected = pm.environment.get('freeVictimIdOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.environment.unset('_freeVictimIdOpIdUnapplied');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
                   "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                   "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
                   "if (!j.done && pc < 50) {",
@@ -17411,10 +16955,26 @@
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('_freeVictimIdOpIdUnapplied', j.id);",
+                  "  pm.execution.setNextRequest('IAM-USR-EXCL-NEG-LIVE-GRANT :: invite-freeprobe');",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_freeVictimIdOpIdUnapplied');",
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
+                  "try {",
+                  "  const j = pm.response.json();",
+                  "  const v = (j.response.id);",
+                  "  if (v !== undefined && v !== null) pm.environment.set('freeVictimId', String(v));",
+                  "} catch (e) {}"
                 ]
               }
             }
@@ -17565,7 +17125,7 @@
           ]
         },
         {
-          "name": "IAM-USR-EXCL-NEG-LIVE-GRANT :: poll-op #3",
+          "name": "IAM-USR-EXCL-NEG-LIVE-GRANT :: poll-op",
           "request": {
             "method": "GET",
             "header": [
@@ -17945,6 +17505,8 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rmidVictimIdOpId');",
+                  "pm.environment.unset('rmidVictimId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -17978,145 +17540,18 @@
                   "    .to.be.a('number');",
                   "});",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
                   "pm.test('IAM Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id must start with iop').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('rmidVictimIdOpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.userId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('rmidVictimId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('rmidVictimId') === -1) _pv.push('rmidVictimId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('rmidVictimIdOpId', String(v));",
                   "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-USR-RMID-NEG-ACCOUNT-ADMIN :: poll-op",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{opId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
-                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// poll-counter reset on first entry (request-name-scoped flag);",
-                  "// re-invocations via setNextRequest skip the reset.",
-                  "if (pm.environment.get('_pollStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_pollCount', '0');",
-                  "  pm.environment.set('_pollStarted', pm.info.requestName);",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "pm.test('poll status 200', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
-                  "if (pm.response.code !== 200) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "const j = pm.response.json();",
-                  "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_pollCount', String(pc + 1));",
-                  "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_pollCount');",
-                  "pm.environment.unset('_pollStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "if (j.error) pm.environment.set('lastOpError', JSON.stringify(j.error));",
-                  "else pm.environment.unset('lastOpError');",
-                  "if (j.response) pm.environment.set('lastOpResponse', JSON.stringify(j.response));"
                 ]
               }
             }
@@ -18133,13 +17568,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{rmidVictimIdOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{rmidVictimIdOpId}}"
               ]
             }
           },
@@ -18163,19 +17598,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{rmidVictimIdOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'rmidVictimIdOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('rmidVictimIdOpId')) {",
+                  "  pm.test('operation id rmidVictimIdOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('rmidVictimIdOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -18206,7 +17641,24 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
+                  "const retired = pm.environment.get('_rmidVictimIdOpIdUnapplied');",
+                  "const expected = pm.environment.get('rmidVictimIdOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.environment.unset('_rmidVictimIdOpIdUnapplied');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
                   "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                   "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
                   "if (!j.done && pc < 50) {",
@@ -18215,10 +17667,26 @@
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('_rmidVictimIdOpIdUnapplied', j.id);",
+                  "  pm.execution.setNextRequest('IAM-USR-RMID-NEG-ACCOUNT-ADMIN :: invite-rmidprobe');",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_rmidVictimIdOpIdUnapplied');",
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
+                  "try {",
+                  "  const j = pm.response.json();",
+                  "  const v = (j.response.id);",
+                  "  if (v !== undefined && v !== null) pm.environment.set('rmidVictimId', String(v));",
+                  "} catch (e) {}"
                 ]
               }
             }
@@ -18597,7 +18065,7 @@
           ]
         },
         {
-          "name": "IAM-USR-RMID-NEG-ACCOUNT-ADMIN :: poll-op #2",
+          "name": "IAM-USR-RMID-NEG-ACCOUNT-ADMIN :: poll-op",
           "request": {
             "method": "GET",
             "header": [
@@ -20040,6 +19508,8 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('actAsInvitedUserIdOpId');",
+                  "pm.environment.unset('actAsInvitedUserId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -20073,145 +19543,18 @@
                   "    .to.be.a('number');",
                   "});",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
                   "pm.test('IAM Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id must start with iop').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('actAsInvitedUserIdOpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.userId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('actAsInvitedUserId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('actAsInvitedUserId') === -1) _pv.push('actAsInvitedUserId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('actAsInvitedUserIdOpId', String(v));",
                   "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-USR-TOK-ACTAS-NEG-INVITER :: poll-op",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{opId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
-                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// poll-counter reset on first entry (request-name-scoped flag);",
-                  "// re-invocations via setNextRequest skip the reset.",
-                  "if (pm.environment.get('_pollStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_pollCount', '0');",
-                  "  pm.environment.set('_pollStarted', pm.info.requestName);",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "pm.test('poll status 200', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
-                  "if (pm.response.code !== 200) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "const j = pm.response.json();",
-                  "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_pollCount', String(pc + 1));",
-                  "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_pollCount');",
-                  "pm.environment.unset('_pollStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "if (j.error) pm.environment.set('lastOpError', JSON.stringify(j.error));",
-                  "else pm.environment.unset('lastOpError');",
-                  "if (j.response) pm.environment.set('lastOpResponse', JSON.stringify(j.response));"
                 ]
               }
             }
@@ -20228,13 +19571,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{actAsInvitedUserIdOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{actAsInvitedUserIdOpId}}"
               ]
             }
           },
@@ -20258,19 +19601,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{actAsInvitedUserIdOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'actAsInvitedUserIdOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('actAsInvitedUserIdOpId')) {",
+                  "  pm.test('operation id actAsInvitedUserIdOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('actAsInvitedUserIdOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -20301,7 +19644,24 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
+                  "const retired = pm.environment.get('_actAsInvitedUserIdOpIdUnapplied');",
+                  "const expected = pm.environment.get('actAsInvitedUserIdOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.environment.unset('_actAsInvitedUserIdOpIdUnapplied');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
                   "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                   "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
                   "if (!j.done && pc < 50) {",
@@ -20310,10 +19670,26 @@
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('_actAsInvitedUserIdOpIdUnapplied', j.id);",
+                  "  pm.execution.setNextRequest('IAM-USR-TOK-ACTAS-NEG-INVITER :: invite-actas-invitee');",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_actAsInvitedUserIdOpIdUnapplied');",
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
+                  "try {",
+                  "  const j = pm.response.json();",
+                  "  const v = (j.response.id);",
+                  "  if (v !== undefined && v !== null) pm.environment.set('actAsInvitedUserId', String(v));",
+                  "} catch (e) {}"
                 ]
               }
             }
@@ -21993,6 +21369,8 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('readInvitedUserIdOpId');",
+                  "pm.environment.unset('readInvitedUserId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -22026,145 +21404,18 @@
                   "    .to.be.a('number');",
                   "});",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "if (pm.response.code !== 200) return;",
                   "pm.test('IAM Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id must start with iop').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
-                  "pm.environment.unset('opId');",
+                  "pm.environment.unset('readInvitedUserIdOpId');",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.userId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('readInvitedUserId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('readInvitedUserId') === -1) _pv.push('readInvitedUserId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
+                  "  if (v !== undefined && v !== null) pm.environment.set('readInvitedUserIdOpId', String(v));",
                   "} catch (e) {}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "IAM-USR-TOK-READ-NEG-ACCOUNT-ADMIN :: poll-op",
-          "request": {
-            "method": "GET",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "operations",
-                "{{opId}}"
-              ]
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
-                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
-                  "if (__t) {",
-                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
-                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
-                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
-                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
-                  "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
-                  "} else {",
-                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
-                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
-                  "// Empty = that mutation returned no Operation. Report it (a skipped request",
-                  "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "}",
-                  "// poll-counter reset on first entry (request-name-scoped flag);",
-                  "// re-invocations via setNextRequest skip the reset.",
-                  "if (pm.environment.get('_pollStarted') !== pm.info.requestName) {",
-                  "  pm.environment.set('_pollCount', '0');",
-                  "  pm.environment.set('_pollStarted', pm.info.requestName);",
-                  "}",
-                  "(function () {",
-                  "  var _u = '';",
-                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
-                  "  try {",
-                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
-                  "  } catch (e) { /* тела может не быть — это не находка */ }",
-                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
-                  "  if (!_all) { return; }",
-                  "  var _n = null;",
-                  "  for (var _i = 0; _i < _all.length; _i++) {",
-                  "    var _c = _all[_i].slice(2, -2);",
-                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
-                  "  }",
-                  "  if (_n === null) { return; }",
-                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
-                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
-                  "  });",
-                  "  pm.execution.skipRequest();",
-                  "})();"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "pm.test('poll status 200', () => pm.expect(pm.response.code, pm.response.text()).to.eql(200));",
-                  "if (pm.response.code !== 200) {",
-                  "  pm.environment.unset('_pollCount');",
-                  "  return;",
-                  "}",
-                  "const j = pm.response.json();",
-                  "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                  "if (!j.done && pc < 50) {",
-                  "  pm.environment.set('_pollCount', String(pc + 1));",
-                  "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay */ }",
-                  "  pm.execution.setNextRequest(pm.info.requestName);",
-                  "  return;",
-                  "}",
-                  "pm.environment.unset('_pollCount');",
-                  "pm.environment.unset('_pollStarted');",
-                  "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "if (j.error) pm.environment.set('lastOpError', JSON.stringify(j.error));",
-                  "else pm.environment.unset('lastOpError');",
-                  "if (j.response) pm.environment.set('lastOpResponse', JSON.stringify(j.response));"
                 ]
               }
             }
@@ -22181,13 +21432,13 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/operations/{{opId}}",
+              "raw": "{{baseUrl}}/operations/{{readInvitedUserIdOpId}}",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "operations",
-                "{{opId}}"
+                "{{readInvitedUserIdOpId}}"
               ]
             }
           },
@@ -22211,19 +21462,19 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{opId}}');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/operations/{{readInvitedUserIdOpId}}');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "// OPERATION GUARD — 'opId' is captured by the mutation this poll follows.",
+                  "// OPERATION GUARD — 'readInvitedUserIdOpId' is captured by the mutation this poll follows.",
                   "// Empty = that mutation returned no Operation. Report it (a skipped request",
                   "// leaves no trace at all) and skip, rather than polling a literal template.",
-                  "if (!pm.environment.get('opId')) {",
-                  "  pm.test('operation id opId was captured (the mutation returned an Operation)', () => {",
-                  "    pm.expect.fail('opId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
+                  "if (!pm.environment.get('readInvitedUserIdOpId')) {",
+                  "  pm.test('operation id readInvitedUserIdOpId was captured (the mutation returned an Operation)', () => {",
+                  "    pm.expect.fail('readInvitedUserIdOpId is empty — the mutation this poll belongs to did not return an Operation (it was rejected, or its capture failed). Polling would hit an unresolved template; a previous case\\'s operation is NOT a substitute.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
@@ -22254,7 +21505,24 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
+                  "const retired = pm.environment.get('_readInvitedUserIdOpIdUnapplied');",
+                  "const expected = pm.environment.get('readInvitedUserIdOpId');",
+                  "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
+                  "if (!matches) {",
+                  "  pm.environment.unset('_opOkCount');",
+                  "  pm.environment.unset('_opOkStarted');",
+                  "  pm.environment.unset('_readInvitedUserIdOpIdUnapplied');",
+                  "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
+                  "  return;",
+                  "}",
                   "if (pm.environment.get('_opOkStarted') !== pm.info.requestName) { pm.environment.set('_opOkCount', '0'); pm.environment.set('_opOkStarted', pm.info.requestName); }",
                   "const pc = parseInt(pm.environment.get('_opOkCount') || '0', 10);",
                   "if (!j.done && pc < 50) {",
@@ -22263,10 +21531,26 @@
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
+                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('_readInvitedUserIdOpIdUnapplied', j.id);",
+                  "  pm.execution.setNextRequest('IAM-USR-TOK-READ-NEG-ACCOUNT-ADMIN :: invite-read-invitee');",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_readInvitedUserIdOpIdUnapplied');",
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
+                  "try {",
+                  "  const j = pm.response.json();",
+                  "  const v = (j.response.id);",
+                  "  if (v !== undefined && v !== null) pm.environment.set('readInvitedUserId', String(v));",
+                  "} catch (e) {}"
                 ]
               }
             }
@@ -22679,7 +21963,14 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = pm.response.json();",
+                  "const j = (() => {",
+                  "  try {",
+                  "    const op = pm.response.json();",
+                  "    const account = pm.environment.get('accountAId');",
+                  "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+                  "      && op.metadata.accountId === account ? op : undefined;",
+                  "  } catch { return undefined; }",
+                  "})();",
                   "const retired = pm.environment.get('_readTenantTargetUserIdOpIdUnapplied');",
                   "const expected = pm.environment.get('readTenantTargetUserIdOpId');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -22710,6 +22001,9 @@
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
                   "if (!(j.done === true && j.response && !j.error)) return;",
+                  "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+                  "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+                  "if (!committed) return;",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.response.id);",

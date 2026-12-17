@@ -324,10 +324,9 @@ case(2, "delete-only and update/delete twin", [
     *remove("/iam/v1/accessBindings", "escSaHold", name="delete-restored-escSaHold"),
     *remove("/iam/v1/roles", "escSaBoth"), *remove("/iam/v1/roles", "escSaDelete")])
 
-def description_control():
+def positive_role_update(name, body, auth):
     request, completed = mutation(
-        "description-control", "/iam/v1/roles/{{escRole}}",
-        {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN,
+        name, "/iam/v1/roles/{{escRole}}", body, auth,
         method="PATCH", retry_unapplied=True, retry_unapplied_delays_ms=(1000, 2000),
     )
     # FULL policy population changes can exhaust the writer's serializable
@@ -352,7 +351,7 @@ ur = {"updateMask": "rules", "rules": [{"module": "registry", "resources": ["reg
 case(3, "role editing has no grant authority; refusal privacy", [
     *empty(), *grant("escHold", "escRole"),
     # Operation.done records the grant before its per-object access is live.
-    # Require the exact R → H binding before either single-shot rules check.
+    # Require the exact R → H binding before either single-shot refusal.
     poll_request_until_status(
         name="esc-hold-materialized", method="GET", path="/iam/v1/accessBindings/{{escHold}}",
         auth=OWNER, retry_predicate="pm.response.json().materializedAt == null",
@@ -374,10 +373,11 @@ case(3, "role editing has no grant authority; refusal privacy", [
     Step(name="door-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(saved="escT0")),
     *grant("escEditHold", "escRoleEdit", account=True),
-    *description_control(),
+    *positive_role_update("description-control",
+                          {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN),
     Step(name="rules-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(same="escT0")),
-    *mutation("admin-rules-twin", "/iam/v1/roles/{{escRole}}", ur, method="PATCH"),
+    *positive_role_update("admin-rules-twin", ur, OWNER),
     *remove("/iam/v1/accessBindings", "escEditHold"), *remove("/iam/v1/accessBindings", "escHold"),
     *remove("/iam/v1/roles", "escRole")])
 

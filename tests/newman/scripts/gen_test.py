@@ -592,7 +592,7 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                 ("IAM-ESC-E1", "create-escMemberA"), ("IAM-ESC-E1", "create-escMemberB"),
                 ("IAM-ESC-E1", "create-escGroupRole"),
                 ("IAM-ESC-E2", "lawful-twin-real-update"),
-                ("IAM-ESC-E3", "description-control-rya2")]
+                ("IAM-ESC-E3", "description-control-rya2"), ("IAM-ESC-E3", "admin-rules-twin")]
     cleanups = {
         "IAM-ESC-E1": ["delete-escHold", "delete-escGranted", "delete-escTwinHold", "delete-escWildcard",
                        "delete-escDelete", "delete-escGrantRole", "delete-escSa"],
@@ -773,7 +773,7 @@ assert.equal(read(200, binding), 'fail');
                    text=True, check=True, timeout=15)
 
 
-def test_esc_e3_resubmits_only_two_confirmed_unapplied_description_updates():
+def test_esc_e3_retries_only_confirmed_rollbacks_of_positive_role_updates():
     import subprocess
 
     case = next(case for case in _esc_fixture().CASES if case.id == "IAM-ESC-E3")
@@ -789,8 +789,12 @@ def test_esc_e3_resubmits_only_two_confirmed_unapplied_description_updates():
     for assertion in ("status 403", "PERMISSION_DENIED", "refusal bytes equal same-method door refusal"):
         assert assertion in _script(deny, "test")
 
-    scripts = {"poll": _script(poll, "test"), "pollName": poll["name"],
-               "submitName": submit["name"], "cap": gen.POLL_CAP}
+    admin = items["admin-rules-twin"]
+    assert admin["request"] == deny["request"] == items["door-refusal"]["request"]
+    assert "pm.environment.get('jwtAccountAdminAStepUp')" in _script(admin, "prerequest")
+    assert "pm.environment.get('jwtHumanEscStepUp')" in _script(deny, "prerequest")
+    for step in (admin, deny, items["door-refusal"]):
+        assert "setNextRequest" not in _script(step, "test")
     driver = r"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -818,7 +822,7 @@ function poll(body, code = 200) {
   return result;
 }
 
-const expectId = id => env.set('description_controlOpId', id);
+const expectId = id => env.set(scripts.op, id);
 function start() {
   env.clear();
   env.set('escRole', role);
@@ -838,12 +842,12 @@ function twoRollbacks() {
 function assertFinal(result) {
   assert.equal(result.next, null);
   assert(result.asserted.includes(false));
-  assert.equal(env.has('_description_controlOpIdUnapplied'), false);
+  assert.equal(env.has('_' + scripts.op + 'Unapplied'), false);
 }
 
 twoRollbacks();
 assert.deepEqual(poll(succeeded('third')).asserted, [true, true]);
-assert.equal(env.has('_description_controlOpIdUnapplied'), false);
+assert.equal(env.has('_' + scripts.op + 'Unapplied'), false);
 twoRollbacks();
 assertFinal(poll(aborted('third')));
 for (const staleId of ['first', 'second']) {
@@ -872,13 +876,54 @@ for (const body of [aborted('first'), {id: 'first', done: false, metadata}]) {
   assertFinal(poll(body));
 }
 """
-    proc = subprocess.run(["node", "-e", driver], input=json.dumps(scripts),
-                          capture_output=True, text=True, timeout=15)
-    assert proc.returncode == 0, proc.stderr
+    for target, receipt, op in ((submit, poll, "description_controlOpId"),
+                                (admin, items["assert-op-success #4"], "admin_rules_twinOpId")):
+        assert "{{" + op + "}}" in gen._url_raw(receipt)
+        assert f"pm.environment.unset({gen.js_str(op)})" in _script(target, "prerequest")
+        scripts = {"poll": _script(receipt, "test"), "pollName": receipt["name"],
+                   "submitName": target["name"], "cap": gen.POLL_CAP, "op": op}
+        proc = subprocess.run(["node", "-e", driver], input=json.dumps(scripts),
+                              capture_output=True, text=True, timeout=15)
+        assert proc.returncode == 0, proc.stderr
+
+
+def test_fresh_invite_probes_use_only_the_committed_user_and_keep_denials_single():
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-user.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    covered = []
+    for case in module.CASES:
+        items = _items(case)
+        for i, item in enumerate(items.values()):
+            if not gen._url_raw(item).endswith("/iam/v1/users:invite"):
+                continue
+            name = item["name"].split(" :: ")[-1]
+            if name not in ("invite-blockprobe", "invite-unblockprobe", "invite-crossprobe",
+                            "invite-govprobe", "invite-exclprobe", "invite-holdprobe",
+                            "invite-freeprobe", "invite-rmidprobe", "invite-actas-invitee",
+                            "invite-read-invitee", "invite-read-tenant-target"):
+                continue
+            covered.append(name)
+            assert "_provisionalIds" not in _script(item, "test")
+            assert "setNextRequest" not in _script(item, "test")
+            receipt = list(items.values())[i + 1]
+            script = _script(receipt, "test")
+            assert f"setNextRequest({gen.js_str(item['name'])})" in script
+            for guard in ("InviteUserMetadata", "pm.environment.get('accountAId')",
+                          "j.id === expected && j.id !== retired", "j.response === undefined",
+                          "j.error.code === 10", "j.response.id === j.metadata.userId"):
+                assert guard in script
+            if name == "invite-govprobe":
+                assert "govVictimIdOpId" in gen._url_raw(receipt)
+                assert "pm.environment.unset('govVictimId')" in _script(item, "prerequest")
+                for check in ("record-edit-denied", "identity-block-denied"):
+                    assert "setNextRequest" not in _script(items[check], "test")
+                    assert "403" in _script(items[check], "test")
+    assert len(set(covered)) == len(covered) == 11
 
 
 def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
     observed = [
+        ("iam-user", "IAM-USR-GOV-NEG-ACCOUNT-ADMIN", "invite-govprobe", "govVictimIdOpId"),
         ("iam-system-class-subjects", "SC08-CLASS-NOT-GROUP-MEMBER", "sc08-group", "sc08GrpOpId"),
         ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "create-e30-group", "e30GrpOpId"),
         ("rbac-visibility-set", "IAM-SET-GRP-LABEL-EXACT-OK", "create-stgrm2", "setGrpPM2Op"),

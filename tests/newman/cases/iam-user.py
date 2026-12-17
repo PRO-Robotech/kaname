@@ -130,8 +130,7 @@ def assert_iam_operation_envelope():
 # РАДИ доступа, и снятие роли сменило бы предмет их кейсов. Сам страж при этом
 # покрытия не теряет — он утверждается через край отдельным кейсом
 # IAM-USR-EXCL-NEG-LIVE-GRANT, где живая выдача и есть предмет.
-def _invite_probe(var: str, email_tag: str, with_grant: bool = True, email: str = "",
-                  *, retry_unapplied: bool = False):
+def _invite_probe(var: str, email_tag: str, with_grant: bool = True, email: str = ""):
     # `email` — адрес уже заведённого человека (волна церемонии); пусто — свежий
     # адрес прогона, то есть строка в положении приглашения.
     body = {
@@ -144,6 +143,9 @@ def _invite_probe(var: str, email_tag: str, with_grant: bool = True, email: str 
         body["projectId"] = "{{projectA1Id}}"
         body["roleId"] = ROLE_VIEW
     name = f"invite-{email_tag}"
+    # Only fresh fixture invitations can be resubmitted after a confirmed
+    # rollback. The ceremony person already exists and has a separate flow.
+    retry_unapplied = not email
     op_var = f"{var}OpId" if retry_unapplied else "opId"
     initial = [*assert_answered(name), *assert_status(200)]
     if retry_unapplied:
@@ -158,8 +160,22 @@ def _invite_probe(var: str, email_tag: str, with_grant: bool = True, email: str 
         return [request, poll_operation_until_done(auth="jwtAccountAdminA"), assert_op_success(auth="jwtAccountAdminA")]
     request.pre_script = [f"pm.environment.unset({js_str(op_var)});", f"pm.environment.unset({js_str(var)});"]
     completed = assert_op_success(auth="jwtAccountAdminA", op_var=op_var, retry_unapplied_to=name)
-    completed.test_script += [
+    read, *checks = completed.test_script
+    assert read.startswith("const j = ")
+    completed.test_script = [
+        "const j = (() => {",
+        "  try {",
+        "    const op = pm.response.json();",
+        "    const account = pm.environment.get('accountAId');",
+        "    return account && op?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata'",
+        "      && op.metadata.accountId === account ? op : undefined;",
+        "  } catch { return undefined; }",
+        "})();",
+        *checks,
         "if (!(j.done === true && j.response && !j.error)) return;",
+        "const committed = /^usr[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.userId;",
+        "pm.test('fresh invitation returned the committed user', () => pm.expect(committed).to.eql(true));",
+        "if (!committed) return;",
         *save_from_response("j.response.id", var),
     ]
     return [request, completed]
@@ -2007,7 +2023,7 @@ CASES.append(Case(
     classes=["NEG", "VAL"],
     priority="P0",
     steps=[
-        *_invite_probe("blkPendingId", "blockprobe", retry_unapplied=True),
+        *_invite_probe("blkPendingId", "blockprobe"),
         # ОКНО ПРАВ НА СВЕЖЕМ ПРИГЛАШЕНИИ ЗАКРЫВАЕТ ЧТЕНИЕ, а не повтор отрицания
         # (kaname#393): цель проверки прав — сам человек, и до материализации его
         # связи с аккаунтом шлюз ответил бы 403 вместо отказа состоянием. Отказ
@@ -2397,7 +2413,7 @@ CASES.append(Case(
         # права, потом участие», к его предмету отношения не имеющем. Сам
         # порядок утверждается там, где он и есть предмет:
         # IAM-USR-EXCL-NEG-LIVE-GRANT.
-        *_invite_probe("exclVictimId", "exclprobe", with_grant=False, retry_unapplied=True),
+        *_invite_probe("exclVictimId", "exclprobe", with_grant=False),
         # ПРЕДПОСЫЛКА: он ДЕЙСТВИТЕЛЬНО в списке аккаунта. Без неё «его нет»
         # ниже истинно и на дереве, где список сломан целиком.
         Step(
@@ -3342,7 +3358,7 @@ CASES.append(Case(
     classes=["AUTHZ", "NEG"],
     priority="P0",
     steps=[
-        *_invite_probe("readTenantTargetUserId", "read-tenant-target", retry_unapplied=True),
+        *_invite_probe("readTenantTargetUserId", "read-tenant-target"),
         # КОНТРОЛЬ. Предъявитель арендатора жив и имеет настоящий доступ ВНУТРИ
         # того же аккаунта — он редактор проекта A1. Без этого шага отказ ниже
         # неотличим от «этому предъявителю вообще ничего не выдано», а такое
