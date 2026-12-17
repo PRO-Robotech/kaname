@@ -351,6 +351,26 @@ def description_control():
 ur = {"updateMask": "rules", "rules": [{"module": "registry", "resources": ["registries"], "verbs": ["*"]}]}
 case(3, "role editing has no grant authority; refusal privacy", [
     *empty(), *grant("escHold", "escRole"),
+    # Operation.done records the grant before its per-object access is live.
+    # Require the exact R → H binding before either single-shot rules check.
+    poll_request_until_status(
+        name="esc-hold-materialized", method="GET", path="/iam/v1/accessBindings/{{escHold}}",
+        auth=OWNER, retry_predicate="pm.response.json().materializedAt == null",
+        test_script=[
+            *assert_status(200),
+            "const binding = pm.response.json();",
+            "pm.test('project grant R to H has an active materialized member', () => {",
+            "  pm.expect(binding.id).to.eql(pm.environment.get('escHold'));",
+            "  pm.expect(binding.status).to.eql('ACTIVE');",
+            "  pm.expect(binding.roleId).to.eql(pm.environment.get('escRole'));",
+            "  pm.expect(binding.scopeType).to.eql('iam.project');",
+            "  pm.expect(binding.scopeId).to.eql(pm.environment.get('gdRegistryProjectId'));",
+            "  pm.expect(binding.subjects.length).to.eql(1);",
+            "  pm.expect(binding.subjects[0].type).to.eql('SUBJECT_TYPE_USER');",
+            "  pm.expect(binding.subjects[0].id).to.eql(pm.environment.get('humanEscUserId'));",
+            "  pm.expect(typeof binding.materializedAt === 'string' && Number.isFinite(Date.parse(binding.materializedAt))).to.eql(true);",
+            "});",
+        ]),
     Step(name="door-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(saved="escT0")),
     *grant("escEditHold", "escRoleEdit", account=True),

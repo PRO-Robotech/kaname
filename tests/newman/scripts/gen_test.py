@@ -717,6 +717,62 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
     assert "status 403" in refusal and "refusal bytes equal same-method door refusal" in refusal
 
 
+def test_esc_e3_requires_the_project_binding_to_materialize_before_the_first_refusal():
+    import subprocess
+
+    case = next(case for case in _esc_fixture().CASES if case.id == "IAM-ESC-E3")
+    items = _items(case)
+    before = list(items).index("door-refusal")
+    assert list(items)[before - 3:before] == [
+        "grant-escHold", "assert-op-success", "esc-hold-materialized"]
+    for name in ("door-refusal", "rules-refusal", "admin-rules-twin"):
+        assert "setNextRequest" not in _script(items[name], "test")
+    read = items["esc-hold-materialized"]
+    assert read["request"]["method"] == "GET"
+    assert read["request"]["url"]["raw"].endswith("/iam/v1/accessBindings/{{escHold}}")
+    assert "pm.environment.get('jwtAccountAdminAStepUp')" in _script(read, "prerequest")
+    driver = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const script = require('node:fs').readFileSync(0, 'utf8');
+const env = new Map(Object.entries({
+  escHold: 'binding', escRole: 'role', gdRegistryProjectId: 'project', humanEscUserId: 'human'
+}));
+const binding = {id: 'binding', status: 'ACTIVE', roleId: 'role', scopeType: 'iam.project',
+  scopeId: 'project', subjects: [{type: 'SUBJECT_TYPE_USER', id: 'human'}]};
+const live = {...binding, materializedAt: '2026-12-17T10:00:00Z'};
+function read(code, body) {
+  let time = 0, next = null;
+  const checks = [];
+  const pm = {
+    info: {requestName: 'read'},
+    environment: {get: k => env.get(k), set: (k, v) => env.set(k, v), unset: k => env.delete(k)},
+    response: {code, json: () => body, text: () => JSON.stringify(body)},
+    execution: {setNextRequest(name) {next = name;}},
+    test(_, fn) {try {fn(); checks.push(true);} catch {checks.push(false);}},
+    expect: actual => ({to: {eql: wanted => assert.deepEqual(actual, wanted)}}),
+  };
+  vm.runInNewContext(`(function(){\n${script}\n})()`, {pm, Date: {now: () => time += 100, parse: Date.parse}});
+  if (next !== null) {assert.equal(next, 'read'); return 'retry';}
+  assert.ok(checks.length);
+  return checks.every(Boolean) ? 'pass' : 'fail';
+}
+assert.equal(read(200, binding), 'retry');
+assert.equal(read(200, {...binding, materializedAt: null}), 'retry');
+assert.equal(read(200, live), 'pass');
+for (const change of [{id:'other'}, {roleId:'other'}, {scopeId:'other'}, {status:'REVOKED'},
+                      {subjects:[{id:'other',type:'SUBJECT_TYPE_USER'}]},
+                      {scopeType:'iam.account'}, {subjects:[]}, {materializedAt:'invalid'}]) {
+  assert.equal(read(200, {...live, ...change}), 'fail');
+}
+assert.equal(read(409, live), 'fail');
+for (let i=0; i<Number(process.argv[1]); i++) assert.equal(read(200, binding), 'retry');
+assert.equal(read(200, binding), 'fail');
+"""
+    subprocess.run(["node", "-e", driver, str(gen.POLL_CAP)], input=_script(read, "test"),
+                   text=True, check=True, timeout=15)
+
+
 def test_esc_e3_resubmits_only_two_confirmed_unapplied_description_updates():
     import subprocess
 
