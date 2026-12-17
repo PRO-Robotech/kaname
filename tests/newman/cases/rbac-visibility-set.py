@@ -430,11 +430,16 @@ def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jw
 
 def _create_bylabel_role(role_var, role_op, body, auth):
     return _create_label_fixture(role_var, role_op, body, auth, create_name=f"create-{role_var}",
-                                 path="/iam/v1/roles", kind="Role", id_field="roleId", prefix="rol")
+                                 path="/iam/v1/roles", kind="Role")
 
 
-def _create_label_fixture(id_var, op_var, body, auth, *, create_name, path, kind, id_field, prefix):
+def _create_label_fixture(id_var, op_var, body, auth, *, create_name, path, kind):
     """Retry one confirmed rollback and expose only a committed fixture to List and teardown."""
+    id_field, id_pattern = {
+        "Role": ("roleId", "/^rol[a-z0-9]+$/"),
+        "Group": ("groupId", "/^grp[a-z0-9]+$/"),
+        "ServiceAccount": ("serviceAccountId", "/^sva[a-z0-9]+$/"),
+    }[kind]
     retired = op_var + "Unapplied"
     pending = js_str(retired + "Pending")
     metadata_type = js_str(f"type.googleapis.com/kaname.cloud.iam.v1.Create{kind}Metadata")
@@ -445,7 +450,7 @@ def _create_label_fixture(id_var, op_var, body, auth, *, create_name, path, kind
         "if (!(j.done === true && j.response && !j.error)) return;",
         f"const id = j.metadata && j.metadata.{id_field};",
         f"const committed = j.metadata && j.metadata['@type'] === {metadata_type} && "
-        f"typeof id === 'string' && /^{prefix}[a-z0-9]+$/.test(id) && j.response.id === id;",
+        f"typeof id === 'string' && {id_pattern}.test(id) && j.response.id === id;",
         f"pm.test('created {kind[0].lower() + kind[1:]} matches the Operation metadata', () => pm.expect(Boolean(committed)).to.eql(true));",
         f"if (committed) pm.environment.set({js_str(id_var)}, id);",
     ]
@@ -802,19 +807,19 @@ CASES.append(Case(
 # живой глагол, что взяли `iam-role` (FEEDGATE-IAMROLE) и `iam-rbac-rules-labels`.
 TYPE_SPECS = {
     "serviceAccount": {"path": "/iam/v1/serviceAccounts", "key": "serviceAccounts",
-                       "idmeta": "serviceAccountId", "kind": "ServiceAccount", "prefix": "sva",
+                       "kind": "ServiceAccount",
                        "rule_res": "serviceAccount",
                        "stem": "stsa", "sep": "-", "extra": None,
                        "grant_verbs": ["get", "list"]},
     "group": {"path": "/iam/v1/groups", "key": "groups",
-              "idmeta": "groupId", "kind": "Group", "prefix": "grp",
+              "kind": "Group",
               "rule_res": "group", "stem": "stgr", "sep": "-", "extra": None,
               "grant_verbs": ["get", "list"]},
     # Role.Create requires >=1 rule; a benign rule on the OBJECT role does not affect
     # whether the SELECTOR by-label rule materializes it (selection is by the object's
     # labels, not by its own rules).
     "role": {"path": "/iam/v1/roles", "key": "roles",
-             "idmeta": "roleId", "kind": "Role", "prefix": "rol",
+             "kind": "Role",
              "rule_res": "role", "stem": "strl", "sep": "_",
              "extra": {"rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}]},
              "grant_verbs": ["list"]},
@@ -834,7 +839,7 @@ def mk_obj(spec, short, label_key, id_var, op_var):
         body["labels"] = {label_key: "{{runId}}"}
     return _create_label_fixture(
         id_var, op_var, body, "jwtAccountAdminA", create_name="create-" + short,
-        path=spec["path"], kind=spec["kind"], id_field=spec["idmeta"], prefix=spec["prefix"])
+        path=spec["path"], kind=spec["kind"])
 
 
 def grant_bylabel_generic(spec, role_var, acb_var, role_op, bind_op, verbs, role_name,
