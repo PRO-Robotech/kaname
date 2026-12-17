@@ -1,0 +1,73 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/system-roles-carry-canonical-ids.md
+  sha256: eb5a27f11f8a4249157725ffa18ae78aba06738f426f53a7299460028812c8e5
+  static_status: DRAFT
+  base_commit: 7940bf1eebac34271d79bf256718186cb7dfb90f
+  content_commit: none
+  content_note: Проверена рабочая редакция до включения в 1180. Отпечаток относится к байтам документа
+    поверх base_commit.
+  lines: 986
+  round: 4
+  predecessor_record: docs/specs/reviews/system-roles-carry-canonical-ids/ab4986a47477a426badfa2dcb0f223218dea4b77d83ab481819dd1ce36ff2130.yaml
+  task: PRO-Robotech/kaname#543
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/system-roles-carry-canonical-ids.md
+  revision: 4
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+scope: 'Условия приёмки в #1181. Доказательства реализации и допуск к слиянию рассматриваются отдельно.'
+review:
+  summary: 'Для #1181 приняты чистая установка, HTTP 403 в SRCI-04, GitHub-hosted runners с Docker и проверка
+    литералов в Kaname. Предшественник #543, срез сразу после #543 и цепочка с #76 различаются. Сохраняются
+    строгий критерий Д7, проверка при параллельной записи и требование привязать результаты к дереву поставки.'
+  independent_review_sha256: c34e600a66f59b2de324160f524e384341ec0d168e0e87c0eb8c1a1f2ad6e3c7
+  blocking_findings: 0
+  resolved: 'Уточнены предшественник SRCI-01б, контроль смены ID до #76 и подтверждение GitHub-hosted
+    runners по журналу задания.'
+authority:
+  authorized_actors:
+  - pointpu
+  policy_field: review_authority.acceptance-reviewer
+effective_approval:
+  issued: true
+  issued_at: '2026-12-17T00:40:40Z'
+event:
+  type: issue_comment
+  target: PRO-Robotech/kaname#543
+  status: performed
+  published: true
+  database_id: 7790735410
+  node_id: IC_kwDOUO26pM8AAAAB0F0wMg
+  url: https://github.com/PRO-Robotech/kaname/issues/543#issuecomment-7790735410
+  api_url: https://api.github.com/repos/PRO-Robotech/kaname/issues/comments/7790735410
+  actor: pointpu
+  role: acceptance-reviewer
+  author_association: MEMBER
+  created_at: '2026-12-17T00:40:40Z'
+  verdict: APPROVED
+  subject_sha256: eb5a27f11f8a4249157725ffa18ae78aba06738f426f53a7299460028812c8e5
+  subject_revision: 7940bf1eebac34271d79bf256718186cb7dfb90f
+  body: 'role: acceptance-reviewer
+
+    verdict: APPROVED
+
+    subject: docs/engineering/acceptance/system-roles-carry-canonical-ids.md
+
+    subject_revision: 7940bf1eebac34271d79bf256718186cb7dfb90f
+
+    subject_sha256: eb5a27f11f8a4249157725ffa18ae78aba06738f426f53a7299460028812c8e5
+
+
+    Решение относится только к тексту условий для #1181 с указанным SHA-256. Редакция проверена как изменение
+    поверх subject_revision до включения в ветку 1180.
+
+
+    Для #1181 приняты чистая установка, HTTP 403 в SRCI-04, GitHub-hosted runners с Docker и проверка
+    литералов в Kaname. Предшественник #543, срез сразу после #543 и цепочка с #76 различаются. Сохраняются
+    строгий критерий Д7, проверка при параллельной записи и требование привязать результаты к дереву поставки.
+
+
+    Приёмка реализации и разрешение на вливание проверяются отдельно.'
+  body_sha256: 6b7fc93b8c16d34549945e30948a5cec22d906a5c7c1fda4421f1481cff2f451

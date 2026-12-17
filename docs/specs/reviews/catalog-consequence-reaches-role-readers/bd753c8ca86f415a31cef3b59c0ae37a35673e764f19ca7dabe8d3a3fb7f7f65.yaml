@@ -1,0 +1,72 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/catalog-consequence-reaches-role-readers.md
+  sha256: bd753c8ca86f415a31cef3b59c0ae37a35673e764f19ca7dabe8d3a3fb7f7f65
+  static_status: DRAFT
+  base_commit: 7940bf1eebac34271d79bf256718186cb7dfb90f
+  content_commit: none
+  content_note: Проверена рабочая редакция до включения в 1180. Отпечаток относится к байтам документа
+    поверх base_commit.
+  lines: 2138
+  round: 3
+  predecessor_record: docs/specs/reviews/catalog-consequence-reaches-role-readers/ecbd1d40870bb2ee4941c8d9cbdd70f94e6a7ecdae617796c4b65aec2f6b87ff.yaml
+  task: PRO-Robotech/kaname#76
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/catalog-consequence-reaches-role-readers.md
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+scope: 'Условия приёмки в #1181. Доказательства реализации и допуск к слиянию рассматриваются отдельно.'
+review:
+  summary: 'Для #1181 девять недостающих пар §7.4 подтверждаются архивной сводкой и повторными проверками
+    итоговой ревизии Kaname. Для CCR-24 сохраняются обе исходные стороны. Внешняя отметка остаётся вне
+    #1181. Требования §7.2 и самостоятельного прогона с детектором гонок сохраняются. В исторических примерах
+    имена констант обозначают прежние значения.'
+  independent_review_sha256: 283696a8d2c4614377aa939f56aa0d4f862a25fe1c6134f4fcb1b8eea5e4ad96
+  blocking_findings: 0
+authority:
+  authorized_actors:
+  - pointpu
+  policy_field: review_authority.acceptance-reviewer
+effective_approval:
+  issued: true
+  issued_at: '2026-12-17T00:40:34Z'
+event:
+  type: issue_comment
+  target: PRO-Robotech/kaname#76
+  status: performed
+  published: true
+  database_id: 7790733473
+  node_id: IC_kwDOUO26pM8AAAAB0F0ooQ
+  url: https://github.com/PRO-Robotech/kaname/issues/76#issuecomment-7790733473
+  api_url: https://api.github.com/repos/PRO-Robotech/kaname/issues/comments/7790733473
+  actor: pointpu
+  role: acceptance-reviewer
+  author_association: MEMBER
+  created_at: '2026-12-17T00:40:34Z'
+  verdict: APPROVED
+  subject_sha256: bd753c8ca86f415a31cef3b59c0ae37a35673e764f19ca7dabe8d3a3fb7f7f65
+  subject_revision: 7940bf1eebac34271d79bf256718186cb7dfb90f
+  body: 'role: acceptance-reviewer
+
+    verdict: APPROVED
+
+    subject: docs/engineering/acceptance/catalog-consequence-reaches-role-readers.md
+
+    subject_revision: 7940bf1eebac34271d79bf256718186cb7dfb90f
+
+    subject_sha256: bd753c8ca86f415a31cef3b59c0ae37a35673e764f19ca7dabe8d3a3fb7f7f65
+
+
+    Решение относится только к тексту условий для #1181 с указанным SHA-256. Редакция проверена как изменение
+    поверх subject_revision до включения в ветку 1180.
+
+
+    Для #1181 девять недостающих пар §7.4 подтверждаются архивной сводкой и повторными проверками итоговой
+    ревизии Kaname. Для CCR-24 сохраняются обе исходные стороны. Внешняя отметка остаётся вне #1181. Требования
+    §7.2 и самостоятельного прогона с детектором гонок сохраняются. В исторических примерах имена констант
+    обозначают прежние значения.
+
+
+    Приёмка реализации и разрешение на вливание проверяются отдельно.'
+  body_sha256: 8d1834a0b9d0504f5b16f7f534b5316ebe8f7b145ef2c3468d29c935354c2d3c
