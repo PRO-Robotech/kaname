@@ -155,6 +155,10 @@ func TestLogin_F3_43_RewriteOnlyTheCheckedMaterial(t *testing.T) {
 // last because they may upgrade the stored material.
 func TestLogin_PWV03_RefusalPreservesEveryCostClass(t *testing.T) {
 	h := newSessionLane(t)
+	// With -race, bcrypt at the supported cost ceiling (14) can exceed
+	// the fixture's default 5 s. Only this test owns this client. F3-31
+	// measures timing independently, without race instrumentation.
+	h.c.Timeout = time.Minute
 	makeBcrypt := func(cost int) domain.LoginVerifier {
 		t.Helper()
 		value, err := bcrypt.GenerateFromPassword([]byte(integrationPassword), cost)
