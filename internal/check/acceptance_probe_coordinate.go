@@ -237,6 +237,24 @@ var AcceptanceProbeCoordinateExemptions = []DeadProbeCoordinate{
 		Issue: 543,
 		Note:  "исторический сценарий переноса живых выдач снят при переходе на чистую установку (kaname#543)",
 	},
+	// В kaname#1073 условие SRCI-08 заменено CA-01 и CA-02. Глобального
+	// исключения больше нет. Новая проба — TestSystemRoleIDs_SRCI08_GlobalRefusalAndAccountGrant.
+	// Удалить запись, когда следующая одобренная редакция уберёт старое имя.
+	{
+		Name:  "TestSystemRoleIDs_SRCI08_SuperuserExceptionFollowsTheNewID",
+		Docs:  []string{"docs/engineering/acceptance/system-roles-carry-canonical-ids.md"},
+		Issue: 1073,
+		Note:  "SRCI-08 заменён отказом на кластере и выдачей в аккаунте (kaname#1073)",
+	},
+	// SC-28 теперь различает якорь и явные имена. Эту границу проверяет
+	// TestSystemClass_SC28_ClusterGrantToAClassByAnAnchorRoleIsRefusedByTheTrunkRule.
+	// Удалить запись вместе с прежней координатой в следующей редакции SC-28.
+	{
+		Name:  "TestSystemClass_SC28_ClusterGrantToAClassIsUnreachableByCreate",
+		Docs:  []string{"docs/engineering/acceptance/anonymous-and-authenticated-are-subject-classes.md"},
+		Issue: 1073,
+		Note:  "SC-28 сохраняет отказ для якорной роли и проверяет выдачу роли с явными именами (kaname#1073)",
+	},
 }
 
 // ProbeCoordinatesIn разбирает документ и возвращает координаты — только их.

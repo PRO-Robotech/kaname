@@ -129,6 +129,15 @@ func TestRelationFact_NTF3_184_LateGrantNotNewerThanItsRemovalDoesNotRevive(t *t
 	t2 := t1.Add(time.Minute)
 	t3 := t2.Add(time.Minute)
 
+	t.Run("late removal preserves a newer fact", func(t *testing.T) {
+		const id = "vol-41-order"
+		journalGrant(t, ctx, pool, "fga.tuple.write", lateGrantSubject, id, t3)
+		journalGrant(t, ctx, pool, "fga.tuple.delete", lateGrantSubject, id, t2)
+		v, ok := grantFact(t, ctx, pool, lateGrantSubject, id)
+		require.True(t, ok)
+		require.True(t, v.Equal(t3))
+	})
+
 	var typ string
 	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT data_type FROM information_schema.columns

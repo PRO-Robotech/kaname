@@ -30,7 +30,11 @@ func TestRelationFactRemovalRestoresInstalledBodies(t *testing.T) {
            AND attname='class_grants_only_on_containers' AND NOT attisdropped),
           to_regclass('kaname.relation_fact_removal') IS NOT NULL,
           kaname._authority_full_contract_storage_v3(),
-          (SELECT encode(sha256(convert_to(jsonb_object_agg(oid::regprocedure::text,prosrc)::text,'UTF8')),'hex')
+          (SELECT encode(sha256(convert_to(jsonb_object_agg(
+             oid::regprocedure::text, jsonb_build_array(
+                prosrc, obj_description(oid, 'pg_proc'),
+                CASE WHEN oid='kaname.relation_fact_fold_row(text,jsonb,timestamptz)'::regprocedure
+                     THEN pg_get_functiondef(oid) END))::text,'UTF8')),'hex')
              FROM pg_proc WHERE pronamespace='kaname'::regnamespace)`).Scan(&column, &trace, &closed, &digest))
 		require.True(t, closed)
 		require.Equal(t, hasModule, column)

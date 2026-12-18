@@ -20,11 +20,13 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	coredb "github.com/PRO-Robotech/corelib/db"
 
@@ -386,4 +388,60 @@ func (p *mirrorProbe) columns(t *testing.T, ctx context.Context) []string {
 		cols = append(cols, c)
 	}
 	return cols
+}
+
+// A real registration without a version can follow a dated withdrawal.
+// An ordered journal replay cannot use that registration to bypass its fence.
+func TestRegisterResource_VersionlessAfterOrderedRemoval(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration (Postgres)")
+	}
+	ctx := context.Background()
+	uc, p := newRegisterUCWithMirror(t)
+	const id = "versionless-project"
+	const obj = "compute_instance:" + id
+	subject := "project:" + p.scene.Project
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	req := &iamv1.RegisterResourceRequest{
+		SubjectId: subject, Relation: "project", Object: obj, ParentProjectId: p.scene.Project,
+		SourceVersion: timestamppb.New(at),
+	}
+	check := func(want int) {
+		t.Helper()
+		var count int
+		require.NoError(t, p.pool.QueryRow(ctx, `SELECT count(*) FROM kaname.relation_fact
+			WHERE object_type='compute_instance' AND object_id=$1 AND relation='project' AND subject=$2`,
+			id, subject).Scan(&count))
+		require.Equal(t, want, count)
+	}
+	require.NoError(t, uc.Register(ctx, req))
+	check(1)
+	require.NoError(t, uc.Unregister(ctx, &iamv1.UnregisterResourceRequest{
+		SubjectId: subject, Relation: req.Relation, Object: obj, SourceVersion: timestamppb.New(at.Add(time.Minute)),
+	}))
+	check(0)
+	replay := func(v string) {
+		t.Helper()
+		_, err := p.pool.Exec(ctx, `INSERT INTO kaname.fga_outbox(event_type, payload)
+			VALUES ('fga.tuple.write',jsonb_build_object('user',$1::text,'object',$2::text,
+			        'relation','project','source_version',$3::text))`, subject, obj, v)
+		require.NoError(t, err)
+	}
+	replay("-infinity")
+	check(0)
+	replay(at.Format(time.RFC3339Nano))
+	check(0)
+	req.SourceVersion = nil
+	require.NoError(t, uc.Register(ctx, req))
+	require.Equal(t, 1, p.mirrorCount(t, ctx, "compute.instance", id))
+	check(1)
+	replay(at.Format(time.RFC3339Nano))
+	var versionless, fenced bool
+	require.NoError(t, p.pool.QueryRow(ctx, `SELECT f.source_version='-infinity'::timestamptz, r.source_version=$3
+		FROM kaname.relation_fact f JOIN kaname.relation_fact_removal r
+		 USING (object_type,object_id,relation,subject)
+		WHERE f.object_type='compute_instance' AND f.object_id=$1 AND f.relation='project' AND f.subject=$2`,
+		id, subject, at.Add(time.Minute)).Scan(&versionless, &fenced))
+	require.True(t, versionless)
+	require.True(t, fenced)
 }

@@ -34,7 +34,7 @@ WITH root AS (
 ), removal_version(installed) AS (
     SELECT CASE pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')
         WHEN 'd22d72ceba1dabe7edc7ff3c197c42ed92beacd87aed68add50aa99150a1d067' THEN false
-        WHEN 'ff97bf3189fb6a72479b62a34ed05c4c7f7fceec39e676b780d8a3b873899c3e' THEN true
+        WHEN '92b98a02a2fbbf1d9d51548ba6f4feca38d4f35d70af85025f8c2e16e5822004' THEN true
     END
     FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
     WHERE p.oid=pg_catalog.to_regprocedure('kaname.relation_fact_fold_row(text,jsonb,timestamptz)')
@@ -67,7 +67,7 @@ WITH root AS (
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
-                       WHEN true THEN '690b6462ab75e140070063f8efdae568009a2959f1cf1ca765d43484462417a2'
+                       WHEN true THEN '693bc46905f36667ebf4b66cdc186c1777a569807bd89e22d84360dee475b4eb'
                        WHEN false THEN '2232a9561ce0b50424b42f591d0b6674c1cbdbe730a14dde61ec4d77c3725acb' END
                    WHEN 2 THEN '3c51143426d3627eb6ecfa9122d88432dbf904fb557a8493b8b33cad0fa6a9de'
                    WHEN 1 THEN '7048e153f4a5df007c53886e5c4389ab679851be663b2d75fe4451465e4fbcce'
@@ -83,7 +83,7 @@ WITH root AS (
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
-                       WHEN true THEN 'acc7d2fc6132145ee48c80225308a938afadff5b7a283f18c048feee382627f2'
+                       WHEN true THEN '7f3e5ee13e208629423fd6ed498914b390dca12fb63e0963d4ce71257642e819'
                        WHEN false THEN '0bfd74c64703dbd515d153e7a57f54c6c42206e016ff4ee8283589177502475c' END
                    WHEN 2 THEN 'dd20c67e13aa76f3dfadc4b1259104c12d871dfda385a9d443d0da33fcffe029'
                    WHEN 1 THEN '0dbb5a83230a1192206cda3662c8b6cbeb242237b7715262e96542fa0db562e9'
