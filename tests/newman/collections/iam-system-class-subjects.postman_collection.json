@@ -11663,7 +11663,7 @@
       ]
     },
     {
-      "name": "SC28-CLUSTER-CLASS-GRANT-UNREACHABLE — SC-28: выдача классу на кластере глаголом создания недостижима — отказ в праве, отказ правила ствола, близнец с человеком, контроль живости пути",
+      "name": "SC28-CLUSTER-CLASS-GRANT-UNREACHABLE — SC-28: выдача классу на кластере ролью без ограничения по объектам отклоняется — отказ в праве, отказ правила ствола, близнец с человеком, контроль живости пути",
       "description": "class:AUTHZ | class:NEG | class:STATE | priority:P0",
       "item": [
         {
@@ -11988,7 +11988,7 @@
           ]
         },
         {
-          "name": "SC28-CLUSTER-CLASS-GRANT-UNREACHABLE :: sc28-path-alive",
+          "name": "SC28-CLUSTER-CLASS-GRANT-UNREACHABLE :: sc28-admin-global-refused",
           "request": {
             "method": "POST",
             "header": [
@@ -12011,6 +12011,119 @@
             "body": {
               "mode": "raw",
               "raw": "{\"subjects\": [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{userNOBId}}\"}], \"roleId\": \"rol21232f297a57a5a74\", \"scopeType\": \"iam.cluster\", \"scopeId\": \"cluster_root\", \"target\": {\"allInScope\": {}}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtBootstrap'",
+                  "const __t = pm.environment.get('jwtBootstrap') || pm.variables.get('jwtBootstrap') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtBootstrap is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtBootstrap is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы: предмет — выдача классу и вопрос о доступе службы, а не край платформы', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// poll-for-propagation counter reset on first entry (request-name-scoped);",
+                  "// re-invocations via setNextRequest skip the reset.",
+                  "if (pm.environment.get('_poll200_started_sc28_admin_global_refused') !== pm.info.requestName) {",
+                  "  pm.environment.set('_poll200_sc28_admin_global_refused', '0');",
+                  "  pm.environment.set('_poll200_started_sc28_admin_global_refused', pm.info.requestName);",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const _p200c = parseInt(pm.environment.get('_poll200_sc28_admin_global_refused') || '0', 10);",
+                  "const _p200retryCode = [409].includes(pm.response.code) && ((() => { try { const j = pm.response.json(); return j.code === 10 && j.id === undefined && j.done === undefined && j.response === undefined && j.message === 'conflicting concurrent change, retry the request'; } catch { return false; } })());",
+                  "const _p200retryPred = false;",
+                  "if ((_p200retryCode || _p200retryPred) && _p200c < 2) {",
+                  "  // the response confirms the request is safe to repeat.",
+                  "  pm.environment.set('_poll200_sc28_admin_global_refused', String(_p200c + 1));",
+                  "  const _p200d = Date.now(); while (Date.now() - _p200d < 500) { /* inter-poll delay ~500ms (Koren #1) */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_poll200_sc28_admin_global_refused');",
+                  "pm.environment.unset('_poll200_started_sc28_admin_global_refused');",
+                  "pm.test('status 400', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(400));",
+                  "const j = pm.response.json();",
+                  "pm.test('code 3', () => pm.expect(j.code, JSON.stringify(j)).to.eql(3));",
+                  "pm.test('Operation не создана', () => pm.expect(j.done, JSON.stringify(j)).to.not.exist);",
+                  "pm.test('текст отказа дословно', () => pm.expect(j.message).to.eql('Cannot grant a cluster administrator role through an access binding at GLOBAL scope'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "SC28-CLUSTER-CLASS-GRANT-UNREACHABLE :: sc28-path-alive",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"subjects\": [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{userNOBId}}\"}], \"roleId\": \"rol21232f297a57a5a74\", \"scopeType\": \"iam.account\", \"scopeId\": \"{{accountAId}}\", \"target\": {\"allInScope\": {}}}",
               "options": {
                 "raw": {
                   "language": "json"

@@ -998,7 +998,7 @@ func (w *roleWriter) Delete(ctx context.Context, id domain.RoleID) error {
 // какой слой ответил. Поэтому проверка, заведённая здесь снова и отвечающая
 // иначе, покраснеет.
 //
-// Для досева (#922) Repository.Writer уже держит GLOBAL до конца
+// Для досева (kaname#922) Repository.Writer уже держит GLOBAL до конца
 // транзакции. За ресурсами каталога применитель в это время не проходит.
 // Защищённая запись роли заранее берёт ключи в lockProjection.
 func (w *roleWriter) ReplaceRoleVerbs(ctx context.Context, roleID domain.RoleID, pairs []domain.RoleVerb) error {
@@ -1099,7 +1099,7 @@ func (w *roleWriter) LockOwnerModule(ctx context.Context, module string) error {
 // IMMEDIATE`, миграция 20260901113757): при отложенной оператор уже завершился успехом,
 // и подсказывать некому.
 //
-// Для досева (#922) Repository.Writer уже держит GLOBAL до конца
+// Для досева (kaname#922) Repository.Writer уже держит GLOBAL до конца
 // транзакции. За ресурсами каталога применитель в это время не проходит.
 // Защищённая запись роли заранее берёт ключи в lockProjection.
 func (w *roleWriter) ReplaceRuleRefs(ctx context.Context, roleID domain.RoleID, refs []domain.RoleRuleRef) error {

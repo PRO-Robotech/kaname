@@ -336,10 +336,12 @@ func bindingCreateAdmissionRoute(body []ast.Stmt) bool {
 
 	tail := body[slices.Index(body, ast.Stmt(gen1))+1:]
 	want := bindingCreateExpr("operations.Run(ctx, u.opsRepo, op.ID, worker)").(*ast.CallExpr)
+	if !bindingCreateValidatedRole(tail) {
+		return false
+	}
 	operation := bindingCreateOrdered(`
-		if err := u.validateStructuralGates(ctx, b); err != nil { return nil, err }
-		if err := u.opsRepo.Create(ctx, op); err != nil { return nil, err }
-	`)
+  if err := u.opsRepo.Create(ctx, op); err != nil { return nil, err }
+ `)
 	for i, stmt := range tail {
 		expr, ok := stmt.(*ast.ExprStmt)
 		if !ok {
@@ -359,6 +361,17 @@ func bindingCreateAdmissionRoute(body []ast.Stmt) bool {
 		}
 	}
 	return false
+}
+
+// These checks must be consecutive after admission. The global selector
+// is judged on the role actually read by the structural gate.
+func bindingCreateValidatedRole(body []ast.Stmt) bool {
+	return bindingCreatePrefix(body, `
+  role, err := u.validateStructuralGates(ctx,b)
+  if err != nil {return nil,err}
+  if err := u.validateSystemClassGates(ctx,b); err != nil {return nil,err}
+  if err := validateGlobalAllSelector(b,role); err != nil {return nil,err}
+ `)
 }
 
 func bindingCreateFullAdmission(body []ast.Stmt) bool {

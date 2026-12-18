@@ -33,7 +33,7 @@ const (
 	// ClusterAdminRoleID — deterministic id of the system cluster-admin role
 	// (`admin`, name 'admin'), seeded by migration 0001 as
 	// `'rol' || substr(md5('admin'),1,17)` and re-seeded with its `*.*.*` rules by
-	// migration 0031. A cluster-wide grant requires GrantAdmin (#1073).
+	// migration 0031. A cluster-wide grant requires GrantAdmin (kaname#1073).
 	ClusterAdminRoleID = "rol21232f297a57a5a74"
 
 	// SystemAdminRoleID — id второй суперпользовательской системной роли

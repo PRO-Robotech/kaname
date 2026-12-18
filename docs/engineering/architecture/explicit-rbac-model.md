@@ -234,7 +234,7 @@ write-authz-якорь (кто вправе выдавать гранты на �
 `GLOBAL scope requires names or labels selector for non-cluster-admin roles`.
 На аккаунте или проекте действуют обычные ограничения области. Выдача
 там не назначает администратора кластера.
-[Условия проверки #1073](../acceptance/cluster-admin-requires-explicit-grant.md).
+[Условия проверки kaname#1073](../acceptance/cluster-admin-requires-explicit-grant.md).
 
 ## Check: плоский резолв
 

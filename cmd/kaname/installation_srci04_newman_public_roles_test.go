@@ -24,7 +24,7 @@ const (
 	srci04ReadsLabel          = "srci04-reads"
 	srci08ControlsLabel       = "srci08-controls"
 	srci08ControlsCaseID      = "IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID"
-	srci04FollowupSHA256      = "059621018867ed4494e38d17927c74126cf90b2083e15953f885f46b839909e1"
+	srci04FollowupSHA256      = "27de28b0a1506afa72364ef6c32bfb45501f73f29459aa8b4645dca06f94de94"
 
 	// SHA-256 of the historical admin ID, NUL, and historical viewer ID.
 	// The production migration snapshot parser supplies both IDs on the host.
@@ -189,9 +189,8 @@ func runSRCI04NewmanPublicRoleCases(t *testing.T, f *installationNativeWorld, va
 				receipt.Counts.Assertions == 8, "SRCI-04 historical reads evidence incomplete")
 			t.Log("SRCI04_PUBLIC_PROGRESS reads-receipt")
 		case srci08ControlsLabel:
-			requests := receipt.Counts.Requests
-			require.True(t, receipt.Counts.DeclaredRequests == 7 && requests >= 7 && requests <= 107 &&
-				receipt.Counts.Assertions == 18+requests-7, "SRCI-08 public controls evidence incomplete")
+			require.True(t, receipt.Counts.DeclaredRequests == 3 && receipt.Counts.Requests == 3 &&
+				receipt.Counts.Assertions == 13, "SRCI-08 public controls evidence incomplete")
 			t.Log("SRCI04_PUBLIC_PROGRESS controls-receipt")
 		}
 	}

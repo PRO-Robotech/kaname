@@ -3,7 +3,7 @@
 
 package pg_test
 
-// #922. Exercise opposite catalog orders in the two projection writers.
+// kaname#922. Exercise opposite catalog orders in the two projection writers.
 // The current compatibility path serializes at GLOBAL, before the applier
 // can take any catalog row locks. A waiter count alone cannot show where:
 // identify the writer and its waiter on the same PostgreSQL key.
