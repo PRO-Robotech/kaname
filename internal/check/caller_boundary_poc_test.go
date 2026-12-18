@@ -19,11 +19,12 @@ import (
 
 func TestCallerBoundaryDeclarationControls(t *testing.T) {
 	const (
-		checkRPC       = iamv1.InternalIAMService_Check_FullMethodName
-		lookupRPC      = iamv1.InternalIAMService_LookupSubject_FullMethodName
-		lookupBody     = "return h.lookup.Execute(ctx, req)"
-		checkSignature = "func (h *Handler) Check(ctx context.Context, req *iamv1.CheckRequest) (*iamv1.CheckResponse, error) {"
-		checkRead      = "if module, recognized := h.readCallerModule(ctx); recognized {"
+		checkRPC        = iamv1.InternalIAMService_Check_FullMethodName
+		registrationRPC = iamv1.InternalIAMService_CheckRegistration_FullMethodName
+		lookupRPC       = iamv1.InternalIAMService_LookupSubject_FullMethodName
+		lookupBody      = "return h.lookup.Execute(ctx, req)"
+		checkSignature  = "func (h *Handler) Check(ctx context.Context, req *iamv1.CheckRequest) (*iamv1.CheckResponse, error) {"
+		checkRead       = "if module, recognized := h.readCallerModule(ctx); recognized {"
 	)
 
 	handler, load := callerBoundaryHandlerOverlay(t, callerBoundaryPkg)
@@ -56,12 +57,12 @@ func TestCallerBoundaryDeclarationControls(t *testing.T) {
 		routes := make(map[*types.Func]boundaryAuthorityRoute)
 		for _, rpc := range registered {
 			rpcByMethod[rpc.Method] = rpc.Wire
-			if rpc.Wire == checkRPC || rpc.Wire == lookupRPC {
+			if rpc.Wire == checkRPC || rpc.Wire == registrationRPC || rpc.Wire == lookupRPC {
 				require.Equal(t, "internal", rpc.Listener)
 				routes[rpc.Method] = boundaryAuthorityRoute{wire: rpc.Wire, calls: 1}
 			}
 		}
-		require.Len(t, routes, 2)
+		require.Len(t, routes, 3)
 		sp := p.byPath[callerBoundaryPkg]
 		handlerType := sp.types.Scope().Lookup("Handler")
 		obj, _, _ := types.LookupFieldOrMethod(types.NewPointer(handlerType.Type()), false, sp.types, callerBoundaryHelper)
@@ -76,7 +77,7 @@ func TestCallerBoundaryDeclarationControls(t *testing.T) {
 			require.Equal(t, callerBoundaryRoster, read.Producer)
 			approved = append(approved, read.RPC)
 		}
-		require.ElementsMatch(t, []string{checkRPC, lookupRPC}, approved)
+		require.ElementsMatch(t, []string{checkRPC, registrationRPC, lookupRPC}, approved)
 	})
 
 	t.Run("Check_rejects_raw_certificate_read", func(t *testing.T) {

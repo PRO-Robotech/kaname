@@ -108,6 +108,8 @@ type Handler struct {
 	registrar resourceRegistrar
 	regGate   relationWriteGate
 
+	registrationReader kaname.RegistrationSnapshotReader
+
 	// Только FULL runner. Незаполненный порт не допускает legacy-закрытия.
 	childParentClose kaname.ChildParentCloseTransactions
 
@@ -423,8 +425,8 @@ func (h *Handler) Check(ctx context.Context, req *iamv1.CheckRequest) (*iamv1.Ch
 	return resp, nil
 }
 
-// readCallerModule читает личность вызывающего на границе RPC Check,
-// которую проверяет internal/check.
+// readCallerModule читает личность вызывающего на границах RPC,
+// объявленных в internal/check.
 func (h *Handler) readCallerModule(ctx context.Context) (moduleidentity.Identity, bool) {
 	return h.modules.FromContext(ctx)
 }

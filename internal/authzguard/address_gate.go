@@ -112,9 +112,11 @@ var internalAddressGateTable = map[string]InternalAddressGateRow{
 	svcIAM + "ForceLogout":              {GateRefuses, "принудительный выход другого человека — действие распорядителя"},
 	svcOperations + "ListIamOperations": {GateRefuses, "операции службы — чтение распорядителя"},
 
-	// ── вне круга (14) ──
+	// ── вне круга (15) ──
 	svcIAM + "Check": {GateOutsideCircle,
 		"вопрос о праве субъекта, названного в запросе: ответ судит допуск под дверью решения — неподтверждённому «нет»"},
+	internalCheckRegistrationMethod: {GateOutsideCircle,
+		"чтение регистрации по прямому удостоверению модуля в разрешённой области"},
 	svcIAM + "LookupSubject": {GateOutsideCircle,
 		"поиск субъекта: ответ — идентичность, а не право; право найденного судит дверь решения"},
 	svcHumanSess + "Resolve": {GateOutsideCircle,

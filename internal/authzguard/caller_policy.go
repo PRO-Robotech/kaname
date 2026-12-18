@@ -429,6 +429,14 @@ func (p *CallerPolicy) allow(ctx context.Context, fullMethod string) error {
 	// Признание — объявленная пара перечня, тот же разбор, что у каждого
 	// другого пути признания вызывающего (kaname#984).
 	module, ok := p.modules.FromContext(ctx)
+	// A registration read depends on the direct module identity. The REST
+	// proxy does not carry that identity and dev mode cannot relax this RPC.
+	if fullMethod == internalCheckRegistrationMethod {
+		if _, listed := p.profiles[module.Profile][fullMethod]; !ok || !listed {
+			return status.Error(codes.PermissionDenied, "permission denied")
+		}
+		return nil
+	}
 	svc := module.Service
 	// Хоп собственного REST-фронта удовлетворяет ПОЛ и на этом останавливается.
 	// Короткое имя службы у него остаётся ПУСТЫМ намеренно: круг края ниже

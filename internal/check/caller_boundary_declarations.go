@@ -38,6 +38,7 @@ var callerBoundaryAuthorities = []struct {
 }{
 	{callerBoundaryPkg, []boundaryAuthorityRoute{
 		{iamv1.InternalIAMService_Check_FullMethodName, "Check", "internal", "сужение довода Check доменом вызывающего модуля", 1},
+		{iamv1.InternalIAMService_CheckRegistration_FullMethodName, "CheckRegistration", "internal", "чтение регистрации в области проверенного модульного писателя", 1},
 	}},
 	{callerBoundaryModule + "/internal/apps/kaname/api/authorize", []boundaryAuthorityRoute{
 		{iamv1.AuthorizeService_Check_FullMethodName, "Check", "", "различение анонимной проверки себя и допуск проверенного модуля к запросу вердикта", 2},

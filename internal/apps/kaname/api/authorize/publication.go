@@ -31,6 +31,7 @@ func PublicationUnary(store *authzsnapshot.Store) (grpc.UnaryServerInterceptor, 
 			iamv1.AuthorizeService_ListSubjects_FullMethodName,
 			iamv1.AuthorizeService_ExpandRelations_FullMethodName,
 			iamv1.InternalIAMService_Check_FullMethodName,
+			iamv1.InternalIAMService_CheckRegistration_FullMethodName,
 			iamv1.PermissionCatalogService_ListPermissionCatalog_FullMethodName,
 			iamv1.ResourceMetadataService_Get_FullMethodName:
 			confirmResult = true
