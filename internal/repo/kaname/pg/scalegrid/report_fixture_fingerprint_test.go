@@ -15,6 +15,10 @@ import (
 func reportFixtureTree(t *testing.T, standalone bool) string {
 	t.Helper()
 	root := buildPostureTree(t, standalone, postureVerdictSource)
+	destinationRoot := root
+	if !standalone {
+		destinationRoot = filepath.Join(root, filepath.FromSlash(moduleCoord))
+	}
 	actual := repoRootFromPackageDir(t)
 	for _, ref := range readReportFixtureClosure {
 		source, err := under(actual, ref.file)
@@ -25,10 +29,8 @@ func reportFixtureTree(t *testing.T, standalone bool) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dest, err := under(root, ref.file)
-		if err != nil {
-			t.Fatal(err)
-		}
+		// В фикстуре путь может ещё не существовать, например go.sum.
+		dest := filepath.Join(destinationRoot, filepath.FromSlash(ref.file))
 		if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -131,7 +133,7 @@ func TestReadReportFingerprintPreservesPostureAndProductBoundary(t *testing.T) {
 		t.Fatalf("семейный helper изменил старую границу продуктового отпечатка: %v", err)
 	}
 	// Неизвестная роль и новый продуктовый файл остаются различимыми.
-	if _, err := fileIdentity("services/iam/internal/unknown/family.go"); err == nil {
+	if _, err := fileIdentity("internal/unknown/family.go"); err == nil {
 		t.Fatal("неизвестная роль принята")
 	}
 	newFile, err := under(standalone, verdictDir+"/new_product_subject.go")

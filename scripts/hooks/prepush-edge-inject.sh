@@ -97,7 +97,7 @@ out="$(cd "$work/L/svc" && bash scripts/hooks/prepush-edge.sh --locate)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$out" = "$(cd "$work/L/kacho" && pwd -P)" ] && ok "L1: соседний клон найден" || bad "L1: rc=$rc, «$out»"
 git -C "$work/L/kacho" remote set-url origin git@github.com:PRO-Robotech/kaname.git
 out="$(cd "$work/L/svc" && bash scripts/hooks/prepush-edge.sh --locate)"; rc=$?
-[ "$rc" -eq 4 ] && printf '%s' "$out" | grep -q 'осмотрено' && ok "L2: чужой репозиторий не засчитан, код 4 с перечнем" || bad "L2: rc=$rc, «$out»"
+[ "$rc" -eq 4 ] && grep -q 'осмотрено' <<< "$out" && ok "L2: чужой репозиторий не засчитан, код 4 с перечнем" || bad "L2: rc=$rc, «$out»"
 out="$(cd "$work/L/svc" && KACHO_MONOREPO=/nonexistent/probe bash scripts/hooks/prepush-edge.sh --locate)"; rc=$?
 [ "$rc" -eq 0 ] && [ "$out" = /nonexistent/probe ] && ok "L3: названный KACHO_MONOREPO возвращён как есть" || bad "L3: rc=$rc, «$out»"
 
@@ -139,8 +139,8 @@ control_rev="$(git -C "$seed" rev-parse HEAD)"
 # ── ОСЬ C ───────────────────────────────────────────────────────────────────
 echo "ось C — совпадение молчит"
 out="$(bash "$EDGE" "$clone" 2>&1)"; rc=$?
-printf '%s' "$out" | grep -q '→ каталог прав: копии сходятся' && ok "C: каталог прав — копии сходятся" || bad "C: строки «копии сходятся» нет (rc=$rc): $(printf '%s' "$out" | grep '→' | tr '\n' ' ')"
-printf '%s' "$out" | grep -q "kacho: .* @ ${control_rev:0:12}" && ok "C: ревизия ствола названа" || bad "C: ревизия ${control_rev:0:12} не названа"
+grep -q '→ каталог прав: копии сходятся' <<< "$out" && ok "C: каталог прав — копии сходятся" || bad "C: строки «копии сходятся» нет (rc=$rc): $(printf '%s' "$out" | grep '→' | tr '\n' ' ')"
+grep -q "kacho: .* @ ${control_rev:0:12}" <<< "$out" && ok "C: ревизия ствола названа" || bad "C: ревизия ${control_rev:0:12} не названа"
 
 # ── ОСЬ I ───────────────────────────────────────────────────────────────────
 echo "ось I — расхождение краснеет через fetch"
@@ -164,9 +164,9 @@ git -C "$seed" push -q "$upstream" HEAD:refs/heads/main
 inj_rev="$(git -C "$seed" rev-parse HEAD)"
 out="$(bash "$EDGE" "$clone" 2>&1)"; rc=$?
 [ "$rc" -eq 1 ] && ok "I: сверка красная, код 1" || bad "I: код $rc, ожидался 1"
-printf '%s' "$out" | grep -q '→ каталог прав: КРАСНОЕ' && ok "I: красной названа сверка каталога" || bad "I: красное не от каталога: $(printf '%s' "$out" | grep '→' | tr '\n' ' ')"
-printf '%s' "$out" | grep -q 'ProbeService/Inject' && ok "I: находка называет внесённый метод" || bad "I: внесённый метод в находке не назван"
-printf '%s' "$out" | grep -q "kacho: .* @ ${inj_rev:0:12}" && ok "I: судится освежённая fetch ревизия" || bad "I: ревизия ${inj_rev:0:12} не названа — fetch не освежил ствол"
+grep -q '→ каталог прав: КРАСНОЕ' <<< "$out" && ok "I: красной названа сверка каталога" || bad "I: красное не от каталога: $(printf '%s' "$out" | grep '→' | tr '\n' ' ')"
+grep -q 'ProbeService/Inject' <<< "$out" && ok "I: находка называет внесённый метод" || bad "I: внесённый метод в находке не назван"
+grep -q "kacho: .* @ ${inj_rev:0:12}" <<< "$out" && ok "I: судится освежённая fetch ревизия" || bad "I: ревизия ${inj_rev:0:12} не названа — fetch не освежил ствол"
 
 # ── ОСЬ F ───────────────────────────────────────────────────────────────────
 echo "ось F — fetch не удался"
@@ -175,7 +175,7 @@ git config --global --unset url."$upstream".insteadOf
 git config --global url."$work/nowhere.git".insteadOf git@github.com:PRO-Robotech/kacho.git
 : > "$work/axis"
 out="$(PREPUSH_EDGE_FETCH_TIMEOUT=10 bash "$EDGE" --axis-file "$work/axis" "$clone" 2>&1)"; rc=$?
-printf '%s' "$out" | grep -q '→ каталог прав: копии сходятся' && ok "F: судится прежняя ревизия, каталог сходится" || bad "F: каталог не сошёлся на прежней ревизии (rc=$rc)"
+grep -q '→ каталог прав: копии сходятся' <<< "$out" && ok "F: судится прежняя ревизия, каталог сходится" || bad "F: каталог не сошёлся на прежней ревизии (rc=$rc)"
 grep -q 'свежесть ствола платформы' "$work/axis" && ok "F: несвежесть записана в файл оси" || bad "F: файл оси пуст"
 git config --global --unset url."$work/nowhere.git".insteadOf
 
@@ -201,11 +201,11 @@ hook_run() {
 }
 out="$(hook_run)"; rc=$?
 [ "$rc" -eq 0 ] && ok "H1: без клона исход прежний (0)" || bad "H1: код $rc, ожидался 0: $(printf '%s' "$out" | grep -E "условие не создано|УСЛОВИЕ|без условия" | tr '\n' ' ')"
-printf '%s' "$out" | grep -q '^сверка с краем      : НЕ ВЫПОЛНИЛОСЬ' && ok "H1: строка в переписи" || bad "H1: строки переписи нет"
-printf '%s' "$out" | grep -q '^  сверка с краем: НЕ ВЫПОЛНИЛОСЬ' && ok "H1: строка в перечне непроверенного" || bad "H1: строки перечня нет"
+grep -q '^сверка с краем      : НЕ ВЫПОЛНИЛОСЬ' <<< "$out" && ok "H1: строка в переписи" || bad "H1: строки переписи нет"
+grep -q '^  сверка с краем: НЕ ВЫПОЛНИЛОСЬ' <<< "$out" && ok "H1: строка в перечне непроверенного" || bad "H1: строки перечня нет"
 out="$(hook_run KACHO_MONOREPO="$work/not-a-clone")"; rc=$?
 [ "$rc" -eq 2 ] && ok "H2: негодный KACHO_MONOREPO — код 2, не тишина" || bad "H2: код $rc, ожидался 2"
-printf '%s' "$out" | grep -q 'без условия *: .*сверка с краем' && ok "H2: группа названа «без условия»" || bad "H2: группа не названа"
+grep -q 'без условия *: .*сверка с краем' <<< "$out" && ok "H2: группа названа «без условия»" || bad "H2: группа не названа"
 
 echo
 summary

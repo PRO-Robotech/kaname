@@ -69,7 +69,10 @@ func TestPositiveApplyWorkerProjectionNeverFallsBack(t *testing.T) {
 func TestPositiveApplyDirectWorkerRefusesLegacyBeforeBody(t *testing.T) {
 	for _, create := range []bool{true, false} {
 		called := false
-		_, err := (rolePolicySelection{}).runPrepared(context.Background(), nil, domain.Role{Rules: positiveRouteRules()}, create, true, nil, "", nil, func(context.Context, Writer) (domain.Role, error) { called = true; return domain.Role{}, nil })
+		_, err := (rolePolicySelection{}).runPrepared(context.Background(), nil, nil, domain.Role{Rules: positiveRouteRules()}, create, true, nil, "", nil, func(context.Context, Writer, catalog.Source) (domain.Role, error) {
+			called = true
+			return domain.Role{}, nil
+		})
 		require.ErrorIs(t, err, iamerr.ErrUnavailable)
 		require.False(t, called)
 	}
@@ -108,8 +111,8 @@ func TestProtectedSelectorTransportAndPreparedWriterGuards(t *testing.T) {
 		_, err = projectWriterRoleRules(context.Background(), nil, value, nil)
 		require.ErrorIs(t, err, iamerr.ErrUnavailable)
 		for _, create := range []bool{true, false} {
-			_, err = (rolePolicySelection{}).runPrepared(context.Background(), nil, value, create, true, nil, "", nil,
-				func(context.Context, Writer) (domain.Role, error) {
+			_, err = (rolePolicySelection{}).runPrepared(context.Background(), nil, nil, value, create, true, nil, "", nil,
+				func(context.Context, Writer, catalog.Source) (domain.Role, error) {
 					t.Fatal("защищённый селектор дошёл до обычной записи роли")
 					return domain.Role{}, nil
 				})
@@ -122,7 +125,7 @@ func TestSelectorMoveRequiresPreparedAuthorityBeforeBody(t *testing.T) {
 	mask := []string{"rules"}
 	moves := []domain.AccessLabelSelectorMove{{RuleIndex: 0}}
 	called := false
-	body := func(context.Context, Writer) (domain.Role, error) {
+	body := func(context.Context, Writer, catalog.Source) (domain.Role, error) {
 		called = true
 		return domain.Role{}, nil
 	}
@@ -131,7 +134,7 @@ func TestSelectorMoveRequiresPreparedAuthorityBeforeBody(t *testing.T) {
 		{},
 		{configured: true, factory: &positiveRouteFactory{}},
 	} {
-		_, err := selection.runPrepared(context.Background(), nil, domain.Role{}, false, true, &mask, "1", moves, body)
+		_, err := selection.runPrepared(context.Background(), nil, nil, domain.Role{}, false, true, &mask, "1", moves, body)
 		require.Equal(t, codes.Unavailable, status.Code(err))
 		require.False(t, called)
 	}

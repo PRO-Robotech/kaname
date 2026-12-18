@@ -225,25 +225,43 @@ EOF
 # ─── База: TLS обязателен, иначе страж посадки откажет ───────────────────────
 start_pg() {
   need_tool docker
+  local pg_args=(-c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key)
+  local pg_publish="$PG_PORT:5432" key_args=(--rm) run_args=() ready_args=()
+  if [ "$#" -ne 0 ]; then
+    # Источник бюджета — отдельный экземпляр #113 со штатными 97 слотами.
+    pg_args+=(-c max_connections=100 -c superuser_reserved_connections=3 -c reserved_connections=0)
+    pg_publish=127.0.0.1::5432
+    key_args=(--name "$PG_NAME-key" --network "$1" --cidfile "$RUNDIR/pg-key.cid")
+    run_args=(--network "$1" --cidfile "$RUNDIR/postgres.cid")
+    # Временный сервер инициализации принимает только Unix-сокет.
+    ready_args=(-h 127.0.0.1)
+  elif [ "$SIGNED_AUTHORITY" = 1 ]; then
+    # Для двух реплик с пулами 8 + 4, 64 подписками и двумя LISTEN
+    # нужно 156 обычных слотов. PostgreSQL резервирует ещё три.
+    pg_args+=(-c max_connections=160)
+  fi
   # `-v`: снять и анонимный том образа (`VOLUME` базы), иначе он остаётся
   # сиротой на каждый подъём (kaname#710).
-  docker rm -fv "$PG_NAME" >/dev/null 2>&1
+  if [ "$#" -eq 0 ]; then
+    docker rm -fv "$PG_NAME" >/dev/null 2>&1
+  fi
   # Смена владельца ключа — одноразовым контейнером: см. врезку в шапке.
-  docker run --rm -v "$PKI:/k" "$PG_IMAGE" \
+  docker run "${key_args[@]}" -v "$PKI:/k" "$PG_IMAGE" \
     sh -c 'chown 70:70 /k/pg.key /k/pg.crt && chmod 600 /k/pg.key && chmod 644 /k/pg.crt' \
     >/dev/null 2>&1 || { unmet "владельца ключа базы сменить не удалось (образ $PG_IMAGE не скачался?)"; exit "$RC_UNMET"; }
-  docker run -d --name "$PG_NAME" \
+  docker run -d --name "$PG_NAME" ${run_args[@]+"${run_args[@]}"} \
     -e POSTGRES_PASSWORD=stand -e POSTGRES_USER=kaname -e POSTGRES_DB=kaname \
-    -p "$PG_PORT:5432" \
+    -p "$pg_publish" \
     -v "$PKI/pg.crt:/tls/server.crt:ro" -v "$PKI/pg.key:/tls/server.key:ro" \
-    "$PG_IMAGE" -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key \
+    "$PG_IMAGE" "${pg_args[@]}" \
     >/dev/null 2>&1 || { unmet "Postgres не запустился (порт $PG_PORT занят?)"; exit "$RC_UNMET"; }
-  local i
+  local i deadline=$((SECONDS + 60))
   for i in $(seq 1 60); do
-    if docker exec "$PG_NAME" pg_isready -U kaname >/dev/null 2>&1; then
+    if docker exec "$PG_NAME" pg_isready -U kaname ${ready_args[@]+"${ready_args[@]}"} >/dev/null 2>&1; then
       say "база поднята и принимает соединения (шифрование включено), попытка $i"
       return 0
     fi
+    if [ "$#" -ne 0 ] && [ "$SECONDS" -ge "$deadline" ]; then break; fi
     sleep 1
   done
   unmet "база не ответила pg_isready за 60 с"
@@ -690,16 +708,23 @@ SERVICE_NAME="${KANAME_STAND_SERVICE_NAME:-kaname-stand-svc}"
 SERVICE_IMAGE="${KANAME_STAND_SERVICE_IMAGE:-$PG_IMAGE}"
 SERVICE_MEMORY="${KANAME_STAND_SERVICE_MEMORY:-1280m}"
 
-start_service() {
-  local replacement="${1:-initial}"
-  mkdir -p "$RUNDIR"
-  local envs=() v
+service_container_args() {
+  local v
+  service_args=(--memory "$SERVICE_MEMORY" --memory-swap "$SERVICE_MEMORY"
+    --user "$(id -u):$(id -g)" -v "$BIN:$BIN:ro" -v "$PKI:$PKI:ro")
   # Посадка уезжает в контейнер ИМЕНАМИ, а не значениями: `-e ИМЯ` берёт
   # величину из окружения, и ключи с переводом строки доезжают целыми. Ручки
   # самого стенда (`KANAME_STAND_*`) службе не принадлежат и не передаются.
   for v in $(compgen -e); do
-    case "$v" in KANAME_STAND_*) ;; KANAME_*) envs+=(-e "$v") ;; esac
+    case "$v" in KANAME_STAND_*) ;; KANAME_*) service_args+=(-e "$v") ;; esac
   done
+  service_args+=(--entrypoint "" "$SERVICE_IMAGE" "$BIN/kaname")
+}
+
+start_service() {
+  local replacement="${1:-initial}" service_args=()
+  mkdir -p "$RUNDIR"
+  service_container_args
   if [ "$replacement" = replacement ]; then
     # Имя мог занять чужой контейнер после owned stop: docker run обязан
     # отказать на коллизии. Никакого rm по имени на этом пути нет.
@@ -709,9 +734,7 @@ start_service() {
     rm -f "$RUNDIR/kaname.cid"
   fi
   nohup docker run --rm --name "$SERVICE_NAME" --cidfile "$RUNDIR/kaname.cid" --network host \
-    --memory "$SERVICE_MEMORY" --memory-swap "$SERVICE_MEMORY" \
-    --user "$(id -u):$(id -g)" -v "$BIN:$BIN:ro" -v "$PKI:$PKI:ro" "${envs[@]}" \
-    --entrypoint "" "$SERVICE_IMAGE" "$BIN/kaname" > "$RUNDIR/kaname.log" 2>&1 &
+    "${service_args[@]}" > "$RUNDIR/kaname.log" 2>&1 &
   echo $! > "$RUNDIR/kaname.pid"
   local i alive
   for i in $(seq 1 "$SERVICE_TRIES"); do
@@ -732,6 +755,200 @@ start_service() {
   fail "служба жива, но за $SERVICE_TRIES с подняла не все слушатели"
   listeners_report >&2
   exit 1
+}
+
+connection_budget_cleanup() {
+  local rc=$? cidfile cid cleanup_rc=0
+  for cidfile in "$RUNDIR"/{1,2,postgres,pg-key}.cid; do
+    [ -s "$cidfile" ] || continue
+    if cid="$(cat "$cidfile")" && [[ "$cid" =~ ^[0-9a-f]{64}$ ]]; then
+      docker rm -fv "$cid" >/dev/null 2>&1 || cleanup_rc=1
+    else
+      cleanup_rc=1
+    fi
+  done
+  if [ -n "$network_id" ]; then
+    docker network rm "$network_id" >/dev/null 2>&1 || cleanup_rc=1
+  fi
+  rm -rf -- "$proof_dir" || cleanup_rc=1
+  if [ "$cleanup_rc" -ne 0 ]; then
+    fail "#113: снос ресурсов пробы не подтверждён"
+    [ "$rc" -ne 0 ] || rc=1
+  fi
+  if [ "$rc" -eq "$RC_UNMET" ]; then
+    unmet "#113: $phase"
+  fi
+  if [ "$rc" -eq 0 ]; then
+    printf 'KANAME_CONNECTION_BUDGET_PROOF %s\n' "$receipt"
+  fi
+  exit "$rc"
+}
+
+connection_budget_start() {
+  local replicas="$1" cidfile="$RUNDIR/$1.cid" service_args=()
+  export KANAME_REPOSITORY__POSTGRES__REPLICA_BUDGET="$replicas"
+  service_container_args
+  docker create --name "$namespace-$replicas" --cidfile "$cidfile" --network "$network_id" \
+    -p 127.0.0.1::9095 "${service_args[@]}" serve >/dev/null 2>&1 || return "$RC_UNMET"
+  docker start "$(cat "$cidfile")" >/dev/null 2>&1 || return "$RC_UNMET"
+}
+
+connection_budget_proof() {
+  local tool
+  for tool in curl docker git go jq openssl sha256sum timeout; do need_tool "$tool"; done
+
+  umask 077
+  local stand_bin="$BIN" namespace
+  network_id="" phase="частный каталог" receipt=""
+  proof_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kaname-113.XXXXXXXX")" || return "$RC_UNMET"
+  namespace="${proof_dir##*/}"
+  PKI="$proof_dir/pki" RUNDIR="$proof_dir/run" BIN="$proof_dir/bin"
+  trap connection_budget_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  docker() { timeout --kill-after=2s 20s docker "$@"; }
+  mkdir "$RUNDIR" "$BIN" || return "$RC_UNMET"
+
+  # Обе посадки используют одни файлы, смонтированные лишь на чтение.
+  phase="двоичные файлы предыдущего подъёма недоступны"
+  install -m 0555 "$stand_bin/kaname" "$stand_bin/kaname-migrator" "$BIN" \
+    > "$RUNDIR/install.log" 2>&1 || return "$RC_UNMET"
+  local module=github.com/PRO-Robotech/corelib sha tree version sum build_info binary_hash final_hash
+  sha="$(git -C "$ROOT" rev-parse HEAD)" && tree="$(git -C "$ROOT" rev-parse 'HEAD^{tree}')" || return 1
+  build_info="$(go version -m "$BIN/kaname")" || return 1
+  read -r version sum < <(awk -v module="$module" '$1 == "dep" && $2 == module {print $3, $4}' <<< "$build_info")
+  # Форматы псевдоверсий Go включают временную метку и ревизию VCS.
+  local pseudo_version='^v[0-9]+\.(0\.0-|[0-9]+\.[0-9]+-([^+]*\.)?0\.)[0-9]{14}-[A-Za-z0-9]+(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+  if [[ "$version" =~ $pseudo_version ]]; then
+    fail "#113: требуется опубликованная тегированная версия Corelib"
+    return 1
+  fi
+  if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+[-+.0-9A-Za-z]*$ && "$sum" =~ ^h1:[A-Za-z0-9+/]{43}=$ ]] ||
+    ! awk -v module="$module" -v value="vcs.revision=$sha" '$1 == "build" && $2 == value {sha=1}
+      $1 == "build" && $2 == "vcs.modified=false" {clean=1}
+      $1 == "build" && $2 == "CGO_ENABLED=0" {static=1}
+      $1 == "dep" {corelib=($2 == module)}
+      $1 == "=>" && corelib {replacement=1}
+      END {exit !(sha && clean && static && !replacement)}' <<< "$build_info" ||
+    ! git -C "$ROOT" show "$sha:go.mod" | awk -v module="$module" -v version="$version" \
+      '$1 == module && $2 == version {found=1} END {exit !found}' ||
+    ! git -C "$ROOT" show "$sha:go.sum" | grep -Fx "$module $version $sum" >/dev/null; then
+    fail "#113: двоичный файл, checkout и pin Corelib расходятся"
+    return 1
+  fi
+  binary_hash="$(sha256sum < "$BIN/kaname")" || return 1
+  binary_hash="${binary_hash%% *}"
+
+  # Собираем штатную посадку в чистом окружении, без отдельного писателя ролей.
+  local v
+  for v in $(compgen -e); do
+    case "$v" in KANAME_*|MIGRATOR_*|KACHO_MIGRATOR_*) unset "$v" ;; esac
+  done
+  SIGNED_AUTHORITY=0 REGISTRY_WORLD=0 HOSTNAME_FOR_TLS=localhost
+  BOOTSTRAP_CALLER_SAN=spiffe://kaname.local/ns/kaname/sa/kaname
+  WRAPKEY_FILE="$RUNDIR/wrapping.key" BOOTSTRAP_KEY_FILE="$RUNDIR/bootstrap-sa.key"
+  SECOND_FACTOR_KEY_FILE="$RUNDIR/second-factor.key"
+  PG_NAME="$namespace-pg" PG_IMAGE=postgres:16-alpine SERVICE_IMAGE=postgres:16-alpine
+  phase="PKI или конфигурация регистрации"
+  make_pki > "$RUNDIR/pki.log" 2>&1 && registration_config_empty || return "$RC_UNMET"
+  phase="отдельная сеть и база с TLS"
+  network_id="$(docker network create "$namespace" 2>"$RUNDIR/network.log")" || return "$RC_UNMET"
+  start_pg "$network_id" > "$RUNDIR/postgres.log" 2>&1
+
+  local pg_id binding settings
+  pg_id="$(cat "$RUNDIR/postgres.cid")" || return "$RC_UNMET"
+  binding="$(docker port "$pg_id" 5432/tcp 2>/dev/null)" || return "$RC_UNMET"
+  [[ "$binding" =~ ^127\.0\.0\.1:([0-9]+)$ ]] || return "$RC_UNMET"
+  PG_PORT="${BASH_REMATCH[1]}"
+  settings="$(docker exec -i -e PGSSLMODE=require -e PGPASSWORD=stand "$pg_id" \
+    psql -XAtw -h 127.0.0.1 -U kaname -d kaname 2>"$RUNDIR/settings.log" <<'SQL'
+SELECT max_conn, superuser_reserved, reserved, max_conn - superuser_reserved - reserved, ssl
+FROM (SELECT current_setting('max_connections')::int AS max_conn,
+             current_setting('superuser_reserved_connections')::int AS superuser_reserved,
+             current_setting('reserved_connections')::int AS reserved) AS limits,
+     pg_stat_ssl WHERE pid = pg_backend_pid();
+SQL
+  )" || return "$RC_UNMET"
+  phase="база не подтвердила 97 обычных слотов с TLS"
+  [ "$settings" = '100|3|0|97|t' ] || return "$RC_UNMET"
+  phase="штатная конфигурация службы"
+  stand_env > "$RUNDIR/environment.log" 2>&1 || return "$RC_UNMET"
+  phase="накат на отдельную базу"
+  local migration_rc=0
+  MIGRATOR_RUN=(timeout --kill-after=2s 75s)
+  ( migrate ) > "$RUNDIR/migrate.log" 2>&1 || migration_rc=$?
+  if [ "$migration_rc" -ne 0 ]; then
+    [ "$migration_rc" -eq "$RC_UNMET" ] || fail "#113: накатчик не завершил миграции"
+    return "$migration_rc"
+  fi
+
+  export KANAME_DB_HOST="$PG_NAME" KANAME_DB_PORT=5432
+  export KANAME_REPOSITORY__POSTGRES__MAX_CONNS=8
+  export KANAME_API_SERVER__SUBSCRIPTION__MAX_STREAMS=64
+  phase="запуск kaname serve с бюджетом 2"
+  connection_budget_start 2 || return "$?"
+  local cid rc
+  cid="$(cat "$RUNDIR/2.cid")" || return "$RC_UNMET"
+  if ! rc="$(docker wait "$cid" 2>"$RUNDIR/wait.log")" || [ "$rc" != 1 ]; then
+    fail "#113: kaname serve с бюджетом 2 должен завершиться кодом 1"
+    return 1
+  fi
+  docker logs "$cid" > "$RUNDIR/2.log" 2>&1 || return "$RC_UNMET"
+  if ! awk '
+    /KANAME_REPOSITORY__POSTGRES__MAX_CONNS/ &&
+    /KANAME_REPOSITORY__POSTGRES__REPLICA_BUDGET/ &&
+    /KANAME_API_SERVER__SUBSCRIPTION__MAX_STREAMS[[:space:]]*=[[:space:]]*64([^0-9]|$)/ &&
+    /(^|[^[:alnum:]_])пул[[:space:][:punct:]]+8([^0-9]|$)/ &&
+    /непуловые[[:space:][:punct:]]+66([^0-9]|$)/ &&
+    /(^|[^0-9])74([^0-9]|$)/ &&
+    /(^|[^0-9])148([^0-9]|$)/ &&
+    /база[[:space:]]+принимает[[:space:][:punct:]]+97([^0-9]|$)/ {found=1}
+    END {exit !found}
+  ' "$RUNDIR/2.log"; then
+    fail "#113: отказ не назвал настройки бюджета и расчёт 148/97"
+    return 1
+  fi
+
+  phase="запуск kaname serve с бюджетом 1"
+  connection_budget_start 1 || return "$?"
+  cid="$(cat "$RUNDIR/1.cid")" || return "$RC_UNMET"
+  binding="$(docker port "$cid" 9095/tcp 2>/dev/null)" || return "$RC_UNMET"
+  [[ "$binding" =~ ^127\.0\.0\.1:([0-9]+)$ ]] || return "$RC_UNMET"
+  local url="https://localhost:${BASH_REMATCH[1]}/readyz" http="" ready=0 i
+  local curl_args=(--disable --noproxy '*' --silent --max-time 2 --cacert "$PKI/ca.crt" --write-out '%{http_code}')
+  for i in $(seq 1 30); do
+    if http="$(curl "${curl_args[@]}" --cert "$PKI/srv.crt" --key "$PKI/srv.key" \
+      --output "$RUNDIR/readyz.json" "$url")" && [ "$http" = 200 ] &&
+      jq -e '.status == "ready"' "$RUNDIR/readyz.json" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    [ "$(docker inspect --format '{{.State.Running}}' "$cid" 2>/dev/null)" = true ] || break
+    sleep 1
+  done
+  if [ "$ready" -ne 1 ]; then
+    fail "#113: kaname serve с бюджетом 1 не вернул HTTP 200 и status=ready через mTLS"
+    return 1
+  fi
+  rc=0
+  http="$(curl "${curl_args[@]}" --output /dev/null "$url")" || rc=$?
+  if [[ "$http" != 000 || ( "$rc" -ne 35 && "$rc" -ne 56 ) ]]; then
+    fail "#113: /readyz не подтвердил требование клиентского TLS-сертификата"
+    return 1
+  fi
+  final_hash="$(sha256sum < "$BIN/kaname")" || return 1
+  [ "$binary_hash" = "${final_hash%% *}" ] || { fail "#113: двоичный файл изменился"; return 1; }
+
+  receipt="$(jq -cn --arg sha "$sha" --arg tree "$tree" --arg binary "$binary_hash" \
+    --arg corelib "$version" --arg sum "$sum" '{
+      checkout_sha: $sha, checkout_tree: $tree, binary_sha256: $binary,
+      corelib_version: $corelib, corelib_sum: $sum,
+      postgres: {max_connections: 100, superuser_reserved_connections: 3, reserved_connections: 0, usable: 97, tls: true},
+      migration_exit: 0, pool_max_conns: 8, max_streams: 64,
+      budget_2: {exit: 1, required: 148, available: 97, diagnostic_verified: true},
+      budget_1: {required: 74, http: 200, status: "ready", mutual_tls: true},
+      cleanup: true
+    }')" || return 1
 }
 
 # Порты собственных слушателей службы. Перечень — ручка, потому что самопроверка
@@ -3633,6 +3850,9 @@ with os.fdopen(fd, "w") as output:
     output.write("\n")
 PY_NATIVE_ENV
     exit $? ;;
+  connection-budget-proof)
+    [ "$#" -eq 1 ] || { refuse "connection-budget-proof не принимает доводов"; exit 64; }
+    connection_budget_proof; exit $? ;;
   env)
     # Печать посадки для соседнего шага: он читает её `eval`-ом, а не повторяет.
     registration_config_empty || exit $?
@@ -3655,7 +3875,7 @@ PY_NATIVE_ENV
   failclosed-prepare) failclosed_prepare "${2:-}"; exit 0 ;;
   failclosed-judge) failclosed_judge "${2:-}"; exit $? ;;
   *)
-    printf 'использование: %s {up|env|prepare-native|down|runner|census|db-fold|db-unfold|failclosed-prepare|failclosed-judge|--self-test}\n' "$0" >&2
+    printf 'использование: %s {up|env|prepare-native|connection-budget-proof|down|runner|census|db-fold|db-unfold|failclosed-prepare|failclosed-judge|--self-test}\n' "$0" >&2
     exit 2
     ;;
 esac

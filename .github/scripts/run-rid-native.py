@@ -23,6 +23,63 @@ PACKAGE = "github.com/PRO-Robotech/kaname/cmd/kaname"
 # Имена прямых подтестов после замены пробелов на подчёркивания в testing.T.Run.
 CATALOG_PUBLICATION_SUITE = "catalog-publication-two-replicas"
 CATALOG_PUBLICATION_TEST = "TestCatalogPublicationTwoNativeReplicas"
+PUBLISHED_FULL_POSITIVE_SUITE = "iam-published-full-positive"
+PUBLISHED_FULL_POSITIVE_TEST = "TestPublishedFullPositiveNewman"
+PUBLISHED_FULL_POSITIVE_CHILD = "PublishedFULL"
+PUBLISHED_FULL_POSITIVE_IDENTITY = f"{PUBLISHED_FULL_POSITIVE_TEST}/{PUBLISHED_FULL_POSITIVE_CHILD}"
+PUBLISHED_FULL_POSITIVE_PHASE = "published-full-positive"
+PUBLISHED_FULL_POSITIVE_CASE = "IAM-PUBLISHED-FULL-POSITIVE"
+PUBLISHED_FULL_POSITIVE_COLLECTION = (
+    ROOT / "tests/newman/collections/owned/iam-published-full-positive.postman_collection.json"
+)
+PUBLISHED_FULL_POSITIVE_DIGEST = "5448c24fd688fe2366473b778fcb2520f43de09044568dabbaf5f1ac0cd68dfd"
+PUBLISHED_FULL_POSITIVE_LEAVES = (
+    ("register-child", 0, "POST", 200, 2, 0),
+    ("plan-publication", 1, "POST", 200, 2, 0),
+    ("apply-publication", 2, "POST", 200, 3, 0),
+)
+PUBLISHED_FULL_POSITIVE_ROUTES = (
+    "/iam/v1/childRegistrations:register",
+    "/iam/v1/catalog/modules/{module}:planPublication",
+    "/iam/v1/catalog/modules/{module}:applyPublication",
+)
+SRCI04_INITIALIZER_SUITE = "srci04-restored-initializer"
+SRCI04_INITIALIZER_TEST = "TestSRCI04NativeRestoredOperatorFixture"
+SRCI04_INITIALIZER_CHILD = "RestoredThroughFULL"
+SRCI04_INITIALIZER_IDENTITY = f"{SRCI04_INITIALIZER_TEST}/{SRCI04_INITIALIZER_CHILD}"
+SRCI04_PUBLIC_SUITE = "srci04-signed-public"
+SRCI04_PUBLIC_TEST = "TestSRCI04NativePublicRoleCases"
+SRCI04_PUBLIC_IDENTITY = f"{SRCI04_PUBLIC_TEST}/{SRCI04_INITIALIZER_CHILD}"
+SRCI04_PUBLIC_PROGRESS_PHASES = (
+    "base-given", "full-restored", "recipient-ready", "tools-verified",
+    "refusal-ack", "refusal-receipt", "reads-ack", "reads-receipt", "controls-ack", "controls-receipt",
+)
+SRCI04_REFUSAL_CASE = "IAM-ROL-GET-SRCI04-OLD-ID-REFUSED"
+SRCI08_CONTROLS_CASE = "IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID"
+SRCI04_PUBLIC_COLLECTIONS = {
+    "refusal": "6bdc1ec88fcfe92771b42d534685889c6fc05a32934785131db50b4388c42512",
+    "followup": "059621018867ed4494e38d17927c74126cf90b2083e15953f885f46b839909e1",
+}
+# Independent exact leaf census. Only captured Operation polls may repeat.
+# Leaf rows are name, source index, method, status, terminal assertions, pending cap.
+SRCI04_PUBLIC_PHASES = (
+    ("srci04-refusal", "refusal", SRCI04_REFUSAL_CASE, (
+        ("srci04-grant-old-admin", 0, "POST", 403, 5, 0),
+    )),
+    ("srci04-reads", "followup", SRCI04_REFUSAL_CASE, (
+        ("srci04-get-old-admin", 0, "GET", 404, 4, 0),
+        ("srci04-get-old-viewer", 1, "GET", 400, 4, 0),
+    )),
+    ("srci08-controls", "followup", SRCI08_CONTROLS_CASE, (
+        ("srci08-list", 2, "GET", 200, 5, 0),
+        ("srci08b-viewer-refused", 3, "POST", 400, 4, 0),
+        ("srci08-admin-granted", 4, "POST", 200, 1, 0),
+        ("assert-op-success", 5, "GET", 200, 2, 50),
+        ("srci08-get-binding", 6, "GET", 200, 3, 0),
+        ("srci08-cleanup", 7, "DELETE", 200, 1, 0),
+        ("assert-op-success #2", 8, "GET", 200, 2, 50),
+    )),
+)
 RID04_REFUSAL_CASE = "new_grant_and_apply_denied;_old_G_and_GD_ACTIVE_and_no_self-restoration"
 RID04_RECOVERY_CASE = "O_explicit_GrantAdmin_only_->_same_request_succeeds_with_same_delegationId"
 RID04_READ_ONLY_PHASES = {
@@ -64,6 +121,7 @@ RID05_PRIMARY_ROWS_RELATIONS = (
     "service_account_oauth_clients", "service_accounts", "subject_change_outbox", "users", "other",
 )
 RID05_PRIMARY_ROWS_SQLSTATES = ("40001", "40P01", "55P03", "57014")
+PRIMARY_ROWS_FAILURE_CLASSES = ("deadline", "canceled", "timeout", "database", "other", *RID05_PRIMARY_ROWS_SQLSTATES)
 RID05_RECOVERY_READ_ONLY_MARKER = "RID05_RECOVERY_READ_ONLY"
 RID05_RECOVERY_READ_ONLY_SOURCE = "cmd/kaname/installation_newman_deletion_test.go"
 RID05_RECOVERY_VERIFY_MARKER = "RID05_RECOVERY_VERIFY_DIFF"
@@ -84,6 +142,8 @@ RID05_RECOVERY_RELATIONS = frozenset({
     "relation_fact", "resource_mirror", "resource_reconcile_outbox", "role_verb", "roles",
 })
 RID11_PHASE_SOURCE = "cmd/kaname/installation_input_authn_native_test.go"
+RID11_MATERIALIZATION_FAILURE_MARKER = "RID11_MATERIALIZATION_FAILURE"
+RID11_MATERIALIZATION_FAILURE_SOURCE = "cmd/kaname/installation_newman_midrun_test.go"
 RID_BINDING_CONVERGENCE_MARKER = "RID_BINDING_CONVERGENCE"
 RID_BINDING_CONVERGENCE_SOURCE = "cmd/kaname/installation_newman_install_test.go"
 RID_STANDING_CREATOR_MARKER = "RID_STANDING_CREATOR"
@@ -96,9 +156,9 @@ RID_FIXTURE_FAILURES = {
         RID_STANDING_CREATOR_SOURCE, 'require.FailNow(t, "native standing creator provisioning failed")',
         "standingCreator", 1),
 }
+RID11_INPUT_AUTHN_MATRIX_CASE = "every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair"
 RID11_CREATOR_DELETION_LEAVES = frozenset(
-    "every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair"
-    f"/deleted-creator/{mode}/ACTIVE/negative" for mode in ("S1", "S2")
+    f"{RID11_INPUT_AUTHN_MATRIX_CASE}/deleted-creator/{mode}/ACTIVE/negative" for mode in ("S1", "S2")
 )
 RID11_CREATOR_PREPARATION_PHASES = (
     "identity-fixture-entered", "identity-world-prepared", "identity-before-mutation-checked",
@@ -106,12 +166,15 @@ RID11_CREATOR_PREPARATION_PHASES = (
     "identity-base-stopped",
 )
 CASES = {
+    PUBLISHED_FULL_POSITIVE_SUITE: (PUBLISHED_FULL_POSITIVE_TEST, frozenset({PUBLISHED_FULL_POSITIVE_CHILD}), 1),
+    SRCI04_INITIALIZER_SUITE: (SRCI04_INITIALIZER_TEST, frozenset({SRCI04_INITIALIZER_CHILD}), 0),
+    SRCI04_PUBLIC_SUITE: (SRCI04_PUBLIC_TEST, frozenset({SRCI04_INITIALIZER_CHILD}), 3),
     CATALOG_PUBLICATION_SUITE: (CATALOG_PUBLICATION_TEST, frozenset({
         "anonymous", "non-operator", "invalid-document", "revision-collision", "type-ownership-collision",
         "foreign-type-ownership-collision",
     }), 0),
     'registry-installation-rid11': ('TestRID_11_InputAuthnAuthorityBackend', frozenset({
-        'every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair',
+        RID11_INPUT_AUTHN_MATRIX_CASE,
         'exact_exit_stage_field_pair_completedPairs;_no_bootstrap_I_fallback_or_self-provision',
         'each_fact-only_legal_twin_succeeds_and_converges;_missing_S1_A_before_writes',
         'real_structured_stdout_stderr_and_absence_of_raw_or_JSON-escaped_credential_key_token_values',
@@ -574,6 +637,13 @@ def cleanup(evidence, env, before, root_test):
     need(before is not None)
     ownerships = sorted(evidence.glob("*/pg-ownership.json"))
     need(ownerships)
+    exact_identity = {
+        SRCI04_INITIALIZER_TEST: SRCI04_INITIALIZER_IDENTITY,
+        SRCI04_PUBLIC_TEST: SRCI04_PUBLIC_IDENTITY,
+        PUBLISHED_FULL_POSITIVE_TEST: PUBLISHED_FULL_POSITIVE_IDENTITY,
+    }.get(root_test)
+    if exact_identity is not None:
+        need(len(ownerships) == 1)
     containers, volumes, mounts_by_container = set(), set(), {}
     natural = True
 
@@ -610,6 +680,8 @@ def cleanup(evidence, env, before, root_test):
         need(set(identity) == {"testIdentity"} and isinstance(name, str) and
              (name.startswith(root_test + "/") or
               root_test == CATALOG_PUBLICATION_TEST and name == root_test))
+        if exact_identity is not None:
+            need(name == exact_identity)
         need(path.parent.name == "case-" + hashlib.sha256(name.encode()).hexdigest())
         owned = read_receipt(path)
         need(set(owned) == {"containerId", "mounts"})
@@ -680,6 +752,12 @@ ASSERTION_FILES = (
     "cmd/kaname/installation_newman_delegated_evidence_test.go",
     "cmd/kaname/installation_newman_delegated_observation_test.go",
     "cmd/kaname/installation_native_fixture_test.go",
+    "cmd/kaname/installation_srci04_native_fixture_test.go",
+    "cmd/kaname/installation_srci04_newman_public_roles_test.go",
+    "cmd/kaname/installation_srci04_operations_witness_test.go",
+    "cmd/kaname/installation_srci04_recipient_test.go",
+    "cmd/kaname/ceremony_world_integration_test.go",
+    "cmd/kaname/installation_native_protected_base_test.go",
     "cmd/kaname/installation_native_concurrency_test.go",
     "cmd/kaname/installation_repeat_draft_test.go",
     "cmd/kaname/installation_newman_repeat_test.go",
@@ -719,7 +797,7 @@ ASSERTION_FILES = (
     "cmd/kaname/installation_whole_delivery_snapshot_test.go",
     "cmd/kaname/installation_newman_whole_phase_test.go",
     "cmd/kaname/installation_midrun_runtime_test.go",
-    "cmd/kaname/installation_newman_midrun_test.go",
+    RID11_MATERIALIZATION_FAILURE_SOURCE,
     "cmd/kaname/installation_input_authn_native_test.go",
     "cmd/kaname/installation_input_authn_child_test.go",
     "cmd/kaname/installation_newman_input_authn_test.go",
@@ -938,6 +1016,7 @@ def bounded_rid_marker(output, marker, bounds):
         RID05_RECOVERY_FAILURE_PHASE_MARKER: RID05_RECOVERY_FAILURE_PHASE_SOURCE,
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
+        RID11_MATERIALIZATION_FAILURE_MARKER: RID11_MATERIALIZATION_FAILURE_SOURCE,
         RID12_NEWMAN_PHASE_MARKER: RID12_NEWMAN_SOURCE,
         "RID10_SNAPSHOT": RID10_SNAPSHOT_SOURCE,
         RID10_PHASE_MARKER: RID10_SNAPSHOT_SOURCE,
@@ -1006,11 +1085,21 @@ def bounded_rid_marker(output, marker, bounds):
     if marker == RID05_PRIMARY_ROWS_MARKER:
         failure = re.fullmatch(
             r"relation=(" + "|".join(RID05_PRIMARY_ROWS_RELATIONS) + r") "
-            r"class=(deadline|canceled|timeout|database|other|" + "|".join(RID05_PRIMARY_ROWS_SQLSTATES) + r")", match[2])
+            r"class=(" + "|".join(PRIMARY_ROWS_FAILURE_CLASSES) + r")", match[2])
         if failure is None:
             return None
         relation, category = failure.groups()
         value = {"relation": relation, "stage": "rows", "class": category}
+        if category in RID05_PRIMARY_ROWS_SQLSTATES:
+            value.update({"class": "database", "sqlstate": category})
+        return int(match[1]), value
+    if marker == RID11_MATERIALIZATION_FAILURE_MARKER:
+        failure = re.fullmatch(
+            r"class=(" + "|".join(PRIMARY_ROWS_FAILURE_CLASSES) + r") context=(active|deadline|canceled)", match[2])
+        if failure is None:
+            return None
+        category, context = failure.groups()
+        value = {"class": category, "context": context}
         if category in RID05_PRIMARY_ROWS_SQLSTATES:
             value.update({"class": "database", "sqlstate": category})
         return int(match[1]), value
@@ -1173,6 +1262,11 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     rid08_progress = {}
     rid08_phase_marker = re.compile(
         r"[ \t]*installation_snapshot_native_test\.go:([1-9][0-9]{0,5}): RID08_PHASE ([a-z-]+)\n")
+    watch_srci04_public = root_test == SRCI04_PUBLIC_TEST
+    srci04_progress = 0
+    srci04_phase_marker = re.compile(
+        r"[ \t]*(installation_(?:srci04_(?:native_fixture|newman_public_roles)|native_fixture|newman_bridge)_test\.go)"
+        r":([1-9][0-9]{0,5}): SRCI04_PUBLIC_PROGRESS ([a-z-]+)\n")
     watch_rid11 = root_test == CASES["registry-installation-rid11"][0]
     watch_rid09 = root_test == CASES["registry-installation-rid09"][0]
     watch_rid12 = root_test == CASES["registry-installation-rid12"][0]
@@ -1195,6 +1289,13 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     "process-result-confirmed", "final-checks-completed")
     rid11_creator_sequences = {f"{root_test}/{leaf}": RID11_CREATOR_PREPARATION_PHASES + rid11_phases
                                for leaf in RID11_CREATOR_DELETION_LEAVES if watch_rid11}
+    rid11_materialization_leaf = (
+        f"{root_test}/{RID11_INPUT_AUTHN_MATRIX_CASE}/deleted-creator/S1/ACTIVE/negative"
+        if watch_rid11 and RID11_INPUT_AUTHN_MATRIX_CASE in predicates else None
+    )
+    rid11_materialization_phase = "identity-delete-confirmed"
+    rid11_materialization_progress = RID11_CREATOR_PREPARATION_PHASES.index(rid11_materialization_phase) + 1
+    rid11_materialization_site = None
     rid11_creator_sites = {}
     rid11_progress = {}
     rid11_phase_marker = re.compile(
@@ -1236,6 +1337,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                     matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
                     if len(matches) == 1:
                         rid11_creator_sites[phase] = matches[0]
+            if rid11_materialization_leaf and relative == RID11_MATERIALIZATION_FAILURE_SOURCE:
+                producer = (f't.Logf("{RID11_MATERIALIZATION_FAILURE_MARKER} class=%s context=%s", '
+                            'rid09PrimaryRowsFailureClass(err), contextState)')
+                matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                if len(matches) == 1:
+                    rid11_materialization_site = matches[0]
             if (root_test == CASES["registry-installation-rid02"][0]
                     and relative == "cmd/kaname/installation_native_fixture_test.go"):
                 matches = [i for i, line in enumerate(lines, 1)
@@ -1382,6 +1489,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     elif watch_rid09 or watch_rid11:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
         bounded_kinds = tuple(fixture_failures)
+        if rid11_materialization_leaf:
+            bounded_kinds += (RID11_MATERIALIZATION_FAILURE_MARKER,)
     elif root_test == CASES["registry-installation-rid10"][0]:
         bounded_leaves = {root_test + "/" + name for name in RID10_NESTED
                           if not name.endswith("-independent-twin")}
@@ -1391,7 +1500,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         bounded_kinds = (RID12_NEWMAN_PHASE_MARKER, "RID_PROJECTION")
     premise_reasons = {
         "budget-or-facts", "retired-history", "inventory", "role-index", "user-index", "subject-census",
-        "member-census", "duplicate-member", "member-clock", "binding-status", "binding-lifecycle",
+        "member-census", "duplicate-member", "member-clock-invalid", "member-clock-reversed",
+        "member-clock-after-finish", "binding-status", "binding-lifecycle",
         "binding-subject", "roleless-binding", "role-live", "role-rules", "role-policy", "binding-scope",
         "iam-target", "iam-selector", "subject-type", "subject-user", "subject-reference",
         "account-reference", "desired-tuples", "duplicate-desired", "old-member-state", "missing-object-type",
@@ -1430,6 +1540,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                             continue
                         if kind == RID05_RECOVERY_FAILURE_PHASE_MARKER and name not in rid05_recovery_leaves:
                             continue
+                        if kind == RID11_MATERIALIZATION_FAILURE_MARKER and name != rid11_materialization_leaf:
+                            continue
                         if not isinstance(output, str) or kind not in output:
                             continue
                         key = (name, kind)
@@ -1439,6 +1551,8 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                         if active and watch_rid12 and kind == "RID_PROJECTION":
                             active = (f"installation_newman_whole_projection_test.go:{rid12_projection_line}: "
                                       "RID_PROJECTION ") in output
+                        if kind == RID11_MATERIALIZATION_FAILURE_MARKER:
+                            active = active and rid11_progress.get(name) == rid11_materialization_progress
                         value = bounded_rid_marker(output, kind, bounds) if active else None
                         if value is None or key in bounded_markers:
                             invalid_bounded_markers.add(key)
@@ -1547,6 +1661,15 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                             rid08_progress[name] = count + 1
                         else:
                             rid08_progress[name] = -1
+                    if (watch_srci04_public and name == SRCI04_PUBLIC_IDENTITY and isinstance(output, str)
+                            and "SRCI04_PUBLIC_PROGRESS" in output):
+                        marker = srci04_phase_marker.fullmatch(output)
+                        if (marker is not None and 0 <= srci04_progress < len(SRCI04_PUBLIC_PROGRESS_PHASES)
+                                and int(marker[2]) <= bounds.get("cmd/kaname/" + marker[1], 0)
+                                and marker[3] == SRCI04_PUBLIC_PROGRESS_PHASES[srci04_progress]):
+                            srci04_progress += 1
+                        else:
+                            srci04_progress = -1
                     if watch_rid11 and isinstance(output, str) and "RID11_PHASE" in output:
                         phase = rid11_phase_marker.fullmatch(output)
                         count = rid11_progress.get(name, 0)
@@ -1598,11 +1721,20 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         else:
             site = sites.get(first, {"status": "not-observed"})
         result["firstFailureSite"] = {"test": first, **site}
+        if result["status"] == "complete" and watch_srci04_public and srci04_progress > 0:
+            result["lastCompletedSRCI04PublicPhase"] = SRCI04_PUBLIC_PROGRESS_PHASES[srci04_progress - 1]
         if result["status"] == "complete" and rid08_progress.get(first, 0) > 0:
             result["lastCompletedRID08Phase"] = rid08_phases[rid08_progress[first] - 1]
         if (result["status"] == "complete" and rid11_progress.get(first, 0) > 0
                 and not any((first, end) in seen for end in ("pass", "skip"))):
             result["lastCompletedRID11Phase"] = rid11_creator_sequences.get(first, rid11_phases)[rid11_progress[first] - 1]
+        materialization_key = (first, RID11_MATERIALIZATION_FAILURE_MARKER)
+        if (first == rid11_materialization_leaf
+                and result.get("lastCompletedRID11Phase") == rid11_materialization_phase
+                and materialization_key in bounded_markers and materialization_key not in invalid_bounded_markers):
+            producer, failure = bounded_markers[materialization_key]
+            if producer == rid11_materialization_site:
+                result["materializationQueryFailure"] = failure
         recovery_phase_key = (first, RID05_RECOVERY_FAILURE_PHASE_MARKER)
         if (result["status"] == "complete" and first in rid05_recovery_leaves and first not in fragmented
                 and not any((first, end) in seen for end in ("pass", "skip"))
@@ -2076,6 +2208,233 @@ def judge_publication_receipt(evidence, artifact_hashes):
             "postgresResourceCaps": expected_caps, **observed}
 
 
+def judge_srci04_initializer(evidence, test):
+    # The standard Go judge verifies RUN/PASS and the package terminal; exactly
+    # two nodes also excludes any extra nested case from this diagnostic suite.
+    need(test["passedTests"] == 2)
+    identity = SRCI04_INITIALIZER_IDENTITY
+    root = evidence / ("case-" + hashlib.sha256(identity.encode()).hexdigest())
+    need(root.is_dir() and not root.is_symlink())
+    need(list(evidence.glob("*/pg-ownership.json")) == [root / "pg-ownership.json"])
+    need(not any(evidence.rglob("newman")))
+    identity_path = root / "test-identity.json"
+    need(identity_path.is_file() and not identity_path.is_symlink() and identity_path.stat().st_size <= 256)
+    raw_identity = identity_path.read_bytes()
+    # The fixture writes this one-field compact Go JSON object. Compare the
+    # bytes so duplicate keys cannot parse as the expected identity.
+    need(raw_identity == json.dumps({"testIdentity": identity}, separators=(",", ":")).encode("ascii"))
+    return {"scope": "initializer-only", "testIdentity": identity,
+            "identityReceiptSHA256": hashlib.sha256(raw_identity).hexdigest()}
+
+
+def read_owned_json(path, limit):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            need(key not in result)
+            result[key] = value
+        return result
+
+    need(path.is_file() and not path.is_symlink() and path.stat().st_size <= limit)
+    raw = path.read_bytes()
+    need(len(raw) <= limit)
+    doc = json.loads(raw, object_pairs_hook=unique)
+    need(type(doc) is dict)
+    return raw, doc
+
+
+def prepare_srci04_public(private, env, node, module, executable_sha):
+    scripts = ROOT / "tests/newman/scripts"
+    runner = scripts / "run-rid-native.cjs"
+    seed_path = ROOT / "tests/authz-fixtures/seed_own_stand.py"
+    spec = importlib.util.spec_from_file_location("srci04_owned_stand_seed", seed_path)
+    seed = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(seed)
+    roles = seed.system_role_prev_ids(seed.tree_migrations())
+    admin, viewer = roles["systemAdminRolePrevId"], roles["systemViewerRolePrevId"]
+    need(admin != viewer and all(re.fullmatch(r"rol[0-9a-z]+", role) for role in (admin, viewer)))
+    env.update(KANAME_SRCI04_PUBLIC_ACCEPTANCE="1", KANAME_SRCI04_PREVIOUS_ADMIN_ROLE_ID=admin,
+               KANAME_SRCI04_PREVIOUS_VIEWER_ROLE_ID=viewer)
+
+    expected = {"nodeSHA256": sha(node), "runnerSHA256": sha(runner),
+                "toolTreeSHA256": tree_sha(module), "testExecutableSHA256": executable_sha}
+    package_sha = sha(module / "package.json")
+    collections = {}
+    for selection, digest in SRCI04_PUBLIC_COLLECTIONS.items():
+        path = private / f"iam-role-srci04-{selection}.postman_collection.json"
+        need(command([sys.executable, "-B", str(scripts / "srci04_public_fixture.py"), selection],
+                     env, path, timeout=30) == 0)
+        need(sha(path) == digest)
+        path.chmod(0o400)
+        manifest = private / f"srci04-{selection}-expected-identities.json"
+        write_json(manifest, dict(expected, collectionSHA256=digest))
+        manifest.chmod(0o400)
+        prefix = f"KANAME_SRCI04_{selection.upper()}_"
+        env[prefix + "COLLECTION"] = str(path)
+        env[prefix + "EXPECTED_IDENTITIES_FILE"] = str(manifest)
+        collections[selection] = (path, manifest)
+    return expected, package_sha, collections
+
+
+def judge_owned_newman_parent(path):
+    raw, audit = read_owned_json(path, 16384)
+    required = ("allFourStreams", "actualFD5Secrets", "nodeIdentity", "preStdinIdentity",
+                "postACKIdentity", "nodeAbsent", "groupAbsent", "toolTree", "allToolIdentityReads")
+    need(set(audit) == {"Checks", "Streams", "Errors"} and audit["Errors"] in (None, []))
+    need(all(audit["Checks"].get(key) is True for key in required))
+    streams = audit["Streams"]
+    need(all(type(streams[key]) is int and streams[key] == 4
+             for key in ("Requested", "Metadata", "Read", "JWTChecks", "PEMChecks")))
+    need(type(streams["SecretChecks"]) is int and streams["SecretChecks"] > 0
+         and streams["Errors"] in (None, []))
+    _, terminal = read_owned_json(path.parent / "terminal.json", 16384)
+    need(set(terminal) == {"pid", "exited", "exitCode", "signaled", "signal"})
+    need(terminal["exited"] is True and terminal["signaled"] is False and terminal["signal"] == "signal -1")
+    need(type(terminal["pid"]) is int and terminal["pid"] > 0)
+    need(type(terminal["exitCode"]) is int and terminal["exitCode"] == 0)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def match_owned_census(actual, expected):
+    return type(actual) is dict and actual == expected and all(
+        type(actual[key]) is type(value) for key, value in expected.items())
+
+
+def judge_owned_newman_phase(report, label, case, leaves, collection, digest, expected, package_sha, ca_sha, run_id):
+    raw, doc = read_owned_json(report, 262144)
+    need(type(doc.get("schemaVersion")) is int and doc["schemaVersion"] == 1 and doc["ok"] is True)
+    need(doc["caseId"] == case and doc["producer"] == {
+        "runId": run_id, "testExecutableSHA256": expected["testExecutableSHA256"]})
+    need(doc["collectionSHA256"] == digest and doc["collection"] == collection)
+    folders = [folder["name"] for folder in collection["item"] if folder["name"].startswith(case + " — ")]
+    need(folders == [doc["selectedFolder"]])
+    need(doc["caSHA256"] == ca_sha and doc["actualOrigin"] == "https://localhost:9098")
+    need(doc["newmanVersion"] == "6.2.2" and doc["newmanPackageSHA256"] == package_sha)
+    need(all(doc[key] == expected[key] for key in ("nodeSHA256", "runnerSHA256", "toolTreeSHA256")))
+    tree = doc["toolTree"]
+    need(tree["algorithm"] == "rid-tool-tree-v1" and tree["requireCacheAttested"] is True)
+    need(tree["beforeSHA256"] == tree["afterSHA256"] == expected["toolTreeSHA256"])
+    need(type(tree["files"]) is int and 0 < tree["files"] <= 32768
+         and type(tree["bytes"]) is int and 0 < tree["bytes"] <= 256 * 1048576)
+
+    actual = doc["run"]["executions"]
+    need(type(actual) is list)
+    index, assertions = 0, 0
+    outcomes = []
+    for short_name, source_index, method, status, terminal_checks, poll_limit in leaves:
+        name = f"{case} :: {short_name}"
+        start = index
+        while index < len(actual) and actual[index]["item"] == {"name": name}:
+            index += 1
+        pending = index - start - 1
+        need(0 <= pending <= poll_limit)
+        for offset, row in enumerate(actual[start:index]):
+            need("requestError" not in row and row["actualExpectedOrigin"] is True)
+            need(type(row["sourceLeafIndex"]) is int and row["sourceLeafIndex"] == source_index)
+            need(row["request"] == {"method": method, "url": {"raw": "[runtime URL withheld]"}})
+            need(match_owned_census(row["response"], {"code": status}))
+            checks = terminal_checks if offset == pending else 1
+            actual_checks = row["assertions"]
+            need(type(actual_checks) is list and len(actual_checks) == checks)
+            for ordinal, check in enumerate(actual_checks):
+                need(match_owned_census(check, {"assertion": f"assertion-{ordinal}", "skipped": False}))
+            assertions += checks
+        outcomes.append({"step": short_name, "status": status, "terminalAssertions": terminal_checks,
+                         "pendingPolls": pending})
+    need(index == len(actual))
+    counters = dict.fromkeys(("unanswered", "failed", "skipped", "failureCount", "wrongOrigin",
+                              "unexpectedItems", "emptyAssertionRequests"), 0)
+    counters.update(declaredRequests=len(leaves), uniqueRequests=len(leaves), requests=index,
+                    assertions=assertions, missing=[])
+    need(match_owned_census(doc["counts"], counters))
+    stats = doc["run"]["stats"]
+    need(match_owned_census(stats["requests"], {"total": index, "failed": 0}))
+    need(match_owned_census(stats["assertions"], {"total": assertions, "failed": 0, "skipped": 0}))
+    return {"phase": label, "case": case, "requests": index, "assertions": assertions,
+            "reportSHA256": hashlib.sha256(raw).hexdigest(), "outcomes": outcomes}
+
+
+def judge_srci04_public(evidence, test, prepared, node, module, run_id):
+    expected, package_sha, collections = prepared
+    identity = SRCI04_PUBLIC_TEST + "/" + SRCI04_INITIALIZER_CHILD
+    root = evidence / ("case-" + hashlib.sha256(identity.encode()).hexdigest())
+    need(root.is_dir() and not root.is_symlink() and test["passedTests"] == 2)
+    need(test["directPredicates"] == [SRCI04_INITIALIZER_CHILD])
+    _, identity_doc = read_owned_json(root / "test-identity.json", 256)
+    need(identity_doc == {"testIdentity": identity})
+    need(list(evidence.glob("*/pg-ownership.json")) == [root / "pg-ownership.json"])
+    need(not (root / "pki").is_symlink())
+    ca = root / "pki" / "ca.crt"
+    need(ca.is_file() and not ca.is_symlink())
+    ca_sha = sha(ca)
+
+    runner = ROOT / "tests/newman/scripts/run-rid-native.cjs"
+    need(sha(node) == expected["nodeSHA256"] and sha(runner) == expected["runnerSHA256"])
+    need(tree_sha(module) == expected["toolTreeSHA256"] and sha(module / "package.json") == package_sha)
+    parsed = {}
+    for selection, (path, manifest) in collections.items():
+        digest = SRCI04_PUBLIC_COLLECTIONS[selection]
+        raw, parsed[selection] = read_owned_json(path, 262144)
+        need(hashlib.sha256(raw).hexdigest() == digest)
+        _, manifest_doc = read_owned_json(manifest, 4096)
+        need(manifest_doc == dict(expected, collectionSHA256=digest))
+
+    labels = [root / f"newman-{phase[0]}" for phase in SRCI04_PUBLIC_PHASES]
+    reports = [label / "newman/stdout" for label in labels]
+    audits = [label / "newman/parent-structured-audit.json" for label in labels]
+    operations = labels[0] / "srci04-operations.json"
+    need(sorted(evidence.rglob("newman/stdout")) == sorted(reports))
+    need(sorted(evidence.rglob("newman/parent-structured-audit.json")) == sorted(audits))
+    need(list(evidence.rglob("srci04-operations.json")) == [operations])
+    phases = []
+    for (label, selection, case, leaves), report, audit in zip(SRCI04_PUBLIC_PHASES, reports, audits):
+        need(not report.parent.parent.is_symlink() and not report.parent.is_symlink())
+        phase = judge_owned_newman_phase(report, label, case, leaves, parsed[selection],
+                                  SRCI04_PUBLIC_COLLECTIONS[selection], expected, package_sha, ca_sha, run_id)
+        phase["parentAuditSHA256"] = judge_owned_newman_parent(audit)
+        phases.append(phase)
+    operation_raw, operation_doc = read_owned_json(operations, 4096)
+    before, after = operation_doc["operationsBefore"], operation_doc["operationsAfter"]
+    need(type(before) is int and type(after) is int and 0 <= before == after)
+    need(operation_doc == {
+        "runId": run_id, "caseId": SRCI04_REFUSAL_CASE, "leaf": "srci04-grant-old-admin",
+        "operationsBefore": before, "operationsAfter": after, "newmanReceiptSHA256": phases[0]["reportSHA256"]})
+    return {"scope": "signed-public-SRCI04-SRCI08", "testIdentity": identity, "phases": phases,
+            "refusalOperations": {"before": before, "after": after,
+                                  "receiptSHA256": hashlib.sha256(operation_raw).hexdigest()}}
+
+
+def judge_published_full_positive(evidence, test, expected, package_sha, identity_file, run_id):
+    identity = PUBLISHED_FULL_POSITIVE_IDENTITY
+    root = evidence / ("case-" + hashlib.sha256(identity.encode()).hexdigest())
+    need(root.is_dir() and not root.is_symlink() and test["passedTests"] == 2)
+    need(test["directPredicates"] == [PUBLISHED_FULL_POSITIVE_CHILD])
+    _, identity_doc = read_owned_json(root / "test-identity.json", 256)
+    need(identity_doc == {"testIdentity": identity})
+    need(sorted(evidence.rglob("pg-ownership.json")) == [root / "pg-ownership.json"])
+    need(not (root / "pki").is_symlink())
+    ca = root / "pki" / "ca.crt"
+    need(ca.is_file() and not ca.is_symlink())
+
+    raw, collection = read_owned_json(PUBLISHED_FULL_POSITIVE_COLLECTION, 262144)
+    need(hashlib.sha256(raw).hexdigest() == PUBLISHED_FULL_POSITIVE_DIGEST == expected["collectionSHA256"])
+    _, manifest_doc = read_owned_json(identity_file, 4096)
+    need(manifest_doc == expected)
+    phase_path = root / f"newman-{PUBLISHED_FULL_POSITIVE_PHASE}" / "newman"
+    need(not phase_path.parent.is_symlink() and not phase_path.is_symlink())
+    report, audit = phase_path / "stdout", phase_path / "parent-structured-audit.json"
+    need(sorted(evidence.rglob("newman/stdout")) == [report])
+    need(sorted(evidence.rglob("newman/parent-structured-audit.json")) == [audit])
+    phase = judge_owned_newman_phase(report, PUBLISHED_FULL_POSITIVE_PHASE, PUBLISHED_FULL_POSITIVE_CASE,
+                                    PUBLISHED_FULL_POSITIVE_LEAVES, collection, PUBLISHED_FULL_POSITIVE_DIGEST,
+                                    expected, package_sha, sha(ca), run_id)
+    phase["parentAuditSHA256"] = judge_owned_newman_parent(audit)
+    for outcome, leaf, route in zip(phase["outcomes"], PUBLISHED_FULL_POSITIVE_LEAVES, PUBLISHED_FULL_POSITIVE_ROUTES):
+        outcome.update(sourceLeafIndex=leaf[1], method=leaf[2], pathTemplate=route)
+    return {"testIdentity": identity, "phases": [phase]}
+
+
 def hosted_memory_scope():
     # Читаем предел области процесса из ядра. GOMEMLIMIT не ограничивает RSS
     # и не подтверждает условие запуска полосы входа.
@@ -2107,15 +2466,23 @@ def main():
     os.umask(0o077)
     root_test, predicates, phase_count = CASES[args.suite]
     publication_suite = args.suite == CATALOG_PUBLICATION_SUITE
+    initializer_suite = args.suite == SRCI04_INITIALIZER_SUITE
+    public_suite = args.suite == SRCI04_PUBLIC_SUITE
+    published_full_suite = args.suite == PUBLISHED_FULL_POSITIVE_SUITE
+    native_only = publication_suite or initializer_suite
     group = args.rid11_group
     need(group is None or args.suite == "registry-installation-rid11")
     mode = args.rid11_mode
     need(mode is None or group is not None)
+    hosted_rid11_key_list = args.require_hosted_memory_scope and (group, mode) == ("identity", "s2")
     rid12_group = args.rid12_group
     need(rid12_group is None or args.suite == "registry-installation-rid12")
     partition = args.partition
     need(partition is None or partition in NATIVE_PARTITIONS.get(args.suite, {}))
     go_test_filter = "^" + root_test + "$"
+    if initializer_suite or public_suite or published_full_suite:
+        child = PUBLISHED_FULL_POSITIVE_CHILD if published_full_suite else SRCI04_INITIALIZER_CHILD
+        go_test_filter += "/^" + child + "$"
     selected_phases = None
     extra = NATIVE_EXTRA_SECONDS.get(args.suite, 0)
     test_seconds = TEST_SECONDS + extra
@@ -2138,8 +2505,9 @@ def main():
     started = False
     before = None
     try:
-        if args.require_hosted_memory_scope:
+        if args.require_hosted_memory_scope or initializer_suite or public_suite:
             summary["status"] = "hosted-memory-scope-invalid"
+            need(args.require_hosted_memory_scope)
             summary["nativeProcessScope"] = hosted_memory_scope()
             summary["status"] = "precondition-failed"
         need(sys.platform == "linux" and ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0)
@@ -2149,7 +2517,7 @@ def main():
         signal.signal(signal.SIGTERM, interrupted)
         for tool in ("go", "docker", "bash", "openssl", "python3"):
             need(shutil.which(tool))
-        if not publication_suite:
+        if not native_only:
             node = Path(os.environ["KANAME_RID_NODE_BINARY"])
             module = Path(os.environ["KANAME_RID_NEWMAN_MODULE"])
             need(node.is_absolute() and module.is_absolute())
@@ -2179,7 +2547,18 @@ def main():
         artifact_hashes = {name: sha(bins / name) for name in ("kaname", "kaname-migrator", "rid-tests")}
         expected = {"testExecutableSHA256": artifact_hashes["rid-tests"]}
         collector_sha = None
-        if not publication_suite:
+        if public_suite:
+            summary["status"] = "signed-public-setup-failed"
+            public_prepared = prepare_srci04_public(private, env, node, module, artifact_hashes["rid-tests"])
+            expected = public_prepared[0]
+        elif published_full_suite:
+            summary["status"] = "published-full-positive-setup-failed"
+            runner = ROOT / "tests/newman/scripts/run-rid-native.cjs"
+            need(sha(PUBLISHED_FULL_POSITIVE_COLLECTION) == PUBLISHED_FULL_POSITIVE_DIGEST)
+            package_sha = sha(module / "package.json")
+            expected.update(nodeSHA256=sha(node), runnerSHA256=sha(runner), toolTreeSHA256=tree_sha(module),
+                            collectionSHA256=PUBLISHED_FULL_POSITIVE_DIGEST)
+        elif not native_only:
             runner = ROOT / "tests/newman/scripts/run-rid-native.cjs"
             collection = ROOT / "tests/newman/collections" / (args.suite + ".postman_collection.json")
             collector = ROOT / "tests/newman/scripts/collect-rid-native.py"
@@ -2246,6 +2625,19 @@ def main():
                    KANAME_RID_MIGRATOR=str(bins / "kaname-migrator"))
         if publication_suite:
             env["KANAME_CATALOG_PUBLICATION_ACCEPTANCE"] = "1"
+        elif initializer_suite:
+            env["KANAME_SRCI04_NATIVE_ACCEPTANCE"] = "1"
+            summary["producerSHA256"] = sha(Path(__file__).resolve())
+        elif published_full_suite:
+            identity_file.chmod(0o400)
+            env.update(KANAME_PUBLISHED_FULL_POSITIVE_ACCEPTANCE="1", KANAME_RID_NODE_BINARY=str(node),
+                       KANAME_RID_NEWMAN_MODULE=str(module), KANAME_RID_EXPECTED_IDENTITIES_FILE=str(identity_file),
+                       KANAME_RID_RUN_ID=run_id)
+            summary["producerSHA256"] = sha(Path(__file__).resolve())
+        elif public_suite:
+            env.update(KANAME_RID_NODE_BINARY=str(node), KANAME_RID_NEWMAN_MODULE=str(module),
+                       KANAME_RID_RUN_ID=run_id)
+            summary["producerSHA256"] = sha(Path(__file__).resolve())
         else:
             env.update(KANAME_RID_ACCEPTANCE="1", KANAME_RID_NEWMAN="1",
                        KANAME_RID_NODE_BINARY=str(node), KANAME_RID_NEWMAN_MODULE=str(module),
@@ -2272,7 +2664,7 @@ def main():
                     summary["testDiagnostics"] = test_diagnostics(
                         private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
         summary["testExitCode"] = rc if type(rc) is int and -255 <= rc <= 255 else None
-        if rc != 0:
+        if rc != 0 and not initializer_suite:
             summary["testDiagnostics"] = test_diagnostics(
                 private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
         need(rc == 0)
@@ -2280,13 +2672,26 @@ def main():
         try:
             summary["test"] = judge_test(private / "test.jsonl", root_test, predicates, nested_selection=nested_selection)
         except (Rejected, ValueError, OSError, TypeError, RecursionError):
-            summary["testDiagnostics"] = test_diagnostics(
-                private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
+            if not initializer_suite:
+                summary["testDiagnostics"] = test_diagnostics(
+                    private / "test.jsonl", root_test, predicates, timeout_seconds=test_seconds)
             raise
         summary["status"] = "receipt-proof-failed"
         need(all(sha(bins / name) == value for name, value in artifact_hashes.items()))
         if publication_suite:
             summary["publication"] = judge_publication_receipt(evidence, artifact_hashes)
+        elif initializer_suite:
+            initializer_receipt = judge_srci04_initializer(evidence, summary["test"])
+            need(sha(Path(__file__).resolve()) == summary["producerSHA256"])
+        elif public_suite:
+            public_receipt = judge_srci04_public(evidence, summary["test"], public_prepared, node, module, run_id)
+            need(sha(Path(__file__).resolve()) == summary["producerSHA256"])
+        elif published_full_suite:
+            need(sha(Path(__file__).resolve()) == summary["producerSHA256"])
+            need(sha(node) == expected["nodeSHA256"] and sha(runner) == expected["runnerSHA256"])
+            need(tree_sha(module) == expected["toolTreeSHA256"] and sha(module / "package.json") == package_sha)
+            published_full_receipt = judge_published_full_positive(
+                evidence, summary["test"], expected, package_sha, identity_file, run_id)
         else:
             need(sha(node) == expected["nodeSHA256"] and tree_sha(module) == expected["toolTreeSHA256"])
             need(sha(runner) == expected["runnerSHA256"] and sha(collector) == collector_sha)
@@ -2295,7 +2700,8 @@ def main():
             reports = sorted(evidence.glob("**/newman/stdout"))
             need(len(reports) == phase_count)
             merged = impl.combine(collection, reports, run_id, expected["testExecutableSHA256"], expected,
-                                  rid11_group=group if mode is None else None, selected_phases=selected_phases)
+                                  rid11_group=group if mode is None else None, selected_phases=selected_phases,
+                                  require_rid11_key_list=hosted_rid11_key_list)
             need(len(merged["sources"]) == phase_count)
             write_json(private / "combined.json", merged)
             # Проецируются только проверенные числовые поля и хеши, ни один HTTP-запрос/ответ.
@@ -2316,6 +2722,25 @@ def main():
         need(summary["cleanup"]["ok"])
         need(subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT,
                                      stderr=subprocess.DEVNULL).decode().strip() == source_tree)
+        if initializer_suite:
+            need(summary["cleanup"]["containers"] == 1)
+            need(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                                         stderr=subprocess.DEVNULL).decode().strip() == source)
+            need(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"],
+                                             cwd=ROOT, stderr=subprocess.DEVNULL))
+            summary["initializer"] = initializer_receipt
+        if public_suite:
+            need(summary["cleanup"]["containers"] == 1)
+            need(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT,
+                                         stderr=subprocess.DEVNULL).decode().strip() == source)
+            need(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"],
+                                             cwd=ROOT, stderr=subprocess.DEVNULL))
+            summary["signedPublic"] = public_receipt
+        if published_full_suite:
+            need(summary["cleanup"]["containers"] == 1)
+            summary["publishedFullPositive"] = published_full_receipt
+        if hosted_rid11_key_list:
+            summary["rid11Route"] = merged["rid11Route"]
         summary.update(ok=True, status="passed")
     except (Exception, KeyboardInterrupt):
         # Исключения могут содержать закрытые пути/ответы: наружу идёт только стадия отказа.

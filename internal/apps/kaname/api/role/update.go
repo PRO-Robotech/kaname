@@ -378,12 +378,12 @@ func (u *UpdateRoleUseCase) Execute(ctx context.Context, in UpdateRoleInput) (*o
 
 func (u *UpdateRoleUseCase) doUpdate(ctx context.Context, r domain.Role, mask []string, actor string, changed []string,
 	expectedVersion string, moves []domain.AccessLabelSelectorMove) (*anypb.Any, error) {
-	updated, err := u.policy.runUpdate(ctx, u.repo, r, slices.Contains(changed, "rules"), mask, expectedVersion, moves,
-		func(ctx context.Context, w Writer) (domain.Role, error) {
+	updated, err := u.policy.runUpdate(ctx, u.repo, u.cat, r, slices.Contains(changed, "rules"), mask, expectedVersion, moves,
+		func(ctx context.Context, w Writer, cat catalog.Source) (domain.Role, error) {
 			var projection catalog.GrantProjection
 			if slices.Contains(changed, "rules") {
 				var err error
-				projection, err = projectWriterRoleRules(ctx, w, r, u.cat)
+				projection, err = projectWriterRoleRules(ctx, w, r, cat)
 				if err != nil {
 					return domain.Role{}, err
 				}
@@ -557,9 +557,6 @@ func (u *UpdateRoleUseCase) doUpdate(ctx context.Context, r domain.Role, mask []
 			}
 		})
 	}
-	// Эхо мутации проецируется тем же набором, что и чтение: иначе `Create`
-	// вернул бы превью, собранное другим источником, чем последующий `Get`.
-	updated.TypeVerbs = authzsnapshot.FactsForRequest(ctx, u.cat).RolePreviewLookup()
 	return marshalRole(updated)
 }
 

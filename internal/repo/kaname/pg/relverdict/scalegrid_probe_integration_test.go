@@ -108,7 +108,7 @@ const probeRepeats = 21
 // утверждением без второй половины.
 const (
 	baselineRevision   = "3acddcfdf9216440aaa77db505a63a456d7aed98"
-	baselineReportPath = "services/iam/internal/repo/kaname/pg/scalegrid/REPORT-R7-1-S1-scale-grid-before-S2.txt"
+	baselineReportPath = "docs/engineering/measurements/REPORT-R7-1-S1-scale-grid-before-S2.txt"
 )
 
 // probeChainDepth — глубина цепи фикстуры. Печатается РЯДОМ с S_набл: без неё
@@ -989,9 +989,8 @@ func TestScaleGrid_FullGridReport(t *testing.T) {
 	//
 	// Отчёт перезамера, не называющий базового, сравнивать не с чем: «стало
 	// лучше» — утверждение о ПАРЕ, и вторая её половина обязана быть адресуема,
-	// иначе читателю остаётся верить на слово. Базовый лежит рядом файлом, а не
-	// только в истории: ссылка на коммит требует доступа к репозиторию, а
-	// артефакт обязан читаться сам по себе.
+	// иначе читателю остаётся верить на слово. Базовый файл доступен в архиве
+	// замеров, и для чтения достаточно текущего клона.
 	header, err := prov.Header("R7-1 · S2 — ПРИБОР ПОРЯДКОВ: СЕТКА ЧЕТЫРЁХ ОСЕЙ " +
 		"(перезамер ПОСЛЕ правок S2)\n" +
 		"БАЗОВЫЙ ЗАМЕР (ДО правок S2) — ревизия " + baselineRevision + ", файл " + baselineReportPath)

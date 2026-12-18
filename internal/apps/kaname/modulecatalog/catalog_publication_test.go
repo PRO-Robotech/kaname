@@ -71,6 +71,14 @@ func TestCatalogPublicationRequiresCurrentPlanAndRepeatsWithoutWriting(t *testin
 	require.Equal(t, 2, w.partsWritten)
 	require.Equal(t, 2, w.reprojections)
 
+	// Сужение подтверждается как новая редакция, не меняя состояние при Plan.
+	narrowed := []byte(strings.Replace(catalogPublicationDeclaration, "revision: 1", "revision: 3", 1))
+	thirdPlan, err := modulecatalog.PlanCatalogPublication(ctx, w, module, narrowed, maxBytes)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), thirdPlan.Model.Revision)
+	require.NotEqual(t, second.CatalogID, thirdPlan.Model.CatalogID)
+	require.Len(t, w.calls, before)
+
 	w.live.Verbs = w.live.Verbs[:len(w.live.Verbs)-1]
 	_, err = modulecatalog.ApplyCatalogPublication(ctx, w, module, []byte(more), maxBytes, secondPlan.StateToken)
 	require.ErrorIs(t, err, modulecatalog.ErrStateMoved)
@@ -178,6 +186,10 @@ func (w *publicationWriter) LatestPublishedParts(context.Context) ([]modulecatal
 
 func (w *publicationWriter) ReprojectCatalogExtension(context.Context, string, catalog.Halves, catalog.Halves) error {
 	w.reprojections++
+	return nil
+}
+
+func (*publicationWriter) EmitCatalogBindingWithdrawals(context.Context, []modulecatalog.CatalogBindingWithdrawal) error {
 	return nil
 }
 

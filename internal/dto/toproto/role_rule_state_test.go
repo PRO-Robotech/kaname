@@ -21,7 +21,7 @@ import (
 
 // roleWithStates — роль в форме, какой её отдаёт чтение.
 func roleWithStates(states []domain.RuleState) domain.Role {
-	return domain.Role{
+	role := domain.Role{
 		ID:    domain.RoleID("rol00000000000000000"),
 		Name:  "проба",
 		Rules: domain.Rules{{Module: "vpc", Resources: []string{"gateway"}, Verbs: []string{"delete"}}},
@@ -36,6 +36,8 @@ func roleWithStates(states []domain.RuleState) domain.Role {
 		},
 		RuleStates: states,
 	}
+	role.SetPreviewSegments([]domain.RoleSegment{{ObjectType: "vpc.gateway", Verb: "delete"}}, nil)
+	return role
 }
 
 // MOD-RS-02 / MOD-RS-03 — ОБА состояния доезжают, и они РАЗНЫЕ на wire. Проба

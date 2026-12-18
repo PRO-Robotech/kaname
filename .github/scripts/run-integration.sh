@@ -259,9 +259,9 @@ echo ""
 # Матрица CI использует только известные тяжёлые TOP и точные дополнения.
 # Неизвестные будущие Test/Example/Fuzz остаются в дополнениях; перечня всего дерева нет.
 partition_units_file=""
-if [ "$shard_total" = 18 ]; then
+if [ "$shard_total" = 18 ] || [ "$shard_total" = 19 ]; then
     printf '%s\n' "$pkgs" > "$work/selected-packages.txt" || exit 2
-    python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" <<'PYMATRIX' || exit 2
+    python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" "$shard_total" <<'PYMATRIX' || exit 2
 import collections, pathlib, re, sys
 selected_file, weights_file, owner_file, execution_file = map(pathlib.Path, sys.argv[1:5])
 default_weight = int(sys.argv[5])
@@ -270,17 +270,20 @@ ab = "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
 pg = "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 migration = "github.com/PRO-Robotech/kaname/internal/migrations"
 migrator_cli = "github.com/PRO-Robotech/kaname/cmd/migrator"
-shards = range(18)
+deploy = "github.com/PRO-Robotech/kaname/deploy"
+shards = range(int(sys.argv[6]))
 migration_shards = (2, 12, 16)
 ab_named_rights_shard = 1
 ab_clock_plans_and_creator_shard = 13
 migrator_cli_tail_shard, migrator_cli_history_shard = 10, 14
+pg_expiry_shard = 6
 pg_remainder_shard = 7
 pg_long_tail_shard = 11
 pg_additional_shard = 15
 ab_fb21_shard = 17
+deploy_shard = 18
 dedicated_shards = (*migration_shards, ab_named_rights_shard, ab_clock_plans_and_creator_shard,
-                    migrator_cli_history_shard, pg_additional_shard, ab_fb21_shard)
+                    migrator_cli_history_shard, pg_additional_shard, ab_fb21_shard, deploy_shard)
 if len(selected) != len(set(selected)) or not {ab, pg, migration, migrator_cli} <= set(selected):
     raise SystemExit("матрица требует неповторный отбор с AB, PG, migrations и cmd/migrator")
 weights = {}
@@ -941,6 +944,24 @@ migration_history = [
     "TestMRW18_DeliveryStillJoiningTheRetiredGroupGetsANamedRefusal",
     "TestRegistrationLineages_ProductMigratorReconcilesBothHistories",
 ]
+# CI 49430950143: дополнение migrations в шарде 13 исчерпало предел пакета.
+# Эти 13 проб прошли за 412.55 с. Переносим их в уже запущенную часть
+# migrations шарда 2 и исключаем из дополнения. Пределы прежние.
+migration_system_class = [
+    "TestSystemClass_CE21_MoveFollowsARenamedClusterAnchor",
+    "TestSystemClass_ClassReadsOnlyCheckRoundTrips",
+    "TestSystemClass_DownLiftsTheWildcardChecksBeforeTheWildcardReturns",
+    "TestSystemClass_EmittedTuplesRefuseTheWildcardSubject",
+    "TestSystemClass_JournalProjectionAdmitsAClassOnlyOnReads",
+    "TestSystemClass_JournalProjectionRefusesTheWildcardSubject",
+    "TestSystemClass_RelationFactAdmitsAClassOnlyOnReads",
+    "TestSystemClass_RelationFactRefusesTheWildcardSubject",
+    "TestSystemClass_SC40_SystemGrantMovedToAuthenticated",
+    "TestSystemClass_SC42_PublicRepositoryUnchangedAcrossTheMove",
+    "TestSystemClass_SC43_WildcardSubjectIsGone",
+    "TestSystemClass_SC44_MoveMigrationIsRepeatable",
+    "TestSystemClass_SD8291_OldWriterUnpublishAfterMove",
+]
 migrator_cli_history = [
     "TestRegistrationMigrator_AccountWriterHistoryIsIrreversible",
     "TestRegistrationMigrator_ChangedValidatorStillRefusesReconciliation",
@@ -963,7 +984,7 @@ pg_parts = (pg_heavy, pg_expiry, pg_long_tail, pg_additional, pg_rebalanced_to_n
 for groups in (
     (ab_core, ab_named_rights, ab_fb21, ab_delegations, ab_clock_plans_and_creator),
     pg_parts,
-    (migration_heavy, migration_additional, migration_history),
+    (migration_heavy, migration_additional, migration_history, migration_system_class),
 ):
     union = [name for group in groups for name in group]
     if len(union) != len(set(union)):
@@ -972,12 +993,13 @@ ab_union = pattern(ab_core + ab_named_rights + ab_fb21 + ab_delegations + ab_clo
 ab_named_rights_filter = pattern(ab_named_rights)
 ab_fb21_filter = pattern(ab_fb21)
 ab_clock_plans_and_creator_filter = pattern(ab_clock_plans_and_creator)
+pg_expiry_filter = pattern(pg_expiry)
 pg_additional_filter = pattern(pg_additional)
 pg_union = pattern([name for group in pg_parts for name in group])
 migration_filter = pattern(migration_heavy)
 migration_additional_filter = pattern(migration_additional)
-migration_history_filter = pattern(migration_history)
-migration_union = pattern(migration_heavy + migration_additional + migration_history)
+migration_history_filter = pattern(migration_history + migration_system_class)
+migration_union = pattern(migration_heavy + migration_additional + migration_history + migration_system_class)
 migrator_cli_history_filter = pattern(migrator_cli_history)
 # Плановые резервы LPT ниже не являются временем успешного прогона частей.
 # c39: AB core1139.09 с завершился RED; FB21 package819.668 с PASS.
@@ -1004,7 +1026,7 @@ parts = {
     3: (ab, "run", pattern(ab_delegations), 1300),
     4: (ab, "skip", ab_union, 1150),
     5: (pg, "run", pattern(pg_heavy), 1300),
-    6: (pg, "run", pattern(pg_expiry), 1250),
+    pg_expiry_shard: (pg, "run", pg_expiry_filter, 1250),
     pg_remainder_shard: (pg, "skip", pg_union, 1200),
     migrator_cli_tail_shard: (migrator_cli, "skip", migrator_cli_history_filter, 300),
     pg_long_tail_shard: (pg, "run", pattern(pg_long_tail), 1205),
@@ -1041,10 +1063,44 @@ for package in sorted(set(selected) - partitioned, key=lambda p: (-weights.get(p
 # прошло 1958 TOP без отказов, пока задание не прервал общий предел.
 # Шарды 1 и 12 уже запускают обычные пакеты. Переносим только соседей
 # дополнения после LPT, сохраняя владельцев остальных пакетов.
+# В двух попытках шард сроков PG исчерпал общий предел после обычных пакетов.
+# Переносим их в шарды 1 и 10 после перераспределения соседей дополнения PG.
+for donor, recipients in ((pg_remainder_shard, (0, pg_long_tail_shard)), (pg_expiry_shard, (0, 9))):
+    for position, (index, weight, package) in enumerate(owners):
+        if index != donor or package in partitioned:
+            continue
+        recipient = min(recipients, key=lambda i: (loads[i], i))
+        owners[position] = (recipient, weight, package)
+        loads[donor] -= weight
+        loads[recipient] += weight
+# CI 49790638623: шард 5 исчерпал 30 минут на AccessBinding после deploy.
+# CI 49803658845: шард 6 исчерпал 30 минут на PG после deploy (298.805 с).
+# CI 49948631616, артефакт 17071095554. В шарде 5 четыре обычных
+# пакета заняли 275 с без сборки, затем дополнение AccessBinding заняло
+# 1280 с. Задание отменилось на 30-й минуте. Шарды 9–11 заняли 1703, 1608
+# и 1739 с, шард 19 с deploy — 348 с. Перенос после LPT сохраняет
+# прежний план для 18 шардов и все фильтры разделённых пакетов.
+internal = "github.com/PRO-Robotech/kaname/internal/"
+api = internal + "apps/kaname/api/"
+deploy_group = {deploy}
+owner_moves = {(9, deploy): 5}
+if deploy_shard in shards:
+    for source, packages in (
+        (4, (api + "internal_iam", internal + "authzguard", api + "readauthz", internal + "repo/kaname/pg/fga_outbox")),
+        (8, (internal + "subscriptionjournal",)),
+        (9, (api + "registration", api + "cluster", internal + "observability/metrics")),
+        (10, (api + "humansession",)),
+    ):
+        for package in packages:
+            owner_moves[source, package] = deploy_shard
 for position, (index, weight, package) in enumerate(owners):
-    if index != pg_remainder_shard:
+    recipient = owner_moves.get((index, package))
+    if deploy_shard in shards and package == deploy:
+        recipient = deploy_shard
+    if recipient is None:
         continue
-    recipient = min((0, pg_long_tail_shard), key=lambda i: (loads[i], i))
+    if recipient == deploy_shard:
+        deploy_group.add(package)
     owners[position] = (recipient, weight, package)
     loads[index] -= weight
     loads[recipient] += weight
@@ -1074,6 +1130,11 @@ expected += [(index, package, mode, regex) for index, (package, mode, regex, _) 
 expected.extend((migration_history_unit, pg_named_rights_unit, pg_fb21_unit))
 if collections.Counter(rows) != collections.Counter(expected) or len(rows) != len(selected) + 15:
     raise SystemExit("потеря, повтор или чужой фильтр единицы исполнения")
+if deploy_shard in shards:
+    actual = [row for row in rows if row[0] == deploy_shard or row[1] in deploy_group]
+    required = [(deploy_shard, package, "all", "-") for package in deploy_group]
+    if collections.Counter(actual) != collections.Counter(required):
+        raise SystemExit("шард deploy требует точный набор целых пакетов")
 migration_units = [row for row in rows if row[0] in migration_shards or row[1] == migration]
 if collections.Counter(migration_units) != collections.Counter([
     (2, migration, "run", migration_filter),
@@ -1086,6 +1147,10 @@ if [row for row in rows if row[0] == pg_additional_shard] != [
     (pg_additional_shard, pg, "run", pg_additional_filter),
 ]:
     raise SystemExit("дополнительный шард PG требует точную часть PG")
+if [row for row in rows if row[0] == pg_expiry_shard] != [
+    (pg_expiry_shard, pg, "run", pg_expiry_filter),
+]:
+    raise SystemExit("шард сроков PG выполняет только свою точную часть PG")
 if [row for row in rows if row[0] == pg_remainder_shard] != [
     (pg_remainder_shard, pg, "skip", pg_union),
 ]:
@@ -1298,13 +1363,15 @@ run_tests() {
     log="$destination/$label.log"
     if [ -n "$evidence" ] || [ -n "$partition_mode" ] || [ -n "$partition_units_file" ]; then
         rc=0
+        # При set -u Bash 3.2 считает пустой массив необъявленным.
         # shellcheck disable=SC2086
-        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p 1 -json "${filter[@]}" $packages > "$raw" 2>&1 || rc=$?
+        go test -tags=integration -race -count=1 -timeout "$TIMEOUT" -p 1 -json ${filter[@]+"${filter[@]}"} $packages > "$raw" 2>&1 || rc=$?
         printf '%s\n' "$rc" > "$destination/$label-exit-code.txt" || return 2
         decode_rc=0
-        python3 - "$raw" "$log" "$mode" "$part_package" "$pattern" <<'PYDECODE' || decode_rc=$?
+        python3 - "$raw" "$log" "$mode" "$part_package" "$pattern" "$packages" <<'PYDECODE' || decode_rc=$?
 import collections, json, pathlib, re, sys
-raw, log, mode, package, pattern = sys.argv[1:]
+raw, log, mode, package, pattern, packages = sys.argv[1:]
+package_events = collections.defaultdict(list)
 bad = False
 tops = collections.defaultdict(list)
 with pathlib.Path(raw).open() as source, pathlib.Path(log).open("w") as target:
@@ -1327,9 +1394,16 @@ with pathlib.Path(raw).open() as source, pathlib.Path(log).open("w") as target:
             bad = True
         name = event.get("Test", "")
         action = event.get("Action")
+        if not name and action in ("start", "pass", "fail", "skip"):
+            package_events[event.get("Package")].append(action)
         if mode and event.get("Package") == package and name and "/" not in name:
             if action in ("run", "pass", "fail", "skip"):
                 tops[name].append(action)
+# В общем вызове отсутствие пакета целиком не видно из его тестовых событий.
+# Каждый аргумент должен дать ровно одну законченную пару на уровне пакета.
+if not mode and package_events != {p: ["start", "pass"] for p in packages.split()}:
+    print("поток не подтверждает состав запуска целых пакетов", file=sys.stderr)
+    bad = True
 if mode:
     # Package PASS без исполненного именованного TOP не свидетельствует о части.
     if mode == "run":

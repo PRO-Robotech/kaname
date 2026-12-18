@@ -24,7 +24,7 @@ package scalegrid_test
 //
 // # Почему гейт живёт ЗДЕСЬ, а не в internal/repohygiene
 //
-// Первая редакция стояла там и НЕ СОБРАЛАСЬ: `services/iam/internal/...` —
+// Первая редакция стояла там и НЕ СОБРАЛАСЬ: `internal/...` каталога службы —
 // внутренний пакет сервиса, и корневому `internal/repohygiene` язык его
 // импортировать не даёт. Это не препятствие, а верная граница: гейт сверяет
 // отпечаток, который считает ТА ЖЕ функция, что пишет его в шапку. Вторая её
@@ -247,7 +247,7 @@ func TestScaleGridFullReportIsFreshAndItsSubjectHasNotMoved(t *testing.T) {
 		t.Run(gr.path, func(t *testing.T) {
 			// Координата приводится к ПОСАДКЕ: отчёты едут вместе с модулем,
 			// поэтому в самостоятельном клоне они лежат от его корня, без
-			// приставки `services/iam`. Сложенный путь был бы верен ровно для
+			// приставки монорепо платформы. Сложенный путь был бы верен ровно для
 			// монорепо, и «отчёта нет» звучало бы там, где отчёт есть.
 			body, err := os.ReadFile(platformtree.RequirePath(t, gr.path))
 			if err != nil {
@@ -320,6 +320,7 @@ func TestScaleGridFreshnessGateCanFailAndCanStaySilent(t *testing.T) {
 	// contentOf ключуется ПУТЁМ (так его зовёт гейт), перечень шапки — ТОЖДЕСТВОМ.
 	content := map[string]string{
 		"a/one.go": "HASHA00000000001", "b/two.sql": "HASHB00000000002",
+		"go.mod": "HASHG00000000003",
 		// те же файлы после переезда каталога: содержимое ТО ЖЕ, путь другой
 		"z/one.go": "HASHA00000000001", "z/two.sql": "HASHB00000000002",
 	}
@@ -407,6 +408,19 @@ func TestScaleGridFreshnessGateCanFailAndCanStaySilent(t *testing.T) {
 			}),
 			fp:     fp,
 			expect: "вердикт/one.go (a/one.go: было WASA000000000001, стало HASHA00000000001)",
+		},
+		{
+			name: "содержимое файла в корне модуля правлено — гейт называет виновника",
+			text: report(fresh, fp.Composition, "OTHERCONTENT0001", map[string]recordedFile{
+				"зависимости-модуля/go.mod": {hash: "WASG000000000003", path: "go.mod"},
+			}),
+			fp: scalegrid.Fingerprint{
+				Composition: fp.Composition, Content: fp.Content,
+				Identities: []string{"зависимости-модуля/go.mod"},
+				Files:      []string{"go.mod"},
+				Tables:     fp.Tables,
+			},
+			expect: "зависимости-модуля/go.mod (go.mod: было WASG000000000003, стало HASHG00000000003)",
 		},
 		{
 			name:   "(б) отчёт старше 60 дней",
@@ -500,7 +514,11 @@ func recordedFileHashes(text string) map[string]recordedFile {
 		f := strings.Fields(strings.TrimSpace(line))
 		// Три поля по форме, а не по счёту строк: счёт разошёлся бы с шапкой при
 		// первой же правке её текста.
-		if len(f) != 3 || len(f[0]) != 16 || !strings.Contains(f[1], "/") || !strings.Contains(f[2], "/") {
+		if len(f) != 3 || len(f[0]) != 16 || !strings.Contains(f[1], "/") {
+			continue
+		}
+		// В корне модуля путь файла состоит из одного имени, совпадающего с именем в тождестве.
+		if !strings.Contains(f[2], "/") && !strings.HasSuffix(f[1], "/"+f[2]) {
 			continue
 		}
 		out[f[1]] = recordedFile{hash: f[0], path: f[2]}

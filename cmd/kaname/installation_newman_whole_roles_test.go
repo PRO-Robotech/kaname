@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/kaname/internal/authzmap"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/dto"
@@ -140,6 +141,7 @@ func rid09PrimaryRoles(t *testing.T, ctx context.Context, tx pgx.Tx, facts *cata
 		d.Withdrawn = withdrawn[d.ID]
 		d.PrunedSelectorTypes = pruned[d.ID]
 		d.TypeVerbs = facts.RolePreviewLookup()
+		d.SetPreviewSegments(unresolved, authzmap.TierOnlyVerbClasses())
 		d.RuleStates = domain.RuleStatesOf(d.Rules, unresolved, d.Withdrawn)
 		d.Lifecycle = domain.RoleLifecycle{State: domain.RoleLifecycleDeclared}
 		if !rid09PrimaryValue[bool](t, r, "live") {
@@ -166,6 +168,7 @@ func TestRIDPrimaryRoleKeepsAccessLabelsAndSelectors(t *testing.T) {
 	]`)
 	role := rid09PrimaryRole(t, row)
 	role.TypeVerbs = a.Facts.RolePreviewLookup()
+	role.SetPreviewSegments(nil, authzmap.TierOnlyVerbClasses())
 	var pb *iamv1.Role
 	require.NoError(t, dto.Transfer(dto.FromTo(role, &pb)))
 	wire := rid09PrimaryJSON(t, pb)

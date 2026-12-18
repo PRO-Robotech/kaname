@@ -212,12 +212,12 @@ func TestRestampRefusesWhenTheSubjectItselfMoved(t *testing.T) {
 			"  файлов под отпечатком 1, таблиц выведено 1 (kaname.users)\n" +
 			"  предикат отпечатка    синтетика\n" +
 			scalegrid.MarkerFileList + "\n" +
-			scalegrid.MarkerFile + hash + "  " + identity + "  services/iam/internal/migrations/0001_initial.sql\n"
+			scalegrid.MarkerFile + hash + "  " + identity + "  internal/migrations/0001_initial.sql\n"
 	}
 	tail := "\nСЕТКА\n  ось N: 100\n"
 
 	fp := scalegrid.Fingerprint{
-		Files:      []string{"services/iam/internal/migrations/0001_initial.sql"},
+		Files:      []string{"internal/migrations/0001_initial.sql"},
 		Identities: []string{identity},
 		Tables:     []string{"kaname.users"},
 	}
@@ -289,11 +289,9 @@ func TestRestampRefusesWhenTheSubjectItselfMoved(t *testing.T) {
 //
 // # Что охраняет обход от лишнего
 //
-// Не всякий отчёт с отпечатком подлежит пересчёту: рядом лежит БАЗОВЫЙ ЗАМЕР,
-// снятый на дереве, которого больше нет, — он описывает прошлое НАМЕРЕННО.
-// Отличается он не именем, а проверкой: у пересчитываемого отчёта каждый
-// оставшийся файл обязан совпасть побайтово, а каждый выбывший — существовать в
-// дереве. У базового замера не совпадает ни то ни другое, и он отсеивается САМ.
+// Базовый замер R7-1 хранится в архиве замеров и в обход не входит.
+// У каждого отчёта, найденного в каталоге сетки, оставшиеся файлы обязаны
+// совпасть с прежним отпечатком, а выбывшие — по-прежнему существовать в дереве.
 func TestRestampGuardedReportHeaders(t *testing.T) {
 	note := os.Getenv("KACHO_SCALEGRID_RESTAMP")
 	if strings.TrimSpace(note) == "" {
@@ -445,7 +443,7 @@ func TestRestampNotePrintsThisReportsOwnDelta(t *testing.T) {
 	head := "ПРОВЕНАНС\n  снято               2026-09-17 10:58:04 MSK\n\nОТПЕЧАТОК\n"
 	tail := "\nСЕТКА\n  ось N: 100\n"
 	row := func(hash, id string) string {
-		return scalegrid.MarkerFile + hash + "  " + id + "  services/iam/internal/migrations/x.sql\n"
+		return scalegrid.MarkerFile + hash + "  " + id + "  internal/migrations/x.sql\n"
 	}
 	block := func(rows ...string) string {
 		return scalegrid.MarkerComposition + "aaaaaaaaaaaaaaaa\n" +

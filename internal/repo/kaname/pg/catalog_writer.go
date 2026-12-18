@@ -675,7 +675,7 @@ func (w catalogWriter) retireSystemWildcardRows(ctx context.Context, roleID doma
 	}
 	// Редактируется сохранённый охват: укорачивание не восстанавливает
 	// ранее снятые типы, отпечатки или глаголы других типов.
-	var unproven bool
+	var unproven, removed bool
 	if err := w.tx.QueryRow(ctx, `
 		WITH touched AS (
 		  SELECT rule_fp, container_type, array_remove(object_types, $2) AS kept
@@ -687,16 +687,22 @@ func (w catalogWriter) retireSystemWildcardRows(ctx context.Context, roleID doma
 		), stripped AS (
 		  UPDATE kaname.role_rule_selectors s SET object_types = d.kept, verbs_by_type = s.verbs_by_type - $2::text
 		    FROM derived d WHERE s.role_id = $1 AND s.rule_fp = d.rule_fp AND cardinality(d.kept) > 0
+		   RETURNING 1
 		), dropped AS (
 		  DELETE FROM kaname.role_rule_selectors s USING derived d
 		   WHERE s.role_id = $1 AND s.rule_fp = d.rule_fp AND cardinality(d.kept) = 0
+		   RETURNING 1
 		)
-		SELECT EXISTS(SELECT rule_fp FROM touched EXCEPT SELECT rule_fp FROM derived)`,
-		roleID, dotted, fps).Scan(&unproven); err != nil {
+		SELECT EXISTS(SELECT rule_fp FROM touched EXCEPT SELECT rule_fp FROM derived),
+		       EXISTS(SELECT 1 FROM stripped UNION ALL SELECT 1 FROM dropped)`,
+		roleID, dotted, fps).Scan(&unproven, &removed); err != nil {
 		return err
 	}
 	if unproven {
 		return fmt.Errorf("селектор системной роли %s на %s не подтверждён подстановкой", roleID, dotted)
+	}
+	if len(kept) != len(pairs) || removed {
+		return w.emitRoleComposition(ctx, []string{string(roleID)})
 	}
 	return nil
 }
@@ -791,6 +797,7 @@ func (w catalogWriter) ResettleTenantProjections(
 	appliedBy string,
 ) (modulecatalog.Resettled, error) {
 	var out modulecatalog.Resettled
+	var rules, grants []string
 
 	// Разбор входа — ОБЩИЙ с планом (`catalog_consequence_sql.go`): выписанный
 	// здесь второй раз, он разошёлся бы порядком массивов молча.
@@ -802,16 +809,26 @@ func (w catalogWriter) ResettleTenantProjections(
 	// `moved` читает выход `dropped`, поэтому вставка не может опередить снятие.
 	if err := w.tx.QueryRow(ctx, resettleRuleRefSQL,
 		resModules, resNames, verbModules, verbResources, verbNames, reason, appliedBy,
-	).Scan(&out.RuleRefs); err != nil {
+	).Scan(&out.RuleRefs, &rules); err != nil {
 		return out, fmt.Errorf("переселить объявления правил: %w", err)
 	}
 
 	if err := w.tx.QueryRow(ctx, resettleRoleVerbSQL,
 		resModules, resNames, verbModules, verbResources, verbNames, reason, appliedBy,
-	).Scan(&out.RoleVerbs); err != nil {
+	).Scan(&out.RoleVerbs, &grants); err != nil {
 		return out, fmt.Errorf("переселить выдачи глаголов: %w", err)
 	}
-	return out, nil
+	return out, w.emitRoleComposition(ctx, append(rules, grants...))
+}
+
+func (w catalogWriter) emitRoleComposition(ctx context.Context, roleIDs []string) error {
+	if len(roleIDs) == 0 {
+		return nil
+	}
+	if _, err := w.tx.Exec(ctx, `SELECT kaname.resource_journal_emit_role_composition($1)`, roleIDs); err != nil {
+		return fmt.Errorf("записать отзыв состава роли в журнал подписки: %w", err)
+	}
+	return nil
 }
 
 // ConfirmModuleState сверяет состояние каталога модуля с подтверждением
@@ -965,6 +982,7 @@ func (w catalogWriter) PruneRetiredSelectorTypes(
 	appliedBy string,
 ) (modulecatalog.Pruned, error) {
 	var out modulecatalog.Pruned
+	var roleIDs []string
 	if len(resources) == 0 {
 		return out, nil
 	}
@@ -1010,10 +1028,11 @@ func (w catalogWriter) PruneRetiredSelectorTypes(
 		)
 		SELECT (SELECT count(*) FROM stripped),
 		       (SELECT count(*) FROM emptied),
-		       (SELECT coalesce(sum(cardinality(was) - cardinality(alive)), 0) FROM changed)`,
+		       (SELECT coalesce(sum(cardinality(was) - cardinality(alive)), 0) FROM changed),
+		       ARRAY(SELECT DISTINCT role_id FROM cut)`,
 		resModules, resNames, verbModules, verbResources, verbNames, appliedBy,
-	).Scan(&out.Rows, &out.Dropped, &out.Elements); err != nil {
+	).Scan(&out.Rows, &out.Dropped, &out.Elements, &roleIDs); err != nil {
 		return out, fmt.Errorf("вырезать снятые типы из селекторов: %w", err)
 	}
-	return out, nil
+	return out, w.emitRoleComposition(ctx, roleIDs)
 }

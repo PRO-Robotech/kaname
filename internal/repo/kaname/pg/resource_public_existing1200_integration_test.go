@@ -32,6 +32,8 @@ const (
 	existing1200StockAccount       = "acc1a18042d81fb438d6"
 	existing1200StockOwner         = "usr1a18042d81fb438d6"
 	preRegistryVersion       int64 = 20261121160000
+	// Последняя версия опубликованной цепочки Registry до смены ID kaname#543.
+	postRegistryVersion int64 = 20261203100002
 )
 
 // Не parallel: production migrator использует глобальную настройку Goose.
@@ -52,12 +54,13 @@ func TestResourcePublicCutoverUpgradesExisting1200(t *testing.T) {
 	omitted := 0
 	var appendedVersions []int64
 	for _, name := range names {
-		raw, readErr := migrations.FS.ReadFile(name)
-		require.NoError(t, readErr)
 		versionText, _, hasSeparator := strings.Cut(name, "_")
 		require.True(t, hasSeparator, "имя миграции содержит числовую версию: %s", name)
 		migrationVersion, parseErr := strconv.ParseInt(versionText, 10, 64)
 		require.NoError(t, parseErr)
+		if migrationVersion > postRegistryVersion {
+			continue
+		}
 		if migrationVersion > 20261114120000 || name == prerequisite {
 			appendedVersions = append(appendedVersions, migrationVersion)
 		}
@@ -65,6 +68,8 @@ func TestResourcePublicCutoverUpgradesExisting1200(t *testing.T) {
 			omitted++
 			continue
 		}
+		raw, readErr := migrations.FS.ReadFile(name)
+		require.NoError(t, readErr)
 		prior[name] = &fstest.MapFile{Data: raw}
 	}
 	require.Equal(t, 2, omitted, "исключены ровно новые1100/1300")
@@ -104,8 +109,10 @@ func TestResourcePublicCutoverUpgradesExisting1200(t *testing.T) {
 	// подставляет её как собственную опцию и не переписывает таблицу версий.
 	runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
 	require.NoError(t, err)
-	// Обычный Up с полным dropguard применяет исторический cutover и Registry за один вызов.
-	require.NoError(t, runner.Up(ctx, ""))
+	// Production Up до опубликованной версии применяет исторический cutover
+	// и поставку Registry за один вызов.
+	target := strconv.FormatInt(postRegistryVersion, 10)
+	require.NoError(t, runner.Up(ctx, target))
 	requireShippedRegistryUpgradeHistory(t, ctx, db)
 	current := resourceExisting1200State(t, ctx, db)
 	requireExisting1200RegistryDelta(t, before, current, true)
@@ -121,7 +128,7 @@ func TestResourcePublicCutoverUpgradesExisting1200(t *testing.T) {
 	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
 	require.Nil(t, loaded, "переход закрывает старый bundle для того же runtime LOGIN")
 
-	require.NoError(t, runner.Up(ctx, ""), "повторный production upgrade идемпотентен")
+	require.NoError(t, runner.Up(ctx, target), "повторный production upgrade идемпотентен")
 	require.JSONEq(t, string(current), string(resourceExisting1200State(t, ctx, db)))
 	require.True(t, stock == readExisting1200Stock(t, ctx, db, true), "повторный Up сохраняет факты, ledger и journal")
 	var retainedHistory json.RawMessage
@@ -208,7 +215,8 @@ func TestResourcePublicCutoverUpgradesActiveFullRegistryPredecessor(t *testing.T
 
 	runner, err := migratorrun.New(migratorrun.Config{Service: "kaname", Dialect: "postgres", DSN: dsn, FS: migrations.FS, MigrationsDir: "."})
 	require.NoError(t, err)
-	require.NoError(t, runner.Up(ctx, ""))
+	target := strconv.FormatInt(postRegistryVersion, 10)
+	require.NoError(t, runner.Up(ctx, target))
 	requireShippedRegistryUpgradeHistory(t, ctx, db)
 	current := resourceExisting1200State(t, ctx, db)
 	requireExisting1200RegistryDelta(t, before, current, false)
@@ -221,7 +229,7 @@ func TestResourcePublicCutoverUpgradesActiveFullRegistryPredecessor(t *testing.T
 	require.Nil(t, loaded)
 	require.Error(t, runtimeRepo.ValidateFullAuthorityBundle(ctx, bundle), "the previous FULL bundle closed at the catalog change")
 
-	require.NoError(t, runner.Up(ctx, ""), "repeated FULL upgrade is idempotent")
+	require.NoError(t, runner.Up(ctx, target), "repeated FULL upgrade is idempotent")
 	require.JSONEq(t, string(current), string(resourceExisting1200State(t, ctx, db)))
 	require.True(t, stock == readExisting1200Stock(t, ctx, db, true), "repeated Up preserves the stock facts and journal")
 	currentBundle := semanticBundleDB(t, ctx, pool)
@@ -243,16 +251,17 @@ func requireShippedRegistryUpgradeHistory(t *testing.T, ctx context.Context, db 
 	for _, name := range names {
 		version, err := goose.NumericComponent(name)
 		require.NoError(t, err, "embedded migration %s", name)
-		if version >= registryVersion {
+		if version >= registryVersion && version <= postRegistryVersion {
 			expected = append(expected, version)
 		}
 	}
 	slices.Sort(expected)
 	require.NotEmpty(t, expected)
 	require.Equal(t, registryVersion, expected[0], "the embedded upgrade includes Registry delivery")
+	require.Equal(t, postRegistryVersion, expected[len(expected)-1], "the embedded upgrade includes the published Registry tip")
 	version, err := goose.GetDBVersionContext(ctx, db)
 	require.NoError(t, err)
-	require.Equal(t, expected[len(expected)-1], version, "production Up reaches the shipped schema tip")
+	require.Equal(t, postRegistryVersion, version, "production Up reaches the published Registry tip")
 
 	rows, err := db.QueryContext(ctx, `SELECT version_id, is_applied
  FROM public.goose_db_version WHERE version_id >= $1 ORDER BY id`, registryVersion)

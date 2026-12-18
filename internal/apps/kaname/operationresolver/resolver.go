@@ -19,6 +19,8 @@ import (
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzsnapshot"
 	"github.com/PRO-Robotech/kaname/internal/catalog"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/dto"
@@ -234,11 +236,11 @@ func (r *Resolver) Resolve(ctx context.Context, op operations.Operation) (operat
 		return resolveExistence(ctx, kindDelete, m.GetGroupId(), rd.Groups().Get, marshalGroup)
 
 	case *iamv1.CreateRoleMetadata:
-		return resolveExistence(ctx, kindCreate, m.GetRoleId(), rd.Roles().Get, r.marshalRole)
+		return r.resolveRole(ctx, rd, kindCreate, m.GetRoleId())
 	case *iamv1.UpdateRoleMetadata:
-		return resolveExistence(ctx, kindUpdate, m.GetRoleId(), rd.Roles().Get, r.marshalRole)
+		return r.resolveRole(ctx, rd, kindUpdate, m.GetRoleId())
 	case *iamv1.DeleteRoleMetadata:
-		return resolveExistence(ctx, kindDelete, m.GetRoleId(), rd.Roles().Get, r.marshalRole)
+		return r.resolveRole(ctx, rd, kindDelete, m.GetRoleId())
 
 	case *iamv1.CreateAccessBindingMetadata:
 		return resolveExistence(ctx, kindCreate, m.GetAccessBindingId(), rd.AccessBindings().Get, marshalAccessBinding)
@@ -500,24 +502,20 @@ func marshalGroup(g domain.Group) (*anypb.Any, error) {
 	return anypb.New(dst)
 }
 
-// marshalRole — проекция роли для терминального ответа операции.
-//
-// Метод, а не свободная функция: набор глаголов типа берётся у ЖИВОГО каталога
-// резолвера, а не у словаря, порождённого сборкой (kacho#1994).
-//
-// Вычисленное состояние снимается ЯВНО ([domain.Role.WithoutComputedState]) —
-// тем же доводом, что у второго переводчика роли: обещание «нулевое значение
-// означает „этим ответом не вычислено"» держалось by construction и снималось
-// одной строкой молча.
-func (r *Resolver) marshalRole(role domain.Role) (*anypb.Any, error) {
-	if r.cat == nil {
-		return nil, fmt.Errorf("operationresolver: каталожный факт не провязан — " +
-			"превью роли собрать нечем (kacho#1994)")
+func (r *Resolver) resolveRole(ctx context.Context, rd kanamerepo.Reader, k kind, id string) (operations.ResolverResult, error) {
+	return resolveExistence(ctx, k, id, rd.Roles().Get, func(role domain.Role) (*anypb.Any, error) {
+		return r.marshalRole(ctx, rd, role)
+	})
+}
+
+// The orphan response reads its preview through the transaction that found the role.
+func (r *Resolver) marshalRole(ctx context.Context, rd kanamerepo.Reader, role domain.Role) (*anypb.Any, error) {
+	roles := []domain.Role{role}
+	if _, err := shared.AttachRolePreview(ctx, rd, authzsnapshot.FactsForRequest(ctx, r.cat), roles); err != nil {
+		return nil, fmt.Errorf("read role preview: %w", err)
 	}
-	role = role.WithoutComputedState()
-	role.TypeVerbs = r.cat.Facts().RolePreviewLookup()
 	var dst *iamv1.Role
-	if err := dto.Transfer(dto.FromTo(role, &dst)); err != nil {
+	if err := dto.Transfer(dto.FromTo(roles[0].WithoutComputedState(), &dst)); err != nil {
 		return nil, err
 	}
 	return anypb.New(dst)

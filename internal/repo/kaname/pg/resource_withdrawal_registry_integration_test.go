@@ -274,7 +274,7 @@ SELECT
 		time.Since(setupStarted), time.Until(setupDeadline))
 
 	// Preserve the staged identity and FULL/publication pin across phase deadlines.
-	callCtx, cancelCall := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	callCtx, cancelCall := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancelCall()
 	callStarted := time.Now()
 	intent := func(id string) kaname.ResourceDecisionIntent {

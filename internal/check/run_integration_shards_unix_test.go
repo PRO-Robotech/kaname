@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,9 +30,12 @@ const shardAccessBinding = "github.com/PRO-Robotech/kaname/internal/apps/kaname/
 const shardPG = "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 const shardMigrations = "github.com/PRO-Robotech/kaname/internal/migrations"
 const shardMigratorCLI = "github.com/PRO-Robotech/kaname/cmd/migrator"
+const shardDeploy = "github.com/PRO-Robotech/kaname/deploy"
 const shardSlowPattern = "^(TestFullBind_FB21_GroupAdditionChecksTheLastBindingPage|TestFullBind_FB31_SourceExpiryAfterHeldWriterClockDoesNotShortenGrant)$"
-const shardMatrixSize = 18
+const shardMatrixSize = 19
+const shardPGExpiryIndex = 6
 const shardFB21Index = 17
+const shardDeployIndex = 18
 
 // Двойник исполняет контракт аргументов и событий; реальные БД и сроки он не судит.
 const shardFakeGo = `#!/usr/bin/env python3
@@ -73,6 +77,8 @@ if outcome == "incomplete":
     print("{broken")
 real_fail = os.environ.get("FAKE_FIRST_FAIL" if mode == "all" else "FAKE_SECOND_FAIL") == "1"
 for package in (a for a in args if a in packages):
+    if mode == "all" and os.environ.get("FAKE_DEFECT") == "all-missing-deploy" and package.endswith("/deploy"):
+        continue
     def emit(action, name=None):
         identity = "example.test/foreign" if os.environ.get("FAKE_DEFECT") == "run-wrong-package" and mode == "run" else package
         event = {"Package": identity, "Action": action}
@@ -80,9 +86,12 @@ for package in (a for a in args if a in packages):
             event["Test"] = name
         print(json.dumps(event))
     emit("start")
+    if mode == "all" and os.environ.get("FAKE_DEFECT") == "all-repeat-deploy" and package.endswith("/deploy"):
+        emit("pass")
+        emit("start")
     names = ["TestComplement", "ExampleComplement", "FuzzComplement"]
     if os.environ.get("FAKE_FULL_MATRIX") == "1":
-        names += ["TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"]
+        names += ["TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit", "TestSystemClass_FutureAfterSplit"]
     if mode == "run":
         names = args[args.index("-run") + 1][2:-2].split("|")
     defect = os.environ.get("FAKE_DEFECT", "")
@@ -133,20 +142,24 @@ func runShardFixture(t *testing.T, script, shard string, plan, moveOwner bool, e
 	}
 	packages := []string{shardAccessBinding}
 	weights := "11 " + shardAccessBinding + "\n"
+	packageWeight := 10
+	if slices.Contains(extra, "FAKE_FULL_MATRIX=1") {
+		packages = append(packages, shardPG, shardMigrations, shardMigratorCLI, shardDeploy)
+		weights += "10 " + shardPG + "\n10 " + shardMigrations + "\n31 " + shardMigratorCLI + "\n"
+		weights += "10 " + shardDeploy + "\n"
+		// Этот вес отдаёт p5 дополнению PG, а p9 — части сроков PG до переносов.
+		packageWeight = 1200
+	}
 	for i := 0; i < 10; i++ {
 		p := fmt.Sprintf("example.test/p%d", i)
 		packages = append(packages, p)
-		weight := 10
+		weight := packageWeight
 		if moveOwner && i == 0 {
 			weight = 12
 		}
 		weights += fmt.Sprintf("%d %s\n", weight, p)
 	}
 	for _, option := range extra {
-		if option == "FAKE_FULL_MATRIX=1" {
-			packages = append(packages, shardPG, shardMigrations, shardMigratorCLI)
-			weights += "10 " + shardPG + "\n10 " + shardMigrations + "\n31 " + shardMigratorCLI + "\n"
-		}
 		if option == "FAKE_TEST_BINARY_INVENTORY=1" {
 			packages = append(packages, "example.test/container-transitive", "example.test/container-lookalike", "example.test/stand-helper")
 		}
@@ -156,6 +169,22 @@ func runShardFixture(t *testing.T, script, shard string, plan, moveOwner bool, e
 			require.Positive(t, weight)
 			packages = append(packages, shardMigrations)
 			weights += fmt.Sprintf("%d %s\n", weight, shardMigrations)
+		}
+	}
+	if slices.Contains(extra, "FAKE_MEASURED_PACKAGES=1") {
+		// Набор из CI 49948631616. Два пакета получают вес по умолчанию.
+		data, err := os.ReadFile(filepath.Join(module, ".github/integration-shard-weights.txt"))
+		require.NoError(t, err)
+		weights = string(data)
+		packages = []string{
+			"github.com/PRO-Robotech/kaname/internal/apps/kaname/moduleseed",
+			"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime",
+		}
+		for _, line := range strings.Split(weights, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && !strings.HasPrefix(fields[0], "#") {
+				packages = append(packages, fields[1])
+			}
 		}
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(root, ".github/integration-shard-weights.txt"), []byte(weights), 0o600))
@@ -212,7 +241,7 @@ func TestRunIntegrationShardsUseContainerTestBinaryDependencies(t *testing.T) {
 	const transitive = "example.test/container-transitive"
 	const fixture = "FAKE_TEST_BINARY_INVENTORY=1"
 
-	o := runShardFixture(t, script, "0/18", true, false, "FAKE_FULL_MATRIX=1", fixture)
+	o := runShardFixture(t, script, fmt.Sprintf("0/%d", shardMatrixSize), true, false, "FAKE_FULL_MATRIX=1", fixture)
 	require.Zero(t, o.rc, o.output)
 	selected := strings.Fields(shardEvidence(t, o, "selected-packages.txt"))
 	require.Contains(t, selected, transitive)
@@ -497,6 +526,8 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	const unregistrationIndex = "TestUnregistrationLookupUsesIndexes"
 	const migratorRoundTrip = "TestRegistrationMigrator_OriginalLineageDownUpRoundTrips"
 	const migrationLineages = "TestRegistrationLineages_ProductMigratorReconcilesBothHistories"
+	const systemClassFact = "TestSystemClass_RelationFactRefusesTheWildcardSubject"
+	const futureSystemClass = "TestSystemClass_FutureAfterSplit"
 	const metadataBackfill = "TestExternalMetadataRuntimeExecuteBackfillAndRollback"
 	const reconcileMeasurements = "TestFullProtocolReconcileDeltaMeasurements"
 	const groupReservation = "TestGroupAdditionRetriesWithReservedFullPolicyCensus"
@@ -518,23 +549,35 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 		}
 		require.Equal(t, execution, plan, "все задания строят один полный план")
 		rows := strings.Split(strings.TrimSpace(plan), "\n")
-		require.Len(t, rows, 29, "14 владельцев и 15 дополнительных единиц")
+		require.Len(t, rows, 30, "15 владельцев и 15 дополнительных единиц")
 		owners := make(map[string]int)
 		for _, row := range strings.Split(strings.TrimSpace(shardEvidence(t, o, "shard-plan.tsv")), "\n") {
 			fields := strings.Split(row, "\t")
 			require.Len(t, fields, 3)
 			require.NotEqual(t, strconv.Itoa(shardFB21Index), fields[0], "шард FB21 не получает владельцев пакетов")
 			require.NotEqual(t, "7", fields[0], "дополнение PG не получает соседние пакеты")
+			require.NotEqual(t, strconv.Itoa(shardPGExpiryIndex), fields[0], "шард сроков PG не получает соседние пакеты")
+			if fields[0] == strconv.Itoa(shardDeployIndex) || fields[2] == shardDeploy {
+				require.Equal(t, strconv.Itoa(shardDeployIndex), fields[0])
+				require.Equal(t, shardDeploy, fields[2])
+			}
+			if fields[2] == "example.test/p9" {
+				require.Equal(t, "9", fields[0], "p9 уходит в менее загруженный шард после переноса соседей дополнения PG")
+			}
 			owners[fields[2]]++
 		}
-		require.Len(t, owners, 14)
+		require.Len(t, owners, 15)
 		for name, count := range owners {
 			require.Equal(t, 1, count, name)
 		}
 		units := 0
+		var pgExpiryFilter string
 		for _, row := range rows {
 			fields := strings.Split(row, "\t")
 			require.Len(t, fields, 4)
+			if fields[0] == strconv.Itoa(shardDeployIndex) || fields[1] == shardDeploy {
+				require.Equal(t, []string{strconv.Itoa(shardDeployIndex), shardDeploy, "all", "-"}, fields)
+			}
 			if fields[0] == strconv.Itoa(shard) {
 				units++
 			}
@@ -593,14 +636,24 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			if fields[0] == "2" || fields[0] == "12" || fields[0] == "16" || fields[1] == shardMigrations {
 				require.Equal(t, shardMigrations, fields[1])
 				want, ok := map[string]struct{ mode, hash string }{
-					"1":  {"run", "bbd6247977a194da9236bd2f79ae18dfd2737253342d9e6a77777f33ea5cfd8d"},
+					"1":  {"run", "410d26a0a78e8429693c0f1c70600cd80a68c85255771aaa1dacbc6272e3e6da"},
 					"2":  {"run", "49c8e5d712fbbd635ccf63f240da4f8b6d7b3b65f66748636cedea20c0457ff3"},
-					"12": {"skip", "4b7584cd5f35911fc3c981eb2349b44467413d83bba6931c5df5bc909c82332b"},
+					"12": {"skip", "5a32cfc98a7179b15b7dc2261fb65737e33822d98b7c132a5d4195c0e22c26ca"},
 					"16": {"run", "f9a4af9b6089dbe6263b12448aaa7adbbc8eff98d6d58fadb9069014c6acd083"},
 				}[fields[0]]
 				require.True(t, ok, "миграции исполняются в шардах 1, 2, 12 и 16")
 				require.Equal(t, want.mode, fields[2])
 				require.Equal(t, want.hash, fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный выбор проб миграций")
+				if fields[0] == "1" || fields[0] == "12" {
+					require.Regexp(t, fields[3], systemClassFact)
+					require.NotRegexp(t, fields[3], futureSystemClass)
+				}
+			}
+			if fields[0] == strconv.Itoa(shardPGExpiryIndex) {
+				require.Equal(t, []string{strconv.Itoa(shardPGExpiryIndex), shardPG, "run"}, fields[:3])
+				pgExpiryFilter = fields[3]
+				require.Equal(t, "294cc937c6c061bd277927b9d39b7dd4a3d2b59ecac70a565fde9ddbbc6f2050",
+					fmt.Sprintf("%x", sha256.Sum256([]byte(pgExpiryFilter))), "точный набор проб сроков PG")
 			}
 			if fields[0] == "15" {
 				require.Equal(t, []string{"15", shardPG, "run"}, fields[:3])
@@ -623,13 +676,22 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			require.Contains(t, call, "-race")
 			require.Contains(t, strings.Join(call, " "), "-timeout 25m -p 1")
 			for _, arg := range call {
-				if arg == shardAccessBinding || arg == shardPG || arg == shardMigrations || arg == shardMigratorCLI || strings.HasPrefix(arg, "example.test/") {
+				if arg == shardAccessBinding || arg == shardPG || arg == shardMigrations || arg == shardMigratorCLI || arg == shardDeploy || strings.HasPrefix(arg, "example.test/") {
 					seen[arg]++
 				}
 			}
 		}
-		if shard < 8 || shard >= 10 {
+		if shard == shardDeployIndex {
+			require.Equal(t, [][]string{{"test", "-tags=integration", "-race", "-count=1", "-timeout", "25m", "-p", "1", "-json", shardDeploy}}, o.calls)
+			require.Equal(t, shardDeploy+"\n", shardEvidence(t, o, "executed-packages.txt"))
+			require.Equal(t, "0\n", shardEvidence(t, o, "go-test-packages-exit-code.txt"))
+		} else if shard < 8 || shard >= 10 {
 			raw := shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d.json", shard))
+			if shard == shardPGExpiryIndex {
+				require.Len(t, o.calls, 1, "часть сроков PG исполняется одним вызовом")
+				call := o.calls[0]
+				require.Equal(t, []string{"-run", pgExpiryFilter, shardPG}, call[len(call)-3:])
+			}
 			if shard == 7 {
 				require.Len(t, o.calls, 1, "дополнение PG исполняется одним вызовом")
 				require.Equal(t, shardPG, o.calls[0][len(o.calls[0])-1])
@@ -673,7 +735,10 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Equal(t, shardMigrations, o.calls[1][len(o.calls[1])-1])
 				require.Equal(t, shardPG, o.calls[2][len(o.calls[2])-1])
 				require.NotContains(t, raw, migrationLineages)
-				require.Contains(t, shardEvidence(t, o, "go-test-partition-1-migrations.json"), migrationLineages)
+				migrationRaw := shardEvidence(t, o, "go-test-partition-1-migrations.json")
+				require.Contains(t, migrationRaw, migrationLineages)
+				require.Contains(t, migrationRaw, systemClassFact)
+				require.NotContains(t, migrationRaw, futureSystemClass)
 				require.Equal(t, "0\n", shardEvidence(t, o, "go-test-partition-1-migrations-exit-code.txt"))
 				pgRaw := shardEvidence(t, o, "go-test-partition-1-pg.json")
 				require.Contains(t, pgRaw, metadataBackfill)
@@ -693,7 +758,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 					require.NotContains(t, raw, moved)
 				}
 			}
-			for _, future := range []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"} {
+			for _, future := range []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit", futureSystemClass} {
 				if shard == 4 || shard == 7 || shard == 10 || shard == 12 {
 					require.Contains(t, raw, future)
 				} else {
@@ -702,7 +767,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 			}
 		}
 	}
-	want := map[string]int{shardAccessBinding: 6, shardPG: 7, shardMigrations: 4, shardMigratorCLI: 2}
+	want := map[string]int{shardAccessBinding: 6, shardPG: 7, shardMigrations: 4, shardMigratorCLI: 2, shardDeploy: 1}
 	for i := 0; i < 10; i++ {
 		want[fmt.Sprintf("example.test/p%d", i)] = 1
 	}
@@ -710,7 +775,7 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	for _, pkg := range []string{shardAccessBinding, shardPG, shardMigrations, shardMigratorCLI} {
 		var selectors []*regexp.Regexp
 		var modes []string
-		candidates := []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", fb21 + "Future", plans, plans + "Future", futureCreator, unregistrationIndex, "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit"}
+		candidates := []string{"TestFutureAfterSplit", "ExampleFutureAfterSplit", "FuzzFutureAfterSplit", fb21 + "Future", plans, plans + "Future", futureCreator, unregistrationIndex, "TestRoleRightsStayNamed_FutureAfterSplit", "TestGrantDelegation_FutureAfterSplit", "TestRegistrationMigrator_FutureAfterSplit", futureSystemClass}
 		for _, row := range strings.Split(strings.TrimSpace(execution), "\n") {
 			fields := strings.Split(row, "\t")
 			if fields[1] != pkg {
@@ -744,7 +809,7 @@ func TestRunIntegrationShardsMatrixNamedPartsFailClosed(t *testing.T) {
 	// Двойники используют отдельные песочницы. Держим не больше двух
 	// одновременно, включая их очистку.
 	slots := make(chan struct{}, 2)
-	for _, shard := range []int{0, 1, 2, 3, 5, 6, 11, 13, 14, 15, 16, shardFB21Index} {
+	for _, shard := range []int{0, 1, 2, 3, 5, shardPGExpiryIndex, 11, 13, 14, 15, 16, shardFB21Index} {
 		for _, defect := range []string{"run-empty", "run-missing", "run-renamed", "run-skipped", "run-one-skipped", "run-duplicate", "run-nonjson", "run-wrong-package"} {
 			t.Run(fmt.Sprintf("%d/%s", shard, defect), func(t *testing.T) {
 				t.Parallel()
@@ -774,12 +839,15 @@ func TestRunIntegrationShardsMatrixPlanRejectsLostDuplicateAndForeignUnits(t *te
 		"rows[0] = (rows[0][0], rows[0][1], 'skip', '^(TestFutureAfterSplit)$')",
 		"parts[12] = (migration, 'skip', '^(TestFutureAfterSplit)$', 900)\nrows = [(s, p, m, parts[12][2] if s == 12 else r) for s, p, m, r in rows]",
 		"owners = [(12 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(12 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
+		"owners = [(6 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(6 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(7 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(7 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(13 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(13 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(14 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(14 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(15 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(15 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"owners = [(17 if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(17 if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 		"parts[17] = (ab, 'run', '^(TestFutureAfterSplit)$', 950)\nrows = [(s, p, m, parts[17][2] if s == 17 else r) for s, p, m, r in rows]",
+		"owners = [(5 if p == deploy else s, w, p) for s, w, p in owners]\nrows = [(5 if p == deploy else s, p, m, r) for s, p, m, r in rows]",
+		"owners = [(deploy_shard if p == 'example.test/p0' else s, w, p) for s, w, p in owners]\nrows = [(deploy_shard if p == 'example.test/p0' else s, p, m, r) for s, p, m, r in rows]",
 	} {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			script := runIntegrationSource(t)
@@ -788,6 +856,58 @@ func TestRunIntegrationShardsMatrixPlanRejectsLostDuplicateAndForeignUnits(t *te
 			o := runShardFixture(t, script, fmt.Sprintf("0/%d", shardMatrixSize), true, false, "FAKE_FULL_MATRIX=1")
 			require.Equal(t, 2, o.rc, o.output)
 			require.Empty(t, o.calls)
+		})
+	}
+}
+
+func TestRunIntegrationShardsMeasuredWholePackages(t *testing.T) {
+	const base = "github.com/PRO-Robotech/kaname/internal/"
+	const api = base + "apps/kaname/api/"
+	// Индексы с нуля в плане из 18 частей. Переносятся только эти целые пакеты и deploy.
+	sources := map[string]string{
+		api + "internal_iam":               "4",
+		base + "authzguard":                "4",
+		api + "readauthz":                  "4",
+		base + "repo/kaname/pg/fga_outbox": "4",
+		base + "subscriptionjournal":       "8",
+		api + "registration":               "9",
+		api + "cluster":                    "9",
+		base + "observability/metrics":     "9",
+		api + "humansession":               "10",
+	}
+	script := runIntegrationSource(t)
+	old := runShardFixture(t, script, "0/18", true, false, "FAKE_MEASURED_PACKAGES=1")
+	require.Zero(t, old.rc, old.output)
+	current := runShardFixture(t, script, "18/19", false, false, "FAKE_MEASURED_PACKAGES=1")
+	require.Zero(t, current.rc, current.output)
+	plan := strings.Split(strings.TrimSpace(shardEvidence(t, old, "execution-plan.tsv")), "\n")
+	moved := map[string]string{}
+	expected := []string{shardDeploy}
+	for i, row := range plan {
+		fields := strings.Split(row, "\t")
+		pkg := fields[1]
+		if from, ok := sources[pkg]; ok {
+			require.Equal(t, from, fields[0], pkg)
+			moved[pkg] = fields[0]
+			expected = append(expected, pkg)
+		} else if pkg != shardDeploy {
+			continue
+		}
+		require.Equal(t, []string{"all", "-"}, fields[2:])
+		plan[i] = "18\t" + pkg + "\tall\t-"
+	}
+	require.Equal(t, sources, moved)
+	require.Equal(t, strings.Join(plan, "\n")+"\n", shardEvidence(t, current, "execution-plan.tsv"))
+	require.Len(t, current.calls, 1)
+	require.Len(t, current.calls[0], 9+len(expected))
+	require.Equal(t, []string{"test", "-tags=integration", "-race", "-count=1", "-timeout", "25m", "-p", "1", "-json"}, current.calls[0][:9])
+	require.ElementsMatch(t, expected, current.calls[0][9:])
+	require.Equal(t, strings.Join(current.calls[0][9:], "\n")+"\n", shardEvidence(t, current, "executed-packages.txt"))
+	for _, defect := range []string{"all-missing-deploy", "all-repeat-deploy"} {
+		t.Run(defect, func(t *testing.T) {
+			broken := runShardFixture(t, script, "18/19", false, false, "FAKE_MEASURED_PACKAGES=1", "FAKE_DEFECT="+defect)
+			require.Equal(t, 2, broken.rc, broken.output)
+			require.Equal(t, "0\n", shardEvidence(t, broken, "go-test-packages-exit-code.txt"))
 		})
 	}
 }

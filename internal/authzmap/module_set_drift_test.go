@@ -18,20 +18,18 @@ package authzmap_test
 //
 // # Что осталось и почему это не пустая проба
 //
-// Дрейф между приставками и производителем невозможен by construction, поэтому
-// утверждать о нём нечего. Но набор по-прежнему объявлен в ДВУХ независимых
-// местах дерева, и второе — не домен, а `pkg/platformmodules`: там у каждого
-// модуля платформы записан домен типов объекта, и модуль с НЕПУСТЫМ доменом по
-// определению обязан иметь грантуемые пары, а с пустым — не иметь ни одной.
-// Эти два места ничем не связаны, растут порознь и разойдутся молча — их
-// сверка и есть предмет пробы.
+// Встроенный посев выводится из приставок типов объектов. Независимый реестр
+// `corelib/platformmodules` объявляет домены типов платформы. Сверка требует,
+// чтобы непустые домены соответствовали модулям встроенного посева и
+// зарезервированному домену Iori. Его написание объявлено в corelib#129,
+// а допуск Iori в каталог ведётся отдельно в kaname#1167.
 //
 // Плюс ПИН точного состава: он даёт читаемый отказ, когда набор изменился, и
 // заставляет назвать изменение решением, а не побочным эффектом правки таблицы
 // типов.
 
 import (
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,17 +60,24 @@ func TestModuleSet_PinnedComposition(t *testing.T) {
 	}
 }
 
-// TestModuleSet_MatchesTheSpellingDeclaration — сверка с `pkg/platformmodules`.
+// TestModuleSet_MatchesTheSpellingDeclaration — сверка с `corelib/platformmodules`.
 //
-// Утверждается РАВЕНСТВО двух множеств, а не включение одного в другое:
-// одностороннее сравнение молчало бы ровно на том исходе, ради которого сверка
-// и заведена, — модуль объявил домен типов, а грантуемых пар у него ни одной
-// (правило его назвать можно, а резолвиться оно не будет ничем).
+// Точное равенство выявляет пропущенные домены и объявления без грантуемых
+// пар. Для Iori одновременно требуется объявление домена и отсутствие модуля
+// во встроенном посеве.
 func TestModuleSet_MatchesTheSpellingDeclaration(t *testing.T) {
-	catalogSide := authzmap.CatalogSeedModules()
+	const reservedModule = "iori"
 
+	catalogSide := authzmap.CatalogSeedModules()
+	if slices.Contains(catalogSide, reservedModule) {
+		t.Fatalf("зарезервированный модуль %q попал во встроенный посев: %v", reservedModule, catalogSide)
+	}
+	wantSpelling := append([]string{reservedModule}, catalogSide...)
+	slices.Sort(wantSpelling)
+
+	modules := platformmodules.All()
 	var spellingSide []string
-	for _, m := range platformmodules.All() {
+	for _, m := range modules {
 		if m.ObjectDomain == "" {
 			// Пустой домен — не «неизвестно», а «модель не объявляет ни одного
 			// типа этого модуля» (так у geo). Такой модуль грантуемых пар не
@@ -81,24 +86,20 @@ func TestModuleSet_MatchesTheSpellingDeclaration(t *testing.T) {
 		}
 		spellingSide = append(spellingSide, m.CatalogModule)
 	}
-	sort.Strings(spellingSide)
+	slices.Sort(spellingSide)
 
 	t.Logf("перепись: сторона каталога %d (%s); сторона написаний %d (%s), "+
 		"всего объявлено служб %d",
 		len(catalogSide), strings.Join(catalogSide, ", "),
 		len(spellingSide), strings.Join(spellingSide, ", "),
-		len(platformmodules.All()))
+		len(modules))
 
 	if len(catalogSide) == 0 || len(spellingSide) == 0 {
 		t.Fatalf("одна из сторон пуста (%d и %d) — сверять нечего",
 			len(catalogSide), len(spellingSide))
 	}
-	if strings.Join(catalogSide, ",") != strings.Join(spellingSide, ",") {
-		t.Errorf("два объявления набора разошлись:\n"+
-			"  грантуемые пары дают %v\n"+
-			"  объявление написаний дало %v\n"+
-			"модуль, стоящий только в первом, не имеет короткого имени службы и "+
-			"домена типов; стоящий только во втором обещает грантуемые пары, "+
-			"которых нет", catalogSide, spellingSide)
+	if !slices.Equal(spellingSide, wantSpelling) {
+		t.Errorf("модули с непустым доменом = %v, ожидались %v (встроенный посев и зарезервированный %q)",
+			spellingSide, wantSpelling, reservedModule)
 	}
 }

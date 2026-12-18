@@ -234,9 +234,13 @@ func ridAwaitNewmanMaterialization(t *testing.T, ctx context.Context, f *install
 	defer poll.Stop()
 	for {
 		var ready bool
-		require.NoError(t, f.given.pool.QueryRow(ctx, `SELECT
+		err := f.given.pool.QueryRow(ctx, `SELECT
 			NOT EXISTS (SELECT FROM kaname.resource_reconcile_outbox WHERE sent_at IS NULL)
-			AND NOT EXISTS (SELECT FROM kaname.access_binding_target_members WHERE verification_status = 'PENDING_VERIFICATION')`).Scan(&ready))
+			AND NOT EXISTS (SELECT FROM kaname.access_binding_target_members WHERE verification_status = 'PENDING_VERIFICATION')`).Scan(&ready)
+		if err != nil {
+			rid11LogMaterializationQueryFailure(t, ctx, err)
+		}
+		require.NoError(t, err)
 		if ready {
 			return
 		}
@@ -246,6 +250,22 @@ func ridAwaitNewmanMaterialization(t *testing.T, ctx context.Context, f *install
 		case <-poll.C:
 		}
 	}
+}
+
+// Keep the log location visible to the native diagnostics parser.
+func rid11LogMaterializationQueryFailure(t *testing.T, ctx context.Context, err error) {
+	if t.Name() != "TestRID_11_InputAuthnAuthorityBackend/"+
+		"every_accepted_result-table_input_authn_authority_backend_row_on_absent_and_ACTIVE_pair/deleted-creator/S1/ACTIVE/negative" {
+		return
+	}
+	contextState := "active"
+	switch ctx.Err() {
+	case context.DeadlineExceeded:
+		contextState = "deadline"
+	case context.Canceled:
+		contextState = "canceled"
+	}
+	t.Logf("RID11_MATERIALIZATION_FAILURE class=%s context=%s", rid09PrimaryRowsFailureClass(err), contextState)
 }
 
 func rid10NewmanPhaseBaseline(t *testing.T, f *installationNativeWorld, phase string) rid10NewmanSnapshot {

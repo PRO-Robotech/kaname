@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 )
 
@@ -430,18 +429,20 @@ func TestGroupAdditionPreparedCommandReadinessABIAndACL(t *testing.T) {
 // Down/Up проверяется настоящим Goose и exact definition/owner/ACL снимком.
 // Active FULL refusal уже независимо покрыт неизменённым исходным тестом.
 func TestGroupAdditionPreparedCommandGooseRoundTrip(t *testing.T) {
-	r := writerProtocolRig(t)
-	db, own, previous := sevenCRUDMigrationDB(t, &r)
+	stage, previous := historicalMigrationStage(t, "_full_crud_commands_compile_before_clock.sql")
+	r := writerProtocolRig(t, stage)
+	provider := historicalMigrationProvider(t, r, stage)
 	r = fullMeasurementRigContext(t, r)
 	const stateSQL = `SELECT jsonb_build_object(
  'functions',(SELECT jsonb_agg(jsonb_build_object('name',proname,'definition',pg_get_functiondef(oid),'acl',proacl,'owner',proowner) ORDER BY proname) FROM pg_proc WHERE pronamespace='kaname'::regnamespace AND (proname LIKE '%group_add%v3' OR proname IN ('relation_fact_fold_row','authority_subject_change_id_guard_v2','authority_subject_change_applied_v2','authority_subject_change_statement_guard_v2','_authority_resource_subject_change_wait_v2'))),
  'default',(SELECT pg_get_expr(d.adbin,d.adrelid) FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid=d.adrelid AND a.attnum=d.adnum WHERE a.attrelid='kaname.subject_change_outbox'::regclass AND a.attname='id'))::text`
 	var before, after string
 	require.NoError(t, r.admin.QueryRow(r.ctx, stateSQL).Scan(&before))
-	t.Cleanup(func() { require.NoError(t, goose.UpTo(db, ".", own)) })
-	require.NoError(t, goose.Down(db, "."))
+	restoreStagedMigrationAtCleanup(t, provider, stage.version)
+	_, err := provider.Down(r.ctx)
+	require.NoError(t, err)
 	r = fullMeasurementRigContext(t, r)
-	version, err := goose.GetDBVersion(db)
+	version, err := provider.GetDBVersion(r.ctx)
 	require.NoError(t, err)
 	require.Equal(t, previous, version)
 	var count int
@@ -453,7 +454,8 @@ func TestGroupAdditionPreparedCommandGooseRoundTrip(t *testing.T) {
 	var ready bool
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT kaname._authority_full_contract_storage_v3()`).Scan(&ready))
 	require.True(t, ready, "Down вернул прежние transitive pins и исходные 5 bodies")
-	require.NoError(t, goose.UpTo(db, ".", own))
+	_, err = provider.UpTo(r.ctx, stage.version)
+	require.NoError(t, err)
 	r = fullMeasurementRigContext(t, r)
 	require.NoError(t, r.admin.QueryRow(r.ctx, stateSQL).Scan(&after))
 	require.Equal(t, before, after)

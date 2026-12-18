@@ -73,6 +73,7 @@ func TestHeaderNamesTheStateOfTheTreeNotOnlyItsRevision(t *testing.T) {
 	base := scalegrid.Provenance{
 		TreeRev: "abc123", When: time.Now(), CPUCores: 1,
 		RunCommand: "make scale-grid-full", GridText: "  ось N: 100\n",
+		Fingerprint: scalegrid.Fingerprint{Composition: "C1", Content: "C2"},
 	}
 
 	// Чистое дерево: ревизия описывает исполнявшееся целиком.

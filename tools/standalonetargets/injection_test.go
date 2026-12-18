@@ -463,6 +463,9 @@ func TestRunner_NestedMakeDoesNotInheritTheOuterArgs(t *testing.T) {
 func TestRunner_StandaloneArgsAreExplicitAndTargetScoped(t *testing.T) {
 	t.Setenv("ARGS", "-race")
 	t.Setenv("MAKEFLAGS", " -- ARGS=-race")
+	captureDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	t.Setenv("STANDALONE_DIAGNOSTICS_DIR", filepath.Join(captureDir, "standalone-race-private"))
 	for _, tc := range []struct {
 		name, target, want string
 		args               []string
@@ -481,8 +484,12 @@ func TestRunner_StandaloneArgsAreExplicitAndTargetScoped(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Zero(t, result.Code, result.Output)
-			require.Contains(t, result.Output, "recipe-args=["+tc.want+"]")
-			require.NotContains(t, result.Output, "-race")
+			require.NotNil(t, result.Capture)
+			raw, err := result.Capture.ReadFile("target.log")
+			require.NoError(t, err)
+			output := string(raw)
+			require.Contains(t, output, "recipe-args=["+tc.want+"]")
+			require.NotContains(t, output, "-race")
 		})
 	}
 }

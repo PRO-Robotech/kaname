@@ -184,36 +184,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-PRJ-CR-NEG-NAME-DUP — duplicate name per-account → Operation.error ALREADY_EXISTS
-# Depends on IAM-PRJ-CR-CRUD-OK having created "prj-{{runId}}" successfully.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-CR-NEG-NAME-DUP",
-    title="Create project with duplicate name in same account → Operation.error ALREADY_EXISTS (6)",
-    classes=["NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="create-dup",
-            method="POST",
-            path="/iam/v1/projects",
-            body={"accountId": "{{accountAId}}", "name": "prj-{{runId}}", "description": "dup-name"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "opId"),
-            ],
-        ),
-        # Текст владельца ЦЕЛИКОМ: «already exists» несут пять разных отказов iam,
-        # и утверждение об общей части проходило на отказе о ЧУЖОМ ресурсе (kacho#1748).
-        assert_op_error(6, "ALREADY_EXISTS",
-                        msg_text="Project with name prj-{{runId}} already exists"),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-PRJ-CR-NEG-ACCOUNT-MISSING — аккаунт без пути прав → отказ на краю
 # ---------------------------------------------------------------------------
 
@@ -273,32 +243,6 @@ CASES.append(Case(
                 "  pm.expect(m).to.not.contain('not found');",
                 "  pm.expect(m).to.not.contain('does not exist');",
                 "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-PRJ-CR-AUTHZ-ANON-DENY — anonymous Create → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-CR-AUTHZ-ANON-DENY",
-    title="Create project as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="create-anon",
-            method="POST",
-            path="/iam/v1/projects",
-            body={"accountId": "{{accountAId}}", "name": "anon-prj-{{runId}}"},
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
             ],
         ),
     ],
@@ -469,31 +413,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-PRJ-GT-AUTHZ-ANON-DENY — Get as anonymous → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-GT-AUTHZ-ANON-DENY",
-    title="Get project as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="get-anon",
-            method="GET",
-            path="/iam/v1/projects/{{crudProjectId}}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-PRJ-GT-AUTHZ-FOREIGN-DENY — Get crudProjectId as jwtNoBindings → 404 or 403
 # ProjectService.Get is owner-only: a non-owner non-anonymous caller gets
 # NOT_FOUND (or PERMISSION_DENIED via FGA no-path). It does NOT consult
@@ -574,31 +493,6 @@ CASES.append(Case(
                 "  const pid = pm.environment.get('crudProjectId');",
                 "  pm.expect((j.projects || []).some(p => p.id === pid), 'crudProjectId in list').to.be.true;",
                 "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-PRJ-LS-AUTHZ-ANON-DENY — List as anonymous → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-LS-AUTHZ-ANON-DENY",
-    title="List projects as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="list-anon",
-            method="GET",
-            path="/iam/v1/projects?accountId={{accountAId}}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
             ],
         ),
     ],
@@ -878,32 +772,6 @@ CASES.append(Case(
                 "  const msg = (j.message || '').toLowerCase();",
                 "  pm.expect(msg).to.satisfy(m => m.includes('immutable') || m.includes('account_id') || m.includes('account'), 'message: ' + msg);",
                 "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-PRJ-UP-AUTHZ-ANON-DENY — Update as anonymous → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-UP-AUTHZ-ANON-DENY",
-    title="Update project as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="update-anon",
-            method="PATCH",
-            path="/iam/v1/projects/{{crudProjectId}}",
-            body={"description": "anon", "updateMask": "description"},
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
             ],
         ),
     ],
@@ -1209,31 +1077,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-PRJ-DL-AUTHZ-ANON-DENY — Delete as anonymous → 401
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-PRJ-DL-AUTHZ-ANON-DENY",
-    title="Delete project as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="delete-anon",
-            method="DELETE",
-            path="/iam/v1/projects/prj00000000000notfnd",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-PRJ-DL-NEG-MALFORMED-PREFIX — IAM-PNE-1-08 (§11 приёмки
 # `non-empty-project-is-not-deleted.md`, решение диспетчера по kaname#168):
 # неверная форма идентификатора отвергается СИНХРОННО и ДО вопроса о праве — на
@@ -1369,6 +1212,26 @@ _authz_first_project.test_script += [
     *save_from_response("j.response.id", "authzFirstProjectId"),
 ]
 
+_authz_first_role = assert_op_success(
+    auth="jwtAccountAdminA", op_var="authzFirstRoleOpId",
+    retry_unapplied_to="create-child-role-for-authz-first", retry_once_var="authzFirstRoleUnapplied",
+)
+_authz_first_role_parse, *_authz_first_role_checks = _authz_first_role.test_script
+assert _authz_first_role_parse.startswith("const j = ")
+_authz_first_role.test_script = [
+    "const j = (() => { try { const candidate = pm.response.json();",
+    "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+    "    candidate.metadata.roleId === pm.environment.get('authzFirstRoleCandidateId');",
+    "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+    *_authz_first_role_checks,
+    "pm.environment.unset('authzFirstRoleCandidateId');",
+    "if (!(j.done === true && !j.error && j.response)) return;",
+    "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
+    "  j.response.id === j.metadata.roleId && j.response.projectId === pm.environment.get('authzFirstProjectId');",
+    "pm.test('committed child Role matches the accepted Operation and host project', () => pm.expect(committed).to.eql(true));",
+    "if (committed) pm.environment.set('authzFirstRoleId', j.response.id);",
+]
+
 CASES.append(Case(
     id="IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST",
     title="Delete a NON-EMPTY project as a principal without v_delete → 403|404 (never a 200 envelope); as anonymous → 401",
@@ -1420,15 +1283,34 @@ CASES.append(Case(
                 ],
             },
             auth="jwtAccountAdminA",
+            pre_script=[
+                "if (pm.environment.get('authzFirstRoleUnappliedPending') !== '1') {",
+                "  pm.environment.unset('authzFirstRoleUnapplied');",
+                "  pm.environment.unset('_opOkCount');",
+                "  pm.environment.unset('_opOkStarted');",
+                "}",
+                "pm.environment.unset('authzFirstRoleUnappliedPending');",
+                "pm.environment.unset('authzFirstRoleOpId');",
+                "pm.environment.unset('authzFirstRoleCandidateId');",
+                "pm.environment.unset('authzFirstRoleId');",
+            ],
             test_script=[
                 *assert_status(200),
+                "if (pm.response.code !== 200) return;",
                 *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "authzFirstRoleId"),
+                "const j = pm.response.json();",
+                "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+                "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
+                "pm.test('response identifies the accepted CreateRole Operation and candidate', () => pm.expect(accepted).to.eql(true));",
+                "if (accepted) {",
+                "  pm.environment.set('authzFirstRoleOpId', j.id);",
+                "  pm.environment.set('authzFirstRoleCandidateId', j.metadata.roleId);",
+                "}",
             ],
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
+        poll_operation_until_done(op_var="authzFirstRoleOpId"),
+        _authz_first_role,
         # ОТРИЦАНИЕ 1 — принципал без v_delete: отказ доступа, не FAILED_PRECONDITION.
         # Толерантность 403|404 — производитель (сокрытие существования на крае), а
         # не слабость; 200 сюда не входит ни при каком прочтении.

@@ -66,15 +66,18 @@ func requireCodeDelivered(t *testing.T, id, what string, rec *httptest.ResponseR
 	if targetBase(loc) != targetBase(want) {
 		t.Fatalf("%s: %s: перенаправление на %q, ожидалась цель %q", id, what, targetBase(loc), targetBase(want))
 	}
-	q := loc.Query()
-	if q.Get("code") == "" {
-		t.Fatalf("%s: %s: кода в перенаправлении нет: %q", id, what, loc.String())
+	q, err := url.ParseQuery(loc.RawQuery)
+	if err != nil {
+		t.Fatalf("%s: %s: ошибочная строка запроса в Location", id, what)
+	}
+	if len(q["code"]) != 1 || q.Get("code") == "" {
+		t.Fatalf("%s: %s: ожидался ровно один непустой code, значений %d", id, what, len(q["code"]))
 	}
 	if q.Has("error") {
-		t.Errorf("%s: %s: успешная выдача несёт error=%q", id, what, q.Get("error"))
+		t.Errorf("%s: %s: успешная выдача несёт error", id, what)
 	}
-	if got := q.Get("state"); got != state {
-		t.Errorf("%s: %s: state вернулся %q, ожидался дословно %q", id, what, got, state)
+	if len(q["state"]) != 1 || q.Get("state") != state {
+		t.Errorf("%s: %s: ожидался единственный дословный state", id, what)
 	}
 	for k, v := range want.Query() {
 		if !reflect.DeepEqual(q[k], v) {

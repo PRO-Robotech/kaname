@@ -171,13 +171,15 @@ func roleMutationAttempts(ctx context.Context, attempt func() (domain.Role, erro
 	return domain.Role{}, iamerr.Wrapf(iamerr.ErrAborted, "Authority changed, retry")
 }
 
-func (s rolePolicySelection) run(ctx context.Context, repo Repo, r domain.Role, create, rules bool, body func(context.Context, Writer) (domain.Role, error), reconcilers ...TupleReconciler) (out domain.Role, result error) {
-	return s.runPrepared(ctx, repo, r, create, rules, nil, "", nil, body, reconcilers...)
+type roleMutationBody func(context.Context, Writer, catalog.Source) (domain.Role, error)
+
+func (s rolePolicySelection) run(ctx context.Context, repo Repo, cat catalog.Source, r domain.Role, create, rules bool, body roleMutationBody, reconcilers ...TupleReconciler) (out domain.Role, result error) {
+	return s.runPrepared(ctx, repo, cat, r, create, rules, nil, "", nil, body, reconcilers...)
 }
-func (s rolePolicySelection) runUpdate(ctx context.Context, repo Repo, r domain.Role, rules bool, mask []string, version string,
-	moves []domain.AccessLabelSelectorMove, body func(context.Context, Writer) (domain.Role, error), reconcilers ...TupleReconciler) (domain.Role, error) {
+func (s rolePolicySelection) runUpdate(ctx context.Context, repo Repo, cat catalog.Source, r domain.Role, rules bool, mask []string, version string,
+	moves []domain.AccessLabelSelectorMove, body roleMutationBody, reconcilers ...TupleReconciler) (domain.Role, error) {
 	exactMask := append([]string{}, mask...)
-	return s.runPrepared(ctx, repo, r, false, rules, &exactMask, version, moves, body, reconcilers...)
+	return s.runPrepared(ctx, repo, cat, r, false, rules, &exactMask, version, moves, body, reconcilers...)
 }
 
 func (u *UpdateRoleUseCase) requireRulesUpdateAuthority(ctx context.Context, r domain.Role, mask []string, version string, moves []domain.AccessLabelSelectorMove) error {
@@ -234,8 +236,8 @@ func mapRolePolicyError(ctx context.Context, err error) error {
 	return shared.MapRepoErrAt(ctx, err)
 }
 
-func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domain.Role, create, rules bool,
-	mask *[]string, version string, moves []domain.AccessLabelSelectorMove, body func(context.Context, Writer) (domain.Role, error),
+func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, cat catalog.Source, r domain.Role, create, rules bool,
+	mask *[]string, version string, moves []domain.AccessLabelSelectorMove, body roleMutationBody,
 	reconcilers ...TupleReconciler) (out domain.Role, result error) {
 	if len(moves) != 0 && (!s.configured || s.command != nil || create || !rules || mask == nil || version == "") {
 		return out, shared.MapRepoErrAt(ctx, iamerr.Wrapf(iamerr.ErrUnavailable, "Prepared selector move unavailable"))
@@ -251,7 +253,14 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 				return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Prepared role authoring unavailable")
 			}
 		}
-		return shared.DoWithWriteTx(ctx, repo, body)
+		return shared.DoWithWriteTx(ctx, repo, func(ctx context.Context, w Writer) (domain.Role, error) {
+			attemptCatalog := roleMutationFallback(ctx, w, cat)
+			out, err := body(ctx, w, attemptCatalog)
+			if err != nil {
+				return domain.Role{}, err
+			}
+			return attachWriterRolePreview(ctx, w, attemptCatalog, out)
+		})
 	}
 	defer func() { result = mapRolePolicyError(ctx, result) }()
 	request, err := roleMutationRequest(r, create, rules, mask, version, moves, reconcilers...)
@@ -266,10 +275,7 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 		return out, iamerr.Wrapf(iamerr.ErrUnavailable, "Role mutation preparation unavailable")
 	}
 	actor := grantpolicy.Actor(ctx)
-	var conflict *kaname.RoleMutationConflict
-	if create {
-		ctx, conflict = kaname.WithRoleMutationConflict(ctx)
-	}
+	ctx, conflict := kaname.WithRoleMutationConflict(ctx)
 	return roleMutationAttempts(ctx, func() (out domain.Role, result error) {
 		w, err := factory.RoleMutationWriter(ctx, request, actor)
 		if err != nil {
@@ -319,7 +325,8 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 		if conflict != nil {
 			conflict.Phase = "apply-role"
 		}
-		out, err = body(ctx, w)
+		attemptCatalog := roleMutationFallback(ctx, w, cat)
+		out, err = body(ctx, w, attemptCatalog)
 		if err != nil {
 			return domain.Role{}, err
 		}
@@ -332,6 +339,10 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 				return domain.Role{}, err
 			}
 		}
+		out, err = attachWriterRolePreview(ctx, w, attemptCatalog, out)
+		if err != nil {
+			return domain.Role{}, err
+		}
 		if err = ctx.Err(); err != nil {
 			return domain.Role{}, err
 		}
@@ -343,6 +354,28 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, r domai
 		}
 		return out, nil
 	})
+}
+
+// Pin the compatibility catalog once per attempt. Signed writers read their
+// catalog through the semantic bundle.
+func roleMutationFallback(ctx context.Context, w Writer, cat catalog.Source) catalog.Source {
+	if _, ok := w.(kaname.SemanticAuthorityWriter); ok {
+		return cat
+	}
+	return catalog.Fixed{F: authzsnapshot.FactsForRequest(ctx, cat)}
+}
+
+// Read the response preview before committing, after all projection writes.
+func attachWriterRolePreview(ctx context.Context, w Writer, cat catalog.Source, r domain.Role) (domain.Role, error) {
+	facts, err := writerRoleFacts(ctx, w, cat)
+	if err != nil {
+		return domain.Role{}, err
+	}
+	roles := []domain.Role{r}
+	if _, err = shared.AttachRolePreview(ctx, w, facts, roles); err != nil {
+		return domain.Role{}, err
+	}
+	return roles[0], nil
 }
 
 // В active writer projection использует immutable catalog того же bundle;

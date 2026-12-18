@@ -10,6 +10,9 @@ if [[ "$uid" = 0 ]]; then
   exit 1
 fi
 
+# Версия Ryuk задана в testcontainers-go v0.44.0 (config.ReaperDefaultImage).
+bash .github/scripts/preload-test-images.sh postgres:16-alpine testcontainers/ryuk:0.14.0
+
 # Только systemd создаёт область с пределом ядра. Код репозитория и артефакты
 # установки принадлежат прежнему пользователю исполнителя.
 exec sudo -n /usr/bin/systemd-run --quiet --scope \

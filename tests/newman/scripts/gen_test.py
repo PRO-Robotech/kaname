@@ -591,7 +591,8 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                 ("IAM-ESC-E1", "create-escSaDelete"), ("IAM-ESC-E1", "create-escSaBoth"),
                 ("IAM-ESC-E1", "create-escMemberA"), ("IAM-ESC-E1", "create-escMemberB"),
                 ("IAM-ESC-E1", "create-escGroupRole"),
-                ("IAM-ESC-E3", "description-control-rya2")]
+                ("IAM-ESC-E2", "lawful-twin-real-update"),
+                ("IAM-ESC-E3", "description-control-rya2"), ("IAM-ESC-E3", "admin-rules-twin")]
     cleanups = {
         "IAM-ESC-E1": ["delete-escHold", "delete-escGranted", "delete-escTwinHold", "delete-escWildcard",
                        "delete-escDelete", "delete-escGrantRole", "delete-escSa"],
@@ -676,6 +677,18 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                             "definitionTier": {"tierType": "iam.account", "tierId": "{{accountAId}}"},
                             "rules": [{"module": module, "resources": [kind], "verbs": verbs}],
                         }
+                if redirect == ("IAM-ESC-E2", "lawful-twin-real-update"):
+                    assert "/operations/{{escLawfulTwinOpId}}" in item["request"]["url"]["raw"]
+                    retired = "JSON.parse(pm.environment.get('_escLawfulTwinOpIdUnapplied') || '[]')"
+                    for receipt in ("UpdateServiceAccountMetadata", "pm.environment.get('escMutationTarget')",
+                                    "pm.environment.get('accountAId')", retired,
+                                    "j.id === expected && !retired.includes(j.id)", "j.response === undefined",
+                                    "retired.length < 2", "[1000, 2000][retired.length]"):
+                        assert receipt in script
+                    submit = _script(items[name], "test")
+                    assert retired in submit and "!retired.includes(j.id)" in submit
+                    assert "pm.environment.unset('escLawfulTwinOpId')" in _script(items[name], "prerequest")
+                    assert "pm.environment.get('jwtHumanEscStepUp')" in _script(item, "prerequest")
                 if redirect == ("IAM-ESC-E3", "description-control-rya2"):
                     submission = _script(items[target[0]], "test")
                     assert "[403,404].includes(pm.response.code) && _arc < 15" in submission
@@ -704,12 +717,227 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
     assert "status 403" in refusal and "refusal bytes equal same-method door refusal" in refusal
 
 
+def test_esc_e3_requires_the_project_binding_to_materialize_before_the_first_refusal():
+    import subprocess
+
+    case = next(case for case in _esc_fixture().CASES if case.id == "IAM-ESC-E3")
+    items = _items(case)
+    before = list(items).index("door-refusal")
+    assert list(items)[before - 3:before] == [
+        "grant-escHold", "assert-op-success", "esc-hold-materialized"]
+    for name in ("door-refusal", "rules-refusal", "admin-rules-twin"):
+        assert "setNextRequest" not in _script(items[name], "test")
+    read = items["esc-hold-materialized"]
+    assert read["request"]["method"] == "GET"
+    assert read["request"]["url"]["raw"].endswith("/iam/v1/accessBindings/{{escHold}}")
+    assert "pm.environment.get('jwtAccountAdminAStepUp')" in _script(read, "prerequest")
+    driver = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const script = require('node:fs').readFileSync(0, 'utf8');
+const env = new Map(Object.entries({
+  escHold: 'binding', escRole: 'role', gdRegistryProjectId: 'project', humanEscUserId: 'human'
+}));
+const binding = {id: 'binding', status: 'ACTIVE', roleId: 'role', scopeType: 'iam.project',
+  scopeId: 'project', subjects: [{type: 'SUBJECT_TYPE_USER', id: 'human'}]};
+const live = {...binding, materializedAt: '2026-12-17T10:00:00Z'};
+function read(code, body) {
+  let time = 0, next = null;
+  const checks = [];
+  const pm = {
+    info: {requestName: 'read'},
+    environment: {get: k => env.get(k), set: (k, v) => env.set(k, v), unset: k => env.delete(k)},
+    response: {code, json: () => body, text: () => JSON.stringify(body)},
+    execution: {setNextRequest(name) {next = name;}},
+    test(_, fn) {try {fn(); checks.push(true);} catch {checks.push(false);}},
+    expect: actual => ({to: {eql: wanted => assert.deepEqual(actual, wanted)}}),
+  };
+  vm.runInNewContext(`(function(){\n${script}\n})()`, {pm, Date: {now: () => time += 100, parse: Date.parse}});
+  if (next !== null) {assert.equal(next, 'read'); return 'retry';}
+  assert.ok(checks.length);
+  return checks.every(Boolean) ? 'pass' : 'fail';
+}
+assert.equal(read(200, binding), 'retry');
+assert.equal(read(200, {...binding, materializedAt: null}), 'retry');
+assert.equal(read(200, live), 'pass');
+for (const change of [{id:'other'}, {roleId:'other'}, {scopeId:'other'}, {status:'REVOKED'},
+                      {subjects:[{id:'other',type:'SUBJECT_TYPE_USER'}]},
+                      {scopeType:'iam.account'}, {subjects:[]}, {materializedAt:'invalid'}]) {
+  assert.equal(read(200, {...live, ...change}), 'fail');
+}
+assert.equal(read(409, live), 'fail');
+for (let i=0; i<Number(process.argv[1]); i++) assert.equal(read(200, binding), 'retry');
+assert.equal(read(200, binding), 'fail');
+"""
+    subprocess.run(["node", "-e", driver, str(gen.POLL_CAP)], input=_script(read, "test"),
+                   text=True, check=True, timeout=15)
+
+
+def test_esc_e3_retries_only_confirmed_rollbacks_of_positive_role_updates():
+    import subprocess
+
+    case = next(case for case in _esc_fixture().CASES if case.id == "IAM-ESC-E3")
+    items = _items(case)
+    submit = items["description-control-rya2"]
+    poll = items["assert-op-success #3"]
+    deny = items["rules-refusal"]
+    assert submit["request"]["method"] == deny["request"]["method"] == "PATCH"
+    assert submit["request"]["url"] == deny["request"]["url"]
+    assert json.loads(submit["request"]["body"]["raw"]) == {
+        "updateMask": "description", "description": "ESC-E3 control"}
+    assert json.loads(deny["request"]["body"]["raw"])["updateMask"] == "rules"
+    for assertion in ("status 403", "PERMISSION_DENIED", "refusal bytes equal same-method door refusal"):
+        assert assertion in _script(deny, "test")
+
+    admin = items["admin-rules-twin"]
+    assert admin["request"] == deny["request"] == items["door-refusal"]["request"]
+    assert "pm.environment.get('jwtAccountAdminAStepUp')" in _script(admin, "prerequest")
+    assert "pm.environment.get('jwtHumanEscStepUp')" in _script(deny, "prerequest")
+    for step in (admin, deny, items["door-refusal"]):
+        assert "setNextRequest" not in _script(step, "test")
+    driver = r"""
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const env = new Map();
+const role = 'fixture-role';
+const metadata = {'@type': 'type.googleapis.com/kaname.cloud.iam.v1.UpdateRoleMetadata', roleId: role};
+const refusal = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
+const aborted = id => ({id, done: true, error: refusal, metadata});
+const succeeded = id => ({id, done: true, response: {}, metadata});
+
+function poll(body, code = 200) {
+  let time = 0;
+  const result = {next: null, asserted: []};
+  const pm = {
+    info: {requestName: scripts.pollName},
+    environment: {get: k => env.get(k), set: (k, v) => env.set(k, v), unset: k => env.delete(k)},
+    response: {code, json: () => body},
+    execution: {setNextRequest(name) {result.next = name;}},
+    test(name, fn) {try {fn(); result.asserted.push(true);} catch {result.asserted.push(false);}},
+    expect: actual => ({to: {eql: wanted => assert.equal(actual, wanted)}}),
+  };
+  vm.runInNewContext(`(function(){\n${scripts.poll}\n})()`, {pm, Date: {now: () => time += 100}});
+  result.waitMs = time;
+  return result;
+}
+
+const expectId = id => env.set(scripts.op, id);
+function start() {
+  env.clear();
+  env.set('escRole', role);
+  expectId('first');
+}
+function twoRollbacks() {
+  start();
+  assert.equal(poll({id: 'first', done: false, metadata}).next, scripts.pollName);
+  for (const [id, nextId, delay] of [['first', 'second', 1000], ['second', 'third', 2000]]) {
+    const retry = poll(aborted(id));
+    assert.deepEqual([retry.next, retry.asserted], [scripts.submitName, []]);
+    assert(retry.waitMs >= delay && retry.waitMs <= delay + 100);
+    assert.equal(env.get('_opOkCount'), '1');
+    expectId(nextId);
+  }
+}
+function assertFinal(result) {
+  assert.equal(result.next, null);
+  assert(result.asserted.includes(false));
+  assert.equal(env.has('_' + scripts.op + 'Unapplied'), false);
+}
+
+twoRollbacks();
+assert.deepEqual(poll(succeeded('third')).asserted, [true, true]);
+assert.equal(env.has('_' + scripts.op + 'Unapplied'), false);
+twoRollbacks();
+assertFinal(poll(aborted('third')));
+for (const staleId of ['first', 'second']) {
+  twoRollbacks();
+  expectId(staleId);
+  assertFinal(poll(succeeded(staleId)));
+}
+for (const [body, code] of [
+  [aborted('wrong-operation'), 200],
+  [{...aborted('first'), metadata: {...metadata, roleId: 'other-role'}}, 200],
+  [{...aborted('first'), metadata: {...metadata, '@type': 'wrong-metadata'}}, 200],
+  [{...aborted('first'), metadata: undefined}, 200],
+  [{...aborted('first'), error: {code: 7, message: 'permission denied'}}, 200],
+  [{...aborted('first'), error: {...refusal, message: 'conflicting concurrent change, retry the request'}}, 200],
+  [{...aborted('first'), response: null}, 200],
+  [aborted('first'), 403],
+  [undefined, 200],
+]) {
+  start();
+  assertFinal(poll(body, code));
+}
+for (const body of [aborted('first'), {id: 'first', done: false, metadata}]) {
+  start();
+  env.set('_opOkStarted', scripts.pollName);
+  env.set('_opOkCount', String(scripts.cap));
+  assertFinal(poll(body));
+}
+"""
+    for target, receipt, op in ((submit, poll, "description_controlOpId"),
+                                (admin, items["assert-op-success #4"], "admin_rules_twinOpId")):
+        assert "{{" + op + "}}" in gen._url_raw(receipt)
+        assert f"pm.environment.unset({gen.js_str(op)})" in _script(target, "prerequest")
+        scripts = {"poll": _script(receipt, "test"), "pollName": receipt["name"],
+                   "submitName": target["name"], "cap": gen.POLL_CAP, "op": op}
+        proc = subprocess.run(["node", "-e", driver], input=json.dumps(scripts),
+                              capture_output=True, text=True, timeout=15)
+        assert proc.returncode == 0, proc.stderr
+
+
+def test_fresh_invite_probes_use_only_the_committed_user_and_keep_denials_single():
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-user.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    covered = []
+    for case in module.CASES:
+        items = _items(case)
+        for i, item in enumerate(items.values()):
+            if not gen._url_raw(item).endswith("/iam/v1/users:invite"):
+                continue
+            name = item["name"].split(" :: ")[-1]
+            if name not in ("invite-blockprobe", "invite-unblockprobe", "invite-crossprobe",
+                            "invite-govprobe", "invite-exclprobe", "invite-holdprobe",
+                            "invite-freeprobe", "invite-rmidprobe", "invite-actas-invitee",
+                            "invite-read-invitee", "invite-read-tenant-target"):
+                continue
+            covered.append(name)
+            assert "_provisionalIds" not in _script(item, "test")
+            assert "setNextRequest" not in _script(item, "test")
+            receipt = list(items.values())[i + 1]
+            script = _script(receipt, "test")
+            assert f"setNextRequest({gen.js_str(item['name'])})" in script
+            for guard in ("InviteUserMetadata", "pm.environment.get('accountAId')",
+                          "j.id === expected && j.id !== retired", "j.response === undefined",
+                          "j.error.code === 10", "j.response.id === j.metadata.userId"):
+                assert guard in script
+            if name == "invite-govprobe":
+                assert "govVictimIdOpId" in gen._url_raw(receipt)
+                assert "pm.environment.unset('govVictimId')" in _script(item, "prerequest")
+                for check in ("record-edit-denied", "identity-block-denied"):
+                    assert "setNextRequest" not in _script(items[check], "test")
+                    assert "403" in _script(items[check], "test")
+    assert len(set(covered)) == len(covered) == 11
+
+
 def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
     observed = [
+        ("iam-user", "IAM-USR-GOV-NEG-ACCOUNT-ADMIN", "invite-govprobe", "govVictimIdOpId"),
         ("iam-system-class-subjects", "SC08-CLASS-NOT-GROUP-MEMBER", "sc08-group", "sc08GrpOpId"),
         ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "create-e30-group", "e30GrpOpId"),
+        ("rbac-visibility-set", "IAM-SET-GRP-LABEL-EXACT-OK", "create-stgrm2", "setGrpPM2Op"),
+        ("iam-rbac-subjects", "RBACSUBJ-CR-MULTI-OK", "mint-e30UserId", "e30UserIdMintOp"),
+        ("iam-rbac-subjects", "RBACSUBJ-PROJ-NEWAUTHOR-LEGACY-FILLED", "mint-e34NewUserId", "e34NewUserIdMintOp"),
+        ("iam-rbac-subjects", "RBACSUBJ-PROJ-LEGACYAUTHOR-SUBJECTS-FILLED", "mint-e34LegUserId", "e34LegUserIdMintOp"),
+        ("iam-rbac-subjects", "RBACSUBJ-LISTBYROLE-OK", "mint-e33UserId", "e33UserIdMintOp"),
         ("iam-access-binding-redesign", "IAM-ACB-RD-REVOKE-SOFT-OK", "revoke-soft", "rdSoftRevokeOpId"),
+        ("iam-access-binding-redesign", "IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK", "rg-revoke", "rdAcbRgRevokeOpId"),
+        ("iam-role", "IAM-ROL-CR-RULES-VERB-STAR-OK", "create-verb-star", "verbStarCreateOpId"),
+        ("iam-role", "IAM-ROL-LSOP-NEG-PAGE-TOKEN-GARBAGE", "seed-lsop-role", "lsopTokCreateOpId"),
+        ("iam-project", "IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST", "create-child-role-for-authz-first", "authzFirstRoleOpId"),
         ("iam-membership-read", "IAM-ID2-INVITED-PENDING-OK", "invite-fresh-person", "mbrInvOp"),
+        ("iam-membership-mine", "IAM-ID2-MINE-PAGINATION", "account-a-admin-invites-the-person", "mineAInvOp"),
     ]
     for collection, case_id, name, op_var in observed:
         module = gen.load_cases_module(gen.CASES_DIR / f"{collection}.py", gen._INJECTED,
@@ -724,11 +952,36 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         steps = [item for bare, item in _items(case).items() if bare == name or bare.startswith(f"{name}-rya")]
         assert len(steps) == 1 and steps[0]["request"]["method"] == "POST"
         assert f"setNextRequest({gen.js_str(steps[0]['name'])})" in matching[0][1]
+        if collection == "iam-membership-mine":
+            for receipt in ("CreateMembershipMetadata", "pm.environment.get('accountAId')",
+                            "pm.environment.get('ceremonyUserId')", "j.id === expected && j.id !== retired",
+                            "j.response === undefined", "!retired"):
+                assert receipt in matching[0][1]
 
 
-def test_visibility_role_fixtures_finish_before_the_parity_bindings():
+def test_visibility_fixtures_retry_only_rolled_back_creates_and_finish_before_parity_bindings():
     fixture = gen.load_cases_module(gen.CASES_DIR / "rbac-visibility-set.py", gen._INJECTED,
                                     before=gen._reset_step_name_counters)
+    for kind, stem, field, count in (("Group", "stgr", "groupId", 10),
+                                     ("ServiceAccount", "stsa", "serviceAccountId", 10),
+                                     ("Role", "strl", "roleId", 8)):
+        seen = 0
+        for case in fixture.CASES:
+            items = _items(case)
+            order = list(items)
+            for i, name in enumerate(order):
+                if not name.startswith("create-" + stem):
+                    continue
+                seen += 1
+                create = items[name]
+                assert "_provisionalIds" not in _script(create, "test")
+                assert f"Create{kind}Metadata" in _script(create, "test")
+                poll = _script(items[order[i + 1]], "test")
+                assert f"setNextRequest({gen.js_str(create['name'])})" in poll
+                for check in ("j.id === expected && j.id !== retired", "!retired", "j.response === undefined",
+                              "j.error.code === 10", f"j.metadata.{field}", "j.response.id === id"):
+                    assert check in poll
+        assert seen == count
     for kind, prefix in (("GRP", "setGrp"), ("SVA", "setSva")):
         case = next(case for case in fixture.CASES if case.id == f"IAM-SET-{kind}-LIST-READ-PARITY")
         items = _items(case)

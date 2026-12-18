@@ -6,17 +6,14 @@ package relverdict_test
 // xc12f5_labelcost_test.go — ПРОГОН Ф5: замер стоимости полномодельной формы на
 // ПУТИ МЕТОК.
 //
-// # Почему прогон живёт здесь, а прибор — в services/iam/tools/authzformbench
+// # Почему прогон живёт здесь, а прибор — в tools/authzformbench
 //
 // Прибор один, и второго рядом не заводится: словарь операций, правило отнесения,
-// исходы, окно неверного ответа и отчёт — всё это `services/iam/tools/authzformbench/labelcost.go`,
+// исходы, окно неверного ответа и отчёт — всё это `tools/authzformbench/labelcost.go`,
 // и этот файл их ИМПОРТИРУЕТ.
 //
-// А живёт он здесь по причине, которая от вкуса не зависит: измеряемая форма E —
-// это `relverdict`, продуктовый запрос по настоящим таблицам iam, и он лежит под
-// `services/iam/internal/`. Правило видимости Go разрешает импортировать такой
-// пакет только из дерева `services/iam/`. Прогон, положенный рядом с прибором,
-// мерил бы не продукт, а воспроизведение продукта в приборе.
+// Прогон живёт рядом с `relverdict`: форма E исполняет продуктовый запрос
+// по настоящим таблицам IAM, используя тестовую базу этого пакета.
 //
 // # СРАВНИВАТЬ БОЛЬШЕ НЕ С ЧЕМ — и это сказано здесь, а не подразумевается
 //
@@ -142,7 +139,7 @@ type relLabelForm struct {
 func (r *relLabelForm) Name() string { return "форма E (relverdict, таблицы iam)" }
 
 func (r *relLabelForm) Place() string {
-	return "services/iam/internal/repo/kaname/pg/relverdict · схема kaname (pgtest)"
+	return "internal/repo/kaname/pg/relverdict · схема kaname (pgtest)"
 }
 
 func (r *relLabelForm) StmtProducer() bench.ProducerStatus { return r.prod }
@@ -379,7 +376,7 @@ func TestXC12F5LabelPathCost(t *testing.T) {
 	//
 	// Каноническая модель по-прежнему ЧИТАЕТСЯ, хотя модель авторизации для движка
 	// строить некому: её отпечаток — часть провенанса, а план вердикта формы E
-	// компилируется из неё же (`services/iam/internal/authzplan`). «На какой модели снят замер»
+	// компилируется из неё же (`internal/authzplan`). «На какой модели снят замер»
 	// остаётся осмысленным вопросом.
 	modelPath, canon, err := bench.ResolveCanonicalModel()
 	if err != nil {

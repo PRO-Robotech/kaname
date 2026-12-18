@@ -87,6 +87,8 @@ type renderedInput struct {
 	// Mounts — пути монтирования томов контейнера. Ими судится досягаемость
 	// файлов, названных ручками.
 	Mounts []string
+	// Replicas — значение spec.replicas в YAML развёртывания.
+	Replicas any
 	// Docs — сколько документов прочитано в рендере. Объём осмотренного.
 	Docs int
 }
@@ -267,6 +269,7 @@ func readRenderedInput(t *testing.T, rendered string) renderedInput {
 // развёртывания.
 func readContainerInput(in *renderedInput, doc map[string]any) {
 	spec, _ := doc["spec"].(map[string]any)
+	in.Replicas = spec["replicas"]
 	tpl, _ := spec["template"].(map[string]any)
 	pod, _ := tpl["spec"].(map[string]any)
 	containers, _ := pod["containers"].([]any)
@@ -387,18 +390,34 @@ func renderedVerdict(t *testing.T, in renderedInput) error {
 // ── Р1: несущая проба ────────────────────────────────────────────────────────
 
 func TestProdProfile_RenderedByHelmSatisfiesTheBootGuard(t *testing.T) {
-	in := readRenderedInput(t, renderStandaloneChart(t, chartProfiles))
+	for _, tc := range []struct {
+		name     string
+		sets     []string
+		replicas int
+	}{
+		{name: "default", replicas: 1},
+		{name: "replicas=2", sets: []string{"replicas=2"}, replicas: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := readRenderedInput(t, renderStandaloneChart(t, chartProfiles, tc.sets...))
+			var config map[string]any
+			require.NoError(t, yaml.Unmarshal([]byte(in.ConfigBody), &config))
+			require.Equal(t, tc.replicas, in.Replicas, "Deployment.spec.replicas")
+			require.Equal(t, in.Replicas, at(config, "repository", "postgres", "replica-budget"),
+				"repository.postgres.replica-budget должен совпадать с Deployment.spec.replicas")
 
-	verdict := renderedVerdict(t, in)
-	require.NoError(t, verdict,
-		"боевой профиль ОТРЕНДЕРЕН и не удовлетворяет стражу старта: под с этим входом не "+
-			"поднимется — процесс откажет в пуске ещё до первого слушателя. Профиль поставляется "+
-			"как боевой и не даёт поднятой службы ни у одного, кто поставит по нему (ban #16: "+
-			"values.prod ОБЯЗАН реально boots, не только render-иться)")
+			verdict := renderedVerdict(t, in)
+			require.NoError(t, verdict,
+				"боевой профиль ОТРЕНДЕРЕН и не удовлетворяет стражу старта: под с этим входом не "+
+					"поднимется — процесс откажет в пуске ещё до первого слушателя. Профиль поставляется "+
+					"как боевой и не даёт поднятой службы ни у одного, кто поставит по нему (ban #16: "+
+					"values.prod ОБЯЗАН реально boots, не только render-иться)")
 
-	t.Logf("перепись: профилей в цепочке %d · документов рендера %d · байт конфигурации %d · "+
-		"переменных окружения %d (из них из секрета %d) · монтирований %d",
-		len(chartProfiles), in.Docs, len(in.ConfigBody), len(in.Envs), len(in.FromSecret), len(in.Mounts))
+			t.Logf("перепись: профилей в цепочке %d · документов рендера %d · байт конфигурации %d · "+
+				"переменных окружения %d (из них из секрета %d) · монтирований %d",
+				len(chartProfiles), in.Docs, len(in.ConfigBody), len(in.Envs), len(in.FromSecret), len(in.Mounts))
+		})
+	}
 }
 
 // TestProdProfile_RenderedPodCarriesNoProviderAnchor — отрендеренный боевой под

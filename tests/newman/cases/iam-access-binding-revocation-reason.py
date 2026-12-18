@@ -106,6 +106,19 @@ def _cleanup(prefix, role_var, binding_var):
 # URG-E1 — причина отзыва видна на крае
 # ===========================================================================
 
+# KN-RTX-01 разрешает ещё один отзыв только после подтверждённого отката.
+revoke_done = assert_op_success(auth="jwtAccountAdminAStepUp", op_var="urgE1RevokeOpId",
+                                retry_unapplied_to="urge1-revoke")
+revoke_done.test_script += [
+    "if (!(j.done === true && j.response && !j.error)) return;",
+    "const bindingId = pm.environment.get('urgE1Acb');",
+    "pm.test('URG-E1: отозвана именно созданная выдача', () => {",
+    "  pm.expect(j.metadata && j.metadata.accessBindingId).to.eql(bindingId);",
+    "  pm.expect(j.response.id).to.eql(bindingId);",
+    "  pm.expect(j.response.status).to.eql('REVOKED');",
+    "});",
+]
+
 CASES.append(Case(
     id="IAM-AB-URG-E1-REVOCATION-REASON-VISIBLE-OK",
     title="URG-E1: после отзыва глаголом GET и List(includeRevoked=true) несут "
@@ -121,10 +134,12 @@ CASES.append(Case(
         Step(name="urge1-revoke", method="POST",
              path="/iam/v1/accessBindings/{{urgE1Acb}}:revoke", body={},
              auth="jwtAccountAdminAStepUp",
-             test_script=[*assert_status(200), *_assert_iam_op(),
-                          *save_from_response("j.id", "opId")]),
-        poll_operation_until_done(auth="jwtAccountAdminAStepUp"),
-        assert_op_success(auth="jwtAccountAdminAStepUp"),
+             pre_script=["pm.environment.unset('urgE1RevokeOpId');"],
+             test_script=[*assert_status(200), "if (pm.response.code !== 200) return;", *_assert_iam_op(),
+                          *save_from_response("typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && "
+                                              "typeof j.done === 'boolean' ? j.id : undefined", "urgE1RevokeOpId")]),
+        poll_operation_until_done(auth="jwtAccountAdminAStepUp", op_var="urgE1RevokeOpId"),
+        revoke_done,
         Step(
             name="urge1-get",
             method="GET",

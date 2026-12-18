@@ -19,8 +19,10 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/manifest"
 	"github.com/PRO-Robotech/kaname/internal/modelcompose"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	grouprepo "github.com/PRO-Robotech/kaname/internal/repo/kaname/group"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/service"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/stretchr/testify/require"
 )
 
@@ -99,6 +101,30 @@ resources:
 				require.NoError(t, err)
 				require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
 				membershipCounts(t, r, string(g.ID), string(member.typ)+":"+member.id, 1)
+
+				if member.typ == domain.SubjectTypeUser {
+					// IAM-GRP-AM-IDEMPOTENT-DUP: отдельная операция, одна строка в списке.
+					handler := groupapp.NewHandler(nil, nil, nil, nil, nil, add, nil, nil)
+					again, err := handler.AddMember(ctx, &iamv1.AddGroupMemberRequest{
+						GroupId: string(g.ID), MemberType: string(member.typ), MemberId: member.id,
+					})
+					require.NoError(t, err)
+					require.NotEmpty(t, again.GetId())
+					require.NotEqual(t, op.ID, again.GetId())
+					done := awaitOperation(t, r.ctx, ops, again.GetId())
+					require.True(t, done.Done)
+					require.Nil(t, done.Error)
+					rd, err := r.repo.Reader(ctx)
+					require.NoError(t, err)
+					members, next, err := rd.Groups().ListMembers(ctx, g.ID, grouprepo.MemberPage{PageSize: 10})
+					require.NoError(t, rd.Rollback(ctx))
+					require.NoError(t, err)
+					require.Empty(t, next)
+					require.Len(t, members, 1)
+					require.Equal(t, member.typ, members[0].MemberType)
+					require.Equal(t, member.id, string(members[0].MemberID))
+					membershipCounts(t, r, string(g.ID), "user:"+member.id, 1)
+				}
 				var payload string
 				require.NoError(t, r.runtime.QueryRow(r.ctx, `SELECT payload->>'relation' FROM kaname.fga_outbox WHERE payload->>'object'=$1 AND payload->>'user'=$2 AND event_type='fga.tuple.write' ORDER BY id DESC LIMIT 1`, "group:"+string(g.ID), string(member.typ)+":"+member.id).Scan(&payload))
 				require.Equal(t, "member", payload)

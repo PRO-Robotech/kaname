@@ -653,6 +653,86 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                 self.assertNotIn("lastCompletedRID11Phase", result)
                 self.assertNotIn("unit-secret", json.dumps(result))
 
+    def test_rid11_materialization_query_failure_is_bound_to_s1_after_creator_deletion(self):
+        h = self.hosted
+        suite = "registry-installation-rid11"
+        s1, s2 = sorted(h.RID11_CREATOR_DELETION_LEAVES)
+        phase_source = h.ROOT / h.RID11_PHASE_SOURCE
+        phase_lines = phase_source.read_text(encoding="utf-8").splitlines()
+        last = h.RID11_CREATOR_PREPARATION_PHASES.index("identity-delete-confirmed")
+        phases = []
+        for phase in h.RID11_CREATOR_PREPARATION_PHASES[:last + 2]:
+            line = next(i for i, text in enumerate(phase_lines, 1)
+                        if text.strip() == f't.Log("RID11_PHASE {phase}")')
+            phases.append(f"    {phase_source.name}:{line}: RID11_PHASE {phase}\n")
+        preparation, later = phases[:-1], phases[-1]
+        source = h.ROOT / h.RID11_MATERIALIZATION_FAILURE_SOURCE
+        kind = h.RID11_MATERIALIZATION_FAILURE_MARKER
+        producer = next(i for i, text in enumerate(source.read_text(encoding="utf-8").splitlines(), 1)
+                        if text.strip().startswith(f't.Logf("{kind} '))
+        marker = f"    {source.name}:{producer}: {kind} class=57014 context=active\n"
+        field = "materializationQueryFailure"
+
+        def diagnose(outputs, *, case=s1, **options):
+            return self.diagnose_role_markers(suite, outputs, case=case, trace=None, **options)
+
+        result = diagnose(preparation + [marker, "    Error Trace:\nunit-secret\n"])
+        self.assertEqual(result["firstFailureSite"]["status"], "fragmented-output")
+        self.assertEqual(result[field], {"class": "database", "sqlstate": "57014", "context": "active"})
+        self.assertNotIn("unit-secret", json.dumps(result))
+        for state in ("deadline", "canceled"):
+            failure = marker.replace("57014", state).replace("active", state)
+            self.assertEqual(diagnose(preparation + [failure])[field], {"class": state, "context": state})
+
+        variants = (
+            (preparation + [marker], {"case": s2}),
+            (preparation + [marker], {"case": s1.replace("/ACTIVE/", "/absent/")}),
+            (preparation + [marker], {"end": "pass"}),
+            (preparation + [marker], {"active": False}),
+            (preparation + [marker], {"selected_predicates": ()}),
+            (preparation + [marker], {"suffix": "invalid-json"}),
+            (preparation[:-1] + [marker, preparation[-1]], {}),
+            (preparation + [later, marker], {}),
+            (preparation + [marker, later], {}),
+            (preparation + [marker, marker], {}),
+            (preparation + [marker.replace("57014", "unit-secret")], {}),
+            (preparation + [marker, marker.replace("57014", "unit-secret")], {}),
+            (preparation + [marker.replace("active", "unit-secret")], {}),
+            (preparation + [marker.replace(f":{producer}:", f":{producer - 1}:")], {}),
+            (preparation + [marker.replace(source.name, "/unit-secret/" + source.name)], {}),
+            (preparation + [f"    Error Trace: {source}:{producer}\n"], {}),
+        )
+        for outputs, options in variants:
+            with self.subTest(outputs=outputs, options=options):
+                result = diagnose(outputs, **options)
+                self.assertNotIn(field, result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
+    def test_rid11_binding_premise_reports_only_closed_clock_reasons(self):
+        h = self.hosted
+        source = "cmd/kaname/installation_newman_input_authn_restore_test.go"
+        lines = (h.ROOT / source).read_text(encoding="utf-8").splitlines()
+        producer = next(i for i, line in enumerate(lines, 1)
+                        if line.strip().startswith('t.Logf("RID11_BINDING_PREMISE '))
+        assertion = next(i for i, line in enumerate(lines, 1)
+                         if 'FIXTURE_NOT_ACCEPTED: closed BEFORE binding restoration premise' in line)
+        case = f"{h.RID11_INPUT_AUTHN_MATRIX_CASE}/census/S2/ACTIVE/negative"
+        field = "bindingRestorationPremise"
+
+        def diagnose(reason):
+            marker = f"    {Path(source).name}:{producer}: RID11_BINDING_PREMISE reason={reason}\n"
+            return self.diagnose_role_markers("registry-installation-rid11", [marker], trace=source,
+                                              trace_line=assertion, case=case)
+
+        for reason in ("member-clock-invalid", "member-clock-reversed", "member-clock-after-finish"):
+            with self.subTest(reason=reason):
+                self.assertEqual(diagnose(reason)[field], reason)
+        for reason in ("member-clock", "unit-secret", "member-clock-reversed clock=unit-secret"):
+            with self.subTest(reason=reason):
+                result = diagnose(reason)
+                self.assertNotIn(field, result)
+                self.assertNotIn("unit-secret", json.dumps(result))
+
     def test_role_readiness_keeps_only_closed_active_first_failure_marker(self):
         for suite in ("registry-installation-rid07", "registry-installation-rid11"):
             with self.subTest(suite=suite):

@@ -3,10 +3,7 @@
 
 package scalegrid
 
-import (
-	"fmt"
-	"path"
-)
+import "path"
 
 // Два читающих отчёта используют общий файл orchestration и общие измерители:
 // даже fullgrid вызывает sumLoops из strength. Список явно замыкает эти пути,
@@ -29,13 +26,13 @@ var readReportFixtureClosure = []struct{ file, role string }{
 	{verdictDir + "/planrows_live_integration_test.go", "вердикт"},
 	{verdictDir + "/list_page_cost_integration_test.go", "вердикт"},
 	{verdictDir + "/testmain_pgtest_test.go", "вердикт"},
-	{"services/iam/internal/repo/kaname/pg/planrows/planrows.go", "извлекатель-плана"},
-	{"services/iam/internal/repo/kaname/pg/resource_mirror/emitter.go", "производитель-зеркала"},
-	{"services/iam/internal/testsupport/activewayin/activewayin.go", "способ-входа-фикстуры"},
-	{"services/iam/internal/treeposture/treeposture.go", "посадка-модуля"},
+	{"internal/repo/kaname/pg/planrows/planrows.go", "извлекатель-плана"},
+	{"internal/repo/kaname/pg/resource_mirror/emitter.go", "производитель-зеркала"},
+	{"internal/testsupport/activewayin/activewayin.go", "способ-входа-фикстуры"},
+	{"internal/treeposture/treeposture.go", "посадка-модуля"},
 	{migrateDir + "/migrations.go", "миграции"},
-	{"services/iam/go.mod", "зависимости-модуля"},
-	{"services/iam/go.sum", "зависимости-модуля"},
+	{"go.mod", "зависимости-модуля"},
+	{"go.sum", "зависимости-модуля"},
 }
 
 // Дополнительные роли разрешены только для точных обязательных файлов.
@@ -86,21 +83,11 @@ func ComputeStrengthGridFingerprint(root string) (Fingerprint, error) {
 
 // Ошибка определения происхождения не превращается в отчёт без отпечатка.
 func TakeFullGridProvenance(runCommand string, grid [][]Point) (Provenance, error) {
-	p := TakeProvenance(runCommand, grid)
-	if p.treeRoot == "" {
-		return p, fmt.Errorf("scalegrid: корень происхождения полной сетки не установлен")
-	}
-	fp, err := ComputeFullGridFingerprint(p.treeRoot)
-	p.Fingerprint = fp
-	return p, err
+	p := TakeProvenanceOf(runCommand, grid, ComputeFullGridFingerprint)
+	return p, p.Ready()
 }
 
 func TakeStrengthGridProvenance(runCommand string) (Provenance, error) {
-	p := TakeProvenance(runCommand, nil)
-	if p.treeRoot == "" {
-		return p, fmt.Errorf("scalegrid: корень происхождения прочности не установлен")
-	}
-	fp, err := ComputeStrengthGridFingerprint(p.treeRoot)
-	p.Fingerprint = fp
-	return p, err
+	p := TakeProvenanceOf(runCommand, nil, ComputeStrengthGridFingerprint)
+	return p, p.Ready()
 }

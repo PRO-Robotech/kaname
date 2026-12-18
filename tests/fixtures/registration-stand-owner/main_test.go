@@ -412,6 +412,10 @@ func TestProtocolSignalsDuringTransition(t *testing.T) {
 		t.Run(sig.String(), func(t *testing.T) {
 			var h *harness
 			h = newHarness(t, "", func(ops *ownerOps) {
+				// This tests cancellation during a graceful transition. Allow a
+				// race-instrumented child time to exit on a busy runner. The
+				// forced-cleanup tests keep their short deadline.
+				ops.stop.grace = 2 * time.Second
 				original := ops.stop.send
 				ops.stop.send = func(fd int, s syscall.Signal) error {
 					if s == syscall.SIGTERM {
@@ -425,6 +429,9 @@ func TestProtocolSignalsDuringTransition(t *testing.T) {
 			}
 			if code := h.finish(); code != 0 {
 				t.Fatalf("clean cancellation code=%d", code)
+			}
+			if got := string(h.waitFile("phase0.signal")); got != syscall.SIGTERM.String() {
+				t.Fatalf("transition sent %q to phase 0, want SIGTERM", got)
 			}
 			h.assertChildren(1)
 		})

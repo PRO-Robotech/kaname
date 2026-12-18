@@ -61,8 +61,8 @@ func TestPostureSurfaceCoversWhatTheTemplateGluesTogether(t *testing.T) {
 			"именно этот пробел закрывала задача kacho#2095")
 	require.True(t, inPostureSurface(full, []string{"logger", "level"}),
 		"ключ, взятый по valuePath, выпал из поверхности — вывод сузился не там")
-	require.False(t, inPostureSurface(full, []string{"replicas"}),
-		"число реплик попало на поверхность посадки — поверхность шире действительной, "+
+	require.False(t, inPostureSurface(full, []string{"image"}),
+		"образ контейнера попал на поверхность посадки — поверхность шире действительной, "+
 			"и проба начнёт требовать отказа от ручки, которой страж не читает")
 
 	// ИНЪЕКЦИЯ, РОВНО ОДИН ФАКТ: склейка строки подключения перестала читать

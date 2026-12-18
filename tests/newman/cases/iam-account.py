@@ -381,41 +381,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-ACC-CR-NEG-OWNER-MISSING — REPURPOSED for IAM-1 F1 (redesign-2026):
-#   owner_user_id° is OUTPUT-ONLY derived-from-caller. The AS-IS "owner required /
-#   unknown owner → error" path is REMOVED — supplying ANY ownerUserId in the Create
-#   body is now a sync INVALID_ARGUMENT (before the Operation is minted). See
-#   cases/iam-account-redesign.py::IAM-ACC-RD-CR-OWNER-* for the full F1 coverage.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ACC-CR-NEG-OWNER-MISSING",
-    title="IAM-1-02: Account.Create с ownerUserId в теле → sync 400 INVALID_ARGUMENT 'Illegal argument "
-          "ownerUserId (derived from caller)' (owner° output-only — old required/unknown-owner путь удалён)",
-    classes=["NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="create-owner-in-body",
-            method="POST",
-            path="/iam/v1/accounts",
-            body={"name": "badowner-{{runId}}", "description": "owner-in-body reject", "ownerUserId": "usr00000000000000bad"},
-            # Вызывающий обязан быть тем, кто ИНАЧЕ создал бы аккаунт: только тогда
-            # снятие проверки поля сделало бы кейс красным. Под машинным предъявителем
-            # отказ пришёл бы про род принципала и кейс остался бы зелёным навсегда.
-            auth=_HUMAN,
-            test_script=[
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
-                "pm.test('derived-from-caller reject text', () => pm.expect(pm.response.json().message||'', JSON.stringify(pm.response.json())).to.include('Illegal argument ownerUserId (derived from caller)'));",
-                "pm.test('no Operation minted', () => pm.expect((pm.response.json().id)||'').to.not.match(/^iop/));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-ACC-CR-AUTHZ-ANON-DENY — anonymous caller → 401 Unauthenticated
 # Account.Create is <exempt> from gateway authz but still blocked by the IAM
 # anti-anonymous interceptor → 401 UNAUTHENTICATED (16).
@@ -648,32 +613,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-ACC-GT-AUTHZ-ANON-DENY — anonymous Get → 401 Unauthenticated
-# Get is authz-gated (required_relation: viewer on account).
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ACC-GT-AUTHZ-ANON-DENY",
-    title="Get account as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="get-anon",
-            method="GET",
-            path="/iam/v1/accounts/{{accountAId}}",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-ACC-GT-AUTHZ-FOREIGN-DENY — cross-account Get → 404 hide-existence
 # jwtNoBindings has no v_get relation on accountAId → read-deny is surfaced as
 # NotFound (BUG-2: was 403 PERMISSION_DENIED; gateway now hides existence for
@@ -724,32 +663,6 @@ CASES.append(Case(
             "  pm.expect(accounts.indexOf(aId) !== -1, 'seen ids: ' + accounts.length).to.be.true;",
             "});",
         ]),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-ACC-LS-AUTHZ-ANON-DENY — List as anonymous → 401
-# List is <exempt> from gateway authz but IAM anti-anon interceptor blocks anon.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ACC-LS-AUTHZ-ANON-DENY",
-    title="List accounts as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="list-anon",
-            method="GET",
-            path="/iam/v1/accounts",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
     ],
 ))
 

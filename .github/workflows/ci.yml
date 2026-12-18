@@ -88,12 +88,16 @@ on:
         description: база сравнения контрактов — ветка, в которую идёт запрос
         type: string
         default: main
+      standalone_race:
+        description: Самостоятельный прогон с детектором гонок и контейнерами
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.standalone_race && '-standalone-race' || '' }}
   cancel-in-progress: true
 
 # СТАТУС НЕ ТЕРЯЕТСЯ В ТРУБЕ. Умолчание для `run:` — `bash -e {0}`, то есть БЕЗ
@@ -114,6 +118,7 @@ jobs:
   # запросе в main, на push и ручном запуске — полный прогон. Пропуск даёт `skipped`,
   # а сводный вердикт `prverdict` на черновике красный по построению.
   changes:
+    if: ${{ !inputs.standalone_race }}
     name: выбор затронутого (ci)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -613,6 +618,69 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Ручная приёмка по kaname#76 выполняет саму цель на GitHub-раннере с Docker.
+  # Клон содержит только Kaname, а обычный CI сохраняет короткие вложенные пробы.
+  standalone_race:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.standalone_race }}
+    name: самостоятельный прогон с детектором гонок и контейнерами
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: установка Buf 1.72.0
+        env:
+          GOBIN: ${{ runner.temp }}/buf-bin
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.72.0
+          test "$("$GOBIN/buf" --version)" = 1.72.0
+          echo "$GOBIN" >> "$GITHUB_PATH"
+      - uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112  # v4.3.0
+        with:
+          version: v3.22.1
+      - name: контроли публикации диагностики standalone
+        id: race_diagnostic_controls
+        run: python3 .github/scripts/standalone-diagnostics_test.py
+      - name: образ PostgreSQL для контейнерных проб
+        run: bash .github/scripts/preload-test-images.sh postgres:16-alpine
+
+      - name: полный самостоятельный прогон
+        timeout-minutes: 330
+        env:
+          CGO_ENABLED: "1"
+          GOFLAGS: -mod=readonly -p=2 -timeout=120m
+          GOWORK: "off"
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+          STANDALONE_DIAGNOSTICS_DIR: ${{ runner.temp }}/standalone-race-private
+        run: |
+          test -z "$PLATFORM_TREE"
+          docker info --format '{{.ServerVersion}}'
+          git rev-parse HEAD 'HEAD^{tree}'
+          printf '%s\n' "$GOFLAGS"
+          make test-standalone ARGS="-race"
+      - name: очистка диагностики полного прогона
+        id: race_diagnostic_export
+        if: ${{ always() && steps.race_diagnostic_controls.outcome == 'success' }}
+        run: |
+          python3 .github/scripts/standalone-diagnostics.py \
+            "$RUNNER_TEMP"/standalone-race-private/producer-* "$RUNNER_TEMP/standalone-race-public"
+      - name: очищенная диагностика полного прогона
+        if: ${{ always() && steps.race_diagnostic_export.outputs.ready == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: standalone-race-diagnostics
+          path: ${{ steps.race_diagnostic_export.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
+
   # ── СТАТИЧЕСКИЙ АНАЛИЗ БЕЗОПАСНОСТИ ──────────────────────────────────────────
   gosec:
     if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'gosec') }}
@@ -734,10 +802,16 @@ jobs:
   # Migrations исполняется отдельно в трёх взаимодополняющих заданиях,
   # AccessBinding — в шести частях, PG — в семи, cmd/migrator — в двух.
   # Три долгие пробы PG из шарда 12 идут отдельными вызовами в существующих
-  # шардах 2 и 18. Число заданий и их бюджеты не меняются.
+  # шардах 2 и 18 с прежними бюджетами.
   # Неизвестные будущие пробы остаются в дополнениях. Остальные пакеты
   # получают одного владельца по LPT. У дополнения PG (шард 8) один вызов;
   # обычные пакеты оттуда уходят в существующие вызовы шардов 1 и 12.
+  # Шард 7 выполняет только именованные пробы истечения допуска PG. Его
+  # обычные пакеты распределяются между существующими вызовами шардов 1 и 10.
+  # В запуске 49803658845 шард 6 исчерпал лимит после прохождения deploy.
+  # После отмены шарда 5 в запуске 49948631616 шард 19 выполняет deploy
+  # и девять целых пакетов из шардов 5, 9, 10 и 11 одним вызовом с -p 1.
+  # У каждого пакета сверяются начало и завершение в сыром потоке Go.
   # План проверяет всех владельцев и все единицы исполнения без потерь/дублей;
   # выбранные TOP требуют точного RUN→PASS, дополнения сохраняют полный хвост.
 
@@ -757,7 +831,7 @@ jobs:
         # Пробы истории cmd/migrator идут отдельно после отмены задания 11.
         # FB21 идёт отдельно после отмены задания 2.
         # Прежние job30m и Go25m сохранены; полный план проверяет каждый шард.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -804,6 +878,9 @@ jobs:
           pathlib.Path("ci-test-evidence/integration/context.json").write_text(
               json.dumps(data, indent=2, sort_keys=True) + "\n")
           PYMETA
+
+      - name: образ PostgreSQL для контейнерных проб
+        run: bash .github/scripts/preload-test-images.sh postgres:16-alpine
 
       - name: контейнерные пробы
         env:
@@ -1200,6 +1277,7 @@ jobs:
       - lint
       - proto
       - standalone
+      - standalone_race
       - gosec
       - integration
       - integrationshard
@@ -1243,6 +1321,7 @@ jobs:
             "${{ needs.lint.result }}" \
             "${{ needs.proto.result }}" \
             "${{ needs.standalone.result }}" \
+            "${{ needs.standalone_race.result }}" \
             "${{ needs.gosec.result }}" \
             "${{ needs.integration.result }}" \
             "${{ needs.integrationshard.result }}" \

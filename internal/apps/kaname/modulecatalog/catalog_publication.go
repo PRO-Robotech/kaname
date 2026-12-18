@@ -39,6 +39,7 @@ type CatalogPublicationWriter interface {
 	LatestPublishedModel(context.Context) (PublishedModel, error)
 	LatestPublishedParts(context.Context) ([]LatestPart, error)
 	ReprojectCatalogExtension(context.Context, string, catalog.Halves, catalog.Halves) error
+	EmitCatalogBindingWithdrawals(context.Context, []CatalogBindingWithdrawal) error
 	AppendPublishedPart(context.Context, PublishedPart) error
 	AppendPublishedModel(context.Context, PublishedModel) (PublishedModel, error)
 }
@@ -51,12 +52,13 @@ type CatalogPublicationTxRunner interface {
 // CatalogPublicationPlan связывает подтверждаемые координаты с результатом
 // проверки всей модели и каталога. Номер модели в плане ещё не записан.
 type CatalogPublicationPlan struct {
-	StateToken      string
-	Revision        RevisionReport
-	Model           PublishedModel
-	declared        Declared
-	prior           catalog.Halves
-	catalogPrevious *Edition
+	StateToken         string
+	Revision           RevisionReport
+	Model              PublishedModel
+	declared           Declared
+	prior              catalog.Halves
+	catalogPrevious    *Edition
+	bindingWithdrawals []CatalogBindingWithdrawal
 }
 
 // PlanCatalogPublication разбирает документ после допуска и вычисляет результат
@@ -137,9 +139,6 @@ func (p CatalogPublicationPlan) applyLocked(ctx context.Context, writer CatalogP
 	if err != nil {
 		return PublishedModel{}, err
 	}
-	if len(changes.staleResources) != 0 || len(changes.staleVerbs) != 0 {
-		return PublishedModel{}, ErrStateMoved
-	}
 	if err := applyCatalogChanges(ctx, writer, changes, who, &report); err != nil {
 		return PublishedModel{}, err
 	}
@@ -158,6 +157,11 @@ func (p CatalogPublicationPlan) applyLocked(ctx context.Context, writer CatalogP
 	if report.WrittenResources != 0 || report.WrittenVerbs != 0 {
 		if err := writer.ReprojectCatalogExtension(ctx, module, p.prior, installed); err != nil {
 			return PublishedModel{}, fmt.Errorf("расширить проекции ролей модуля %q: %w", module, err)
+		}
+	}
+	if len(p.bindingWithdrawals) != 0 {
+		if err := writer.EmitCatalogBindingWithdrawals(ctx, p.bindingWithdrawals); err != nil {
+			return PublishedModel{}, fmt.Errorf("отзыв права при публикации модуля %q: %w", module, err)
 		}
 	}
 	if err := writer.AppendPublishedPart(ctx, PublishedPart{Module: module, Edition: *p.Revision.Declared, Document: document}); err != nil {
@@ -226,7 +230,7 @@ func planCatalogPublicationLocked(ctx context.Context, writer CatalogPublication
 	if err := refusalOf(m.Module, report); err != nil {
 		return CatalogPublicationPlan{}, err
 	}
-	if err := requireCatalogExtension(current, declared); err != nil {
+	if err := requireCatalogChange(current, declared); err != nil {
 		return CatalogPublicationPlan{}, err
 	}
 	prior := catalog.Halves{Live: current.live, Retired: current.retired}
@@ -278,6 +282,10 @@ func planCatalogPublicationLocked(ctx context.Context, writer CatalogPublication
 	if err != nil {
 		return CatalogPublicationPlan{}, err
 	}
+	plan.bindingWithdrawals, err = catalogBindingWithdrawals(m.Module, head.Text, current.live, after.live, bundle)
+	if err != nil {
+		return CatalogPublicationPlan{}, err
+	}
 	identity := bundle.Identity()
 	plan.Model = PublishedModel{
 		Revision:  head.Revision + 1,
@@ -288,10 +296,9 @@ func planCatalogPublicationLocked(ctx context.Context, writer CatalogPublication
 	return plan, nil
 }
 
-func requireCatalogExtension(state CatalogState, proposed Declared) error {
-	const explanation = "регистрация каталога допускает только добавление типов и действий"
+func requireCatalogChange(state CatalogState, proposed Declared) error {
 	if namesModule(state.retired.Modules, proposed.Module) {
-		return fmt.Errorf("%w: %s: модуль %q снят", ErrBeyondAnchor, explanation, proposed.Module)
+		return fmt.Errorf("%w: модуль %q снят", ErrBeyondAnchor, proposed.Module)
 	}
 	resources := make(map[string]catalog.ResourceRow, len(proposed.Resources))
 	types := make(map[string]string, len(proposed.Resources))
@@ -312,32 +319,26 @@ func requireCatalogExtension(state CatalogState, proposed Declared) error {
 		if owner, exists := types[row.ObjectType]; exists && owner != key {
 			return fmt.Errorf("%w: тип %s уже принадлежит %s", ErrBeyondAnchor, row.ObjectType, key)
 		}
-		if row.Module == proposed.Module {
-			next, exists := resources[key]
-			if !exists || !next.SameForm(row) {
-				return fmt.Errorf("%w: %s: ресурс %s", ErrBeyondAnchor, explanation, key)
-			}
+		if next, exists := resources[key]; exists && !next.SameForm(row) {
+			return fmt.Errorf("%w: меняется форма ресурса %s", ErrBeyondAnchor, key)
 		}
 	}
 	for _, row := range state.live.Verbs {
-		if row.Module == proposed.Module {
-			key := verbTriple(row)
-			next, exists := verbs[key]
-			if !exists || !next.SameForm(row) {
-				return fmt.Errorf("%w: %s: действие %s", ErrBeyondAnchor, explanation, key)
-			}
+		key := verbTriple(row)
+		if next, exists := verbs[key]; exists && !next.SameForm(row) {
+			return fmt.Errorf("%w: меняется форма действия %s", ErrBeyondAnchor, key)
 		}
 	}
 	for _, row := range state.retired.Resources {
 		_, named := resources[resourcePair(row)]
 		_, reused := types[row.ObjectType]
 		if named || reused {
-			return fmt.Errorf("%w: %s: снятый ресурс %s", ErrBeyondAnchor, explanation, resourcePair(row))
+			return fmt.Errorf("%w: снятый ресурс %s", ErrBeyondAnchor, resourcePair(row))
 		}
 	}
 	for _, row := range state.retired.Verbs {
 		if _, reused := verbs[verbTriple(row)]; reused {
-			return fmt.Errorf("%w: %s: снятое действие %s", ErrBeyondAnchor, explanation, verbTriple(row))
+			return fmt.Errorf("%w: снятое действие %s", ErrBeyondAnchor, verbTriple(row))
 		}
 	}
 	return nil

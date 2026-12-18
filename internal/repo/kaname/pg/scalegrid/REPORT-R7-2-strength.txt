@@ -3,111 +3,111 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 =================================================================================================================================
 
 ПРОВЕНАНС
-  снято               2026-12-11 23:09:22 MSK
-  ревизия дерева      86eb9d5a17edd2f3f70d2ee6e75ec4bd609c7739
+  снято               2026-12-15 10:24:00 UTC
+  ревизия дерева      2a40889d0f5e238c7660bde057018b0a72f3a8f2
   состояние дерева    чистое (несохранённых правок нет) — ревизия описывает
                       исполнявшееся дерево целиком
-  машина              неизвестна (arm64), ядер 10
+  машина              AMD EPYC 9V74 80-Core Processor, ядер 4
   Postgres            16.16
 
 ОТПЕЧАТОК ПРЕДМЕТА ЗАМЕРА (гейт свежести сверяет его с текущим деревом)
   отпечаток состава     716efaf060d7ac0a
-  отпечаток содержимого f975acfd9bf4120d
+  отпечаток содержимого e580ec13e217afb2
   файлов под отпечатком 92, таблиц выведено 21 (kaname.access_binding_subjects, kaname.access_bindings, kaname.accounts, kaname.authority_access_label_fact_fresh_v1, kaname.catalog_resource, kaname.clusters, kaname.group_members, kaname.groups, kaname.memberships, kaname.projects, kaname.relation_fact, kaname.resource_mirror, kaname.resource_parent_edge, kaname.resource_scope_edge, kaname.role_bind_role_rule, kaname.role_create_binding_rule, kaname.role_rule_selectors, kaname.role_verb, kaname.roles, kaname.service_accounts, kaname.users)
-  предикат отпечатка    все не-тестовые .go каталогов services/iam/internal/repo/kaname/pg/relverdict и services/iam/internal/repo/kaname/pg/scalegrid; те .sql каталога services/iam/internal/migrations, у которых хотя бы один оператор определения имеет СУБЪЕКТОМ таблицу, которую читает запрос вердикта, — то есть таблица стоит на месте того, что оператор ИЗМЕНЯЕТ, а не того, на что он ссылается: оператор РАЗБИРАЕТСЯ (глагол, вид объекта, имена в грамматически определённых позициях), а не ищется подстрокой; границы операторов тоже разбираются — точка с запятой внутри литерала (обычного и с экранированием E'…\'…'), внутри имени в кавычках и внутри тела в долларовых кавычках оператора не кончает; комментарий не исполняется и субъектом не бывает; DDL над временным объектом, над функцией и над последовательностью субъектом ТАБЛИЦЫ не является by construction, а безвредность вида объекта НЕ ОБЪЯВЛЯЕТСЯ, а доказывается парой операторов с положительным контролем; СВЕРХ ОПРЕДЕЛЕНИЯ судятся формы, меняющие план не будучи им, — расширенная статистика, политика построчной безопасности, наследование, ANALYZE/REINDEX/CLUSTER/VACUUM; исполняемый SQL (EXECUTE) разбирается ТЕМ ЖЕ разбором, второго перечня глаголов нет — выписанный оператор судится ТОЧНО по своему субъекту, а подстановка format(%I) делает имя подстановочным и совпадает с любой измеряемой таблицей В ТОМ ПОЛЕ, где стоит; индекс и расширенная статистика, названные по имени, связываются с таблицей по словарю, ВЫВЕДЕННОМУ обходом того же каталога, а неизвестное имя и незнакомый вид объекта судятся ОСТОРОЖНО — «задевает», потому что молчание на них было бы слепотой; ОТБОР ЧИТАЕТ ФАЙЛ ЦЕЛИКОМ, включая раздел ОТКАТА, который в работе не исполняется: миграция попадает под отпечаток и за оператор, стоящий только там; имена таблиц ВЫВЕДЕНЫ из кода вердикта по приставке "kaname.", а не выписаны; БЕЗ файлов, объявленных оснасткой отпечатка (они не касаются базы — проверяется разбором, а не перечнем); у .go под отпечаток идёт ЗНАЧАЩЕЕ содержимое — поток лексем БЕЗ комментариев (директивы //go: сохранены), поэтому смена заголовка лицензии или прозы замер НЕ обесценивает; строковая лексема, называющая КООРДИНАТУ собственного дерева (путь импорта своего модуля, координата модуля в дереве платформы либо путь, начинающийся с каталога верхнего уровня ПОСТАВКИ МОДУЛЯ), заменяется постоянной меткой — адрес кода не есть его поведение, поэтому переезд каталога замер тоже НЕ обесценивает, а словарь координат выведен из поставки модуля и потому ОДИН В ОБЕИХ ПОСАДКАХ; .sql берётся ПОБАЙТОВО — в его комментариях живут директивы мигратора (-- +goose), а отделить их текстом нельзя: две дефиса встречаются и внутри литерала; файл опознаётся ТОЖДЕСТВОМ «роль каталога/имя файла», а не путём, и в этом же порядке считается содержимое — поэтому оба плеча неподвижны при переименовании каталога by construction; семейство прочность: дополнительно полный явный readReportFixtureClosure (посев, TX, измерители, renderer, TestMain, версии зависимостей и само определение); отсутствие обязательного файла — отказ
+  предикат отпечатка    все не-тестовые .go каталогов internal/repo/kaname/pg/relverdict и internal/repo/kaname/pg/scalegrid; те .sql каталога internal/migrations, у которых хотя бы один оператор определения имеет СУБЪЕКТОМ таблицу, которую читает запрос вердикта, — то есть таблица стоит на месте того, что оператор ИЗМЕНЯЕТ, а не того, на что он ссылается: оператор РАЗБИРАЕТСЯ (глагол, вид объекта, имена в грамматически определённых позициях), а не ищется подстрокой; границы операторов тоже разбираются — точка с запятой внутри литерала (обычного и с экранированием E'…\'…'), внутри имени в кавычках и внутри тела в долларовых кавычках оператора не кончает; комментарий не исполняется и субъектом не бывает; DDL над временным объектом, над функцией и над последовательностью субъектом ТАБЛИЦЫ не является by construction, а безвредность вида объекта НЕ ОБЪЯВЛЯЕТСЯ, а доказывается парой операторов с положительным контролем; СВЕРХ ОПРЕДЕЛЕНИЯ судятся формы, меняющие план не будучи им, — расширенная статистика, политика построчной безопасности, наследование, ANALYZE/REINDEX/CLUSTER/VACUUM; исполняемый SQL (EXECUTE) разбирается ТЕМ ЖЕ разбором, второго перечня глаголов нет — выписанный оператор судится ТОЧНО по своему субъекту, а подстановка format(%I) делает имя подстановочным и совпадает с любой измеряемой таблицей В ТОМ ПОЛЕ, где стоит; индекс и расширенная статистика, названные по имени, связываются с таблицей по словарю, ВЫВЕДЕННОМУ обходом того же каталога, а неизвестное имя и незнакомый вид объекта судятся ОСТОРОЖНО — «задевает», потому что молчание на них было бы слепотой; ОТБОР ЧИТАЕТ ФАЙЛ ЦЕЛИКОМ, включая раздел ОТКАТА, который в работе не исполняется: миграция попадает под отпечаток и за оператор, стоящий только там; имена таблиц ВЫВЕДЕНЫ из кода вердикта по приставке "kaname.", а не выписаны; БЕЗ файлов, объявленных оснасткой отпечатка (они не касаются базы — проверяется разбором, а не перечнем); у .go под отпечаток идёт ЗНАЧАЩЕЕ содержимое — поток лексем БЕЗ комментариев (директивы //go: сохранены), поэтому смена заголовка лицензии или прозы замер НЕ обесценивает; строковая лексема, называющая КООРДИНАТУ собственного дерева (путь импорта своего модуля, координата модуля в дереве платформы либо путь, начинающийся с каталога верхнего уровня ПОСТАВКИ МОДУЛЯ), заменяется постоянной меткой — адрес кода не есть его поведение, поэтому переезд каталога замер тоже НЕ обесценивает, а словарь координат выведен из поставки модуля и потому ОДИН В ОБЕИХ ПОСАДКАХ; .sql берётся ПОБАЙТОВО — в его комментариях живут директивы мигратора (-- +goose), а отделить их текстом нельзя: две дефиса встречаются и внутри литерала; файл опознаётся ТОЖДЕСТВОМ «роль каталога/имя файла», а не путём, и в этом же порядке считается содержимое — поэтому оба плеча неподвижны при переименовании каталога by construction; семейство прочность: дополнительно полный явный readReportFixtureClosure (посев, TX, измерители, renderer, TestMain, версии зависимостей и само определение); отсутствие обязательного файла — отказ
   ФАЙЛЫ ПОД ОТПЕЧАТКОМ (хэш · тождество · путь на момент замера)
-    dd766fa00e2bfaa8  вердикт/access_label_freshness.go  services/iam/internal/repo/kaname/pg/relverdict/access_label_freshness.go
-    2715b93fad6af9f0  вердикт/asker.go  services/iam/internal/repo/kaname/pg/relverdict/asker.go
-    348e8f8c3eb0d973  вердикт/asker_gate.go  services/iam/internal/repo/kaname/pg/relverdict/asker_gate.go
-    fc0a996b3aae0c42  вердикт/catalogtype.go  services/iam/internal/repo/kaname/pg/relverdict/catalogtype.go
-    26004fc4746102cd  вердикт/condition.go  services/iam/internal/repo/kaname/pg/relverdict/condition.go
-    bb6377510711bbc4  вердикт/expand.go  services/iam/internal/repo/kaname/pg/relverdict/expand.go
-    6c7dd681b6aba819  вердикт/export_test.go  services/iam/internal/repo/kaname/pg/relverdict/export_test.go
-    ce7cd5e6498f258a  вердикт/grantarm.go  services/iam/internal/repo/kaname/pg/relverdict/grantarm.go
-    b56aef9ee7d75519  вердикт/grantarm_assembly_test.go  services/iam/internal/repo/kaname/pg/relverdict/grantarm_assembly_test.go
-    ee86b327bc64b4dd  вердикт/grantcapability.go  services/iam/internal/repo/kaname/pg/relverdict/grantcapability.go
-    7907e4ae5929cc7d  вердикт/labelaxis.go  services/iam/internal/repo/kaname/pg/relverdict/labelaxis.go
-    9771e9c3649e8db5  вердикт/list.go  services/iam/internal/repo/kaname/pg/relverdict/list.go
-    ee5f6e904483ae2f  вердикт/list_page_cost_integration_test.go  services/iam/internal/repo/kaname/pg/relverdict/list_page_cost_integration_test.go
-    2cbbd5d4b56f518a  вердикт/live_administrative.go  services/iam/internal/repo/kaname/pg/relverdict/live_administrative.go
-    3b3ea697e22783c0  вердикт/membership.go  services/iam/internal/repo/kaname/pg/relverdict/membership.go
-    9bf9056cd425f9c6  вердикт/native_read_boundary.go  services/iam/internal/repo/kaname/pg/relverdict/native_read_boundary.go
-    22873499cc4c7b06  вердикт/planrows_live_integration_test.go  services/iam/internal/repo/kaname/pg/relverdict/planrows_live_integration_test.go
-    811d76940b7388ee  вердикт/query.go  services/iam/internal/repo/kaname/pg/relverdict/query.go
-    b709ce5fc0d0da58  вердикт/query_integration_test.go  services/iam/internal/repo/kaname/pg/relverdict/query_integration_test.go
-    6c5091333b392234  вердикт/r7_cost_bounded_seed_integration_test.go  services/iam/internal/repo/kaname/pg/relverdict/r7_cost_bounded_seed_integration_test.go
-    389cdd6de754fd93  вердикт/recruit_constructibility_bounded_seed_integration_test.go  services/iam/internal/repo/kaname/pg/relverdict/recruit_constructibility_bounded_seed_integration_test.go
-    d5df9c56907c5c63  вердикт/report_bounded_seed_integration_test.go  services/iam/internal/repo/kaname/pg/relverdict/report_bounded_seed_integration_test.go
-    1ffb053dd70dac8a  вердикт/scalegrid_probe_integration_test.go  services/iam/internal/repo/kaname/pg/relverdict/scalegrid_probe_integration_test.go
-    6e82067a3f44c95a  вердикт/semantic.go  services/iam/internal/repo/kaname/pg/relverdict/semantic.go
-    6992d331691a5db5  вердикт/speaker_classes.go  services/iam/internal/repo/kaname/pg/relverdict/speaker_classes.go
-    477c8ca6658d5151  вердикт/strength_probe_integration_test.go  services/iam/internal/repo/kaname/pg/relverdict/strength_probe_integration_test.go
-    eebe87a4ca71fa57  вердикт/subjects.go  services/iam/internal/repo/kaname/pg/relverdict/subjects.go
-    d290f46aeb1ee004  вердикт/target.go  services/iam/internal/repo/kaname/pg/relverdict/target.go
-    a0309bbeece64d81  вердикт/testmain_pgtest_test.go  services/iam/internal/repo/kaname/pg/relverdict/testmain_pgtest_test.go
-    351443d20c8ce539  зависимости-модуля/go.mod  services/iam/go.mod
-    3d150dd4594601b9  зависимости-модуля/go.sum  services/iam/go.sum
-    17a818d3069803a2  извлекатель-плана/planrows.go  services/iam/internal/repo/kaname/pg/planrows/planrows.go
-    5ed0b860ed8e8607  миграции/0001_initial.sql  services/iam/internal/migrations/0001_initial.sql
-    ee18772d31c05f47  миграции/20260904135459_role_owner_module_needs_a_liveness_key.sql  services/iam/internal/migrations/20260904135459_role_owner_module_needs_a_liveness_key.sql
-    390bfdb71548b903  миграции/20260905020423_roles_carry_a_time_of_last_edit.sql  services/iam/internal/migrations/20260905020423_roles_carry_a_time_of_last_edit.sql
-    f0c353bfb01f8cfb  миграции/20260906214500_cluster_anchor_moves_to_its_declared_spelling.sql  services/iam/internal/migrations/20260906214500_cluster_anchor_moves_to_its_declared_spelling.sql
-    0dd4d7e1802562e0  миграции/20260915111233_login_methods_live_in_their_own_rows.sql  services/iam/internal/migrations/20260915111233_login_methods_live_in_their_own_rows.sql
-    a32d1070a453a38c  миграции/20260916012708_invite_row_carries_its_deadline.sql  services/iam/internal/migrations/20260916012708_invite_row_carries_its_deadline.sql
-    281ee4f03949ef56  миграции/20260917210000_memberships_carry_a_cursor_index_for_their_owner.sql  services/iam/internal/migrations/20260917210000_memberships_carry_a_cursor_index_for_their_owner.sql
-    8d7ad6143835da83  миграции/20261002120000_account_ids_are_issued_once.sql  services/iam/internal/migrations/20261002120000_account_ids_are_issued_once.sql
-    0110df80db8cac42  миграции/20261005030000_active_identity_has_a_way_in.sql  services/iam/internal/migrations/20261005030000_active_identity_has_a_way_in.sql
-    74852c609b9e2f20  миграции/20261006152443_admission_carrier_is_fixed_when_the_identity_is_minted.sql  services/iam/internal/migrations/20261006152443_admission_carrier_is_fixed_when_the_identity_is_minted.sql
-    4b245a0b43b2eee1  миграции/20261011061435_own_account_and_identity_are_removed_in_order.sql  services/iam/internal/migrations/20261011061435_own_account_and_identity_are_removed_in_order.sql
-    d7e131e7bdd27001  миграции/20261015120000_anonymous_and_authenticated_are_subject_classes.sql  services/iam/internal/migrations/20261015120000_anonymous_and_authenticated_are_subject_classes.sql
-    29ad815a089f3e24  миграции/20261015140000_subject_class_fact_is_a_read.sql  services/iam/internal/migrations/20261015140000_subject_class_fact_is_a_read.sql
-    e5fbf42fa1c57b5c  миграции/20261017020000_container_passes_public_read_to_its_children.sql  services/iam/internal/migrations/20261017020000_container_passes_public_read_to_its_children.sql
-    5a289679ac78efd3  миграции/20261017140000_nested_rule_reaches_descendants.sql  services/iam/internal/migrations/20261017140000_nested_rule_reaches_descendants.sql
-    89b3834b7c2a381a  миграции/20261018030000_rule_selector_carries_its_verbs.sql  services/iam/internal/migrations/20261018030000_rule_selector_carries_its_verbs.sql
-    a7e8387481d17f2e  миграции/20261018090644_access_binding_target_form_is_held_by_the_base.sql  services/iam/internal/migrations/20261018090644_access_binding_target_form_is_held_by_the_base.sql
-    b2461bccc3ef7b5d  миграции/20261018104759_access_binding_target_form_is_validated.sql  services/iam/internal/migrations/20261018104759_access_binding_target_form_is_validated.sql
-    e6333560dc9f20c8  миграции/20261024050000_unregistration_revokes_its_grants.sql  services/iam/internal/migrations/20261024050000_unregistration_revokes_its_grants.sql
-    beb3b2c5618c9c8d  миграции/20261025180000_grant_delegations.sql  services/iam/internal/migrations/20261025180000_grant_delegations.sql
-    7235cb0914d5bda3  миграции/20261026090000_service_account_creation_is_its_own_right.sql  services/iam/internal/migrations/20261026090000_service_account_creation_is_its_own_right.sql
-    8119d673ebc8e074  миграции/20261026090001_reconcile_registration_and_creator_lineages.sql  services/iam/internal/migrations/20261026090001_reconcile_registration_and_creator_lineages.sql
-    f0286ed0f98dc685  миграции/20261026120000_object_keeps_its_project_after_unregistration.sql  services/iam/internal/migrations/20261026120000_object_keeps_its_project_after_unregistration.sql
-    42a27b11d5d353a3  миграции/20261112123000_explicit_grant_capabilities_keep_their_origin.sql  services/iam/internal/migrations/20261112123000_explicit_grant_capabilities_keep_their_origin.sql
-    601f0ba23ddaabec  миграции/20261114000000_policy_source_epochs.sql  services/iam/internal/migrations/20261114000000_policy_source_epochs.sql
-    bfc072daa3775176  миграции/20261114130000_resource_decisions_compile_before_clock.sql  services/iam/internal/migrations/20261114130000_resource_decisions_compile_before_clock.sql
-    6f178e8ae493a4e3  миграции/20261114140000_full_writer_contract_is_owner_activated.sql  services/iam/internal/migrations/20261114140000_full_writer_contract_is_owner_activated.sql
-    08785f41b0c5240c  миграции/20261115100000_metadata_updates_prepare_before_authority_clock.sql  services/iam/internal/migrations/20261115100000_metadata_updates_prepare_before_authority_clock.sql
-    6df6c0d619cadb7c  миграции/20261115120000_role_prelock_admission_before_catalog_locks.sql  services/iam/internal/migrations/20261115120000_role_prelock_admission_before_catalog_locks.sql
-    de2953e575d416a0  миграции/20261115130000_service_account_state_prepares_all_cutoff_waits.sql  services/iam/internal/migrations/20261115130000_service_account_state_prepares_all_cutoff_waits.sql
-    a077db61572f9a79  миграции/20261115140000_parent_prelock_admission_before_row_locks.sql  services/iam/internal/migrations/20261115140000_parent_prelock_admission_before_row_locks.sql
-    5cfa2017225e4204  миграции/20261115150000_full_crud_commands_compile_before_clock.sql  services/iam/internal/migrations/20261115150000_full_crud_commands_compile_before_clock.sql
-    2af847c47fdbab5b  миграции/20261115160000_child_registration_catalog_contract.sql  services/iam/internal/migrations/20261115160000_child_registration_catalog_contract.sql
-    583ad6d2c70d623a  миграции/20261115170000_child_registration_parent_effect.sql  services/iam/internal/migrations/20261115170000_child_registration_parent_effect.sql
-    cd3df96d02891d2d  миграции/20261115180000_child_registration_state.sql  services/iam/internal/migrations/20261115180000_child_registration_state.sql
-    f7e365f7af970538  миграции/20261115200000_child_registration_recheck.sql  services/iam/internal/migrations/20261115200000_child_registration_recheck.sql
-    546892e92ebd6f95  миграции/20261115230000_child_registration_hold.sql  services/iam/internal/migrations/20261115230000_child_registration_hold.sql
-    7e2794f76e5e7a30  миграции/20261115250000_child_registration_manifest.sql  services/iam/internal/migrations/20261115250000_child_registration_manifest.sql
-    8bfce7e6e9799fbe  миграции/20261115270000_child_registration_runtime.sql  services/iam/internal/migrations/20261115270000_child_registration_runtime.sql
-    ba3c8116d7a4d47d  миграции/20261121150000_cluster_anchor_preserves_publication_history.sql  services/iam/internal/migrations/20261121150000_cluster_anchor_preserves_publication_history.sql
-    1af59d85e1d4cb5d  миграции/20261121160000_catalog_wildcard_uses_live_authority_catalog.sql  services/iam/internal/migrations/20261121160000_catalog_wildcard_uses_live_authority_catalog.sql
-    e68d2e224e0743c4  миграции/20261130153500_registry_delivery.sql  services/iam/internal/migrations/20261130153500_registry_delivery.sql
-    6e4d5246d194383c  миграции/20261202140000_native_delete_fact_point_lock.sql  services/iam/internal/migrations/20261202140000_native_delete_fact_point_lock.sql
-    78af235cb0fa4e95  миграции/20261203100000_authority_policy_discovery_reservation.sql  services/iam/internal/migrations/20261203100000_authority_policy_discovery_reservation.sql
-    8960e0175afbee88  миграции/20261203100001_authority_resource_policy_discovery_reservation.sql  services/iam/internal/migrations/20261203100001_authority_resource_policy_discovery_reservation.sql
-    fb348b254622e5cb  миграции/20261203100002_authority_group_policy_discovery_reservation.sql  services/iam/internal/migrations/20261203100002_authority_group_policy_discovery_reservation.sql
-    f9c1fec3e902c8a6  миграции/migrations.go  services/iam/internal/migrations/migrations.go
-    f3613baa25b5395e  посадка-модуля/treeposture.go  services/iam/internal/treeposture/treeposture.go
-    2b29b17cb3fde280  производитель-зеркала/emitter.go  services/iam/internal/repo/kaname/pg/resource_mirror/emitter.go
-    cba312c09c5cc18f  сетка/census.go  services/iam/internal/repo/kaname/pg/scalegrid/census.go
-    a1c90a9e227b24ec  сетка/ddlsubject.go  services/iam/internal/repo/kaname/pg/scalegrid/ddlsubject.go
-    2754c14720361b3c  сетка/fingerprint.go  services/iam/internal/repo/kaname/pg/scalegrid/fingerprint.go
-    3d94f08932db18c2  сетка/freshness_test.go  services/iam/internal/repo/kaname/pg/scalegrid/freshness_test.go
-    b7bbcaf493e5b87e  сетка/grid.go  services/iam/internal/repo/kaname/pg/scalegrid/grid.go
-    315a738d59a07b00  сетка/report.go  services/iam/internal/repo/kaname/pg/scalegrid/report.go
-    038b41e72835eb9f  сетка/report_fixture_fingerprint.go  services/iam/internal/repo/kaname/pg/scalegrid/report_fixture_fingerprint.go
-    38cc26001ac41d4e  сетка/seed.go  services/iam/internal/repo/kaname/pg/scalegrid/seed.go
-    521cb8174a079a16  сетка/strength.go  services/iam/internal/repo/kaname/pg/scalegrid/strength.go
-    f6e9c85169896050  сетка/strength_census.go  services/iam/internal/repo/kaname/pg/scalegrid/strength_census.go
-    1c7f3e40f50ecea3  способ-входа-фикстуры/activewayin.go  services/iam/internal/testsupport/activewayin/activewayin.go
+    dd766fa00e2bfaa8  вердикт/access_label_freshness.go  internal/repo/kaname/pg/relverdict/access_label_freshness.go
+    2715b93fad6af9f0  вердикт/asker.go  internal/repo/kaname/pg/relverdict/asker.go
+    348e8f8c3eb0d973  вердикт/asker_gate.go  internal/repo/kaname/pg/relverdict/asker_gate.go
+    fc0a996b3aae0c42  вердикт/catalogtype.go  internal/repo/kaname/pg/relverdict/catalogtype.go
+    26004fc4746102cd  вердикт/condition.go  internal/repo/kaname/pg/relverdict/condition.go
+    bb6377510711bbc4  вердикт/expand.go  internal/repo/kaname/pg/relverdict/expand.go
+    6c7dd681b6aba819  вердикт/export_test.go  internal/repo/kaname/pg/relverdict/export_test.go
+    ce7cd5e6498f258a  вердикт/grantarm.go  internal/repo/kaname/pg/relverdict/grantarm.go
+    b56aef9ee7d75519  вердикт/grantarm_assembly_test.go  internal/repo/kaname/pg/relverdict/grantarm_assembly_test.go
+    ee86b327bc64b4dd  вердикт/grantcapability.go  internal/repo/kaname/pg/relverdict/grantcapability.go
+    7907e4ae5929cc7d  вердикт/labelaxis.go  internal/repo/kaname/pg/relverdict/labelaxis.go
+    9771e9c3649e8db5  вердикт/list.go  internal/repo/kaname/pg/relverdict/list.go
+    ee5f6e904483ae2f  вердикт/list_page_cost_integration_test.go  internal/repo/kaname/pg/relverdict/list_page_cost_integration_test.go
+    2cbbd5d4b56f518a  вердикт/live_administrative.go  internal/repo/kaname/pg/relverdict/live_administrative.go
+    3b3ea697e22783c0  вердикт/membership.go  internal/repo/kaname/pg/relverdict/membership.go
+    9bf9056cd425f9c6  вердикт/native_read_boundary.go  internal/repo/kaname/pg/relverdict/native_read_boundary.go
+    22873499cc4c7b06  вердикт/planrows_live_integration_test.go  internal/repo/kaname/pg/relverdict/planrows_live_integration_test.go
+    811d76940b7388ee  вердикт/query.go  internal/repo/kaname/pg/relverdict/query.go
+    b709ce5fc0d0da58  вердикт/query_integration_test.go  internal/repo/kaname/pg/relverdict/query_integration_test.go
+    6c5091333b392234  вердикт/r7_cost_bounded_seed_integration_test.go  internal/repo/kaname/pg/relverdict/r7_cost_bounded_seed_integration_test.go
+    389cdd6de754fd93  вердикт/recruit_constructibility_bounded_seed_integration_test.go  internal/repo/kaname/pg/relverdict/recruit_constructibility_bounded_seed_integration_test.go
+    d5df9c56907c5c63  вердикт/report_bounded_seed_integration_test.go  internal/repo/kaname/pg/relverdict/report_bounded_seed_integration_test.go
+    1ffb053dd70dac8a  вердикт/scalegrid_probe_integration_test.go  internal/repo/kaname/pg/relverdict/scalegrid_probe_integration_test.go
+    6e82067a3f44c95a  вердикт/semantic.go  internal/repo/kaname/pg/relverdict/semantic.go
+    6992d331691a5db5  вердикт/speaker_classes.go  internal/repo/kaname/pg/relverdict/speaker_classes.go
+    477c8ca6658d5151  вердикт/strength_probe_integration_test.go  internal/repo/kaname/pg/relverdict/strength_probe_integration_test.go
+    eebe87a4ca71fa57  вердикт/subjects.go  internal/repo/kaname/pg/relverdict/subjects.go
+    d290f46aeb1ee004  вердикт/target.go  internal/repo/kaname/pg/relverdict/target.go
+    a0309bbeece64d81  вердикт/testmain_pgtest_test.go  internal/repo/kaname/pg/relverdict/testmain_pgtest_test.go
+    1196ad17a07c3f7f  зависимости-модуля/go.mod  go.mod
+    19ab1732c89b37ad  зависимости-модуля/go.sum  go.sum
+    17a818d3069803a2  извлекатель-плана/planrows.go  internal/repo/kaname/pg/planrows/planrows.go
+    5ed0b860ed8e8607  миграции/0001_initial.sql  internal/migrations/0001_initial.sql
+    ee18772d31c05f47  миграции/20260904135459_role_owner_module_needs_a_liveness_key.sql  internal/migrations/20260904135459_role_owner_module_needs_a_liveness_key.sql
+    390bfdb71548b903  миграции/20260905020423_roles_carry_a_time_of_last_edit.sql  internal/migrations/20260905020423_roles_carry_a_time_of_last_edit.sql
+    f0c353bfb01f8cfb  миграции/20260906214500_cluster_anchor_moves_to_its_declared_spelling.sql  internal/migrations/20260906214500_cluster_anchor_moves_to_its_declared_spelling.sql
+    0dd4d7e1802562e0  миграции/20260915111233_login_methods_live_in_their_own_rows.sql  internal/migrations/20260915111233_login_methods_live_in_their_own_rows.sql
+    a32d1070a453a38c  миграции/20260916012708_invite_row_carries_its_deadline.sql  internal/migrations/20260916012708_invite_row_carries_its_deadline.sql
+    281ee4f03949ef56  миграции/20260917210000_memberships_carry_a_cursor_index_for_their_owner.sql  internal/migrations/20260917210000_memberships_carry_a_cursor_index_for_their_owner.sql
+    8d7ad6143835da83  миграции/20261002120000_account_ids_are_issued_once.sql  internal/migrations/20261002120000_account_ids_are_issued_once.sql
+    0110df80db8cac42  миграции/20261005030000_active_identity_has_a_way_in.sql  internal/migrations/20261005030000_active_identity_has_a_way_in.sql
+    74852c609b9e2f20  миграции/20261006152443_admission_carrier_is_fixed_when_the_identity_is_minted.sql  internal/migrations/20261006152443_admission_carrier_is_fixed_when_the_identity_is_minted.sql
+    4b245a0b43b2eee1  миграции/20261011061435_own_account_and_identity_are_removed_in_order.sql  internal/migrations/20261011061435_own_account_and_identity_are_removed_in_order.sql
+    d7e131e7bdd27001  миграции/20261015120000_anonymous_and_authenticated_are_subject_classes.sql  internal/migrations/20261015120000_anonymous_and_authenticated_are_subject_classes.sql
+    29ad815a089f3e24  миграции/20261015140000_subject_class_fact_is_a_read.sql  internal/migrations/20261015140000_subject_class_fact_is_a_read.sql
+    e5fbf42fa1c57b5c  миграции/20261017020000_container_passes_public_read_to_its_children.sql  internal/migrations/20261017020000_container_passes_public_read_to_its_children.sql
+    5a289679ac78efd3  миграции/20261017140000_nested_rule_reaches_descendants.sql  internal/migrations/20261017140000_nested_rule_reaches_descendants.sql
+    89b3834b7c2a381a  миграции/20261018030000_rule_selector_carries_its_verbs.sql  internal/migrations/20261018030000_rule_selector_carries_its_verbs.sql
+    a7e8387481d17f2e  миграции/20261018090644_access_binding_target_form_is_held_by_the_base.sql  internal/migrations/20261018090644_access_binding_target_form_is_held_by_the_base.sql
+    b2461bccc3ef7b5d  миграции/20261018104759_access_binding_target_form_is_validated.sql  internal/migrations/20261018104759_access_binding_target_form_is_validated.sql
+    e6333560dc9f20c8  миграции/20261024050000_unregistration_revokes_its_grants.sql  internal/migrations/20261024050000_unregistration_revokes_its_grants.sql
+    beb3b2c5618c9c8d  миграции/20261025180000_grant_delegations.sql  internal/migrations/20261025180000_grant_delegations.sql
+    7235cb0914d5bda3  миграции/20261026090000_service_account_creation_is_its_own_right.sql  internal/migrations/20261026090000_service_account_creation_is_its_own_right.sql
+    8119d673ebc8e074  миграции/20261026090001_reconcile_registration_and_creator_lineages.sql  internal/migrations/20261026090001_reconcile_registration_and_creator_lineages.sql
+    f0286ed0f98dc685  миграции/20261026120000_object_keeps_its_project_after_unregistration.sql  internal/migrations/20261026120000_object_keeps_its_project_after_unregistration.sql
+    42a27b11d5d353a3  миграции/20261112123000_explicit_grant_capabilities_keep_their_origin.sql  internal/migrations/20261112123000_explicit_grant_capabilities_keep_their_origin.sql
+    601f0ba23ddaabec  миграции/20261114000000_policy_source_epochs.sql  internal/migrations/20261114000000_policy_source_epochs.sql
+    bfc072daa3775176  миграции/20261114130000_resource_decisions_compile_before_clock.sql  internal/migrations/20261114130000_resource_decisions_compile_before_clock.sql
+    6f178e8ae493a4e3  миграции/20261114140000_full_writer_contract_is_owner_activated.sql  internal/migrations/20261114140000_full_writer_contract_is_owner_activated.sql
+    08785f41b0c5240c  миграции/20261115100000_metadata_updates_prepare_before_authority_clock.sql  internal/migrations/20261115100000_metadata_updates_prepare_before_authority_clock.sql
+    6df6c0d619cadb7c  миграции/20261115120000_role_prelock_admission_before_catalog_locks.sql  internal/migrations/20261115120000_role_prelock_admission_before_catalog_locks.sql
+    de2953e575d416a0  миграции/20261115130000_service_account_state_prepares_all_cutoff_waits.sql  internal/migrations/20261115130000_service_account_state_prepares_all_cutoff_waits.sql
+    a077db61572f9a79  миграции/20261115140000_parent_prelock_admission_before_row_locks.sql  internal/migrations/20261115140000_parent_prelock_admission_before_row_locks.sql
+    5cfa2017225e4204  миграции/20261115150000_full_crud_commands_compile_before_clock.sql  internal/migrations/20261115150000_full_crud_commands_compile_before_clock.sql
+    2af847c47fdbab5b  миграции/20261115160000_child_registration_catalog_contract.sql  internal/migrations/20261115160000_child_registration_catalog_contract.sql
+    583ad6d2c70d623a  миграции/20261115170000_child_registration_parent_effect.sql  internal/migrations/20261115170000_child_registration_parent_effect.sql
+    cd3df96d02891d2d  миграции/20261115180000_child_registration_state.sql  internal/migrations/20261115180000_child_registration_state.sql
+    f7e365f7af970538  миграции/20261115200000_child_registration_recheck.sql  internal/migrations/20261115200000_child_registration_recheck.sql
+    546892e92ebd6f95  миграции/20261115230000_child_registration_hold.sql  internal/migrations/20261115230000_child_registration_hold.sql
+    7e2794f76e5e7a30  миграции/20261115250000_child_registration_manifest.sql  internal/migrations/20261115250000_child_registration_manifest.sql
+    8bfce7e6e9799fbe  миграции/20261115270000_child_registration_runtime.sql  internal/migrations/20261115270000_child_registration_runtime.sql
+    ba3c8116d7a4d47d  миграции/20261121150000_cluster_anchor_preserves_publication_history.sql  internal/migrations/20261121150000_cluster_anchor_preserves_publication_history.sql
+    1af59d85e1d4cb5d  миграции/20261121160000_catalog_wildcard_uses_live_authority_catalog.sql  internal/migrations/20261121160000_catalog_wildcard_uses_live_authority_catalog.sql
+    e68d2e224e0743c4  миграции/20261130153500_registry_delivery.sql  internal/migrations/20261130153500_registry_delivery.sql
+    6e4d5246d194383c  миграции/20261202140000_native_delete_fact_point_lock.sql  internal/migrations/20261202140000_native_delete_fact_point_lock.sql
+    78af235cb0fa4e95  миграции/20261203100000_authority_policy_discovery_reservation.sql  internal/migrations/20261203100000_authority_policy_discovery_reservation.sql
+    8960e0175afbee88  миграции/20261203100001_authority_resource_policy_discovery_reservation.sql  internal/migrations/20261203100001_authority_resource_policy_discovery_reservation.sql
+    fb348b254622e5cb  миграции/20261203100002_authority_group_policy_discovery_reservation.sql  internal/migrations/20261203100002_authority_group_policy_discovery_reservation.sql
+    f9c1fec3e902c8a6  миграции/migrations.go  internal/migrations/migrations.go
+    f3613baa25b5395e  посадка-модуля/treeposture.go  internal/treeposture/treeposture.go
+    2b29b17cb3fde280  производитель-зеркала/emitter.go  internal/repo/kaname/pg/resource_mirror/emitter.go
+    cba312c09c5cc18f  сетка/census.go  internal/repo/kaname/pg/scalegrid/census.go
+    a1c90a9e227b24ec  сетка/ddlsubject.go  internal/repo/kaname/pg/scalegrid/ddlsubject.go
+    ac84761928f681d8  сетка/fingerprint.go  internal/repo/kaname/pg/scalegrid/fingerprint.go
+    92360c36d8246fba  сетка/freshness_test.go  internal/repo/kaname/pg/scalegrid/freshness_test.go
+    b7bbcaf493e5b87e  сетка/grid.go  internal/repo/kaname/pg/scalegrid/grid.go
+    5771ffc3ed4dfeee  сетка/report.go  internal/repo/kaname/pg/scalegrid/report.go
+    543b4cc2322efd01  сетка/report_fixture_fingerprint.go  internal/repo/kaname/pg/scalegrid/report_fixture_fingerprint.go
+    38cc26001ac41d4e  сетка/seed.go  internal/repo/kaname/pg/scalegrid/seed.go
+    521cb8174a079a16  сетка/strength.go  internal/repo/kaname/pg/scalegrid/strength.go
+    f6e9c85169896050  сетка/strength_census.go  internal/repo/kaname/pg/scalegrid/strength_census.go
+    1c7f3e40f50ecea3  способ-входа-фикстуры/activewayin.go  internal/testsupport/activewayin/activewayin.go
 
 СЕТКА (константа в коде, ниоткуда не переопределяется)
   ось V: 100, 1000, 10000, 100000  — неподвижны: M=0 L=1 S=7 K=1
@@ -158,26 +158,26 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  100             28        57        85       47        119      3      1.5ms    4.276ms allow   
-  1000            28        54        82       47        108      3    1.483ms    1.917ms allow   
-  10000           28        54        82       47        108      3    1.491ms    1.817ms allow   
-  100000          28        54        82       47        108      3    1.774ms    2.127ms allow   
+  100             28        57        85       47        119      3    1.155ms    4.787ms allow   
+  1000            28        54        82       47        108      3    1.058ms    1.088ms allow   
+  10000           28        54        82       47        108      3    1.048ms    1.106ms allow   
+  100000          28        54        82       47        108      3    1.076ms    1.613ms allow   
     отношение верхней к нижней: тронуто 0.96× · сканов 1.00×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  100             34       127       161       57        179      3    1.446ms    1.552ms deny    
-  1000            34       125       159       57        177      3    1.504ms    1.875ms deny    
-  10000           34       125       159       57        177      3    1.482ms     1.63ms deny    
-  100000          34       125       159       57        177      3    1.835ms    2.523ms deny    
+  100             34       127       161       57        179      3    1.083ms     1.14ms deny    
+  1000            34       125       159       57        177      3     1.07ms    1.114ms deny    
+  10000           34       125       159       57        177      3    1.136ms    1.325ms deny    
+  100000          34       125       159       57        177      3    1.083ms    1.139ms deny    
     отношение верхней к нижней: тронуто 0.99× · сканов 1.00×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  100             32       125       157       57         75      3    1.291ms    1.424ms deny    
-  1000            32       125       157       57         75      3    1.446ms    1.656ms deny    
-  10000           32       125       157       57         75      3    1.317ms    1.704ms deny    
-  100000          32       125       157       57         75      3    1.963ms    2.452ms deny    
+  100             32       125       157       57         75      3      981µs    1.013ms deny    
+  1000            32       125       157       57         75      3      956µs      984µs deny    
+  10000           32       125       157       57         75      3      994µs    1.004ms deny    
+  100000          32       125       157       57         75      3      965µs    1.588ms deny    
     отношение верхней к нижней: тронуто 1.00× · сканов 1.00×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -220,32 +220,32 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  0               28        54        82       47        116      3     2.16ms    5.681ms allow   
-  1               29        55        84       47        109      3    1.803ms    4.555ms allow   
-  8               36        62        98       47        116      3    1.984ms    2.522ms allow   
-  64              92       124       216       47        960      3    2.047ms    2.432ms allow   
-  256*           284      6509      6793     1079       3456      3    2.632ms    2.853ms allow   
-  1024*         1052     31927     32979     4151      13440      3    5.129ms     5.24ms allow   
+  0               28        54        82       47        116      3    1.741ms    4.863ms allow   
+  1               29        55        84       47        109      3    1.095ms    1.119ms allow   
+  8               36        62        98       47        116      3    1.131ms    1.156ms allow   
+  64              92       124       216       47        960      3    1.373ms     1.39ms allow   
+  256*           284      6509      6793     1079       3456      3    2.128ms     2.66ms allow   
+  1024*         1052     31927     32979     4151      13440      3    5.307ms    5.434ms allow   
     отношение верхней к нижней: тронуто 402.18× · сканов 88.32×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  0               34       125       159       57        177      3    1.574ms     1.73ms deny    
-  1               35       156       191       62        208      3    1.985ms    2.158ms deny    
-  8               42       373       415       97        425      3    1.916ms    2.512ms deny    
-  64              98      2115      2213      377       2158      3     2.17ms    2.677ms deny    
-  256*           290      8066      8356     1337       8110      3     3.22ms    3.568ms deny    
-  1024*         1058     38092     39150     5177      31918      3    8.002ms    9.882ms deny    
+  0               34       125       159       57        177      3    1.069ms    1.179ms deny    
+  1               35       156       191       62        208      3    1.138ms      1.2ms deny    
+  8               42       373       415       97        425      3    1.145ms    1.185ms deny    
+  64              98      2115      2213      377       2158      3    1.595ms    1.697ms deny    
+  256*           290      8066      8356     1337       8110      3    3.098ms    3.114ms deny    
+  1024*         1058     38092     39150     5177      31918      3    9.015ms    9.536ms deny    
     отношение верхней к нижней: тронуто 246.23× · сканов 90.82×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  0               32       125       157       57         75      3    1.469ms    1.587ms deny    
-  1               33       156       189       62         76      3    1.623ms    1.793ms deny    
-  8               40       373       413       97         83      3    1.746ms    2.071ms deny    
-  64              88        89       177       43       2157      3    2.438ms    2.767ms deny    
-  256*           280       281       561       43        331      3    1.932ms    2.477ms deny    
-  1024*         1048      7272      8320       43       1099      3    3.224ms    3.746ms deny    
+  0               32       125       157       57         75      3    1.007ms    1.823ms deny    
+  1               33       156       189       62         76      3    1.029ms     1.54ms deny    
+  8               40       373       413       97         83      3     1.01ms    1.488ms deny    
+  64              88        89       177       43       2157      3    1.612ms    2.218ms deny    
+  256*           280       281       561       43        331      3    1.304ms    2.003ms deny    
+  1024*         1048      7272      8320       43       1099      3    2.514ms    2.995ms deny    
     отношение верхней к нижней: тронуто 52.99× · сканов 0.75×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -296,26 +296,26 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               28        54        82       47        116      3     1.99ms    4.645ms allow   
-  8               37       118       155       47        135      3    1.794ms    2.904ms allow   
-  64              32       563       595       47       1278      3    1.727ms    1.842ms allow   
-  512*            32        26        58       47         85      3    1.655ms    4.316ms allow   
+  1               28        54        82       47        116      3     1.79ms     4.92ms allow   
+  8               37       118       155       47        135      3    1.006ms    1.035ms allow   
+  64              32       563       595       47       1278      3    1.148ms    1.624ms allow   
+  512*            32        26        58       47         79      3    1.154ms    1.183ms allow   
     отношение верхней к нижней: тронуто 0.71× · сканов 1.00×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               34       125       159       57        177      3    1.785ms    2.742ms deny    
-  8               59       390       449       57        394      3    1.756ms    2.086ms deny    
-  64             156      2013      2169      121       2200      3    1.711ms    2.028ms deny    
-  512*          1054       539      1593      569       1102      3    2.735ms    2.881ms deny    
+  1               34       125       159       57        177      3    1.086ms    1.182ms deny    
+  8               59       390       449       57        394      3    1.088ms    1.112ms deny    
+  64             156      2013      2169      121       2200      3    1.244ms    1.283ms deny    
+  512*          1054       539      1593      569       1102      3    2.407ms    3.239ms deny    
     отношение верхней к нижней: тронуто 10.02× · сканов 9.98×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               32       125       157       57         75      3    1.641ms    1.795ms deny    
-  8               24        25        49       43         75      3    1.627ms     1.74ms deny    
-  64             149      1945      2094      121         80      3    1.223ms    1.781ms deny    
-  512*            24        23        47       43         73      3    1.487ms    3.139ms deny    
+  1               32       125       157       57         75      3      970µs    1.008ms deny    
+  8               24        25        49       43         75      3      945µs      955µs deny    
+  64             149      1945      2094      121         80      3    1.022ms    1.059ms deny    
+  512*            24        23        47       43         73      3    1.017ms    1.048ms deny    
     отношение верхней к нижней: тронуто 0.30× · сканов 0.75×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -340,8 +340,8 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
               deny  [Index Only Scan→resource_parent_edge Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
     64        allow [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
               deny  [Index Only Scan→resource_parent_edge Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→access_binding_subjects Seq Scan→access_bindings Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts Seq Scan→users]
-    512       allow [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
-              deny  [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→memberships Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
+    512       allow [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→memberships Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
+              deny  [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→memberships Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
 
   ПЕРЕПИСЬ ПОСАЖЕННОГО в верхней точке (по каждой величине порознь, счётом по факту):
     объектов зеркала / рёбер родителя      1004 / 3009
@@ -358,26 +358,26 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               22        43        65       29         86      3    1.768ms    4.101ms allow   
-  7               31       141       172       44        191      3    1.503ms     2.88ms allow   
-  11              37       203       240       51        260      3    1.745ms    2.253ms allow   
-  341*           369     14347     14716     1389       4440      3     3.88ms    4.161ms allow   
+  1               22        43        65       29         86      3    1.079ms    4.628ms allow   
+  7               31       141       172       44        191      3      988µs    1.048ms allow   
+  11              37       203       240       51        260      3    1.011ms    1.042ms allow   
+  341*           369     14347     14716     1389       4440      3    3.565ms    3.612ms allow   
     отношение верхней к нижней: тронуто 226.40× · сканов 47.90×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               23        45        68       29         85      3    1.659ms    2.426ms deny    
-  7               32       143       175       44        190      3    1.163ms    1.479ms deny    
-  11              38       205       243       51        259      3    1.588ms    1.868ms deny    
-  341*           370     14349     14719     1389      14729      3    4.818ms    5.092ms deny    
+  1               23        45        68       29         85      3      796µs      847µs deny    
+  7               32       143       175       44        190      3      948µs      984µs deny    
+  11              38       205       243       51        259      3    1.018ms    1.533ms deny    
+  341*           370     14349     14719     1389      14729      3    4.859ms    4.974ms deny    
     отношение верхней к нижней: тронуто 216.46× · сканов 47.90×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1                8        10        18       27         47      3    1.228ms    1.405ms deny    
-  7               15        10        25       33         54      3    1.178ms    1.417ms deny    
-  11              19        10        29       37         61      3    1.558ms    1.744ms deny    
-  341*           349        10       359      367        387      3     3.03ms    3.373ms deny    
+  1                8        10        18       27         47      3      752µs      788µs deny    
+  7               15        10        25       33         54      3      943µs    1.099ms deny    
+  11              19        10        29       37         61      3      932µs      982µs deny    
+  341*           349        10       359      367        387      3    2.911ms    2.964ms deny    
     отношение верхней к нижней: тронуто 19.94× · сканов 13.59×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -420,26 +420,26 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
 
   вопрос allow
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               28        54        82       47        116      3    1.969ms    4.998ms allow   
-  8               28        54        82       47        122      3    1.711ms    1.917ms allow   
-  32              28        54        82       47        170      3    1.838ms    2.311ms allow   
-  64              28        54        82       47        234      3     1.71ms    2.068ms allow   
+  1               28        54        82       47        116      3    1.284ms      4.9ms allow   
+  8               28        54        82       47        122      3    1.085ms    1.129ms allow   
+  32              28        54        82       47        170      3    1.062ms    1.087ms allow   
+  64              28        54        82       47        234      3    1.079ms     1.11ms allow   
     отношение верхней к нижней: тронуто 1.00× · сканов 1.00×
 
   вопрос deny(правило)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               34       125       159       57        177      3    1.843ms    3.206ms deny    
-  8               41       132       173       57        191      3    1.661ms    1.997ms deny    
-  32              65       156       221       57        239      3    1.802ms    1.974ms deny    
-  64              97       188       285       57        303      3    1.808ms    2.152ms deny    
+  1               34       125       159       57        177      3    1.088ms    2.002ms deny    
+  8               41       132       173       57        191      3    1.086ms    1.136ms deny    
+  32              65       156       221       57        239      3    1.102ms    1.136ms deny    
+  64              97       188       285       57        303      3    1.109ms    1.139ms deny    
     отношение верхней к нижней: тронуто 1.79× · сканов 1.00×
 
   вопрос deny(глагол)
   значение     строк   отброш.   тронуто   сканов  сверочная обращ.        p50        p99 вердикт 
-  1               32       125       157       57         75      3    2.118ms    3.267ms deny    
-  8               39       125       164       57         82      3     1.52ms    2.008ms deny    
-  32              63       125       188       57        106      3    1.726ms    2.916ms deny    
-  64              26        55        81       47        138      3    1.734ms    1.869ms deny    
+  1               32       125       157       57         75      3      984µs    1.011ms deny    
+  8               39       125       164       57         82      3      992µs    1.039ms deny    
+  32              63       125       188       57        106      3      980µs      994µs deny    
+  64              26        55        81       47        138      3        1ms    1.137ms deny    
     отношение верхней к нижней: тронуто 0.52× · сканов 0.82×
 
   ДЕЛЬТА ОТКАЗА (цена недочитанного): «тронуто» на deny(правило) минус на allow
@@ -485,18 +485,18 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
   никогда, и ОДИН вызов просматривает ВЕСЬ тип. Колонка «заходов» — несущая.
 
   стр.    доступно   заходов   отдано осмотрено<=    строк*  тронуто*  сверочная время вызова
-  50      100%             1       50         50       970      2732       2613         21ms
-  500     100%             1      500        500      9520     25730      24261         34ms
-  1000    100%             1     1000       1000     19020     51424      48455         57ms
-  5000*   100%             1     5000       5000     95020    256238     241269        608ms
-  50      50%              1       50         50       970      2732       2613          9ms
-  500     50%              2      500       1000      5020     13434      24968         37ms
-  1000    50%              2     1000       2000     10020     26766      49492         61ms
-  5000*   50%              2     5000      10000     50020    133014     246150        497ms
-  50      0%            2001        0     100050        63       305     400196      16.263s
-  500     0%             201        0     100500       513      1655     130188        1.84s
-  1000    0%             101        0     101000      1013      3155     115188        895ms
-  5000*   0%              21        0     105000      5013     15155     103188       2.273s
+  50      100%             1       50         50       970      2732       2613         19ms
+  500     100%             1      500        500      9520     25730      24261         40ms
+  1000    100%             1     1000       1000     19020     51424      48455         73ms
+  5000*   100%             1     5000       5000     95020    256238     241269        457ms
+  50      50%              1       50         50       970      2732       2613         11ms
+  500     50%              2      500       1000      5020     13434      24968         50ms
+  1000    50%              2     1000       2000     10020     26766      49492         78ms
+  5000*   50%              2     5000      10000     50020    133014     246150        565ms
+  50      0%            2001        0     100050        63       305     400188       9.962s
+  500     0%             201        0     100500       513      1655     130188       1.132s
+  1000    0%             101        0     101000      1013      3155     115188        628ms
+  5000*   0%              21        0     105000      5013     15155     103188       2.349s
 
   «строк*» и «тронуто*» сняты с ПЕРВОГО захода: суммировать планы разных заходов
   нельзя — это разные исполнения. Стоимость ВЫЗОВА читается по «заходов» × «строк*».
@@ -522,4 +522,4 @@ R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЧТЕНИЕ (рамка A, реляц
   вызовов API 804; EXPLAIN ANALYZE и перепись в это число не входят
   STRENGTH_PLAN axes=6 plannedAxes=6 points=34 scenarios=78 askScenarios=66 listScenarios=12 apiInvocations=804 askRepeats=11 listRepeats=1
   STRENGTH_CENSUS axes=6 plannedAxes=6 points=34 scenarios=78 askScenarios=66 listScenarios=12 apiInvocations=804 askRepeats=11 listRepeats=1
-  настенное время 8m26s
+  настенное время 10m32s

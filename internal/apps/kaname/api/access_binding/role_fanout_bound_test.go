@@ -120,10 +120,12 @@ func TestRoleUpdate_C21_FanoutWithinBound_Runs(t *testing.T) {
 		WithMembershipFanout(fan).
 		WithGrantAuthority(NewScopeGrantAuthority(repo, nil))
 
-	op, err := uc.Execute(newOwnerContext(ownerID), roleUpdateInput(roleID178b, domain.Rules{
+	rules := domain.Rules{
 		{Module: "compute", Resources: []string{"instance"}, Verbs: []string{"get"},
 			MatchLabels: map[string]string{"env": "prod"}},
-	}))
+	}
+	repo.heldRoleSegments = domain.SegmentsOf(roleID178b, rules)
+	op, err := uc.Execute(newOwnerContext(ownerID), roleUpdateInput(roleID178b, rules))
 	require.NoError(t, err)
 	awaitOpDone(t, opsRepo, op.ID)
 	// op-done is the barrier for the COMMITTED change, not for the detached pass;

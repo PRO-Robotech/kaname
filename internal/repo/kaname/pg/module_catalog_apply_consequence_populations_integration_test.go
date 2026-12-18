@@ -6,7 +6,7 @@ package pg_test
 // module_catalog_apply_consequence_populations_integration_test.go — СКОЛЬКО
 // ПОПУЛЯЦИЙ ПОСЛЕДСТВИЙ двигает ОДНО применение.
 //
-// Приёмка `services/iam/docs/engineering/acceptance/plan-confirms-what-apply-withdraws.md`
+// Приёмка `docs/engineering/acceptance/plan-confirms-what-apply-withdraws.md`
 // (APPROVED круга 4), §2.6; сценарии `IAM-MA-1-19`, `-20` — их предпосылка.
 // Задача продукта kacho#1034.
 //
@@ -74,9 +74,8 @@ func TestApplyMovesThreePopulationsOfConsequenceNotTwo(t *testing.T) {
 	// нельзя: её проекции применитель не переселяет намеренно, и снятие отвергнул
 	// бы КЛЮЧ — проба читала бы чужой отказ как перепись последствий.
 	tn := seedVerdictTenant(t, ctx, pool)
-	// Роль заводится ТЕМ ЖЕ путём, что у арендатора (use-case создания, kacho#1999);
-	// id чеканит он, а этой пробе он не нужен — её предмет перепись последствий.
-	_, pairs := declareRole(t, ctx, pool, repo, snap,
+	// Роль заводится ТЕМ ЖЕ путём, что у арендатора (use-case создания, kacho#1999).
+	roleID, pairs := declareRole(t, ctx, pool, repo, snap,
 		tn.accountID, tn.userID, anchoredModule, spareResource)
 	require.NotEmptyf(t, pairs,
 		"проекция по %s.%s пуста ещё до применения: двигать нечего, и перепись была бы вакуумной",
@@ -91,7 +90,20 @@ func TestApplyMovesThreePopulationsOfConsequenceNotTwo(t *testing.T) {
 	require.Zero(t, orphanRowsOf(t, ctx, pool, tn.accountID),
 		"сироты появились до применения: отрицательный контроль нарушен")
 
-	rep, err := applier.Apply(ctx, shippedManifest(t, anchoredModule, spareResource))
+	roleRow := func() string {
+		t.Helper()
+		var state string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT xmin::text || ':' || to_jsonb(r)::text
+			FROM kaname.roles r WHERE r.id = $1`, roleID).Scan(&state))
+		return state
+	}
+	before := roleRow()
+	created := readCatalogConsequenceRoleEvents(t, ctx, pool, roleID, "CREATED")
+	require.Len(t, created, 1)
+	require.Empty(t, readCatalogConsequenceRoleEvents(t, ctx, pool, roleID, "UPDATED"))
+
+	narrowed := shippedManifest(t, anchoredModule, spareResource)
+	rep, err := applier.Apply(ctx, narrowed)
 	require.NoError(t, err, "сужающее применение отвергнуто: %s", rep)
 	t.Logf("перепись применения: %s", rep)
 
@@ -123,6 +135,37 @@ func TestApplyMovesThreePopulationsOfConsequenceNotTwo(t *testing.T) {
 	require.Less(t, after, selectors,
 		"строка селектора без единого живого типа пережила применение: "+
 			"третья популяция не двинулась, и измерять было нечего")
+
+	updated := readCatalogConsequenceRoleEvents(t, ctx, pool, roleID, "UPDATED")
+	require.Equal(t, created, updated, "три изменённые проекции дают одно событие с оболочкой роли")
+	require.Equal(t, before, roleRow(), "отзыв не меняет версию, время и авторские правила роли")
+	repeated, err := applier.Apply(ctx, narrowed)
+	require.NoError(t, err)
+	require.False(t, repeated.Changed())
+	require.Equal(t, updated, readCatalogConsequenceRoleEvents(t, ctx, pool, roleID, "UPDATED"))
+}
+
+type catalogConsequenceRoleEvent struct {
+	Project string
+	Scope   string
+	Payload string
+}
+
+func readCatalogConsequenceRoleEvents(t *testing.T, ctx context.Context, pool *pgxpool.Pool, roleID, eventType string) []catalogConsequenceRoleEvent {
+	t.Helper()
+	rows, err := pool.Query(ctx, `SELECT coalesce(project_id, ''), scope::text, payload::text
+		FROM kaname.resource_journal WHERE resource_kind = 'iam_role' AND resource_id = $1 AND event_type = $2
+		ORDER BY sequence_no`, roleID, eventType)
+	require.NoError(t, err)
+	defer rows.Close()
+	var events []catalogConsequenceRoleEvent
+	for rows.Next() {
+		var event catalogConsequenceRoleEvent
+		require.NoError(t, rows.Scan(&event.Project, &event.Scope, &event.Payload))
+		events = append(events, event)
+	}
+	require.NoError(t, rows.Err())
+	return events
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

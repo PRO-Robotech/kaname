@@ -39,6 +39,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/PRO-Robotech/kaname/internal/treeposture"
 )
 
 func dirtyBase(t *testing.T) Provenance {
@@ -53,13 +55,14 @@ func dirtyBase(t *testing.T) Provenance {
 	return Provenance{
 		treeRoot: root, TreeRev: "abc123", When: time.Now(), CPUCores: 1,
 		RunCommand: "make scale-grid-full", GridText: "  ось N: 100\n",
+		Fingerprint: Fingerprint{Composition: "C1", Content: "C2"},
 	}
 }
 
 func TestDirtinessIsJudgedAgainstTheSubjectOfTheMeasurement(t *testing.T) {
 	subject := []string{
-		"services/iam/internal/repo/kaname/pg/scalegrid/grid.go",
-		"services/iam/internal/repo/kaname/pg/scalegrid/census.go",
+		"internal/repo/kaname/pg/scalegrid/grid.go",
+		"internal/repo/kaname/pg/scalegrid/census.go",
 	}
 
 	t.Run("грязь ВНЕ предмета: замер воспроизводим, и шапка это говорит", func(t *testing.T) {
@@ -67,9 +70,9 @@ func TestDirtinessIsJudgedAgainstTheSubjectOfTheMeasurement(t *testing.T) {
 		p.Fingerprint = Fingerprint{Composition: "C1", Content: "C2", Files: subject, Identities: identitiesOf(subject)}
 		p.TreeDirty, p.DirtyPaths = true, 3
 		p.DirtyPathList = []string{
-			"services/iam/internal/repo/kaname/pg/scalegrid/REPORT-R7-2-strength.txt",
-			"services/iam/internal/repo/kaname/pg/scalegrid/REPORT-R7-3-matrix-volume.txt",
-			"services/iam/internal/repo/kaname/pg/relverdict/REPORT-X.txt",
+			"internal/repo/kaname/pg/scalegrid/REPORT-R7-2-strength.txt",
+			"internal/repo/kaname/pg/scalegrid/REPORT-R7-3-matrix-volume.txt",
+			"internal/repo/kaname/pg/relverdict/REPORT-X.txt",
 		}
 		text := dirtySubjectHeader(t, p)
 
@@ -93,8 +96,8 @@ func TestDirtinessIsJudgedAgainstTheSubjectOfTheMeasurement(t *testing.T) {
 		p.Fingerprint = Fingerprint{Composition: "C1", Content: "C2", Files: subject, Identities: identitiesOf(subject)}
 		p.TreeDirty, p.DirtyPaths = true, 2
 		p.DirtyPathList = []string{
-			"services/iam/internal/repo/kaname/pg/scalegrid/grid.go",
-			"services/iam/internal/repo/kaname/pg/scalegrid/REPORT-R7-2-strength.txt",
+			"internal/repo/kaname/pg/scalegrid/grid.go",
+			"internal/repo/kaname/pg/scalegrid/REPORT-R7-2-strength.txt",
 		}
 		text := dirtySubjectHeader(t, p)
 
@@ -133,15 +136,15 @@ func TestDirtinessIsJudgedAgainstTheSubjectOfTheMeasurement(t *testing.T) {
 
 // TestDirtyPathsAreParsedFromPorcelain — разбор вывода git, а не догадка о нём.
 func TestDirtyPathsAreParsedFromPorcelain(t *testing.T) {
-	out := " M services/iam/internal/repo/kaname/pg/scalegrid/grid.go\n" +
-		"?? services/iam/internal/repo/kaname/pg/scalegrid/REPORT-R7-2-strength.txt\n" +
-		"R  old/path.go -> services/iam/new/path.go\n" +
+	out := " M internal/repo/kaname/pg/scalegrid/grid.go\n" +
+		"?? internal/repo/kaname/pg/scalegrid/REPORT-R7-2-strength.txt\n" +
+		"R  old/path.go -> new/path.go\n" +
 		"\n"
 	got := ParsePorcelainPaths([]byte(out))
 	want := []string{
-		"services/iam/internal/repo/kaname/pg/scalegrid/grid.go",
-		"services/iam/internal/repo/kaname/pg/scalegrid/REPORT-R7-2-strength.txt",
-		"services/iam/new/path.go",
+		"internal/repo/kaname/pg/scalegrid/grid.go",
+		"internal/repo/kaname/pg/scalegrid/REPORT-R7-2-strength.txt",
+		"new/path.go",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("путей разобрано %d, ожидалось %d: %v", len(got), len(want), got)
@@ -168,11 +171,11 @@ func identitiesOf(files []string) []string {
 // Тот же Header обязан назвать реальную грязь внутри предмета в обеих посадках;
 // соседний report/docs-файл остаётся законным outside twin, а не поводом RED.
 func TestReportDirtySubjectCoordinatesMatchBothPostures(t *testing.T) {
-	const subject = "services/iam/internal/apps/kaname/api/access_binding/reconcile/reconcile.go"
+	const subject = "internal/apps/kaname/api/access_binding/reconcile/reconcile.go"
 	for _, standalone := range []bool{false, true} {
 		t.Run(fmt.Sprintf("standalone=%t", standalone), func(t *testing.T) {
 			root := t.TempDir()
-			prefix := "services/iam"
+			prefix := treeposture.ModuleDirInPlatform()
 			if standalone {
 				prefix = ""
 			}
@@ -187,10 +190,7 @@ func TestReportDirtySubjectCoordinatesMatchBothPostures(t *testing.T) {
 			p := dirtyBase(t)
 			p.treeRoot = root
 			p.Fingerprint = Fingerprint{Composition: "C1", Content: "C2", Files: []string{subject}, Identities: identitiesOf([]string{subject})}
-			dirty := subject
-			if standalone {
-				dirty = strings.TrimPrefix(dirty, "services/iam/")
-			}
+			dirty := treeposture.Under(prefix, subject)
 			p.TreeDirty = true
 			p.DirtyPaths = 1
 			p.DirtyPathList = []string{dirty}
@@ -220,7 +220,7 @@ func TestReportDirtySubjectUnknownPostureFailsClosed(t *testing.T) {
 		p.treeRoot = root
 		p.TreeDirty = true
 		p.DirtyPaths = 1
-		p.DirtyPathList = []string{"services/iam/internal/x.go"}
+		p.DirtyPathList = []string{"internal/x.go"}
 		p.Fingerprint = Fingerprint{Composition: "C1", Content: "C2", Files: p.DirtyPathList, Identities: identitiesOf(p.DirtyPathList)}
 		if _, _, judged := p.splitDirtyBySubject(); judged {
 			t.Fatal("unknown posture was judged")

@@ -678,15 +678,27 @@ func TestRID11BindingRestore_RejectBeforeStaleOldMember(t *testing.T) {
 	})
 }
 
-func TestRID11BindingRestore_RejectBeforeFutureMemberClock(t *testing.T) {
-	rid11BindingReject(t, func(a, b *rid03NewmanSnapshot) {
-		a.Raw["access_binding_target_members"][0]["updated_at"], _ = json.Marshal(b.Whole.PrimaryFinishedAt)
-	})
-}
-func TestRID11BindingRestore_RejectBeforeZeroMemberClock(t *testing.T) {
-	rid11BindingReject(t, func(a, b *rid03NewmanSnapshot) {
-		a.Raw["access_binding_target_members"][0]["created_at"], _ = json.Marshal(time.Time{})
-	})
+func TestRID11BindingRestore_RejectBeforeMemberClock(t *testing.T) {
+	for _, test := range []struct {
+		reason string
+		column string
+		clock  func(time.Time) time.Time
+	}{
+		{"member-clock-invalid", "created_at", func(time.Time) time.Time { return time.Time{} }},
+		{"member-clock-reversed", "created_at", func(finish time.Time) time.Time { return finish }},
+		{"member-clock-after-finish", "updated_at", func(finish time.Time) time.Time { return finish.Add(time.Nanosecond) }},
+	} {
+		t.Run(test.reason, func(t *testing.T) {
+			a, b, facts := rid11BindingFixture(t)
+			clock, err := json.Marshal(test.clock(a.Whole.PrimaryFinishedAt))
+			require.NoError(t, err)
+			a.Raw["access_binding_target_members"][0][test.column] = clock
+
+			plan, ok := rid11BuildBindingRestore(a, facts, b.Whole.PrimaryStartedAt)
+			require.False(t, ok)
+			require.Equal(t, test.reason, plan.PremiseReason)
+		})
+	}
 }
 
 func TestRID11BindingRestore_InventoryRetainsRetiredRoleTarget(t *testing.T) {

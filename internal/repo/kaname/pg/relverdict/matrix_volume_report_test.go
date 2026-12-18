@@ -30,10 +30,9 @@ import (
 // вопрос в чужой репозиторий.
 // РАЗРЕШИТЕЛЬ ОДИН НА ВСЕ ТРИ ОТЧЁТА, и здесь стояла ТРЕТЬЯ его копия.
 //
-// Копия склеивала вершину git с координатой, несущей приставку поставки модуля
-// (`services/iam/…`). В монорепо это давало тот же путь, что у читателя, и
-// расхождения не было видно; после выноса службы отдельным репозиторием
-// читатель файл находит, а писатель — нет.
+// Копия склеивала вершину git с координатой, несущей историческую приставку
+// модуля. После выноса службы отдельным репозиторием читатель находил файл,
+// а писатель пытался открыть его в несуществующем подкаталоге.
 //
 // Цена измерена дважды, оба раза полным прогоном: замер объёма отрабатывал все
 // четыре точки сетки (944 с и 974 с) и не мог записать результат. Второй раз —
@@ -111,26 +110,18 @@ func logCeiling(volumeFactor float64) float64 {
 	return l * 1.5
 }
 
-// renderMatrixReport — отчёт целиком.
-func renderMatrixReport(results []matrixResult, wall time.Duration, pgVersion string) string {
-	prov := scalegrid.TakeProvenance(matrixRunCommand, [][]scalegrid.Point{gridOf(matrixPoints)})
-	root, err := scalegrid.AbsPathOf("")
-	if err != nil {
-		return fmt.Sprintf("отчёт не собран: %v", err)
-	}
-	prov.Fingerprint, err = matrixFingerprint(root)
-	if err != nil {
-		return fmt.Sprintf("отчёт не собран: %v", err)
-	}
-	prov.Postgres = pgVersion
-	// Сетка описывается СВОИМ текстом: `scalegrid.Describe` печатает «ось X …
-	// неподвижны …», что для матрицы было бы ложью — здесь неподвижных нет.
+func matrixProvenance() scalegrid.Provenance {
+	prov := scalegrid.TakeProvenanceOf(matrixRunCommand, nil, matrixFingerprint)
 	prov.GridText = matrixGridText()
 	prov.GridDigest = matrixGridDigest()
+	return prov
+}
 
+// renderMatrixReport — отчёт целиком.
+func renderMatrixReport(prov scalegrid.Provenance, results []matrixResult, wall time.Duration) (string, error) {
 	header, err := prov.Header("R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НАЛИТОЙ МАТРИЦЫ")
 	if err != nil {
-		return fmt.Sprintf("отчёт не собран: %v", err)
+		return "", err
 	}
 
 	var b strings.Builder
@@ -279,7 +270,7 @@ func renderMatrixReport(results []matrixResult, wall time.Duration, pgVersion st
 				ConstraintsChecked bool              `json:"constraintsChecked"`
 			}{o.roots, o.physicalSQL, o.constraintsChecked}, "", "  ")
 			if err != nil {
-				return fmt.Sprintf("отчёт не собран: SQL-свидетельство %s/%s: %v", r.point.Name, k, err)
+				return "", fmt.Errorf("отчёт не собран: SQL-свидетельство %s/%s: %w", r.point.Name, k, err)
 			}
 			w("    %s\n%s\n", r.point.Name, body)
 		}
@@ -308,27 +299,7 @@ func renderMatrixReport(results []matrixResult, wall time.Duration, pgVersion st
 	w("  Потолок, подобранный ПОСЛЕ прогона, описывал бы полученное число, а не\n")
 	w("  свойство запроса, — поэтому он здесь, а не в выводах.\n")
 
-	// ── что не достигнуто
-	// Расхождение несущей величины и часов — самостоятельный результат, и
-	// молчать о нём нельзя: несказанное расхождение неотличимо от прибора,
-	// меряющего не ту величину.
-	w("\n\nЧАСЫ РАСХОДЯТСЯ С НЕСУЩЕЙ ВЕЛИЧИНОЙ — И ЭТО РЕЗУЛЬТАТ, А НЕ ПОГРЕШНОСТЬ\n")
-	w("%s\n", strings.Repeat("-", 126))
-	{
-		lo, hi := results[0].ops[opCheck], results[len(results)-1].ops[opCheck]
-		w("  На отрицательном чтении несущая величина выросла в %.2f раза, а p50 —\n",
-			ratioOf(hi.rows, lo.rows))
-		w("  в %.2f раза. Различных показанных форм отрицательного плана: %d.\n",
-			ratioOf(int64(hi.p50), int64(lo.p50)), matrixDistinctPlans(results, opCheck))
-		w("  Причина изменения часов этим опытом не установлена: контролируемого\n")
-		w("  сравнения кэша и памяти здесь нет. Формы планов показаны по каждой точке.\n")
-		w("  Величина, на которой это видно: место под таблицами замера выросло с %s\n",
-			humanBytes(results[0].dbBytes))
-		w("  до %s.\n", humanBytes(results[len(results)-1].dbBytes))
-		w("  ЧАСЫ ОСТАЮТСЯ НАБЛЮДЕНИЕМ. Вердикт о стоимости вынесен по несущей\n")
-		w("  величине — она свойство запроса и верна на любой машине; миллисекунда\n")
-		w("  верна только на этой и только сегодня.\n")
-	}
+	w("%s", clocksSection(results))
 
 	w("\n\nЧЕГО ЭТОТ ЗАМЕР НЕ ДОСТИГ — названо числом, а не умолчанием\n")
 	w("%s\n", strings.Repeat("-", 126))
@@ -359,7 +330,50 @@ func renderMatrixReport(results []matrixResult, wall time.Duration, pgVersion st
 		len(results)*4*matrixRepeats, wall.Round(time.Second))
 	w("  Посев, подготовка allow, Ask при снятии планов, EXPLAIN ANALYZE,\n")
 	w("  проверка ограничений, очистка и SQL триггеров в это число не входят.\n")
+	return b.String(), nil
+}
+
+// clocksSection сопоставляет два измеренных отношения и публикует только
+// подтверждённый результат. Запас берётся из установленного потолка прибора.
+func clocksSection(results []matrixResult) string {
+	var b strings.Builder
+	lo, hi := results[0].ops[opCheck], results[len(results)-1].ops[opCheck]
+	rowsFactor := ratioOf(hi.rows, lo.rows)
+	timeFactor := ratioOf(int64(hi.p50), int64(lo.p50))
+	if rowsFactor <= 0 || timeFactor <= 0 {
+		fmt.Fprintln(&b, "\n\nЧАСЫ И НЕСУЩАЯ ВЕЛИЧИНА: ОТНОШЕНИЕ НЕ УСТАНОВЛЕНО")
+		fmt.Fprintf(&b, "  Нужны положительные замеры на обеих границах: несущая %d → %d, p50 %s → %s.\n",
+			lo.rows, hi.rows, lo.p50, hi.p50)
+		return b.String()
+	}
+
+	ratio := rowsFactor / timeFactor
+	spread := max(ratio, 1/ratio)
+	if spread <= matrixFlatCeiling {
+		fmt.Fprintln(&b, "\n\nЧАСЫ И НЕСУЩАЯ ВЕЛИЧИНА НЕ РАСХОДЯТСЯ")
+	} else {
+		fmt.Fprintln(&b, "\n\nЧАСЫ РАСХОДЯТСЯ С НЕСУЩЕЙ ВЕЛИЧИНОЙ")
+	}
+	fmt.Fprintln(&b, strings.Repeat("-", 126))
+	fmt.Fprintf(&b, "  Отрицательное чтение: несущая ×%.2f, p50 ×%.2f, отношение ×%.2f при допуске %.1f.\n",
+		rowsFactor, timeFactor, spread, matrixFlatCeiling)
+	plans := matrixDistinctPlans(results, opCheck)
+	if plans == 1 && everyPointHasPlan(results, opCheck) {
+		fmt.Fprintln(&b, "  План НЕ МЕНЯЛСЯ, сняты все точки.")
+	} else {
+		fmt.Fprintf(&b, "  Снято различных форм плана: %d. Формы приведены по точкам.\n", plans)
+	}
+	fmt.Fprintln(&b, "  Причину изменения часов этот замер не устанавливает. Вердикт вынесен по несущей величине.")
 	return b.String()
+}
+
+func everyPointHasPlan(results []matrixResult, kind opKind) bool {
+	for _, result := range results {
+		if !result.ops[kind].planTaken {
+			return false
+		}
+	}
+	return true
 }
 
 func matrixDistinctPlans(results []matrixResult, k opKind) int {

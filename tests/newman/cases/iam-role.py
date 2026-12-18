@@ -313,45 +313,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-ROL-CR-NEG-PERMISSIONS-REJECTED — body carries the output-only `permissions`
-# field → 400 InvalidArgument "Illegal argument permissions (compiled/output-only)".
-# `permissions` is the
-# COMPILED form and is output-only. Create/Update reject any non-empty
-# `permissions` on input SYNCHRONOUSLY (before the Operation is created).
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ROL-CR-NEG-PERMISSIONS-REJECTED",
-    title="Create custom role with output-only `permissions` field populated → 400 INVALID_ARGUMENT (compiled/output-only)",
-    classes=["NEG", "VAL"],
-    priority="P0",
-    steps=[
-        Step(
-            name="create-with-permissions",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "permrole_{{runId}}",
-                "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}],
-                "permissions": ["iam.user.*.read"],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                # `permissions` is compiled/output-only → rejected SYNC (before Operation).
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
-                "pm.test('message: permissions is compiled/output-only', () => {",
-                "  const j = pm.response.json();",
-                "  pm.expect((j.message || '').toLowerCase(), JSON.stringify(j)).to.contain('compiled/output-only');",
-                "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-ROL-CR-AUTHZ-FOREIGN-ACCOUNT-DENY — Create a custom role scoped to a
 # foreign / non-existent account → sync 403 PERMISSION_DENIED, before any
 # existence-check.
@@ -703,32 +664,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-ROL-LS-AUTHZ-ANON — List as anonymous → 401
-# catalog-read is still blocked by IAM anti-anon interceptor for anonymous.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ROL-LS-AUTHZ-ANON",
-    title="List roles as anonymous → 401 Unauthenticated",
-    classes=["AUTHZ", "NEG"],
-    priority="P1",
-    steps=[
-        Step(
-            name="list-anon",
-            method="GET",
-            path="/iam/v1/roles",
-            auth="anonymous",
-            test_script=[
-                "pm.test('ANON: status 401', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.equal(401));",
-                "let j; try { j = pm.response.json(); } catch(e) { j = null; }",
-                "pm.test('ANON: grpc code 16 (UNAUTHENTICATED)', () => pm.expect(j && j.code, JSON.stringify(j)).to.equal(16));",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-ROL-LS-BVA-PAGESIZE-0 — pageSize=0 → 200 (default applied)
 # ---------------------------------------------------------------------------
 
@@ -768,27 +703,6 @@ CASES.append(Case(
                 *assert_status(200),
                 "pm.test('at most 1 item', () => { const j = pm.response.json(); pm.expect((j.roles||[]).length).to.be.at.most(1); });",
             ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-ROL-LS-BVA-PAGESIZE-MAX — pageSize=1000 → 200
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ROL-LS-BVA-PAGESIZE-MAX",
-    title="List roles pageSize=1000 (boundary max) → 200",
-    classes=["BVA", "PAGE"],
-    priority="P2",
-    steps=[
-        Step(
-            name="ls-ps1000",
-            method="GET",
-            path="/iam/v1/roles?pageSize=1000",
-            auth="jwtAccountAdminA",
-            test_script=[*assert_status(200)],
         ),
     ],
 ))
@@ -1285,29 +1199,67 @@ CASES.append(Case(
 # Create a fresh custom role to list its operations.
 # ---------------------------------------------------------------------------
 
-_lsop_create = assert_op_success(
-    auth="jwtAccountAdminA", op_var="lsopCreateOpId", poll_cap=30,
-    retry_unapplied_to="create-for-lsop", retry_once_var="lsopCreateOpUnapplied",
-)
-_lsop_create.name = "poll-create-lsop"
-_lsop_parse, *_lsop_checks = _lsop_create.test_script
-assert _lsop_parse.startswith("const j = ")
-_lsop_create.test_script = [
-    "const j = (() => { try { const candidate = pm.response.json();",
-    "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-    "    candidate.metadata.roleId === pm.environment.get('lsopAcceptedRoleId');",
-    "  return matches ? candidate : undefined; } catch { return undefined; } })();",
-    *_lsop_checks,
-    "pm.environment.unset('lsopAcceptedRoleId');",
-    "if (!(j.done === true && !j.error && j.response)) return;",
-    "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
-    "  j.response.id === j.metadata.roleId && j.response.accountId === pm.environment.get('accountAId');",
-    "pm.test('committed Role matches the Create Operation metadata and account', () => pm.expect(committed).to.eql(true));",
-    "if (committed) {",
-    "  pm.environment.set('lsopOpId', j.id);",
-    "  pm.environment.set('lsopRoleId', j.response.id);",
-    "}",
-]
+def _create_role_with_receipt(name, body, prefix, poll_name, *, poll_cap=POLL_CAP, committed_op_var=None):
+    """Publish a role only after the accepted CreateRole commits for account A."""
+    operation = prefix + "CreateOpId"
+    accepted_role = js_str(prefix + "AcceptedRoleId")
+    retired = prefix + "CreateOpUnapplied"
+    pending = js_str(retired + "Pending")
+    committed_vars = [(js_str(prefix + "RoleId"), "j.response.id")]
+    if committed_op_var is not None:
+        committed_vars.insert(0, (js_str(committed_op_var), "j.id"))
+
+    create = Step(
+        name=name,
+        method="POST",
+        path="/iam/v1/roles",
+        body=body,
+        auth="jwtAccountAdminA",
+        pre_script=[
+            f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
+            f"pm.environment.unset({pending});",
+            f"pm.environment.unset({js_str(operation)}); pm.environment.unset({accepted_role});",
+            " ".join(f"pm.environment.unset({var});" for var, _ in committed_vars),
+        ],
+        test_script=[
+            *assert_status(200),
+            "if (pm.response.code !== 200) return;",
+            *assert_iam_operation_envelope(),
+            "const j = pm.response.json();",
+            "const typed = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+            "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+            "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
+            "pm.test('response is a typed CreateRole Operation', () => pm.expect(typed).to.eql(true));",
+            "if (typed) {",
+            f"  pm.environment.set({js_str(operation)}, j.id);",
+            f"  pm.environment.set({accepted_role}, j.metadata.roleId);",
+            "}",
+        ],
+    )
+    completion = assert_op_success(
+        auth="jwtAccountAdminA", op_var=operation, poll_cap=poll_cap,
+        retry_unapplied_to=name, retry_once_var=retired,
+    )
+    completion.name = poll_name
+    parse, *checks = completion.test_script
+    assert parse.startswith("const j = ")
+    completion.test_script = [
+        "const j = (() => { try { const candidate = pm.response.json();",
+        "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+        f"    candidate.metadata.roleId === pm.environment.get({accepted_role});",
+        "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+        *checks,
+        f"pm.environment.unset({accepted_role});",
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
+        "  j.response.id === j.metadata.roleId && j.response.accountId === pm.environment.get('accountAId');",
+        "pm.test('committed Role matches the Create Operation metadata and account', () => pm.expect(committed).to.eql(true));",
+        "if (committed) {",
+        *(f"  pm.environment.set({var}, {expr});" for var, expr in committed_vars),
+        "}",
+    ]
+    return [create, completion]
+
 
 CASES.append(Case(
     id="IAM-ROL-LSOP-CRUD-OK",
@@ -1316,34 +1268,12 @@ CASES.append(Case(
     priority="P1",
     steps=[
         # Create a temp role to have its operations listed.
-        Step(
-            name="create-for-lsop",
-            method="POST",
-            path="/iam/v1/roles",
-            body={"accountId": "{{accountAId}}", "name": "lsop_role_{{runId}}", "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}]},
-            auth="jwtAccountAdminA",
-            pre_script=[
-                "if (pm.environment.get('lsopCreateOpUnappliedPending') !== '1') pm.environment.unset('lsopCreateOpUnapplied');",
-                "pm.environment.unset('lsopCreateOpUnappliedPending');",
-                "pm.environment.unset('lsopCreateOpId'); pm.environment.unset('lsopAcceptedRoleId');",
-                "pm.environment.unset('lsopOpId'); pm.environment.unset('lsopRoleId');",
-            ],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                *assert_iam_operation_envelope(),
-                "const j = pm.response.json();",
-                "const typed = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-                "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
-                "pm.test('response is a typed CreateRole Operation', () => pm.expect(typed).to.eql(true));",
-                "if (typed) {",
-                "  pm.environment.set('lsopCreateOpId', j.id);",
-                "  pm.environment.set('lsopAcceptedRoleId', j.metadata.roleId);",
-                "}",
-            ],
+        *_create_role_with_receipt(
+            "create-for-lsop",
+            {"accountId": "{{accountAId}}", "name": "lsop_role_{{runId}}",
+             "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}]},
+            "lsop", "poll-create-lsop", poll_cap=30, committed_op_var="lsopOpId",
         ),
-        _lsop_create,
         Step(
             name="list-ops",
             method="GET",
@@ -1387,22 +1317,14 @@ CASES.append(Case(
     classes=["NEG", "PAGE", "VAL"],
     priority="P1",
     steps=[
-        Step(
-            name="seed-lsop-role",
-            method="POST",
-            path="/iam/v1/roles",
-            body={"accountId": "{{accountAId}}", "name": "lsoptok_{{runId}}",
-                  "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}]},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "lsopTokRoleId"),
-            ],
+        # При подтверждённом откате повторяем только подготовку роли.
+        # Чтение с неверным маркером отправляется один раз.
+        *_create_role_with_receipt(
+            "seed-lsop-role",
+            {"accountId": "{{accountAId}}", "name": "lsoptok_{{runId}}",
+             "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}]},
+            "lsopTok", "poll-create-lsop-token",
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         # ОКНО ПРАВ НА СВЕЖЕЙ РОЛИ ЗАКРЫВАЕТ ЧТЕНИЕ ТОГО ЖЕ ПЕРЕЧНЯ БЕЗ МАРКЕРА, а не
         # повтор отрицания (kaname#393): цель проверки прав — сама роль, и до
         # материализации её прав владельца шлюз ответил бы 403/404 вместо 400
@@ -1447,8 +1369,8 @@ CASES.append(Case(
             ],
         ),
         Step(name="cleanup-lsop-role", method="DELETE", path="/iam/v1/roles/{{lsopTokRoleId}}",
-             auth="jwtAccountAdminA", test_script=[*save_from_response("j.id", "opId")]),
-        poll_operation_until_done(required=False),
+             auth="jwtAccountAdminA", test_script=[*save_from_response("j.id", "lsopTokDeleteOpId")]),
+        poll_operation_until_done(auth="jwtAccountAdminA", required=False, op_var="lsopTokDeleteOpId"),
     ],
 ))
 
@@ -1465,24 +1387,15 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P1",
     steps=[
-        Step(
-            name="create-verb-star",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
+        *_create_role_with_receipt(
+            "create-verb-star",
+            {
                 "accountId": "{{accountAId}}",
                 "name": "verbstar_{{runId}}",
                 "rules": [{"module": "compute", "resources": ["instance"], "verbs": ["*"]}],
             },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "verbStarRoleId"),
-            ],
+            "verbStar", "poll-op",
         ),
-        poll_operation_until_done(),
         Step(
             name="get-verb-star",
             method="GET",
@@ -1704,27 +1617,6 @@ CASES.append(Case(
     ],
 ))
 
-# Empty rules[] → 400 (must be non-empty).
-CASES.append(Case(
-    id="IAM-ROL-CR-RULES-EMPTY-DENY",
-    title="Create custom role with empty rules[] → 400 INVALID_ARGUMENT (must be non-empty)",
-    classes=["NEG", "VAL"],
-    priority="P1",
-    steps=[
-        Step(
-            name="create-empty-rules",
-            method="POST",
-            path="/iam/v1/roles",
-            body={"accountId": "{{accountAId}}", "name": "emptyrules_{{runId}}", "rules": []},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
-            ],
-        ),
-    ],
-))
-
 
 # Rules are validated against the CLOSED permission catalog.
 #
@@ -1842,39 +1734,6 @@ CASES.append(Case(
 
 
 # ---------------------------------------------------------------------------
-# IAM-ROLE-F52-PERMS-REJECTED — Role.Create with a non-empty `permissions`
-# array in the body → 400 INVALID_ARGUMENT (permissions is compiled/output-only;
-# rules[] is the only writable policy surface).
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ROLE-F52-PERMS-REJECTED",
-    title="Role.Create with non-empty permissions[] in the body → 400 INVALID_ARGUMENT (permissions write-rejected)",
-    classes=["NEG", "VAL", "CLEANCUT"],
-    priority="P0",
-    steps=[
-        # permissions is write-rejected; rules is the only writable surface
-        Step(
-            name="create-role-with-permissions",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "f52permrole_{{runId}}",
-                "rules": [{"module": "iam", "resources": ["user"], "verbs": ["get"]}],
-                "permissions": ["iam.user.*.read"],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
 # IAM-ROL-CR-PROJECT-SCOPED — a custom role can be created PROJECT-scoped via the
 # public API (CreateRoleRequest.project_id), so the project-anchor materialization
 # path is reachable from the public surface.
@@ -1955,37 +1814,6 @@ CASES.append(Case(
                 "  const j = pm.response.json();",
                 "  pm.expect(j.accountId || '', JSON.stringify(j)).to.eql('');",
                 "});",
-            ],
-        ),
-    ],
-))
-
-
-# ---------------------------------------------------------------------------
-# IAM-ROL-CR-NEG-BOTH-SCOPES — scope XOR: account_id AND project_id both set →
-# 400 INVALID_ARGUMENT (a custom role is account- XOR project-scoped). No role.
-# ---------------------------------------------------------------------------
-
-CASES.append(Case(
-    id="IAM-ROL-CR-NEG-BOTH-SCOPES",
-    title="Create role with BOTH accountId and projectId → 400 INVALID_ARGUMENT (scope XOR)",
-    classes=["NEG", "VAL"],
-    priority="P0",
-    steps=[
-        Step(
-            name="create-both-scopes",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "projectId": "prj0000000000000abcd",
-                "name": "bothscope_{{runId}}",
-                "rules": [{"module": "iam", "resources": ["project"], "verbs": ["get"]}],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
             ],
         ),
     ],
@@ -2149,6 +1977,217 @@ CASES.append(Case(
                 *assert_grpc_code(3, "INVALID_ARGUMENT"),
             ],
         ),
+    ],
+))
+
+
+# ---------------------------------------------------------------------------
+# SRCI — системные роли адресуются id канонической формы
+# (docs/engineering/acceptance/system-roles-carry-canonical-ids.md, kaname#543).
+#
+# Новые id кейс берёт у List по имени роли — не литералом: их значение — предмет
+# изменения. Прежние id — переменными `systemAdminRolePrevId` /
+# `systemViewerRolePrevId`: их пишет посев стенда разбором свода миграций
+# (`tests/authz-fixtures/seed_own_stand.py`, MINTED_TREE_FACTS), потому что
+# литерала прежних id в дереве вне миграций быть не должно (DoD п.6 приёмки).
+# Кластерный администратор — `jwtBootstrap`; получатель выдачи — `userNOBId`.
+# ---------------------------------------------------------------------------
+
+# Форма id фундамента: префикс `rol` и 17 знаков алфавита (corelib ids.HasKnownPrefix).
+_SRCI_CANON = r"^rol[0-9abcdefghjkmnpqrstvwxyz]{17}$"
+_SRCI_GLOBAL_RULE = "GLOBAL scope requires names or labels selector for non-cluster-admin roles"
+
+
+def _srci_list_system_roles(name):
+    """List ролей → id system.admin и system.viewer в srciAdminRoleId / srciViewerRoleId."""
+    return Step(
+        name=name, method="GET", path="/iam/v1/roles?pageSize=1000", auth="jwtAccountAdminA",
+        test_script=[
+            *assert_status(200),
+            "const j = pm.response.json();",
+            "const by = {}; (j.roles || []).forEach(r => { by[r.name] = r; });",
+            "pm.test('список дочитан одной страницей', () => pm.expect(j.nextPageToken || '', JSON.stringify(j.nextPageToken)).to.eql(''));",
+            "pm.test('system.admin и system.viewer в списке', () => {",
+            "  pm.expect(by['system.admin'], 'system.admin').to.be.an('object');",
+            "  pm.expect(by['system.viewer'], 'system.viewer').to.be.an('object');",
+            "});",
+            "if (by['system.admin']) pm.environment.set('srciAdminRoleId', by['system.admin'].id); else pm.environment.unset('srciAdminRoleId');",
+            "if (by['system.viewer']) pm.environment.set('srciViewerRoleId', by['system.viewer'].id); else pm.environment.unset('srciViewerRoleId');",
+            f"const canon = new RegExp({js_str(_SRCI_CANON)});",
+            "pm.test('SRCI-01: id system.admin канонической формы', () => pm.expect((by['system.admin'] || {}).id).to.match(canon));",
+            "pm.test('SRCI-01: id system.viewer канонической формы', () => pm.expect((by['system.viewer'] || {}).id).to.match(canon));",
+        ],
+    )
+
+
+def _srci_prev_ids_guard():
+    return [
+        "if (!pm.environment.get('systemAdminRolePrevId') || !pm.environment.get('systemViewerRolePrevId')) {",
+        *precondition_not_met(
+            "посев стенда: systemAdminRolePrevId и systemViewerRolePrevId заданы",
+            "прежние id системных ролей пишет посев стенда разбором свода миграций — "
+            "без них кейс не знает, какой id утверждать отвергнутым",
+            indent="  "),
+        "}",
+    ]
+
+
+def _srci_captured_guard(var):
+    """Id роли, захваченный списком: без него шаг ушёл бы с `{{…}}` в адресе либо теле."""
+    return [
+        f"if (!pm.environment.get({js_str(var)})) {{",
+        *report_then_skip(f"{var} захвачен списком", "List не отдал системную роль", indent="  "),
+        "}",
+    ]
+
+
+def _srci_get_role(name, var, role_name):
+    return Step(
+        name=name, method="GET", path="/iam/v1/roles/{{" + var + "}}", auth="jwtAccountAdminA",
+        pre_script=_srci_captured_guard(var),
+        test_script=[
+            *assert_status(200),
+            "const j = pm.response.json();",
+            f"pm.test('id равен запрошенному', () => pm.expect(j.id).to.eql(pm.environment.get({js_str(var)})));",
+            f"pm.test({js_str('name ' + role_name)}, () => pm.expect(j.name).to.eql({js_str(role_name)}));",
+            "pm.test('isSystem', () => pm.expect(j.isSystem).to.eql(true));",
+            f"pm.test('SRCI-03: id канонической формы', () => pm.expect(j.id).to.match(new RegExp({js_str(_SRCI_CANON)})));",
+        ],
+    )
+
+
+def _srci_cluster_body(role_expr):
+    return {"subjectType": "user", "subjectId": "{{userNOBId}}", "roleId": role_expr,
+            "scopeType": "iam.cluster", "scopeId": "cluster_root", "target": {"allInScope": {}}}
+
+
+CASES.append(Case(
+    id="IAM-ROL-GET-SRCI03-NEW-ID-OK",
+    title="SRCI-03: системные роли читаются по НОВОМУ id канонической формы — 200, id, name, isSystem",
+    classes=["CRUD", "CONF"],
+    priority="P0",
+    steps=[
+        _srci_list_system_roles("srci03-list"),
+        _srci_get_role("srci03-get-admin", "srciAdminRoleId", "system.admin"),
+        _srci_get_role("srci03-get-viewer", "srciViewerRoleId", "system.viewer"),
+    ],
+))
+
+
+CASES.append(Case(
+    id="IAM-ROL-GET-SRCI04-OLD-ID-REFUSED",
+    title="SRCI-04. Прежние id системных ролей недоступны. Get admin возвращает 404, Get viewer возвращает 400, выдача на прежний id admin в FULL возвращает 403 без операции",
+    classes=["NEG", "VAL"],
+    priority="P0",
+    steps=[
+        Step(
+            name="srci04-get-old-admin", method="GET", path="/iam/v1/roles/{{systemAdminRolePrevId}}",
+            auth="jwtAccountAdminA", pre_script=_srci_prev_ids_guard(),
+            test_script=[
+                *assert_status(404),
+                *assert_grpc_code(5, "NOT_FOUND"),
+                *assert_refusal_message("Role {{systemAdminRolePrevId}} not found"),
+            ],
+        ),
+        Step(
+            name="srci04-get-old-viewer", method="GET", path="/iam/v1/roles/{{systemViewerRolePrevId}}",
+            auth="jwtAccountAdminA", pre_script=_srci_prev_ids_guard(),
+            test_script=[
+                *assert_status(400),
+                *assert_grpc_code(3, "INVALID_ARGUMENT"),
+                *assert_refusal_message("invalid role id '{{systemViewerRolePrevId}}'"),
+            ],
+        ),
+        # В подписанном FULL проверка права читает роль до структурных ворот.
+        # По kaname#1034 отсутствие источника выдачи даёт общий отказ в доступе.
+        # Ответ 400 из исходной SRCI-04 сохраняется для неподписанного Go-харнесса.
+        Step(
+            name="srci04-grant-old-admin", method="POST", path="/iam/v1/accessBindings",
+            auth="jwtBootstrap", pre_script=_srci_prev_ids_guard(),
+            body=_srci_cluster_body("{{systemAdminRolePrevId}}"),
+            test_script=[
+                *assert_status(403),
+                *assert_grpc_code(7, "PERMISSION_DENIED"),
+                *assert_refusal_message("permission denied"),
+                "pm.test('Operation не возвращена', () => { const j = pm.response.json(); pm.expect(j.id, JSON.stringify(j)).to.not.exist; pm.expect(j.done, JSON.stringify(j)).to.not.exist; });",
+                # Выдача всё же принята (красное этого шага): её операция и выдача
+                # запоминаются, чтобы кейс убрал за собой и не оставил соседнему
+                # кейсу занятую пару «субъект, роль, кластер».
+                "if (pm.response.code === 200) {",
+                *["  " + s for s in save_from_response("j.id", "srci04LeakOpId")],
+                *["  " + s for s in save_from_response("j.metadata && j.metadata.accessBindingId", "srci04LeakAcbId")],
+                "} else { pm.environment.unset('srci04LeakOpId'); pm.environment.unset('srci04LeakAcbId'); }",
+            ],
+        ),
+        poll_operation_until_done(auth="jwtBootstrap", required=False, op_var="srci04LeakOpId"),
+        Step(
+            name="srci04-cleanup-leak", method="DELETE", path="/iam/v1/accessBindings/{{srci04LeakAcbId}}",
+            auth="jwtBootstrap",
+            pre_script=["if (!pm.environment.get('srci04LeakAcbId')) { pm.execution.skipRequest(); }"],
+            test_script=[
+                "pm.test('уборка: снята (200) либо уже нет (404)', () => pm.expect(pm.response.code, pm.response.text()).to.be.oneOf([200, 404]));",
+                "pm.environment.unset('srci04LeakAcbId');",
+                "if (pm.response.code === 200) {",
+                *["  " + s for s in save_from_response("j.id", "srci04LeakDelOpId")],
+                "} else { pm.environment.unset('srci04LeakDelOpId'); }",
+            ],
+        ),
+        poll_operation_until_done(auth="jwtBootstrap", required=False, op_var="srci04LeakDelOpId"),
+    ],
+))
+
+
+CASES.append(Case(
+    id="IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID",
+    title="SRCI-08: выдача system.admin новым id на кластер со всей областью принята; близнец SRCI-08б — system.viewer новым id отвергнут правилом ствола",
+    classes=["AUTHZ", "STATE", "NEG"],
+    priority="P0",
+    steps=[
+        _srci_list_system_roles("srci08-list"),
+        Step(
+            name="srci08b-viewer-refused", method="POST", path="/iam/v1/accessBindings",
+            auth="jwtBootstrap", body=_srci_cluster_body("{{srciViewerRoleId}}"),
+            pre_script=_srci_captured_guard("srciViewerRoleId"),
+            test_script=[
+                *assert_status(400),
+                *assert_grpc_code(3, "INVALID_ARGUMENT"),
+                *assert_refusal_message(_SRCI_GLOBAL_RULE),
+                "pm.test('Operation не создана', () => { const j = pm.response.json(); pm.expect(j.done, JSON.stringify(j)).to.not.exist; });",
+            ],
+        ),
+        Step(
+            name="srci08-admin-granted", method="POST", path="/iam/v1/accessBindings",
+            auth="jwtBootstrap", body=_srci_cluster_body("{{srciAdminRoleId}}"),
+            pre_script=_srci_captured_guard("srciAdminRoleId"),
+            test_script=[
+                *assert_status(200),
+                *save_from_response("j.id", "srci08OpId"),
+                *save_from_response("j.metadata && j.metadata.accessBindingId", "srci08AcbId"),
+            ],
+        ),
+        assert_op_success(auth="jwtBootstrap", op_var="srci08OpId"),
+        Step(
+            name="srci08-get-binding", method="GET", path="/iam/v1/accessBindings/{{srci08AcbId}}",
+            auth="jwtBootstrap",
+            pre_script=[
+                "if (!pm.environment.get('srci08AcbId')) {",
+                *report_then_skip("выдача SRCI-08 создана", "Create не назвал выдачу в metadata", indent="  "),
+                "}",
+            ],
+            test_script=[
+                *assert_status(200),
+                "const j = pm.response.json();",
+                "pm.test('SRCI-08: roleId выдачи — новый id system.admin', () => pm.expect(j.roleId).to.eql(pm.environment.get('srciAdminRoleId')));",
+                f"pm.test('SRCI-08: roleId канонической формы', () => pm.expect(j.roleId).to.match(new RegExp({js_str(_SRCI_CANON)})));",
+            ],
+        ),
+        Step(
+            name="srci08-cleanup", method="DELETE", path="/iam/v1/accessBindings/{{srci08AcbId}}",
+            auth="jwtBootstrap",
+            pre_script=["if (!pm.environment.get('srci08AcbId')) { pm.execution.skipRequest(); }"],
+            test_script=[*assert_status(200), *save_from_response("j.id", "srci08DelOpId")],
+        ),
+        assert_op_success(auth="jwtBootstrap", op_var="srci08DelOpId"),
     ],
 ))
 

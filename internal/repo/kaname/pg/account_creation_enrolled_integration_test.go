@@ -192,6 +192,18 @@ func TestAccountCreationEnrolledPublicOperation(t *testing.T) {
 			require.Equal(t, before, accountCreationGrantSnapshot(t, w))
 			run(phase.admin, matching, "generated", true)
 
+			// IAM-ACC-CR-NEG-NAME-DUP: второй Create принят, а отказ относится к его операции.
+			before = accountCreationGrantSnapshot(t, w)
+			duplicate := create(phase.admin, &iamv1.CreateAccountRequest{
+				Name: matching.GetName(), Description: "duplicate request",
+			})
+			require.True(t, duplicate.Done)
+			require.NotNil(t, duplicate.Error)
+			require.Nil(t, duplicate.Response)
+			require.Equal(t, int32(codes.AlreadyExists), duplicate.Error.Code)
+			require.Equal(t, "Account with name "+matching.GetName()+" already exists", duplicate.Error.Message)
+			require.Equal(t, before, accountCreationGrantSnapshot(t, w))
+
 			supplied := &iamv1.CreateAccountRequest{
 				Id: ids.NewID(domain.PrefixAccount), Name: phase.name + "-account-supplied",
 				Labels: map[string]string{"signup-cohort": "shared"},

@@ -175,6 +175,44 @@ CASES.append(Case(
                 "});",
             ],
         )),
+        Step(
+            name="list-allinscope-operations",
+            method="GET",
+            path="/iam/v1/accessBindings/{{rdAcbAs}}/operations?pageSize=10",
+            auth="jwtAccountAdminA",
+            test_script=[
+                *assert_status(200),
+                "pm.test('binding operations include the completed create', () => {",
+                "  const operations = pm.response.json().operations;",
+                "  const createId = pm.environment.get('opId');",
+                "  pm.expect(createId).to.be.a('string').and.to.match(/^iop[a-z0-9]+$/);",
+                "  pm.expect(operations).to.be.an('array');",
+                "  const create = operations.find(operation => operation.id === createId);",
+                "  pm.expect(create).to.be.an('object');",
+                "  pm.expect(create.done).to.eql(true);",
+                "});",
+            ],
+        ),
+        Step(
+            name="list-account-assignable-roles",
+            method="GET",
+            # Include the fresh account role after the seeded system-role catalog.
+            path="/iam/v1/accessBindings:listAssignableRoles?scopeType=iam.account&scopeId={{accountAId}}"
+                 "&resourceType=account&resourceId={{accountAId}}&pageSize=1000",
+            auth="jwtAccountAdminA",
+            test_script=[
+                *assert_status(200),
+                "pm.test('assignable roles include the seeded account role', () => {",
+                "  const roles = pm.response.json().roles;",
+                "  const roleId = pm.environment.get('rdRoleAs');",
+                "  pm.expect(roleId).to.be.a('string').and.to.match(/^rol[a-z0-9]+$/);",
+                "  pm.expect(roles).to.be.an('array');",
+                "  const role = roles.find(candidate => candidate.roleId === roleId);",
+                "  pm.expect(role).to.be.an('object');",
+                "  pm.expect(role.scopeGroup).to.eql('ACCOUNT');",
+                "});",
+            ],
+        ),
         *_cleanup_binding("rdAcbAs"),
         *_cleanup_role("rdRoleAs"),
     ],
@@ -687,10 +725,10 @@ CASES.append(Case(
 ))
 
 
-def _rg_receipt(op_var, operation_type, expected_var, receipt_var, status):
+def _rg_receipt(op_var, operation_type, expected_var, receipt_var, status, *, retry_unapplied_to=None):
     """Record the exact binding from the matching terminal Operation."""
-    finish = assert_op_success(op_var=op_var)
-    finish.test_script += [
+    finish = assert_op_success(op_var=op_var, retry_unapplied_to=retry_unapplied_to)
+    receipt = [
         "if (!(j.done === true && j.response && !j.error)) return;",
         f"const expected = pm.environment.get({js_str(expected_var)});",
         "const committed = pm.response.code === 200 &&",
@@ -702,6 +740,8 @@ def _rg_receipt(op_var, operation_type, expected_var, receipt_var, status):
         f"pm.test({js_str('RG: matching committed binding is ' + status)}, () => pm.expect(Boolean(committed)).to.eql(true));",
         f"if (committed) pm.environment.set({js_str(receipt_var)}, expected);",
     ]
+    # The retry guard's expected ID is for the Operation. Scope the binding ID to the receipt.
+    finish.test_script += ["{", *("  " + line for line in receipt), "}"] if retry_unapplied_to else receipt
     return [poll_operation_until_done(op_var=op_var), finish]
 
 
@@ -740,6 +780,18 @@ for cleanup in (rg_cleanup_first, rg_cleanup_second):
     cleanup[0].pre_script.append("pm.environment.unset('opId');")
 
 
+_rg_revoke = retry_until_authorized(Step(
+    name="rg-revoke",
+    method="POST",
+    path="/iam/v1/accessBindings/{{rdAcbRg1}}:revoke",
+    body={},
+    auth="jwtAccountAdminA",
+    pre_script=["pm.environment.unset('rdAcbRgRevokeOpId');",
+                "pm.environment.unset('rdAcbRgRevoked');"],
+    test_script=[*assert_status(200), *save_from_response("j.id", "rdAcbRgRevokeOpId")],
+))
+
+
 CASES.append(Case(
     id="IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK",
     title="IAM-1-29: после :revoke идентичный Create → новая ACTIVE-строка (новый acb-id; REVOKED слот "
@@ -751,17 +803,9 @@ CASES.append(Case(
         *_seed_role("rg", "rdRoleRg"),
         *_rg_create("rg-cr1", "rdAcbRg1"),
         # revoke the first grant → frees the active-grant UNIQUE slot.
-        retry_until_authorized(Step(
-            name="rg-revoke",
-            method="POST",
-            path="/iam/v1/accessBindings/{{rdAcbRg1}}:revoke",
-            body={},
-            auth="jwtAccountAdminA",
-            pre_script=["pm.environment.unset('rdAcbRgRevokeOpId');",
-                        "pm.environment.unset('rdAcbRgRevoked');"],
-            test_script=[*assert_status(200), *save_from_response("j.id", "rdAcbRgRevokeOpId")],
-        )),
-        *_rg_receipt("rdAcbRgRevokeOpId", "RevokeAccessBinding", "rdAcbRg1", "rdAcbRgRevoked", "REVOKED"),
+        _rg_revoke,
+        *_rg_receipt("rdAcbRgRevokeOpId", "RevokeAccessBinding", "rdAcbRg1", "rdAcbRgRevoked", "REVOKED",
+                     retry_unapplied_to=f"IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK :: {_rg_revoke.name}"),
         # re-grant identical (subject,role,scope,target) → NEW ACTIVE row, new id.
         *_rg_create("rg-cr2", "rdAcbRg2", after_revoke=True),
         Step(
@@ -846,36 +890,10 @@ CASES.append(Case(
 ))
 
 
-CASES.append(Case(
-    id="IAM-ACB-RD-LS-PAGESIZE-OVER-NEG",
-    title="IAM-1-32: List ?pageSize=2000 (>1000) → 400 INVALID_ARGUMENT 'page_size must be in [0..1000]' "
-          "(отвергается, НЕ clamp'ится)",
-    classes=["NEG", "BVA", "PAGE"],
-    priority="P1",
-    steps=[
-        Step(
-            name="ls-pagesize-over",
-            method="GET",
-            path="/iam/v1/accessBindings?pageSize=2000",
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(400),
-                *assert_grpc_code(3, "INVALID_ARGUMENT"),
-                # the specific range text lives in details[].fieldViolations[].description
-                # (top-level message is the generic 'invalid argument') → match the full body.
-                "pm.test('page_size range text', () => pm.expect(JSON.stringify(pm.response.json()).toLowerCase(), pm.response.text()).to.include('page_size must be in [0..1000]'));",
-            ],
-        ),
-    ],
-))
-
-
-# ОТРИЦАТЕЛЬНЫЙ page_size — вторая половина диапазона, и до сих пор её не отправлял
-# НИКТО. Суффикс -NEG у соседнего кейса означает «негативная проба», а не
-# «отрицательное значение»: единственный его шаг посылает 2000. Отрицательная граница
-# при этом вела себя иначе, чем верхняя — она НЕ отвергалась: сужение int64→int32
-# насыщало её в 0, а 0 в контракте значит «применить умолчание», поэтому вызывающий
-# получал первую страницу и об этом не узнавал.
+# Верхнюю и нижнюю границы отказа (2000 и -1) проверяет
+# TestAccessBindingListPageSizeHTTPMapping. Через живой фронт оставляем -1
+# и разрешённые 1000. Раньше сужение int64→int32 превращало -1 в 0,
+# поэтому вместо отказа вызывающий получал страницу по умолчанию.
 #
 # Шесть полос ListBy* того же сервиса несли ту же дыру и в придачу отвечали на
 # мусорную страницу кодом ПРАВ, а не кодом формата. Здесь их шагов нет намеренно:

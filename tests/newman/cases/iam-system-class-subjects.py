@@ -509,12 +509,67 @@ _case("SC21-WRITE-ROLE-REFUSED", "SC-21: роль с пишущим глагол
     *revoke("sc21TwinId"),
 ])
 
+
+def _sc22_role_steps():
+    create = Step(
+        name="sc22-role", method="POST", path="/iam/v1/roles", auth="jwtAccountAdminA",
+        body={"name": "sc22_read_{{runId}}", "definitionTier": {"tierType": "iam.account", "tierId": "{{accountAId}}"},
+              "rules": [{"module": "vpc", "resources": ["network"], "verbs": ["get", "list"]}]},
+        pre_script=[
+            "pm.environment.unset('sc22RoleOpId');",
+            "pm.environment.unset('sc22RoleCandidate');",
+            "pm.environment.unset('sc22RoleId');",
+        ],
+        test_script=[
+            *assert_status(200), "if (pm.response.code !== 200) return;", *assert_operation_envelope(),
+            "const j = pm.response.json();",
+            "const retired = JSON.parse(pm.environment.get('_sc22RoleOpIdUnapplied') || '[]');",
+            "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+            "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && !retired.includes(j.id) &&",
+            "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
+            "pm.test('SC-22 received a current CreateRole Operation', () => pm.expect(accepted).to.eql(true));",
+            "if (accepted) {",
+            "  pm.environment.set('sc22RoleOpId', j.id);",
+            "  pm.environment.set('sc22RoleCandidate', j.metadata.roleId);",
+            "}",
+        ],
+    )
+    poll = assert_op_success(auth="jwtAccountAdminA", op_var="sc22RoleOpId", poll_cap=POLL_CAP,
+                             retry_unapplied_to=create.name, retry_unapplied_delays_ms=(1000,))
+    poll.name = "sc22-role-poll"
+    poll.pre_script[:0] = [
+        "if (!pm.environment.get('sc22RoleOpId')) {",
+        "  pm.environment.unset('_sc22RoleOpIdUnapplied');",
+        "  pm.environment.unset('_opOkCount');",
+        "  pm.environment.unset('_opOkStarted');",
+        "}",
+    ]
+    _, *checks = poll.test_script
+    poll.test_script = [
+        "const j = (() => { try { const candidate = pm.response.json();",
+        "  const role = pm.environment.get('sc22RoleCandidate');",
+        "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+        "    typeof candidate.done === 'boolean' && typeof role === 'string' && /^rol[a-z0-9]+$/.test(role) &&",
+        "    candidate.metadata.roleId === role;",
+        "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+        *checks,
+        "pm.environment.unset('sc22RoleCandidate');",
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        "const role = j.response;",
+        "const account = pm.environment.get('accountAId');",
+        "const run = pm.variables.get('runId');",
+        "const committed = role['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
+        "  role.id === j.metadata.roleId && Boolean(account) && role.accountId === account &&",
+        "  role.definitionTier?.tierType === 'iam.account' && role.definitionTier.tierId === account &&",
+        "  Boolean(run) && role.name === 'sc22_read_' + run;",
+        "pm.test('SC-22 committed Role matches the submitted role and account', () => pm.expect(committed).to.eql(true));",
+        "if (committed) pm.environment.set('sc22RoleId', role.id);",
+    ]
+    return [create, poll]
+
+
 _case("SC22-BOUND-ROLE-REFUSES-WRITE-VERB", "SC-22: роль, выданная классу, не получает пишущего глагола правкой", ["STATE", "NEG"], [
-    Step(name="sc22-role", method="POST", path="/iam/v1/roles", auth="jwtAccountAdminA",
-         body={"name": "sc22_read_{{runId}}", "definitionTier": {"tierType": "iam.account", "tierId": "{{accountAId}}"},
-               "rules": [{"module": "vpc", "resources": ["network"], "verbs": ["get", "list"]}]},
-         test_script=[*assert_status(200), *save_from_response("j.id", "sc22RoleOpId")]),
-    _poll("sc22RoleOpId", "jwtAccountAdminA", "sc22-role-poll", capture="sc22RoleId", extra=_done_ok()),
+    *_sc22_role_steps(),
     *create_ok("sc22-given", _body([_klass("authenticated")], role="{{sc22RoleId}}"), "sc22AcbId"),
     poll_request_until_status(name="sc22-refused", method="PATCH", path="/iam/v1/roles/{{sc22RoleId}}", auth="jwtAccountAdminA",
          body={"updateMask": "rules", "rules": [{"module": "vpc", "resources": ["network"], "verbs": ["get", "list", "update"]}]},

@@ -95,7 +95,10 @@ func TestPerformanceAccountingMatrixReportsObservedPlans(t *testing.T) {
 			results[i].ops[k] = opResult{kind: k, rows: 1, touched: 1, planTaken: true, plan: []string{"Index Scan", "Seq Scan"}[i], p50: time.Millisecond}
 		}
 	}
-	text := renderMatrixReport(results, time.Second, "PostgreSQL fixture")
+	prov := matrixProvenance()
+	prov.Postgres = "PostgreSQL fixture"
+	text, err := renderMatrixReport(prov, results, time.Second)
+	require.NoError(t, err)
 	require.Contains(t, text, "Seq Scan", "положительный близнец: реальные формы планов показаны")
 	for _, claim := range []string{"НЕ МЕНЯЛСЯ", "перестало помещаться в память", "всего операций исполнено"} {
 		require.False(t, strings.Contains(text, claim), "необоснованное утверждение %q", claim)
@@ -126,5 +129,9 @@ func TestPerformanceAccountingMatrixIncludesSubjects(t *testing.T) {
 			require.NotEmpty(t, root.SQL)
 		}
 	}
-	t.Logf("MATRIX_SQL_EVIDENCE %s", renderMatrixReport(results, time.Second, "PostgreSQL integration"))
+	prov := matrixProvenance()
+	prov.Postgres = "PostgreSQL integration"
+	text, err := renderMatrixReport(prov, results, time.Second)
+	require.NoError(t, err)
+	t.Logf("MATRIX_SQL_EVIDENCE %s", text)
 }

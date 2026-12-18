@@ -202,6 +202,7 @@ var configBridge = []bridged{
 			r.text("db", "user"), r.text("db", "host"), r.text("db", "port"), r.text("db", "name"))
 	}},
 	{configKey: "repository.postgres.max-conns", valuePath: []string{"repository", "postgres", "maxConns"}},
+	{configKey: "repository.postgres.replica-budget", valuePath: []string{"replicas"}},
 	{configKey: "repository.postgres.ssl-mode", valuePath: []string{"repository", "postgres", "sslMode"}},
 	{configKey: "repository.postgres.password-from-env", derive: func(*valueReader) any { return "KANAME_DB_PASSWORD" }},
 	{configKey: "authn.mode", valuePath: []string{"authMode"}},

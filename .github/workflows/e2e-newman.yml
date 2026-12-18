@@ -64,12 +64,21 @@ on:
       - '[0-9]+'
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      srci04_initializer:
+        description: Изолированная проверка восстановления администратора до FULL
+        type: boolean
+        default: false
+      srci04_signed_public:
+        description: Публичные проверки SRCI-04 и SRCI-08 после восстановления администратора и перехода в FULL
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: e2e-newman-${{ github.ref }}
+  group: e2e-newman-${{ github.ref }}${{ inputs.srci04_signed_public && '-srci04-signed-public' || (inputs.srci04_initializer && '-srci04-initializer' || '') }}
   cancel-in-progress: true
 
 # Используемые поставщики инструментов; эти объявления также питают bootstrap нативного исполнителя.
@@ -111,6 +120,7 @@ jobs:
   # запросе в main, на push и ручном запуске — полный прогон. Пропуск даёт `skipped`,
   # а сводный вердикт `prverdict` на черновике красный по построению.
   changes:
+    if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.srci04_initializer && !inputs.srci04_signed_public) }}
     name: выбор затронутого (e2e-newman)
     runs-on: ubuntu-24.04
     # Полный поставщик сохранён: до 420 с на индекс снимка и конечный общий бюджет остальных стадий.
@@ -317,6 +327,9 @@ jobs:
       # ПРОГОНЩИК ВЫНОСИТ ВЕРДИКТ, значит его способность УПАСТЬ доказывается ДО
       # того, как вердикту поверят. Инъекция идёт по каждой оси в обе стороны,
       # включая законных близнецов и третий исход.
+      - name: образ Ubuntu для пробы APT-кэша
+        run: bash .github/scripts/preload-test-images.sh "$KANAME_RUNNER_IMAGE"
+
       - name: APT-кэш — подписи, полнота и установка без сети
         run: python3 .github/scripts/stand-runner-apt-cache-test.py --image "$KANAME_RUNNER_IMAGE"
 
@@ -375,7 +388,8 @@ jobs:
             echo "::error title=Генератор отказал::код $rc"
             exit 1
           fi
-          if ! git diff --quiet -- tests/newman/collections; then
+          if ! git diff --quiet -- tests/newman/collections ||
+             [ -n "$(git ls-files --others --exclude-standard -- tests/newman/collections)" ]; then
             echo "::error title=Дерево и генератор разошлись::перегенерация изменила коллекции"
             git diff --stat -- tests/newman/collections
             git diff -- tests/newman/collections | head -60
@@ -385,6 +399,15 @@ jobs:
 
       - name: каталог кейсов сходится с деревом
         run: python3 tests/newman/scripts/validate-cases.py
+
+      - name: сверить перепись Newman с исходниками Go и назначениями маршрутов
+        run: python3 -B tests/newman/scripts/case-logic-census.py
+
+      - name: исчезнувшие кейсы имеют запись снятия
+        if: github.event_name == 'pull_request'
+        env:
+          REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 tests/newman/scripts/check-case-retirements.py --request-head "$REQUEST_HEAD"
 
       # Пробы набора: генератор, лексер, форма захвата тела, вердиктный слой и его
       # три исхода. Прогонщик печатает ВСЕ ТРИ числа (исполнено, провалено, НЕ
@@ -634,6 +657,9 @@ jobs:
       - name: различение исходов подъёма способно упасть (самопроба инъекцией)
         timeout-minutes: 5
         run: .github/scripts/stand-own.sh --self-test
+
+      - name: образ PostgreSQL для контейнерных проб
+        run: bash .github/scripts/preload-test-images.sh postgres:16-alpine
 
       - name: подъём стенда (своя база + свой УЦ, без платформы)
         timeout-minutes: 15
@@ -1041,6 +1067,10 @@ jobs:
         if: always()
         run: .github/scripts/stand-own.sh down
 
+      - name: бюджет соединений — отказ и готовность процесса (kaname#113)
+        timeout-minutes: 5
+        run: exec .github/scripts/stand-own.sh connection-budget-proof
+
   # ── ВТОРОЙ ШАРД АВТОНОМНОГО СТЕНДА: ВОЛНА ЦЕРЕМОНИИ (kaname#398) ────────────
   #
   # Коллекции, которым нужен ЧЕЛОВЕЧЕСКИЙ предъявитель, — перечень выводит
@@ -1122,6 +1152,9 @@ jobs:
       - name: различение исходов подъёма способно упасть (самопроба инъекцией)
         timeout-minutes: 5
         run: .github/scripts/stand-own.sh --self-test
+
+      - name: образ PostgreSQL для контейнерных проб
+        run: bash .github/scripts/preload-test-images.sh postgres:16-alpine
 
       - name: подъём стенда (своя база + свой УЦ, без платформы)
         timeout-minutes: 15
@@ -2046,6 +2079,66 @@ jobs:
         if: always()
         run: .github/scripts/stand-chart.sh down || true
 
+  srci04-initializer:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.srci04_initializer || inputs.srci04_signed_public) }}
+    name: ${{ inputs.srci04_signed_public && 'SRCI-04 и SRCI-08 — публичные проверки FULL' || 'SRCI-04 — восстановленный администратор до и после FULL' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      KANAME_SRCI04_SUITE: ${{ inputs.srci04_signed_public && 'srci04-signed-public' || 'srci04-restored-initializer' }}
+      KANAME_SRCI04_OUTPUT: ${{ inputs.srci04_signed_public && 'srci04-public' || 'srci04-initializer' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: вычислить ключ проверяемого APT-кэша
+        id: runner-apt-cache-key
+        run: |
+          . .github/scripts/stand-runner-bootstrap.sh
+          digest="$(runner_apt_cache_key)"
+          [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]]
+          printf 'key=kaname-apt-v2-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/kaname-runner/apt-cache
+          key: ${{ steps.runner-apt-cache-key.outputs.key }}
+      - name: инструменты нативной фикстуры
+        run: |
+          export KANAME_RUNNER_GO="$(sed -n 's/^toolchain go//p' go.mod)"
+          . .github/scripts/stand-runner-bootstrap.sh
+          runner_bootstrap "$PWD" "$RUNNER_TEMP/kaname-runner"
+          npm install -g newman@6.2.2
+          go mod download
+      - name: контроль границ запроса и отчёта SRCI-04
+        if: inputs.srci04_signed_public
+        run: |
+          node --test tests/newman/scripts/srci04-inline-policy-unit.cjs tests/newman/scripts/srci04-inline-followup-unit.cjs
+      - name: ${{ inputs.srci04_signed_public && 'публичные запросы восстановленного администратора в FULL' || 'восстановление администратора и штатный переход FULL' }}
+        id: srci04-native
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
+          export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
+          bash .github/scripts/run-rid-native-hosted.sh \
+            --suite "$KANAME_SRCI04_SUITE" \
+            --private-dir "$RUNNER_TEMP/$KANAME_SRCI04_OUTPUT-private" \
+            --out "$RUNNER_TEMP/$KANAME_SRCI04_OUTPUT-summary.json"
+      - name: сводка изолированной проверки SRCI-04
+        if: ${{ !cancelled() && steps.srci04-native.outcome != 'skipped' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: ${{ env.KANAME_SRCI04_SUITE }}
+          path: ${{ runner.temp }}/${{ env.KANAME_SRCI04_OUTPUT }}-summary.json
+          if-no-files-found: error
+
   # RID-01 поднимает собственную нативную фикстуру установки Kaname.
   # В артефакт попадает только сводка проверенного запуска.
   rid01:
@@ -2795,6 +2888,97 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  published-full-positive:
+    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'published-full-positive') }}
+    needs: [changes]
+    name: Newman — регистрация и публикация в FULL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/kaname-runner/apt-cache
+          key: ${{ needs.changes.outputs.runner_apt_cache_key }}
+      - name: инструменты нативной фикстуры
+        run: |
+          export KANAME_RUNNER_GO="$(sed -n 's/^toolchain go//p' go.mod)"
+          . .github/scripts/stand-runner-bootstrap.sh
+          runner_bootstrap "$PWD" "$RUNNER_TEMP/kaname-runner"
+          npm install -g newman@6.2.2
+          go mod download
+      - name: самопроверка публичных запросов FULL и их отчёта
+        run: |
+          node --test tests/newman/scripts/published-full-positive-policy-unit.cjs
+          python3 -B tests/newman/scripts/published_full_positive_producer_test.py
+      - name: регистрация, планирование и применение публикации
+        id: published-full
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          export KANAME_RID_NODE_BINARY="$(readlink -f "$(command -v node)")"
+          export KANAME_RID_NEWMAN_MODULE="$(realpath "$(npm root -g)/newman")"
+          bash .github/scripts/run-rid-native-hosted.sh \
+            --suite iam-published-full-positive \
+            --private-dir "$RUNNER_TEMP/iam-published-full-positive-private" \
+            --out "$RUNNER_TEMP/iam-published-full-positive-summary.json"
+      - name: сводка проверки FULL
+        if: ${{ !cancelled() && steps.published-full.outcome != 'skipped' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
+        with:
+          name: iam-published-full-positive
+          overwrite: true
+          path: ${{ runner.temp }}/iam-published-full-positive-summary.json
+          if-no-files-found: error
+
+  route-pings:
+    if: ${{ needs.changes.outputs.full == 'true' || contains(fromJSON(needs.changes.outputs.jobs || '[]'), 'route-pings') }}
+    needs: [changes, stand, stand-ceremony, chart-own, rid11, published-full-positive]
+    name: Newman — живые вызовы публичных маршрутов
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: собрать отчёты этого запуска
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name own-front-newman-report \
+            --name ceremony-wave-newman-report-delegation \
+            --name ceremony-wave-newman-report-subjects \
+            --name ceremony-wave-newman-report-identity \
+            --name own-landing-newman-report-entry \
+            --name own-landing-newman-report-keys \
+            --name registry-installation-rid11 \
+            --name registry-installation-rid11-identity-s2 \
+            --name iam-published-full-positive \
+            --dir "$RUNNER_TEMP/route-ping-artifacts"
+      - name: сверить назначенные вызовы и полученные ответы
+        run: |
+          python3 -B tests/newman/scripts/route-ping-gate.py \
+            --root "$GITHUB_WORKSPACE" --run-id "$GITHUB_RUN_ID" \
+            --artifacts "$RUNNER_TEMP/route-ping-artifacts"
+      - name: пустая выдача, снятие пинга и дублирование
+        run: |
+          python3 -B tests/newman/scripts/route_ping_gate_test.py \
+            --root "$GITHUB_WORKSPACE" --run-id "$GITHUB_RUN_ID" \
+            --artifacts "$RUNNER_TEMP/route-ping-artifacts"
+
   trunkverdict:
     name: вердикт ствола — красное не остаётся без читателя
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -2823,6 +3007,7 @@ jobs:
       - stand-ceremony
       - edgeselftests
       - chart-own
+      - srci04-initializer
       - rid01
       - rid02
       - rid03
@@ -2838,6 +3023,8 @@ jobs:
       - rid11
       - rid12-shards
       - rid12
+      - published-full-positive
+      - route-pings
       - changes
       - prverdict
     runs-on: ubuntu-24.04
@@ -2921,9 +3108,12 @@ jobs:
             "${{ needs.rid09.result == 'skipped' && 'rid09-not-run' || needs.rid09.result }}" \
             "${{ needs.rid11-shards.result == 'skipped' && 'rid11-shards-not-run' || needs.rid11-shards.result }}" \
             "${{ needs.rid11.result == 'skipped' && 'rid11-not-run' || needs.rid11.result }}" \
+            "${{ needs.published-full-positive.result == 'skipped' && 'published-full-positive-not-run' || needs.published-full-positive.result }}" \
+            "${{ needs.route-pings.result == 'skipped' && 'route-pings-not-run' || needs.route-pings.result }}" \
             "${{ needs.rid12-shards.result == 'skipped' && 'rid12-shards-not-run' || needs.rid12-shards.result }}" \
             "${{ needs.rid12.result == 'skipped' && 'rid12-not-run' || needs.rid12.result }}" \
-            "${{ needs.chart-own.result }}" || rc=$?
+            "${{ needs.chart-own.result }}" \
+            "${{ needs.srci04-initializer.result }}" || rc=$?
           case "$rc" in
             0) echo "ствол зелен — держателя заводить не из чего" ;;
             1) echo "::error title=СТВОЛ КРАСЕН::держатель заведён либо дополнен в трекере. Пока он открыт, ствол считается красным; закрывать — с артефактом починки"; exit 1 ;;
@@ -2938,7 +3128,7 @@ jobs:
   prverdict:
     name: сводный вердикт запроса (e2e-newman)
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09-shards, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, stand, stand-ceremony-shards, stand-ceremony, suite]
+    needs: [changes, chart-own, edgeselftests, rid01, rid02, rid03, rid04, rid05, rid06, rid07, rid08, rid09-shards, rid09, rid10, rid11-shards, rid11, rid12-shards, rid12, published-full-positive, route-pings, stand, stand-ceremony-shards, stand-ceremony, suite]
     runs-on: ubuntu-24.04
     # Полный поставщик сохранён: до 420 с на индекс снимка и конечный общий бюджет остальных стадий.
     timeout-minutes: 15

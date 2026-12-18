@@ -31,6 +31,7 @@ func readProjectionRole() domain.Role {
 
 func TestRoleRead_ND02_ReadAnswerCarriesTheComputedState(t *testing.T) {
 	r := readProjectionRole()
+	r.SetPreviewSegments(nil, nil)
 	r.RuleStates = domain.RuleStatesOf(r.Rules, nil, nil)
 	pb, err := roleToPb(r)
 	if err != nil {

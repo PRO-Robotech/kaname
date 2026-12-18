@@ -174,8 +174,11 @@ func PrepareNativeStandWithOptions(t *testing.T, ctx context.Context, repository
 	prepared, err := prepare.CombinedOutput()
 	require.NoError(t, os.WriteFile(filepath.Join(evidence, "prepare.log"), prepared, 0600))
 	require.NoError(t, err, "stand preparation failed; see private prepare.log")
+	// Для двух реплик с пулами 8 + 4, 64 подписками и двумя LISTEN нужно
+	// 156 обычных слотов и отдельный запас суперпользователя.
 	pgOptions := []testcontainers.ContainerCustomizer{postgres.WithDatabase("kaname"),
-		postgres.WithUsername("kaname"), postgres.WithPassword("stand"), postgres.BasicWaitStrategies()}
+		postgres.WithUsername("kaname"), postgres.WithPassword("stand"), postgres.BasicWaitStrategies(),
+		testcontainers.WithCmdArgs("-c", "max_connections=160")}
 	const pgMemory int64 = 1024 * 1024 * 1024
 	const pgNanoCPUs int64 = 1_000_000_000
 	if options.BoundedPostgres {

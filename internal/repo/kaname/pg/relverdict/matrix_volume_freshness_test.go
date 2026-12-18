@@ -230,7 +230,11 @@ func matrixRecordedHashes(text string) map[string]matrixRecordedFile {
 			continue
 		}
 		f := strings.Fields(strings.TrimSpace(line))
-		if len(f) != 3 || len(f[0]) != 16 || !strings.Contains(f[1], "/") || !strings.Contains(f[2], "/") {
+		if len(f) != 3 || len(f[0]) != 16 || !strings.Contains(f[1], "/") {
+			continue
+		}
+		// В корневой координате вроде go.mod нет слеша.
+		if !strings.Contains(f[2], "/") && !strings.HasSuffix(f[1], "/"+f[2]) {
 			continue
 		}
 		out[f[1]] = matrixRecordedFile{hash: f[0], path: f[2]}
@@ -281,21 +285,20 @@ func matrixRepoRoot(t *testing.T) string {
 // инфраструктура, не замыкание локальных тестовых функций. Версии зависимостей
 // определяет go.mod/go.sum; DDL покрывает прежний read-path предикат, а не все
 // миграции/триггеры записи. Это не отпечаток всего исполняемого бинаря/сервера.
-// Пути — координаты поставки; ContentOf сохраняет её переносимость. Этот список
-// влияет только на matrix report, не на соседние full-grid/strength reports.
+// Пути заданы от корня модуля. Этот список входит в отпечаток замера матрицы.
 var matrixFixtureFiles = []struct{ identity, path string }{
-	{"матрица/matrix_volume_integration_test.go", "services/iam/internal/repo/kaname/pg/relverdict/matrix_volume_integration_test.go"},
-	{"матрица/matrix_volume_freshness_test.go", "services/iam/internal/repo/kaname/pg/relverdict/matrix_volume_freshness_test.go"},
-	{"матрица/matrix_volume_report_test.go", "services/iam/internal/repo/kaname/pg/relverdict/matrix_volume_report_test.go"},
-	{"матрица/r7_cost_bounded_seed_integration_test.go", "services/iam/internal/repo/kaname/pg/relverdict/r7_cost_bounded_seed_integration_test.go"},
-	{"матрица/scalegrid_probe_integration_test.go", "services/iam/internal/repo/kaname/pg/relverdict/scalegrid_probe_integration_test.go"},
-	{"матрица/activewayin.go", "services/iam/internal/testsupport/activewayin/activewayin.go"},
-	{"матрица/query_integration_test.go", "services/iam/internal/repo/kaname/pg/relverdict/query_integration_test.go"},
-	{"матрица/planrows_live_integration_test.go", "services/iam/internal/repo/kaname/pg/relverdict/planrows_live_integration_test.go"},
-	{"матрица/list_page_cost_integration_test.go", "services/iam/internal/repo/kaname/pg/relverdict/list_page_cost_integration_test.go"},
-	{"матрица/export_test.go", "services/iam/internal/repo/kaname/pg/relverdict/export_test.go"},
-	{"матрица/grantarm_assembly_test.go", "services/iam/internal/repo/kaname/pg/relverdict/grantarm_assembly_test.go"},
-	{"матрица/testmain_pgtest_test.go", "services/iam/internal/repo/kaname/pg/relverdict/testmain_pgtest_test.go"},
+	{"матрица/matrix_volume_integration_test.go", "internal/repo/kaname/pg/relverdict/matrix_volume_integration_test.go"},
+	{"матрица/matrix_volume_freshness_test.go", "internal/repo/kaname/pg/relverdict/matrix_volume_freshness_test.go"},
+	{"матрица/matrix_volume_report_test.go", "internal/repo/kaname/pg/relverdict/matrix_volume_report_test.go"},
+	{"матрица/r7_cost_bounded_seed_integration_test.go", "internal/repo/kaname/pg/relverdict/r7_cost_bounded_seed_integration_test.go"},
+	{"матрица/scalegrid_probe_integration_test.go", "internal/repo/kaname/pg/relverdict/scalegrid_probe_integration_test.go"},
+	{"матрица/activewayin.go", "internal/testsupport/activewayin/activewayin.go"},
+	{"матрица/query_integration_test.go", "internal/repo/kaname/pg/relverdict/query_integration_test.go"},
+	{"матрица/planrows_live_integration_test.go", "internal/repo/kaname/pg/relverdict/planrows_live_integration_test.go"},
+	{"матрица/list_page_cost_integration_test.go", "internal/repo/kaname/pg/relverdict/list_page_cost_integration_test.go"},
+	{"матрица/export_test.go", "internal/repo/kaname/pg/relverdict/export_test.go"},
+	{"матрица/grantarm_assembly_test.go", "internal/repo/kaname/pg/relverdict/grantarm_assembly_test.go"},
+	{"матрица/testmain_pgtest_test.go", "internal/repo/kaname/pg/relverdict/testmain_pgtest_test.go"},
 }
 
 func matrixFingerprint(root string) (scalegrid.Fingerprint, error) {
@@ -371,8 +374,8 @@ func matrixFixturePath(t *testing.T, root, rel string) string {
 func TestMatrixVolumeFingerprintIncludesItsFixtureClosure(t *testing.T) {
 	sourceRoot := matrixRepoRoot(t)
 	moduleCoord := treeposture.ModuleDirInPlatform()
-	verdictDir := moduleCoord + "/internal/repo/kaname/pg/relverdict"
-	gridDir := moduleCoord + "/internal/repo/kaname/pg/scalegrid"
+	const verdictDir = "internal/repo/kaname/pg/relverdict"
+	const gridDir = "internal/repo/kaname/pg/scalegrid"
 	read := func(t *testing.T, root, rel string) []byte {
 		t.Helper()
 		body, err := os.ReadFile(matrixFixturePath(t, root, rel))
@@ -383,7 +386,7 @@ func TestMatrixVolumeFingerprintIncludesItsFixtureClosure(t *testing.T) {
 	}
 	write := func(t *testing.T, root, rel string, body []byte) {
 		t.Helper()
-		path := matrixFixturePath(t, root, rel)
+		path := filepath.Join(root, filepath.FromSlash(treeposture.Under(treeposture.PrefixUnder(root), rel)))
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -396,9 +399,9 @@ func TestMatrixVolumeFingerprintIncludesItsFixtureClosure(t *testing.T) {
 	// файлы scalegrid (включая обязательную оснастку) и все реальные fixture-
 	// файлы. Ни обход всего репозитория, ни копия всей истории миграций не нужны.
 	bodies := map[string][]byte{
-		moduleCoord + "/go.mod":                               read(t, sourceRoot, moduleCoord+"/go.mod"),
-		verdictDir + "/query.go":                              []byte("package relverdict\nconst query = `SELECT id FROM kaname.access_bindings`\n"),
-		moduleCoord + "/internal/migrations/0001_initial.sql": []byte("CREATE TABLE kaname.access_bindings (id text PRIMARY KEY);\n"),
+		"go.mod":                               read(t, sourceRoot, "go.mod"),
+		verdictDir + "/query.go":               []byte("package relverdict\nconst query = `SELECT id FROM kaname.access_bindings`\n"),
+		"internal/migrations/0001_initial.sql": []byte("CREATE TABLE kaname.access_bindings (id text PRIMARY KEY);\n"),
 	}
 	entries, err := os.ReadDir(matrixFixturePath(t, sourceRoot, gridDir))
 	if err != nil {
@@ -483,9 +486,9 @@ func TestMatrixVolumeFingerprintIncludesItsFixtureClosure(t *testing.T) {
 				t.Fatalf("значащий control для %s отсутствует или устарел", file.identity)
 			}
 			// Оба написания читают ОДИН файл через настоящий ContentOf.
-			local := strings.TrimPrefix(file.path, moduleCoord+"/")
-			if a, b := scalegrid.ContentOf(root, file.path), scalegrid.ContentOf(root, local); a == "нечитаем" || a != b {
-				t.Fatalf("каноническая и модульная координаты разошлись: %s / %s", a, b)
+			legacy := treeposture.Under(moduleCoord, file.path)
+			if a, b := scalegrid.ContentOf(root, file.path), scalegrid.ContentOf(root, legacy); a == "нечитаем" || a != b {
+				t.Fatalf("модульная и историческая координаты разошлись: %s / %s", a, b)
 			}
 			write(t, root, file.path, append(append([]byte{}, original...), []byte("\n// matrix fingerprint comment-only control\n")...))
 			comment, err := matrixFingerprint(root)
@@ -573,8 +576,8 @@ func TestMatrixVolumeFreshnessGateCanFailAndCanStaySilent(t *testing.T) {
 	fp := scalegrid.Fingerprint{
 		Composition: "aaaaaaaaaaaaaaaa",
 		Content:     "bbbbbbbbbbbbbbbb",
-		Identities:  []string{"вердикт/one.go", "вердикт/two.go"},
-		Files:       []string{"a/one.go", "a/two.go"},
+		Identities:  []string{"вердикт/one.go", "вердикт/two.go", "сборка/go.mod"},
+		Files:       []string{"a/one.go", "a/two.go", "go.mod"},
 		Tables:      []string{"kaname.access_bindings"},
 	}
 	// contentOf ключуется ПУТЁМ (так его зовёт гейт), перечень шапки — ТОЖДЕСТВОМ.
@@ -582,6 +585,7 @@ func TestMatrixVolumeFreshnessGateCanFailAndCanStaySilent(t *testing.T) {
 		"a/one.go": "1111111111111111", "a/two.go": "2222222222222222",
 		// те же файлы после переезда каталога: содержимое ТО ЖЕ, путь другой
 		"z/one.go": "1111111111111111", "z/two.go": "2222222222222222",
+		"go.mod": "3333333333333333",
 	}
 	contentOf := func(rel string) string { return content[rel] }
 	now := time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)
@@ -589,6 +593,7 @@ func TestMatrixVolumeFreshnessGateCanFailAndCanStaySilent(t *testing.T) {
 	recorded := map[string]matrixRecordedFile{
 		"вердикт/one.go": {hash: "1111111111111111", path: "a/one.go"},
 		"вердикт/two.go": {hash: "2222222222222222", path: "a/two.go"},
+		"сборка/go.mod":  {hash: "3333333333333333", path: "go.mod"},
 	}
 
 	report := func(when, comp, cont string, files map[string]matrixRecordedFile) string {
@@ -609,7 +614,11 @@ func TestMatrixVolumeFreshnessGateCanFailAndCanStaySilent(t *testing.T) {
 	fresh := "2026-08-18 10:00:00 UTC"
 
 	t.Run("ЗАКОННЫЙ БЛИЗНЕЦ: свежий отчёт неподвижного предмета — МОЛЧАНИЕ", func(t *testing.T) {
-		got := judgeMatrixReport(report(fresh, fp.Composition, fp.Content, recorded), fp, contentOf, now)
+		text := report(fresh, fp.Composition, fp.Content, recorded)
+		if got := matrixRecordedHashes(text)["сборка/go.mod"]; got != recorded["сборка/go.mod"] {
+			t.Fatalf("строка корневого файла потеряна: %+v", got)
+		}
+		got := judgeMatrixReport(text, fp, contentOf, now)
 		if len(got) != 0 {
 			t.Fatalf("гейт покраснел на законном близнеце — он краснеет на всём и будет снят "+
 				"первым же срабатыванием:\n%s", strings.Join(got, "\n"))
@@ -654,8 +663,8 @@ func TestMatrixVolumeFreshnessGateCanFailAndCanStaySilent(t *testing.T) {
 		movedTree := scalegrid.Fingerprint{
 			Composition: fp.Composition, // состав по ТОЖДЕСТВАМ переезд не двигает
 			Content:     fp.Content,     // содержимое то же — путь в него не входит
-			Identities:  []string{"вердикт/one.go", "вердикт/two.go"},
-			Files:       []string{"z/one.go", "z/two.go"}, // каталог переименован
+			Identities:  fp.Identities,
+			Files:       []string{"z/one.go", "z/two.go", "go.mod"}, // каталог переименован
 			Tables:      fp.Tables,
 		}
 		got := judgeMatrixReport(report(fresh, fp.Composition, fp.Content, recorded),

@@ -87,6 +87,7 @@ func TestRolePreviewNamesTheVerbsOfTheAppliedType(t *testing.T) {
 		TypeVerbs: facts.RolePreviewLookup(),
 	}
 
+	r.SetPreviewSegments(nil, nil)
 	pb, err := roleObj{}.toPb(r)
 	if err != nil {
 		t.Fatalf("проекция роли отказала: %v", err)
@@ -124,6 +125,7 @@ func TestRolePreviewStillShowsEveryVerbForTheWildcardRole(t *testing.T) {
 		TypeVerbs: facts.RolePreviewLookup(),
 	}
 
+	r.SetPreviewSegments(nil, nil)
 	pb, err := roleObj{}.toPb(r)
 	if err != nil {
 		t.Fatalf("проекция роли отказала: %v", err)
@@ -169,5 +171,20 @@ func TestRoleProjectionRefusesWithoutTheCatalog(t *testing.T) {
 	if _, err := (roleObj{}).toPb(r); err == nil {
 		t.Fatal("проекция роли без каталожного факта обязана ОТКАЗАТЬ: показ по " +
 			"словарю сборки неотличим от честного превью (kacho#1994)")
+	}
+}
+
+// The catalog alone does not establish that the role still grants its segments.
+func TestRolePreviewRejectsUnreadSegments(t *testing.T) {
+	r := domain.Role{
+		TypeVerbs: appliedTypeFacts(t).RolePreviewLookup(),
+		Rules:     domain.Rules{{Module: "billing", Resources: []string{"invoice"}, Verbs: []string{"get"}}},
+	}
+	if _, err := (roleObj{}).toPb(r); err == nil {
+		t.Fatal("перевод принял роль без прочитанных сегментов")
+	}
+	r.SetPreviewSegments(nil, nil)
+	if _, err := (roleObj{}).toPb(r); err != nil {
+		t.Fatalf("перевод отверг прочитанный пустой результат: %v", err)
 	}
 }

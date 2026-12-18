@@ -26,7 +26,7 @@ def done():
 
 
 def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
-             retry_unapplied=False, retry_binding=False):
+             retry_unapplied=False, retry_binding=False, retry_unapplied_delays_ms=()):
     shared_retry = retry_unapplied and retry_binding
     operation = f"{capture or name.replace('-', '_')}OpId" if retry_unapplied else "opId"
     cleanup_retry = retry_unapplied and method == "DELETE"
@@ -67,7 +67,8 @@ def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
             retry_cap=1 if shared_retry else 2, retry_once_var=retry_var,
         )
     followup = [assert_op_success(op_var=operation, retry_unapplied_to=request.name,
-                                  retry_once_var=retry_var)] if retry_unapplied else done()
+                                  retry_once_var=retry_var,
+                                  retry_unapplied_delays_ms=retry_unapplied_delays_ms)] if retry_unapplied else done()
     steps = [request, *followup]
     if capture:
         # Фиксируем только после успешного завершения, из завершённой операции.
@@ -229,6 +230,56 @@ case(1, "delete cannot grant; wildcard twin can", [
     *remove("/iam/v1/roles", "escWildcard"), *remove("/iam/v1/roles", "escDelete"),
     *remove("/iam/v1/roles", "escGrantRole"), *remove("/iam/v1/serviceAccounts", "escSa")])
 
+def lawful_twin_update():
+    name = "lawful-twin-real-update"
+    operation = "escLawfulTwinOpId"
+    retired = js_str(f"_{operation}Unapplied")
+    target_scope = [
+        "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UpdateServiceAccountMetadata' &&",
+        "  typeof j.metadata.serviceAccountId === 'string' && j.metadata.serviceAccountId !== '' &&",
+        "  j.metadata.serviceAccountId === pm.environment.get('escMutationTarget') &&",
+        "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' &&",
+        "  j.metadata.accountId === pm.environment.get('accountAId');",
+    ]
+    completed = assert_op_success(auth=HUMAN, op_var=operation, retry_unapplied_to=name,
+                                  retry_unapplied_delays_ms=(1000, 2000))
+    completed.pre_script[:0] = [
+        f"if (!pm.environment.get({js_str(operation)})) {{",
+        f"  pm.environment.unset({retired});",
+        "  pm.environment.unset('_opOkCount');",
+        "  pm.environment.unset('_opOkStarted');",
+        "}",
+    ]
+    read, *checks = completed.test_script
+    assert read.startswith("const j = ")
+    completed.test_script = [
+        "const j = (() => {",
+        "  try {",
+        "    const j = pm.response.json();",
+        *("    " + line for line in target_scope),
+        "    return target ? j : undefined;",
+        "  } catch { return undefined; }",
+        "})();",
+        *checks,
+    ]
+    return [
+        Step(name=name, method="PATCH", path="/iam/v1/serviceAccounts/{{escMutationTarget}}", auth=HUMAN,
+             body={"updateMask": "description", "description": "esc-allowed-{{runId}}"},
+             pre_script=[f"pm.environment.unset({js_str(operation)});"],
+             test_script=[
+                 *assert_status(200), "if (pm.response.code !== 200) return;", *assert_operation_envelope(),
+                 "const j = pm.response.json();",
+                 *target_scope,
+                 f"const retired = JSON.parse(pm.environment.get({retired}) || '[]');",
+                 "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
+                 "  !retired.includes(j.id);",
+                 "pm.test('accepted update Operation names the target service account', () => pm.expect(accepted).to.eql(true));",
+                 f"if (accepted) pm.environment.set({js_str(operation)}, j.id);",
+             ]),
+        completed,
+    ]
+
+
 case(2, "delete-only and update/delete twin", [
     *empty(), *grant("escHold", "escRegistryDelete"),
     check("delete", True, "delete-binding-is-visible"),
@@ -257,8 +308,7 @@ case(2, "delete-only and update/delete twin", [
     *remove("/iam/v1/accessBindings", "escSaHold"),
     *grant("escSaTwinHold", "escSaBoth", account=True),
     check("update", True, "sa-twin-update-policy-visible", "iam", "iam_service_account", "escMutationTarget", "service_accounts"),
-    *mutation("lawful-twin-real-update", "/iam/v1/serviceAccounts/{{escMutationTarget}}",
-              {"updateMask": "description", "description": "esc-allowed-{{runId}}"}, HUMAN, method="PATCH"),
+    *lawful_twin_update(),
     Step(name="twin-update-is-observable", method="GET",
          path="/iam/v1/serviceAccounts/{{escMutationTarget}}", auth=OWNER,
          test_script=[*assert_status(200),
@@ -274,18 +324,60 @@ case(2, "delete-only and update/delete twin", [
     *remove("/iam/v1/accessBindings", "escSaHold", name="delete-restored-escSaHold"),
     *remove("/iam/v1/roles", "escSaBoth"), *remove("/iam/v1/roles", "escSaDelete")])
 
+def positive_role_update(name, body, auth):
+    request, completed = mutation(
+        name, "/iam/v1/roles/{{escRole}}", body, auth,
+        method="PATCH", retry_unapplied=True, retry_unapplied_delays_ms=(1000, 2000),
+    )
+    # FULL policy population changes can exhaust the writer's serializable
+    # attempts. Recheck the receipt before resubmitting this fixture's PATCH.
+    read, *checks = completed.test_script
+    assert read.startswith("const j = ")
+    completed.test_script = [
+        "const j = (() => {",
+        "  try {",
+        "    const j = pm.response.json();",
+        "    const roleId = pm.environment.get('escRole');",
+        "    return roleId && j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UpdateRoleMetadata'",
+        "      && j.metadata.roleId === roleId ? j : undefined;",
+        "  } catch { return undefined; }",
+        "})();",
+        *checks,
+    ]
+    return [request, completed]
+
+
 ur = {"updateMask": "rules", "rules": [{"module": "registry", "resources": ["registries"], "verbs": ["*"]}]}
 case(3, "role editing has no grant authority; refusal privacy", [
     *empty(), *grant("escHold", "escRole"),
+    # Operation.done records the grant before its per-object access is live.
+    # Require the exact R → H binding before either single-shot refusal.
+    poll_request_until_status(
+        name="esc-hold-materialized", method="GET", path="/iam/v1/accessBindings/{{escHold}}",
+        auth=OWNER, retry_predicate="pm.response.json().materializedAt == null",
+        test_script=[
+            *assert_status(200),
+            "const binding = pm.response.json();",
+            "pm.test('project grant R to H has an active materialized member', () => {",
+            "  pm.expect(binding.id).to.eql(pm.environment.get('escHold'));",
+            "  pm.expect(binding.status).to.eql('ACTIVE');",
+            "  pm.expect(binding.roleId).to.eql(pm.environment.get('escRole'));",
+            "  pm.expect(binding.scopeType).to.eql('iam.project');",
+            "  pm.expect(binding.scopeId).to.eql(pm.environment.get('gdRegistryProjectId'));",
+            "  pm.expect(binding.subjects.length).to.eql(1);",
+            "  pm.expect(binding.subjects[0].type).to.eql('SUBJECT_TYPE_USER');",
+            "  pm.expect(binding.subjects[0].id).to.eql(pm.environment.get('humanEscUserId'));",
+            "  pm.expect(typeof binding.materializedAt === 'string' && Number.isFinite(Date.parse(binding.materializedAt))).to.eql(true);",
+            "});",
+        ]),
     Step(name="door-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(saved="escT0")),
     *grant("escEditHold", "escRoleEdit", account=True),
-    *mutation("description-control", "/iam/v1/roles/{{escRole}}",
-              {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN,
-              method="PATCH", retry_unapplied=True),
+    *positive_role_update("description-control",
+                          {"updateMask": "description", "description": "ESC-E3 control"}, HUMAN),
     Step(name="rules-refusal", method="PATCH", path="/iam/v1/roles/{{escRole}}", body=ur,
          auth=HUMAN, test_script=denied(same="escT0")),
-    *mutation("admin-rules-twin", "/iam/v1/roles/{{escRole}}", ur, method="PATCH"),
+    *positive_role_update("admin-rules-twin", ur, OWNER),
     *remove("/iam/v1/accessBindings", "escEditHold"), *remove("/iam/v1/accessBindings", "escHold"),
     *remove("/iam/v1/roles", "escRole")])
 
