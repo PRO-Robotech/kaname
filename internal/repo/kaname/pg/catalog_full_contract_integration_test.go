@@ -35,7 +35,7 @@ func TestCatalogFullContractSurvivesIndependentRPCContext(t *testing.T) {
 
 	rollback := errors.New("reject after actual catalog write")
 	err = full.RunInWriteTx(ctx, func(ctx context.Context, w modulecatalog.CatalogWriter) error {
-		changed, err := w.UpsertModule(ctx, "fullrollbackprobe")
+		changed, err := w.UpsertModule(ctx, "fullrollbackprobe", false)
 		if err != nil {
 			return err
 		}

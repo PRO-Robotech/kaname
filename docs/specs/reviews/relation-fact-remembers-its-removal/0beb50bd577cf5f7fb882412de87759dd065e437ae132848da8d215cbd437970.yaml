@@ -1,0 +1,62 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/relation-fact-remembers-its-removal.md
+  sha256: 0beb50bd577cf5f7fb882412de87759dd065e437ae132848da8d215cbd437970
+  revision: 3
+  static_status: DRAFT
+  base_commit: 6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7
+  content_commit: 2e5f14179571103245be3fab6732a0bdec47a10c
+  branch: '1073'
+  lines: 458
+  predecessor_record: docs/specs/reviews/relation-fact-remembers-its-removal/f5b979630f087295e8b8038a0ac4dbe43936c9522a920cfe1d9b96a3600b9304.yaml
+  task: PRO-Robotech/kaname#636
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/relation-fact-remembers-its-removal.md
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+scope: Условия приёмки для PRO-Robotech/kaname#636. Реализация и допуск к слиянию проверяются отдельно.
+review:
+  summary: Сохраняется запрет на восстановление прав старым событием. Отдельно проверяются новая разрешённая
+    регистрация без версии, включая FULL, и откат к состоянию функций перед установкой миграции.
+authority:
+  authorized_actors:
+  - pointpu
+  policy_field: review_authority.acceptance-reviewer
+effective_approval:
+  issued: true
+  issued_at: '2026-12-18T15:36:30Z'
+event:
+  type: issue_comment
+  target: PRO-Robotech/kaname#636
+  status: performed
+  published: true
+  database_id: 7845191212
+  node_id: IC_kwDOUO26pM8AAAAB05weLA
+  url: https://github.com/PRO-Robotech/kaname/issues/636#issuecomment-7845191212
+  api_url: https://api.github.com/repos/PRO-Robotech/kaname/issues/comments/7845191212
+  actor: pointpu
+  role: acceptance-reviewer
+  author_association: MEMBER
+  created_at: '2026-12-18T15:36:30Z'
+  verdict: APPROVED
+  subject_sha256: 0beb50bd577cf5f7fb882412de87759dd065e437ae132848da8d215cbd437970
+  subject_revision: 2e5f14179571103245be3fab6732a0bdec47a10c
+  body: 'role: acceptance-reviewer
+
+    verdict: APPROVED
+
+    subject: docs/engineering/acceptance/relation-fact-remembers-its-removal.md
+
+    subject_revision: 2e5f14179571103245be3fab6732a0bdec47a10c
+
+    subject_sha256: 0beb50bd577cf5f7fb882412de87759dd065e437ae132848da8d215cbd437970
+
+
+    Одобряю редакцию 3 условий приёмки. Сохраняется запрет на восстановление прав старым событием. Отдельно
+    проверяются новая разрешённая регистрация без версии, включая FULL, и откат к состоянию функций перед установкой
+    миграции.
+
+
+    Решение касается только условий приёмки. Готовность к слиянию проверяется отдельно.'
+  body_sha256: 884c97841c428af219788c645cf8ca5b9f8f140bf6a9f8b7130cb4356b9a18b4

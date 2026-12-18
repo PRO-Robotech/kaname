@@ -11,8 +11,7 @@ package access_binding
 //             sync INVALID_ARGUMENT (per-object materialization cluster-wide for an
 //             ordinary role is an anti-pattern; unbounded ledger + churn).
 //   - A-05b : GLOBAL + names/labels on an ordinary role → OK (finite explicit set).
-//   - A-05c : GLOBAL + all on the system cluster-admin role (*.*.*) → OK (served by
-//             the D-9 cluster-relation short-circuit, not per-object).
+//   - A-05c : global administrator grants use the dedicated GrantAdmin method.
 //
 // The role is read SYNC in Execute (reused for the validation) so the rejection
 // happens before any Operation/tuple is created.
@@ -78,30 +77,21 @@ func TestCreate_A05b_GlobalNames_NonClusterAdmin_OK(t *testing.T) {
 	require.NotNil(t, op)
 }
 
-// TestCreate_A05c_GlobalAll_ClusterAdminRole_OK — GLOBAL + all on the system
-// cluster-admin role (*.*.*) is the single legal GLOBAL+all (A-05c / D-11a).
-// The cluster-admin role is identified by its PINNED deterministic id
-// (domain.ClusterAdminRoleID), NOT by the bare `*.*.*` wildcard shape — the
-// `owner` role shares that shape (see TestCreate_A05_GlobalAll_OwnerRole_Rejected).
-func TestCreate_A05c_GlobalAll_ClusterAdminRole_OK(t *testing.T) {
-	roleID := domain.ClusterAdminRoleID
-	repo := newABFakeRepo("usr_owner-----------", "acc_x", "", roleID, "admin", nil)
-	repo.setRoleRules(domain.Rules{
-		{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}, // *.*.* superuser
-	})
-	opsRepo := newFakeOpsRepo()
-	uc := NewCreateAccessBindingUseCase(repo, opsRepo, catalogfixture.Source()).WithRelationStore(newRecordingFGA(), nil)
-
-	op, err := uc.Execute(clusterAdminCtx("usr_root------------"), clusterScopeBinding(roleID, "usr_target"))
-	require.NoError(t, err, "GLOBAL+all on the cluster-admin role is legal (A-05c)")
-	require.NotNil(t, op)
+func TestCreate_A05c_GlobalAll_ClusterAdminRole_Rejected(t *testing.T) {
+	for _, roleID := range []string{domain.ClusterAdminRoleID, domain.SystemAdminRoleID} {
+		t.Run(roleID, func(t *testing.T) {
+			repo := newABFakeRepo("usr_owner-----------", "acc_x", "", roleID, "admin", nil)
+			repo.setRoleRules(domain.Rules{{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}})
+			uc := NewCreateAccessBindingUseCase(repo, newFakeOpsRepo(), catalogfixture.Source()).WithRelationStore(newRecordingFGA(), nil)
+			op, err := uc.Execute(clusterAdminCtx("usr_root------------"), clusterScopeBinding(roleID, "usr_target"))
+			require.Nil(t, op)
+			require.Equal(t, codes.InvalidArgument, status.Code(err))
+			require.Equal(t, "Cannot grant a cluster administrator role through an access binding at GLOBAL scope", status.Convert(err).Message())
+		})
+	}
 }
 
-// TestCreate_A05_GlobalAll_OwnerRole_Rejected — #8 regression: the `owner` system
-// role carries the SAME `*.*.*` wildcard shape as the cluster-admin role, so a
-// shape-only IsClusterAdminRole() misclassified it as the cluster-admin GLOBAL+all
-// exception and let an owner@GLOBAL binding slip past the A-05 reject. owner is NOT
-// the cluster-admin role — a GLOBAL+all binding for it must be rejected (A-05).
+// Owner has the same wildcard shape and remains subject to the ordinary rule.
 func TestCreate_A05_GlobalAll_OwnerRole_Rejected(t *testing.T) {
 	roleID := domain.OwnerRoleID
 	repo := newABFakeRepo("usr_owner-----------", "acc_x", "", roleID, "owner", nil)

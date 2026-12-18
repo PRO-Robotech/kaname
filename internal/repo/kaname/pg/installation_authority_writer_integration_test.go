@@ -46,7 +46,7 @@ func TestInstallationCatalogModuleSeedRolePreparedStrict(t *testing.T) {
 							if err := w.LockCatalog(ctx); err != nil {
 								return err
 							}
-							changed, err := w.UpsertModule(ctx, "installation_probe")
+							changed, err := w.UpsertModule(ctx, "installation_probe", false)
 							if err != nil {
 								return err
 							}
@@ -132,7 +132,7 @@ func TestInstallationCatalogEntryPrecedesBodyAndCancellationReleasesLease(t *tes
 	require.NoError(t, kanamepg.NewCatalogWriteRepo(r.runtime).RunInWriteTx(r.ctx, func(ctx context.Context, w modulecatalog.CatalogWriter) error { return w.LockCatalog(ctx) }))
 	ctx, cancel = context.WithCancel(r.ctx)
 	err = kanamepg.NewCatalogWriteRepo(r.runtime).RunInWriteTx(ctx, func(ctx context.Context, w modulecatalog.CatalogWriter) error {
-		_, err := w.UpsertModule(ctx, "installation_cancel")
+		_, err := w.UpsertModule(ctx, "installation_cancel", false)
 		if err != nil {
 			return err
 		}
@@ -241,7 +241,7 @@ func TestInstallationCatalogProtocolDenialDoesNotFallback(t *testing.T) {
 	called := false
 	err = kanamepg.NewCatalogWriteRepo(r.runtime).RunInWriteTx(r.ctx, func(ctx context.Context, w modulecatalog.CatalogWriter) error {
 		called = true
-		_, e := w.UpsertModule(ctx, "installation_denied")
+		_, e := w.UpsertModule(ctx, "installation_denied", false)
 		return e
 	})
 	require.Error(t, err)
@@ -253,7 +253,7 @@ func TestInstallationCatalogProtocolDenialDoesNotFallback(t *testing.T) {
 	_, err = r.admin.Exec(r.ctx, `GRANT EXECUTE ON FUNCTION kaname.authority_installation_enter_v2(text) TO `+quoted)
 	require.NoError(t, err)
 	require.NoError(t, kanamepg.NewCatalogWriteRepo(r.runtime).RunInWriteTx(r.ctx, func(ctx context.Context, w modulecatalog.CatalogWriter) error {
-		_, e := w.UpsertModule(ctx, "installation_denied")
+		_, e := w.UpsertModule(ctx, "installation_denied", false)
 		return e
 	}))
 	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT count(*) FROM kaname.catalog_module WHERE module='installation_denied'`).Scan(&count))

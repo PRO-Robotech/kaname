@@ -28,6 +28,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -353,29 +354,30 @@ func TestSystemClass_SC27_ServiceAccountWithAuthorityGrantsToAClass(t *testing.T
 	assert.Equal(t, w.svaA, actor, "SC-27: исполнитель в записи аудита — sva-A")
 }
 
-// SC-28 — выдача классу на кластере глаголом создания недостижима (решение
-// диспетчера Д4, приёмка ред. 5/6): класс на кластере получает тот же отказ
-// ствола, что человек; своего правила у класса нет.
+// SC-28 — выдача классу на кластере ролью с правилом-якорем отвергается
+// правилами ствола (решение диспетчера Д4, приёмка ред. 5/6, заголовок SC-28
+// ред. 17): класс на кластере получает тот же отказ ствола, что человек; своего
+// правила у класса нет.
+//
+// Здесь стояло «выдача классу на кластере глаголом создания недостижима». Это
+// неверно: системная роль модуля с именами или метками правило кластера
+// проходит, и выдача классу `authenticated` на всю область кластера такой ролью
+// принимается (близнец SC-81, `TestClassGrantsOnContainers_SC81_Twin_…`).
+// Проба утверждает только ветвь роли с правилом-якорем; исходы её строк не
+// менялись.
 //
 // Строки сценария: отказ в праве у владельца аккаунта (`usr-A`); близнец —
 // тот же запрос от кластерного администратора упирается в правило ствола
 // дословно; близнец правила — субъект-человек получает тот же отказ;
-// контроль живости пути — выдача человеку роли кластерного администратора на
-// кластере доходит до `done`. Положительного близнеца для класса нет — это
-// утверждение сценария.
-func TestSystemClass_SC28_ClusterGrantToAClassIsUnreachableByCreate(t *testing.T) {
-	w := newSCWorld(t)
+// контроль живости пути — выдача человеку роли с явными именами на
+// кластере доходит до `done`.
+func TestSystemClass_SC28_ClusterGrantToAClassByAnAnchorRoleIsRefusedByTheTrunkRule(t *testing.T) {
+	w := newS7World(t, "SC-28", false, true)
 	var live bool
-	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT live FROM kaname.roles WHERE id = $1`, scClusterViewRole).Scan(&live),
-		"SC-28 предпосылка: системная роль чтения сетей")
+	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT live FROM kaname.roles WHERE id = $1`, scClusterViewRole).Scan(&live))
 	require.True(t, live, "SC-28 предпосылка: роль жива")
-	admin := mustSeedUser(t, w.ctx, w.pool, "scadm")
-	verifyAddresses(t, w.ctx, w.pool)
-	_, err := w.pool.Exec(w.ctx, `SELECT kaname.restore_cluster_admin('user', $1)`, string(admin))
-	require.NoError(t, err, "SC-28 посев: кластерный администратор объявленным путём")
-	// usr-K выдаёт свежей сессией уровня «2», как usr-A в П1 (Р5): без неё
-	// близнец упирался бы в окно свежести выдачи классу, а не в правило ствола.
-	seedLiveHumanSession(t, w, admin)
+	admin := w.usrK
+	var err error
 
 	clusterReq := func(subject *iamv1.Subject, role string) *iamv1.CreateAccessBindingRequest {
 		return &iamv1.CreateAccessBindingRequest{
@@ -400,10 +402,9 @@ func TestSystemClass_SC28_ClusterGrantToAClassIsUnreachableByCreate(t *testing.T
 	}
 	const trunkRule = "GLOBAL scope requires names or labels selector for non-cluster-admin roles"
 
-	// Контроль живости пути (не близнец): человеку — роль кластерного
-	// администратора на кластере от usr-K.
-	w.createDone(asUser(w.ctx, admin), clusterReq(userSubject(w.usrB), domain.ClusterAdminRoleID),
-		"SC-28 контроль: выдача человеку роли кластерного администратора на кластере")
+	// Контроль на том же кластере с системной ролью, ограниченной именами (CA-03).
+	w.createDone(asUser(w.ctx, admin), clusterReq(userSubject(w.usrB), publicreadfixture.NamedRoleIID),
+		"SC-28 контроль: выдача человеку на кластере с явным селектором")
 
 	opsBefore := countOps()
 

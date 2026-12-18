@@ -232,7 +232,7 @@ func (r *Reconciler) ReconcileBindingForward(ctx context.Context, bindingID doma
 		// Желаемое множество участников привязки — ОБЩЕЕ с ПОЛНЫМ пересчётом
 		// (desiredMembers → desiredRuleMembers → desiredMemberForObject), поэтому прямой и
 		// полный пути выводят ПОБАЙТНО ОДИНАКОВЫЕ кортежи (эквивалентность, идемпотентное перекрытие).
-		desired, err := r.desiredMembers(ctx, s, bs)
+		desired, err := r.desiredMembers(ctx, s, bs, r.cat.Facts())
 		if err != nil {
 			return err
 		}

@@ -33,19 +33,13 @@ const (
 	// ClusterAdminRoleID — deterministic id of the system cluster-admin role
 	// (`admin`, name 'admin'), seeded by migration 0001 as
 	// `'rol' || substr(md5('admin'),1,17)` and re-seeded with its `*.*.*` rules by
-	// migration 0031. This is the canonical "GLOBAL super-admin" role.
-	//
-	// IMPORTANT: the `owner` role (OwnerRoleID) carries the SAME `*.*.*`
-	// wildcard SHAPE as cluster-admin, so the GLOBAL+all exception MUST be
-	// keyed on this PINNED id (+ is_system), not on the shape alone — otherwise
-	// owner would be misclassified as cluster-admin and slip past the reject.
+	// migration 0031. A cluster-wide grant requires GrantAdmin (kaname#1073).
 	ClusterAdminRoleID = "rol21232f297a57a5a74"
 
 	// SystemAdminRoleID — id второй суперпользовательской системной роли
 	// (`system.admin`; свод посеял её под именем `kacho-system.admin`, перевод
-	// имени — миграция 20260913143007, kacho#2554). Тоже законный суперпользователь
-	// кластера: исключение «кластер + все объекты» узнаёт его по этому
-	// закреплённому id (`IsClusterAdminRole`).
+	// имени — миграция 20260913143007, kacho#2554). На кластере эту роль
+	// нельзя выдать через AccessBindingService.Create (kaname#1073).
 	//
 	// Значение — каноническая форма `rol` + 17 знаков алфавита фундамента,
 	// полученная однократно генератором и замороженная. Свод посеял роль

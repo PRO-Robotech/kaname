@@ -211,9 +211,8 @@ func TestSystemRoleIDs_SRCI07b_CreatePublishesSubjectChange(t *testing.T) {
 	}), "SRCI-07б: ожидается событие выдачи о %s, получено %v", w.u3, after.GetChanges())
 }
 
-// SRCI-08 — исключение суперпользователя следует за новым id; близнец SRCI-08б —
-// новый id наблюдателя суперпользователем не признаётся.
-func TestSystemRoleIDs_SRCI08_SuperuserExceptionFollowsTheNewID(t *testing.T) {
+// CA-01, CA-02 и SRCI-08б. Меняем только область одной и той же заявки.
+func TestSystemRoleIDs_SRCI08_GlobalRefusalAndAccountGrant(t *testing.T) {
 	w := newSRCIWorld(t)
 	const trunkRule = "GLOBAL scope requires names or labels selector for non-cluster-admin roles"
 
@@ -223,6 +222,54 @@ func TestSystemRoleIDs_SRCI08_SuperuserExceptionFollowsTheNewID(t *testing.T) {
 	assert.Equal(t, before, w.opsCount(), "SRCI-08б: отказ отчеканил Operation")
 
 	w.subj.requireSubject(t, "SRCI-08")
-	id := w.createDone(asUser(w.ctx, w.k), w.clusterAllInScope(domain.SystemAdminRoleID), "SRCI-08: выдача system.admin")
-	assert.Equal(t, domain.SystemAdminRoleID, w.getBinding(id).GetRoleId(), "SRCI-08: roleId выдачи — новый id")
+
+	owner := mustSeedUser(t, w.ctx, w.pool, "caowner")
+	acc := seedAccountByOwner(t, w.ctx, w.pool, "ca-account", owner)
+	prj := seedProjectInAccount(t, w.ctx, w.pool, acc, "ca-project")
+	seedMirrorObject(t, w.ctx, w.pool, scTargetType, scObj1, string(prj), string(acc))
+	gdSeedMembership(t, w.ctx, w.pool, w.u3, acc, string(domain.MembershipStateActive))
+	verifyAddresses(t, w.ctx, w.pool)
+	req := w.clusterAllInScope(domain.SystemAdminRoleID)
+	actor := asUser(w.ctx, w.k)
+	_, err = w.ab.Create(asUser(w.ctx, owner), req)
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	require.NotContains(t, status.Convert(err).Message(), "GLOBAL")
+	require.Equal(t, before, w.opsCount())
+
+	w.requireAdminRefusal(req)
+	req.ScopeType, req.ScopeId = "iam.account", string(acc)
+	id := w.createDone(actor, req, "CA-02")
+	granted := w.getBinding(id)
+	require.Equal(t, domain.SystemAdminRoleID, granted.GetRoleId())
+	require.Equal(t, req.ScopeType, granted.GetScopeType())
+	require.Equal(t, req.ScopeId, granted.GetScopeId())
+	require.Len(t, granted.GetSubjects(), 1)
+	require.Equal(t, string(w.u3), granted.GetSubjects()[0].GetId())
+	w.pollCheck("user:"+string(w.u3), "update", scObj1, true, "CA-02")
+	w.requireNoClusterRight(string(w.u3))
+}
+
+func (w *srciWorld) requireNoClusterRight(user string) {
+	w.t.Helper()
+	allowed, err := w.door.Check(w.ctx, "user:"+user, "system_admin", "cluster:"+domain.ClusterSingletonID)
+	require.NoError(w.t, err)
+	require.False(w.t, allowed, "CA-01/02: subject acquired cluster administration")
+}
+
+func (w *srciWorld) requireAdminRefusal(req *iamv1.CreateAccessBindingRequest) {
+	w.t.Helper()
+	count := func() int {
+		var n int
+		require.NoError(w.t, w.pool.QueryRow(w.ctx, "SELECT count(*) FROM kaname.access_bindings").Scan(&n))
+		return n
+	}
+	user := req.GetSubjects()[0].GetId()
+	w.requireNoClusterRight(user)
+	ops, bindings := w.opsCount(), count()
+	op, err := w.ab.Create(asUser(w.ctx, w.k), req)
+	requireSyncRefusal(w.t, err, codes.InvalidArgument, "Cannot grant a cluster administrator role through an access binding at GLOBAL scope", "CA-01")
+	require.Nil(w.t, op)
+	require.Equal(w.t, ops, w.opsCount())
+	require.Equal(w.t, bindings, count())
+	w.requireNoClusterRight(user)
 }

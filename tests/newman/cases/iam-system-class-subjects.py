@@ -649,7 +649,7 @@ _case("SC27-SERVICE-ACCOUNT-GRANTS-TO-CLASS", "SC-27: учётка с admin на
 _K_CLUSTER = dict(target=_ALL, scope_type="iam.cluster", scope_id="cluster_root")
 
 _case("SC28-CLUSTER-CLASS-GRANT-UNREACHABLE",
-      "SC-28: выдача классу на кластере глаголом создания недостижима — отказ в праве, отказ правила ствола, близнец с человеком, контроль живости пути",
+      "SC-28: выдача классу на кластере ролью без ограничения по объектам отклоняется — отказ в праве, отказ правила ствола, близнец с человеком, контроль живости пути",
       ["AUTHZ", "NEG", "STATE"], [
           # Тело К от распорядителя аккаунта A: право судится раньше ворот роли.
           Step(name="sc28-owner-refused", method="POST", path="/iam/v1/accessBindings", auth="jwtAccountAdminA",
@@ -665,9 +665,13 @@ _case("SC28-CLUSTER-CLASS-GRANT-UNREACHABLE",
           # текстом; класс не получает ни особого отказа, ни особого допуска.
           create_refused("sc28-user-same-rule", _body([_user("userNOBId")], **_K_CLUSTER),
                          400, 3, GLOBAL_RULE_TEXT, auth="jwtBootstrap"),
-          # Контроль живости пути (не близнец): роль кластерного администратора человеку
-          # на кластере с allInScope принимается — отказы выше по роли, а не по пути.
-          *create_ok("sc28-path-alive", _body([_user("userNOBId")], role=ROLE_CLUSTER_ADMIN, **_K_CLUSTER),
+          # Системная роль с именами в тестовом каталоге проверяется на кластере в Go SC-28.
+          # В поставляемом каталоге проверяем второй закреплённый ID и его ограниченную выдачу.
+          create_refused("sc28-admin-global-refused", _body([_user("userNOBId")], role=ROLE_CLUSTER_ADMIN, **_K_CLUSTER),
+                         400, 3, "Cannot grant a cluster administrator role through an access binding at GLOBAL scope",
+                         auth="jwtBootstrap"),
+          *create_ok("sc28-path-alive", _body([_user("userNOBId")], role=ROLE_CLUSTER_ADMIN, target=_ALL,
+                                               scope_type="iam.account", scope_id="{{accountAId}}"),
                      "sc28CtlId", auth="jwtBootstrap"),
           *revoke("sc28CtlId", auth="jwtBootstrap"),
       ])

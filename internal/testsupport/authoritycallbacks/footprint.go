@@ -108,7 +108,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"authority_resource_registration_command_values_v2", "210edfbfd20748e3c006b5b6b800626cd230dc169bbf873bd73ac9d1089b5135", "v", "search_path=pg_catalog,pg_temp", true},
 		{"resource_registration_command_apply", "9d82c377dc275738517e703241d8245234c6aaa896a1e2c2d7f1c8f66c8344ed", "v", "search_path=pg_catalog,kaname", false},
 		{"resource_registration_locks_writers", "296db8b4f26f47e0189ce71b01295d5e2ff8e5a8f40b8cdf9807fac347a787c0", "v", "search_path=pg_catalog,pg_temp", true},
-		{"relation_fact_fold_row", "d22d72ceba1dabe7edc7ff3c197c42ed92beacd87aed68add50aa99150a1d067", "v", "", false},
+		{"relation_fact_fold_row", "92b98a02a2fbbf1d9d51548ba6f4feca38d4f35d70af85025f8c2e16e5822004", "v", "", false},
 		{"authority_resource_fold_body_v2", "09f123a5e078b9056093c369c50507d0c7886f48151c450a36f5e0ec1f83ca5a", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_resource_unregistration_operation_acl_v2", "075c20b7bb9f2d06dec73df64186da0b9d4bcc500b99fcbc28ef9b4f21ce7fea", "i", "search_path=pg_catalog,pg_temp", true},
 	} {

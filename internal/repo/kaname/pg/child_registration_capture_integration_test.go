@@ -20,7 +20,7 @@ func TestChildRegistrationCaptureBoundsCurrentIncarnation(t *testing.T) {
 	r, _ := writerProtocolRigBeforePreparation(t)
 	rule := &catalog.ChildRegistrationRule{Verb: "registerchild", ParentSegments: 1, MaxChildren: 2, MaxCreates: 2, WindowSeconds: 60}
 	require.NoError(t, kanamepg.NewCatalogWriteRepo(r.admin).RunInWriteTx(r.ctx, func(ctx context.Context, w modulecatalog.CatalogWriter) error {
-		if _, err := w.UpsertModule(ctx, "probe"); err != nil {
+		if _, err := w.UpsertModule(ctx, "probe", false); err != nil {
 			return err
 		}
 		if _, err := w.UpsertResource(ctx, catalog.ResourceRow{Module: "probe", Resource: "boxes", ObjectType: "odd_box"}); err != nil {

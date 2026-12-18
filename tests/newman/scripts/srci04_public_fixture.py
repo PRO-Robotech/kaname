@@ -16,7 +16,7 @@ import gen
 
 
 REFUSAL_CASE = "IAM-ROL-GET-SRCI04-OLD-ID-REFUSED"
-POSITIVE_CASE = "IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID"
+CONTROLS_CASE = "IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID"
 OPERATOR_AUTH = "jwtRIDOperator"
 SELECTIONS = ("refusal", "followup")
 
@@ -50,7 +50,7 @@ _NO_FIELD_VIOLATIONS = (
 def _operator_cases():
     run = gen._RUN
     cases = run.load(run.cases_dir / "iam-role.py").CASES
-    ids = (REFUSAL_CASE, POSITIVE_CASE)
+    ids = (REFUSAL_CASE, CONTROLS_CASE)
     selected = [(index, case) for index, case in enumerate(cases) if case.id in ids]
     if tuple(case.id for _, case in selected) != ids or selected[1][0] != selected[0][0] + 1:
         raise ValueError("expected adjacent SRCI-04 and SRCI-08 role cases in source order")
@@ -74,48 +74,27 @@ def _operator_cases():
     return operator_cases
 
 
-def _followup_operation_polls(positive):
-    """Check that each pending response belongs to the polled public Operation."""
-    op_vars = ("srci08OpId", "srci08DelOpId")
-    pending = f"if (!j.done && pc < {gen.POLL_CAP}) {{"
-    steps = []
-    checked = []
-    for step in positive.steps:
-        if step.name != "assert-op-success":
-            steps.append(step)
-            continue
-        op_var = step.op_var
-        expected_path = "/operations/{{" + str(op_var) + "}}"
-        if (op_var not in op_vars or step.method != "GET" or step.path != expected_path
-                or step.test_script.count(pending) != 1):
-            raise ValueError(f"SRCI-08 poll changed: re-audit {op_var}")
-        script = list(step.test_script)
-        start = script.index(pending) + 1
-        script[start:start] = [
-            f"  const expectedId = pm.environment.get({gen.js_str(op_var)});",
-            "  const sameOperation = typeof expectedId === 'string' && expectedId.length > 0 && j.id === expectedId;",
-            "  pm.test('pending Operation is HTTP 200 and has the captured id', () => {",
-            "    pm.expect(pm.response.code).to.eql(200);",
-            "    pm.expect(sameOperation, 'response identifies the captured Operation').to.eql(true);",
-            "  });",
-            "  if (pm.response.code !== 200 || !sameOperation) return;",
-        ]
-        steps.append(replace(step, test_script=script))
-        checked.append(op_var)
-    if tuple(checked) != op_vars:
-        raise ValueError("SRCI-08 should contain both public operation polls")
-    return replace(positive, steps=steps)
+def _global_controls(case):
+    """The restored FULL fixture supplies a recipient and no tenant account."""
+    steps = case.steps[:3]
+    if [step.name for step in steps] != ["srci08-list", "srci08b-viewer-refused", "srci08-admin-refused"]:
+        raise ValueError("SRCI-08 global control names or order changed")
+    for step, role in zip(steps[1:], ("{{srciViewerRoleId}}", "{{srciAdminRoleId}}")):
+        if (step.method != "POST" or step.path != "/iam/v1/accessBindings"
+                or step.body != dict(_REFUSAL_BODY, roleId=role)):
+            raise ValueError("SRCI-08 must change only the role ID of the global request")
+    return replace(case, steps=steps)
 
 
 def build_collection(selection):
     """Render either the single request measured by the host or its controls."""
     if selection not in SELECTIONS:
         raise ValueError(f"unknown SRCI-04 selection {selection!r}")
-    refusal, positive = _operator_cases()
+    refusal, controls = _operator_cases()
     if selection == "refusal":
         cases = [replace(refusal, steps=[refusal.steps[2]])]
     else:
-        cases = [replace(refusal, steps=refusal.steps[:2]), _followup_operation_polls(positive)]
+        cases = [replace(refusal, steps=refusal.steps[:2]), _global_controls(controls)]
     return gen._RUN.collection(f"iam-role-srci04-{selection}", cases)
 
 

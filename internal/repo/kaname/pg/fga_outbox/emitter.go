@@ -206,6 +206,10 @@ func EmitPublicationTx(ctx context.Context, tx pgx.Tx, published bool, object st
 	return nil
 }
 
+// Только регистрация, прошедшая допуск без версии, помечает запись.
+// Публикация и запоздалое событие с одной лишь меткой времени права
+// восстановить снятый кортеж не дают. Конечная версия снятия сохраняется.
+//
 // EmitOwnerOrderedTx кладёт строки журнала отношений, которые записал посредник
 // регистрации объектов (иерархия объекта: указатель области, родитель, владелец),
 // упорядоченные ВЕРСИЕЙ РЕГИСТРАЦИИ владельца — по строке на кортеж, с полем
@@ -272,7 +276,9 @@ func EmitOwnerOrderedTx(ctx context.Context, tx pgx.Tx, eventType string, tuples
 	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO kaname.fga_outbox (event_type, payload, created_at)
-		 SELECT $1, jsonb_build_object('user', u, 'relation', r, 'object', o, 'source_version', $5::timestamptz), now()
+		 SELECT $1, jsonb_build_object('user', u, 'relation', r, 'object', o, 'source_version', $5::timestamptz)
+		        || CASE WHEN $1 = 'fga.tuple.write' AND $5::timestamptz = '-infinity'::timestamptz
+		                THEN '{"versionless_registration": true}'::jsonb ELSE '{}'::jsonb END, now()
 		   FROM unnest($2::text[], $3::text[], $4::text[]) AS t(u, r, o)
 		  ORDER BY o, u, r`,
 		eventType, users, relations, objects, ownerVersion,

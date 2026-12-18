@@ -250,6 +250,11 @@ func (w recordingWriter) UpsertCutoff(ctx context.Context, u domain.UserTokenRev
 	return w.inner.UpsertCutoff(ctx, u, revokedBy)
 }
 
+func (w recordingWriter) RewritePasswordVerifier(ctx context.Context, user domain.UserID, expected, next domain.LoginVerifier) (bool, error) {
+	defer w.rec("RewritePasswordVerifier")()
+	return w.inner.RewritePasswordVerifier(ctx, user, expected, next)
+}
+
 func (w recordingWriter) ReplaceLoginVerifier(ctx context.Context, m domain.LoginMethod) (bool, error) {
 	defer w.rec("ReplaceLoginVerifier")()
 	return w.inner.ReplaceLoginVerifier(ctx, m)

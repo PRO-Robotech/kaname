@@ -324,7 +324,8 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 	// any Operation is minted (Operation.error reserved for truly-async FGA
 	// tuple-emission) and AFTER the authority gate above (they read the role + the
 	// scope project).
-	if err := u.validateStructuralGates(ctx, b); err != nil {
+	role, err := u.validateStructuralGates(ctx, b)
+	if err != nil {
 		return nil, err
 	}
 	// Ворота системного класса (Р4, Р5): после права выдавать и структурных
@@ -334,16 +335,9 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 		return nil, err
 	}
 
-	// GLOBAL (=cluster scope) + selector all is legal ONLY for the system
-	// cluster-admin role (`*.*.*`, served by the cluster-relation short-circuit).
-	// For an ordinary role a
-	// GLOBAL + ARM_ANCHOR grant would demand per-object materialization cluster-wide
-	// (unbounded ledger + churn on every Create) — rejected SYNC with
-	// INVALID_ARGUMENT before any Operation/tuple is created. GLOBAL + names/labels
-	// is legal (finite explicit set). The role is read sync here for this
-	// gate (re-read in the worker for the FGA mapping — the sync read keeps the
-	// rejection observable on the request path, not buried in Operation.error).
-	if err := u.validateGlobalAllSelector(ctx, b); err != nil {
+	// Reuse the authorized role read. A second lookup could fail or observe a
+	// different role and must never turn a synchronous refusal into an Operation.
+	if err := validateGlobalAllSelector(b, role); err != nil {
 		return nil, err
 	}
 

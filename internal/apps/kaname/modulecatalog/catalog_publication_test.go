@@ -128,11 +128,12 @@ func TestCatalogPublicationExtendsArchivedManifestWithoutAppliedEdition(t *testi
 
 type publicationWriter struct {
 	recordingWriter
-	live          catalog.Rows
-	head          modulecatalog.PublishedModel
-	part          *modulecatalog.LatestPart
-	partsWritten  int
-	reprojections int
+	live           catalog.Rows
+	head           modulecatalog.PublishedModel
+	part           *modulecatalog.LatestPart
+	partsWritten   int
+	reprojections  int
+	containersOnly bool
 }
 
 func (w *publicationWriter) RunInCatalogPublicationTx(ctx context.Context, fn func(context.Context, modulecatalog.CatalogPublicationWriter) error) error {
@@ -147,10 +148,11 @@ func (w *publicationWriter) ReadModule(context.Context, string) (catalog.Rows, e
 	return w.live, nil
 }
 
-func (w *publicationWriter) UpsertModule(_ context.Context, module string) (bool, error) {
-	if len(w.live.Modules) != 0 {
+func (w *publicationWriter) UpsertModule(_ context.Context, module string, containersOnly bool) (bool, error) {
+	if len(w.live.Modules) != 0 && w.containersOnly == containersOnly {
 		return false, nil
 	}
+	w.containersOnly = containersOnly
 	w.live.Modules = []string{module}
 	return true, nil
 }
@@ -203,4 +205,41 @@ func (w *publicationWriter) AppendPublishedModel(_ context.Context, model module
 	model.Revision = w.head.Revision + 1
 	w.head = model
 	return w.head, nil
+}
+
+// A module may change admission policy without changing the model or the
+// projection of existing grants. The part revision still needs to be delivered.
+func TestCatalogPublicationClassGrantPolicyAndReplay(t *testing.T) {
+	const module = "erp"
+	const maxBytes = 65536
+	ctx := verbCtx()
+	empty, err := catalog.CanonicalJSON(catalog.Halves{})
+	require.NoError(t, err)
+	w := &publicationWriter{head: modulecatalog.PublishedModel{
+		Revision: 1, CatalogID: fmt.Sprintf("%x", sha256.Sum256(empty)),
+	}}
+	var initial modulecatalog.PublishedModel
+	for i, policy := range []bool{false, true, false} {
+		revision := fmt.Sprintf("revision: %d", i+1)
+		if policy {
+			revision += "\nclassGrantsOnlyOnContainers: true"
+		}
+		doc := []byte(strings.Replace(catalogPublicationDeclaration, "revision: 1", revision, 1))
+		plan, err := modulecatalog.PlanCatalogPublication(ctx, w, module, doc, maxBytes)
+		require.NoError(t, err)
+		model, err := modulecatalog.ApplyCatalogPublication(ctx, w, module, doc, maxBytes, plan.StateToken)
+		require.NoError(t, err)
+		if i == 0 {
+			initial = model
+		}
+		require.Equal(t, initial.CatalogID, model.CatalogID)
+		require.Equal(t, initial.Digest, model.Digest)
+		require.Equal(t, policy, w.containersOnly)
+		require.Equal(t, i+1, w.partsWritten)
+		repeated, err := modulecatalog.ApplyCatalogPublication(ctx, w, module, doc, maxBytes, plan.StateToken)
+		require.NoError(t, err)
+		require.Equal(t, model, repeated)
+		require.Equal(t, i+1, w.partsWritten)
+		require.Equal(t, policy, w.containersOnly)
+	}
 }

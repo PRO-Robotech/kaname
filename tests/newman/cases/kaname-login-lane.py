@@ -249,7 +249,7 @@ def _refusal(status, code, text, label):
 # ───────────────────────────────────────────────────────────────────────────
 CASES.append(Case(
     id="IAM-LOGINLANE-OK-CSRF-ISSUED",
-    title="Признак формы выдаётся держателю контекста; повторный запрос контекст не меняет",
+    title="Признак формы выдаётся держателю контекста; повторный запрос контекст не меняет (Ф3-35)",
     classes=["SEC"],
     priority="P0",
     steps=[
@@ -302,7 +302,7 @@ CASES.append(Case(
 # ───────────────────────────────────────────────────────────────────────────
 CASES.append(Case(
     id="IAM-LOGINLANE-OK-LOGIN-LOGOUT-REPRESENT",
-    title="Вход выдаёт носитель; выход завершает сессию у службы; сохранённый носитель после выхода отвергается",
+    title="Вход выдаёт носитель; выход завершает сессию у службы; сохранённый носитель после выхода отвергается (Ф3-15)",
     classes=["CRUD", "SEC"],
     priority="P0",
     steps=[
@@ -411,7 +411,7 @@ CASES.append(Case(
 # ───────────────────────────────────────────────────────────────────────────
 CASES.append(Case(
     id="IAM-LOGINLANE-NEG-CSRF-MISSING",
-    title="Форма входа без признака: 400 с именем поля, глагол не исполняется",
+    title="Форма входа без признака: 400 с именем поля, глагол не исполняется (Ф3-36 а)",
     classes=["NEG", "VAL"],
     priority="P1",
     steps=[
@@ -691,7 +691,7 @@ CASES.append(Case(
 # ───────────────────────────────────────────────────────────────────────────
 CASES.append(Case(
     id="IAM-LOGINLANE-NEG-FORM-FIELDS",
-    title="Вход без password, без email и с необъявленным полем — 400 с именем поля, носителя нет; полная форма проходит",
+    title="Вход без password, без email и с необъявленным полем — 400 с именем поля, носителя нет; полная форма проходит (Ф3-05)",
     classes=["NEG", "VAL"],
     priority="P1",
     steps=[
@@ -716,7 +716,7 @@ CASES.append(Case(
 # ───────────────────────────────────────────────────────────────────────────
 CASES.append(Case(
     id="IAM-LOGINLANE-OK-UNVERIFIED-LOGIN",
-    title="Неподтверждённый адрес входит верным паролем и ответ несёт emailVerified false; подтверждённый — true",
+    title="Неподтверждённый адрес входит верным паролем и ответ несёт emailVerified false; подтверждённый — true (Ф3-03)",
     classes=["CRUD", "SEC"],
     priority="P0",
     steps=[
@@ -735,7 +735,7 @@ CASES.append(Case(
 # ───────────────────────────────────────────────────────────────────────────
 CASES.append(Case(
     id="IAM-LOGINLANE-OK-COOKIE-HOST-ONLY",
-    title="Носитель на адресной посадке — без ключа Domain, с атрибутами Р3; следующий запрос с ним принят",
+    title="Носитель на адресной посадке — без ключа Domain, с атрибутами Р3; следующий запрос с ним принят (Ф3-07)",
     classes=["SEC"],
     priority="P0",
     steps=[
@@ -777,7 +777,7 @@ _OPAQUE = [
 
 CASES.append(Case(
     id="IAM-LOGINLANE-OK-TWO-SESSIONS-DISTINCT",
-    title="Два входа одной личности — два непрозрачных значения; выход из первой вторую не гасит",
+    title="Два входа одной личности — два непрозрачных значения; выход из первой вторую не гасит (Ф3-08, Ф3-15)",
     classes=["SEC", "CRUD"],
     priority="P0",
     steps=[
@@ -814,7 +814,7 @@ _LOGOUT_OK = [
 
 CASES.append(Case(
     id="IAM-LOGINLANE-OK-LOGOUT-SAME-ANSWER",
-    title="Выход без носителя, с неизвестным значением и повторный выход снятой сессией побайтово равны выходу живой",
+    title="Выход без носителя, с неизвестным значением и повторный выход снятой сессией побайтово равны выходу живой (Ф3-18, Ф3-15)",
     classes=["IDM", "SEC"],
     priority="P0",
     steps=[
@@ -863,7 +863,7 @@ def _password_change(name, current, new, tok_var, session_var, form_var, test, e
 
 CASES.append(Case(
     id="IAM-LOGINLANE-OK-PASSWORD-CHANGE-ROUNDTRIP",
-    title="Смена пароля по текущему: носитель перевыпущен с тем же сроком, прежний пароль негоден; близнецы признака и носителя отвергнуты",
+    title="Смена пароля по текущему: носитель перевыпущен с тем же сроком, прежний пароль негоден; близнецы признака и носителя отвергнуты (Ф3-19, Ф3-37, Ф3-38, Ф3-39, Ф3-40)",
     classes=["CRUD", "SEC", "NEG"],
     priority="P0",
     steps=[
@@ -918,7 +918,7 @@ CASES.append(Case(
 # ───────────────────────────────────────────────────────────────────────────
 CASES.append(Case(
     id="IAM-LOGINLANE-NEG-PASSWORD-CHANGE-REFUSALS",
-    title="Смена без currentPassword — 400 с полем; неверный текущий и без носителя — 401 текстом входа; ничего не изменено",
+    title="Смена без currentPassword — 400 с полем; неверный текущий и без носителя — 401 текстом входа; ничего не изменено (Ф3-20)",
     classes=["NEG", "SEC"],
     priority="P0",
     steps=[
@@ -947,7 +947,7 @@ CASES.append(Case(
 # ───────────────────────────────────────────────────────────────────────────
 CASES.append(Case(
     id="IAM-LOGINLANE-NEG-NEW-PASSWORD-RULE",
-    title="Новый пароль короче объявленной длины и схожий с адресом — 400 с полем и правилом; пароль прежний",
+    title="Новый пароль короче объявленной длины и схожий с адресом — 400 с полем и правилом; пароль прежний (Ф3-22)",
     classes=["NEG", "VAL", "BVA"],
     priority="P1",
     steps=[
@@ -1001,7 +1001,7 @@ _FORGED_CONTROL = [
 
 CASES.append(Case(
     id="IAM-LOGINLANE-SEC-FORWARDED-PRINCIPAL-IGNORED",
-    title="Заголовки переданной личности чужого субъекта не читаются: исходы без носителя те же, пароль меняется у владельца носителя",
+    title="Заголовки переданной личности чужого субъекта не читаются: исходы без носителя те же, пароль меняется у владельца носителя (Ф3-51, половина службы)",
     classes=["SEC", "NEG"],
     priority="P0",
     steps=[
@@ -1067,7 +1067,7 @@ def _wrong_run(prefix, count, email, tok_var, form_var, src_var, label):
 
 CASES.append(Case(
     id="IAM-LOGINLANE-NEG-RATE-BY-ADDRESS",
-    title=f"{_N_ADDRESS} неверных по существующему и по несуществующему адресу: следующая — 429 с Retry-After, ответы побайтово равны",
+    title=f"{_N_ADDRESS} неверных по существующему и по несуществующему адресу: следующая — 429 с Retry-After, ответы побайтово равны (Ф3-28)",
     classes=["NEG", "SEC", "BVA"],
     priority="P0",
     steps=[
@@ -1092,7 +1092,7 @@ _CASE_VARIANTS = (
 
 CASES.append(Case(
     id="IAM-LOGINLANE-NEG-RATE-ADDRESS-CASE-FOLDED",
-    title=f"{_N_ADDRESS} неверных по одному адресу разным регистром букв — следующая получает тот же 429",
+    title=f"{_N_ADDRESS} неверных по одному адресу разным регистром букв — следующая получает тот же 429 (Ф3-28)",
     classes=["NEG", "SEC", "BVA"],
     priority="P1",
     steps=[
@@ -1111,7 +1111,7 @@ CASES.append(Case(
 
 CASES.append(Case(
     id="IAM-LOGINLANE-OK-RATE-RESET-ON-SUCCESS",
-    title=f"Успешный вход обнуляет счёт по адресу: дважды по {_N_ADDRESS - 1} неверных с верным между — отказа по частоте нет",
+    title=f"Успешный вход обнуляет счёт по адресу: дважды по {_N_ADDRESS - 1} неверных с верным между — отказа по частоте нет (Ф3-28)",
     classes=["SEC", "BVA"],
     priority="P1",
     steps=[
@@ -1133,7 +1133,7 @@ CASES.append(Case(
 # ───────────────────────────────────────────────────────────────────────────
 CASES.append(Case(
     id="IAM-LOGINLANE-NEG-RATE-BY-SOURCE",
-    title=f"{_N_SOURCE} неверных по разным адресам с одного источника — следующая 429; другой источник не задет",
+    title=f"{_N_SOURCE} неверных по разным адресам с одного источника — следующая 429; другой источник не задет (Ф3-29)",
     classes=["NEG", "SEC", "BVA"],
     priority="P0",
     steps=[
@@ -1161,7 +1161,7 @@ CASES.append(Case(
 # ───────────────────────────────────────────────────────────────────────────
 CASES.append(Case(
     id="IAM-LOGINLANE-OK-NOT-COUNTED",
-    title=f"{_N_ADDRESS - 1} неверных, отказ формы и отказ признака чужого контекста счёта не растят — верный пароль проходит",
+    title=f"{_N_ADDRESS - 1} неверных, отказ формы и отказ признака чужого контекста счёта не растят — верный пароль проходит (Ф3-30, Ф3-36 б)",
     classes=["SEC", "BVA", "NEG"],
     priority="P1",
     steps=[
@@ -1254,7 +1254,7 @@ def _stored_format_case(letter, position, fmt, sid):
     )
 
 
-CASES.append(_stored_format_case("A", "PWV-01", "bcrypt 2a, стоимость 12", "pwv01"))
+CASES.append(_stored_format_case("A", "PWV-01, Ф3-04", "bcrypt 2a, стоимость 12", "pwv01"))
 CASES.append(_stored_format_case("B", "PWV-02", "argon2id, проходов больше ручки", "pwv02"))
 
 

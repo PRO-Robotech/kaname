@@ -105,7 +105,9 @@ func checkCanonicalGrantJudgments(t *testing.T) {
 	}
 	b1 := create("B1", userSubject(u1), domain.SystemAdminRoleID, "iam.account", string(acc))
 	create("B2", groupSubject(groupID), domain.SystemViewerRoleID, "iam.account", string(acc))
-	b6 := create("B6", userSubject(u4), domain.SystemAdminRoleID, "iam.cluster", domain.ClusterSingletonID)
+	b6 := w.clusterAllInScope(domain.SystemAdminRoleID)
+	b6.Subjects = []*iamv1.Subject{userSubject(u4)}
+	w.requireAdminRefusal(b6)
 
 	for _, c := range checks {
 		if c.allowed {
@@ -131,8 +133,12 @@ func checkCanonicalGrantJudgments(t *testing.T) {
 		observed[binding.GetId()] = true
 	}
 	require.True(t, observed[b1], "ListByRole must contain B1")
-	require.True(t, observed[b6], "ListByRole must contain B6")
-	t.Log("ListByRole: canonical system.admin contains B1 and B6")
+	for _, b := range listed.GetAccessBindings() {
+		for _, sub := range b.GetSubjects() {
+			require.NotEqual(t, string(u4), sub.GetId(), "ListByRole must omit refused B6")
+		}
+	}
+	t.Log("ListByRole: canonical system.admin contains B1 and omits refused B6")
 }
 
 // TestFreshRoleCutoverRefusalPreservesExistingCanonicalBinding checks the
@@ -163,6 +169,10 @@ func checkCutoverRefusalPreservesCanonicalBinding(t *testing.T) {
 	require.Equal(t, cutoverVersion, version, "must test Down from the cutover itself")
 
 	w := wireSRCIWorld(t, dsn, subj)
+	owner := mustSeedUser(t, ctx, w.pool, "b4owner")
+	acc := seedAccountByOwner(t, ctx, w.pool, "b4-account", owner)
+	gdSeedMembership(t, ctx, w.pool, w.u3, acc, string(domain.MembershipStateActive))
+	verifyAddresses(t, ctx, w.pool)
 	halves, err := kanamepg.NewCatalogRepo(w.pool).ReadCatalogHalves(ctx)
 	require.NoError(t, err)
 	bundle, err := granteffect.NewBundle(ctx, authzmodel.DSL, halves, granteffect.ProjectorVersion)
@@ -192,7 +202,9 @@ func checkCutoverRefusalPreservesCanonicalBinding(t *testing.T) {
 		WithRelationQueries(door)
 	w.ab = accessbindingapp.NewHandler(create, nil, get, nil, nil, nil, nil)
 
-	id := w.createDone(asUser(ctx, w.k), w.clusterAllInScope(domain.SystemAdminRoleID), "B4")
+	b4 := w.clusterAllInScope(domain.SystemAdminRoleID)
+	b4.ScopeType, b4.ScopeId = "iam.account", string(acc)
+	id := w.createDone(asUser(ctx, w.k), b4, "B4")
 	before := w.getBinding(id)
 	require.Equal(t, id, before.GetId())
 	require.Equal(t, domain.SystemAdminRoleID, before.GetRoleId())

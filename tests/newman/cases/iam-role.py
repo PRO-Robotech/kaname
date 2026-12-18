@@ -2139,7 +2139,7 @@ CASES.append(Case(
 
 CASES.append(Case(
     id="IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID",
-    title="SRCI-08: выдача system.admin новым id на кластер со всей областью принята; близнец SRCI-08б — system.viewer новым id отвергнут правилом ствола",
+    title="SRCI-08: system.admin и system.viewer на всей области кластера отвергнуты, system.admin в аккаунте принят",
     classes=["AUTHZ", "STATE", "NEG"],
     priority="P0",
     steps=[
@@ -2156,8 +2156,21 @@ CASES.append(Case(
             ],
         ),
         Step(
-            name="srci08-admin-granted", method="POST", path="/iam/v1/accessBindings",
+            name="srci08-admin-refused", method="POST", path="/iam/v1/accessBindings",
             auth="jwtBootstrap", body=_srci_cluster_body("{{srciAdminRoleId}}"),
+            pre_script=_srci_captured_guard("srciAdminRoleId"),
+            test_script=[
+                *assert_status(400),
+                *assert_grpc_code(3, "INVALID_ARGUMENT"),
+                *assert_refusal_message("Cannot grant a cluster administrator role through an access binding at GLOBAL scope"),
+                "pm.test('CA-01: нет операции', () => { const j = pm.response.json();",
+                "  for (const key of ['id', 'done', 'metadata']) pm.expect(j).not.to.have.property(key); });",
+            ],
+        ),
+        Step(
+            name="srci08-account-granted", method="POST", path="/iam/v1/accessBindings",
+            auth="jwtBootstrap",
+            body=dict(_srci_cluster_body("{{srciAdminRoleId}}"), scopeType="iam.account", scopeId="{{accountAId}}"),
             pre_script=_srci_captured_guard("srciAdminRoleId"),
             test_script=[
                 *assert_status(200),
@@ -2178,6 +2191,8 @@ CASES.append(Case(
                 *assert_status(200),
                 "const j = pm.response.json();",
                 "pm.test('SRCI-08: roleId выдачи — новый id system.admin', () => pm.expect(j.roleId).to.eql(pm.environment.get('srciAdminRoleId')));",
+                "pm.test('CA-02: выдача ограничена аккаунтом', () => { pm.expect(j.scopeType).to.eql('iam.account');",
+                "  pm.expect(j.scopeId).to.eql(pm.environment.get('accountAId')); });",
                 f"pm.test('SRCI-08: roleId канонической формы', () => pm.expect(j.roleId).to.match(new RegExp({js_str(_SRCI_CANON)})));",
             ],
         ),

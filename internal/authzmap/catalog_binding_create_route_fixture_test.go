@@ -186,3 +186,24 @@ func replaceBindingCreateRouteFixture(t *testing.T, body, before, after string) 
 	require.Contains(t, body, before)
 	return parseBindingCreateRouteFixture(t, strings.Replace(body, before, after, 1))
 }
+
+func TestCatalogBindingCreateUsesTheValidatedRoleBeforeOperation(t *testing.T) {
+	const source = `
+ role, err := u.validateStructuralGates(ctx,b)
+ if err != nil {return nil,err}
+ if err := u.validateSystemClassGates(ctx,b); err != nil {return nil,err}
+ if err := validateGlobalAllSelector(b,role); err != nil {return nil,err}
+ if err := u.opsRepo.Create(ctx,op);err!=nil{return nil,err}
+ `
+	require.True(t, bindingCreateValidatedRole(parseBindingCreateRouteFixture(t, source)))
+	for _, change := range []struct{ name, before, after string }{
+		{"cleared error", "if err != nil", "err=nil; if err != nil"},
+		{"other role", "validateGlobalAllSelector(b,role)", "validateGlobalAllSelector(b,other)"},
+		{"skipped class gate", "if err := u.validateSystemClassGates(ctx,b); err != nil {return nil,err}", ""},
+		{"early operation", "role, err :=", "u.opsRepo.Create(ctx,op); role, err :="},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			require.False(t, bindingCreateValidatedRole(replaceBindingCreateRouteFixture(t, source, change.before, change.after)))
+		})
+	}
+}

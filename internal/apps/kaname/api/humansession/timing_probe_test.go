@@ -324,10 +324,14 @@ func TestLogin_F3_31_RefusalTimeIsIndistinguishableAcrossCostClasses(t *testing.
 	}
 	knobClass := population[len(population)-1]
 	var knobCost time.Duration
-	for _, class := range population {
+	costs := make([]time.Duration, len(people))
+	for i, class := range population {
 		adm, err := envelope.Admit(ctx, class, passwordverify.EnvelopeTriggerStartup)
 		require.NoError(t, err, "калибровка класса %s", class.Key())
 		t.Logf("калибровка %-52s стоимость %10v · калибрована %v", class.Key(), adm.Cost, adm.Calibrated)
+		if i < len(people) {
+			costs[i] = adm.Cost
+		}
 		if class.Key() == knobClass.Key() {
 			knobCost = adm.Cost
 		}
@@ -367,6 +371,17 @@ func TestLogin_F3_31_RefusalTimeIsIndistinguishableAcrossCostClasses(t *testing.
 			l.name, l.inject, knobClass.Key())
 	}
 
+	// PWV-03 checks the smallest measured difference as well as the
+	// independently selectable F1-49 control. Use one extra observation
+	// after a real delay on the same invocation, outside the primary sample.
+	left, right, gap := closestTimingCosts(costs)
+	require.Positive(t, gap, "PWV-03: no measurable separation between two classes")
+	delay := gap / 2
+	require.Positive(t, delay)
+	control := &timingLane{name: "PWV-03 control", inject: delay}
+	t.Logf("PWV-03 closest classes: %s vs %s, gap=%v, control=%v, source %d/%d in %v",
+		lanes[left].name, lanes[right].name, gap, delay, len(lanes)*(timingLaneN+1), limitN*10, limitT)
+
 	// Прогрев — по одному обращению на полосу, в замер не идёт.
 	for _, l := range lanes {
 		_, _ = h.login.Execute(ctx, humansession.LoginInput{Email: l.email, Password: l.password, Source: "203.0.113.31"})
@@ -380,6 +395,10 @@ func TestLogin_F3_31_RefusalTimeIsIndistinguishableAcrossCostClasses(t *testing.
 				time.Sleep(l.inject) // Ф1-49: различие ПОСЛЕ огибающей — огибающая его не поглощает
 			}
 			l.samples = append(l.samples, time.Since(start))
+			if injectName == "" && l == lanes[left] {
+				time.Sleep(delay)
+				control.samples = append(control.samples, time.Since(start))
+			}
 			require.ErrorIs(t, err, humansession.ErrAuthenticationFailed, "полоса %s: отказ обязан быть отказом входа, не частоты", l.name)
 		}
 	}
@@ -411,6 +430,43 @@ func TestLogin_F3_31_RefusalTimeIsIndistinguishableAcrossCostClasses(t *testing.
 			fitness, timingLaneN, len(failures), injectName)
 	}
 	require.Empty(t, failures, "Ф1-48 нарушен на парах полос: время отказа различает класс стоимости либо наличие материала")
+	if injectName == "" {
+		require.Len(t, control.samples, timingLaneN)
+		median, iqr := control.stats()
+		shifted := []timingRow{rows[right], {lane: control, median: median, iqr: iqr}}
+		if reason, unfit := timingUnfitLane(shifted, timingFitnessCeiling(delay)); unfit {
+			t.Fatal(reason)
+		}
+		rejected, report := timingPairFailures(shifted)
+		t.Logf("PWV-03 control: %v", report)
+		require.Len(t, rejected, 1, "PWV-03: control did not distinguish the injected delay")
+	}
+}
+
+// costs contains one measured cost per stored class. The default issuance
+// class may repeat a stored class, so it is excluded by the caller.
+func closestTimingCosts(costs []time.Duration) (left, right int, gap time.Duration) {
+	for i := range costs {
+		for j := i + 1; j < len(costs); j++ {
+			d := costs[j] - costs[i]
+			if d < 0 {
+				d = -d
+			}
+			if i == 0 && j == 1 || d < gap {
+				left, right, gap = i, j, d
+			}
+		}
+	}
+	return left, right, gap
+}
+
+func TestClosestTimingCosts(t *testing.T) {
+	left, right, gap := closestTimingCosts([]time.Duration{10, 90, 43, 41, 65})
+	require.Equal(t, 2, left)
+	require.Equal(t, 3, right)
+	require.Equal(t, time.Duration(2), gap)
+	_, _, gap = closestTimingCosts([]time.Duration{10, 10, 4})
+	require.Zero(t, gap)
 }
 
 func costClass(format domain.PasswordHashFormat, param domain.PasswordHashCostParam, value uint32) domain.PasswordCostClass {

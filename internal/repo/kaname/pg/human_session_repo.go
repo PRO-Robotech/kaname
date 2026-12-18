@@ -1249,6 +1249,10 @@ func (w *humanSessionWriter) UpsertCutoff(ctx context.Context, u domain.UserToke
 	return upsertSubjectCutoff(ctx, w.tx, u, revokedBy)
 }
 
+func (w *humanSessionWriter) RewritePasswordVerifier(ctx context.Context, user domain.UserID, expected, next domain.LoginVerifier) (bool, error) {
+	return rewritePasswordVerifierTx(ctx, w.tx, user, expected, next)
+}
+
 // ReplaceLoginVerifier — делегируется адаптеру таблицы секрета (см. шапку).
 func (w *humanSessionWriter) ReplaceLoginVerifier(ctx context.Context, m domain.LoginMethod) (bool, error) {
 	return replaceLoginVerifierTx(ctx, w.tx, m)

@@ -181,6 +181,29 @@ func TestNamedPointer_SignedRegistrationCommitAndLateRollback(t *testing.T) {
 	require.NoError(t, observer.QueryRow(ctx, `SELECT count(*) FROM kaname.audit_outbox
  WHERE event_type='iam.resource_registration.registered' AND event_payload#>>'{object,id}'=$1`, namedSignedItem).Scan(&auditRows))
 	require.Equal(t, 1, auditRows)
+
+	t.Run("signed withdrawal and new versionless registration", func(t *testing.T) {
+		withdrawnAt := version.Add(time.Microsecond)
+		_, err := client.UnregisterResource(ctx, &iamv1.UnregisterResourceRequest{
+			SubjectId: item.GetSubjectId(), Relation: item.GetRelation(), Object: item.GetObject(),
+			SourceVersion: timestamppb.New(withdrawnAt),
+		})
+		require.NoError(t, err)
+		require.Zero(t, namedCount(t, w, namedSignedItem))
+		item.SourceVersion = nil
+		_, err = client.RegisterResource(ctx, item)
+		require.NoError(t, err)
+		var fresh, unversioned bool
+		var fence time.Time
+		require.NoError(t, observer.QueryRow(ctx, `SELECT p.active, p.versionless, p.source_version
+ FROM kaname.resource_registration_pointer p JOIN kaname.relation_fact f
+ USING (object_type,object_id,relation,subject)
+ WHERE p.module='probemod' AND (p.object_type,p.object_id,p.relation,p.subject)=($1,$2,$3,$4)`,
+			pmItemType, namedSignedItem, item.GetRelation(), item.GetSubjectId()).Scan(&fresh, &unversioned, &fence))
+		require.True(t, fresh)
+		require.True(t, unversioned)
+		require.True(t, withdrawnAt.Equal(fence))
+	})
 }
 
 func namedSignedSnapshot(t *testing.T, w *p2) string {

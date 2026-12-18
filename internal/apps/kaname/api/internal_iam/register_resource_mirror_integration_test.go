@@ -20,11 +20,13 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	coredb "github.com/PRO-Robotech/corelib/db"
 
@@ -386,4 +388,120 @@ func (p *mirrorProbe) columns(t *testing.T, ctx context.Context) []string {
 		cols = append(cols, c)
 	}
 	return cols
+}
+
+// A real registration without a version can follow a dated withdrawal.
+// An ordered journal replay cannot use that registration to bypass its fence.
+func TestRegisterResource_VersionlessAfterOrderedRemoval(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration (Postgres)")
+	}
+	ctx := context.Background()
+	uc, p := newRegisterUCWithMirror(t)
+	const id = "versionless-project"
+	const obj = "compute_instance:" + id
+	subject := "project:" + p.scene.Project
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	req := &iamv1.RegisterResourceRequest{
+		SubjectId: subject, Relation: "project", Object: obj, ParentProjectId: p.scene.Project,
+		SourceVersion: timestamppb.New(at),
+	}
+	check := func(want int) {
+		t.Helper()
+		var count int
+		require.NoError(t, p.pool.QueryRow(ctx, `SELECT count(*) FROM kaname.relation_fact
+			WHERE object_type='compute_instance' AND object_id=$1 AND relation='project' AND subject=$2`,
+			id, subject).Scan(&count))
+		require.Equal(t, want, count)
+	}
+	require.NoError(t, uc.Register(ctx, req))
+	check(1)
+	require.NoError(t, uc.Unregister(ctx, &iamv1.UnregisterResourceRequest{
+		SubjectId: subject, Relation: req.Relation, Object: obj, SourceVersion: timestamppb.New(at.Add(time.Minute)),
+	}))
+	check(0)
+	replay := func(v string) {
+		t.Helper()
+		_, err := p.pool.Exec(ctx, `INSERT INTO kaname.fga_outbox(event_type, payload)
+			VALUES ('fga.tuple.write',jsonb_build_object('user',$1::text,'object',$2::text,
+			        'relation','project','source_version',$3::text))`, subject, obj, v)
+		require.NoError(t, err)
+	}
+	replay("-infinity")
+	check(0)
+	replay(at.Format(time.RFC3339Nano))
+	check(0)
+	req.SourceVersion = nil
+	require.NoError(t, uc.Register(ctx, req))
+	require.Equal(t, 1, p.mirrorCount(t, ctx, "compute.instance", id))
+	check(1)
+	replay(at.Format(time.RFC3339Nano))
+	var versionless, fenced bool
+	require.NoError(t, p.pool.QueryRow(ctx, `SELECT f.source_version='-infinity'::timestamptz, r.source_version=$3
+		FROM kaname.relation_fact f JOIN kaname.relation_fact_removal r
+		 USING (object_type,object_id,relation,subject)
+		WHERE f.object_type='compute_instance' AND f.object_id=$1 AND f.relation='project' AND f.subject=$2`,
+		id, subject, at.Add(time.Minute)).Scan(&versionless, &fenced))
+	require.True(t, versionless)
+	require.True(t, fenced)
+}
+
+func TestRegisterResource_VersionlessCannotRestoreSupersededParent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration (Postgres)")
+	}
+	ctx := context.Background()
+	for _, relation := range []string{"project", "parent"} {
+		t.Run(relation, func(t *testing.T) {
+			uc, p := newRegisterUCWithMirror(t)
+			at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+			typ, id := "compute_instance", "moved-object"
+			old := "project:" + p.scene.Project
+			var current string
+			if relation == "project" {
+				next := registrationscene.Seed(t, ctx, p.pool)
+				current = "project:" + next.Project
+			} else {
+				uc.WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "registry"})
+				typ = "registry_repository"
+				old, current = "registry_registry:reg53eeeg3578y4ah0q9", "registry_registry:reg53eeeg3578y4ah0q8"
+				for _, container := range []string{old, current} {
+					require.NoError(t, uc.Register(ctx, &iamv1.RegisterResourceRequest{
+						SubjectId: "project:" + p.scene.Project, Relation: "project", Object: container,
+						ParentProjectId: p.scene.Project, ParentAccountId: p.scene.Account, ParentChain: p.scene.ProjectChain(),
+					}))
+				}
+			}
+			object := typ + ":" + id
+			register := func(subject string, v *timestamppb.Timestamp) error {
+				req := &iamv1.RegisterResourceRequest{SubjectId: subject, Relation: relation, Object: object, SourceVersion: v}
+				if relation == "project" {
+					req.ParentProjectId = subject[len("project:"):]
+				}
+				return uc.Register(ctx, req)
+			}
+			check := func(subject string) {
+				t.Helper()
+				var facts []string
+				require.NoError(t, p.pool.QueryRow(ctx, `SELECT array_agg(subject ORDER BY subject) FROM kaname.relation_fact
+					WHERE object_type=$1 AND object_id=$2 AND relation=$3`, typ, id, relation).Scan(&facts))
+				require.Equal(t, []string{subject}, facts)
+			}
+			require.NoError(t, register(old, timestamppb.New(at)))
+			check(old)
+			require.NoError(t, uc.Unregister(ctx, &iamv1.UnregisterResourceRequest{
+				SubjectId: old, Relation: relation, Object: object, SourceVersion: timestamppb.New(at.Add(time.Minute)),
+			}))
+			require.NoError(t, register(current, timestamppb.New(at.Add(2*time.Minute))))
+			check(current)
+			require.NoError(t, register(current, nil), "повтор принятой связи")
+			check(current)
+			before := p.outboxCount(t, ctx, object)
+			err := register(old, nil)
+			t.Logf("late registration after move: %v; journal delta=%d", err, p.outboxCount(t, ctx, object)-before)
+			check(current)
+			require.Equal(t, codes.PermissionDenied, status.Code(err))
+			require.Equal(t, before, p.outboxCount(t, ctx, object))
+		})
+	}
 }

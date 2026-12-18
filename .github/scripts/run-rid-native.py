@@ -58,9 +58,9 @@ SRCI04_REFUSAL_CASE = "IAM-ROL-GET-SRCI04-OLD-ID-REFUSED"
 SRCI08_CONTROLS_CASE = "IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID"
 SRCI04_PUBLIC_COLLECTIONS = {
     "refusal": "6bdc1ec88fcfe92771b42d534685889c6fc05a32934785131db50b4388c42512",
-    "followup": "059621018867ed4494e38d17927c74126cf90b2083e15953f885f46b839909e1",
+    "followup": "27de28b0a1506afa72364ef6c32bfb45501f73f29459aa8b4645dca06f94de94",
 }
-# Independent exact leaf census. Only captured Operation polls may repeat.
+# All restored-operator controls are single requests, without an Operation.
 # Leaf rows are name, source index, method, status, terminal assertions, pending cap.
 SRCI04_PUBLIC_PHASES = (
     ("srci04-refusal", "refusal", SRCI04_REFUSAL_CASE, (
@@ -73,11 +73,7 @@ SRCI04_PUBLIC_PHASES = (
     ("srci08-controls", "followup", SRCI08_CONTROLS_CASE, (
         ("srci08-list", 2, "GET", 200, 5, 0),
         ("srci08b-viewer-refused", 3, "POST", 400, 4, 0),
-        ("srci08-admin-granted", 4, "POST", 200, 1, 0),
-        ("assert-op-success", 5, "GET", 200, 2, 50),
-        ("srci08-get-binding", 6, "GET", 200, 3, 0),
-        ("srci08-cleanup", 7, "DELETE", 200, 1, 0),
-        ("assert-op-success #2", 8, "GET", 200, 2, 50),
+        ("srci08-admin-refused", 4, "POST", 400, 4, 0),
     )),
 )
 RID04_REFUSAL_CASE = "new_grant_and_apply_denied;_old_G_and_GD_ACTIVE_and_no_self-restoration"

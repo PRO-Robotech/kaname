@@ -152,7 +152,7 @@ const srci04RefusalPolicy = (() => {
 const srci04FollowupPolicy = (() => {
   const followupSource = Object.freeze({
     basename: 'iam-role-srci04-followup.postman_collection.json',
-    collectionSHA256: '059621018867ed4494e38d17927c74126cf90b2083e15953f885f46b839909e1',
+    collectionSHA256: '27de28b0a1506afa72364ef6c32bfb45501f73f29459aa8b4645dca06f94de94',
     publicOrigin: srci04RefusalPolicy.refusalSource.publicOrigin,
   });
   const readsCase = srci04RefusalPolicy.refusalSource.caseId;
@@ -165,16 +165,9 @@ const srci04FollowupPolicy = (() => {
     {caseId: controlsCase, offset: 2, leaves: [
       {name: 'srci08-list', method: 'GET', path: '/iam/v1/roles?pageSize=1000', status: 200, checks: 5},
       {name: 'srci08b-viewer-refused', method: 'POST', path: '/iam/v1/accessBindings', status: 400, checks: 4},
-      {name: 'srci08-admin-granted', method: 'POST', path: '/iam/v1/accessBindings', status: 200, checks: 1},
-      {name: 'assert-op-success', method: 'GET', path: '/operations/', id: 'srci08OpId', status: 200, checks: 2, poll: true},
-      {name: 'srci08-get-binding', method: 'GET', path: '/iam/v1/accessBindings/', id: 'srci08AcbId', status: 200, checks: 3},
-      {name: 'srci08-cleanup', method: 'DELETE', path: '/iam/v1/accessBindings/', id: 'srci08AcbId', status: 200, checks: 1},
-      {name: 'assert-op-success #2', method: 'GET', path: '/operations/', id: 'srci08DelOpId', status: 200, checks: 2, poll: true},
+      {name: 'srci08-admin-refused', method: 'POST', path: '/iam/v1/accessBindings', status: 400, checks: 4},
     ]},
   ];
-  const pollCap = 50;
-  const operationId = /^iop[0-9abcdefghjkmnpqrstvwxyz]{17}$/;
-  const bindingId = /^acb[0-9abcdefghjkmnpqrstvwxyz]{17}$/;
   const emptyCounts = ['unanswered', 'failed', 'skipped', 'failureCount', 'wrongOrigin',
     'unexpectedItems', 'emptyAssertionRequests'];
 
@@ -207,7 +200,6 @@ const srci04FollowupPolicy = (() => {
     let refused = false;
     let active = null;
     let leafIndex = 0;
-    let waits = 0;
     const records = [];
 
     function reject() {
@@ -227,38 +219,17 @@ const srci04FollowupPolicy = (() => {
     function observe(error, name, response) {
       if (refused || !active || error || name !== active.name || response?.code !== active.leaf.status) return reject();
       const {leaf} = active;
-      let waiting = false;
-      try {
-        if (leaf.name === 'srci08-admin-granted') {
+      if (leaf.name === 'srci08-admin-refused' || leaf.name === 'srci08b-viewer-refused') {
+        try {
           const body = response.json();
-          if (typeof body?.id !== 'string' || !operationId.test(body.id) ||
-              typeof body.metadata?.accessBindingId !== 'string' || !bindingId.test(body.metadata.accessBindingId)) return reject();
-          ids.srci08OpId = body.id;
-          ids.srci08AcbId = body.metadata.accessBindingId;
+          if (body?.code !== 3 || ['id', 'done', 'metadata'].some(key => Object.hasOwn(body, key))) return reject();
+        } catch (_) {
+          return reject();
         }
-        if (leaf.name === 'srci08-cleanup') {
-          const body = response.json();
-          if (typeof body?.id !== 'string' || !operationId.test(body.id) || body.id === ids.srci08OpId) return reject();
-          ids.srci08DelOpId = body.id;
-        }
-        if (leaf.poll) {
-          const body = response.json();
-          if (body?.id !== ids[leaf.id] || (body.done !== undefined && typeof body.done !== 'boolean')) return reject();
-          waiting = body.done !== true;
-          if (waiting ? waits >= pollCap : (!body.response || body.error)) return reject();
-        }
-      } catch (_) {
-        return reject();
       }
-
-      records.push({...active, checks: waiting ? 1 : leaf.checks});
+      records.push({...active, checks: leaf.checks});
       active = null;
-      if (waiting) {
-        waits++;
-      } else {
-        waits = 0;
-        leafIndex++;
-      }
+      leafIndex++;
       return true;
     }
 

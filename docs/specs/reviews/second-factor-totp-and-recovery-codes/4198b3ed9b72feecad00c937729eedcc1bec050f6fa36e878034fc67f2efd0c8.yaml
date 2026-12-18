@@ -1,0 +1,65 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/second-factor-totp-and-recovery-codes.md
+  sha256: 4198b3ed9b72feecad00c937729eedcc1bec050f6fa36e878034fc67f2efd0c8
+  revision: 21
+  static_status: DRAFT
+  base_commit: 6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7
+  content_commit: 97e415ce074a0b45d079e8bd9181150276f247a1
+  branch: '1073'
+  lines: 3062
+  predecessor_record: docs/specs/reviews/second-factor-totp-and-recovery-codes/e875e877f33b330bb9550adba0f1bf3bf15eefa6d5d31c8be89d0bc4c0529878.yaml
+  task: PRO-Robotech/kaname#925
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/second-factor-totp-and-recovery-codes.md
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+scope: Условия приёмки для PRO-Robotech/kaname#925. Реализация и допуск к слиянию проверяются отдельно.
+review:
+  summary: Согласованы уровни проверок для Ф12-33, Ф12-35, Ф12-38. Все проверяемые условия сохранены. Результаты
+    внешних проверок этим решением не подтверждаются.
+  positions:
+  - Ф12-33
+  - Ф12-35
+  - Ф12-38
+authority:
+  authorized_actors:
+  - pointpu
+  policy_field: review_authority.acceptance-reviewer
+effective_approval:
+  issued: true
+  issued_at: '2026-12-18T15:36:47Z'
+event:
+  type: issue_comment
+  target: PRO-Robotech/kaname#925
+  status: performed
+  published: true
+  database_id: 7845198705
+  node_id: IC_kwDOUO26pM8AAAAB05w7cQ
+  url: https://github.com/PRO-Robotech/kaname/issues/925#issuecomment-7845198705
+  api_url: https://api.github.com/repos/PRO-Robotech/kaname/issues/comments/7845198705
+  actor: pointpu
+  role: acceptance-reviewer
+  author_association: MEMBER
+  created_at: '2026-12-18T15:36:47Z'
+  verdict: APPROVED
+  subject_sha256: 4198b3ed9b72feecad00c937729eedcc1bec050f6fa36e878034fc67f2efd0c8
+  subject_revision: 97e415ce074a0b45d079e8bd9181150276f247a1
+  body: 'role: acceptance-reviewer
+
+    verdict: APPROVED
+
+    subject: docs/engineering/acceptance/second-factor-totp-and-recovery-codes.md
+
+    subject_revision: 97e415ce074a0b45d079e8bd9181150276f247a1
+
+    subject_sha256: 4198b3ed9b72feecad00c937729eedcc1bec050f6fa36e878034fc67f2efd0c8
+
+
+    Одобряю редакцию 21 условий приёмки. Согласованы уровни проверок для Ф12-33, Ф12-35, Ф12-38. Все проверяемые
+    условия сохранены. Результаты внешних проверок этим решением не подтверждаются.
+
+
+    Решение касается только условий приёмки. Готовность к слиянию проверяется отдельно.'
+  body_sha256: 309819943deab6bbdc2491d97f5efa5d527b2d9f6f91db1dcfce0c1bdd9df933

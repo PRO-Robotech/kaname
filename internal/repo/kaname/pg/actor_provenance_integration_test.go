@@ -29,9 +29,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t *testing.T) {
-	uc, pool := publicReadRig(t)
-	ctx := context.Background()
+func seedRegistrationOwner(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (registrationscene.Scene, string) {
+	t.Helper()
 	// kaname#1034: свежий каталог не разрешает owner без объявления модуля.
 	// Применяем настоящий стендовый манифест, затем вызываем actual Register.
 	var writes []string
@@ -48,6 +47,55 @@ func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t 
 	scene := registrationscene.Seed(t, ctx, pool)
 	var uid string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT owner_user_id FROM kaname.accounts WHERE id=$1`, scene.Account).Scan(&uid))
+	return scene, uid
+}
+
+// The project and owner have independent tuples. The first accepted request
+// recreates the mirror, so the second one may legitimately leave it unchanged.
+func TestRegistrationOwner_VersionlessAfterOrderedRemoval(t *testing.T) {
+	uc, pool := publicReadRig(t)
+	ctx := context.Background()
+	scene, uid := seedRegistrationOwner(t, ctx, pool)
+	const id = "owner-registration-repeat"
+	const object = "registry_registry:" + id
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	project := &iamv1.RegisterResourceRequest{
+		SubjectId: "project:" + scene.Project, Relation: "project", Object: object,
+		ParentProjectId: scene.Project, ParentAccountId: scene.Account, ParentChain: scene.ProjectChain(),
+	}
+	owner := &iamv1.RegisterResourceRequest{
+		SubjectId: "user:" + uid, Relation: "owner", Object: object,
+		ParentProjectId: scene.Project, ParentAccountId: scene.Account, ParentChain: scene.ProjectChain(),
+		SourceVersion: timestamppb.New(at),
+	}
+	check := func(want int) {
+		t.Helper()
+		var count int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM kaname.relation_fact
+			WHERE object_type='registry_registry' AND object_id=$1
+			AND ((relation='project' AND subject=$2) OR (relation='owner' AND subject=$3))`,
+			id, project.SubjectId, owner.SubjectId).Scan(&count))
+		require.Equal(t, want, count)
+	}
+	require.NoError(t, uc.Register(ctx, project))
+	require.NoError(t, uc.Register(ctx, owner))
+	check(2)
+	require.NoError(t, uc.Unregister(ctx, &iamv1.UnregisterResourceRequest{
+		SubjectId: project.SubjectId, Relation: project.Relation, Object: object,
+		SourceVersion: timestamppb.New(at.Add(time.Minute)),
+	}))
+	check(0)
+	require.NoError(t, uc.Register(ctx, project))
+	check(1)
+	owner.SourceVersion = nil
+	require.NoError(t, uc.Register(ctx, owner))
+	check(2)
+}
+
+func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t *testing.T) {
+	uc, pool := publicReadRig(t)
+	ctx := context.Background()
+	scene, uid := seedRegistrationOwner(t, ctx, pool)
 	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(uid)}
 	base := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	for i, id := range []string{"provenance-finite", "provenance-zero"} {
@@ -74,7 +122,7 @@ func TestProducerSourcesActualRegistrationPublicationVersionlessAndTypedActor(t 
 	saActor := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: actor.ID}
 	standalone := seedSA(t, ctx, repo, domain.AccountID(scene.Account), "provenance-only-sa")
 	deletedUser := mustSeedUser(t, ctx, pool, "provenance-deleted")
-	_, err = pool.Exec(ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, deletedUser)
+	_, err := pool.Exec(ctx, `UPDATE kaname.users SET email_verified_at=clock_timestamp() WHERE id=$1`, deletedUser)
 	require.NoError(t, err)
 	deletedActor := domain.Subject{Type: domain.SubjectTypeUser, ID: domain.SubjectID(deletedUser)}
 	reads := []kaname.SemanticReadIntent{}

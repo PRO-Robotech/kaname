@@ -101,6 +101,36 @@ func (a *ReconcileAdapter) WithTx(ctx context.Context, fn func(ctx context.Conte
 // Выбор оболочки не выдаёт authority: допуск и receipt проверяет сама база.
 type legacyForwardStore struct {
 	*reconcileStore
+	coverage *catalog.Facts
+}
+
+// LocalCatalog is the exact snapshot used to expand the binding selectors.
+// A background refresh between LoadBinding and the diff cannot change it.
+func (s *legacyForwardStore) LocalCatalog() *catalog.Facts { return s.cat }
+
+// CurrentCoverage is restricted to WithTx above. Its compatibility admission
+// holds the global writer barrier shared with catalog publication until commit.
+// The catalog reads therefore use the same connection and stable catalog, with
+// no new row locks. Never use these facts to emit new access on this replica.
+func (s *legacyForwardStore) CurrentCoverage(ctx context.Context, bs reconcile.BindingScope) (*catalog.Facts, reconcile.BindingScope, error) {
+	role, ok := s.roleCache[domain.RoleID(bs.RoleID)]
+	if !ok || role.Lifecycle.State != domain.RoleLifecycleDeclared {
+		return nil, reconcile.BindingScope{}, nil
+	}
+	if s.coverage == nil {
+		halves, err := authorityCatalogSnapshot(ctx, s.tx)
+		if err != nil {
+			return nil, reconcile.BindingScope{}, err
+		}
+		facts, err := catalog.NewFacts(halves)
+		if err != nil {
+			return nil, reconcile.BindingScope{}, err
+		}
+		s.coverage = facts
+	}
+	bs.Selectors = s.coverage.MaterializingSelectorsInScope(role.Rules, domain.DeriveFromResourceType(bs.Scope.Type))
+	bs.ScopeSelfVerbs = role.Rules.ScopeSelfVerbs(bs.Scope.Type, scopeTypeVerbs(s.coverage, bs.Scope.Type))
+	return s.coverage, bs, nil
 }
 
 // ReadOnlyRuleMemberStore выдаёт новый function-scoped view, а не меняет обычный

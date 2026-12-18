@@ -512,9 +512,8 @@ func TestHumanSessionRepo_F3_49_SweepRemovesUnservableRowsOnly(t *testing.T) {
 	require.Equal(t, 1, n, "свежий след остался")
 }
 
-// TestHumanSessionRepo_F3_19_ReplaceLoginVerifierIsOneStatement — замещение
-// материала одним оператором (ID-PW-1 PWV-10): два одновременных замещения
-// одним значением — запись ровно одна; у человека без способа — replaced=false.
+// Явная смена заменяет существующую строку. Условное замещение после
+// проверки при входе отдельно проверяет TestLogin_F3_43_RewriteOnlyTheCheckedMaterial.
 func TestHumanSessionRepo_F3_19_ReplaceLoginVerifierIsOneStatement(t *testing.T) {
 	pool := hsPool(t)
 	repo := pg.NewHumanSessionRepo(pool)

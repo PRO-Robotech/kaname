@@ -1,0 +1,69 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/cluster-admin-requires-explicit-grant.md
+  sha256: 904c282229fa753e86a5fe6af511f41a6530a6ef771f4658998ec75df51dd11d
+  static_status: DRAFT
+  base_commit: 6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7
+  content_commit: none
+  content_note: Проверена рабочая редакция поверх base_commit до включения в 1073.
+  lines: 97
+  round: 1
+  predecessor_record: none
+  task: PRO-Robotech/kaname#1073
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/cluster-admin-requires-explicit-grant.md
+  revision: 1
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+scope: 'Условия приёмки #1073. Реализация и допуск к слиянию проверяются отдельно.'
+review:
+  summary: Согласован синхронный отказ с сохранением ограниченной выдачи и обоих входов GrantAdmin.
+  blocking_findings: 0
+  resolved: Уточнены проверки SRCI-04, подготовка B4 и допустимая роль с селектором имён в SC-28.
+authority:
+  authorized_actors:
+  - pointpu
+  policy_field: review_authority.acceptance-reviewer
+effective_approval:
+  issued: true
+  issued_at: '2026-12-18T11:02:24Z'
+event:
+  type: issue_comment
+  target: PRO-Robotech/kaname#1073
+  status: performed
+  published: true
+  database_id: 7838436252
+  node_id: IC_kwDOUO26pM8AAAAB0zULnA
+  url: https://github.com/PRO-Robotech/kaname/issues/1073#issuecomment-7838436252
+  api_url: https://api.github.com/repos/PRO-Robotech/kaname/issues/comments/7838436252
+  actor: pointpu
+  role: acceptance-reviewer
+  author_association: MEMBER
+  created_at: '2026-12-18T11:02:24Z'
+  verdict: APPROVED
+  subject_sha256: 904c282229fa753e86a5fe6af511f41a6530a6ef771f4658998ec75df51dd11d
+  subject_revision: 6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7
+  body: 'role: acceptance-reviewer
+
+    verdict: APPROVED
+
+    subject: docs/engineering/acceptance/cluster-admin-requires-explicit-grant.md
+
+    subject_revision: 6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7
+
+    subject_sha256: 904c282229fa753e86a5fe6af511f41a6530a6ef771f4658998ec75df51dd11d
+
+
+    Одобряю редакцию 1 условий приёмки #1073 с этим SHA-256 поверх subject_revision до включения в ветку
+    1073.
+
+
+    Выбран вариант (б). Глобальная выдача роли администратора через AccessBindingService.Create получает
+    INVALID_ARGUMENT (HTTP 400) до создания операции. Выдача на аккаунт и оба входа GrantAdmin сохраняются.
+    Для SRCI-04, B6, SRCI-08, B4 и контроля SC-28 действуют уточнения этой редакции. Проверки полномочий,
+    отката и неизменности данных сохраняются.
+
+
+    Решение относится к условиям приёмки. Результаты реализации и готовность к слиянию проверяются отдельно.'
+  body_sha256: a2b804b1bf9850fc3bb257e94a7f71155aec35f22e3ab64c54175ee0bc274f55
