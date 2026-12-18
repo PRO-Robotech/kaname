@@ -279,8 +279,10 @@ type Writer interface {
 	// UpsertCutoff — операция записи отсечки (§4.1 п.17): момент монотонен;
 	// причина и актор идут за ПРИНЯТЫМ моментом, на равных стоит последняя.
 	UpsertCutoff(ctx context.Context, u domain.UserTokenRevocation, revokedBy domain.UserID) error
-	// ReplaceLoginVerifier замещает материал способа входа одним оператором
-	// (ID-PW-1 PWV-10): replaced=false — строки способа нет.
+	// RewritePasswordVerifier заменяет только проверенное при входе значение
+	// активного пароля. false означает, что оно уже не текущее (PWV-10).
+	RewritePasswordVerifier(ctx context.Context, user domain.UserID, expected, next domain.LoginVerifier) (bool, error)
+	// ReplaceLoginVerifier меняет пароль явно. replaced=false — строки способа нет.
 	ReplaceLoginVerifier(ctx context.Context, m domain.LoginMethod) (replaced bool, err error)
 	// PutLoginVerifier — «заменить материал либо завести строку» одним
 	// оператором (Ф5 Р5 ветвь «строки нет», Ф5-34; Р9 п. 4): created=true —

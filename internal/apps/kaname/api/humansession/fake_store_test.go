@@ -722,6 +722,27 @@ func (w *fakeWriter) HoldAccessKeyForLogin(_ context.Context, userID domain.User
 	return nil
 }
 
+func (w *fakeWriter) RewritePasswordVerifier(_ context.Context, user domain.UserID, expected, next domain.LoginVerifier) (bool, error) {
+	if user == "" || expected.IsZero() || next.IsZero() {
+		return false, errFakeArg("Illegal argument login_method: user, checked and replacing material required")
+	}
+	w.store.trip()
+	if err := w.fail("replace"); err != nil {
+		return false, err
+	}
+	w.store.mu.Lock()
+	defer w.store.mu.Unlock()
+	if !w.store.verifiers[user].SameMaterial(expected) {
+		return false, nil
+	}
+	w.ops = append(w.ops, func() {
+		if w.store.verifiers[user].SameMaterial(expected) {
+			w.store.verifiers[user] = next
+		}
+	})
+	return true, nil
+}
+
 func (w *fakeWriter) ReplaceLoginVerifier(_ context.Context, m domain.LoginMethod) (bool, error) {
 	if err := m.Validate(); err != nil {
 		return false, errFakeArg(err.Error())

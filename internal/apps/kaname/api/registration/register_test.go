@@ -11,6 +11,7 @@ import (
 	stderrors "errors"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -41,13 +42,14 @@ func (r *recorder) record(s string) { r.steps = append(r.steps, s) }
 
 // unitStore — подставное хранилище: один writer на обращение, шаги в журнал.
 type unitStore struct {
-	rec        *recorder
-	writerErr  error
-	mirrorErr  error
-	methodErr  error
-	sessionErr error
-	commitErr  error
-	writers    []*unitWriter
+	rec         *recorder
+	writerErr   error
+	mirrorErr   error
+	methodErr   error
+	sessionErr  error
+	commitErr   error
+	commitDelay time.Duration
+	writers     []*unitWriter
 }
 
 func (s *unitStore) Writer(context.Context) (registration.Writer, error) {
@@ -149,6 +151,7 @@ func (w *unitWriter) EmitVerificationMail(_ context.Context, in humansession.Ver
 
 func (w *unitWriter) Commit(context.Context) error {
 	w.store.rec.record("commit")
+	time.Sleep(w.store.commitDelay)
 	if w.store.commitErr != nil {
 		return w.store.commitErr
 	}
@@ -330,4 +333,40 @@ func TestRegister_R4_LaneMustDeclareEveryConsequence(t *testing.T) {
 
 	_, err = registration.NewRegisterUseCase(deps(registration.Lane{}))
 	require.Error(t, err, "полоса без имени не собирается")
+}
+
+// Проверяем момент ответа с виртуальными часами. В живой пробе с PostgreSQL
+// та же ранняя ветвь проходит на десятки миллисекунд быстрее поздней.
+func TestRegister_F4_14_OnlyWriteRefusalsShareADeadline(t *testing.T) {
+	const floor = 150 * time.Millisecond
+	for _, tc := range []struct {
+		name                     string
+		mirror, commit           error
+		delay, cancelAfter, want time.Duration
+		outcome                  error
+	}{
+		{"occupied", iamerr.ErrAlreadyExists, nil, 0, 0, floor, registration.ErrRefused},
+		{"expired", iamerr.ErrInviteExpired, nil, 0, 0, floor, registration.ErrRefused},
+		{"rate", nil, iamerr.ErrQuotaRateExceeded, 35 * time.Millisecond, 0, floor, registration.ErrRefused},
+		{"slow", nil, iamerr.ErrQuotaRateExceeded, 2 * floor, 0, 2 * floor, registration.ErrRefused},
+		{"canceled", iamerr.ErrAlreadyExists, nil, 0, 10 * time.Millisecond, 10 * time.Millisecond, registration.ErrRefused},
+		{"failed", nil, stderrors.New("write failed"), 0, 0, 0, humansession.ErrStoreUnavailable},
+		{"issued", nil, nil, 0, 0, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				u := newUnit(t, func(s *unitStore) { s.mirrorErr = tc.mirror; s.commitErr = tc.commit; s.commitDelay = tc.delay })
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancelAfter > 0 {
+					time.AfterFunc(tc.cancelAfter, cancel)
+				}
+				start := time.Now()
+				_, err := u.uc.Execute(ctx, registration.Input{Email: "clock@example.invalid", Password: goodPassword})
+				elapsed := time.Since(start)
+				require.ErrorIs(t, err, tc.outcome)
+				require.Equal(t, tc.want, elapsed)
+			})
+		})
+	}
 }

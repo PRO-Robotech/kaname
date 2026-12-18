@@ -41,6 +41,15 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/revocationpolicy"
 )
 
+// Ф4-14. Занятость видна уже при INSERT, исчерпание темпа — при COMMIT.
+// На PostgreSQL подготовка занимала около 40 мс, а запись — от 4 до 47 мс.
+// Выравниваем весь ответ. Если хеширование или очередь затянулись, сохраняем
+// запас для самой транзакции. Эти границы не ограничивают время работы БД.
+const (
+	refusalFloor      = 150 * time.Millisecond
+	writeRefusalFloor = 100 * time.Millisecond
+)
+
 // actorSelfService — актор аудита: человек заводит себя сам, субъекта у него
 // до записи нет; то же значение пишет провизион-хук без принципала.
 const actorSelfService = "system"
@@ -166,6 +175,7 @@ func NewRegisterUseCase(d Deps) (*RegisterUseCase, error) {
 
 // Execute — регистрация.
 func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error) {
+	started := time.Now()
 	addressKey := humansession.AddressKey(in.Email)
 	if addressKey == "" {
 		return Output{}, humansession.FieldRequired("email")
@@ -234,6 +244,7 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 	)
 	externalID := domain.NewOwnLaneSubject()
 	candidateID := domain.UserID(ids.NewID(domain.PrefixUser))
+	writeStarted := time.Now()
 	err = runRegistrationWrite(ctx, uc.store, func(ctx context.Context, w Writer) error {
 		mirror, session, bearer = MirrorResult{}, domain.HumanSession{}, domain.SessionBearer{}
 		for _, c := range Consequences() {
@@ -293,7 +304,12 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, in Input) (Output, error
 		return nil
 	})
 	if err != nil {
-		return Output{}, uc.refuse(err)
+		outcome := uc.refuse(err)
+		// Только после завершения всех попыток и освобождения соединения.
+		if errors.Is(outcome, ErrRefused) {
+			waitForRefusal(ctx, started, writeStarted)
+		}
+		return Output{}, outcome
 	}
 
 	// (5) Пост-коммитная материализация — не гейтит исход (Р2, ban #9):
@@ -360,5 +376,18 @@ func (uc *RegisterUseCase) refuse(err error) error {
 		uc.logger.Error("registration: not performed — store refused; state unchanged", "err", err.Error())
 		uc.observer.RegistrationObserved(uc.lane.Name, OutcomeStoreFailed)
 		return humansession.AdmissionWriteFailure(err)
+	}
+}
+
+func waitForRefusal(ctx context.Context, started, writeStarted time.Time) {
+	remaining := max(time.Until(started.Add(refusalFloor)), time.Until(writeStarted.Add(writeRefusalFloor)))
+	if remaining <= 0 {
+		return
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
 	}
 }

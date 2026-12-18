@@ -685,12 +685,16 @@ func (uc *LoginUseCase) rewriteIfNeeded(ctx context.Context, user domain.User, s
 		return
 	}
 	defer func() { _ = w.Rollback(ctx) }()
-	replaced, err := w.ReplaceLoginVerifier(ctx, domain.LoginMethod{UserID: user.ID, Kind: domain.LoginMethodPassword, Verifier: fresh, State: domain.LoginMethodStateActive})
-	if err != nil || !replaced {
+	// A password change, recovery or a second login can commit after
+	// issue released the person lock. Never overwrite its result.
+	replaced, err := w.RewritePasswordVerifier(ctx, user.ID, stored, fresh)
+	if err != nil {
 		uc.observer.RewriteObserved(RewriteWriteFailed)
-		if err != nil {
-			uc.logger.Error("login: rewrite of the stored material did not happen — store refused; next login retries", "err", err.Error())
-		}
+		uc.logger.Error("login: rewrite of the stored material did not happen — store refused; next login retries", "err", err.Error())
+		return
+	}
+	if !replaced {
+		uc.observer.RewriteObserved(RewriteSkippedStale)
 		return
 	}
 	if err := w.Commit(ctx); err != nil {

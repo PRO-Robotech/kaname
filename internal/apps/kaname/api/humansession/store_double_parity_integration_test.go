@@ -533,6 +533,12 @@ func parityCases() []parityCase {
 	})
 
 	// --- Writer: способы входа ---
+	for _, value := range []string{"material-password-parity", "stale"} {
+		wr("RewritePasswordVerifier", "значение "+value, func(ctx context.Context, w humansession.Writer, p parityPerson) string {
+			replaced, err := w.RewritePasswordVerifier(ctx, p.user.ID, parityVerifier(value), parityVerifier("material-password-new"))
+			return said(err, "заменён %v", replaced)
+		})
+	}
 	wr("ReplaceLoginVerifier", "пароль её личности", func(ctx context.Context, w humansession.Writer, p parityPerson) string {
 		replaced, err := w.ReplaceLoginVerifier(ctx, domain.LoginMethod{UserID: p.user.ID, Kind: domain.LoginMethodPassword,
 			Verifier: parityVerifier("material-password-new"), State: domain.LoginMethodStateActive})

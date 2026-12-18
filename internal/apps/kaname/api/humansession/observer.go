@@ -129,13 +129,14 @@ const (
 	RewriteWriteFailed        RewriteOutcome = "write-failed"
 	RewriteSkippedLong72      RewriteOutcome = "skipped-72-bytes"
 	RewriteSkippedNulByte     RewriteOutcome = "skipped-nul-byte"
+	RewriteSkippedStale       RewriteOutcome = "skipped-stale-material"
 	RewriteSkippedUnjudgeable RewriteOutcome = "skipped-unjudgeable"
 )
 
 // RewriteOutcomes — закрытый перечень.
 func RewriteOutcomes() []RewriteOutcome {
 	return []RewriteOutcome{RewriteDone, RewriteNotNeeded, RewriteWriteFailed,
-		RewriteSkippedLong72, RewriteSkippedNulByte, RewriteSkippedUnjudgeable}
+		RewriteSkippedLong72, RewriteSkippedNulByte, RewriteSkippedStale, RewriteSkippedUnjudgeable}
 }
 
 // BreachCheckOutcome — исход проверки по базе утечек (Р11, Ф3-34).

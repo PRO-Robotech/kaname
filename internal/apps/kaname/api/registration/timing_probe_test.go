@@ -150,12 +150,9 @@ func TestRegisterTiming_F4_14_16_CriterionOnSyntheticSamples(t *testing.T) {
 	t.Logf("потолок годности IQR %v · нижняя граница N %d · критерий Ф1-48: |Δмедиан| ≤ max(IQR)", timingIQRCeilng, timingLowerN)
 }
 
-// timingStore — подставное хранилище двух полос: «занят» отвечает ключом
-// почты на зеркале, «предел» — потолком темпа на фиксации; extra — внесённое
-// различие (лишний хеш) в полосе «предел».
+// timingStore возвращает отказ по занятому адресу на вставке, по темпу — при фиксации.
 type timingStore struct {
-	lane  string
-	extra func()
+	lane string
 }
 
 func (s *timingStore) Writer(context.Context) (registration.Writer, error) {
@@ -202,9 +199,6 @@ func (w *timingWriter) EmitVerificationMail(context.Context, humansession.Verifi
 }
 
 func (w *timingWriter) Commit(context.Context) error {
-	if w.store.extra != nil {
-		w.store.extra()
-	}
 	return iamerr.Wrapf(iamerr.ErrQuotaRateExceeded, "window full")
 }
 
@@ -235,7 +229,7 @@ func TestRegisterTiming_F4_14_15_Live(t *testing.T) {
 		t.Helper()
 		ctx := context.Background()
 		occupied := build(&timingStore{lane: "занят"})
-		exhausted := build(&timingStore{lane: "предел", extra: extra})
+		exhausted := build(&timingStore{lane: "предел"})
 		a, b := timingLane{name: "адрес занят"}, timingLane{name: "предел исчерпан"}
 		// Прогрев — по обращению на полосу, в замер не идёт.
 		_, _ = occupied.Execute(ctx, registration.Input{Email: "warm@example.invalid", Password: goodPassword})
@@ -247,6 +241,12 @@ func TestRegisterTiming_F4_14_15_Live(t *testing.T) {
 			}{{occupied, &a}, {exhausted, &b}} {
 				start := time.Now()
 				_, err := x.uc.Execute(ctx, registration.Input{Email: "probe@example.invalid", Password: goodPassword})
+				// Контроль Ф4-15, как у Ф3-31, вносит один хеш после
+				// выравнивания, внутри замера. Задержку на фиксации
+				// должна поглощать защита (см. проверку с виртуальными часами).
+				if x.uc == exhausted && extra != nil {
+					extra()
+				}
 				x.l.samples = append(x.l.samples, time.Since(start))
 				require.ErrorIs(t, err, registration.ErrRefused, "полоса %s: отказ обязан быть единым отказом регистрации", x.l.name)
 			}
@@ -273,7 +273,7 @@ func TestRegisterTiming_F4_14_15_Live(t *testing.T) {
 		}
 	})
 	t.Run("Ф4-15 внесённое различие — один лишний хеш", func(t *testing.T) {
-		a, b := measure(t, func() { _, _ = hasher.Hash("one-more-verification-cost") })
+		a, b := measure(t, func() { _, err := hasher.Hash("one-more-verification-cost"); require.NoError(t, err) })
 		v := judgeTiming(a, b, timingIQRCeilng, timingLowerN)
 		t.Log(v.text)
 		switch v.kind {

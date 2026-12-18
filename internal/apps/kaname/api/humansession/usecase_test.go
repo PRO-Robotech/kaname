@@ -321,6 +321,32 @@ func TestLogin_F3_04_MigratedBcryptIsRewrittenAfterMatch(t *testing.T) {
 	require.Equal(t, 2, h.obs.rewrit[humansession.RewriteDone], "PWV-09.4: следующий вход повторяет")
 }
 
+// Ф3-43, PWV-11/18. Давность не меняет решение. Подходящий материал
+// не переписывается, перенесённый с меньшей стоимостью обновляется один раз.
+func TestLogin_F3_43_TransferredCostAndAge(t *testing.T) {
+	h := newHarness(t, nil)
+	const email = "age@example.invalid"
+	const password = "valid long password"
+	u := h.person(t, "usr-age", email, password, true)
+	current := h.store.verifiers[u.ID]
+	h.clock = h.clock.Add(366 * 24 * time.Hour)
+	h.mustLogin(t, email, password)
+	require.True(t, current.SameMaterial(h.store.verifiers[u.ID]))
+	low := argon2Transferred(t, 32768, 3, 4, password)
+	h.store.verifiers[u.ID] = low
+	h.clock = h.clock.Add(366 * 24 * time.Hour)
+	h.mustLogin(t, email, password)
+	changed := h.store.verifiers[u.ID]
+	require.False(t, low.SameMaterial(changed))
+	meets, err := h.verifier.MeetsDeclared(changed, h.hasher.Declared())
+	require.NoError(t, err)
+	require.True(t, meets)
+	h.mustLogin(t, email, password)
+	require.True(t, changed.SameMaterial(h.store.verifiers[u.ID]))
+	require.Equal(t, 1, h.obs.rewrit[humansession.RewriteDone])
+	require.Equal(t, 2, h.obs.rewrit[humansession.RewriteNotNeeded])
+}
+
 // TestLogin_F3_28_SourceAxisSilenceIsCounted — вопрос без адреса источника не
 // молчит: клетка «источник неизвестен» растёт, ось адреса при этом судится;
 // с адресом клетка не растёт.
@@ -469,15 +495,27 @@ func TestLogout_F3_16_ThreeRecordsAreOneOutcome(t *testing.T) {
 			h := newHarness(t, nil)
 			u := h.person(t, "usr-a", "a@example.invalid", "correct horse battery", true)
 			s := h.mustLogin(t, "a@example.invalid", "correct horse battery")
+			before := len(h.store.audit)
 			h.store.failOn = op
 			_, err := h.logout.Execute(context.Background(), s.Bearer)
 			require.ErrorIs(t, err, humansession.ErrStoreUnavailable)
 			h.store.failOn = ""
-			_, found, _ := h.resolve.Execute(context.Background(), s.Bearer)
+			_, found, err := h.resolve.Execute(context.Background(), s.Bearer)
+			require.NoError(t, err)
 			require.True(t, found, "запись не снята при отказе %s", op)
 			_, hasCutoff := h.store.cutoffs[u.ID]
 			require.False(t, hasCutoff, "отсечки нет при отказе %s", op)
 			require.Equal(t, 1, h.obs.logout)
+			require.Len(t, h.store.audit, before, "Ф3-17: незавершённый выход не оставляет событие")
+			ended, err := h.logout.Execute(t.Context(), s.Bearer)
+			require.NoError(t, err)
+			require.True(t, ended)
+			require.Len(t, h.store.audit, before+1)
+			require.Equal(t, humansession.AuditSessionLoggedOut, h.store.audit[before].EventType)
+			_, found, err = h.resolve.Execute(t.Context(), s.Bearer)
+			require.NoError(t, err)
+			require.False(t, found)
+			require.Contains(t, h.store.cutoffs, u.ID)
 		})
 	}
 }
