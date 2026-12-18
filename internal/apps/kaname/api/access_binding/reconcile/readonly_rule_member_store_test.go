@@ -78,17 +78,17 @@ func TestReadOnlyRuleMemberViewPreservesOrderedMembersAndInputs(t *testing.T) {
 				bs, _, err := f.LoadBinding(ctx, "binding")
 				require.NoError(t, err)
 				r := New(fakeRunner{s: f}, nil, catalogfixture.Source())
-				expected, err := r.desiredRuleMembers(ctx, f, bs)
+				expected, err := r.desiredRuleMembers(ctx, f, bs, r.cat.Facts())
 				require.NoError(t, err)
 				require.NotEmpty(t, expected)
 				provider := &readonlyRuleProviderProbe{ReconcileStore: f}
-				actual, err := r.desiredRuleMembers(ctx, provider, bs)
+				actual, err := r.desiredRuleMembers(ctx, provider, bs, r.cat.Facts())
 				require.NoError(t, err)
 				require.Equal(t, expected, actual)
 				require.Equal(t, 1, provider.views)
 				require.Equal(t, 2, provider.reads)
 				require.Equal(t, map[string]string{"env": "prod", "team": "core"}, labels)
-				again, err := r.desiredRuleMembers(ctx, provider, bs)
+				again, err := r.desiredRuleMembers(ctx, provider, bs, r.cat.Facts())
 				require.NoError(t, err)
 				require.Equal(t, expected, again)
 				require.Equal(t, 2, provider.views)
@@ -99,24 +99,24 @@ func TestReadOnlyRuleMemberViewPreservesOrderedMembersAndInputs(t *testing.T) {
 					ObjectType: "compute.instance", ObjectID: "three", ParentProjectID: "p",
 					ParentAccountIDs: []string{"a"}, Labels: map[string]string{"env": "prod"},
 				})
-				expected, err = r.desiredRuleMembers(ctx, f, bs)
+				expected, err = r.desiredRuleMembers(ctx, f, bs, r.cat.Facts())
 				require.NoError(t, err)
 				batch := &readonlyUnionProbe{objects: f.mirror["compute.instance"], complete: true}
 				provider = &readonlyRuleProviderProbe{ReconcileStore: f, union: batch}
-				actual, err = r.desiredRuleMembers(ctx, provider, bs)
+				actual, err = r.desiredRuleMembers(ctx, provider, bs, r.cat.Facts())
 				require.NoError(t, err)
 				require.Equal(t, expected, actual)
 				require.Equal(t, bs.Selectors, batch.selectors)
 				require.Zero(t, provider.reads)
 
 				batch.complete = false
-				result, err := r.desiredRuleMembers(ctx, provider, bs)
+				result, err := r.desiredRuleMembers(ctx, provider, bs, r.cat.Facts())
 				require.NoError(t, err)
 				require.Equal(t, expected, result)
 				require.Equal(t, 2, provider.reads)
 
 				batch.err = errors.New("ошибка объединённого чтения")
-				_, err = r.desiredRuleMembers(ctx, provider, bs)
+				_, err = r.desiredRuleMembers(ctx, provider, bs, r.cat.Facts())
 				require.ErrorIs(t, err, batch.err)
 				require.Equal(t, 2, provider.reads)
 			})
@@ -150,9 +150,9 @@ func TestReadOnlyRuleMemberViewKeepsRuleErrorsAndOriginalSpecialStores(t *testin
 	ordinary := domain.RuleSelector{RuleFP: "ordinary", Arm: domain.ArmLabels, ObjectTypes: []string{"compute.instance"}, MatchLabels: map[string]string{"env": "prod"}, Verbs: []string{"get"}}
 	bs.Selectors = []domain.RuleSelector{ordinary}
 	original := &readonlyOriginalFailureStore{ReconcileStore: f, err: failure}
-	_, want := r.desiredRuleMembers(ctx, original, bs)
+	_, want := r.desiredRuleMembers(ctx, original, bs, r.cat.Facts())
 	provider := &readonlyRuleProviderProbe{ReconcileStore: original}
-	_, got := r.desiredRuleMembers(ctx, provider, bs)
+	_, got := r.desiredRuleMembers(ctx, provider, bs, r.cat.Facts())
 	require.ErrorIs(t, got, failure)
 	require.Equal(t, want.Error(), got.Error())
 	require.Equal(t, 1, provider.reads)
@@ -165,7 +165,7 @@ func TestReadOnlyRuleMemberViewKeepsRuleErrorsAndOriginalSpecialStores(t *testin
 	bs.Selectors = []domain.RuleSelector{creator}
 	bs.Subjects = []domain.Subject{{Type: domain.SubjectTypeServiceAccount, ID: "sa"}}
 	provider.reads = 0
-	_, got = r.desiredRuleMembers(ctx, provider, bs)
+	_, got = r.desiredRuleMembers(ctx, provider, bs, r.cat.Facts())
 	require.ErrorIs(t, got, failure)
 	require.Equal(t, 1, original.creatorReads)
 	require.Zero(t, provider.reads)
@@ -175,7 +175,7 @@ func TestReadOnlyRuleMemberViewKeepsRuleErrorsAndOriginalSpecialStores(t *testin
 	nested.Container = &domain.ContainerSelector{OwnerFP: "owner", Type: "compute.instance", Arm: domain.ArmLabels, MatchLabels: map[string]string{"env": "prod"}}
 	bs.Selectors = []domain.RuleSelector{nested}
 	before := original.labelReads
-	_, got = r.desiredRuleMembers(ctx, provider, bs)
+	_, got = r.desiredRuleMembers(ctx, provider, bs, r.cat.Facts())
 	require.ErrorIs(t, got, failure)
 	require.Equal(t, before+1, original.labelReads)
 	require.Zero(t, provider.reads)

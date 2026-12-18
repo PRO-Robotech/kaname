@@ -79,7 +79,7 @@ func TestChildRegistrationLegacyFullMatchesObjectCompilerWithoutChildren(t *test
 	r := New(fakeRunner{s: probe}, nil, catalog.Fixed{F: facts})
 	bs, _, err := f.LoadBinding(context.Background(), "binding")
 	require.NoError(t, err)
-	full, err := r.desiredRuleMembers(context.Background(), probe, bs)
+	full, err := r.desiredRuleMembers(context.Background(), probe, bs, r.cat.Facts())
 	require.NoError(t, err)
 	parent := f.mirror["probemod.boxes"][0]
 	object, err := desiredMembersForObject(facts, bs, parent, nil)
@@ -197,7 +197,7 @@ func TestChildRegistrationLegacyMixedRuleRetainsOrdinaryChildRights(t *testing.T
 	r := New(fakeRunner{s: probe}, nil, catalog.Fixed{F: facts})
 	bs, _, err := f.LoadBinding(context.Background(), "binding")
 	require.NoError(t, err)
-	members, err := r.desiredRuleMembers(context.Background(), probe, bs)
+	members, err := r.desiredRuleMembers(context.Background(), probe, bs, r.cat.Facts())
 	require.NoError(t, err)
 	require.Len(t, registrationLegacyMembers(members), 1)
 	require.Equal(t, 1, probe.descendants)

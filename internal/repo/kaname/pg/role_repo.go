@@ -997,6 +997,10 @@ func (w *roleWriter) Delete(ctx context.Context, id domain.RoleID) error {
 // и утверждает она НАБЛЮДАЕМОЕ — код отказа и состояние проекции, — а не то,
 // какой слой ответил. Поэтому проверка, заведённая здесь снова и отвечающая
 // иначе, покраснеет.
+//
+// Для досева (#922) Repository.Writer уже держит GLOBAL до конца
+// транзакции. За ресурсами каталога применитель в это время не проходит.
+// Защищённая запись роли заранее берёт ключи в lockProjection.
 func (w *roleWriter) ReplaceRoleVerbs(ctx context.Context, roleID domain.RoleID, pairs []domain.RoleVerb) error {
 	id := string(roleID)
 	if err := writeRoleVerbProjection(ctx, w.tx, id, nil); err != nil {
@@ -1094,6 +1098,10 @@ func (w *roleWriter) LockOwnerModule(ctx context.Context, module string) error {
 // Работает это ТОЛЬКО при немедленной форме ключа (`DEFERRABLE INITIALLY
 // IMMEDIATE`, миграция 20260901113757): при отложенной оператор уже завершился успехом,
 // и подсказывать некому.
+//
+// Для досева (#922) Repository.Writer уже держит GLOBAL до конца
+// транзакции. За ресурсами каталога применитель в это время не проходит.
+// Защищённая запись роли заранее берёт ключи в lockProjection.
 func (w *roleWriter) ReplaceRuleRefs(ctx context.Context, roleID domain.RoleID, refs []domain.RoleRuleRef) error {
 	id := string(roleID)
 	if err := writeRoleRuleRefProjection(ctx, w.tx, id, nil); err != nil {

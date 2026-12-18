@@ -1127,7 +1127,8 @@ func (r *Reconciler) reconcileBinding(ctx context.Context, s ReconcileStore, bin
 		return nil
 	}
 
-	desired, err := r.desiredMembers(ctx, s, bs)
+	compiler := r.cat.Facts()
+	desired, err := r.desiredMembers(ctx, s, bs, compiler)
 	if err != nil {
 		return err
 	}
@@ -1142,7 +1143,7 @@ func (r *Reconciler) reconcileBinding(ctx context.Context, s ReconcileStore, bin
 		return fmt.Errorf("current members %s: %w", bindingID, err)
 	}
 
-	return r.applyDiff(ctx, s, bs, desired, current, bindingEmitted(s, bindingID, converge), col)
+	return r.applyLocalDiff(ctx, s, bs, compiler, desired, current, bindingEmitted(s, bindingID, converge), col, nil, nil)
 }
 
 // reconcileBindingForObject — СУЖЕННЫЙ ДО ОБЪЕКТА аналог reconcileBinding: сравнивает
@@ -1190,7 +1191,8 @@ func (r *Reconciler) reconcileBindingForObject(
 	// Сужение до одного объекта здесь неверно — выдача пересчитывается целиком,
 	// под уже взятым замком, тем же путём, что полный проход.
 	if nestsUnder(bs, objectType) {
-		desired, err := r.desiredMembers(ctx, s, bs)
+		compiler := r.cat.Facts()
+		desired, err := r.desiredMembers(ctx, s, bs, compiler)
 		if err != nil {
 			return err
 		}
@@ -1198,16 +1200,18 @@ func (r *Reconciler) reconcileBindingForObject(
 		if err != nil {
 			return fmt.Errorf("current members %s: %w", bindingID, err)
 		}
-		return r.applyDiff(ctx, s, bs, desired, current, bindingEmitted(s, bindingID, false), col)
+		return r.applyLocalDiff(ctx, s, bs, compiler, desired, current, bindingEmitted(s, bindingID, false), col, nil, nil)
 	}
 
 	var desired []DesiredMember
+	var compiler *catalog.Facts
 	if objPresent {
 		anc, err := ancestors.forBinding(bs)
 		if err != nil {
 			return err
 		}
-		desired, err = desiredMembersForObject(r.cat.Facts(), bs, obj, anc)
+		compiler = r.cat.Facts()
+		desired, err = desiredMembersForObject(compiler, bs, obj, anc)
 		if err != nil {
 			return err
 		}
@@ -1219,7 +1223,11 @@ func (r *Reconciler) reconcileBindingForObject(
 		return fmt.Errorf("current members for object %s %s:%s: %w", bindingID, objectType, objectID, err)
 	}
 
-	return r.applyDiff(ctx, s, bs, desired, current, objectEmitted(s, bindingID, objectType, objectID), col)
+	view := objectEmitted(s, bindingID, objectType, objectID)
+	if !objPresent {
+		return r.applyDiff(ctx, s, bs, desired, current, view, col)
+	}
+	return r.applyLocalDiff(ctx, s, bs, compiler, desired, current, view, col, &obj, ancestors)
 }
 
 // desiredMembersForObject выводит членов, нужных ОДНОЙ выдаче НА ОДНОМ ОБЪЕКТЕ. Это
@@ -1280,9 +1288,9 @@ func desiredMembersForProjection(cat *catalog.Facts, bs BindingScope, o domain.M
 // ARM_NAMES + ARM_LABELS). Выдача роли без материализующих селекторов
 // тонкая — без материализованных членов (кортежи яруса прежней роли только с разрешениями
 // относятся к Create, а не к этому коду).
-func (r *Reconciler) desiredMembers(ctx context.Context, s ReconcileStore, bs BindingScope) ([]DesiredMember, error) {
+func (r *Reconciler) desiredMembers(ctx context.Context, s ReconcileStore, bs BindingScope, cat *catalog.Facts) ([]DesiredMember, error) {
 	if len(bs.Selectors) > 0 {
-		return r.desiredRuleMembers(ctx, s, bs)
+		return r.desiredRuleMembers(ctx, s, bs, cat)
 	}
 	return nil, nil // Тонкая выдача — без материализованных членов.
 }
@@ -1448,17 +1456,12 @@ func readMirrorLabelSelectorUnion(ctx context.Context, s ReconcileStore, cat *ca
 	return store.MatchMirrorLabelSelectorUnion(ctx, selectors)
 }
 
-func (r *Reconciler) desiredRuleMembers(ctx context.Context, s ReconcileStore, bs BindingScope) ([]DesiredMember, error) {
+func (r *Reconciler) desiredRuleMembers(ctx context.Context, s ReconcileStore, bs BindingScope, cat *catalog.Facts) ([]DesiredMember, error) {
 	var selectorStore ReconcileStore = s
 	if provider, ok := s.(readOnlyRuleMemberStore); ok {
 		selectorStore = provider.ReadOnlyRuleMemberStore()
 	}
 	var out []DesiredMember
-	// Каталожный факт берётся ОДИН раз на проход: обновление снимка подменяет
-	// указатель, и три чтения могли бы увидеть два разных каталога — член
-	// правила по одному, член `public_reader` по другому.
-	cat := r.cat.Facts()
-
 	// perObject — выдача несёт пообъектную цель (Target.Resources непуст):
 	// выдача ограничена РОВНО названными объектами (минимальные привилегии, IAM-1-21).
 	// Выдача на якоре собственной области подавляется; совпадения каждого селектора
