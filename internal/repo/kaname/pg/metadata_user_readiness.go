@@ -31,6 +31,13 @@ WITH root AS (
     END
     FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
     WHERE p.oid=pg_catalog.to_regprocedure('kaname.relation_fact_from_journal()')
+), removal_version(installed) AS (
+    SELECT CASE pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc,'UTF8')),'hex')
+        WHEN 'd22d72ceba1dabe7edc7ff3c197c42ed92beacd87aed68add50aa99150a1d067' THEN false
+        WHEN 'ff97bf3189fb6a72479b62a34ed05c4c7f7fceec39e676b780d8a3b873899c3e' THEN true
+    END
+    FROM pg_catalog.pg_proc p JOIN root r ON p.pronamespace=r.namespace AND p.proowner=r.relowner
+    WHERE p.oid=pg_catalog.to_regprocedure('kaname.relation_fact_fold_row(text,jsonb,timestamptz)')
 ), policy_reservation(version) AS (
     SELECT CASE
         WHEN count(*)=0 THEN 0
@@ -59,7 +66,9 @@ WITH root AS (
          CASE (` + inviteServiceOriginSchemaSQL + `)
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
-                   WHEN 3 THEN '2232a9561ce0b50424b42f591d0b6674c1cbdbe730a14dde61ec4d77c3725acb'
+                   WHEN 3 THEN CASE (SELECT installed FROM removal_version)
+                       WHEN true THEN '690b6462ab75e140070063f8efdae568009a2959f1cf1ca765d43484462417a2'
+                       WHEN false THEN '2232a9561ce0b50424b42f591d0b6674c1cbdbe730a14dde61ec4d77c3725acb' END
                    WHEN 2 THEN '3c51143426d3627eb6ecfa9122d88432dbf904fb557a8493b8b33cad0fa6a9de'
                    WHEN 1 THEN '7048e153f4a5df007c53886e5c4389ab679851be663b2d75fe4451465e4fbcce'
                    WHEN 0 THEN 'b1f2b5b2f2a2915ebe3c1e30544d5ca6151f26d336bf6ff23c7fe5ccc40a2a0d' END
@@ -73,7 +82,9 @@ WITH root AS (
          CASE (` + inviteServiceOriginSchemaSQL + `)
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
-                   WHEN 3 THEN '0bfd74c64703dbd515d153e7a57f54c6c42206e016ff4ee8283589177502475c'
+                   WHEN 3 THEN CASE (SELECT installed FROM removal_version)
+                       WHEN true THEN 'acc7d2fc6132145ee48c80225308a938afadff5b7a283f18c048feee382627f2'
+                       WHEN false THEN '0bfd74c64703dbd515d153e7a57f54c6c42206e016ff4ee8283589177502475c' END
                    WHEN 2 THEN 'dd20c67e13aa76f3dfadc4b1259104c12d871dfda385a9d443d0da33fcffe029'
                    WHEN 1 THEN '0dbb5a83230a1192206cda3662c8b6cbeb242237b7715262e96542fa0db562e9'
                    WHEN 0 THEN '71605dc97b426f23b5c57ac521bf2bf3e8729d8636edfd2efc22e0a479b8c83c' END

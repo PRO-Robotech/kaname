@@ -523,7 +523,8 @@ var checkValueLanes = map[string]*checkTableLanes{
 	"registration_legacy_cluster_writer_identity": nil,
 	"registration_lineage_origin":                 nil,
 	// Факт отношения выводит триггер схемы из очереди кортежей.
-	"relation_fact": nil,
+	"relation_fact":         nil,
+	"relation_fact_removal": nil,
 	// Журнал ресурсов — событие пишет служба.
 	"resource_journal": nil,
 	// Зеркало чужого ресурса: тип, идентификатор и метки доступа прислала

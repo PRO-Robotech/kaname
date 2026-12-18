@@ -112,10 +112,10 @@ func TestCatalogCommitClosesBeforeQueuedOrdinaryWriterAndRollbackPreservesProfil
 			rejected := errors.New("catalog body rollback")
 			changed := lifecycleAsync(t, r.ctx, func(ctx context.Context) error {
 				return catalog.RunInWriteTx(ctx, func(ctx context.Context, w modulecatalog.CatalogWriter) error {
-					if _, e := w.UpsertModule(ctx, "atomicfirst"); e != nil {
+					if _, e := w.UpsertModule(ctx, "atomicfirst", false); e != nil {
 						return e
 					}
-					if _, e := w.UpsertModule(ctx, "atomicsecond"); e != nil {
+					if _, e := w.UpsertModule(ctx, "atomicsecond", false); e != nil {
 						return e
 					}
 					close(held)

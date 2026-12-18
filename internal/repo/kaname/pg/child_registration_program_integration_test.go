@@ -58,7 +58,7 @@ resources:
 		{Module: "recheck", Resource: "child", Verb: "registerchild", ContainerParent: "recheck_container", ContainerRelation: "child_registrar"},
 	}
 	require.NoError(t, kanamepg.NewCatalogWriteRepo(r.admin).RunInWriteTx(r.ctx, func(ctx context.Context, w modulecatalog.CatalogWriter) error {
-		if _, err := w.UpsertModule(ctx, "recheck"); err != nil {
+		if _, err := w.UpsertModule(ctx, "recheck", false); err != nil {
 			return err
 		}
 		for _, row := range resources {

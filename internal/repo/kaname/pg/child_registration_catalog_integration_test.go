@@ -24,7 +24,7 @@ func TestChildRegistrationCatalogRoundTripAndPlanIdentity(t *testing.T) {
 		ParentNames: []string{"parent"}, ParentTypes: []string{module + "_parent"},
 	}
 	require.NoError(t, writer.RunInWriteTx(ctx, func(ctx context.Context, w modulecatalog.CatalogWriter) error {
-		if _, err := w.UpsertModule(ctx, module); err != nil {
+		if _, err := w.UpsertModule(ctx, module, false); err != nil {
 			return err
 		}
 		if _, err := w.UpsertResource(ctx, catalog.ResourceRow{Module: module, Resource: "parent", ObjectType: module + "_parent"}); err != nil {

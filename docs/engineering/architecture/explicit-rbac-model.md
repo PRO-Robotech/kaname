@@ -184,10 +184,12 @@ Short-circuit применяется **не только** к read-Check (`Autho
 пропускает. **Self-grant через публичный API невозможен** — нет публичного пути к
 cluster super-admin до bootstrap.
 
-Дальше существующий cluster-admin выдает его другим публичным
-`AccessBindingService/Create(role=cluster-admin, scope=GLOBAL)` — этот binding
-эмитирует **то самое cluster-relation** (спец-случай, не per-object). Вызов от
-не-cluster-admin → `PERMISSION_DENIED`.
+Следующего администратора назначают через `ClusterService.GrantAdmin`
+или `InternalClusterService.GrantAdmin`. Оба входа передают запрос одному
+обработчику. Право назначать проверяется до записи назначения и отношения
+`system_admin`. Публичный `AccessBindingService.Create` такую запись
+не выполняет. Без права выдавать на кластере запрос получает
+`PERMISSION_DENIED` до проверки роли.
 
 **Защита cluster-admin'а** — функциональная (без отдельного флага): нельзя
 ревокнуть последнего активного (`"cannot revoke last active cluster admin"`) и
@@ -219,23 +221,20 @@ write-authz-якорь (кто вправе выдавать гранты на �
 
 ## GLOBAL-граница: что легально
 
-| Селектор | Обычная роль @ GLOBAL | cluster-admin роль @ GLOBAL |
-|---|---|---|
-| **all** | **запрещен** — sync `INVALID_ARGUMENT` | разрешен → cluster-relation (short-circuit) |
-| **names** / **labels** | разрешен → per-object кластер-wide по матч-объектам | — |
+| Правила роли | Результат публичного Create на кластере |
+|---|---|
+| `admin` или `system.admin` | `INVALID_ARGUMENT` до создания операции. Для назначения администратора служит `GrantAdmin` |
+| Обычная роль с правилом без имён и меток | `INVALID_ARGUMENT`. Материализация затронула бы все объекты кластера |
+| Обычная роль только с селекторами имён или меток | Допустима при соблюдении остальных условий выдачи |
 
-`GLOBAL + all` для обычной (не-cluster-admin) роли отклоняется синхронно с
-текстом:
-
-```
-GLOBAL scope requires names or labels selector for non-cluster-admin roles
-```
-
-Причина: per-object материализация «на весь кластер» для обычной роли — это
-неограниченный ledger + churn на каждом Create. Обычная роль на GLOBAL легальна
-только с `names`/`labels` (конечный, явный набор матч-объектов). Единственное
-исключение — системная cluster-admin роль (`*.*.*`), которой `GLOBAL+all` легален
-и обслуживается short-circuit'ом.
+После проверки полномочий, структуры и условий системного класса отказ для
+обеих ролей администратора имеет текст
+`Cannot grant a cluster administrator role through an access binding at GLOBAL scope`.
+У обычной роли с правилом без ограничения сохраняется сообщение
+`GLOBAL scope requires names or labels selector for non-cluster-admin roles`.
+На аккаунте или проекте действуют обычные ограничения области. Выдача
+там не назначает администратора кластера.
+[Условия проверки #1073](../acceptance/cluster-admin-requires-explicit-grant.md).
 
 ## Check: плоский резолв
 

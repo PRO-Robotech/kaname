@@ -54,10 +54,10 @@ var scopeIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 // scope well-formedness, runs earlier in Execute — before domain.Validate). Reads
 // the role once (immutable scope + rules), so both gates share a single read; no
 // TOCTOU.
-func (u *CreateAccessBindingUseCase) validateStructuralGates(ctx context.Context, b domain.AccessBinding) error {
+func (u *CreateAccessBindingUseCase) validateStructuralGates(ctx context.Context, b domain.AccessBinding) (domain.Role, error) {
 	rd, err := u.repo.Reader(ctx)
 	if err != nil {
-		return shared.MapRepoErr(err)
+		return domain.Role{}, shared.MapRepoErr(err)
 	}
 	defer func() { _ = rd.Rollback(ctx) }()
 
@@ -67,12 +67,12 @@ func (u *CreateAccessBindingUseCase) validateStructuralGates(ctx context.Context
 		// (parity with the async doCreate role-read: both missing and mis-scoped
 		// roles are FAILED_PRECONDITION on Create).
 		if stderrors.Is(err, iamerr.ErrNotFound) {
-			return status.Errorf(codes.FailedPrecondition, "Role %s not found", b.RoleID)
+			return domain.Role{}, status.Errorf(codes.FailedPrecondition, "Role %s not found", b.RoleID)
 		}
-		return shared.MapRepoErr(err)
+		return domain.Role{}, shared.MapRepoErr(err)
 	}
 
-	return u.validateStructuralGatesIn(ctx, rd, role, b)
+	return role, u.validateStructuralGatesIn(ctx, rd, role, b)
 }
 
 func (u *CreateAccessBindingUseCase) validateStructuralGatesIn(ctx context.Context, rd Reader, role domain.Role, b domain.AccessBinding) error {

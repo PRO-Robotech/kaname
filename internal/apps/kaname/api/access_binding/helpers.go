@@ -348,46 +348,19 @@ func (u *CreateAccessBindingUseCase) requireGrantAuthority(ctx context.Context, 
 	return requireGrantAuthority(ctx, u.repo, u.relations, resourceType, resourceID)
 }
 
-// validateGlobalAllSelector enforces the Q-2 GLOBAL+all policy (RBAC explicit-model
-// 2026 P5, A-05/A-05b/A-05c) SYNC on the Create request path:
-//
-//   - GLOBAL == the cluster scope (resource_type == "cluster"; there is no separate
-//     GLOBAL tier in the proto/domain enum — cluster:cluster_root IS the
-//     cluster-wide anchor).
-//   - A role with an ARM_ANCHOR (selector=all) rule bound at GLOBAL would require
-//     per-object materialization over the WHOLE cluster — forbidden for an ordinary
-//     role (A-05). The single exception is THE system cluster-admin role (pinned id,
-//     `*.*.*`), whose GLOBAL+all binding is the D-9 cluster-relation, not per-object
-//     (A-05c). The `owner` role shares the `*.*.*` shape but is matched out by id
-//     (#8), so an owner@GLOBAL+all binding is rejected like any other ordinary role.
-//   - GLOBAL + names/labels (no ARM_ANCHOR rule) is finite and legal (A-05b).
-//
-// Only triggers for the cluster scope: account/project-scoped ARM_ANCHOR bindings
-// materialize within a bounded scope and are unaffected. A non-cluster role read
-// error is mapped through shared.MapRepoErr (a missing role keeps its existing
-// FAILED_PRECONDITION contract via the worker — this gate stays silent on
-// not-found, returning it so doCreate's role-read produces the canonical text).
-func (u *CreateAccessBindingUseCase) validateGlobalAllSelector(ctx context.Context, b domain.AccessBinding) error {
-	if strings.ToLower(string(b.ResourceType)) != "cluster" {
-		return nil // GLOBAL gate applies only to the cluster (GLOBAL) scope.
-	}
-	rd, err := u.repo.Reader(ctx)
-	if err != nil {
-		return shared.MapRepoErr(err)
-	}
-	defer func() { _ = rd.Rollback(ctx) }()
-
-	role, err := rd.Roles().Get(ctx, b.RoleID)
-	if err != nil {
-		// A missing/mis-read role is NOT this gate's concern — let doCreate's
-		// in-tx role-read raise the canonical FAILED_PRECONDITION ("Role … not
-		// found") so the contract is unchanged. Returning nil here lets Create
-		// proceed to the worker which surfaces the proper error.
+// validateGlobalAllSelector applies after authority, structural and class gates.
+// Cluster administration requires GrantAdmin. An ordinary anchor rule would
+// require unbounded materialization, while names and labels remain admissible.
+func validateGlobalAllSelector(b domain.AccessBinding, role domain.Role) error {
+	if !strings.EqualFold(string(b.ResourceType), "cluster") {
 		return nil
 	}
-	// A rules-role with an ARM_ANCHOR (selector=all) rule, that is NOT the system
-	// cluster-admin role, cannot be bound at GLOBAL.
-	if role.Rules.HasAnchorRule() && !role.IsClusterAdminRole() {
+	switch string(b.RoleID) {
+	case domain.SystemAdminRoleID, domain.ClusterAdminRoleID:
+		return status.Error(codes.InvalidArgument,
+			"Cannot grant a cluster administrator role through an access binding at GLOBAL scope")
+	}
+	if role.Rules.HasAnchorRule() {
 		return status.Error(codes.InvalidArgument,
 			"GLOBAL scope requires names or labels selector for non-cluster-admin roles")
 	}

@@ -67,7 +67,7 @@ func childStageFixtureWithPolicy(t *testing.T, rule catalog.ChildRegistrationRul
 	model, report, err := modelcompose.Compose(authzmodel.DSL, []*manifest.Manifest{m})
 	require.NoError(t, err)
 	require.NoError(t, kanamepg.NewCatalogWriteRepo(r.admin).RunInWriteTx(r.ctx, func(ctx context.Context, w modulecatalog.CatalogWriter) error {
-		if _, err := w.UpsertModule(ctx, "childstage"); err != nil {
+		if _, err := w.UpsertModule(ctx, "childstage", false); err != nil {
 			return err
 		}
 		for _, row := range []catalog.ResourceRow{
