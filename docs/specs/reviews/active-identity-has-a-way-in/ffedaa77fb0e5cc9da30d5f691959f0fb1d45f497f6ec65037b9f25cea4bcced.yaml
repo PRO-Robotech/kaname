@@ -1,0 +1,64 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/active-identity-has-a-way-in.md
+  sha256: ffedaa77fb0e5cc9da30d5f691959f0fb1d45f497f6ec65037b9f25cea4bcced
+  revision: 2
+  static_status: DRAFT
+  base_commit: 6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7
+  content_commit: 1ae4a75c938acbd70233802825a6f50b6cc2c668
+  branch: '1073'
+  lines: 391
+  predecessor_record: docs/specs/reviews/active-identity-has-a-way-in/6763b9713a16db3205fed2f383936b2b8110f9f4be502559fb13781f47c1bb4e.yaml
+  task: PRO-Robotech/kaname#925
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/active-identity-has-a-way-in.md
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+scope: Условия приёмки для PRO-Robotech/kaname#925. Реализация и допуск к слиянию проверяются отдельно.
+review:
+  summary: Согласованы уровни проверок для AWI-09, AWI-13. Все проверяемые условия сохранены. Результаты внешних
+    проверок этим решением не подтверждаются.
+  positions:
+  - AWI-09
+  - AWI-13
+authority:
+  authorized_actors:
+  - pointpu
+  policy_field: review_authority.acceptance-reviewer
+effective_approval:
+  issued: true
+  issued_at: '2026-12-18T15:36:39Z'
+event:
+  type: issue_comment
+  target: PRO-Robotech/kaname#925
+  status: performed
+  published: true
+  database_id: 7845195183
+  node_id: IC_kwDOUO26pM8AAAAB05wtrw
+  url: https://github.com/PRO-Robotech/kaname/issues/925#issuecomment-7845195183
+  api_url: https://api.github.com/repos/PRO-Robotech/kaname/issues/comments/7845195183
+  actor: pointpu
+  role: acceptance-reviewer
+  author_association: MEMBER
+  created_at: '2026-12-18T15:36:39Z'
+  verdict: APPROVED
+  subject_sha256: ffedaa77fb0e5cc9da30d5f691959f0fb1d45f497f6ec65037b9f25cea4bcced
+  subject_revision: 1ae4a75c938acbd70233802825a6f50b6cc2c668
+  body: 'role: acceptance-reviewer
+
+    verdict: APPROVED
+
+    subject: docs/engineering/acceptance/active-identity-has-a-way-in.md
+
+    subject_revision: 1ae4a75c938acbd70233802825a6f50b6cc2c668
+
+    subject_sha256: ffedaa77fb0e5cc9da30d5f691959f0fb1d45f497f6ec65037b9f25cea4bcced
+
+
+    Одобряю редакцию 2 условий приёмки. Согласованы уровни проверок для AWI-09, AWI-13. Все проверяемые условия
+    сохранены. Результаты внешних проверок этим решением не подтверждаются.
+
+
+    Решение касается только условий приёмки. Готовность к слиянию проверяется отдельно.'
+  body_sha256: 6c31c1362cbf3799879ddbe589c8b6c4c4f354a5f2b2921d48f55f41f7f56fac

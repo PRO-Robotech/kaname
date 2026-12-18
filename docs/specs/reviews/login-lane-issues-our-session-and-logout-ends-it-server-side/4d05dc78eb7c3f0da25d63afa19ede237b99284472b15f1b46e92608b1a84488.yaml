@@ -1,0 +1,70 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/login-lane-issues-our-session-and-logout-ends-it-server-side.md
+  sha256: 4d05dc78eb7c3f0da25d63afa19ede237b99284472b15f1b46e92608b1a84488
+  revision: 20
+  static_status: DRAFT
+  base_commit: 6d22ecaf74f0ac15e9ccb46d7b92f0a8dd8f95f7
+  content_commit: 97e415ce074a0b45d079e8bd9181150276f247a1
+  branch: '1073'
+  lines: 3987
+  predecessor_record: docs/specs/reviews/login-lane-issues-our-session-and-logout-ends-it-server-side/20ccad56e52ff778ed598c997834b5369e47508694178f2f363f2dd89795dfa5.yaml
+  task: PRO-Robotech/kaname#925
+  fingerprint_predicate: sha256sum docs/engineering/acceptance/login-lane-issues-our-session-and-logout-ends-it-server-side.md
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+scope: Условия приёмки для PRO-Robotech/kaname#925. Реализация и допуск к слиянию проверяются отдельно.
+review:
+  summary: Согласованы уровни проверок для Ф3-04, Ф3-06, Ф3-13, Ф3-17, Ф3-25, Ф3-27, Ф3-34, Ф3-43. Все проверяемые
+    условия сохранены. Результаты внешних проверок этим решением не подтверждаются.
+  positions:
+  - Ф3-04
+  - Ф3-06
+  - Ф3-13
+  - Ф3-17
+  - Ф3-25
+  - Ф3-27
+  - Ф3-34
+  - Ф3-43
+authority:
+  authorized_actors:
+  - pointpu
+  policy_field: review_authority.acceptance-reviewer
+effective_approval:
+  issued: true
+  issued_at: '2026-12-18T15:36:42Z'
+event:
+  type: issue_comment
+  target: PRO-Robotech/kaname#925
+  status: performed
+  published: true
+  database_id: 7845196753
+  node_id: IC_kwDOUO26pM8AAAAB05wz0Q
+  url: https://github.com/PRO-Robotech/kaname/issues/925#issuecomment-7845196753
+  api_url: https://api.github.com/repos/PRO-Robotech/kaname/issues/comments/7845196753
+  actor: pointpu
+  role: acceptance-reviewer
+  author_association: MEMBER
+  created_at: '2026-12-18T15:36:42Z'
+  verdict: APPROVED
+  subject_sha256: 4d05dc78eb7c3f0da25d63afa19ede237b99284472b15f1b46e92608b1a84488
+  subject_revision: 97e415ce074a0b45d079e8bd9181150276f247a1
+  body: 'role: acceptance-reviewer
+
+    verdict: APPROVED
+
+    subject: docs/engineering/acceptance/login-lane-issues-our-session-and-logout-ends-it-server-side.md
+
+    subject_revision: 97e415ce074a0b45d079e8bd9181150276f247a1
+
+    subject_sha256: 4d05dc78eb7c3f0da25d63afa19ede237b99284472b15f1b46e92608b1a84488
+
+
+    Одобряю редакцию 20 условий приёмки. Согласованы уровни проверок для Ф3-04, Ф3-06, Ф3-13, Ф3-17, Ф3-25,
+    Ф3-27, Ф3-34, Ф3-43. Все проверяемые условия сохранены. Результаты внешних проверок этим решением не подтверждаются.
+
+
+    Решение касается только условий приёмки. Готовность к слиянию проверяется отдельно.'
+  body_sha256: df319221aa755cd5b439d3cc3c32cd90ed9ea2f363b075f8a22547ae641723b4
