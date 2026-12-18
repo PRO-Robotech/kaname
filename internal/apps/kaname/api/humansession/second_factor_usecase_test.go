@@ -57,6 +57,11 @@ func sfLimits() humansession.Limits {
 
 func newSFHarness(t *testing.T) *sfHarness {
 	t.Helper()
+	return newSFHarnessWithLimits(t, sfLimits())
+}
+
+func newSFHarnessWithLimits(t *testing.T, limits humansession.Limits) *sfHarness {
+	t.Helper()
 	base := newHarness(t, nil)
 	totp := base.totp
 	h := &sfHarness{harness: base, totp: totp}
@@ -65,7 +70,7 @@ func newSFHarness(t *testing.T) *sfHarness {
 	logger := slog.New(slog.DiscardHandler)
 	deps := humansession.SecondFactorDeps{
 		Store: h.store, Methods: fakeMethods{h.store}, TOTP: totp, Sets: h.verifier, SetHasher: h.hasher,
-		Verifier: h.verifier, Limits: sfLimits(), Freshness: sfWindow, Domain: sfDomain, Keys: sfKeys(),
+		Verifier: h.verifier, Limits: limits, Freshness: sfWindow, Domain: sfDomain, Keys: sfKeys(),
 		Observer: h.obs, Now: now, Logger: logger,
 	}
 	h.enroll, err = humansession.NewEnrollSecondFactorUseCase(deps)
@@ -84,7 +89,7 @@ func newSFHarness(t *testing.T) *sfHarness {
 	h.login, err = humansession.NewLoginUseCase(humansession.LoginDeps{
 		CutoffClock: momentclock.Func(now),
 		Store:       h.store, Users: fakeUsers{h.store}, Methods: fakeMethods{h.store}, Verifier: h.verifier,
-		Hasher: h.hasher, Limits: sfLimits(), TTL: ucTTL, Observer: h.obs, Now: now, Logger: logger,
+		Hasher: h.hasher, Limits: limits, TTL: ucTTL, Observer: h.obs, Now: now, Logger: logger,
 		Envelope: h.envelopePort, TOTP: totp, Sets: h.verifier,
 	})
 	require.NoError(t, err)

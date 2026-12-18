@@ -4,7 +4,9 @@
 package loginlanehttp_test
 
 import (
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
@@ -62,12 +65,12 @@ func (o *rewriteObserver) RewriteObserved(result humansession.RewriteOutcome) {
 	}
 }
 
-func setLoginMaterial(t *testing.T, h *sessionLane, v domain.LoginVerifier) {
+func setLoginMaterial(t *testing.T, h *sessionLane, user domain.UserID, v domain.LoginVerifier) {
 	t.Helper()
 	w, err := h.sessions.Writer(h.ctx)
 	require.NoError(t, err)
 	defer func() { _ = w.Rollback(h.ctx) }()
-	changed, err := w.ReplaceLoginVerifier(h.ctx, domain.LoginMethod{UserID: h.user.ID, Kind: domain.LoginMethodPassword, Verifier: v, State: domain.LoginMethodStateActive})
+	changed, err := w.ReplaceLoginVerifier(h.ctx, domain.LoginMethod{UserID: user, Kind: domain.LoginMethodPassword, Verifier: v, State: domain.LoginMethodStateActive})
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.NoError(t, w.Commit(h.ctx))
@@ -94,7 +97,7 @@ func TestLogin_F3_43_RewriteOnlyTheCheckedMaterial(t *testing.T) {
 			require.NoError(t, err)
 			legacy, err := domain.NewLoginVerifier(string(encoded))
 			require.NoError(t, err)
-			setLoginMaterial(t, h, legacy)
+			setLoginMaterial(t, h, h.user.ID, legacy)
 			methods := kanamepg.NewLoginMethodRepo(h.pool)
 			read := func() domain.LoginVerifier {
 				t.Helper()
@@ -122,7 +125,7 @@ func TestLogin_F3_43_RewriteOnlyTheCheckedMaterial(t *testing.T) {
 				next = "changed-" + integrationPassword
 				changed, err = h.hasher.Hash(next)
 				require.NoError(t, err)
-				setLoginMaterial(t, h, changed)
+				setLoginMaterial(t, h, h.user.ID, changed)
 			}
 			unlock()
 			for _, call := range calls {
@@ -144,5 +147,69 @@ func TestLogin_F3_43_RewriteOnlyTheCheckedMaterial(t *testing.T) {
 			h.login(t, next)
 			require.True(t, current.SameMaterial(read()), "current format is not rewritten again")
 		})
+	}
+}
+
+// PWV-03. Exercise one real HTTP refusal per class. The independent F3-31
+// timing probe interleaves repeated measurements. All successful logins come
+// last because they may upgrade the stored material.
+func TestLogin_PWV03_RefusalPreservesEveryCostClass(t *testing.T) {
+	h := newSessionLane(t)
+	makeBcrypt := func(cost int) domain.LoginVerifier {
+		t.Helper()
+		value, err := bcrypt.GenerateFromPassword([]byte(integrationPassword), cost)
+		require.NoError(t, err)
+		stored, err := domain.NewLoginVerifier(string(value))
+		require.NoError(t, err)
+		return stored
+	}
+	// Include a transferred value below the issuance floor. The production
+	// hasher correctly refuses to issue it, so seed the test store directly.
+	makeArgon := func(memory, iterations uint32, threads uint8) domain.LoginVerifier {
+		t.Helper()
+		salt := []byte("synthetic-pwv-03")
+		key := argon2.IDKey([]byte(integrationPassword), salt, iterations, memory, threads, 32)
+		value := fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", memory, iterations, threads,
+			base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key))
+		stored, err := domain.NewLoginVerifier(value)
+		require.NoError(t, err)
+		return stored
+	}
+	type subject struct {
+		id       domain.UserID
+		email    string
+		material domain.LoginVerifier
+		live     int
+	}
+	var subjects []subject
+	for i, v := range []domain.LoginVerifier{
+		makeBcrypt(bcrypt.MinCost), makeBcrypt(14),
+		makeArgon(65536, 3, 4), makeArgon(131072, 10, 8), makeArgon(32768, 3, 4),
+	} {
+		id, email := h.verifiedPerson(t, fmt.Sprintf("pwv03-%d", i))
+		setLoginMaterial(t, h, id, v)
+		subjects = append(subjects, subject{id: id, email: email, material: v, live: h.liveSessions(t, id)})
+	}
+	t.Logf("one refusal per address, %d per source, limits=%+v", len(subjects)+1, h.limits)
+	missing := h.loginReply(t, "missing-pwv03@example.invalid", laneWrongPassword)
+	require.Equal(t, http.StatusUnauthorized, missing.status)
+	require.NotEmpty(t, missing.body)
+	methods := kanamepg.NewLoginMethodRepo(h.pool)
+	for _, person := range subjects {
+		answer := h.loginReply(t, person.email, laneWrongPassword)
+		require.Equal(t, missing.status, answer.status)
+		require.Equal(t, missing.body, answer.body)
+		require.Empty(t, answer.cookies)
+	}
+	for i, person := range subjects {
+		m, err := methods.Get(h.ctx, person.id, domain.LoginMethodPassword)
+		require.NoError(t, err)
+		require.True(t, person.material.SameMaterial(m.Verifier), "class %d changed on refusal", i)
+		require.Equal(t, person.live, h.liveSessions(t, person.id))
+	}
+	for _, person := range subjects {
+		answer := h.loginReply(t, person.email, integrationPassword)
+		require.Equal(t, http.StatusOK, answer.status)
+		require.Equal(t, person.live+1, h.liveSessions(t, person.id))
 	}
 }
