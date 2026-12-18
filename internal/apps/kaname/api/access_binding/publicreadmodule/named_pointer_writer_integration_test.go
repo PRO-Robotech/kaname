@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/modulecatalog"
@@ -22,6 +24,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/service"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/catalogfixture"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/publicreadfixture"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationscene"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/registrationwriterfixture"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
@@ -641,4 +644,39 @@ func TestNamedPointer_VersionlessFiniteHistoryRollback(t *testing.T) {
 	require.NoError(t, w.reg.Register(w.ctx, req))
 	namedClaimState(t, w, req.Object, v.Add(time.Minute), true, true)
 	require.Equal(t, 1, namedCount(t, w, "versionless-rollback"))
+}
+
+func TestNamedPointer_VersionlessCannotJoinAnObjectInAnotherAccount(t *testing.T) {
+	w := newP2(t)
+	other := registrationscene.Seed(t, w.ctx, w.pool)
+	const id = "moved-item"
+	const container = pmBoxType + ":foreign-box"
+	v := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	req := namedRequest(w, id)
+	req.SourceVersion = timestamppb.New(v)
+	require.NoError(t, w.reg.Register(w.ctx, req))
+	require.NoError(t, w.reg.Unregister(w.ctx, &iamv1.UnregisterResourceRequest{
+		SubjectId: req.SubjectId, Relation: req.Relation, Object: req.Object, SourceVersion: timestamppb.New(v.Add(time.Minute)),
+	}))
+	require.NoError(t, w.reg.Register(w.ctx, &iamv1.RegisterResourceRequest{
+		SubjectId: "project:" + other.Project, Relation: "project", Object: container,
+		ParentProjectId: other.Project, ParentAccountId: other.Account, ParentChain: other.ProjectChain(),
+	}))
+	current := &iamv1.RegisterResourceRequest{
+		SubjectId: container, Relation: req.Relation, Object: req.Object,
+		ParentProjectId: other.Project, ParentAccountId: other.Account, ParentChain: append([]string{container}, other.ProjectChain()...),
+		SourceVersion: timestamppb.New(v.Add(2 * time.Minute)),
+	}
+	require.NoError(t, w.reg.Register(w.ctx, current))
+	current.SourceVersion = nil
+	require.NoError(t, w.reg.Register(w.ctx, current))
+	require.Equal(t, 1, namedCount(t, w, id))
+	authority := &namedAuthority{module: "probemod", denied: other.Account}
+	w.reg.WithRegistrationAuthority(authority)
+	req.SourceVersion = nil
+	before := namedSnapshot(t, w)
+	err := w.reg.Register(w.ctx, req)
+	require.Equal(t, 1, namedCount(t, w, id))
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	require.Equal(t, before, namedSnapshot(t, w))
 }

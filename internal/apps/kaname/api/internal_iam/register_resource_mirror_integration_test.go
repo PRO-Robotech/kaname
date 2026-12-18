@@ -445,3 +445,63 @@ func TestRegisterResource_VersionlessAfterOrderedRemoval(t *testing.T) {
 	require.True(t, versionless)
 	require.True(t, fenced)
 }
+
+func TestRegisterResource_VersionlessCannotRestoreSupersededParent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration (Postgres)")
+	}
+	ctx := context.Background()
+	for _, relation := range []string{"project", "parent"} {
+		t.Run(relation, func(t *testing.T) {
+			uc, p := newRegisterUCWithMirror(t)
+			at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+			typ, id := "compute_instance", "moved-object"
+			old := "project:" + p.scene.Project
+			var current string
+			if relation == "project" {
+				next := registrationscene.Seed(t, ctx, p.pool)
+				current = "project:" + next.Project
+			} else {
+				uc.WithRegistrationAuthority(registrationwriterfixture.Authority{Module: "registry"})
+				typ = "registry_repository"
+				old, current = "registry_registry:reg53eeeg3578y4ah0q9", "registry_registry:reg53eeeg3578y4ah0q8"
+				for _, container := range []string{old, current} {
+					require.NoError(t, uc.Register(ctx, &iamv1.RegisterResourceRequest{
+						SubjectId: "project:" + p.scene.Project, Relation: "project", Object: container,
+						ParentProjectId: p.scene.Project, ParentAccountId: p.scene.Account, ParentChain: p.scene.ProjectChain(),
+					}))
+				}
+			}
+			object := typ + ":" + id
+			register := func(subject string, v *timestamppb.Timestamp) error {
+				req := &iamv1.RegisterResourceRequest{SubjectId: subject, Relation: relation, Object: object, SourceVersion: v}
+				if relation == "project" {
+					req.ParentProjectId = subject[len("project:"):]
+				}
+				return uc.Register(ctx, req)
+			}
+			check := func(subject string) {
+				t.Helper()
+				var facts []string
+				require.NoError(t, p.pool.QueryRow(ctx, `SELECT array_agg(subject ORDER BY subject) FROM kaname.relation_fact
+					WHERE object_type=$1 AND object_id=$2 AND relation=$3`, typ, id, relation).Scan(&facts))
+				require.Equal(t, []string{subject}, facts)
+			}
+			require.NoError(t, register(old, timestamppb.New(at)))
+			check(old)
+			require.NoError(t, uc.Unregister(ctx, &iamv1.UnregisterResourceRequest{
+				SubjectId: old, Relation: relation, Object: object, SourceVersion: timestamppb.New(at.Add(time.Minute)),
+			}))
+			require.NoError(t, register(current, timestamppb.New(at.Add(2*time.Minute))))
+			check(current)
+			require.NoError(t, register(current, nil), "повтор принятой связи")
+			check(current)
+			before := p.outboxCount(t, ctx, object)
+			err := register(old, nil)
+			t.Logf("late registration after move: %v; journal delta=%d", err, p.outboxCount(t, ctx, object)-before)
+			check(current)
+			require.Equal(t, codes.PermissionDenied, status.Code(err))
+			require.Equal(t, before, p.outboxCount(t, ctx, object))
+		})
+	}
+}

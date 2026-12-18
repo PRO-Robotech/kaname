@@ -181,3 +181,25 @@ func TestDeriveParentMissingBoundedReaderFailsClosed(t *testing.T) {
 	require.Zero(t, scopes.pointerReads, "старый unbounded reader не является fallback")
 	require.Empty(t, catalog.txs)
 }
+
+func TestRepeatedParentNeedsBothTheScopeAndTheExactPointer(t *testing.T) {
+	ctx, tx := context.Background(), &smTx{}
+	in := tupleIntent{object: "registry_registry:rep-1", relation: "project", subject: "project:prj-1"}
+	s := &parentGraphScopes{sceneScopes: unitScopes(), facts: map[string][]string{
+		"registry_registry:rep-1/project": {in.subject},
+	}}
+	uc := &RegisterResourceUseCase{scopes: s}
+	accepted := []domain.ContainerScope{s.containers[in.object]}
+	require.NoError(t, uc.checkUnversionedPointer(ctx, tx, in, accepted))
+	require.Equal(t, []service.Tx{tx}, s.txs)
+	other := domain.ContainerScope{Registered: true, ProjectID: "other", AccountID: accepted[0].AccountID}
+	require.Equal(t, proxyWriteRefusal(), uc.checkUnversionedPointer(ctx, tx, in, []domain.ContainerScope{other}))
+	require.Equal(t, proxyWriteRefusal(), uc.checkUnversionedPointer(ctx, tx, in, []domain.ContainerScope{accepted[0], other}))
+	require.Equal(t, 1, s.pointerReads)
+	s.facts["registry_registry:rep-1/project"] = []string{"project:other"}
+	require.Equal(t, proxyWriteRefusal(), uc.checkUnversionedPointer(ctx, tx, in, accepted))
+	s.fail = errors.New("pointer read failed")
+	require.ErrorIs(t, uc.checkUnversionedPointer(ctx, tx, in, accepted), s.fail)
+	s.fail = domain.ErrParentHierarchyInvalid
+	require.Equal(t, proxyWriteRefusal(), uc.checkUnversionedPointer(ctx, tx, in, accepted))
+}

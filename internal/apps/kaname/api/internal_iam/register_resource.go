@@ -1194,6 +1194,11 @@ func (uc *RegisterResourceUseCase) emitAttempt(ctx context.Context, t tupleInten
 			}
 			return "", false, false, fmt.Errorf("upsert resource mirror: %w", err)
 		}
+		if !changed && row.SourceVersion.IsZero() && t.relation != "owner" {
+			if err := uc.checkUnversionedPointer(ctx, tx, t, canonical); err != nil {
+				return "", false, false, err
+			}
+		}
 		if changed {
 			saved, ok := uc.scopes.(savedRegistrationScopeReader)
 			if !ok {

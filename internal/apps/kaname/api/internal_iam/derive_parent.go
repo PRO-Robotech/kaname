@@ -40,6 +40,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -428,4 +429,45 @@ func (uc *RegisterResourceUseCase) hierarchyOf(ctx context.Context, tx service.T
 		return domain.ParentHierarchy{}, false, nil
 	}
 	return domain.ContainerHierarchy(anchor, scope), true, nil
+}
+
+// Команда регистрации уже взяла замок зеркала, но запрос без версии
+// не заменил его. Нельзя по этому запросу приписать объект другой области.
+// Именованные указатели допускают нескольких родителей в своей области.
+// Для project и parent нужен повтор точной связи. Цепь запроса может быть
+// неполной, а одного совпадения проекта для проверки родителя мало.
+func (uc *RegisterResourceUseCase) checkUnversionedPointer(ctx context.Context, tx service.Tx, t tupleIntent, admitted []domain.ContainerScope) error {
+	saved, err := uc.savedAuthorityScopes(ctx, tx, t)
+	if err != nil {
+		return err
+	}
+	for _, scope := range admitted {
+		if !slices.Contains(saved, scope) {
+			return proxyWriteRefusal()
+		}
+	}
+	if !legacyRegistrationRelation(t.relation) {
+		return nil
+	}
+	for _, scope := range saved {
+		if !slices.Contains(admitted, scope) {
+			return proxyWriteRefusal()
+		}
+	}
+	reader, ok := uc.scopes.(registrationParentGraphReader)
+	if !ok {
+		return proxyWriteRefusal()
+	}
+	typ, id := t.splitObject()
+	subjects, err := reader.BoundedPointerSubjectsTx(ctx, tx, typ, id, []string{t.relation})
+	if err != nil {
+		if stderrors.Is(err, domain.ErrParentHierarchyInvalid) {
+			return proxyWriteRefusal()
+		}
+		return err
+	}
+	if !slices.Contains(subjects, t.subject) {
+		return proxyWriteRefusal()
+	}
+	return nil
 }

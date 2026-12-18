@@ -100,6 +100,7 @@ func TestRegisterResource_A01_EnqueuesWriteTupleInTx(t *testing.T) {
 	require.Equal(t, "project:"+h.scene.Project, payload["user"])
 	require.Equal(t, "project", payload["relation"])
 	require.Equal(t, obj, payload["object"])
+	require.Equal(t, true, payload["versionless_registration"])
 
 	// Здесь стояло ещё одно утверждение — «строка ПОКА НЕ ДОСТАВЛЕНА»
 	// (`sent_at IS NULL`). Оно снято вместе со своим предметом (kacho#1042):
@@ -149,9 +150,10 @@ func TestRegisterResource_A03_UnregisterEnqueuesDeleteTuple(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	n, et, _ := h.lastOutbox(t, ctx, obj)
+	n, et, payload := h.lastOutbox(t, ctx, obj)
 	require.Equal(t, 2, n)
 	require.Equal(t, "fga.tuple.delete", et)
+	require.NotContains(t, payload, "versionless_registration")
 }
 
 func TestRegisterResource_A04_IdempotentUnregister(t *testing.T) {
@@ -265,13 +267,13 @@ func outboxTotalRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool) int 
 
 // lastOutbox возвращает число строк, а также event_type и нагрузку последней строки,
 // ограничиваясь объектами, которые ЭТОТ тест назвал в своих запросах.
-func (p *outboxProbe) lastOutbox(t *testing.T, ctx context.Context, objects ...string) (count int, eventType string, payload map[string]string) {
+func (p *outboxProbe) lastOutbox(t *testing.T, ctx context.Context, objects ...string) (count int, eventType string, payload map[string]any) {
 	t.Helper()
 	own := scopedToOwnObjects(t, objects)
 	const mine = `payload->>'object' = ANY($1::text[])`
 	require.NoError(t, p.pool.QueryRow(ctx,
 		`SELECT count(*) FROM kaname.fga_outbox WHERE `+mine, own).Scan(&count))
-	payload = map[string]string{}
+	payload = map[string]any{}
 	if count == 0 {
 		return count, "", payload
 	}
