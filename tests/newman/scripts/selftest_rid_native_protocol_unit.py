@@ -280,7 +280,14 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                                  and (kind != h.RID_BINDING_CONVERGENCE_MARKER or "census=observed" in line))
             assertion_line = next(i for i, line in enumerate(lines, 1) if line.strip() == assertion)
             good = f"    {Path(source).name}:{producer_line}: {kind} {form}\n"
+            rid12 = good.replace("rid11-before", "before-fixture")
+            rid12_expected = dict(expected, phase="before-fixture") if "phase" in expected else expected
             cases = (
+                ("registry-installation-rid12", [rid12], source, assertion_line, rid12_expected),
+                ("registry-installation-rid12", [rid12, rid12], source, assertion_line, None),
+                ("registry-installation-rid12", [rid12], source, assertion_line + 1, None),
+                ("registry-installation-rid12", [rid12.rstrip() + " private=unit-secret\n"],
+                 source, assertion_line, None),
                 ("registry-installation-rid11", [good], source, assertion_line, expected),
                 ("registry-installation-rid11", [good, good], source, assertion_line, None),
                 ("registry-installation-rid11", [good], source, assertion_line + 1, None),
@@ -291,7 +298,8 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                  source, assertion_line, None),
             )
             if kind == h.RID_BINDING_CONVERGENCE_MARKER:
-                cases += (("registry-installation-rid09", [good], source, assertion_line, None),
+                cases += (("registry-installation-rid12", [good], source, assertion_line, None),
+                          ("registry-installation-rid09", [good], source, assertion_line, None),
                           ("registry-installation-rid09", [good.replace("rid11-before", "rid09-before")],
                            source, assertion_line, dict(expected, phase="rid09-before")))
             for suite, outputs, trace, line, verdict in cases:

@@ -175,7 +175,19 @@ func TestUserUnblockGen1SignedEffectSQL(t *testing.T) {
 				return
 			}
 			beforeAudit, beforeJournal := count()
-			result, err := apply()
+			var result *anypb.Any
+			if allowed && status == domain.InviteStatusBlocked {
+				barrier := newSnapshotRace(t, r, "SELECT kaname.authority_user_unblock_gen1_prepare_v1", "full policy population changed")
+				contended, buildErr := kanamepg.NewStagedUserUnblockWriter(ctx, r.repo, barrier.repo(t, r, seat), r.bundle)
+				require.NoError(t, buildErr)
+				err = barrier.run(t, r, func() error {
+					var effectErr error
+					result, effectErr = contended.UnblockUser(ctx, actor, domain.UserID(target), domain.AccountID(r.a), op.ID)
+					return effectErr
+				})
+			} else {
+				result, err = apply()
+			}
 			complete, getErr := ops.Get(r.ctx, op.ID)
 			require.NoError(t, getErr)
 			audit, journal := count()

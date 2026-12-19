@@ -34,6 +34,18 @@ func withdrawalSnapshotChanged(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "40001" && pgErr.Message == "binding stage changed"
 }
 
+// Ordinary signed entry requires an unlocked backend. On a stale global
+// snapshot, queue behind writers already holding the root before reading again.
+// Autocommit releases the transaction lock before RR. Writers can still arrive
+// later, so the fresh signed entry and all epoch comparisons remain mandatory.
+func awaitSnapshotWriters(ctx context.Context, conn *pgxpool.Conn) error {
+	if conn.Conn().PgConn().TxStatus() != 'I' {
+		return errors.New("snapshot retry requires an idle connection")
+	}
+	_, err := conn.Exec(ctx, "SELECT pg_catalog.pg_advisory_xact_lock($1::int, $2::int)", authorityClusterNamespace, authorityClusterKey)
+	return err
+}
+
 // A returned reservation owns the connection cleanup even when acquisition
 // reports an error, since PostgreSQL may have granted the lock before cancellation.
 func (p *GrantPolicyWriters) reservePolicyDiscovery(ctx context.Context, conn *pgxpool.Conn, retrySnapshot bool) (*reservedPolicyDiscovery, error) {

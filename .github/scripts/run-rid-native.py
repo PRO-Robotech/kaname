@@ -1266,7 +1266,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     watch_rid11 = root_test == CASES["registry-installation-rid11"][0]
     watch_rid09 = root_test == CASES["registry-installation-rid09"][0]
     watch_rid12 = root_test == CASES["registry-installation-rid12"][0]
-    fixture_failures = RID_FIXTURE_FAILURES if watch_rid09 or watch_rid11 else {}
+    fixture_failures = RID_FIXTURE_FAILURES if watch_rid09 or watch_rid11 or watch_rid12 else {}
     if watch_rid05:
         fixture_failures = {
             RID05_PRIMARY_ROWS_MARKER: (
@@ -1493,7 +1493,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
         bounded_kinds = ("RID10_SNAPSHOT", "RID_PROJECTION", RID10_PHASE_MARKER)
     elif watch_rid12:
         bounded_leaves = {root_test + "/" + name for name in RID_MATRIX_NESTED[root_test]}
-        bounded_kinds = (RID12_NEWMAN_PHASE_MARKER, "RID_PROJECTION")
+        bounded_kinds = (RID12_NEWMAN_PHASE_MARKER, "RID_PROJECTION", *fixture_failures)
     premise_reasons = {
         "budget-or-facts", "retired-history", "inventory", "role-index", "user-index", "subject-census",
         "member-census", "duplicate-member", "member-clock-invalid", "member-clock-reversed",
@@ -1773,7 +1773,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 if producer not in producers or site.get("line") != assertion:
                     continue
                 if kind == RID_BINDING_CONVERGENCE_MARKER and value["phase"] != "before-fixture":
-                    if not value["phase"].startswith("rid09-" if watch_rid09 else "rid11-"):
+                    if watch_rid12 or not value["phase"].startswith("rid09-" if watch_rid09 else "rid11-"):
                         continue
                 if (kind in (RID05_RECOVERY_READ_ONLY_MARKER, RID05_RECOVERY_VERIFY_MARKER)
                         and first not in rid05_recovery_leaves):

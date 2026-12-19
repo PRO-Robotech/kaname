@@ -175,9 +175,10 @@ func rid12AwaitBaseConvergence(t *testing.T, ctx context.Context, process *insta
 
 func rid12World(t *testing.T, in rid12NativeInput, consumer rid12LivePublicConsumer) *rid12Proof {
 	t.Helper()
-	f := newInstallationNativeWorldLifecycle(t, 7200, "", false, true)
-	// Give the base process a clean startup census before the fixture issues
-	// account writes. The Newman baseline still waits for their materialization.
+	// Provisioning the standing creator already writes to the base. Wait for
+	// the initial binding census inside the constructor, before its first write.
+	f := newInstallationNativeWorldConfigured(t, 7200, "", false, true, nativeWorldOptions{settleBaseBindings: true})
+	// Keep the role projection and binding checks before the account setup.
 	require.NoError(t, rid12AwaitBaseConvergence(t, f.given.ctx, f.base), "fixture NOT_ACCEPTED: initial RID12 base must finish binding convergence before account setup")
 	accounts, named, initial, full := rid08SetupN3(t, f)
 	require.Len(t, accounts, 3)

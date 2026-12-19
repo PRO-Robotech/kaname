@@ -571,8 +571,15 @@ pg_rebalanced_to_named_rights = [
     "TestFullProtocolReconcileDeltaMeasurements",
 ]
 # CI 47064292663: шард 18 прошёл за 1191 с. Локальная проба резерва группы заняла 31,42 с.
+# CI 50372233424: пять проб из дополнения заняли 217,05 с.
+# Проба с холодным запуском PostgreSQL остаётся в дополнении.
 pg_rebalanced_to_fb21 = [
+    "TestExternalMetadataOwnerWriteCompletesAtomically",
+    "TestFullServiceAccountStateWholeAttemptInjectedCommitOutcomes",
+    "TestGrantLockOrderCensusPairsDoNotDeadlock",
     "TestGroupAdditionRetriesWithReservedFullPolicyCensus",
+    "TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter",
+    "TestResourcePrivateRegisterActualEntry",
     "TestSubjectFilterPlan",
 ]
 # CI 46407945865, шард 8: 100 TOP PASS за 1017.97 с из 1500.15 с до таймаута.
@@ -1115,6 +1122,8 @@ rows.extend((migration_history_unit, pg_named_rights_unit, pg_fb21_unit))
 for index, weight in ((ab_named_rights_shard, 288), (ab_fb21_shard, 173)):
     loads[index] += weight
     loads[pg_long_tail_shard] -= weight
+loads[ab_fb21_shard] += 218
+loads[pg_remainder_shard] -= 218
 # Независимая проверка матрицы: владельцы и единицы исполнения различаются.
 if collections.Counter(package for _, _, package in owners) != collections.Counter(selected):
     raise SystemExit("потерян или повторён владелец пакета")
