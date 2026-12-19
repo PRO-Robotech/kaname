@@ -22,7 +22,8 @@ package pg_test
 //     DeleteGuarded проходит.
 //
 // Запуск: `make test` или
-//   TESTCONTAINERS_RYUK_DISABLED=true go test ./internal/repo/kaname/pg/... -race
+// Локально оставляем уборщик testcontainers включённым на случай обрыва прогона.
+// Запуск go test ./internal/repo/kaname/pg/... -race
 
 import (
 	"context"

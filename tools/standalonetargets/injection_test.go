@@ -421,7 +421,11 @@ const nestedProbeRecipe = "show:\n" +
 	"\t@echo \"env-args=[$${ARGS:-}]\"\n" +
 	"\t@echo \"env-makeflags=[$${MAKEFLAGS:-}]\"\n" +
 	"\t@echo \"gate-level=[$${STANDALONE_GATE_LEVEL:-}]\"\n" +
-	"\t@echo \"neighbour=[$${STANDALONE_NESTED_PROBE_NEIGHBOUR:-}]\"\n"
+	"\t@echo \"neighbour=[$${STANDALONE_NESTED_PROBE_NEIGHBOUR:-}]\"\n" +
+	"\t@echo \"request-base=[$${GITHUB_BASE_REF:-}]\"\n" +
+	"\t@echo \"request-head=[$${GITHUB_HEAD_REF:-}]\"\n" +
+	"\t@echo \"provider-repo=[$${GITHUB_REPOSITORY:-}]\"\n" +
+	"\t@echo \"machine-ci=[$${CI:-}]\"\n"
 
 func runNestedProbe(t *testing.T) string {
 	t.Helper()
@@ -549,4 +553,41 @@ func TestGate_ReentryIsRefusedWithinABoundedTime(t *testing.T) {
 	require.Containsf(t, string(out), "ПОВТОРНЫЙ ВХОД",
 		"гейт отказал, но не назвал повторный вход — причина не названа словами:\n%s",
 		standalonetargets.Tail(string(out), 40))
+}
+
+func TestRunner_NestedMakeDoesNotInheritTheOuterRequest(t *testing.T) {
+	t.Setenv("GITHUB_BASE_REF", "1054")
+	t.Setenv("GITHUB_HEAD_REF", "618")
+	t.Setenv("GITHUB_REPOSITORY", "PRO-Robotech/kaname")
+	t.Setenv("CI", "true")
+	t.Setenv("STANDALONE_GATE_LEVEL", "")
+
+	out := runNestedProbe(t)
+	require.Containsf(t, out, "request-base=[]",
+		"база запроса внешнего прогона дошла до клона — у клона нет ни удалённого, ни этой "+
+			"ветки, и проба, читающая базу, судит отсутствие ссылки, а не модуль:\n%s", out)
+	require.Containsf(t, out, "request-head=[]",
+		"голова запроса внешнего прогона дошла до клона:\n%s", out)
+	require.Containsf(t, out, "provider-repo=[]",
+		"репозиторий внешнего прогона дошёл до клона:\n%s", out)
+	require.Containsf(t, out, "machine-ci=[true]",
+		"очистка сняла признак МАШИНЫ вместе с описанием запроса — клон судился бы не на "+
+			"той машине, на которой идёт:\n%s", out)
+}
+
+// TestRunner_NoRequestOuterRunKeepsTheMachine — законный близнец: внешний прогон
+// без запроса (отправка в ствол, хук, ручной запуск). Отличается от инъекции ОДНИМ
+// фактом — переменных провайдера нет; признак машины едет как ехал.
+func TestRunner_NoRequestOuterRunKeepsTheMachine(t *testing.T) {
+	for _, name := range []string{"GITHUB_BASE_REF", "GITHUB_HEAD_REF", "GITHUB_REPOSITORY"} {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
+	t.Setenv("CI", "true")
+	t.Setenv("STANDALONE_GATE_LEVEL", "")
+
+	out := runNestedProbe(t)
+	require.Containsf(t, out, "request-base=[]", "база запроса появилась ниоткуда:\n%s", out)
+	require.Containsf(t, out, "machine-ci=[true]",
+		"признак машины не дошёл до клона без всякого запроса:\n%s", out)
 }

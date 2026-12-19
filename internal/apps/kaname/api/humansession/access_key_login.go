@@ -404,6 +404,7 @@ func (uc *AccessKeyLoginUseCase) Execute(ctx context.Context, in AccessKeyLoginI
 		return LoginOutput{}, uc.refuse(ctx, assertionRefusalOutcome(verr), in.Source, now)
 	}
 	if webauthnverify.JudgeCounter(key.SignCount, res.SignCount) == webauthnverify.CounterRegressed {
+		uc.deps.Observer.SignCountRegressionObserved()
 		return LoginOutput{}, uc.refuse(ctx, AccessKeyLoginCounter, in.Source, now)
 	}
 

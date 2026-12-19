@@ -14,8 +14,8 @@ package pg_test
 //   - two DISTINCT targets (same subject/role/scope) COEXIST — the new F8
 //     dimension — because their digests differ.
 //
-// Runs under -race. Запуск: TESTCONTAINERS_RYUK_DISABLED=true go test
-// ./internal/repo/kaname/pg/... -race -timeout 30m -p 1.
+// Локально оставляем уборщик testcontainers включённым на случай обрыва прогона.
+// Запуск go test ./internal/repo/kaname/pg/... -race -timeout 30m -p 1
 
 import (
 	"context"

@@ -371,14 +371,13 @@ const gateLevelVar = "STANDALONE_GATE_LEVEL"
 // кто позвал гейт.
 var outerMakeVars = []string{"ARGS", "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", gateLevelVar}
 
-// nestedEnv — окружение вложенного уровня: без флагов внешнего `make` и с
-// объявленным уровнем. Остальное окружение (PATH, GOPATH, кэш сборки) едет
-// как есть — без него клон не соберётся.
+// Вложенный клон не содержит веток внешнего запроса. Убираем его описание и
+// флаги родительского make. Признаки машины, пути и кэши остаются прежними.
 func nestedEnv(base []string) []string {
 	out := make([]string, 0, len(base)+1)
 	for _, kv := range base {
 		name, _, _ := strings.Cut(kv, "=")
-		if slices.Contains(outerMakeVars, name) {
+		if slices.Contains(outerMakeVars, name) || strings.HasPrefix(name, "GITHUB_") {
 			continue
 		}
 		out = append(out, kv)
