@@ -34,7 +34,7 @@
     "module": "github.com/PRO-Robotech/corelib@v1.17.0"
   },
   "gatewaySources": {
-    "cmd/kaname/serve.go": "d72b19becb97877ed272a5511d9aaee8f5893adbd09d24686f3a787c56519201",
+    "cmd/kaname/serve.go": "c436ce3abeef09100f5cd8fc9496e59ba3cdccfc7460e6d5b838e608ad1fb153",
     "go.mod": "1196ad17a07c3f7fc61bd29a4fdb97490edaeaf31eb2131a9fe879e01812b57c",
     "go.sum": "19ab1732c89b37ad7832559c3fe0cacdf4d184bfb64476665b3502756f021aaf",
     "internal/restfront/front.go": "59f2f026ed3284188d1f1b3691bc988cc9210ac93b94c6c1d855d001fb061486",
