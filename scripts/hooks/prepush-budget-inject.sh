@@ -51,6 +51,8 @@
 #     systemd не звался и журнал не заявляет выставленного потолка.
 #     Это проверка поведения хука, а НЕ доказательство runtime caps.
 #  8. INVALID: 0, 5, пустое, -1, строка дают код 2 до Go/lint/systemd.
+#  9. Прямой вызов с одним доводом или без них сохраняет ввод и входит
+#     в область systemd ровно один раз, включая запуск линтера.
 #
 # Контроль и близнецы гоняются со СНЯТЫМ внешним GOFLAGS, кроме оси 4: иначе
 # окружение того, кто гоняет опыт, решало бы исход вместо хука.
@@ -99,8 +101,8 @@ ok()  { checks=$((checks + 1)); note_check; echo "  ok   — $1"; }
 bad() { checks=$((checks + 1)); note_check; failed=$((failed + 1)); echo "  БЕДА — $1" >&2; }
 
 # Ведомость осей — единственный источник перечня и числа утверждений КАЖДОЙ оси.
-AXIS_NAME=(1 2 3 4 5 6 7 8)
-AXIS_CHECKS=(9 4 3 2 15 10 14 15)
+AXIS_NAME=(1 2 3 4 5 6 7 8 9)
+AXIS_CHECKS=(9 4 3 2 15 10 14 15 4)
 AXES_DECLARED=${#AXIS_CHECKS[@]}
 axes_executed=0
 expected_checks=0
@@ -189,6 +191,8 @@ printf '%s\n' "\${GOFLAGS-}" >> "$b/outer-goflags.log"
 while [ "\$#" -gt 0 ] && [ "\$1" != "--" ]; do shift; done
 [ "\$#" -gt 0 ] || exit 64
 shift
+# Повторный запуск в уже занятой области не должен приводить к рекурсии.
+[ "\$1" = true ] || [ "\${BUDGET_PROBE_SCOPED:-0}" = 0 ] || exit 73
 BUDGET_PROBE_SCOPED=1 exec "\$@"
 SR
     else
@@ -260,12 +264,17 @@ push_case() {
     if [ "$#" -ge 5 ]; then export KANAME_PREPUSH_GO_PARALLEL="$5"; fi
     make_bin "$b" "$2" || return 1
     build_module "$d" "$3" || return 1
-    if [ "${6:-}" = internal ] || [ "${6:-}" = direct ]; then
+    if [ "${6:-}" = internal ] || [ "${6:-}" = direct ] || [ "${6:-}" = short ] || [ "${6:-}" = empty ]; then
         local input
         input="$(printf 'refs/heads/1 %s refs/heads/1 %s' "$(git -C "$d" rev-parse HEAD)" 0000000000000000000000000000000000000000)"
         local -a hook_args=()
-        [ "${6:-}" != internal ] || hook_args+=(--kaname-prepush-in-memory-scope)
-        out="$(cd "$d" && PATH="$b:$PATH" bash scripts/hooks/pre-push "${hook_args[@]}" origin "$d.git" <<< "$input" 2>&1)"
+        case "$6" in
+            internal) hook_args=(--kaname-prepush-in-memory-scope origin "$d.git") ;;
+            direct) hook_args=(origin "$d.git") ;;
+            short) hook_args=(origin) ;;
+            empty) hook_args=() ;;
+        esac
+        out="$(cd "$d" && PATH="$b:$PATH" bash scripts/hooks/pre-push ${hook_args[@]+"${hook_args[@]}"} <<< "$input" 2>&1)"
     else
         out="$(PATH="$b:$PATH" git -C "$d" push origin HEAD:refs/heads/1 2>&1)"
     fi
@@ -630,6 +639,20 @@ for value in 0 5 '' -1 string; do
 done
 axis_done 8
 unset KANAME_PREPUSH_GO_PARALLEL
+
+current_axis=9
+echo "── ось 9: прямой вызов с одним доводом и без доводов входит в область ровно раз"
+for form in short empty; do
+    if push_case "scope-$form" ok '_ = t' '' 1 "$form"; then
+        if [ "$rc" -eq 0 ] && grep -q '^scoped=1 args=run ' "$b/lint.log" && [ -s "$d/.git/guard.stdin" ]; then
+            ok "$form: страж получил ввод, семь групп прошли в области"
+        else bad "$form: код $rc, страж или lint не исполнился в области"; fi
+        if [ "$(restart_verdict "$b/systemd-run.log")" = ok ]; then
+            ok "$form: ровно один перезапуск"
+        else bad "$form: ожидался один перезапуск"; fi
+    else axis_unmet 9 "фикстура $form не собрана"; fi
+done
+axis_done 9
 
 echo
 echo "=== prepush-budget-inject: перепись ==="

@@ -262,7 +262,7 @@ not_run_notice() {
         echo "pre-push: исполнено групп проверок: $executed"
         echo "ЗДЕСЬ НЕ ГОНЯЛОСЬ — шаги ci.yml без группы хука (и потому «хук зелен» не значит «конвейер зелен»):"
         ledger_not_run_lines
-        echo "  сверка с краем — $edge_note"
+        [ -z "$edge_note" ] || echo "  сверка с краем: $edge_note"
     } >&2
 }
 
@@ -308,8 +308,11 @@ elif ! command -v systemd-run >/dev/null 2>&1; then
 elif ! systemd-run --user --scope --quiet -p MemoryMax="$MEMORY_MAX" -p MemorySwapMax=0 -- true </dev/null >/dev/null 2>&1; then
     memory_cap="потолок памяти не выставлен: systemd-run --user --scope отказал (нет пользовательского systemd?)"
 else
+    # Git передаёт имя и адрес. При прямом вызове для пробы один или оба
+    # могут отсутствовать. Перезапуск всегда получает маркер и два поля,
+    # иначе он повторно создаст ту же область systemd.
     exec systemd-run --user --scope --quiet -p MemoryMax="$MEMORY_MAX" -p MemorySwapMax=0 -- \
-        bash "$0" "$SCOPE_ARG" "$@"
+        bash "$0" "$SCOPE_ARG" "${1:-origin}" "${2:-}"
 fi
 # Ввод относится к хуку и нужен при перезапуске области, но не самим проверкам.
 # Передаём им только вычисленный -p через GOFLAGS.

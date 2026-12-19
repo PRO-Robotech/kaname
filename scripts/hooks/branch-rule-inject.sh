@@ -452,13 +452,13 @@ hook_cases() {
     # Reduced/internal не снимает страж; вход — реальные непустые строки git.
     local input
     input="$(line issue-7)"
-    out="$(cd "$PP" && KANAME_PREPUSH_GO_PARALLEL=1 bash scripts/hooks/pre-push --kaname-prepush-in-memory-scope origin <<< "$input" 2>&1)"; rc=$?
+    out="$(cd "$PP" && KANAME_PREPUSH_GO_PARALLEL=1 bash scripts/hooks/pre-push --kaname-prepush-in-memory-scope origin "" <<< "$input" 2>&1)"; rc=$?
     expect "internal reduced: стража нет — отказ" refuse "судить нечем" "$rc" "$out"
     mv "$tmp/guard.away" "$PP/scripts/hooks/prepush-rule.sh"
-    out="$(cd "$PP" && KANAME_PREPUSH_GO_PARALLEL=1 bash scripts/hooks/pre-push --kaname-prepush-in-memory-scope origin <<< "$input" 2>&1)"; rc=$?
+    out="$(cd "$PP" && KANAME_PREPUSH_GO_PARALLEL=1 bash scripts/hooks/pre-push --kaname-prepush-in-memory-scope origin "" <<< "$input" 2>&1)"; rc=$?
     expect "internal reduced: незаконная ветка — отказ стража" refuse "новая ветка называется номером" "$rc" "$out"
     input="$(line 21)"
-    out="$(cd "$PP" && KANAME_PREPUSH_GO_PARALLEL=1 bash scripts/hooks/pre-push --kaname-prepush-in-memory-scope origin <<< "$input" 2>&1)"; rc=$?
+    out="$(cd "$PP" && KANAME_PREPUSH_GO_PARALLEL=1 bash scripts/hooks/pre-push --kaname-prepush-in-memory-scope origin "" <<< "$input" 2>&1)"; rc=$?
     # У этой фикстуры нет Go-модуля: зелёное всего хука здесь не ожидается.
     # Существующий budget-inject проверяет полный зелёный/красный путь.
     expect_text "internal reduced: законный вход дошёл до обычных групп" "── сборка:" "$out"
