@@ -4,6 +4,7 @@
 package deploy_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,6 +12,19 @@ import (
 
 // kaname#1034: privileged credential попадает только в настоящий init-container.
 func TestAuthorityMigrationCredentialStaysInInitContainer(t *testing.T) {
+	for _, version := range []string{"1.32.0", "1.33.0"} {
+		t.Run(version, func(t *testing.T) {
+			testAuthorityMigrationCredentials(t, version)
+		})
+	}
+	for _, setting := range []string{"db.migrationDSNSecretName=authority-migration", "db.migrationDSNSecretKey=dsn"} {
+		_, err := renderChartAtAllowingFailure(t, ".", chartProfiles, withOperatorOverlay(setting)...)
+		require.Error(t, err, "неполная пара не должна возвращаться к runtime credential")
+	}
+}
+
+func testAuthorityMigrationCredentials(t *testing.T, version string) {
+	t.Helper()
 	for _, mode := range []string{"legacy", "separate", "bootstrap"} {
 		separate := mode != "legacy"
 		bootstrap := mode == "bootstrap"
@@ -21,8 +35,7 @@ func TestAuthorityMigrationCredentialStaysInInitContainer(t *testing.T) {
 		if bootstrap {
 			settings = append(settings, "authorityProtocol.bootstrapRuntimeRole=actual_runtime", "authorityProtocol.participation=participant")
 		}
-		out, err := renderChartAtAllowingFailure(t, ".", chartProfiles, withOperatorOverlay(settings...)...)
-		require.NoError(t, err)
+		out := renderAuthorityMigrationChart(t, version, settings...)
 		found := 0
 		migrators := 0
 		specs := podSpecsOfDeployments(t, out)
@@ -35,7 +48,8 @@ func TestAuthorityMigrationCredentialStaysInInitContainer(t *testing.T) {
 					env, _ := container["env"].([]any)
 					if container["name"] == "migrate" {
 						migrators++
-						require.Equal(t, []any{"/usr/local/bin/kaname-migrator", "up"}, container["command"], "прямой CLI без shell/дополнительного --dsn")
+						require.Equal(t, "initContainers", kind)
+						requireAuthorityMigrationCommand(t, spec, container, version == "1.33.0")
 						addressEnv := map[string]any{}
 						for _, item := range env {
 							e := item.(map[string]any)
@@ -89,10 +103,58 @@ func TestAuthorityMigrationCredentialStaysInInitContainer(t *testing.T) {
 			require.Zero(t, found)
 		}
 	}
-	for _, setting := range []string{"db.migrationDSNSecretName=authority-migration", "db.migrationDSNSecretKey=dsn"} {
-		_, err := renderChartAtAllowingFailure(t, ".", chartProfiles, withOperatorOverlay(setting)...)
-		require.Error(t, err, "неполная пара не должна возвращаться к runtime credential")
+}
+
+func renderAuthorityMigrationChart(t *testing.T, version string, settings ...string) string {
+	t.Helper()
+	args := []string{"--kube-version", version}
+	for _, setting := range withOperatorOverlay(settings...) {
+		args = append(args, "--set", setting)
 	}
+	out, err := helmTemplateArgs(t, ".", args...)
+	require.NoErrorf(t, err, "рендер чарта для Kubernetes %s: %s", version, out)
+	return out
+}
+
+func requireAuthorityMigrationCommand(t *testing.T, spec, migrate map[string]any, sidecar bool) {
+	t.Helper()
+	const migrator = "/usr/local/bin/kaname-migrator"
+	if !sidecar {
+		require.Equal(t, []any{migrator, "up"}, migrate["command"])
+		for _, field := range []string{"args", "restartPolicy", "startupProbe", "readinessProbe"} {
+			require.NotContains(t, migrate, field)
+		}
+		return
+	}
+
+	require.Equal(t, false, spec["shareProcessNamespace"])
+	require.Equal(t, "Always", migrate["restartPolicy"])
+	require.Equal(t, []any{"/bin/sh", "-ec"}, migrate["command"])
+	args, ok := migrate["args"].([]any)
+	require.True(t, ok)
+	require.Len(t, args, 1)
+	script, ok := args[0].(string)
+	require.True(t, ok)
+	apply, wait, ok := strings.Cut(script, "\n")
+	require.True(t, ok)
+	require.Equal(t, migrator+" up", apply)
+	require.True(t, strings.HasPrefix(wait, "exec env -i /bin/sh -ec "))
+	const ready = "kaname-migration-complete"
+	require.True(t, strings.HasSuffix(strings.TrimSpace(wait), "' "+ready))
+
+	startup, ok := migrate["startupProbe"].(map[string]any)
+	require.True(t, ok)
+	readiness, ok := migrate["readinessProbe"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, startup["exec"], readiness["exec"])
+	check, ok := startup["exec"].(map[string]any)
+	require.True(t, ok)
+	command, ok := check["command"].([]any)
+	require.True(t, ok)
+	require.Len(t, command, 3)
+	require.Equal(t, []any{"/bin/sh", "-c"}, command[:2])
+	require.Contains(t, command[2], "/proc/1/cmdline")
+	require.Contains(t, command[2], ready)
 }
 
 // kaname#1034: legacy — явное умолчание, participant только по настройке.
@@ -136,8 +198,7 @@ func TestAuthorityBootstrapUsesExplicitIdentityAndSharedDelivery(t *testing.T) {
 					settings = append(settings, moduleManifestsEntry(0, "registry-module-manifest", "registry.manifest.yaml")...)
 					settings = append(settings, moduleManifestsEntry(1, "compute-kaname-module", "compute.manifest.yaml")...)
 				}
-				out, err := renderChartAtAllowingFailure(t, ".", chartProfiles, withOperatorOverlay(settings...)...)
-				require.NoError(t, err)
+				out := renderAuthorityMigrationChart(t, "1.33.0", settings...)
 				specs := podSpecsOfDeployments(t, out)
 				require.Len(t, specs, 1)
 				initContainers := specs[0]["initContainers"].([]any)
@@ -146,7 +207,7 @@ func TestAuthorityBootstrapUsesExplicitIdentityAndSharedDelivery(t *testing.T) {
 				bootstrap := initContainers[1].(map[string]any)
 				service := specs[0]["containers"].([]any)[0].(map[string]any)
 				require.Equal(t, "migrate", migrate["name"])
-				require.Equal(t, []any{"/usr/local/bin/kaname-migrator", "up"}, migrate["command"])
+				requireAuthorityMigrationCommand(t, specs[0], migrate, true)
 				require.Equal(t, "authority-bootstrap", bootstrap["name"])
 				require.Equal(t, []any{"/usr/local/bin/kaname-migrator", "authority-bundle", "bootstrap"}, bootstrap["command"])
 				require.Equal(t, service["image"], bootstrap["image"])

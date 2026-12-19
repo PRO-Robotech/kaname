@@ -9,6 +9,7 @@
 и перечень выше: какой отрендерится первым, решает helm, а отказ обязан прийти в
 любом. */}}
 {{- include "kaname-svc.requireNoRetiredKnobs" . -}}
+{{- $migrationSidecar := semverCompare ">=1.33-0" .Capabilities.KubeVersion.Version -}}
 {{- /* ДОСТАВКА МАНИФЕСТОВ МОДУЛЕЙ (kaname#964). Процесс читает каталог доставки
 на старте (`cmd/kaname/module_manifests.go`, ручки `manifests.dir` и
 `manifests.required`); чарт монтирует в него ПЕРЕЧИСЛЕННЫЕ в значениях ConfigMap
@@ -283,13 +284,43 @@ spec:
                     {{- end }}
               {{- end }}
         {{- end }}
+      {{- if $migrationSidecar }}
+      # Probe completion in the migration container's own PID namespace.
+      shareProcessNamespace: false
+      {{- end }}
+      {{- $migrationReady := `while IFS= read -r -d '' arg; do
+  [ "$arg" != kaname-migration-complete ] || exit 0
+done < /proc/1/cmdline
+exit 1` }}
       initContainers:
-        # Миграции БД исполняет отдельный binary `kaname-migrator`
-        # (cobra-based CLI), не subcommand основного.
         - name: migrate
           image: "{{ .Values.image }}"
           imagePullPolicy: {{ .Values.imagePullPolicy }}
+          {{- if $migrationSidecar }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              /usr/local/bin/kaname-migrator up
+              exec env -i /bin/sh -ec '
+                /bin/sleep infinity &
+                sleeper=$!
+                trap "kill $sleeper 2>/dev/null || :; wait $sleeper || :; exit 0" TERM INT
+                wait "$sleeper"
+              ' kaname-migration-complete
+          restartPolicy: Always
+          startupProbe:
+            exec:
+              command: {{ list "/bin/sh" "-c" $migrationReady | toJson }}
+            periodSeconds: 2
+            failureThreshold: 300
+          readinessProbe:
+            exec:
+              command: {{ list "/bin/sh" "-c" $migrationReady | toJson }}
+            periodSeconds: 5
+            failureThreshold: 1
+          {{- else }}
           command: ["/usr/local/bin/kaname-migrator", "up"]
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
