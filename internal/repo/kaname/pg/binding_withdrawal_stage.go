@@ -26,6 +26,7 @@ type bindingWithdrawalSelection struct {
 	DelegationID  domain.GrantDelegationID
 	requirePolicy bool
 	global        bool // DELETE parent cascade требует global до locks.
+	retry         *bindingSnapshotConflict
 }
 type bindingWithdrawalStage struct {
 	*bindingStage
@@ -51,6 +52,11 @@ func (p *BindingStageParticipant) stageWithdrawal(ctx context.Context, selection
 			out.close()
 		}
 	}()
+	if selection.retry != nil {
+		if err = selection.retry.awaitWriters(ctx, conn); err != nil {
+			return out, err
+		}
+	}
 	var reserved *reservedPolicyDiscovery
 	if selection.DelegationID != "" {
 		out.policyOwner = &GrantPolicyWriters{repo: p.owner.repo, bundle: p.owner.bundle}

@@ -66,6 +66,11 @@ func (p *GrantPolicyWriters) openPolicyWriter(ctx context.Context, in policyWrit
 			releasePolicyDiscoveryLease(ctx, conn, reserved)
 		}
 	}()
+	if in.roleNative != nil && in.roleNative.content && preparedPolicyPopulationRetry(ctx) {
+		if err := awaitSnapshotWriters(ctx, conn); err != nil {
+			return nil, err
+		}
+	}
 	if in.groupNative != nil && preparedPolicyPopulationRetry(ctx) {
 		in.groupNative.recordAdmissionStage("reserve")
 		reserved, err = p.reserveGroupPolicyDiscovery(ctx, conn)

@@ -85,33 +85,17 @@ func (r *Repository) AuthorityWriter(ctx context.Context, plan kaname.AuthorityF
 			err = errors.Join(err, fmt.Errorf("authority writer rollback: %w", rollbackErr))
 		}
 	}()
-	clusterSQL := `SELECT pg_advisory_xact_lock_shared($1::int, $2::int)`
 	if plan.Mode == kaname.AuthorityFenceGlobal {
-		clusterSQL = `SELECT pg_advisory_xact_lock($1::int, $2::int)`
-	}
-	if _, err = tx.Exec(ctx, clusterSQL, authorityClusterNamespace, authorityClusterKey); err != nil {
-		return nil, fmt.Errorf("authority cluster fence: %w", err)
-	}
-	if plan.Mode == kaname.AuthorityFenceAccounts {
+		if _, err = tx.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock($1::int, $2::int)`, authorityClusterNamespace, authorityClusterKey); err != nil {
+			return nil, fmt.Errorf("authority cluster fence: %w", err)
+		}
+	} else {
 		ids := make([]string, len(accounts))
 		for i, id := range accounts {
 			ids[i] = string(id)
 		}
-		// Порядок именно физических signed int32 ключей PostgreSQL. DISTINCT
-		// схлопывает коллизии только для locks, не логический набор snapshot.
-		var keys []int32
-		rows, queryErr := tx.Query(ctx, `SELECT DISTINCT hashtext(id) AS key FROM unnest($1::text[]) AS account_ids(id) ORDER BY key`, ids)
-		if queryErr != nil {
-			return nil, fmt.Errorf("authority account keys: %w", queryErr)
-		}
-		keys, err = pgx.CollectRows(rows, pgx.RowTo[int32])
-		if err != nil {
-			return nil, fmt.Errorf("authority account keys: %w", err)
-		}
-		for _, key := range keys {
-			if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1::int, $2::int)`, authorityAccountNamespace, key); err != nil {
-				return nil, fmt.Errorf("authority account fence: %w", err)
-			}
+		if err = lockAuthorityAccounts(ctx, tx, ids); err != nil {
+			return nil, err
 		}
 	}
 	var decisionAt time.Time
@@ -123,6 +107,31 @@ func (r *Repository) AuthorityWriter(ctx context.Context, plan kaname.AuthorityF
 		writeTx: &writeTx{readTx: readTx{tx: tx}},
 		fence:   authorityFence{mode: plan.Mode, accounts: accounts, decisionAt: decisionAt.UTC()},
 	}, nil
+}
+
+func lockAuthorityAccounts(ctx context.Context, tx pgx.Tx, ids []string) error {
+	if len(ids) == 0 || len(ids) > kaname.MaxAuthorityFenceAccounts {
+		return kaname.ErrInvalidAuthorityFencePlan
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock_shared($1::int, $2::int)`, authorityClusterNamespace, authorityClusterKey); err != nil {
+		return fmt.Errorf("authority cluster fence: %w", err)
+	}
+	// Порядок именно физических signed int32 ключей PostgreSQL. DISTINCT
+	// схлопывает коллизии только для locks, не логический набор snapshot.
+	rows, err := tx.Query(ctx, `SELECT DISTINCT pg_catalog.hashtext(id) AS key FROM pg_catalog.unnest($1::text[]) AS account_ids(id) ORDER BY key`, ids)
+	if err != nil {
+		return fmt.Errorf("authority account keys: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+	if err != nil {
+		return fmt.Errorf("authority account keys: %w", err)
+	}
+	for _, key := range keys {
+		if _, err = tx.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock($1::int, $2::int)`, authorityAccountNamespace, key); err != nil {
+			return fmt.Errorf("authority account fence: %w", err)
+		}
+	}
+	return nil
 }
 
 func canonicalAuthorityAccounts(plan kaname.AuthorityFencePlan) ([]domain.AccountID, error) {

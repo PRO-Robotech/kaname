@@ -754,13 +754,11 @@ func (w *ridLifecycleWorld) catalogOnly(t *testing.T) {
 	results, err := p.Results()
 	require.NoError(t, err)
 	require.Empty(t, results, "no delegation stage was requested")
-	// Слушатели поднимаются до фонового восстановления проекций. Снимок
-	// фазы чтения берём после завершения записи проекций этого процесса.
+	// После отказа новая служба восстанавливает и роли, и привязки.
+	// До снимка и следующей записи ждём завершения обоих проходов.
 	ready, cancel := context.WithTimeout(w.f.given.ctx, 90*time.Second)
 	defer cancel()
-	require.NoError(t, p.AwaitReady(ready, func(context.Context) error {
-		return ridCatalogRoleProjectionsReady(p.StdoutPath)
-	}), "восстановленный процесс не завершил пересчёт проекций ролей")
+	ridAwaitReapplyConvergenceWithin(t, ready, p, "after catalog-only restore")
 	w.f.renewOperator(t, w.f.given.ctx)
 }
 

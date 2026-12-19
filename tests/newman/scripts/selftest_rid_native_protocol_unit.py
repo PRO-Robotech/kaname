@@ -280,7 +280,17 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                                  and (kind != h.RID_BINDING_CONVERGENCE_MARKER or "census=observed" in line))
             assertion_line = next(i for i, line in enumerate(lines, 1) if line.strip() == assertion)
             good = f"    {Path(source).name}:{producer_line}: {kind} {form}\n"
+            rid12 = good.replace("rid11-before", "before-fixture")
+            rid12_expected = dict(expected, phase="before-fixture") if "phase" in expected else expected
             cases = (
+                ("registry-installation-rid05", [rid12], source, assertion_line, rid12_expected),
+                ("registry-installation-rid05", [rid12, rid12], source, assertion_line, None),
+                ("registry-installation-rid05", [rid12], source, assertion_line + 1, None),
+                ("registry-installation-rid12", [rid12], source, assertion_line, rid12_expected),
+                ("registry-installation-rid12", [rid12, rid12], source, assertion_line, None),
+                ("registry-installation-rid12", [rid12], source, assertion_line + 1, None),
+                ("registry-installation-rid12", [rid12.rstrip() + " private=unit-secret\n"],
+                 source, assertion_line, None),
                 ("registry-installation-rid11", [good], source, assertion_line, expected),
                 ("registry-installation-rid11", [good, good], source, assertion_line, None),
                 ("registry-installation-rid11", [good], source, assertion_line + 1, None),
@@ -291,7 +301,9 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
                  source, assertion_line, None),
             )
             if kind == h.RID_BINDING_CONVERGENCE_MARKER:
-                cases += (("registry-installation-rid09", [good], source, assertion_line, None),
+                cases += (("registry-installation-rid05", [good], source, assertion_line, None),
+                          ("registry-installation-rid12", [good], source, assertion_line, None),
+                          ("registry-installation-rid09", [good], source, assertion_line, None),
                           ("registry-installation-rid09", [good.replace("rid11-before", "rid09-before")],
                            source, assertion_line, dict(expected, phase="rid09-before")))
             for suite, outputs, trace, line, verdict in cases:
@@ -1052,16 +1064,28 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
 
     def test_rid05_recovery_failure_phase_requires_its_active_failed_leaf_and_producer(self):
         h = self.hosted
-        marker, source = h.RID05_RECOVERY_FAILURE_PHASE_MARKER, h.RID05_RECOVERY_FAILURE_PHASE_SOURCE
+        self.check_rid05_failure_phase(h.RID05_RECOVERY_FAILURE_PHASE_MARKER, h.RID05_RECOVERY_CASE,
+                                       h.RID05_RECOVERY_FAILURE_PHASES, "recoveryFailurePhase",
+                                       "ridNativeCreatorExplicitReplacement", h.RID05_SAME_NAME_CASE)
+
+    def test_rid05_same_name_failure_phase_requires_its_active_failed_leaf_and_producer(self):
+        h = self.hosted
+        self.check_rid05_failure_phase("RID05_SAME_NAME_FAILURE_PHASE", h.RID05_SAME_NAME_CASE,
+                                       h.RID05_SAME_NAME_PHASES, "sameNameFailurePhase",
+                                       "ridNativeSameNameDoesNotRestore", h.RID05_RECOVERY_CASE)
+
+    def check_rid05_failure_phase(self, marker, predicate, phases, field, function, other):
+        h = self.hosted
+        source = h.RID05_RECOVERY_FAILURE_PHASE_SOURCE
         go_source = (h.ROOT / source).read_text()
         producer = [i for i, line in enumerate(go_source.splitlines(), 1)
                     if line.strip() == f't.Logf("{marker} phase=%s", phase)']
         self.assertEqual(len(producer), 1)
-        declared_phases = re.findall(r'^\t\tphase (?::=|=) "([a-z-]+)"$', go_source, re.MULTILINE)
-        self.assertEqual(tuple(declared_phases), h.RID05_RECOVERY_FAILURE_PHASES)
+        body = go_source.split("func " + function + "(", 1)[1].split("\nfunc ", 1)[0]
+        declared_phases = re.findall(r'^\t+phase (?::=|=) "([a-z-]+)"$', body, re.MULTILINE)
+        self.assertEqual(tuple(declared_phases), phases)
         suite = "registry-installation-rid05"
-        case = h.RID05_RECOVERY_CASE + "/S1"
-        field = "recoveryFailurePhase"
+        case = predicate + "/S1"
 
         def line(phase):
             return f"    {Path(source).name}:{producer[0]}: {marker} phase={phase}\n"
@@ -1070,14 +1094,15 @@ class HostedDiffDiagnosticsControls(unittest.TestCase):
             return self.diagnose_role_markers(suite, outputs, **{"trace": None, "case": case, **changes})
 
         for mode in ("S1", "S2"):
-            for phase in h.RID05_RECOVERY_FAILURE_PHASES:
+            for phase in phases:
                 with self.subTest(mode=mode, phase=phase):
-                    result = diagnose([line(phase)], case=h.RID05_RECOVERY_CASE + "/" + mode)
+                    result = diagnose([line(phase)], case=predicate + "/" + mode)
                     self.assertEqual(result["firstFailureSite"]["status"], "not-observed")
                     self.assertEqual(result[field], phase)
 
-        good = line("reapply-and-read")
+        good = line(phases[0])
         for outputs, changes in (
+                ([good], {"case": other + "/S1"}),
                 ([good, good], {}),
                 ([good, line("unit-secret")], {}),
                 ([good.replace(Path(source).name, "untrusted.go")], {}),

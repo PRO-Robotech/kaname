@@ -160,6 +160,16 @@ func runShardFixture(t *testing.T, script, shard string, plan, moveOwner bool, e
 		weights += fmt.Sprintf("%d %s\n", weight, p)
 	}
 	for _, option := range extra {
+		if option == "FAKE_LONG_TAIL=1" {
+			// Both matches precede more data than fits in a pipe.
+			var tail strings.Builder
+			for i := 0; i < 1000; i++ {
+				p := fmt.Sprintf("zz.test/%sp%d", strings.Repeat("long-segment/", 12), i)
+				packages = append(packages, p)
+				fmt.Fprintf(&tail, "1 %s\n", p)
+			}
+			weights += tail.String()
+		}
 		if option == "FAKE_TEST_BINARY_INVENTORY=1" {
 			packages = append(packages, "example.test/container-transitive", "example.test/container-lookalike", "example.test/stand-helper")
 		}
@@ -469,6 +479,22 @@ func TestRunIntegrationShardsMigrationsAreExclusiveWithoutLosingTail(t *testing.
 	}
 }
 
+func TestRunIntegrationShardsLongTailKeepsReservation(t *testing.T) {
+	o := runShardFixture(t, runIntegrationSource(t), "1/5", true, false,
+		"FAKE_MIGRATIONS_WEIGHT=1", "FAKE_LONG_TAIL=1")
+	require.Zero(t, o.rc)
+	plan := strings.Split(strings.TrimSpace(shardEvidence(t, o, "execution-plan.tsv")), "\n")
+	require.Len(t, plan, 1013)
+	var recipient []string
+	for _, row := range plan {
+		if strings.HasPrefix(row, "1\t") {
+			recipient = append(recipient, row)
+		}
+	}
+	require.Equal(t, 1, len(recipient), "the AB pair must retain its reserved weight")
+	require.Equal(t, "1\t"+shardAccessBinding+"\trun\t"+shardSlowPattern, recipient[0])
+}
+
 func TestRunIntegrationShardsRejectMigrationsWrongOwnerAndExtraTail(t *testing.T) {
 	marker := "# Отдельный валидатор проверяет полноту, владельцев, фильтры и отсутствие дублей."
 	for _, mutation := range []struct {
@@ -530,8 +556,16 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 	const futureSystemClass = "TestSystemClass_FutureAfterSplit"
 	const metadataBackfill = "TestExternalMetadataRuntimeExecuteBackfillAndRollback"
 	const reconcileMeasurements = "TestFullProtocolReconcileDeltaMeasurements"
-	const groupReservation = "TestGroupAdditionRetriesWithReservedFullPolicyCensus"
 	const subjectFilter = "TestSubjectFilterPlan"
+	pgFB21 := []string{
+		"TestExternalMetadataOwnerWriteCompletesAtomically",
+		"TestFullServiceAccountStateWholeAttemptInjectedCommitOutcomes",
+		"TestGrantLockOrderCensusPairsDoNotDeadlock",
+		"TestGroupAdditionRetriesWithReservedFullPolicyCensus",
+		"TestPublicServiceAccountEnableRequiresGrantForInstalledRegistrationWriter",
+		"TestResourcePrivateRegisterActualEntry",
+		subjectFilter,
+	}
 	const originalDeleteExpiry = "TestNativeDeleteExpiry10000_OriginalPrimaryConverges"
 	resourceReservations := []string{
 		"TestFullPolicyDiscoveryReservationOrdersWaitingWriter",
@@ -623,14 +657,14 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 					}
 				case "7":
 					require.Equal(t, "skip", fields[2])
-					require.Equal(t, "cf8c0091e512418d3ceb26f1cd48d72a45470a332adeb0a080e1b19e2823e9c0",
+					require.Equal(t, "1ec5ac8ff4ae70119dcc91b0d7baee49486de84e6063025c4bd1de7d81672a0f",
 						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "дополнение исключает все точные части PG")
 				case "11":
 					require.Equal(t, "run", fields[2])
 					require.Equal(t, "5ee63576acaa54333af71cc46c7c755b2b6e477488fc485b2582b7a10bd529c6",
 						fmt.Sprintf("%x", sha256.Sum256([]byte(fields[3]))), "точный оставшийся хвост PG")
 				case strconv.Itoa(shardFB21Index):
-					require.Equal(t, []string{strconv.Itoa(shardFB21Index), shardPG, "run", "^(" + groupReservation + "|" + subjectFilter + ")$"}, fields)
+					require.Equal(t, []string{strconv.Itoa(shardFB21Index), shardPG, "run", "^(" + strings.Join(pgFB21, "|") + ")$"}, fields)
 				}
 			}
 			if fields[0] == "2" || fields[0] == "12" || fields[0] == "16" || fields[1] == shardMigrations {
@@ -701,7 +735,10 @@ func TestRunIntegrationShardsMatrixPartsCoverOwnersAndFutureCases(t *testing.T) 
 				require.Contains(t, raw, fb21)
 				require.Equal(t, "0\n", shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d-exit-code.txt", shard)))
 				require.Equal(t, shardPG, o.calls[1][len(o.calls[1])-1])
-				require.Contains(t, shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d-pg.json", shard)), subjectFilter)
+				pgRaw := shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d-pg.json", shard))
+				for _, name := range pgFB21 {
+					require.Contains(t, pgRaw, name)
+				}
 				require.Equal(t, "0\n", shardEvidence(t, o, fmt.Sprintf("go-test-partition-%d-pg-exit-code.txt", shard)))
 			} else {
 				require.NotContains(t, raw, fb21)

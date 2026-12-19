@@ -214,6 +214,11 @@ type preparedSAKeyIssue struct {
 func (p *SAKeyIssueWriter) open(ctx context.Context, conn *pgxpool.Conn, actor domain.Subject, target domain.ServiceAccountID,
 	image, trust []byte, audit string) (_ *preparedSAKeyIssue, err error) {
 	policy := p.login.policy
+	if preparedPolicyPopulationRetry(ctx) {
+		if err := awaitSnapshotWriters(ctx, conn); err != nil {
+			return nil, err
+		}
+	}
 	snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err

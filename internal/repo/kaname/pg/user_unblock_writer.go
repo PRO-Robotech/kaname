@@ -138,6 +138,14 @@ func (p *UserUnblockWriter) UnblockUser(ctx context.Context, actor domain.Subjec
 		mapped := mapErr(err, "User.Unblock", string(target))
 		if isUserUnblockUnavailable(mapped) {
 			logUserUnblockUnavailable(ctx, stage, err)
+		} else if errors.Is(mapped, iamerr.ErrAborted) {
+			// Only closed labels. Never log the user, operation, SQL or cause text.
+			state := "other"
+			if errors.As(err, &pe) && pe != nil {
+				state = userUnblockDiagnosticSQLState(pe.Code)
+			}
+			slog.WarnContext(ctx, "signed user unblock conflict", "stage", userUnblockStageLabels[stage],
+				"sqlstate", state, "source", policyFenceSerializationSource(err))
 		}
 		return nil, mapped
 	}
@@ -220,11 +228,11 @@ func logUserUnblockUnavailable(ctx context.Context, stage userUnblockStage, err 
 	slog.WarnContext(ctx, "signed user unblock unavailable", "stage", label, "reason_class", class)
 }
 
-// Log the SQLSTATEs this path maps to Unavailable and standard connection failures.
+// Only known conflict, availability and connection states may appear in logs.
 func userUnblockDiagnosticSQLState(code string) string {
 	switch code {
 	case "08000", "08001", "08003", "08004", "08006", "08007", "08P01",
-		"42501", "53300", "54000", "55000", "55P03", "57P03", "P1036":
+		"40001", "40P01", "42501", "53300", "54000", "55000", "55P03", "57P03", "P1036":
 		return code
 	default:
 		return "other"
@@ -272,6 +280,11 @@ func (p *UserUnblockWriter) open(ctx context.Context, conn *pgxpool.Conn, comman
 		return nil, err
 	}
 	*stage = unblockStageDiscovery
+	if preparedPolicyPopulationRetry(ctx) {
+		if err := awaitSnapshotWriters(ctx, conn); err != nil {
+			return nil, err
+		}
+	}
 	snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err

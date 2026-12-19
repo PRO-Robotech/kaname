@@ -27,8 +27,24 @@ func (p *BindingStageParticipant) WithdrawBinding(ctx context.Context, id domain
 	if kind != kaname.BindingWithdrawalExpiry && (before == nil || after == nil) {
 		return domain.AccessBinding{}, kaname.ErrInvalidAuthorityFencePlan
 	}
+	selection := bindingWithdrawalSelection{BindingID: id, requirePolicy: kind != kaname.BindingWithdrawalExpiry, global: kind == kaname.BindingWithdrawalDelete}
 	return runBindingWithdrawalAttempts(ctx, kind, func() (domain.AccessBinding, error) {
-		return p.withdrawBindingOnce(ctx, id, kind, actor, before, after)
+		stage, err := p.stageWithdrawal(ctx, selection)
+		selection.retry = nil
+		if kind == kaname.BindingWithdrawalExpiry && errors.Is(err, iamerr.ErrNotFound) {
+			return domain.AccessBinding{}, nil
+		}
+		if err != nil {
+			return domain.AccessBinding{}, err
+		}
+		defer stage.close()
+		out, err := p.withdrawBindingOnce(ctx, stage, kind, actor, before, after)
+		// Keep the raw error for the public exhaustion marker. The previous
+		// scope is only a wait hint, never a substitute for fresh discovery.
+		if selection.requirePolicy && withdrawalSnapshotChanged(err) {
+			selection.retry = &bindingSnapshotConflict{accounts: stage.scopeAccounts()}
+		}
+		return out, err
 	})
 }
 
@@ -65,15 +81,9 @@ func runBindingWithdrawalAttempts(ctx context.Context, kind kaname.BindingWithdr
 	}
 	return domain.AccessBinding{}, fmt.Errorf("binding withdrawal retry exhausted: %w", errors.Join(iamerr.ErrAborted, last))
 }
-func (p *BindingStageParticipant) withdrawBindingOnce(ctx context.Context, id domain.AccessBindingID, kind kaname.BindingWithdrawalKind, actor string, before func(context.Context, kaname.Writer, clients.RelationStore, domain.AccessBinding) error, after func(context.Context, kaname.Writer, domain.AccessBinding) error) (_ domain.AccessBinding, err error) {
-	stage, err := p.stageWithdrawal(ctx, bindingWithdrawalSelection{BindingID: id, requirePolicy: kind != kaname.BindingWithdrawalExpiry, global: kind == kaname.BindingWithdrawalDelete})
-	if kind == kaname.BindingWithdrawalExpiry && errors.Is(err, iamerr.ErrNotFound) {
-		return domain.AccessBinding{}, nil
-	}
-	if err != nil {
-		return domain.AccessBinding{}, err
-	}
-	defer stage.close()
+
+func (p *BindingStageParticipant) withdrawBindingOnce(ctx context.Context, stage *bindingWithdrawalStage, kind kaname.BindingWithdrawalKind, actor string, before func(context.Context, kaname.Writer, clients.RelationStore, domain.AccessBinding) error, after func(context.Context, kaname.Writer, domain.AccessBinding) error) (_ domain.AccessBinding, err error) {
+	id := stage.binding.ID
 	w, err := stage.open(ctx, p.owner, "participant")
 	if err != nil {
 		return domain.AccessBinding{}, err

@@ -145,8 +145,13 @@ func rid05NewSameName(t *testing.T, w *ridLifecycleWorld) string {
 	requireNativeAuthority(t, w.f.given, "service_account", id, 0)
 	return id
 }
+func rid05WorldOptions() nativeWorldOptions {
+	// The initial binding pass can still be writing when the operator is ready.
+	return nativeWorldOptions{settleBaseBindings: true, settleIssuedKeys: true}
+}
+
 func ridNativeCreatorDelete(t *testing.T) {
-	ridBothModesWithSettledKeys(t, false, func(t *testing.T, w *ridLifecycleWorld) {
+	ridLifecycleBothModes(t, false, rid05WorldOptions(), func(t *testing.T, w *ridLifecycleWorld) {
 		public := rid05PublicConsumer(t, w, "deleted")
 		rid05DeletedWorldObserved(t, w, public)
 		w.oldCredentialRefusedObserved(t, public)
@@ -154,23 +159,40 @@ func ridNativeCreatorDelete(t *testing.T) {
 	})
 }
 func ridNativeSameNameDoesNotRestore(t *testing.T) {
-	ridBothModesWithSettledKeys(t, false, func(t *testing.T, w *ridLifecycleWorld) {
-		public := rid05PublicConsumer(t, w, "same-name")
-		g, body := rid05DeletedWorldObserved(t, w, public)
-		w.oldCredentialRefusedObserved(t, public)
-		before := w.snapshot(t)
-		c2 := rid05NewSameName(t, w)
-		public.sameName(t, w, c2)
-		require.Equal(t, before, w.snapshot(t))
-		w.issuerToken = w.f.ridToken(t, w.issuer)
-		w.denied(t, "/iam/v1/accessBindings", w.issuerToken, body)
-		w.unchangedActive(t, g)
-		w.oldCredentialRefusedObserved(t, public)
-		w.unchangedActive(t, g)
-	})
+	for _, mode := range []string{"S1", "S2"} {
+		t.Run(mode, func(t *testing.T) {
+			// Register first to observe failures during both setup and cleanup.
+			phase := "setup"
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("RID05_SAME_NAME_FAILURE_PHASE phase=%s", phase)
+				}
+			})
+			w := newRIDLifecycleWorldConfigured(t, mode, false, nil, rid05WorldOptions())
+			phase = "delete-creator"
+			public := rid05PublicConsumer(t, w, "same-name")
+			g, body := rid05DeletedWorldObserved(t, w, public)
+			phase = "old-credential-before"
+			w.oldCredentialRefusedObserved(t, public)
+			before := w.snapshot(t)
+			phase = "create-replacement"
+			c2 := rid05NewSameName(t, w)
+			phase = "public-snapshot"
+			public.sameName(t, w, c2)
+			require.Equal(t, before, w.snapshot(t))
+			phase = "denied-issuance"
+			w.issuerToken = w.f.ridToken(t, w.issuer)
+			w.denied(t, "/iam/v1/accessBindings", w.issuerToken, body)
+			w.unchangedActive(t, g)
+			phase = "old-credential-after"
+			w.oldCredentialRefusedObserved(t, public)
+			w.unchangedActive(t, g)
+			phase = "cleanup"
+		})
+	}
 }
 func ridNativeActiveDelegateDeleteGuard(t *testing.T) {
-	ridBothModesWithSettledKeys(t, false, func(t *testing.T, w *ridLifecycleWorld) {
+	ridLifecycleBothModes(t, false, rid05WorldOptions(), func(t *testing.T, w *ridLifecycleWorld) {
 		public := rid05PublicConsumer(t, w, "delete-guard")
 		g, _ := rid04Retire(t, w)
 		public.prepare(t, w, g, nil)
@@ -198,7 +220,7 @@ func ridNativeActiveDelegateDeleteGuard(t *testing.T) {
 	})
 }
 func ridNativeCreatorExplicitReplacement(t *testing.T) {
-	ridBothModesWithSettledKeys(t, false, func(t *testing.T, w *ridLifecycleWorld) {
+	ridLifecycleBothModes(t, false, rid05WorldOptions(), func(t *testing.T, w *ridLifecycleWorld) {
 		phase := "delete-and-old-credential"
 		defer func() {
 			if t.Failed() {
