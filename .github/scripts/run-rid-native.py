@@ -129,6 +129,15 @@ RID05_RECOVERY_FAILURE_PHASES = (
     "delete-and-old-credential", "same-name-credentials", "no-revival", "explicit-delegations",
     "reapply-and-read", "recovered-act-verify", "final-grant",
 )
+RID05_SAME_NAME_CASE = "old_creator_credentials_unauthenticated;_new_same-name_C2_does_not_resurrect_GD"
+RID05_SAME_NAME_PHASES = (
+    "setup", "delete-creator", "old-credential-before", "create-replacement",
+    "public-snapshot", "denied-issuance", "old-credential-after", "cleanup",
+)
+RID05_PHASE_MARKERS = {
+    RID05_RECOVERY_FAILURE_PHASE_MARKER: (RID05_RECOVERY_CASE, RID05_RECOVERY_FAILURE_PHASES, "recoveryFailurePhase"),
+    "RID05_SAME_NAME_FAILURE_PHASE": (RID05_SAME_NAME_CASE, RID05_SAME_NAME_PHASES, "sameNameFailurePhase"),
+}
 RID05_RECOVERY_FIELDS = frozenset({
     "business_audit", "deleted_audit", "delivery", "operations", "own_ceilings", "projection", "raw",
 })
@@ -1009,7 +1018,7 @@ def bounded_rid_marker(output, marker, bounds):
         RID05_PRIMARY_ROWS_MARKER: RID05_PRIMARY_ROWS_SOURCE,
         RID05_RECOVERY_READ_ONLY_MARKER: RID05_RECOVERY_READ_ONLY_SOURCE,
         RID05_RECOVERY_VERIFY_MARKER: RID05_RECOVERY_READ_ONLY_SOURCE,
-        RID05_RECOVERY_FAILURE_PHASE_MARKER: RID05_RECOVERY_FAILURE_PHASE_SOURCE,
+        **dict.fromkeys(RID05_PHASE_MARKERS, RID05_RECOVERY_FAILURE_PHASE_SOURCE),
         RID04_NATIVE_BOUNDARY_MARKER: RID04_NATIVE_BOUNDARY_SOURCE,
         RID07_NEWMAN_PHASE_MARKER: RID07_NEWMAN_SOURCE,
         RID11_MATERIALIZATION_FAILURE_MARKER: RID11_MATERIALIZATION_FAILURE_SOURCE,
@@ -1111,9 +1120,9 @@ def bounded_rid_marker(output, marker, bounds):
         if tables != sorted(set(tables)) or not set(tables) <= RID05_RECOVERY_RELATIONS:
             return None
         return int(match[1]), {"phase": diff[1], "fields": fields, "tables": tables}
-    if marker == RID05_RECOVERY_FAILURE_PHASE_MARKER:
+    if marker in RID05_PHASE_MARKERS:
         phase = re.fullmatch(r"phase=([a-z-]+)", match[2])
-        return (int(match[1]), phase[1]) if phase and phase[1] in RID05_RECOVERY_FAILURE_PHASES else None
+        return (int(match[1]), phase[1]) if phase and phase[1] in RID05_PHASE_MARKERS[marker][1] else None
     if marker == RID07_NEWMAN_PHASE_MARKER:
         phase = re.fullmatch(r"phase=(before|after)", match[2])
         return (int(match[1]), phase[1]) if phase else None
@@ -1243,10 +1252,11 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     watch_rid03 = root_test == CASES["registry-installation-rid03"][0]
     watch_rid05 = root_test == CASES["registry-installation-rid05"][0]
     watch_rid06 = root_test == CASES["registry-installation-rid06"][0]
-    rid05_recovery_leaves = (
-        {f"{root_test}/{RID05_RECOVERY_CASE}/{mode}" for mode in ("S1", "S2")}
-        if watch_rid05 and RID05_RECOVERY_CASE in predicates else set()
-    )
+    rid05_phase_leaves = {
+        marker: {f"{root_test}/{case}/{mode}" for mode in ("S1", "S2")}
+        for marker, (case, _, _) in RID05_PHASE_MARKERS.items() if watch_rid05 and case in predicates
+    }
+    rid05_recovery_leaves = rid05_phase_leaves.get(RID05_RECOVERY_FAILURE_PHASE_MARKER, set())
     watch_lifecycle_operation = watch_rid03 or watch_rid05 or watch_rid06 or watch_rid07
     rid03_anonymous_leaves = tuple(f"{root_test}/{RID03_ANONYMOUS_CASE}/{mode}"
                                   for mode in ("S1", "S2") if watch_rid03)
@@ -1269,6 +1279,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     fixture_failures = RID_FIXTURE_FAILURES if watch_rid09 or watch_rid11 or watch_rid12 else {}
     if watch_rid05:
         fixture_failures = {
+            **RID_FIXTURE_FAILURES,
             RID05_PRIMARY_ROWS_MARKER: (
                 RID05_PRIMARY_ROWS_SOURCE, 'require.NoError(t, rowsErr, "primary row iteration")',
                 "primaryRowsFailure", 1),
@@ -1299,7 +1310,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     seen, fragmented, sites = set(), set(), {}
     bounds = {}
     rid02_creator_site = None
-    rid05_recovery_phase_line = None
+    rid05_phase_lines = {}
     rid_fixture_sites = {}
     rid03_anonymous_registration_sites = None
     lifecycle_operation_failure_sites = None
@@ -1322,11 +1333,12 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 assertions_found = [i for i, line in enumerate(lines, 1) if line.strip() == assertion]
                 if len(markers_found) == producer_count and len(assertions_found) == 1:
                     rid_fixture_sites[kind] = markers_found, assertions_found[0]
-            if rid05_recovery_leaves and relative == RID05_RECOVERY_FAILURE_PHASE_SOURCE:
-                producer = f't.Logf("{RID05_RECOVERY_FAILURE_PHASE_MARKER} phase=%s", phase)'
-                matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
-                if len(matches) == 1:
-                    rid05_recovery_phase_line = matches[0]
+            if rid05_phase_leaves and relative == RID05_RECOVERY_FAILURE_PHASE_SOURCE:
+                for kind in rid05_phase_leaves:
+                    producer = f't.Logf("{kind} phase=%s", phase)'
+                    matches = [i for i, line in enumerate(lines, 1) if line.strip() == producer]
+                    if len(matches) == 1:
+                        rid05_phase_lines[kind] = matches[0]
             if watch_rid11 and relative == RID11_PHASE_SOURCE:
                 for phase in RID11_CREATOR_PREPARATION_PHASES:
                     producer = f't.Log("RID11_PHASE {phase}")'
@@ -1458,8 +1470,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
     elif watch_rid03 or watch_rid05:
         bounded_leaves = set(rid03_anonymous_leaves) | lifecycle_operation_leaves
         bounded_kinds = (RID03_ANONYMOUS_REGISTRATION_MARKER, RID_LIFECYCLE_OPERATION_FAILURE_MARKER, *fixture_failures)
-        if rid05_recovery_leaves:
-            bounded_kinds += (RID05_RECOVERY_FAILURE_PHASE_MARKER,)
+        bounded_kinds += tuple(rid05_phase_leaves)
     elif root_test == CASES["registry-installation-rid04"][0]:
         rid04_boundary_phases_by_leaf = {
             root_test + "/" + name + "/" + mode: phases
@@ -1534,7 +1545,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                             continue
                         if kind == RID_LIFECYCLE_OPERATION_FAILURE_MARKER and name not in lifecycle_operation_leaves:
                             continue
-                        if kind == RID05_RECOVERY_FAILURE_PHASE_MARKER and name not in rid05_recovery_leaves:
+                        if kind in rid05_phase_leaves and name not in rid05_phase_leaves[kind]:
                             continue
                         if kind == RID11_MATERIALIZATION_FAILURE_MARKER and name != rid11_materialization_leaf:
                             continue
@@ -1731,13 +1742,14 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
             producer, failure = bounded_markers[materialization_key]
             if producer == rid11_materialization_site:
                 result["materializationQueryFailure"] = failure
-        recovery_phase_key = (first, RID05_RECOVERY_FAILURE_PHASE_MARKER)
-        if (result["status"] == "complete" and first in rid05_recovery_leaves and first not in fragmented
-                and not any((first, end) in seen for end in ("pass", "skip"))
-                and recovery_phase_key in bounded_markers and recovery_phase_key not in invalid_bounded_markers):
-            producer, phase = bounded_markers[recovery_phase_key]
-            if producer == rid05_recovery_phase_line:
-                result["recoveryFailurePhase"] = phase
+        for kind, leaves in rid05_phase_leaves.items():
+            key = (first, kind)
+            if (result["status"] == "complete" and first in leaves and first not in fragmented
+                    and not any((first, end) in seen for end in ("pass", "skip"))
+                    and key in bounded_markers and key not in invalid_bounded_markers):
+                producer, phase = bounded_markers[key]
+                if producer == rid05_phase_lines.get(kind):
+                    result[RID05_PHASE_MARKERS[kind][2]] = phase
         if (result["status"] == "complete" and site.get("status") == "matched"
                 and first in bounded_leaves
                 and not any((first, end) in seen for end in ("pass", "skip"))):
@@ -1773,7 +1785,7 @@ def test_diagnostics(path, root_test, predicates, *, timeout_seconds=None):
                 if producer not in producers or site.get("line") != assertion:
                     continue
                 if kind == RID_BINDING_CONVERGENCE_MARKER and value["phase"] != "before-fixture":
-                    if watch_rid12 or not value["phase"].startswith("rid09-" if watch_rid09 else "rid11-"):
+                    if watch_rid05 or watch_rid12 or not value["phase"].startswith("rid09-" if watch_rid09 else "rid11-"):
                         continue
                 if (kind in (RID05_RECOVERY_READ_ONLY_MARKER, RID05_RECOVERY_VERIFY_MARKER)
                         and first not in rid05_recovery_leaves):
