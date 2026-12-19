@@ -31,7 +31,26 @@ import (
 
 const bindingStagePage = 256
 
-var errGlobalBindingEpochChanged = fmt.Errorf("global: %w", kaname.ErrBindingStageEpochChanged)
+// Only a hint for draining outstanding writers. The next snapshot must
+// discover its own scope before signed entry, even if the scope has changed.
+type bindingSnapshotConflict struct{ accounts []string }
+
+func (*bindingSnapshotConflict) Error() string { return kaname.ErrBindingStageEpochChanged.Error() }
+func (*bindingSnapshotConflict) Unwrap() error { return kaname.ErrBindingStageEpochChanged }
+
+func (c *bindingSnapshotConflict) awaitWriters(ctx context.Context, conn *pgxpool.Conn) error {
+	if c.accounts == nil {
+		return awaitSnapshotWriters(ctx, conn)
+	}
+	// A shared root alone would let a same-account writer invalidate the
+	// next snapshot. Release both levels before RR on this same connection.
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	err = lockAuthorityAccounts(ctx, tx, c.accounts)
+	return errors.Join(err, policyRollback(ctx, tx))
+}
 
 const (
 	bindingStageSpoolRows  = 64
@@ -106,12 +125,13 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 		}
 		// once has released the failed transaction and its spool. A local
 		// retry does not need to coordinate with writers in other accounts.
-		if errors.Is(last, kaname.ErrBindingStageEpochChanged) {
+		var conflict *bindingSnapshotConflict
+		if errors.As(last, &conflict) {
 			if err := shared.WaitSerializationRetry(ctx, last, attempt); err != nil {
 				return err
 			}
 		}
-		last = p.once(ctx, id, mode, recorder, errors.Is(last, errGlobalBindingEpochChanged))
+		last = p.once(ctx, id, mode, recorder, conflict)
 		if last == nil {
 			return nil
 		}
@@ -152,8 +172,8 @@ func (s *bindingStage) close() {
 	_ = c.Close(ctx)
 }
 
-func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, waitForWriters bool) error {
-	stage, err := p.stageAttempt(ctx, id, mode == bindingStageConverge, waitForWriters)
+func (p *BindingStageParticipant) once(ctx context.Context, id domain.AccessBindingID, mode bindingStageMode, recorder reconcile.SizeRecorder, conflict *bindingSnapshotConflict) error {
+	stage, err := p.stageAttempt(ctx, id, mode == bindingStageConverge, conflict)
 	if err != nil {
 		return err
 	}
@@ -320,20 +340,16 @@ func lockBindingStageEpoch(ctx context.Context, tx pgx.Tx, accounts []string, ex
 	err := tx.QueryRow(ctx, `SELECT kaname.authority_binding_epoch_lock($1::text[],$2::jsonb)`, accounts, expected).Scan(&at)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "40001" && pgErr.Message == "binding stage changed" {
-		change := kaname.ErrBindingStageEpochChanged
-		if accounts == nil {
-			change = errGlobalBindingEpochChanged
-		}
-		err = errors.Join(change, err)
+		err = errors.Join(&bindingSnapshotConflict{accounts: accounts}, err)
 	}
 	return at, err
 }
 
 func (p *BindingStageParticipant) stage(ctx context.Context, id domain.AccessBindingID, converge bool) (*bindingStage, error) {
-	return p.stageAttempt(ctx, id, converge, false)
+	return p.stageAttempt(ctx, id, converge, nil)
 }
 
-func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.AccessBindingID, converge, waitForWriters bool) (result *bindingStage, err error) {
+func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.AccessBindingID, converge bool, conflict *bindingSnapshotConflict) (result *bindingStage, err error) {
 	conn, err := p.owner.repo.master.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -344,8 +360,8 @@ func (p *BindingStageParticipant) stageAttempt(ctx context.Context, id domain.Ac
 			stage.close()
 		}
 	}()
-	if waitForWriters {
-		if err := awaitSnapshotWriters(ctx, conn); err != nil {
+	if conflict != nil {
+		if err := conflict.awaitWriters(ctx, conn); err != nil {
 			return nil, err
 		}
 	}

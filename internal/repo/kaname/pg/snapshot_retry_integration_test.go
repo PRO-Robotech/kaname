@@ -25,12 +25,13 @@ import (
 // active when the retry starts. PostgreSQL lock observations order the race.
 type snapshotRace struct {
 	*stageQueryBarrier
-	stale     chan string
-	resume    chan struct{}
-	first     sync.Once
-	expected  string
-	foreign   string
-	snapshots atomic.Int32
+	stale         chan string
+	resume        chan struct{}
+	first         sync.Once
+	expected      string
+	foreign       string
+	accountWriter bool
+	snapshots     atomic.Int32
 }
 
 func newSnapshotRace(t *testing.T, r protocolRig, entry, expected string) *snapshotRace {
@@ -71,7 +72,9 @@ func (b *snapshotRace) run(t *testing.T, r protocolRig, operation func() error) 
 		require.NoError(t, err)
 		lifecycleRollback(t, tx)
 		in := r.intent(r.b)
-		in.Plan = kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceGlobal}
+		if !b.accountWriter {
+			in.Plan = kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceGlobal}
+		}
 		r.enter(t, tx, in, "participant")
 		tag, err := tx.Exec(r.ctx, `UPDATE kaname.groups SET labels=jsonb_build_object('tier',$2::text) WHERE id=$1`, foreign, label)
 		require.NoError(t, err)
@@ -107,6 +110,15 @@ func (b *snapshotRace) run(t *testing.T, r protocolRig, operation func() error) 
 		t.Fatal(r.ctx.Err())
 	}
 	writer := change("second")
+	if b.accountWriter {
+		// Hold an unrelated account through the entire retry. An exclusive
+		// root or a wider account wait would block even after writer commits.
+		other, err := r.runtime.Begin(r.ctx)
+		require.NoError(t, err)
+		lifecycleRollback(t, other)
+		r.enter(t, other, r.intent(r.a), "participant")
+		defer func() { _ = other.Rollback(context.WithoutCancel(r.ctx)) }()
+	}
 	close(b.resume)
 	require.Eventually(t, func() bool {
 		var waiting bool
@@ -115,9 +127,13 @@ func (b *snapshotRace) run(t *testing.T, r protocolRig, operation func() error) 
 		return e == nil && waiting
 	}, 5*time.Second, 10*time.Millisecond)
 	require.NoError(t, writer.Commit(r.ctx))
-	err := <-done
-	require.EqualValues(t, 2, b.snapshots.Load(), "the retry must take its snapshot after the second writer commits")
-	return err
+	select {
+	case err := <-done:
+		require.EqualValues(t, 2, b.snapshots.Load(), "the retry must take its snapshot after the second writer commits")
+		return err
+	case <-r.ctx.Done():
+		return r.ctx.Err()
+	}
 }
 
 func TestBindingStageFreshAccountViewerRestagesAfterForeignWrite(t *testing.T) {
@@ -137,6 +153,20 @@ func TestBindingStageFreshAccountViewerRestagesAfterForeignWrite(t *testing.T) {
 	require.NoError(t, barrier.run(t, r, func() error { return engine.ReconcileBindingForward(r.ctx, id) }))
 	require.True(t, visible())
 	require.False(t, ledgerHasTuple(t, r.ctx, r.runtime, id, "user:"+user, "viewer", "account:"+r.b))
+}
+
+func TestBindingStageLocalSnapshotWaitsForConflictingWriter(t *testing.T) {
+	for _, scope := range []string{"global", "same-account"} {
+		t.Run(scope, func(t *testing.T) {
+			r := writerProtocolRig(t)
+			id := stageBinding(t, r, r.b, false)
+			barrier := newSnapshotRace(t, r, "SELECT kaname.authority_protocol_enter", "binding stage changed")
+			barrier.accountWriter = scope == "same-account"
+			engine := bindingStageEngine(t, r, barrier)
+			require.NoError(t, barrier.run(t, r, func() error { return engine.ReconcileBinding(r.ctx, id) }))
+			require.Equal(t, 1, stageCount(t, r, id))
+		})
+	}
 }
 
 func (b *snapshotRace) repo(t *testing.T, r protocolRig, pool *pgxpool.Pool) *kanamepg.Repository {
