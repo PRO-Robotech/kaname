@@ -125,11 +125,11 @@ func (p *resourceObjectTransactions) WithObjectTx(ctx context.Context, typ, id s
 		return kaname.ErrInvalidAuthorityFencePlan
 	}
 	return p.withGlobalWriter(ctx, func(ctx context.Context, store *reconcileStore) error {
-		return fn(ctx, heldResourceObjectStore{store})
+		return fn(ctx, heldResourceObjectStore{liveMemberStore{store}})
 	})
 }
 
-type heldResourceObjectStore struct{ *reconcileStore }
+type heldResourceObjectStore struct{ liveMemberStore }
 
 func (s heldResourceObjectStore) ExternalRemovalStoreFor(coord reconcile.MemberCoord) reconcile.RegistryRemovalStore {
 	return &registryRemovalStore{store: s.reconcileStore, coord: coord}

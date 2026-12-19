@@ -808,70 +808,25 @@ func (r *OAuthCeremonyRepo) RevokeFamily(ctx context.Context, familyID string, r
 // не исполняет, — долг, а не будущее: она читается как работающая и не
 // работает ни при каком входе.
 //
-// # ВЫБОР И ПОМЕТКА — ОДИН ОПЕРАТОР
-//
-// ЗДЕСЬ СТОЯЛО, что порядок операторов несущий и семейства обязаны выбираться
-// ПЕРВЫМИ, а пометка идти следом. Предмет у этого объяснения был — отдельная
-// выборка, — и предмета больше нет: выбор и пометка исполняются ОДНИМ
-// `UPDATE … RETURNING`. Вопроса «что раньше» он не задаёт.
-//
-// Разведёнными они были не только многословны, но и НЕВЕРНЫ в переписи: два
-// одновременных снятия сессий одного человека выбирали бы одни и те же живые
-// семейства и оба возвращали бы их числом, хотя отозвал каждое ровно один.
-// `RETURNING` отдаёт строку ТОМУ, чей оператор её изменил, и число, которое
-// уходит вызывающему, считает сделанное этим вызовом, а не увиденное им.
-//
-// # ИДЕМПОТЕНТНОСТЬ — УСЛОВИЕМ, А НЕ ПРОВЕРКОЙ
-//
-// Уже снятую отметку и её причину повтор не переписывает: условие `revoked_at
-// IS NULL` стоит в том же операторе и делает второй отзыв пустым, а не вторым.
+// Один UPDATE отбирает и помечает живые семейства. Условие revoked_at IS NULL
+// сохраняет время и причину первого отзыва при повторном снятии сессии.
 func revokeFamiliesOfSessionsTx(ctx context.Context, tx pgx.Tx,
 	sessionIDs []string, reason domain.FamilyRevocationReason,
-) (int, error) {
+) error {
 	if len(sessionIDs) == 0 {
-		return 0, nil
+		return nil
 	}
 	if err := reason.Validate(); err != nil {
-		return 0, err
+		return err
 	}
-	// КУРСОР ЗАКРЫВАЕТСЯ РУКАМИ, А НЕ `defer`, И ЭТО НЕ НЕБРЕЖНОСТЬ: следом на
-	// ТОЙ ЖЕ транзакции исполняются ещё операторы, а pgx не допускает работы с
-	// соединением, пока курсор открыт. Отложенное закрытие сработало бы ПОСЛЕ
-	// них — то есть слишком поздно.
-	//
-	// `live = false` идёт тем же оператором, что отметка: пара держится
-	// ограничением `token_families_live_pair_ck`, и она же делает отзыв
-	// обновлением КЛЮЧА, конфликтующим со вставкой ребёнка.
-	rows, err := tx.Query(ctx, `
+	_, err := tx.Exec(ctx, `
 		UPDATE kaname.token_families
 		   SET revoked_at = now(), revoked_reason = $2, live = false
-		 WHERE session_id = ANY($1) AND revoked_at IS NULL
-		RETURNING id`, sessionIDs, string(reason))
+		 WHERE session_id = ANY($1) AND revoked_at IS NULL`, sessionIDs, string(reason))
 	if err != nil {
-		return 0, wrapPgErr(err, "TokenFamily", "")
+		return wrapPgErr(err, "TokenFamily", "")
 	}
-	var families []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, wrapPgErr(err, "TokenFamily", "")
-		}
-		families = append(families, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, wrapPgErr(err, "TokenFamily", "")
-	}
-	if len(families) == 0 {
-		return 0, nil
-	}
-
-	// Выданное снял КАСКАД: здесь, как и в `RevokeFamily`, дописывающих
-	// операторов больше нет — основание принадлежит семейству, а не копии на
-	// ребёнке. Записи выпуска токенов доступа — тоже ребёнок семейства, и место
-	// предъявления судит по ним (kaname#319).
-	return len(families), nil
+	return nil
 }
 
 // ── Проверочное значение секрета интерактивного клиента ─────────────────────

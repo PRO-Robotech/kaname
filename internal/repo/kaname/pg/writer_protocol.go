@@ -54,8 +54,8 @@ func validateAuthorityIntent(in kaname.AuthorityWriteIntent) error {
 
 // kaname#1034: каждая попытка — новая физическая TX. До entry доступны только
 // readonly ownership discovery и immutable bundle; callback/старых locks нет.
-func (r *Repository) coordinatedAuthorityWriter(ctx context.Context, in kaname.AuthorityWriteIntent, purpose string, policy ...*policyPlan) (*authorityWriteTx, error) {
-	return r.coordinatedAuthorityWriterWithBegin(ctx, in, purpose, r.master.BeginTx, policy...)
+func (r *Repository) coordinatedAuthorityWriter(ctx context.Context, in kaname.AuthorityWriteIntent, purpose string) (*authorityWriteTx, error) {
+	return r.coordinatedAuthorityWriterWithBegin(ctx, in, purpose, r.master.BeginTx)
 }
 
 // kaname#1034: завершённый RR stage передаёт idle connection в тот же coordinator.

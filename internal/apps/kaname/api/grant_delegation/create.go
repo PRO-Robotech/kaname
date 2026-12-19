@@ -165,10 +165,10 @@ func (u *CreateGrantDelegationUseCase) validateForm(ctx context.Context, in Crea
 	if err := shared.ValidateResourceID(in.DelegateID, domain.PrefixServiceAccount, "service account"); err != nil {
 		return d, err
 	}
-	if err := validateSet("role_ids", "role", "roles", in.RoleIDs, domain.MaxGrantDelegationRoles); err != nil {
+	if err := validateRoleIDs(in.RoleIDs); err != nil {
 		return d, err
 	}
-	if err := validateSet("target_types", "type", "types", in.TargetTypes, domain.MaxGrantDelegationTargetTypes); err != nil {
+	if err := validateTargetTypes(in.TargetTypes); err != nil {
 		return d, err
 	}
 	facts := u.facts(ctx)
@@ -202,18 +202,32 @@ func (u *CreateGrantDelegationUseCase) facts(ctx context.Context) domain.TargetT
 	return nil
 }
 
-// validateSet — ось-набор: обязательна, не больше предела, без повторов.
-func validateSet(field, noun, plural string, xs []string, limit int) error {
+func validateRoleIDs(xs []string) error {
+	return validateSet(xs, setConstraint{"role_ids", "role", "roles", domain.MaxGrantDelegationRoles})
+}
+
+func validateTargetTypes(xs []string) error {
+	return validateSet(xs, setConstraint{"target_types", "type", "types", domain.MaxGrantDelegationTargetTypes})
+}
+
+type setConstraint struct {
+	field, noun, plural string
+	limit               int
+}
+
+// Для обеих осей проверяем заполненность, предел и отсутствие повторов.
+func validateSet(xs []string, rule setConstraint) error {
+	field := rule.field
 	if len(xs) == 0 {
 		return shared.InvalidArg(field, field+": required")
 	}
-	if len(xs) > limit {
-		return shared.InvalidArg(field, fmt.Sprintf("%s: at most %d %s", field, limit, plural))
+	if len(xs) > rule.limit {
+		return shared.InvalidArg(field, fmt.Sprintf("%s: at most %d %s", field, rule.limit, rule.plural))
 	}
 	seen := make(map[string]struct{}, len(xs))
 	for _, x := range xs {
 		if _, dup := seen[x]; dup {
-			return shared.InvalidArg(field, fmt.Sprintf("%s: %s %s is listed twice", field, noun, x))
+			return shared.InvalidArg(field, fmt.Sprintf("%s: %s %s is listed twice", field, rule.noun, x))
 		}
 		seen[x] = struct{}{}
 	}

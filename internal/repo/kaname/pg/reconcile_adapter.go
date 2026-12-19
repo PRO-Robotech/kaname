@@ -85,7 +85,7 @@ func (a *ReconcileAdapter) WithTx(ctx context.Context, fn func(ctx context.Conte
 	if _, err := tx.Exec(ctx, `SELECT kaname.authority_reconcile_enter_v3()`); err != nil {
 		return fmt.Errorf("reconcile: admit writer transaction: %w", err)
 	}
-	store := &legacyForwardStore{reconcileStore: &reconcileStore{tx: tx, cat: a.cat.Facts()}}
+	store := &legacyForwardStore{liveMemberStore: liveMemberStore{&reconcileStore{tx: tx, cat: a.cat.Facts()}}}
 	if err := fn(ctx, store); err != nil {
 		return err
 	}
@@ -96,11 +96,14 @@ func (a *ReconcileAdapter) WithTx(ctx context.Context, fn func(ctx context.Conte
 	return nil
 }
 
-// legacyForwardStore принадлежит только unsigned compatibility WithTx. Signed
-// participant создаёт reconcileStore напрямую и сохраняет свой emitter/clock.
-// Выбор оболочки не выдаёт authority: допуск и receipt проверяет сама база.
+// liveMemberStore обновляет участника после ожидания блокировки. Время начала
+// транзакции может быть старше уже опубликованной строки. Подготовленные
+// команды с подписанным образом используют reconcileStore напрямую.
+type liveMemberStore struct{ *reconcileStore }
+
+// Только WithTx добавляет совместимость с прежним источником фактов и outbox.
 type legacyForwardStore struct {
-	*reconcileStore
+	liveMemberStore
 	coverage *catalog.Facts
 }
 
@@ -1579,11 +1582,11 @@ func (s *reconcileStore) IAMDirectSelectorBindingsMatchingObject(ctx context.Con
 
 // Обычный reconcile обновляет часы после возможного ожидания записи. Подписанные
 // исполнители используют базовый store и время из точного подготовленного плана.
-func (s *legacyForwardStore) UpsertMember(ctx context.Context, m domain.TargetMember) error {
+func (s liveMemberStore) UpsertMember(ctx context.Context, m domain.TargetMember) error {
 	return target_members.UpsertLegacyTx(ctx, s.tx, targetMemberRow(m))
 }
 
-func (s *legacyForwardStore) UpsertMembers(ctx context.Context, members []domain.TargetMember) error {
+func (s liveMemberStore) UpsertMembers(ctx context.Context, members []domain.TargetMember) error {
 	return target_members.UpsertManyLegacyTx(ctx, s.tx, targetMemberRows(members))
 }
 

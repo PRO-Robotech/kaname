@@ -136,7 +136,7 @@ func (p *BindingStageParticipant) reconcileStagedBinding(ctx context.Context, id
 			return nil
 		}
 		var pgerr *pgconn.PgError
-		if !errors.Is(last, kaname.ErrAuthorityClassificationChanged) && (!errors.As(last, &pgerr) || (pgerr.Code != "40001" && pgerr.Code != "40P01")) {
+		if !errors.Is(last, target_members.ErrMemberClockConflict) && !errors.Is(last, kaname.ErrAuthorityClassificationChanged) && (!errors.As(last, &pgerr) || (pgerr.Code != "40001" && pgerr.Code != "40P01")) {
 			return last
 		}
 	}
@@ -870,10 +870,7 @@ func applyBindingCommand(ctx context.Context, store *preparedBindingStageStore, 
 			return command.Apply(ctx, store)
 		}
 	}
-	statement, args, label, supported, err := bindingCommandBatchBody(command)
-	if err != nil {
-		return err
-	}
+	statement, args, label, supported := bindingCommandBatchBody(command)
 	if !supported {
 		return command.Apply(ctx, store)
 	}
@@ -890,13 +887,23 @@ func applyBindingCommand(ctx context.Context, store *preparedBindingStageStore, 
 		_ = results.Close()
 		return err
 	}
-	_, bodyErr := results.Exec()
+	tag, bodyErr := results.Exec()
 	closeErr := results.Close()
 	if bodyErr != nil {
 		return fmt.Errorf("%s: %w", label, bodyErr)
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	if command.Kind == "members" {
+		// В массиве SQL каждый ключ учтён ровно один раз после удаления дублей.
+		bindings, ok := args[0].([]string)
+		if !ok {
+			return kaname.ErrInvalidAuthorityFencePlan
+		}
+		if tag.RowsAffected() != int64(len(bindings)) {
+			return target_members.ErrMemberClockConflict
+		}
 	}
 	if active {
 		return store.EndBindingCommand(ctx, command)
@@ -936,11 +943,11 @@ func applyBindingAuditCommand(ctx context.Context, store *preparedBindingStageSt
 
 // SQL дословно повторяет исходные stores. FGA и chunked members остаются
 // в обычном Apply, а audit проверяет EXECUTE вместе с Begin отдельно выше.
-func bindingCommandBatchBody(command reconcile.BindingCommand) (string, []any, string, bool, error) {
+func bindingCommandBatchBody(command reconcile.BindingCommand) (string, []any, string, bool) {
 	switch command.Kind {
 	case "members":
 		if len(command.Members) == 0 || len(command.Members) > 4096 {
-			return "", nil, "", false, nil
+			return "", nil, "", false
 		}
 		var bindings, roles, fps, types, ids, statuses []string
 		seen := make(map[[5]string]struct{}, len(command.Members))
@@ -958,16 +965,16 @@ func bindingCommandBatchBody(command reconcile.BindingCommand) (string, []any, s
 			statuses = append(statuses, string(m.VerificationStatus))
 		}
 		return target_members.PreparedUpsertManySQL,
-			[]any{bindings, roles, fps, types, ids, statuses}, fmt.Sprintf("target_members: upsert many (%d)", len(bindings)), true, nil
+			[]any{bindings, roles, fps, types, ids, statuses}, fmt.Sprintf("target_members: upsert many (%d)", len(bindings)), true
 	case "record":
 		if len(command.Refs) == 0 || len(command.Refs) > 4096 {
-			return "", nil, "", false, nil
+			return "", nil, "", false
 		}
 		cols := newLedgerColumns(len(command.Refs))
 		for _, ref := range command.Refs {
 			if err := cols.add(ref.BindingID, ref.Member, ref.Tuple); err != nil {
 				// Прежний Begin должен предшествовать и этой ошибке валидации.
-				return "", nil, "", false, nil
+				return "", nil, "", false
 			}
 		}
 		return `INSERT INTO kaname.access_binding_emitted_tuples
@@ -976,25 +983,25 @@ func bindingCommandBatchBody(command reconcile.BindingCommand) (string, []any, s
 		   FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
 		        AS t(b, mt, mi, u, r, o)
 		 ON CONFLICT (binding_id, member_object_type, member_object_id, fga_user, relation, object) DO NOTHING`,
-			[]any{cols.binds, cols.types, cols.ids, cols.users, cols.rels, cols.objs}, "reconcile: record emitted tuples batch", true, nil
+			[]any{cols.binds, cols.types, cols.ids, cols.users, cols.rels, cols.objs}, "reconcile: record emitted tuples batch", true
 	case "forget":
 		if len(command.Rows) == 0 || len(command.Rows) > 4096 {
-			return "", nil, "", false, nil
+			return "", nil, "", false
 		}
 		cols := newLedgerColumns(len(command.Rows))
 		for _, row := range command.Rows {
 			if err := cols.add(command.Binding, row.Member, row.Tuple); err != nil {
-				return "", nil, "", false, nil
+				return "", nil, "", false
 			}
 		}
 		return forgetEmittedTuplesSQL, []any{string(command.Binding), cols.types, cols.ids, cols.users, cols.rels, cols.objs},
-			"reconcile: forget emitted tuple", true, nil
+			"reconcile: forget emitted tuple", true
 	case "member_delete":
 		return target_members.DeleteMemberSQL,
 			[]any{string(command.Binding), command.RuleFP, command.Member.ObjectType, command.Member.ObjectID},
-			"target_members: delete", true, nil
+			"target_members: delete", true
 	default:
-		return "", nil, "", false, nil
+		return "", nil, "", false
 	}
 }
 

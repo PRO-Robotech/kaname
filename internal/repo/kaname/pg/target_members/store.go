@@ -17,6 +17,7 @@ package target_members
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -36,6 +37,10 @@ type Member struct {
 	VerificationStatus domain.VerificationStatus
 }
 
+// ErrMemberClockConflict требует откатить всю попытку и заново подготовить
+// план. Подмена времени внутри уже подписанной команды изменила бы её образ.
+var ErrMemberClockConflict = errors.New("target_members: prepared timestamp precedes stored member")
+
 // Подписанный план ожидает зафиксированное начало транзакции. Обычная
 // материализация сохраняет часы транзакции вместе с outbox. Если привязка
 // стала видна позднее начала транзакции, первая отметка не старше её создания.
@@ -45,7 +50,8 @@ const upsertSQL = `INSERT INTO kaname.access_binding_target_members
 		 VALUES ($1, $2, $3, $4, $5, $6, now(), now())
 		 ON CONFLICT (binding_id, role_id, rule_fp, object_type, object_id) DO UPDATE
 		    SET verification_status = EXCLUDED.verification_status,
-		        updated_at = now();`
+		        updated_at = now()
+		  WHERE now() >= GREATEST(access_binding_target_members.created_at, access_binding_target_members.updated_at);`
 
 const upsertLegacySQL = `INSERT INTO kaname.access_binding_target_members
 		   (binding_id, role_id, rule_fp, object_type, object_id, verification_status, created_at, updated_at)
@@ -69,11 +75,15 @@ func UpsertLegacyTx(ctx context.Context, tx pgx.Tx, m Member) error {
 }
 
 func upsert(ctx context.Context, tx pgx.Tx, m Member, statement string) error {
-	if _, err := tx.Exec(ctx,
+	tag, err := tx.Exec(ctx,
 		statement,
 		m.BindingID, m.RoleID, m.RuleFP, m.ObjectType, m.ObjectID, string(m.VerificationStatus),
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("target_members: upsert: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrMemberClockConflict
 	}
 	return nil
 }
@@ -89,7 +99,8 @@ const PreparedUpsertManySQL = `INSERT INTO kaname.access_binding_target_members
 			        AS t(b, r, f, ot, oi, vs)
 		 ON CONFLICT (binding_id, role_id, rule_fp, object_type, object_id) DO UPDATE
 		    SET verification_status = EXCLUDED.verification_status,
-		        updated_at = now();`
+		        updated_at = now()
+		  WHERE now() >= GREATEST(access_binding_target_members.created_at, access_binding_target_members.updated_at);`
 
 const upsertManyLegacySQL = `INSERT INTO kaname.access_binding_target_members
 			   (binding_id, role_id, rule_fp, object_type, object_id, verification_status, created_at, updated_at)
@@ -138,11 +149,15 @@ func upsertMany(ctx context.Context, tx pgx.Tx, members []Member, statement stri
 		if len(bindings) == 0 {
 			return nil
 		}
-		if _, err := tx.Exec(ctx,
+		tag, err := tx.Exec(ctx,
 			statement,
 			bindings, roles, fps, objTypes, objIDs, statuses,
-		); err != nil {
+		)
+		if err != nil {
 			return fmt.Errorf("target_members: upsert many (%d): %w", len(bindings), err)
+		}
+		if tag.RowsAffected() != int64(len(bindings)) {
+			return ErrMemberClockConflict
 		}
 		return nil
 	}

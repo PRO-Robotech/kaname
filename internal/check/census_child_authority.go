@@ -542,7 +542,7 @@ func childAuthorityImports(file *ast.File, names map[string]string) bool {
 }
 
 func childAuthorityConstructor(file *ast.File, name, typ, field, pkg, input string) bool {
-	if !routeConstructor(file, name, typ, "", -1) || !routeFieldType(file, typ, field, pkg, input) {
+	if !routeConstructor(file, name, typ) || !routeFieldType(file, typ, field, pkg, input) {
 		return false
 	}
 	fn := routeFunction(file, name)

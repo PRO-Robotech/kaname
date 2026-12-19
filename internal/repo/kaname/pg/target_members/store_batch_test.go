@@ -74,7 +74,7 @@ func TestUpsertManyTx_GlobalFirstWinsAcrossChunksAndFullKey(t *testing.T) {
 		for i := range cols[0] {
 			got = append(got, Member{BindingID: cols[0][i], RoleID: cols[1][i], RuleFP: cols[2][i], ObjectType: cols[3][i], ObjectID: cols[4][i], VerificationStatus: domain.VerificationStatus(cols[5][i])})
 		}
-		return pgconn.NewCommandTag("INSERT 0 1"), nil
+		return pgconn.NewCommandTag(fmt.Sprintf("INSERT 0 %d", len(cols[0]))), nil
 	}}
 	require.NoError(t, UpsertManyTx(ctx, tx, members))
 	require.Equal(t, []int{4096, 4}, sizes)
@@ -99,7 +99,7 @@ func TestUpsertManyTx_CallerContextAndSecondChunkFailure(t *testing.T) {
 					if cancellation {
 						cancel()
 					}
-					return pgconn.CommandTag{}, nil
+					return pgconn.NewCommandTag("INSERT 0 4096"), nil
 				}
 				if cancellation {
 					return pgconn.CommandTag{}, got.Err()
@@ -123,7 +123,7 @@ func TestUpsertManyTx_EmptyAndExactBoundary(t *testing.T) {
 	calls := 0
 	tx := &memberBatchTx{exec: func(context.Context, string, ...any) (pgconn.CommandTag, error) {
 		calls++
-		return pgconn.CommandTag{}, nil
+		return pgconn.NewCommandTag("INSERT 0 4096"), nil
 	}}
 	members := make([]Member, 4096)
 	for i := range members {

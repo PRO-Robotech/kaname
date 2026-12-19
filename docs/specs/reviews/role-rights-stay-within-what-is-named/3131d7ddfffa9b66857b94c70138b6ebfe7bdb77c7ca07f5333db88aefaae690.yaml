@@ -43,7 +43,8 @@ reviewer_role: acceptance-reviewer
 reviewed_at: '2026-10-26T12:30:17Z'
 
 effective_approval:
-  issued: false
+  issued: true
+  # Ниже сохранены условия и обоснование на момент ревью, до публикации event.
   ban1_lifted: false
   why: >-
     Вердикт агента APPROVED. Санкцию даёт только внешнее событие полномочия, его публикует курьер

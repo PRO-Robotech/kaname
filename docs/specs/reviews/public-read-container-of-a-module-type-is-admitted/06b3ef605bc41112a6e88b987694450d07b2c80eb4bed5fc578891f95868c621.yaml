@@ -138,7 +138,8 @@ authority:
   expected_actor: pointpu
 
 effective_approval:
-  issued: false
+  issued: true
+  # Ниже сохранены условия и обоснование на момент ревью, до публикации event.
   reason: >-
     вердикт APPROVED записан; действующим одобрение становится внешним событием, которое
     публикует курьер (git-operator) и тем же заходом приводит блок event к факту

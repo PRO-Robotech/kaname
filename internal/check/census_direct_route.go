@@ -143,11 +143,11 @@ func censusDirectProducers(corpus map[string][]byte, parse func(string, []byte) 
 
 func directProductionProof(files map[string]*ast.File, uc, adapter *ast.File) bool {
 	const typ = "RegisterResourceUseCase"
-	if !routeConstructor(uc, "NewRegisterResourceUseCase", typ, "", -1) ||
+	if !routeConstructor(uc, "NewRegisterResourceUseCase", typ) ||
 		!routeSignedRegisterDecision(files, uc, directAppDir) ||
 		!directSignedEntryProof(uc) || !directSignedDispatchProof(uc, files[directAppDir+"/resource_decision.go"]) ||
 		!routePreparedRegistration(files) || !directPreparedRowProof(files) || !directPreparedWriteProof(files) ||
-		!routeConstructor(adapter, "NewResourceMirrorEmitter", "ResourceMirrorEmitter", "", -1) {
+		!routeConstructor(adapter, "NewResourceMirrorEmitter", "ResourceMirrorEmitter") {
 		return false
 	}
 	method := routeMethod(adapter, "ResourceMirrorEmitter", "UpsertTx")

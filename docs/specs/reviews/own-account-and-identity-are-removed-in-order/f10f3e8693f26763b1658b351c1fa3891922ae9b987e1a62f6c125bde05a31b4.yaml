@@ -93,6 +93,8 @@ route_signs:
   security_surface: yes
 
 effective_approval:
+  issued: true
+  # Ниже сохранены условия и обоснование на момент ревью, до публикации event.
   publication_pending:
     required_for_sanction: true
     expected_actor: pointpu
