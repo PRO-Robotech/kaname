@@ -6,15 +6,24 @@ package pg_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/PRO-Robotech/corelib/operations"
+	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
+	sakeys "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/sa_keys"
+	"github.com/PRO-Robotech/kaname/internal/authzcascade"
+	"github.com/PRO-Robotech/kaname/internal/authzmodel"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	kanamepg "github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/personmarks"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/relverdict"
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -198,4 +207,57 @@ func TestRoleUpdateAdmissionAfterForeignWrite(t *testing.T) {
 	require.NoError(t, barrier.run(t, w.r, func() error {
 		return writers.CheckRoleUpdateAuthority(declarerCtx(w.r.ctx, w.owner), request, actor)
 	}))
+}
+
+func TestSAKeyIssueRestagesAfterForeignWrite(t *testing.T) {
+	w, _, _ := seedServiceAccountHeldApply(t)
+	r := w.r
+	seat, seatName, _ := roleActorFiniteLogin(t, r)
+	_, err := r.admin.Exec(r.ctx, `SELECT kaname.authority_sa_key_issue_install_v1($1::regrole,$2::regrole,NULL)`, r.role, seatName)
+	require.NoError(t, err)
+	barrier := newSnapshotRace(t, r, "SELECT kaname.authority_sa_key_issue_enter_v1", "full policy population changed")
+	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+	writer, err := kanamepg.NewStagedSAKeyIssueWriter(r.ctx, r.repo, barrier.repo(t, r, seat), r.bundle)
+	require.NoError(t, err)
+	issue := sakeys.NewIssueSAKeyUseCase(kanamepg.NewSAOAuthClientRepo(r.runtime), kanamepg.NewPoolTxBeginner(r.runtime), w.ops).WithOwnIssuance()
+	handler := sakeys.NewHandler(issue, nil, nil)
+	handler.RequireIssueWriter(writer)
+	var operationID string
+	require.NoError(t, barrier.run(t, r, func() error {
+		op, err := handler.Issue(declarerCtx(r.ctx, w.actor), &iamv1.IssueSAKeyRequest{
+			ServiceAccountId: string(w.sa.ID), Name: "retry", TtlSeconds: 120, CredentialKind: iamv1.CredentialKind_CREDENTIAL_KIND_SECRET,
+		})
+		operationID = op.GetId()
+		return err
+	}))
+	done := awaitOperation(t, r.ctx, w.ops, operationID)
+	require.Nil(t, done.Error)
+	meta := new(iamv1.IssueSAKeyMetadata)
+	require.NoError(t, done.Metadata.UnmarshalTo(meta))
+	var keys, audits int
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+		(SELECT count(*) FROM kaname.service_account_oauth_clients WHERE id=$1 AND sva_id=$2),
+		(SELECT count(*) FROM kaname.audit_outbox WHERE event_type='iam.sa_key.issued' AND event_payload->>'key_id'=$1)`,
+		meta.GetKeyId(), w.sa.ID).Scan(&keys, &audits))
+	require.Equal(t, [2]int{1, 1}, [2]int{keys, audits})
+}
+
+func TestBindingRevokeRestagesAfterForeignWrite(t *testing.T) {
+	r := writerProtocolRig(t)
+	owner := bindingPublicOwner(t, r)
+	id := stageBinding(t, r, r.a, false)
+	groupLifecycleBinding(t, r, r.a, owner, "revoke_retry_method", domain.Rule{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"get", "delete"}})
+	plans, err := authzmodel.New(r.bundle.ModelSource())
+	require.NoError(t, err)
+	native := authzcascade.WrapAdmitted(relverdict.NewPreparedAsker(r.runtime, plans), personmarks.New(r.runtime))
+	r.a, r.b = r.b, r.a
+	barrier := newSnapshotRace(t, r, "SELECT kaname.authority_protocol_enter_full_", "full policy population changed")
+	participant := withdrawalParticipant(t, r, barrier)
+	ops := operations.NewRepo(r.runtime, "kaname")
+	revoke := bindingapp.NewRevokeAccessBindingUseCase(r.repo, ops).WithRelationStore(native, slog.Default()).WithBindingWithdrawal(participant)
+	op, err := revoke.Execute(declarerCtx(r.ctx, owner), id)
+	require.NoError(t, err)
+	require.NoError(t, barrier.run(t, r, func() error { return operations.Wait(r.ctx) }))
+	require.Nil(t, awaitOperation(t, r.ctx, ops, op.ID).Error)
+	require.Equal(t, domain.AccessBindingStatusRevoked, bindingRow(t, r, id).Status)
 }
