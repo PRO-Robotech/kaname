@@ -125,7 +125,7 @@ func roleMutationRetryClass(err error) string {
 	return ""
 }
 
-func roleMutationAttempts(ctx context.Context, attempt func() (domain.Role, error)) (domain.Role, error) {
+func roleMutationAttempts(ctx context.Context, attempt func(context.Context) (domain.Role, error)) (domain.Role, error) {
 	var err error
 	var retryClasses [3]string
 	conflict := kaname.RoleMutationConflictFromContext(ctx)
@@ -138,7 +138,16 @@ func roleMutationAttempts(ctx context.Context, attempt func() (domain.Role, erro
 			*conflict = kaname.RoleMutationConflict{Phase: "open-role-writer"}
 		}
 		var out domain.Role
-		out, err = attempt()
+		attemptCtx := ctx
+		if n > 0 {
+			// Only 40001 attempts contribute to conflicts. Never carry the
+			// wait across an unrelated failure or into the initial attempt.
+			prev := conflicts[n-1]
+			if (prev.Phase == "hold-policy" || prev.Phase == "recheck-policy") && prev.Source == "full-policy-population-changed" {
+				attemptCtx = kaname.WithRolePopulationRetry(ctx)
+			}
+		}
+		out, err = attempt(attemptCtx)
 		if err == nil {
 			return out, nil
 		}
@@ -276,7 +285,7 @@ func (s rolePolicySelection) runPrepared(ctx context.Context, repo Repo, cat cat
 	}
 	actor := grantpolicy.Actor(ctx)
 	ctx, conflict := kaname.WithRoleMutationConflict(ctx)
-	return roleMutationAttempts(ctx, func() (out domain.Role, result error) {
+	return roleMutationAttempts(ctx, func(ctx context.Context) (out domain.Role, result error) {
 		w, err := factory.RoleMutationWriter(ctx, request, actor)
 		if err != nil {
 			return out, err

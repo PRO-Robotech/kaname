@@ -32,6 +32,35 @@ func (f roleConflictFactory) RoleMutationWriter(ctx context.Context, request kan
 	return nil, f.fail(ctx, request, actor)
 }
 
+func TestRoleMutationWaitsOnlyAfterStalePopulation(t *testing.T) {
+	for _, tc := range []struct {
+		phase, source, code string
+		wait                bool
+	}{
+		{"hold-policy", "full-policy-population-changed", "40001", true},
+		{"recheck-policy", "full-policy-population-changed", "40001", true},
+		{"hold-policy", "full-policy-population-changed", "40P01", false},
+		{"hold-policy", "policy-footprint-changed", "40001", false},
+		{"hold-binding-epoch", "full-policy-population-changed", "40001", false},
+	} {
+		ctx, conflict := kaname.WithRoleMutationConflict(t.Context())
+		var waits []bool
+		_, err := roleMutationAttempts(ctx, func(attempt context.Context) (domain.Role, error) {
+			waits = append(waits, kaname.RolePopulationRetry(attempt))
+			switch len(waits) {
+			case 1:
+				*conflict = kaname.RoleMutationConflict{Phase: tc.phase, Source: tc.source}
+				return domain.Role{}, &pgconn.PgError{Code: tc.code}
+			case 2:
+				return domain.Role{}, &pgconn.PgError{Code: "40001"}
+			}
+			return domain.Role{}, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, []bool{false, tc.wait, false}, waits, "%+v", tc)
+	}
+}
+
 func TestRoleMutationAttemptsLogClosedCreateConflict(t *testing.T) {
 	testRoleMutationAttemptsLogClosedConflict(t, true)
 }
@@ -113,7 +142,7 @@ func TestRoleMutationAttemptsRestartAfterReturnedWriterConflict(t *testing.T) {
 	} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			calls := 0
-			got, err := roleMutationAttempts(context.Background(), func() (domain.Role, error) {
+			got, err := roleMutationAttempts(context.Background(), func(context.Context) (domain.Role, error) {
 				calls++
 				if calls == 1 {
 					return domain.Role{}, fmt.Errorf("body or commit: %w", failure)
@@ -141,7 +170,7 @@ func TestRoleMutationAttemptsBoundedAndPreservesTerminalFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			_, err := roleMutationAttempts(context.Background(), func() (domain.Role, error) { calls++; return domain.Role{}, tc.failure })
+			_, err := roleMutationAttempts(context.Background(), func(context.Context) (domain.Role, error) { calls++; return domain.Role{}, tc.failure })
 			require.Equal(t, tc.calls, calls)
 			if tc.name == "exhausted" {
 				require.ErrorIs(t, err, iamerr.ErrAborted)
@@ -154,7 +183,11 @@ func TestRoleMutationAttemptsBoundedAndPreservesTerminalFailure(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
-	_, err := roleMutationAttempts(ctx, func() (domain.Role, error) { calls++; cancel(); return domain.Role{}, &pgconn.PgError{Code: "40001"} })
+	_, err := roleMutationAttempts(ctx, func(context.Context) (domain.Role, error) {
+		calls++
+		cancel()
+		return domain.Role{}, &pgconn.PgError{Code: "40001"}
+	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, calls)
 }

@@ -1212,25 +1212,72 @@ _authz_first_project.test_script += [
     *save_from_response("j.response.id", "authzFirstProjectId"),
 ]
 
-_authz_first_role = assert_op_success(
-    auth="jwtAccountAdminA", op_var="authzFirstRoleOpId",
-    retry_unapplied_to="create-child-role-for-authz-first", retry_once_var="authzFirstRoleUnapplied",
-)
-_authz_first_role_parse, *_authz_first_role_checks = _authz_first_role.test_script
-assert _authz_first_role_parse.startswith("const j = ")
-_authz_first_role.test_script = [
-    "const j = (() => { try { const candidate = pm.response.json();",
-    "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-    "    candidate.metadata.roleId === pm.environment.get('authzFirstRoleCandidateId');",
-    "  return matches ? candidate : undefined; } catch { return undefined; } })();",
-    *_authz_first_role_checks,
-    "pm.environment.unset('authzFirstRoleCandidateId');",
-    "if (!(j.done === true && !j.error && j.response)) return;",
-    "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
-    "  j.response.id === j.metadata.roleId && j.response.projectId === pm.environment.get('authzFirstProjectId');",
-    "pm.test('committed child Role matches the accepted Operation and host project', () => pm.expect(committed).to.eql(true));",
-    "if (committed) pm.environment.set('authzFirstRoleId', j.response.id);",
-]
+def _project_child_role(prefix, step_name, role_name):
+    # Один новый запрос допустим только после подтверждённого отката именно
+    # этой операции. До совпадения результата с кандидатом и проектом ID нет.
+    success = assert_op_success(
+        auth="jwtAccountAdminA", op_var=prefix + "RoleOpId",
+        retry_unapplied_to=step_name, retry_once_var=prefix + "RoleUnapplied",
+    )
+    parse, *checks = success.test_script
+    assert parse.startswith("const j = ")
+    success.test_script = [
+        "const j = (() => { try { const candidate = pm.response.json();",
+        "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+        f"    candidate.metadata.roleId === pm.environment.get('{prefix}RoleCandidateId');",
+        "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+        *checks,
+        f"pm.environment.unset('{prefix}RoleCandidateId');",
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
+        f"  j.response.id === j.metadata.roleId && j.response.projectId === pm.environment.get('{prefix}ProjectId');",
+        "pm.test('committed child Role matches the accepted Operation and host project', () => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set('{prefix}RoleId', j.response.id);",
+    ]
+    return [
+        Step(
+            name=step_name,
+            method="POST",
+            path="/iam/v1/roles",
+            body={
+                "projectId": "{{" + prefix + "ProjectId}}",
+                "name": role_name + "_{{runId}}",
+                "description": "newman child making the project non-empty",
+                "rules": [
+                    {"module": "iam", "resources": ["project"], "verbs": ["get", "list"]},
+                ],
+            },
+            auth="jwtAccountAdminA",
+            pre_script=[
+                f"if (pm.environment.get('{prefix}RoleUnappliedPending') !== '1') {{",
+                f"  pm.environment.unset('{prefix}RoleUnapplied');",
+                "  pm.environment.unset('_opOkCount');",
+                "  pm.environment.unset('_opOkStarted');",
+                "}",
+                f"pm.environment.unset('{prefix}RoleUnappliedPending');",
+                f"pm.environment.unset('{prefix}RoleOpId');",
+                f"pm.environment.unset('{prefix}RoleCandidateId');",
+                f"pm.environment.unset('{prefix}RoleId');",
+            ],
+            test_script=[
+                *assert_status(200),
+                "if (pm.response.code !== 200) return;",
+                *assert_iam_operation_envelope(),
+                "const j = pm.response.json();",
+                "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
+                "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
+                "pm.test('response identifies the accepted CreateRole Operation and candidate', () => pm.expect(accepted).to.eql(true));",
+                "if (accepted) {",
+                f"  pm.environment.set('{prefix}RoleOpId', j.id);",
+                f"  pm.environment.set('{prefix}RoleCandidateId', j.metadata.roleId);",
+                "}",
+            ],
+        ),
+        poll_operation_until_done(op_var=prefix + "RoleOpId"),
+        success,
+    ]
+
 
 CASES.append(Case(
     id="IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST",
@@ -1270,47 +1317,7 @@ CASES.append(Case(
                 "   .to.be.a('string').and.not.empty);",
             ],
         )),
-        Step(
-            name="create-child-role-for-authz-first",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "projectId": "{{authzFirstProjectId}}",
-                "name": "prj_authzfirst_{{runId}}",
-                "description": "newman child making the project non-empty",
-                "rules": [
-                    {"module": "iam", "resources": ["project"], "verbs": ["get", "list"]},
-                ],
-            },
-            auth="jwtAccountAdminA",
-            pre_script=[
-                "if (pm.environment.get('authzFirstRoleUnappliedPending') !== '1') {",
-                "  pm.environment.unset('authzFirstRoleUnapplied');",
-                "  pm.environment.unset('_opOkCount');",
-                "  pm.environment.unset('_opOkStarted');",
-                "}",
-                "pm.environment.unset('authzFirstRoleUnappliedPending');",
-                "pm.environment.unset('authzFirstRoleOpId');",
-                "pm.environment.unset('authzFirstRoleCandidateId');",
-                "pm.environment.unset('authzFirstRoleId');",
-            ],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                *assert_iam_operation_envelope(),
-                "const j = pm.response.json();",
-                "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-                "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
-                "pm.test('response identifies the accepted CreateRole Operation and candidate', () => pm.expect(accepted).to.eql(true));",
-                "if (accepted) {",
-                "  pm.environment.set('authzFirstRoleOpId', j.id);",
-                "  pm.environment.set('authzFirstRoleCandidateId', j.metadata.roleId);",
-                "}",
-            ],
-        ),
-        poll_operation_until_done(op_var="authzFirstRoleOpId"),
-        _authz_first_role,
+        *_project_child_role("authzFirst", "create-child-role-for-authz-first", "prj_authzfirst"),
         # ОТРИЦАНИЕ 1 — принципал без v_delete: отказ доступа, не FAILED_PRECONDITION.
         # Толерантность 403|404 — производитель (сокрытие существования на крае), а
         # не слабость; 200 сюда не входит ни при каком прочтении.
@@ -1408,6 +1415,32 @@ CASES.append(Case(
 
 ROLE_PROJECT_ADMIN = "rol674f6a6d7e4eeb3b6"  # посеянная системная роль iam.project.admin
 
+def _keep_grants_guard(*required):
+    return [
+        # Не опрашивать предыдущую операцию, если зависимый шаг пропущен.
+        "pm.environment.unset('opId');",
+        *[line for key in required for line in [
+            f"if (!pm.environment.get('{key}')) {{",
+            *report_then_skip(f"confirmed fixture: {key}", f"{key} was not confirmed", indent="  "),
+            "}",
+        ]],
+    ]
+
+
+_keep_grants_binding = assert_op_success()
+_keep_grants_binding.test_script += [
+    "if (!(j.done === true && !j.error && j.response)) return;",
+    "const b = j.response;",
+    "const matches = j.id === pm.environment.get('opId') && b.id && b.id === j.metadata?.accessBindingId &&",
+    "  b.id === pm.environment.get('keepGrantsCandidateAcbId') && b.scopeType === 'iam.project' &&",
+    "  b.scopeId === pm.environment.get('keepGrantsProjectId') && b.subjectType === 'service_account' &&",
+    "  b.subjectId === pm.environment.get('svaAId') && b.status === 'ACTIVE' &&",
+    f"  b.roleId === '{ROLE_PROJECT_ADMIN}' && !!b.target?.allInScope;",
+    "pm.test('committed project grant matches the accepted binding', () => pm.expect(matches).to.eql(true));",
+    "if (matches) pm.environment.set('keepGrantsAcbId', b.id);",
+]
+
+
 CASES.append(Case(
     id="IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS",
     title="Refused delete of a NON-EMPTY project keeps its access bindings effective: Get → 200 and the grantee still passes the edge check",
@@ -1445,28 +1478,7 @@ CASES.append(Case(
                 "   .to.be.a('string').and.not.empty);",
             ],
         )),
-        Step(
-            name="create-child-role-keep-grants",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "projectId": "{{keepGrantsProjectId}}",
-                "name": "prj_keepgrants_{{runId}}",
-                "description": "newman child making the project non-empty",
-                "rules": [
-                    {"module": "iam", "resources": ["project"], "verbs": ["get", "list"]},
-                ],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "keepGrantsRoleId"),
-            ],
-        ),
-        poll_operation_until_done(),
-        assert_op_success(),
+        *_project_child_role("keepGrants", "create-child-role-keep-grants", "prj_keepgrants"),
         # Выдача на проект ПУБЛИЧНЫМ глаголом выдач.
         Step(
             name="grant-on-host-project",
@@ -1479,15 +1491,20 @@ CASES.append(Case(
                 "target": {"allInScope": {}},
             },
             auth="jwtAccountAdminA",
+            pre_script=[
+                "pm.environment.unset('keepGrantsAcbId');",
+                "pm.environment.unset('keepGrantsCandidateAcbId');",
+                *_keep_grants_guard("keepGrantsRoleId"),
+            ],
             test_script=[
                 *assert_status(200),
                 *assert_iam_operation_envelope(),
                 *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "keepGrantsAcbId"),
+                *save_from_response("j.metadata && j.metadata.accessBindingId", "keepGrantsCandidateAcbId"),
             ],
         ),
         poll_operation_until_done(),
-        assert_op_success(),
+        _keep_grants_binding,
         # Носитель выдачи видит проект — первое обращение под повтором на окне
         # материализации кортежей выдачи.
         retry_until_authorized(Step(
@@ -1507,6 +1524,7 @@ CASES.append(Case(
             method="DELETE",
             path="/iam/v1/projects/{{keepGrantsProjectId}}",
             auth="jwtAccountAdminA",
+            pre_script=_keep_grants_guard("keepGrantsRoleId", "keepGrantsAcbId"),
             test_script=[
                 *assert_status(200),
                 *assert_iam_operation_envelope(),

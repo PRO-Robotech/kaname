@@ -50,6 +50,17 @@ type RoleMutationConflict struct {
 
 type roleMutationConflictKey struct{}
 
+type rolePopulationRetryKey struct{}
+
+// WithRolePopulationRetry marks just the next attempt after a stale FULL census.
+func WithRolePopulationRetry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rolePopulationRetryKey{}, true)
+}
+
+func RolePopulationRetry(ctx context.Context) bool {
+	return ctx.Value(rolePopulationRetryKey{}) == true
+}
+
 func WithRoleMutationConflict(ctx context.Context) (context.Context, *RoleMutationConflict) {
 	conflict := new(RoleMutationConflict)
 	return context.WithValue(ctx, roleMutationConflictKey{}, conflict), conflict
