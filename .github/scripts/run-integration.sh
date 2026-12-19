@@ -259,7 +259,7 @@ echo ""
 # Матрица CI использует только известные тяжёлые TOP и точные дополнения.
 # Неизвестные будущие Test/Example/Fuzz остаются в дополнениях; перечня всего дерева нет.
 partition_units_file=""
-if [ "$shard_total" = 18 ] || [ "$shard_total" = 19 ] || [ "$shard_total" = 22 ]; then
+if [ "$shard_total" = 18 ] || [ "$shard_total" = 19 ] || [ "$shard_total" = 23 ]; then
     printf '%s\n' "$pkgs" > "$work/selected-packages.txt" || exit 2
     python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" "$shard_total" <<'PYMATRIX' || exit 2
 import collections, pathlib, re, sys
@@ -1193,9 +1193,9 @@ if any(not any(index == i for index, _, _, _ in rows) for i in shards):
 # Сначала проверяем исходный план. Переносим только полные пакеты и точные
 # имена уже измеренных тестов. У каждого пакета остаётся одно дополнение
 # для всех будущих тестов. Пределы Go и задания не меняются.
-if total == 22:
+if total == 23:
     shards = range(total)
-    loads.update({19: 0, 20: 0, 21: 0})
+    loads.update(dict.fromkeys(range(19, total), 0))
     named = {(i, p): set(rx[2:-2].split("|")) for i, p, mode, rx in rows if mode == "run"}
     tails = {p: i for i, p, mode, _ in rows if mode == "skip"}
     original = {p: set(rx[2:-2].split("|")) for _, p, mode, rx in rows if mode == "skip"}
@@ -1226,10 +1226,8 @@ if total == 22:
     move(1, 13, ab, 216)
     move(1, 19, pg, 184)
     move(17, 19, pg, 351)
-    move(16, 2, migration, 398, [
+    move(16, 2, migration, 257, [
         "TestAccessBindingPairInSet_MigrationJudgesLyingRows",
-        "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
-        "TestBindingGenerationDeletionDownPreservesOutstandingWitness",
         "TestCredRcl29_TheRevisedCeilingIsTheOneThatChargingUses",
         "TestIntegration_AccessTokenFormsAreClosed",
         "TestIntegration_AuthorizationCodeRedemptionIsOneStatement",
@@ -1343,10 +1341,31 @@ if total == 22:
         "TestUserChildRuntimeRunnerFullCommitReplayAndUniformRefusal",
         "TestUserUnblockGen1SignedEffectSQL",
     ])
-    # 50531442137: две тяжёлые проверки делегаций занимали 235 с из 1463.
-    move(3, 17, ab, 235, [
+    # 50538930264, номера с нуля. На 3 и 13 ушло 1434 и 1528 с,
+    # на 19 — 1576 с. Оставляем FB21 отдельно (разброс 555–863 с).
+    # Переносим целые тесты без второго запуска пакета на одном раннере.
+    move(3, 22, ab, 471, [
+        "TestGrantDelegation_GDU03_NarrowingRejected",
+        "TestGrantDelegation_GDU04_EmptySelectedAxisRejected",
+        "TestGrantDelegation_GDU08_ActorAuthorityFirst",
+        "TestGrantDelegation_GD30_DelegateRevokesOnlyWhatItsDelegationGranted",
         "TestGrantDelegation_GDU06_WholeFinalComposition",
         "TestGrantDelegation_GDU07_MaskIdentityAndAliases",
+    ])
+    move(13, 22, ab, 360, [
+        "TestFullBind_FB31_SourceExpiryAfterHeldWriterClockDoesNotShortenGrant",
+    ])
+    move(19, 20, pg, 362, [
+        "TestFullProtocolReconcileDeltaMeasurements",
+        "TestGrantLockOrderCensusPairsDoNotDeadlock",
+    ])
+    move(19, 11, pg, 170, ["TestSubjectFilterPlan"])
+    # Миграции заняли 1371 с на индексе 2 и 1317 с на 16. На 1 было 875 с.
+    move(16, 1, migration, 245, [
+        "TestBindingGenerationDeletionDownPreservesOutstandingWitness",
+        "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
+        "TestIntegration_LINE_A_1_28_AccessTokenIsIssuedIntoALiveFamilyOnly",
+        "TestIntegration_AWI01_ActiveWithoutAWayInIsNotCommitted",
     ])
     # В этих пакетах дополнение остаётся у исходного владельца. Точные
     # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
@@ -1373,6 +1392,12 @@ if total == 22:
         internal + "repo/cursorplan", internal + "repo/kaname/pg/parentedge",
         internal + "moduleroleparity", internal + "scopesourcecensus", api + "sa_keys",
     }, 20)
+    whole[api + "listvisibility"] = 8
+    whole[api + "session_revocations"] = 8
+    whole[api + "user"] = 8
+    whole[internal + "testsupport/accesssnapshot"] = 21
+    whole[internal + "moduleseedparity"] = 21
+    whole[pg + "/resource_mirror"] = 21
     whole[api + "internal_iam"] = 9
     whole[api + "access_binding/publicreadmodule"] = 9
     whole[internal + "subscriptionjournal"] = 19
@@ -1400,8 +1425,8 @@ if total == 22:
             len({(i, p) for i, p, _, _ in rows}) != len(rows) or
             collections.Counter(p for _, p, mode, _ in rows if mode == "all") !=
             collections.Counter(set(selected) - partitioned) or
-            len(rows) != len(selected) + 16):
-        raise SystemExit("нарушена полнота плана из 22 заданий")
+            len(rows) != len(selected) + 17):
+        raise SystemExit("нарушена полнота плана из 23 заданий")
 
 owner_file.write_text("".join(f"{i}\t{weight}\t{package}\n" for i, weight, package in owners))
 execution_file.write_text("".join("\t".join(map(str, row)) + "\n" for row in rows))
