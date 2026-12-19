@@ -107,6 +107,7 @@ func devOwnWithoutOwnSAKeyIssuance() config.Config {
 	}
 	cfg.APIServer.RegistryToken = config.RegistryTokenConfig{
 		Endpoint: "tcp://0.0.0.0:9096",
+		Issuer:   "https://login.example.invalid/iam/token",
 		Service:  "registry.kacho.local",
 	}
 	cfg.AuthN.ClientToken = config.ClientTokenConfig{

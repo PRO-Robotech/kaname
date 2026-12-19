@@ -21,6 +21,7 @@ import (
 // gRPC surfaces or the cluster-internal metrics (:9095) / key-set publisher
 // (:9097) listeners. Behavioural check against the loaded config.
 func TestRegistryTokenListener_ConfiguredSeparatePort(t *testing.T) {
+	t.Setenv("KANAME_API_SERVER__REGISTRY_TOKEN__ISSUER", "")
 	cfg, err := config.Load("")
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
@@ -39,8 +40,8 @@ func TestRegistryTokenListener_ConfiguredSeparatePort(t *testing.T) {
 			t.Errorf("registry token addr %q == %s addr — must be a separate port", addr, name)
 		}
 	}
-	if got := tok.TokenIssuer(); got != "https://api.kacho.local/iam/token" {
-		t.Errorf("TokenIssuer() = %q, want https://api.kacho.local/iam/token", got)
+	if got := tok.TokenIssuer(); got != "" {
+		t.Errorf("TokenIssuer() = %q without a declared realm", got)
 	}
 	// АДРЕСАТ УМОЛЧАНИЯ НЕ ИМЕЕТ (задача kacho#1184): имя службы реестра объявляет
 	// посадка ОДИН раз на обе стороны полосы (`global.kacho.registry.serviceAud`),
@@ -93,6 +94,8 @@ func TestServeWiresRegistryTokenListener(t *testing.T) {
 // CONFIGURED issuer-realm and the DECLARED lane addressee (умолчания у него нет). No DB is required — the challenge
 // precedes any DB-backed validator/signer call, so a nil pool is safe here.
 func TestRegistryTokenMux_ChallengesAnonymousWithConfiguredRealm(t *testing.T) {
+	const realm = "https://login.example.invalid/iam/token"
+	t.Setenv("KANAME_API_SERVER__REGISTRY_TOKEN__ISSUER", realm)
 	cfg, err := config.Load("")
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
@@ -124,7 +127,7 @@ func TestRegistryTokenMux_ChallengesAnonymousWithConfiguredRealm(t *testing.T) {
 	if !strings.HasPrefix(ch, "Bearer ") {
 		t.Errorf("WWW-Authenticate = %q, want a Bearer challenge", ch)
 	}
-	if !strings.Contains(ch, `realm="https://api.kacho.local/iam/token"`) {
+	if !strings.Contains(ch, `realm="`+realm+`"`) {
 		t.Errorf("WWW-Authenticate = %q, want realm from the configured issuer", ch)
 	}
 	if !strings.Contains(ch, `service="`+laneService+`"`) {
