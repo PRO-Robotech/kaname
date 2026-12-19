@@ -36,7 +36,8 @@ func missingSeriesAlerts(rules []alertRule) ([]string, error) {
 		})
 	}
 	var missing []string
-	for family, alerts := range alertpolicy.Rules() {
+	expected, _ := alertpolicy.Inventory()
+	for family, alerts := range expected {
 		for _, alert := range alerts {
 			if !found[link{family, alert}] {
 				missing = append(missing, family+" → "+alert)
@@ -58,7 +59,8 @@ func TestServiceSeriesUseDeliveredAlerts(t *testing.T) {
 			missing, err := missingSeriesAlerts(rules)
 			require.NoError(t, err)
 			require.Empty(t, missing)
-			t.Logf("правил %d, семейств под контролем %d", len(rules), len(alertpolicy.Rules()))
+			expected, _ := alertpolicy.Inventory()
+			t.Logf("правил %d, семейств под контролем %d", len(rules), len(expected))
 			const alert = "KanameAccessKeySignCountRegressed"
 			const lost = "kaname_access_key_sign_count_regressions_total → " + alert
 			var without []alertRule

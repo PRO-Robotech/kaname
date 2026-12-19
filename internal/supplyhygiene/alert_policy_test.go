@@ -52,7 +52,7 @@ func TestServiceSeriesHaveAlertDecisions(t *testing.T) {
 	require.Empty(t, missing, "имена дескрипторов не разобраны")
 	require.Contains(t, series, "kaname_db_pool_max_conns")
 	require.Contains(t, series, "kacho_grpc_server_handled_total")
-	alerts, diagnostic := alertpolicy.Rules(), alertpolicy.Diagnostics()
+	alerts, diagnostic := alertpolicy.Inventory()
 	findings := seriesWithoutDecision(series, alerts, diagnostic)
 	t.Logf("файлов %d, объявлений %d, семейств с учётом реестра %d, с правилом %d, с обоснованием %d, расхождений %d", census.filesRead, census.declared, len(series), len(alerts), len(diagnostic), len(findings))
 	require.Empty(t, findings)
