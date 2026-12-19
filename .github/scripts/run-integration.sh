@@ -259,7 +259,7 @@ echo ""
 # Матрица CI использует только известные тяжёлые TOP и точные дополнения.
 # Неизвестные будущие Test/Example/Fuzz остаются в дополнениях; перечня всего дерева нет.
 partition_units_file=""
-if [ "$shard_total" = 18 ] || [ "$shard_total" = 19 ] || [ "$shard_total" = 21 ]; then
+if [ "$shard_total" = 18 ] || [ "$shard_total" = 19 ] || [ "$shard_total" = 22 ]; then
     printf '%s\n' "$pkgs" > "$work/selected-packages.txt" || exit 2
     python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" "$shard_total" <<'PYMATRIX' || exit 2
 import collections, pathlib, re, sys
@@ -1193,9 +1193,9 @@ if any(not any(index == i for index, _, _, _ in rows) for i in shards):
 # Сначала проверяем исходный план. Переносим только полные пакеты и точные
 # имена уже измеренных тестов. У каждого пакета остаётся одно дополнение
 # для всех будущих тестов. Пределы Go и задания не меняются.
-if total == 21:
+if total == 22:
     shards = range(total)
-    loads.update({19: 0, 20: 0})
+    loads.update({19: 0, 20: 0, 21: 0})
     named = {(i, p): set(rx[2:-2].split("|")) for i, p, mode, rx in rows if mode == "run"}
     tails = {p: i for i, p, mode, _ in rows if mode == "skip"}
     original = {p: set(rx[2:-2].split("|")) for _, p, mode, rx in rows if mode == "skip"}
@@ -1343,19 +1343,47 @@ if total == 21:
         "TestUserChildRuntimeRunnerFullCommitReplayAndUniformRefusal",
         "TestUserUnblockGen1SignedEffectSQL",
     ])
+    # 50531442137: две тяжёлые проверки делегаций занимали 235 с из 1463.
+    move(3, 17, ab, 235, [
+        "TestGrantDelegation_GDU06_WholeFinalComposition",
+        "TestGrantDelegation_GDU07_MaskIdentityAndAliases",
+    ])
+    # В этих пакетах дополнение остаётся у исходного владельца. Точные
+    # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
+    for pkg, seconds, names in [
+        (pg + "/relverdict", 385, [
+            "TestR7_1_10_ForeignBindingsDoNotEnterVerdictCost",
+            "TestExpand_CostDoesNotBelongToOtherTenantsMemberships",
+            "TestList_CostDoesNotBelongToOtherTenantsMemberships",
+            "TestSubjects_CostDoesNotBelongToOtherTenantsMemberships",
+            "TestVerdict_CostDoesNotBelongToOtherTenantsMemberships",
+        ]),
+        ("github.com/PRO-Robotech/kaname/cmd/kaname", 330, ["TestFullExternalAccessLabelCatalog"]),
+    ]:
+        if pkg not in owner_shards or pkg in partitioned:
+            raise SystemExit("нет единственного исходного пакета " + pkg)
+        partitioned.add(pkg)
+        original[pkg] = set()
+        tails[pkg] = owner_shards[pkg]
+        move(tails[pkg], 21, pkg, seconds, names)
     # Разгружаем cmd/kaname, длинную часть PG и поставку. Для каждого
     # обычного пакета переносим владельца и единственный вызов вместе.
-    whole = {
+    whole = dict.fromkeys({
         "github.com/PRO-Robotech/kaname/tools/authzformbench",
         internal + "repo/cursorplan", internal + "repo/kaname/pg/parentedge",
-        internal + "moduleroleparity", api + "access_binding/publicreadmodule",
-        internal + "scopesourcecensus", api + "sa_keys", api + "internal_iam",
-    }
+        internal + "moduleroleparity", internal + "scopesourcecensus", api + "sa_keys",
+    }, 20)
+    whole[api + "internal_iam"] = 9
+    whole[api + "access_binding/publicreadmodule"] = 9
+    whole[internal + "subscriptionjournal"] = 19
+    whole[api + "cluster"] = 21
+    whole[internal + "authzguard"] = 21
     for k, (i, weight, pkg) in enumerate(owners):
         if pkg in whole:
-            owners[k] = (20, weight, pkg)
+            dest = whole[pkg]
+            owners[k] = (dest, weight, pkg)
             loads[i] -= weight
-            loads[20] += weight
+            loads[dest] += weight
     rows = [(i, p, "all", "-") for i, _, p in owners if p not in partitioned]
     for pkg, tail in tails.items():
         union = []
@@ -1372,8 +1400,8 @@ if total == 21:
             len({(i, p) for i, p, _, _ in rows}) != len(rows) or
             collections.Counter(p for _, p, mode, _ in rows if mode == "all") !=
             collections.Counter(set(selected) - partitioned) or
-            len(rows) != len(selected) + 14):
-        raise SystemExit("нарушена полнота плана из 21 задания")
+            len(rows) != len(selected) + 16):
+        raise SystemExit("нарушена полнота плана из 22 заданий")
 
 owner_file.write_text("".join(f"{i}\t{weight}\t{package}\n" for i, weight, package in owners))
 execution_file.write_text("".join("\t".join(map(str, row)) + "\n" for row in rows))

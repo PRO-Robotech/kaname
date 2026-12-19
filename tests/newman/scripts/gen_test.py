@@ -960,6 +960,27 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
                 assert receipt in matching[0][1]
 
 
+def test_refused_project_delete_requires_a_committed_child_and_grant():
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-project.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    items = _items(next(c for c in module.CASES if c.id == "IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS"))
+    create = _script(items["create-child-role-keep-grants"], "test")
+    assert "pm.environment.set('keepGrantsRoleId'" not in create
+    receipt = _script(items["assert-op-success #2"], "test")
+    for check in ("j.id === expected && j.id !== retired", "!retired", "j.response === undefined",
+                  "j.error.code === 10", "j.response.id === j.metadata.roleId",
+                  "j.response.projectId === pm.environment.get('keepGrantsProjectId')",
+                  "if (committed) pm.environment.set('keepGrantsRoleId'"):
+        assert check in receipt
+    grant = _script(items["grant-on-host-project"], "prerequest")
+    delete = _script(items["delete-refused-by-nonempty"], "prerequest")
+    for guard in (grant, delete):
+        assert guard.index("pm.environment.unset('opId')") < guard.index("if (!pm.environment.get('keepGrantsRoleId'))")
+        assert "pm.expect.fail('keepGrantsRoleId was not confirmed')" in guard
+    assert "pm.expect.fail('keepGrantsAcbId was not confirmed')" in delete
+    assert "if (matches) pm.environment.set('keepGrantsAcbId'" in _script(items["assert-op-success #3"], "test")
+
+
 def test_visibility_fixtures_retry_only_rolled_back_creates_and_finish_before_parity_bindings():
     fixture = gen.load_cases_module(gen.CASES_DIR / "rbac-visibility-set.py", gen._INJECTED,
                                     before=gen._reset_step_name_counters)
