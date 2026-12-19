@@ -948,3 +948,72 @@ func TestRunIntegrationShardsMeasuredWholePackages(t *testing.T) {
 		})
 	}
 }
+
+// Сравниваем старый и новый планы на одном отборе. У разделённого пакета
+// все именованные тесты встречаются один раз и исключены из единственного
+// дополнения. Оно же автоматически подхватит будущие тесты.
+func TestRunIntegrationShardsHostedBudget(t *testing.T) {
+	script := runIntegrationSource(t)
+	const measured = "FAKE_MEASURED_PACKAGES=1"
+	old := runShardFixture(t, script, "0/19", true, false, measured)
+	require.Zero(t, old.rc, old.output)
+	next := runShardFixture(t, script, "20/21", false, false, measured)
+	require.Zero(t, next.rc, next.output)
+	plan := func(o shardOutcome) []string {
+		return strings.Split(strings.TrimSpace(shardEvidence(t, o, "execution-plan.tsv")), "\n")
+	}
+	var before, after, parts []string
+	for _, line := range plan(old) {
+		f := strings.Split(line, "\t")
+		if f[2] == "all" {
+			before = append(before, f[1])
+		}
+	}
+	run, skip := map[string][]string{}, map[string][]string{}
+	used := map[string]bool{}
+	for _, line := range plan(next) {
+		f := strings.Split(line, "\t")
+		require.Len(t, f, 4)
+		i, pkg, mode, rx := f[0], f[1], f[2], f[3]
+		used[i] = true
+		if mode == "all" {
+			after = append(after, pkg)
+			continue
+		}
+		parts = append(parts, line)
+		require.True(t, strings.HasPrefix(rx, "^(") && strings.HasSuffix(rx, ")$"))
+		names := strings.Split(rx[2:len(rx)-2], "|")
+		switch mode {
+		case "run":
+			run[pkg] = append(run[pkg], names...)
+		case "skip":
+			require.NotContains(t, skip, pkg)
+			skip[pkg] = names
+		default:
+			t.Fatal(line)
+		}
+	}
+	require.ElementsMatch(t, before, after)
+	for i := range 21 {
+		require.True(t, used[strconv.Itoa(i)], "пустое задание %d", i)
+	}
+	for _, pkg := range []string{shardAccessBinding, shardPG, shardMigrations, shardMigratorCLI} {
+		names := run[pkg]
+		require.NotEmpty(t, names, pkg)
+		slices.Sort(names)
+		require.Equal(t, skip[pkg], names, pkg)
+		require.Len(t, slices.Compact(names), len(names), pkg)
+	}
+	slices.Sort(parts)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\n") + "\n"))
+	require.Equal(t, "946b46dad9f453a56411810bd33eec613d0b12212676ac9eb3cc54ad7b79e47c", fmt.Sprintf("%x", sum))
+	require.Len(t, next.calls, 2)
+	require.Contains(t, next.calls[0], "github.com/PRO-Robotech/kaname/tools/authzformbench")
+	require.Contains(t, next.calls[1], shardPG)
+	for _, shard := range []string{"19/21", "20/21"} {
+		for _, defect := range []string{"run-missing", "run-duplicate", "run-one-skipped", "run-wrong-package"} {
+			o := runShardFixture(t, script, shard, false, false, measured, "FAKE_DEFECT="+defect)
+			require.Equal(t, 2, o.rc, "%s %s\n%s", shard, defect, o.output)
+		}
+	}
+}
