@@ -13,6 +13,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // PublicServices отражает дополнительные службы уже собранного публичного
@@ -83,6 +85,14 @@ func NewInternal(ctx context.Context, grpcAddr string, opts []grpc.DialOption, a
 	mux := newMux()
 	if err := registerInternalRESTServices(ctx, mux, grpcAddr, opts); err != nil {
 		return nil, err
+	}
+	// The generator exposes unbound methods by default. Exclude the RPC
+	// that requires the direct module certificate from this REST hop.
+	if err := mux.HandlePath(http.MethodPost, iamv1.InternalIAMService_CheckRegistration_FullMethodName,
+		func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+			http.NotFound(w, r)
+		}); err != nil {
+		return nil, fmt.Errorf("исключить CheckRegistration из внутреннего REST-фронта: %w", err)
 	}
 	return admitted(mux, admit), nil
 }

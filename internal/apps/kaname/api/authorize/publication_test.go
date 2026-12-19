@@ -64,6 +64,7 @@ func TestPublicationUnaryPinsAllDecisionMethods(t *testing.T) {
 		iamv1.RoleService_Get_FullMethodName,
 		iamv1.PermissionCatalogService_ListPermissionCatalog_FullMethodName,
 		iamv1.ResourceMetadataService_Get_FullMethodName,
+		iamv1.InternalIAMService_CheckRegistration_FullMethodName,
 	} {
 		t.Run(method, func(t *testing.T) {
 			request, response := &struct{ value int }{1}, &struct{ value int }{2}
@@ -133,6 +134,7 @@ func TestPublicationUnaryHeadChangeDiscardsDecisionAndKeepsOriginalPin(t *testin
 		iamv1.AuthorizeService_BatchCheck_FullMethodName,
 		iamv1.AuthorizeService_ListSubjects_FullMethodName,
 		iamv1.ResourceMetadataService_Get_FullMethodName,
+		iamv1.InternalIAMService_CheckRegistration_FullMethodName,
 	} {
 		t.Run(method, func(t *testing.T) {
 			store := publicationUnaryStore(t, true)
