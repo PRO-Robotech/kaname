@@ -1204,6 +1204,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if err != nil {
 		return startupFailureAt(err)
 	}
+	if err := moduleRoster.RequireForwarders(cfg.AuthN.TrustDomain(), cfg.AuthN.TrustedForwarders().SANs(), ownFrontSAN); err != nil {
+		return startupFailureAt(err)
+	}
 	if err := requireOwnFrontHopIdentity(productionMode,
 		cfg.APIServer.InternalRESTListenAddress(),
 		cfg.APIServer.RESTListenAddress(),

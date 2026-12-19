@@ -4,7 +4,7 @@
 // fgaproxy_test.go — страж авторизации ReBAC прокси FGA и отображение SAN сертификата в SA.
 //
 // Модульный уровень: страж прокси FGA разрешает проверенный SAN клиентского сертификата mTLS
-// (формат SPIRE spiffe://kacho.cloud/ns/<ns>/sa/kacho-<svc>) в детерминированный
+// (формат SPIRE spiffe://<trust-domain>/ns/<ns>/sa/<declared-account>) в детерминированный
 // идентификатор ServiceAccount, затем проверяет ReBAC `service_account:<sva>#fga_writer@
 // account:acc_writer_probe` через внедрённый RelationChecker. Без БД и живого TLS:
 //   - личность сертификата внедряется через grpcsrv.WithCertIdentity;
@@ -45,12 +45,17 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 )
 
+// seedSAN задаёт проверяемый в этих пробах профиль начальной поставки.
+func seedSAN(namespace, service string) string {
+	return "spiffe://kacho.cloud/ns/" + namespace + "/sa/" + moduleidentity.AccountPrefix + service
+}
+
 // sva выводит детерминированный идентификатор ServiceAccount для имени службы модуля
-// (`'sva' || substr(md5('kacho-<svc>'), 1, 17)`), совпадающий с начальной миграцией.
+// (`'sva' || substr(md5(AccountPrefix || svc), 1, 17)`), совпадающий с начальной миграцией.
 // Здесь md5 — функция вывода идентификатора, выбранная в согласии с Postgres `md5()`,
 // а не примитив безопасности: хеш ничего не защищает.
 func sva(svc string) string {
-	sum := md5.Sum([]byte("kacho-" + svc))
+	sum := md5.Sum([]byte(moduleidentity.AccountPrefix + svc))
 	return "sva" + hex.EncodeToString(sum[:])[:17]
 }
 
@@ -84,7 +89,7 @@ func TestRelationWriteGateCatalogIdentityDoesNotChangeAccountSubject(t *testing.
 		{"probemod", "probemod"},
 	} {
 		t.Run(tc.service, func(t *testing.T) {
-			san := "spiffe://kacho.cloud/ns/modules/sa/kacho-" + tc.service
+			san := seedSAN("modules", tc.service)
 			roster := rosterOf(t, moduleidentity.ProfileModuleWriter, san)
 			checker := &fakeChecker{allowSubjects: map[string]bool{"service_account:" + sva(tc.service): true}}
 			gate := authzguard.NewRelationWriteGate(checker).WithModuleRoster(roster)
@@ -103,15 +108,15 @@ func TestRelationWriteGateCatalogIdentityDoesNotChangeAccountSubject(t *testing.
 }
 
 func TestRelationWriteGateCatalogIdentityRequiresVerifiedDeclaredPeer(t *testing.T) {
-	san := "spiffe://kacho.cloud/ns/modules/sa/kacho-probemod"
+	san := seedSAN("modules", "probemod")
 	domain := grpcsrv.NewTrustDomain("kacho.cloud")
 	gate := authzguard.NewRelationWriteGate(nil).WithModuleRoster(rosterOf(t, moduleidentity.ProfileModuleWriter, san))
 	for name, ctx := range map[string]context.Context{
 		"missing":       context.Background(),
 		"unverified":    grpcsrv.WithCertIdentityIn(context.Background(), domain, san, false),
-		"undeclared":    grpcsrv.WithCertIdentityIn(context.Background(), domain, "spiffe://kacho.cloud/ns/foreign/sa/kacho-probemod", true),
-		"wildcard":      grpcsrv.WithCertIdentityIn(context.Background(), domain, "spiffe://kacho.cloud/ns/modules/sa/kacho-*", true),
-		"empty-service": grpcsrv.WithCertIdentityIn(context.Background(), domain, "spiffe://kacho.cloud/ns/modules/sa/kacho-", true),
+		"undeclared":    grpcsrv.WithCertIdentityIn(context.Background(), domain, seedSAN("foreign", "probemod"), true),
+		"wildcard":      grpcsrv.WithCertIdentityIn(context.Background(), domain, seedSAN("modules", "*"), true),
+		"empty-service": grpcsrv.WithCertIdentityIn(context.Background(), domain, seedSAN("modules", ""), true),
 	} {
 		t.Run(name, func(t *testing.T) {
 			module, err := gate.AuthorizeCatalogModule(ctx)
@@ -129,7 +134,7 @@ func TestRelationWriteGate_C01_B07_ValidSANResolvedAndAllowed(t *testing.T) {
 	gate := authzguard.NewRelationWriteGate(chk).WithProductionMode(true).WithModuleRoster(writerRoster(t))
 
 	ctx := grpcsrv.WithCertIdentityIn(context.Background(), grpcsrv.NewTrustDomain("kacho.cloud"),
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-vpc", true)
+		seedSAN("system", "vpc"), true)
 
 	dom, err := gate.Authorize(ctx)
 	if err == nil {
@@ -152,7 +157,7 @@ func TestRelationWriteGate_B08_NoFGAWriterRelationDenied(t *testing.T) {
 	gate := authzguard.NewRelationWriteGate(chk).WithProductionMode(true).WithModuleRoster(writerRoster(t))
 
 	ctx := grpcsrv.WithCertIdentityIn(context.Background(), grpcsrv.NewTrustDomain("kacho.cloud"),
-		"spiffe://kacho.cloud/ns/kacho/sa/kacho-geo", true)
+		seedSAN("kacho", "geo"), true)
 
 	err := gate.AuthorizeAccount(ctx, "acc_writer_probe")
 	require.Equal(t, codes.PermissionDenied, status.Code(err), "no fga_writer relation → PermissionDenied")
@@ -163,10 +168,10 @@ func TestRelationWriteGate_C03_MalformedOrForeignSANDenied(t *testing.T) {
 	gate := authzguard.NewRelationWriteGate(chk).WithProductionMode(true).WithModuleRoster(writerRoster(t))
 
 	for _, san := range []string{
-		"spiffe://other-trust-domain/x",      // Чужой домен доверия — никогда не извлекается.
-		"spiffe://kacho.cloud/garbage",       // Неверная форма пути.
-		"spiffe://kacho.cloud/ns//sa/kacho-", // Пустые сегменты.
-		"",                                   // Личности нет.
+		"spiffe://other-trust-domain/x", // Чужой домен доверия — никогда не извлекается.
+		"spiffe://kacho.cloud/garbage",  // Неверная форма пути.
+		seedSAN("", ""),                 // Пустые сегменты.
+		"",                              // Личности нет.
 	} {
 		ctx := grpcsrv.WithCertIdentityIn(context.Background(), grpcsrv.NewTrustDomain("kacho.cloud"), san, true)
 		err := gate.AuthorizeAccount(ctx, "acc_writer_probe")
@@ -180,7 +185,7 @@ func TestRelationWriteGate_C05_UnverifiedPeerDenied(t *testing.T) {
 
 	// Verified=false (пир TLS без проверенного клиентского сертификата) → никогда не доверяем.
 	ctx := grpcsrv.WithCertIdentityIn(context.Background(), grpcsrv.NewTrustDomain("kacho.cloud"),
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-vpc", false)
+		seedSAN("system", "vpc"), false)
 	err := gate.AuthorizeAccount(ctx, "acc_writer_probe")
 	require.Equal(t, codes.PermissionDenied, status.Code(err), "unverified peer → fail-closed")
 }
@@ -192,7 +197,7 @@ func TestRelationWriteGate_C02_UnknownSADenied(t *testing.T) {
 	// Корректный SAN SPIRE, но у найденной SA нет отношения fga_writer
 	// (неизвестный / незарегистрированный модуль) → безопасный отказ PermissionDenied.
 	ctx := grpcsrv.WithCertIdentityIn(context.Background(), grpcsrv.NewTrustDomain("kacho.cloud"),
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-unknown", true)
+		seedSAN("system", "unknown"), true)
 	err := gate.AuthorizeAccount(ctx, "acc_writer_probe")
 	require.Equal(t, codes.PermissionDenied, status.Code(err))
 }
@@ -205,7 +210,7 @@ func TestRelationWriteGate_B09_NoACRConsulted(t *testing.T) {
 
 	// ctx НЕ несёт никакого утверждения acr — одного отношения всё равно должно хватить.
 	ctx := grpcsrv.WithCertIdentityIn(context.Background(), grpcsrv.NewTrustDomain("kacho.cloud"),
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-vpc", true)
+		seedSAN("system", "vpc"), true)
 	err := gate.AuthorizeAccount(ctx, "acc_writer_probe")
 	require.NoError(t, err, "SA exempt from ACR-floor")
 }
@@ -266,7 +271,7 @@ func TestRelationWriteGate_I1_BackendFailureIsUnavailable(t *testing.T) {
 			gate := authzguard.NewRelationWriteGate(chk).WithProductionMode(true).WithModuleRoster(writerRoster(t))
 
 			ctx := grpcsrv.WithCertIdentityIn(context.Background(), grpcsrv.NewTrustDomain("kacho.cloud"),
-				"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-vpc", true)
+				seedSAN("system", "vpc"), true)
 
 			err := gate.AuthorizeAccount(ctx, "acc_writer_probe")
 			require.Equal(t, codes.Unavailable, status.Code(err),
@@ -296,7 +301,7 @@ func TestRelationWriteGate_I1_ExplicitDenyIsPermissionDenied(t *testing.T) {
 	gate := authzguard.NewRelationWriteGate(chk).WithProductionMode(true).WithModuleRoster(writerRoster(t))
 
 	ctx := grpcsrv.WithCertIdentityIn(context.Background(), grpcsrv.NewTrustDomain("kacho.cloud"),
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-vpc", true)
+		seedSAN("system", "vpc"), true)
 
 	err := gate.AuthorizeAccount(ctx, "acc_writer_probe")
 	require.Equal(t, codes.PermissionDenied, status.Code(err),
@@ -321,28 +326,28 @@ func rosterOf(t *testing.T, profile moduleidentity.Profile, sans ...string) modu
 }
 
 // writerRoster — перечень личностей проб посредника (kaname#984): модулем
-// признаётся только объявленная пара. `kacho-geo` и `kacho-unknown` объявлены
+// признаётся только объявленная пара. `geo` и `unknown` объявлены
 // намеренно — их пробы утверждают отказ ОТНОШЕНИЯ, а не признания.
 func writerRoster(t *testing.T) moduleidentity.Roster {
 	t.Helper()
 	return rosterOf(t, moduleidentity.ProfileModuleWriter,
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-vpc",
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-unknown",
-		"spiffe://kacho.cloud/ns/kacho/sa/kacho-geo",
+		seedSAN("system", "vpc"),
+		seedSAN("system", "unknown"),
+		seedSAN("kacho", "geo"),
 	)
 }
 
 // TestRosterIdentityDerivesTheDeterministicServiceAccountID — признанная
 // личность выводит идентификатор служебной учётки тем же производителем, что
-// посев: `'sva' || substr(md5('kacho-<svc>'),1,17)`. Своё пространство имён у
+// посев: `'sva' || substr(md5(AccountPrefix || svc),1,17)`. Своё пространство имён у
 // пира — законный случай: сегмент ns приходит из чарта самого пира.
 func TestRosterIdentityDerivesTheDeterministicServiceAccountID(t *testing.T) {
 	want := map[string]string{
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-vpc":         "vpc",
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-compute":     "compute",
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-nlb":         "nlb",
-		"spiffe://kacho.cloud/ns/kacho-storage/sa/kacho-storage":    "storage",
-		"spiffe://kacho.cloud/ns/kacho-system/sa/kacho-api-gateway": "api-gateway",
+		seedSAN("system", "vpc"):         "vpc",
+		seedSAN("system", "compute"):     "compute",
+		seedSAN("system", "nlb"):         "nlb",
+		seedSAN("storage", "storage"):    "storage",
+		seedSAN("system", "api-gateway"): "api-gateway",
 	}
 	sans := make([]string, 0, len(want))
 	for san := range want {

@@ -51,7 +51,7 @@ func RegisterDefaults(v *viper.Viper) {
 	// the minted identity-JWT and must match the data-plane's advertised Bearer
 	// realm. Override via KANAME_API_SERVER__REGISTRY_TOKEN__{ENDPOINT,ISSUER,SERVICE,TTL}.
 	v.SetDefault("api-server.registry-token.endpoint", "tcp://0.0.0.0:9096")
-	v.SetDefault("api-server.registry-token.issuer", "https://api.kacho.local/iam/token")
+	// The public challenge realm is supplied by the installation.
 	// `api-server.registry-token.service` УМОЛЧАНИЯ НЕ ИМЕЕТ намеренно — имя
 	// службы реестра объявляет посадка ОДИН раз на обе стороны полосы
 	// (`global.kacho.registry.serviceAud`), см. registry_token.go. Незаданное

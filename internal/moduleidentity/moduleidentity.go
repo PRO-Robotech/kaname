@@ -79,9 +79,7 @@ func (p Profile) known() bool {
 	return false
 }
 
-// AccountPrefix — приставка учётки модуля: `<приставка><служба>`. Из учётки,
-// а не из отдельной величины, выводится короткое имя службы — по нему решают
-// домен записи отношений и идентификатор служебной учётки модуля.
+// AccountPrefix is the fixed seed prefix for deterministic service account IDs.
 const AccountPrefix = "kacho-"
 
 // saInfix — сегмент пути идентификатора, за которым стоит учётка.
@@ -134,11 +132,7 @@ func ParseSAN(d grpcsrv.TrustDomain, san string) (namespace, account string, ok 
 // ServiceFromAccount — короткое имя службы, которое несёт учётка модуля. Ложь —
 // учётка приставки модулей не несёт либо имя службы в ней пусто.
 func ServiceFromAccount(account string) (string, bool) {
-	svc, ok := strings.CutPrefix(account, AccountPrefix)
-	if !ok || svc == "" {
-		return "", false
-	}
-	return svc, true
+	return SeedForm.service(account)
 }
 
 // Roster — перечень личностей модулей, объявленный установкой.
@@ -173,11 +167,15 @@ func Parse(entries []string) (Roster, error) {
 // с привязкой по нему не признаётся — признаёт перечень [ParseWithIssuers],
 // собранный из прочитанных центров.
 func ParseDeclared(entries []string, issuerNames []string) (Roster, error) {
+	return SeedForm.ParseDeclared(entries, issuerNames)
+}
+
+func (f ServiceForm) ParseDeclared(entries []string, issuerNames []string) (Roster, error) {
 	declared := make(map[string]bool, len(issuerNames))
 	for _, n := range issuerNames {
 		declared[n] = true
 	}
-	return parseRoster(entries, func(issuer string) bool { return declared[issuer] }, nil)
+	return f.parseRoster(entries, func(issuer string) bool { return declared[issuer] }, nil)
 }
 
 // ParseWithIssuers собирает перечень из записей установки и её прочитанных
@@ -190,6 +188,10 @@ func ParseDeclared(entries []string, issuerNames []string) (Roster, error) {
 // объявила. Центр, названный записью, обязан быть объявлен и нести хотя бы
 // один якорь.
 func ParseWithIssuers(entries []string, issuers IssuerSet) (Roster, error) {
+	return SeedForm.ParseWithIssuers(entries, issuers)
+}
+
+func (f ServiceForm) ParseWithIssuers(entries []string, issuers IssuerSet) (Roster, error) {
 	anchors := make(map[string][][]byte, len(issuers))
 	for name, certs := range issuers {
 		for _, c := range certs {
@@ -198,18 +200,21 @@ func ParseWithIssuers(entries []string, issuers IssuerSet) (Roster, error) {
 			}
 		}
 	}
-	return parseRoster(entries, func(issuer string) bool { return len(anchors[issuer]) > 0 }, anchors)
+	return f.parseRoster(entries, func(issuer string) bool { return len(anchors[issuer]) > 0 }, anchors)
 }
 
 // parseRoster — общий разбор записей: known отвечает, объявлен ли центр.
-func parseRoster(entries []string, known func(issuer string) bool, anchors map[string][][]byte) (Roster, error) {
+func (f ServiceForm) parseRoster(entries []string, known func(issuer string) bool, anchors map[string][][]byte) (Roster, error) {
+	if err := f.Validate(); err != nil {
+		return Roster{}, err
+	}
 	byPair := make(map[string]Identity, len(entries))
 	for _, raw := range entries {
 		entry := strings.TrimSpace(raw)
 		if entry == "" {
 			continue
 		}
-		id, err := parseEntry(entry)
+		id, err := f.parseEntry(entry)
 		if err != nil {
 			return Roster{}, err
 		}
@@ -233,7 +238,7 @@ func parseRoster(entries []string, known func(issuer string) bool, anchors map[s
 }
 
 // parseEntry разбирает одну непустую запись.
-func parseEntry(entry string) (Identity, error) {
+func (f ServiceForm) parseEntry(entry string) (Identity, error) {
 	pair, rest, found := strings.Cut(entry, "=")
 	if !found {
 		return Identity{}, fmt.Errorf("module identity %q carries no profile: write it as %s", entry, EntryShape)
@@ -250,10 +255,9 @@ func parseEntry(entry string) (Identity, error) {
 		return Identity{}, fmt.Errorf("module identity %q: service account %q is not a cluster account name "+
 			"(lower-case latin letters, digits, '-' and '.', starting and ending with a letter or a digit)", entry, account)
 	}
-	svc, ok := ServiceFromAccount(account)
+	svc, ok := f.service(account)
 	if !ok {
-		return Identity{}, fmt.Errorf("module identity %q: service account %q does not carry the module "+
-			"prefix %q followed by the service name, so no service name can be read from it", entry, account, AccountPrefix)
+		return Identity{}, fmt.Errorf("module identity %q: service account %q does not match authn.service-name-form %q", entry, account, f)
 	}
 	profile, issuer, bound := strings.Cut(rest, "@")
 	p := Profile(profile)
@@ -305,6 +309,21 @@ func (r Roster) pair(d grpcsrv.TrustDomain, san string) (Identity, bool) {
 	}
 	id, ok := r.byPair[pairKey(ns, account)]
 	return id, ok
+}
+
+// RequireForwarders checks the configured SANs before the listeners start.
+// The local REST hop has its own verified leaf and method policy. A roster
+// entry never replaces runtime chain verification.
+func (r Roster) RequireForwarders(d grpcsrv.TrustDomain, sans []string, ownHop string) error {
+	for _, san := range sans {
+		if san != "" && san == ownHop {
+			continue
+		}
+		if _, ok := r.pair(d, san); !ok {
+			return fmt.Errorf("authn.trusted-forwarder-sans: %q is not an authn.module-identities entry under authn.service-name-form in the declared trust domain", san)
+		}
+	}
+	return nil
 }
 
 // Lookup — признание идентификатора san, впущенного доменом d, когда цепочки

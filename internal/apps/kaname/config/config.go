@@ -483,6 +483,9 @@ type AuthNConfig struct {
 	// `authn.module-identities` (список).
 	ModuleIdentities []string `mapstructure:"module-identities"`
 
+	// ServiceNameForm determines the account name in a declared namespace.
+	ServiceNameForm string `mapstructure:"service-name-form"`
+
 	// ClientIssuers — ДОВЕРЕННЫЕ УДОСТОВЕРЯЮЩИЕ ЦЕНТРЫ установки поимённо
 	// (kaname#988): записи `<имя>=<путь к PEM с сертификатами центра>`.
 	//
@@ -522,7 +525,14 @@ func (a AuthNConfig) LoadModuleRoster() (moduleidentity.Roster, error) {
 	if err != nil {
 		return moduleidentity.Roster{}, err
 	}
-	return moduleidentity.ParseWithIssuers(a.ModuleIdentities, issuers)
+	return a.serviceForm().ParseWithIssuers(a.ModuleIdentities, issuers)
+}
+
+func (a AuthNConfig) serviceForm() moduleidentity.ServiceForm {
+	if a.ServiceNameForm == "" && !a.Mode.IsProduction() {
+		return moduleidentity.SeedForm
+	}
+	return moduleidentity.ServiceForm(a.ServiceNameForm)
 }
 
 // clientIssuer — запись доверенного центра: имя и путь к его PEM.

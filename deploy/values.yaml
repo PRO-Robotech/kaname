@@ -245,9 +245,7 @@ apiServer:
   #   KANAME_LOGINLANE_SERVER_MTLS_CLIENTCAFILES: /etc/kaname/tls/server/ca.crt
   #   KANAME_LOGINLANE_SERVER_MTLS_CLIENTAUTHMODE: mutual
   # ─── Docker Registry v2 token shim (`/iam/token`, :9096) ────────────────────
-  # `issuer` пусто → built-in умолчание (api.kacho.local), пригодное только для
-  # локального стенда; на развёрнутом окружении оно обязано нести РЕАЛЬНЫЙ
-  # публичный хост реестра.
+  # issuer задаёт публичный адрес realm для Docker. Он обязателен при включённом слушателе.
   #
   # `service` УМОЛЧАНИЯ НЕ ИМЕЕТ (задача kacho#1184): это имя службы РЕЕСТРА, оно у
   # каждого кластера своё, и выбрать его за оператора нельзя. Полоса поднята, а
@@ -503,6 +501,8 @@ authn:
   # том числе, и боевой режим в старт не идёт (страж называет ручку и
   # переменную `KANAME_AUTHN__MODULE_IDENTITIES`). Умолчания нет: перечень —
   # факт установки, объявляет его профиль.
+  # The installation defines the account pattern alongside its exact module identities.
+  serviceNameForm: ""
   moduleIdentities: []
   # Доверенные удостоверяющие центры поимённо (kaname#988): записи
   # `<имя>=<путь к PEM центра>`. Личность модуля привязывается к центру

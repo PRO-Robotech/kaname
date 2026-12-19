@@ -800,6 +800,7 @@ jobs:
       - name: коллекции собственного REST-фронта гоняются (числовой вердикт)
         timeout-minutes: 15
         run: |
+          mail_before="$(python3 .github/scripts/stand-invite.py before)"
           cd tests/newman
           ./scripts/run.sh --remint-bootstrap \
             --service kaname-own-rest-front \
@@ -829,6 +830,7 @@ jobs:
             --internal-front-client-cert ../../.stand/pki/edge.crt \
             --internal-front-client-key ../../.stand/pki/edge.key \
             --ssl-extra-ca-certs ../../.stand/pki/ca.crt
+          python3 ../../.github/scripts/stand-invite.py after "$mail_before"
 
       # Второй run.sh очищает out/. Сохраняем первую фазу до этой очистки;
       # наружу обе фазы попадут только через существующую чистку удостоверений.

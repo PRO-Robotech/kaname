@@ -222,6 +222,14 @@ var RequiredSettings = []RequiredSetting{
 		Refusal: "authn.trust-domain",
 	},
 	{
+		Key:     "authn.service-name-form",
+		Env:     "KANAME_AUTHN__SERVICE_NAME_FORM",
+		Supply:  SupplyEnv,
+		Sample:  "kacho-{service}",
+		Why:     "форма имени учётной записи службы в сертификате. Укажите непустую приставку и один маркер {service}. Например, team-{service} сопоставляет team-api-gateway со службой api-gateway. Пространство имён, учётная запись, профиль и удостоверяющий центр проверяются по authn.module-identities",
+		Refusal: "authn.service-name-form",
+	},
+	{
 		Key:      "authn.module-identities",
 		Env:      "KANAME_AUTHN__MODULE_IDENTITIES",
 		Supply:   SupplyEnv,
@@ -411,6 +419,14 @@ var RequiredSettings = []RequiredSetting{
 			"мы чеканим его в адресата токена, реестр объявляет его докер-клиенту. Умолчания нет " +
 			"намеренно — это чужое имя, и совпадение подставленного с настоящим не выбирал бы никто",
 		Refusal: "api-server.registry-token.service is not declared",
+	},
+	{
+		Key:     "api-server.registry-token.issuer",
+		Env:     "KANAME_API_SERVER__REGISTRY_TOKEN__ISSUER",
+		Supply:  SupplyEnv,
+		Sample:  "https://iam.example.invalid/iam/token",
+		Why:     "публичный адрес получения токена, который Docker получает в realm заголовка WWW-Authenticate. Поднятый слушатель требует адрес этой установки. Поле iss токена задаёт authn.token-signing.issuer",
+		Refusal: "api-server.registry-token.issuer is not declared",
 	},
 	{
 		Key:    "authn.token-signing.enabled",

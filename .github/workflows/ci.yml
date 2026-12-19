@@ -216,6 +216,9 @@ jobs:
       - name: стражи правила git — проба с воссозданными дефектами
         run: bash scripts/hooks/branch-rule-inject.sh
 
+      - name: хук отправки — перечень непроверенного выведен из конвейера, обход громок — опыт
+        run: bash scripts/hooks/prepush-coverage-inject.sh --self-test
+
       - name: сборка
         run: go build ./...
 

@@ -17,7 +17,7 @@ import (
 )
 
 func TestResourceCheckerBindingPreservesRosterAndIsolatesAttempts(t *testing.T) {
-	san := "spiffe://kacho.cloud/ns/modules/sa/kacho-vpc"
+	san := seedSAN("modules", "vpc")
 	ctx := grpcsrv.WithCertIdentityIn(context.Background(), grpcsrv.NewTrustDomain("kacho.cloud"), san, true)
 	first := &fakeChecker{err: errors.New("first attempt backend")}
 	original := authzguard.NewRelationWriteGate(first).WithModuleRoster(rosterOf(t, moduleidentity.ProfileModuleWriter, san))

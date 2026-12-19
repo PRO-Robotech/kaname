@@ -44,9 +44,9 @@ func (c *recordingChecker) Check(_ context.Context, subject, relation, object st
 // ── SAN / FQN test fixtures ─────────────────────────────────────────────────
 
 const (
-	apiGatewayFloorSAN = "spiffe://kacho.cloud/ns/kacho/sa/kacho-api-gateway"
-	vpcFloorSAN        = "spiffe://kacho.cloud/ns/kacho/sa/kacho-vpc"
-	someOtherSAN       = "spiffe://kacho.cloud/ns/kacho/sa/kacho-someother"
+	apiGatewayFloorSAN = fixtureAccount + "api-gateway"
+	vpcFloorSAN        = fixtureAccount + "vpc"
+	someOtherSAN       = fixtureAccount + "someother"
 
 	// readFloorMethod — a representative READ-RPC under the floor.
 	readFloorMethod = "/kaname.cloud.iam.v1.InternalIAMService/LookupSubject"

@@ -29,10 +29,10 @@ func TestHopAdmits_RefusesWhomTheHopCannotNarrow(t *testing.T) {
 		st    *tls.ConnectionState
 		admit bool
 	}{
-		"край":                    {st: ca.ConnectionState(t, "spiffe://kacho.cloud/ns/kacho/sa/kacho-api-gateway"), admit: true},
+		"край":                    {st: ca.ConnectionState(t, fixtureAccount+"api-gateway"), admit: true},
 		"модуль-владелец vpc":     {st: ca.ConnectionState(t, moduleroster.DeclaredVPC), admit: true},
-		"плоскость данных":        {st: ca.ConnectionState(t, "spiffe://kacho.cloud/ns/registry/sa/kacho-registry-dp")},
-		"лист вне перечня":        {st: ca.ConnectionState(t, "spiffe://kacho.cloud/ns/intruder/sa/kacho-vpc")},
+		"плоскость данных":        {st: ca.ConnectionState(t, fixtureDataPlane+"registry-dp")},
+		"лист вне перечня":        {st: ca.ConnectionState(t, fixtureForeign+"vpc")},
 		"непроверенный лист":      {st: &tls.ConnectionState{PeerCertificates: ca.ConnectionState(t, moduleroster.DeclaredVPC).PeerCertificates}},
 		"без рукопожатия (стенд)": {st: nil},
 	} {

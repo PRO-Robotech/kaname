@@ -50,7 +50,22 @@ func TestFullStartupProtectedRegisterResourceWithExistingApply(t *testing.T) {
 	}
 }
 
+func TestFullStartupRegistrationUsesDeclaredServiceForm(t *testing.T) {
+	// An installation can rename the certificate account while the service in
+	// the grant, the SQL certificate and both audit outcomes remains vpc.
+	const account = "team-vpc-node"
+	roster, err := moduleidentity.ServiceForm("team-{service}-node").ParseWithIssuers(
+		[]string{"kacho/" + account + "=module-writer"}, nil)
+	require.NoError(t, err)
+	runProtectedRegistrationWithRoster(t, "published", true, roster, account)
+}
+
 func runFullStartupProtectedRegistration(t *testing.T, mode string, existingApply bool) {
+	t.Helper()
+	runProtectedRegistrationWithRoster(t, mode, existingApply, testModuleRoster(), moduleidentity.AccountPrefix+"vpc")
+}
+
+func runProtectedRegistrationWithRoster(t *testing.T, mode string, existingApply bool, roster moduleidentity.Roster, account string) {
 	t.Helper()
 	cfg := fullStartupCompositionConfig(t)
 	cfg.AuthN.TrustDomainName = "kacho.cloud"
@@ -59,7 +74,7 @@ func runFullStartupProtectedRegistration(t *testing.T, mode string, existingAppl
 	ctx, owner, _, logger := bootRolesOnLiveBase(t)
 	scene := registrationscene.Seed(t, ctx, owner)
 	vpc := authzguard.ServiceAccountIDForService("vpc")
-	ownerID := seedStartupRegistrationAuthorities(t, ctx, owner, scene, vpc, true)
+	ownerID := seedStartupRegistrationRoster(t, ctx, owner, scene, roster, map[string]string{"vpc": vpc}, true)
 	privileged := kanamepg.New(owner, nil)
 	declaration, err := privileged.AddAccessLabelValues(ctx, kanamepg.AccessLabelDeclaration{
 		Account: scene.Account, Project: scene.Project, Module: "vpc", Resource: "network", Key: "team", Values: []string{"protected"},
@@ -95,7 +110,7 @@ func runFullStartupProtectedRegistration(t *testing.T, mode string, existingAppl
 	trace := &fullStartupDiagnostic{started: time.Now()}
 	ctx = context.WithValue(ctx, fullStartupDiagnosticScope{}, trace)
 	t.Cleanup(func() { trace.report(t) })
-	ctx, runtime, profile, svcs, ops, _ := wireStartupRegistration(t, ctx, cfg, owner, logger)
+	ctx, runtime, profile, svcs, ops, _ := wireStartupRegistrationForRoster(t, ctx, cfg, owner, logger, roster)
 	require.Equal(t, mode == "published", profile.publication != nil)
 
 	if !existingApply {
@@ -117,7 +132,7 @@ func runFullStartupProtectedRegistration(t *testing.T, mode string, existingAppl
 		require.True(t, exactGrant, "AccessBinding.Create must persist the exact Apply grant before registration")
 	}
 
-	client := startupVPCRegistrationClient(t, cfg, svcs, runtime, profile)
+	client := startupModuleRegistrationClient(t, cfg, svcs, runtime, profile, roster, account)
 	id := ids.NewID("net")
 	version := time.Now().UTC().Truncate(time.Microsecond)
 	req := &iamv1.RegisterResourceRequest{SubjectId: "project:" + scene.Project, Relation: "project", Object: "vpc_network:" + id,
@@ -141,6 +156,12 @@ func runFullStartupProtectedRegistration(t *testing.T, mode string, existingAppl
 			 AND NOT EXISTS(SELECT FROM kaname.audit_outbox WHERE event_type='iam.resource_registration.registered'
 			  AND event_payload#>>'{object,id}'=$1 AND event_payload->>'outcome'='registered')`, rejectedID).Scan(&absent))
 			require.True(t, absent)
+			var refusals int
+			require.NoError(t, owner.QueryRow(ctx, `SELECT count(*) FROM kaname.audit_outbox
+             WHERE event_type='iam.resource_registration.registered' AND event_payload#>>'{object,id}'=$1
+             AND event_payload->>'outcome'='permission_denied' AND event_payload->>'module'='vpc'
+             AND event_payload->>'actor'=$2`, rejectedID, "service_account:"+vpc).Scan(&refusals))
+			require.Equal(t, 1, refusals)
 		})
 	}
 	response, err := client.RegisterResource(ctx, req)
@@ -154,7 +175,7 @@ AND m.access_labels='{"team":"protected"}'::jsonb AND m.parent_project_id=$2 AND
 AND EXISTS(SELECT FROM kaname.resource_registration_scope WHERE object_type='vpc_network' AND object_id=m.object_id AND project_id=$2 AND account_id=$3)
 AND EXISTS(SELECT FROM kaname.relation_fact WHERE object_type='vpc_network' AND object_id=m.object_id AND relation='project' AND subject=$5 AND source_version=$4)
 AND (SELECT count(*) FROM kaname.audit_outbox WHERE event_type='iam.resource_registration.registered' AND tenant_account_id=$3
- AND event_payload#>>'{object,id}'=m.object_id AND event_payload->>'outcome'='registered' AND event_payload->>'actor'=$6)=1
+ AND event_payload#>>'{object,id}'=m.object_id AND event_payload->>'outcome'='registered' AND event_payload->>'actor'=$6 AND event_payload->>'module'='vpc')=1
 FROM kaname.resource_mirror m WHERE m.object_type='vpc.network' AND m.object_id=$1`,
 			id, scene.Project, scene.Account, version, req.SubjectId, "service_account:"+vpc).Scan(&exact))
 		require.True(t, exact)

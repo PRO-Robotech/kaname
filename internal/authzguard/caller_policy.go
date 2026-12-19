@@ -7,7 +7,7 @@
 // via iam.Check). iam's :9091 enforces only WHO MAY CALL each RPC:
 //
 //  1. Основание — каждый внутренний RPC требует ПРОВЕРЕННЫЙ mTLS-сертификат модуля (SPIRE SAN
-//     spiffe://<домен>/ns/<ns>/sa/kacho-<svc>) in production. dev (no verified
+//     spiffe://<домен>/ns/<ns>/sa/<declared-account>) in production. dev (no verified
 //     сертификат) → без действия (небезопасная обратная совместимость, как RelationWriteGate).
 //     Модулем признаётся ТОЛЬКО пара (пространство, учётка), объявленная
 //     установкой (WithModuleRoster, kaname#984), и признанная личность зовёт
@@ -19,7 +19,7 @@
 //     допущен любой проверенный модуль: круга края ниже он не проходит никогда.
 //  2. Gateway-only — the gateway-fronted privileged admin RPCs
 //     (GatewayFrontedInternalRPCs) may ONLY be called by the api-gateway SA. A
-//     direct call from any other module (e.g. a compromised kacho-vpc) → DENY in
+//     direct call from any other module (e.g. a compromised vpc) → DENY in
 //     prod (a data-plane module cannot escalate via :9091).
 //     dev → no-op.
 //  3. SAN-restricted — a small set of RPCs whose caller must appear on an
@@ -35,8 +35,8 @@
 //     credential ("internal = trusted" is a forbidden premise).
 //
 // WHY this replaces the former cert-bound ReBAC interceptor: the api-gateway
-// re-dials :9091 with ITS OWN client cert (SAN .../sa/kacho-api-gateway) and
-// forwards the end-user principal in x-kacho-principal-* metadata. A cert-bound
+// re-dials :9091 with ITS OWN client cert (declared gateway SAN) and
+// forwards the end-user principal in RPC metadata. A cert-bound
 // ReBAC Check on the gateway SA would DENY legitimate admin calls (system_admin@
 // cluster is held by the user, not the gateway SA); ReBAC-ing the forwarded user
 // would couple iam to the gateway's relation map. So iam does NO ReBAC and trusts
@@ -62,7 +62,7 @@ import (
 )
 
 // gatewayServiceName — the module service short-name of the api-gateway SA
-// (SPIRE SAN .../sa/kacho-api-gateway → "api-gateway"). The single legitimate
+// (SPIRE declared gateway SAN → "api-gateway"). The single legitimate
 // caller of the gateway-fronted privileged admin RPCs.
 const gatewayServiceName = "api-gateway"
 
@@ -484,7 +484,7 @@ func (p *CallerPolicy) Unary() grpc.UnaryServerInterceptor {
 		if err := p.allow(ctx, info.FullMethod); err != nil {
 			return nil, err
 		}
-		return handler(ctx, req)
+		return handler(context.WithValue(ctx, actorRosterKey{}, p.modules), req)
 	}
 }
 

@@ -51,9 +51,9 @@ import (
 // Литералы посева: идентификатор выведен ОДНАЖДЫ и записан руками, как в
 // применённой миграции. `sva` + первые 17 знаков md5 полного имени.
 const (
-	seededAlphaID = "sva4eb45766cc857b506" // kacho-alpha
-	seededBetaID  = "svaf5f1f9a8dbc6ccc20" // kacho-beta
-	seededGammaID = "svaf98367462082075e8" // kacho-gamma
+	seededAlphaID = "sva4eb45766cc857b506" // alpha
+	seededBetaID  = "svaf5f1f9a8dbc6ccc20" // beta
+	seededGammaID = "svaf98367462082075e8" // gamma
 	seededOtherID = "sva9316a9e2698fa762e" // other-thing — НЕ модульная
 )
 
@@ -61,8 +61,8 @@ const (
 // чужая, чтобы полоса «прочих служебных» была не пуста.
 func injectedSeed() []seedRow {
 	return []seedRow{
-		{id: seededAlphaID, name: "kacho-alpha"},
-		{id: seededBetaID, name: "kacho-beta"},
+		{id: seededAlphaID, name: svcNamePrefix + "alpha"},
+		{id: seededBetaID, name: svcNamePrefix + "beta"},
 		{id: seededOtherID, name: "other-thing"},
 	}
 }
@@ -191,7 +191,7 @@ func TestLegitimateNewServiceIsSilent(t *testing.T) {
 	before := injectedSeed()
 	_, censusBefore := reconcileInjected(before)
 
-	after := append(before, seedRow{id: seededGammaID, name: "kacho-gamma"})
+	after := append(before, seedRow{id: seededGammaID, name: svcNamePrefix + "gamma"})
 	findings, censusAfter := reconcileInjected(after)
 
 	if len(findings) != 0 {
@@ -215,10 +215,10 @@ func TestLegitimateNewServiceIsSilent(t *testing.T) {
 func TestRecognizerSeesTheSeedForm(t *testing.T) {
 	const oneRow = `INSERT INTO kaname.service_accounts (id, account_id, name, ` +
 		`description, created_at, enabled, labels) VALUES ('` + seededAlphaID +
-		`', 'acc0000000000000000', 'kacho-alpha', 'Module SA', now(), true, '{}');`
+		`', 'acc0000000000000000', '` + svcNamePrefix + `alpha', 'Module SA', now(), true, '{}');`
 
 	if rows := parseSeededServiceAccounts(oneRow); len(rows) != 1 ||
-		rows[0].id != seededAlphaID || rows[0].name != "kacho-alpha" {
+		rows[0].id != seededAlphaID || rows[0].name != svcNamePrefix+"alpha" {
 		t.Fatalf("распознаватель не прочитал форму посева: %#v", rows)
 	}
 	if rows := parseSeededServiceAccounts("-- ни одной строки посева"); len(rows) != 0 {

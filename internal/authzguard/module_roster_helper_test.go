@@ -5,6 +5,15 @@ package authzguard
 
 import (
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/moduleroster"
+)
+
+const (
+	fixtureAccount   = "spiffe://" + moduleroster.DomainName + "/ns/kacho/sa/" + moduleidentity.AccountPrefix
+	fixtureStorage   = "spiffe://" + moduleroster.DomainName + "/ns/storage/sa/" + moduleidentity.AccountPrefix
+	fixtureOperator  = "spiffe://" + moduleroster.DomainName + "/ns/vpc-operator/sa/" + moduleidentity.AccountPrefix
+	fixtureDataPlane = "spiffe://" + moduleroster.DomainName + "/ns/registry/sa/" + moduleidentity.AccountPrefix
+	fixtureForeign   = "spiffe://" + moduleroster.DomainName + "/ns/intruder/sa/" + moduleidentity.AccountPrefix
 )
 
 // testModuleRoster — перечень личностей модулей, которым пробы пакета
@@ -15,16 +24,8 @@ import (
 // предъявляют как чужие (необъявленное пространство, чужой домен, снятый
 // оператор), сюда не входят намеренно.
 func testModuleRoster() moduleidentity.Roster {
-	r, err := moduleidentity.Parse([]string{
-		"kacho/kacho-api-gateway=edge",
-		"kacho/kacho-vpc=module-writer",
-		"kacho/kacho-compute=module-writer",
-		"kacho/kacho-nlb=module-writer",
-		"kacho/kacho-registry=module-writer",
-		"kacho/kacho-storage=module-writer",
-		"kacho-storage/kacho-storage=module-writer",
-		"registry/kacho-registry-dp=data-plane",
-	})
+	entries := append(moduleroster.Entries(), "storage/"+moduleidentity.AccountPrefix+"storage=module-writer")
+	r, err := moduleidentity.Parse(entries)
 	if err != nil {
 		panic("перечень личностей проб не разобрался: " + err.Error())
 	}

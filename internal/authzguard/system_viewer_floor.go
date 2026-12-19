@@ -20,7 +20,7 @@
 // against a compromised module holding a valid cert but not authorized to read
 // IAM) — NOT a per-resource viewer-check. Per-user authz is the api-gateway's
 // job, run BEFORE it forwards to :9091. The floor never ReBACs the forwarded
-// end-user principal (x-kacho-principal-*) — the subject of the Check is the
+// end-user principal (principal) — the subject of the Check is the
 // caller MODULE-SA, not the end user.
 //
 // Default-OFF / production-mode-only: in dev/newman (no mTLS, FGA-on-internal

@@ -36,8 +36,8 @@ func newIssuerWorld(t *testing.T) issuerWorld {
 	t.Helper()
 	w := issuerWorld{edge: moduleroster.NewCA(t, "edge-ca"), internal: moduleroster.NewCA(t, "internal-ca")}
 	r, err := moduleidentity.ParseWithIssuers([]string{
-		"kacho/kacho-api-gateway=edge@edge",
-		"kacho/kacho-vpc=module-writer@internal",
+		"kacho/" + moduleidentity.AccountPrefix + "api-gateway=edge@edge",
+		"kacho/" + moduleidentity.AccountPrefix + "vpc=module-writer@internal",
 	}, moduleidentity.IssuerSet{
 		"edge":     {w.edge.Cert()},
 		"internal": {w.internal.Cert()},

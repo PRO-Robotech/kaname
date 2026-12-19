@@ -8,12 +8,12 @@
 // выражаются плоской строкой права. Они обеспечиваются ЗДЕСЬ через ReBAC:
 //
 //  1. SAN клиентского сертификата mTLS (формат SPIRE
-//     spiffe://<trust-domain>/ns/<ns>/sa/kacho-<svc>, извлечённый SEC-B через
+//     spiffe://<trust-domain>/ns/<ns>/sa/<declared-account>, извлечённый SEC-B через
 //     grpcsrv.CertIdentityFromContext в домене, объявленном
 //     установкой) распознаётся по перечню модулей установки
 //     (moduleidentity.Roster, kaname#984 — лишь ОБЪЯВЛЕННАЯ пара пространства имён и учётки
 //     является модулем) и отображается в детерминированный
-//     идентификатор ServiceAccount (`'sva' || substr(md5('kacho-<svc>'),1,17)`).
+//     идентификатор ServiceAccount (`'sva' || substr(md5(AccountPrefix || svc),1,17)`).
 //  2. Выполняется ReBAC Check `service_account:<sva>#fga_writer@account:<canonical-id>`
 //     ALLOW → RPC продолжается; DENY → PermissionDenied. Право
 //     выдаётся системной выдачей на кластере (kacho#914) — оно видно перечислением
@@ -43,9 +43,7 @@ const (
 	// выписанное на стороне пробы, остаётся зелёным, когда гейт спрашивает другое.
 	RelationWriteRelation = "fga_writer"
 
-	// svcNamePrefix — приставка учётки модуля (`kacho-<svc>`). Объявлена у
-	// разбора личности (`moduleidentity.AccountPrefix`): выводом имени службы из
-	// учётки и формулой идентификатора служебной учётки правит одна величина.
+	// The deterministic seed ID stays independent of the certificate form.
 	svcNamePrefix = moduleidentity.AccountPrefix
 	// saPrefix — приставка идентификатора служебной учётки.
 	//
@@ -139,7 +137,7 @@ func (g *RelationWriteGate) AuthorizeAccount(ctx context.Context, accountID stri
 }
 
 // ServiceAccountIDForService выводит детерминированный идентификатор SA модуля из
-// короткого имени службы (`'sva' || substr(md5('kacho-<svc>'),1,17)`). Единственный
+// короткого имени службы (`'sva' || substr(md5(AccountPrefix || svc),1,17)`). Единственный
 // источник истины для стража и помощника начальной миграции.
 //
 // Формула ОДНА на дерево и живёт в `domain.DerivedIDSuffix`: своя копия здесь
