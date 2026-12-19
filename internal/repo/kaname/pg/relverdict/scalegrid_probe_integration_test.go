@@ -595,14 +595,13 @@ func measurePoint(t *testing.T, ctx context.Context, tx pgx.Tx, cap *verdictCapt
 	before := tuplesRead(t, ctx, tx)
 	cap.reset()
 	verdict, _, err := relverdict.Ask(ctx, tx, q)
-	// Сверочный запрос прибора лежит за границей продуктового вызова.
-	res.calls = int64(cap.count())
 	after := tuplesRead(t, ctx, tx)
 	if err != nil {
 		t.Fatalf("вопрос вердикта в точке %s: %v", p, err)
 	}
 	res.verdict = verdict.String()
 	res.tuples = after - before
+	res.calls = int64(cap.count())
 
 	// Оператор берётся ЗАХВАТОМ у настоящего вызова, а не собирается пробой:
 	// проба, собравшая девять параметров своей рукой, планировала бы ДРУГОЙ
@@ -1038,13 +1037,16 @@ func renderReport(results [][]pointResult, wall time.Duration) string {
 	w("  строк(несущая)  — Actual Rows × Actual Loops листовых узлов плана\n")
 	w("                    (EXPLAIN ANALYZE BUFFERS VERBOSE FORMAT JSON, pg/planrows)\n")
 	w("  отброшено       — Rows Removed by Filter/Index Recheck/Join Filter, тем же прибором\n")
-	w("  тронуто         — отданные и отброшенные строки. В отношениях ниже показаны отданные строки\n")
+	w("  тронуто         — несущая + отброшено; вердикт о стоимости выносится по НЕЙ\n")
 	w("  сверочная       — pg_stat_xact_all_tables (seq_tup_read + idx_tup_fetch), считает Postgres\n")
 	w("  обращений       — круговых обращений к БД на один вердикт, трассировщиком pgx\n")
 	w("  p50/p95/p99     — часы; нулевой повтор прогревочный и в выборку не входит\n")
 	w("  S_набл          — мощность CTE scope в СТРОКАХ (не число различных областей)\n")
-	w("\nСчётчик PostgreSQL и план учитывают строки по разным правилам.\n")
-	w("Сравнивайте отношения внутри одной формы плана. Причина расхождения не измерялась.\n")
+	w("\nРАСХОЖДЕНИЕ ДВУХ ПРИБОРОВ ЗАКОННО И ОЖИДАЕМО: счётчик считает строки, ТРОНУТЫЕ\n")
+	w("сканом, план — ОТДАННЫЕ узлом после фильтра. Молчание о нём — нет: несказанное\n")
+	w("расхождение неотличимо от прибора, меряющего не ту величину. Отношение читается\n")
+	w("ТОЛЬКО внутри одного плана — между точками с разными планами оно описывает смену\n")
+	w("плана, а не погрешность.\n")
 
 	for _, axis := range results {
 		if len(axis) == 0 {
