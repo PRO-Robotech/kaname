@@ -1215,8 +1215,10 @@ elif [ -n "$shard_total" ]; then
     # artifact 14382386840, checkout fd426c480:
     # точная AB-пара завершилась PASS за 804.140 с (округление вверх).
     partition_tail_weight=0
-    if [ "$shard_total" -eq 5 ] && printf '%s\n' "$pkgs" | grep -Fxq "github.com/PRO-Robotech/kaname/internal/migrations" &&
-        printf '%s\n' "$pkgs" | grep -Fxq "$partition_package"; then
+    # grep -q закрывает канал при первом совпадении. При pipefail сигнал
+    # SIGPIPE у printf мог отменить резерв только на части исполнителей.
+    if [ "$shard_total" -eq 5 ] && grep -Fxq "github.com/PRO-Robotech/kaname/internal/migrations" <<< "$pkgs" &&
+        grep -Fxq "$partition_package" <<< "$pkgs"; then
         partition_tail_weight=805
     fi
     plan_err="$work/plan.err"

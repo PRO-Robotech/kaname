@@ -160,6 +160,16 @@ func runShardFixture(t *testing.T, script, shard string, plan, moveOwner bool, e
 		weights += fmt.Sprintf("%d %s\n", weight, p)
 	}
 	for _, option := range extra {
+		if option == "FAKE_LONG_TAIL=1" {
+			// Both matches precede more data than fits in a pipe.
+			var tail strings.Builder
+			for i := 0; i < 1000; i++ {
+				p := fmt.Sprintf("zz.test/%sp%d", strings.Repeat("long-segment/", 12), i)
+				packages = append(packages, p)
+				fmt.Fprintf(&tail, "1 %s\n", p)
+			}
+			weights += tail.String()
+		}
 		if option == "FAKE_TEST_BINARY_INVENTORY=1" {
 			packages = append(packages, "example.test/container-transitive", "example.test/container-lookalike", "example.test/stand-helper")
 		}
@@ -467,6 +477,22 @@ func TestRunIntegrationShardsMigrationsAreExclusiveWithoutLosingTail(t *testing.
 			require.Equal(t, want, seen, "хвост перенесён, а не потерян или повторён")
 		})
 	}
+}
+
+func TestRunIntegrationShardsLongTailKeepsReservation(t *testing.T) {
+	o := runShardFixture(t, runIntegrationSource(t), "1/5", true, false,
+		"FAKE_MIGRATIONS_WEIGHT=1", "FAKE_LONG_TAIL=1")
+	require.Zero(t, o.rc)
+	plan := strings.Split(strings.TrimSpace(shardEvidence(t, o, "execution-plan.tsv")), "\n")
+	require.Len(t, plan, 1013)
+	var recipient []string
+	for _, row := range plan {
+		if strings.HasPrefix(row, "1\t") {
+			recipient = append(recipient, row)
+		}
+	}
+	require.Equal(t, 1, len(recipient), "the AB pair must retain its reserved weight")
+	require.Equal(t, "1\t"+shardAccessBinding+"\trun\t"+shardSlowPattern, recipient[0])
 }
 
 func TestRunIntegrationShardsRejectMigrationsWrongOwnerAndExtraTail(t *testing.T) {
