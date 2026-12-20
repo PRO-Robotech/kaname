@@ -48,7 +48,6 @@ type installationNativeWorld struct {
 	lastPublic         nativePublicReceipt
 	publicReadSequence int
 	writerPlan         *installruntime.RegistrationWriterPlan
-	settleIssuedKeys   bool
 	stockLegacyGroup   json.RawMessage
 	stockCatalog       json.RawMessage
 	consumerAdmission  *rid11ConsumerAdmissionWatch
@@ -97,7 +96,6 @@ func newInstallationNativeWorldAccountCapacity(t *testing.T, keyTTL int64, acces
 
 type nativeWorldOptions struct {
 	accountCapacity     int64
-	settleIssuedKeys    bool
 	settleBaseBindings  bool
 	boundedPostgres     bool
 	operatorOnly        bool
@@ -120,11 +118,6 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	overrides := map[string]string{}
 	if accountCapacity != 0 {
 		overrides["KANAME_OWN_CEILINGS__ACCOUNTS_PER_IDENTITY"] = fmt.Sprint(accountCapacity)
-	}
-	if options.settleIssuedKeys {
-		// RID03 и RID05 успевают получить ключ через штатный API, затем
-		// ждут его очистки до начала сравнения полных снимков.
-		overrides["KANAME_AUTHN__SAKEY_REDACT_GRACE"] = ridKeyResponseGrace.String()
 	}
 	if accessTTL != "" {
 		ttl, err := time.ParseDuration(accessTTL)
@@ -151,7 +144,7 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	require.NoError(t, os.MkdirAll(evidenceRoot, 0700))
 	stand := installruntime.PrepareNativeStandWithOptions(t, ctx, root, evidence, moduleWriter,
 		installruntime.NativeStandOptions{BoundedPostgres: options.boundedPostgres})
-	f := &installationNativeWorld{stand: stand, writerPlan: installruntime.EmptyRegistrationWriterPlan(), settleIssuedKeys: options.settleIssuedKeys}
+	f := &installationNativeWorld{stand: stand, writerPlan: installruntime.EmptyRegistrationWriterPlan()}
 	if earlyLifecycle && !protectedBase {
 		// Регистрируем до любого нативного Start, начальной настройки или выдачи ключа.
 		// Замыкание допускает любой частично инициализированный мир и никогда не вызывает Fatal.
@@ -346,11 +339,7 @@ func newInstallationNativeWorldConfigured(t *testing.T, keyTTL int64, accessTTL 
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT expires_at FROM kaname.service_account_oauth_clients WHERE id=$1 AND sva_id=$2`, f.creator.KeyID, f.creator.ID).Scan(&f.creator.ExpiresAt))
 	f.secrets = append(f.secrets, f.creator.SecretMaterial()...)
-	if f.settleIssuedKeys {
-		// Первый serve выдаёт ключ C и сам удаляет секрет из Operation до
-		// остановки при поставке. Файл для следующего запуска уже сохранён.
-		f.awaitIssuedKeyResponseRedaction(t, f.creator)
-	}
+	f.requirePublicKeyReceipt(t, f.creator)
 	credential, err := os.ReadFile(f.creator.CredentialFile)
 	require.NoError(t, err)
 	f.credentialDigest = sha256.Sum256(credential)

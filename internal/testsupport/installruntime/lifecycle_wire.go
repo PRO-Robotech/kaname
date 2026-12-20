@@ -39,7 +39,7 @@ func (w *Wire) IssueStandingKey(ctx context.Context, o *VerifiedOperator, id, ac
 	if observe == nil {
 		return nil, errors.New("private secret observer required")
 	}
-	op, err := w.createOperation(ctx, o, "/iam/v1/serviceAccounts/"+url.PathEscape(id)+"/keys", map[string]any{issuedKindField: issuedKeypairKind, "ttlSeconds": 7200, "description": "Generic RID lifecycle key"})
+	op, err := w.issueKeypair(ctx, o, "/iam/v1/serviceAccounts/"+url.PathEscape(id)+"/keys", map[string]any{issuedKindField: issuedKeypairKind, "ttlSeconds": 7200, "description": "Generic RID lifecycle key"})
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +50,7 @@ func (w *Wire) IssueStandingKey(ctx context.Context, o *VerifiedOperator, id, ac
 		Algorithm     string `json:"algorithm"`
 	}
 	decodeErr := json.Unmarshal(op.Response, &issued)
+	op.Response = nil
 	observe(issued.PrivateKeyPEM)
 	if decodeErr != nil || issued.ClientID == "" || issued.KeyID == "" || issued.PrivateKeyPEM == "" || issued.Algorithm != "ES256" {
 		return nil, errors.New("ordinary Issue returned incomplete key")

@@ -147,7 +147,7 @@ func rid05NewSameName(t *testing.T, w *ridLifecycleWorld) string {
 }
 func rid05WorldOptions() nativeWorldOptions {
 	// The initial binding pass can still be writing when the operator is ready.
-	return nativeWorldOptions{settleBaseBindings: true, settleIssuedKeys: true}
+	return nativeWorldOptions{settleBaseBindings: true}
 }
 
 func ridNativeCreatorDelete(t *testing.T) {

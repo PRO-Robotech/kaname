@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
+	"github.com/PRO-Robotech/corelib/operations"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -380,6 +381,20 @@ func TestClientSecret_PrintsNothingOfItself(t *testing.T) {
 	}
 }
 
+func TestCreate_UnconfirmedTerminalWriteWithholdsAndRevokesSecret(t *testing.T) {
+	for _, refusal := range []error{operations.ErrAlreadyDone, errors.New("write refused")} {
+		repo, reg := &insertRecordingRepo{}, confidential()
+		op, err := executeCreate(repo, reg, &fakeOps{markDoneErr: refusal}, nil)
+		if op != nil || status.Code(err) != codes.Internal {
+			t.Fatal("неподтверждённая запись разрешила выдачу секрета")
+		}
+		if len(repo.inserted) != 1 || len(repo.deleted) != 1 || repo.deleted[0] != repo.inserted[0].ID ||
+			len(reg.deregistered) != 1 || reg.deregistered[0] != probeClientID {
+			t.Fatal("не отозван клиент, оставшийся без секрета")
+		}
+	}
+}
+
 // TestCreate_JournalCarriesNoSecret — условие поверхности п.3 (IC-SECRET-13(а))
 // на слое use-case: ни успешное заведение, ни компенсация сорвавшейся вставки,
 // ни срыв терминальной записи не пишут в журнал секрета, пары Basic и
@@ -400,10 +415,10 @@ func TestCreate_JournalCarriesNoSecret(t *testing.T) {
 	if _, err := executeCreate(failing, reg, &fakeOps{}, logger); err == nil {
 		t.Fatal("ПРЕДУСЛОВИЕ: сорвавшаяся вставка обязана дать отказ")
 	}
-	// Терминальная запись сорвалась: строка журнала есть.
-	if _, err := executeCreate(&insertRecordingRepo{}, confidential(),
-		&fakeOps{markDoneErr: errors.New("operations store did not answer")}, logger); err != nil {
-		t.Fatalf("срыв терминальной записи после коммита ресурса не отказывает вызывающему: %v", err)
+	// Сбой терминальной записи даёт безопасную диагностику, без текста драйвера.
+	if op, err := executeCreate(&insertRecordingRepo{}, confidential(),
+		&fakeOps{markDoneErr: errors.New("operations store did not answer: " + probeSecret)}, logger); op != nil || status.Code(err) != codes.Internal {
+		t.Fatal("неподтверждённая запись не должна выдавать секрет")
 	}
 	// Реестр ответил способом секретом с секретом, но без проверочного
 	// значения: тройка не сошлась, отказ INTERNAL, а секрет у вызова на руках.

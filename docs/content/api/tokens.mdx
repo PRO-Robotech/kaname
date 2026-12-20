@@ -102,8 +102,9 @@ docker login registry.kacho.local -u <id удостоверения> -p <стр�
 требует и выдаётся и там.
 
 :::warning Приватный ключ показывается один раз
-`privateKeyPem` возвращается **только** в ответе `Issue` и невосстановим. Сохраните его сразу; при
-утере — выпустите новый ключ и отзовите старый.
+Сохраните `response.privateKeyPem` из успешного ответа `Issue` сразу.
+Повторный `Get` операции уже не содержит закрытый ключ. Если ответ потерян,
+отзовите выданный ключ и выпустите новый.
 :::
 
 ## Переход: что делать настроенному по-старому {#transition}
@@ -180,7 +181,7 @@ docker login registry.kacho.local -u <id удостоверения> -p <стр�
   <thead><tr><th>Вид</th><th>Что заполнено в ответе</th><th>Когда завершается</th></tr></thead>
   <tbody>
     <tr><td><code>SECRET</code></td><td><code>secret</code> (одноразово), <code>keyId</code>, <code>clientId</code>, <code>key</code></td><td><strong>Сразу</strong>: <code>done: true</code> в ответе самого <code>Issue</code></td></tr>
-    <tr><td><code>KEYPAIR</code></td><td><code>privateKeyPem</code> (одноразово), <code>publicKeyPem</code>, <code>algorithm: "ES256"</code>, <code>keyId</code>, <code>clientId</code></td><td>Асинхронно, поллинг <code>Operation</code></td></tr>
+    <tr><td><code>KEYPAIR</code></td><td><code>privateKeyPem</code> (одноразово), <code>publicKeyPem</code>, <code>algorithm: "ES256"</code>, <code>keyId</code>, <code>clientId</code></td><td>Сразу в ответе <code>Issue</code> с <code>done: true</code></td></tr>
     <tr><td><code>FEDERATED</code></td><td>ни секрета, ни ключевого материала — предъявляет внешний издатель</td><td>Асинхронно, поллинг <code>Operation</code></td></tr>
   </tbody>
 </table>
@@ -243,14 +244,17 @@ docker login registry.kacho.local -u <id удостоверения> -p <стр�
   `}
 </CodeBlock>
 
-<CodeBlock language="json" title="Ответ операции">
+<CodeBlock language="json" title="Прямой ответ Issue, основные поля">
   {dedent`
     {
-      "key": { "id": "soc0vwg9nr0bhspkj43s", "svaId": "svavn8sraky9vgh0ygc8" },
-      "clientId": "soc0vwg9nr0bhspkj43s",
-      "privateKeyPem": "-----BEGIN PRIVATE KEY-----\\n… (показывается один раз) …\\n-----END PRIVATE KEY-----",
-      "algorithm": "ES256",
-      "keyId": "soc0vwg9nr0bhspkj43s"
+      "done": true,
+      "response": {
+        "key": { "id": "soc0vwg9nr0bhspkj43s", "svaId": "svavn8sraky9vgh0ygc8" },
+        "clientId": "soc0vwg9nr0bhspkj43s",
+        "privateKeyPem": "-----BEGIN PRIVATE KEY-----\\n… (показывается один раз) …\\n-----END PRIVATE KEY-----",
+        "algorithm": "ES256",
+        "keyId": "soc0vwg9nr0bhspkj43s"
+      }
     }
   `}
 </CodeBlock>
@@ -342,14 +346,16 @@ Step-up (`required_acr_min=2`) стоит на **мутациях**: выпус�
 
 ### Issue — выпустить токен
 
-<ApiOperation method="POST" endpoint="/iam/v1/users/{user_id}/tokens" async>
+<ApiOperation method="POST" endpoint="/iam/v1/users/{user_id}/tokens">
 
 Выпускает персональный токен. Опции: `credentialKind`, `ttlSeconds`, `description`. Смысл нуля
 здесь **другой**, чем у ключа служебной учётки: `KEYPAIR` с `ttlSeconds = 0` выдаётся
 **бессрочным** (умолчания установки у токена человека нет), `SECRET` получает умолчание 30 суток —
-бессрочного секрета не бывает. Держит это проба `TestIssue_KeypairWithZeroTTLIsIssuedWithoutExpiry`. Форма ответа — та же зависимость от вида,
-что у ключа: `SECRET` даёт одноразовый `secret` и завершается **сразу**; `KEYPAIR` — одноразовый
-`privateKeyPem`, `publicKeyPem`, `algorithm: "ES256"`, `keyId`, `clientId`, асинхронно.
+бессрочного секрета не бывает. Держит это проба `TestIssue_KeypairWithZeroTTLIsIssuedWithoutExpiry`. Оба вида завершаются в ответе самого вызова `Issue` (`done: true`).
+Для `SECRET` сразу сохраните `response.secret`. Для `KEYPAIR` сохраните
+`response.privateKeyPem` вместе с `publicKeyPem`, `algorithm`, `keyId` и `clientId`.
+Повторное чтение операции не вернёт ни секрет, ни закрытый ключ.
+
 Федеративного вида у личности нет: в её контракте нет поля, которым он задаётся, и названный
 `CREDENTIAL_KIND_FEDERATED` отвергается синхронно `INVALID_ARGUMENT` с текстом, приведённым в
 начале страницы. Держит это проба `TestIssue_FederatedForAPersonIsRefusedSynchronouslyByFieldName`.

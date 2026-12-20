@@ -776,12 +776,8 @@ OPERATION_WAIT_SECONDS = 60.0
 OPERATION_UNAPPLIED = "conflicting concurrent change, the operation was not applied; submit a new request"
 
 
-class OperationUnapplied(Finding):
-    """The public terminal response confirms that this Operation was rolled back."""
-
-
 def await_operation(http: Http, public: str, token: str, op_id: str,
-                    budget_s: float = OPERATION_WAIT_SECONDS, *, verify_id: bool = False) -> dict:
+                    budget_s: float = OPERATION_WAIT_SECONDS) -> dict:
     """Дождаться завершения операции и ВЕРНУТЬ её ответ.
 
     Идентификатор ресурса в `metadata` предвыделен и приходит даже у операции,
@@ -795,17 +791,11 @@ def await_operation(http: Http, public: str, token: str, op_id: str,
         if code != 200:
             raise Finding(f"операция {op_id} не читается: код {code}, "
                           f"тело {json.dumps(last, ensure_ascii=False)[:200]}")
-        if verify_id and last.get("id") != op_id:
-            raise Finding(f"ответ не подтверждает идентификатор операции {op_id}")
         if last.get("done"):
             error = last.get("error")
             if error:
                 message = (f"операция {op_id} завершилась отказом: "
                            f"{json.dumps(error, ensure_ascii=False)[:300]}")
-                if (verify_id and last["done"] is True and "response" not in last
-                        and isinstance(error, dict) and error.get("code") == 10
-                        and error.get("message") == OPERATION_UNAPPLIED):
-                    raise OperationUnapplied(message)
                 raise Finding(message)
             resp = last.get("response") or {}
             if not resp:
@@ -818,32 +808,50 @@ def await_operation(http: Http, public: str, token: str, op_id: str,
 
 
 def post_operation(http: Http, public: str, token: str, path: str,
-                   body: dict, what: str, *, retry_unapplied: bool = False) -> dict:
-    """Мутация → операция → её ответ. Утверждается И статус, И захват."""
-    deadline = None
+                   body: dict, what: str) -> dict:
+    """Мутация → операция → подтверждённый результат."""
+    code, resp = http.json_ask(public + path, method="POST", token=token, body=body)
+    if code != 200:
+        raise Finding(f"{what}: код {code}, тело {json.dumps(resp, ensure_ascii=False)[:300]}")
+    op_id = resp.get("id")
+    if not op_id:
+        raise Finding(f"{what}: ответ 200 без идентификатора операции")
+    return await_operation(http, public, token, op_id)
+
+
+def issue_keypair(http: Http, public: str, token: str, path: str,
+                  body: dict, what: str, *, retry_unapplied: bool = False) -> dict:
+    """Берём материал только из Issue. Проверяем ту же квитанцию без него."""
+    deadline = time.monotonic() + OPERATION_WAIT_SECONDS
     rejected_id = None
     while True:
-        code, resp = http.json_ask(public + path, method="POST", token=token, body=body)
-        if code != 200:
-            raise Finding(f"{what}: код {code}, тело "
-                          f"{json.dumps(resp, ensure_ascii=False)[:300]}")
-        op_id = resp.get("id") or ""
-        if not op_id:
-            raise Finding(f"{what}: ответ 200 БЕЗ идентификатора операции — "
-                          f"ждать нечего, и молчание здесь оставило бы переменную "
-                          f"пустой: {json.dumps(resp, ensure_ascii=False)[:300]}")
-        if not retry_unapplied:
-            return await_operation(http, public, token, op_id)
-        if op_id == rejected_id:
-            raise Finding(f"{what}: повтор вернул идентификатор отклонённой операции {op_id}")
-        if deadline is None:
-            deadline = time.monotonic() + OPERATION_WAIT_SECONDS
-        try:
-            return await_operation(http, public, token, op_id, deadline - time.monotonic(), verify_id=True)
-        except OperationUnapplied:
-            if rejected_id is not None or time.monotonic() >= deadline:
-                raise
-            rejected_id = op_id
+        code, direct = http.json_ask(public + path, method="POST", token=token, body=body)
+        op_id = direct.get("id") if isinstance(direct, dict) else None
+        if code != 200 or not op_id or op_id == rejected_id or direct.get("done") is not True:
+            raise Finding(f"{what}: нет новой завершённой операции выдачи, код {code}")
+        code, saved = http.json_ask(f"{public}/operations/{op_id}", token=token)
+        if (code != 200 or not isinstance(saved, dict) or saved.get("id") != op_id
+                or saved.get("done") is not True):
+            raise Finding(f"{what}: нет подтверждения той же завершённой операции")
+        if "error" in direct or "error" in saved:
+            # Новый POST разрешён ровно один раз после двух согласованных отказов.
+            def rolled_back(op):
+                error = op.get("error")
+                return ("response" not in op and isinstance(error, dict)
+                        and error.get("code") == 10 and error.get("message") == OPERATION_UNAPPLIED)
+            if (retry_unapplied and rejected_id is None and time.monotonic() < deadline
+                    and rolled_back(direct) and rolled_back(saved)):
+                rejected_id = op_id
+                continue
+            raise Finding(f"{what}: выпуск удостоверения не подтверждён")
+        issued, receipt = direct.get("response"), saved.get("response")
+        if not isinstance(issued, dict) or not isinstance(receipt, dict):
+            raise Finding(f"{what}: нет ответа выдачи или квитанции")
+        client, _, key = key_material(issued, what)
+        if (receipt.get("keyId") != key or receipt.get("clientId") != client
+                or any(receipt.get(k) for k in ("privateKeyPem", "clientSecret", "secret"))):
+            raise Finding(f"{what}: неверные реквизиты или одноразовое поле в квитанции")
+        return issued
 
 
 def active_group_account_member(http: Http, public: str, token: str,
@@ -970,7 +978,7 @@ def make_service_account(http: Http, public: str, token: str, account_id: str,
 def sa_token(http: Http, public: str, token_url: str, token: str, sva_id: str,
              run_id: str, what: str) -> str:
     """Ключ служебной учётки → подписанное утверждение → токен нашей чеканки."""
-    resp = post_operation(
+    resp = issue_keypair(
         http, public, token, f"/iam/v1/serviceAccounts/{sva_id}/keys",
         {"description": f"посев автономного стенда, прогон {run_id}"},
         f"выпуск ключа {what}", retry_unapplied=True)
@@ -1126,7 +1134,7 @@ def revoked_sa_token(http: Http, public: str, token_url: str, token: str,
     причине (негодный обмен, неверный адресат, опечатка в пути), и кейс про
     отозванное удостоверение проверял бы что угодно.
     """
-    resp = post_operation(
+    resp = issue_keypair(
         http, public, token, f"/iam/v1/serviceAccounts/{sva_id}/keys",
         {"description": f"посев автономного стенда, под отзыв, прогон {run_id}"},
         "выпуск ключа под отзыв")
@@ -1898,24 +1906,26 @@ def self_test() -> int:
 
     # Ось 3: успешный статус с ПУСТЫМ захватом — находка, а не проход.
     # Законный близнец рядом: тот же код, но захват на месте — молчит.
+    public_key = {"clientId": "c1", "keyId": "c1"}
+    one_time = {**public_key, "privateKeyPem": "unit-only"}
+
     class _Fake:
-        def __init__(self, resp):
-            self.resp = resp
+        def __init__(self, direct, stored):
+            self.direct, self.stored = direct, stored
 
         def json_ask(self, url, **kw):
-            if "/operations/" in url:
-                return 200, {"done": True, "response": self.resp}
-            return 200, {"id": "iopselftest00000000"}
+            return 200, {"id": "iopfirst", "done": True,
+                         "response": self.stored if "/operations/" in url else self.direct}
 
-    for label, resp, must_fail in (
-            ("операция 200 с ответом БЕЗ ключа — находка", {"clientId": "c1"}, True),
-            ("тот же 200 с полным ответом — молчит",
-             {"clientId": "c1", "privateKeyPem": "pem", "keyId": "c1"}, False)):
-        fake = _Fake(resp)
+    for label, direct, stored, must_fail in (
+            ("нет материала в прямом ответе", public_key, public_key, True),
+            ("материал есть только в истории", public_key, one_time, True),
+            ("материал повторно доступен", one_time, one_time, True),
+            ("другой ключ", one_time, {**public_key, "keyId": "c2"}, True),
+            ("материал есть только в прямом ответе", one_time, public_key, False)):
         try:
-            out = post_operation(fake, "https://x", "t", "/p", {}, "проба")
-            key_material(out, "проба")
-            failed = False
+            out = issue_keypair(_Fake(direct, stored), "https://x", "t", "/p", {}, "проба")
+            failed = out != one_time
         except Finding:
             failed = True
         _c(label, failed == must_fail,
@@ -1932,12 +1942,16 @@ def self_test() -> int:
         def json_ask(self, url, method="GET", **kw):
             self.calls.append(method)
             if method == "POST":
-                return 200, {"id": "iopfirst" if len(self.calls) == 1 else self.second_post}
+                if len(self.calls) == 1:
+                    return 200, not_applied
+                if self.second_error:
+                    return 200, {**not_applied, "id": self.second_post}
+                return 200, {"id": self.second_post, "done": True, "response": one_time}
             if url.endswith("/iopfirst"):
                 return self.first
             if self.second_error:
                 return 200, {**not_applied, "id": "iopsecond"}
-            return 200, {"id": "iopsecond", "done": True, "response": {"keyId": "keysecond"}}
+            return 200, {"id": "iopsecond", "done": True, "response": public_key}
 
     not_applied = {"id": "iopfirst", "done": True,
                    "error": {"code": 10, "message": OPERATION_UNAPPLIED}}
@@ -1960,8 +1974,8 @@ def self_test() -> int:
             ("дважды подтверждённый откат заканчивает выпуск",
              _Issue((200, not_applied), second_error=True), True, ["POST", "GET", "POST", "GET"], False)):
         try:
-            response = post_operation(probe, "https://x", "t", "/p", {}, "проба", retry_unapplied=enabled)
-            got = response == {"keyId": "keysecond"}
+            response = issue_keypair(probe, "https://x", "t", "/p", {}, "проба", retry_unapplied=enabled)
+            got = response == one_time
         except Finding:
             got = False
         _c(label, probe.calls == expected_calls and got == successful,

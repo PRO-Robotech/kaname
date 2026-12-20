@@ -105,7 +105,7 @@
       "note": "URG-E1 сверяет GET и List с includeRevoked у той же выдачи после завершённого Revoke. URG-E2 проверяет отсутствие ключа revocationReason у действующей выдачи. Проверка сериализации в Go работает на подготовленном объекте. Публичный сценарий дополнительно проверяет переход состояния и обе формы чтения через слушатель. Go — internal/restfront/revocation_reason_presence_test.go:46, internal/apps/kaname/api/access_binding/revoke_test.go:93."
     },
     "iam-authz-grant-check-propagation.postman_collection.json": {
-      "sha256": "49ca3743e8c8dc3b319f42e70ebf14f68df3fc5cbf7c5f8b5c7da4abc7f054b9",
+      "sha256": "0b3b515f19ef0c10f544771638068b861f3e7d8bc7a62383e596bbb5e2920769",
       "note": "Проверяются границы Operation.Get/Cancel, опубликованная форма ключа, отказ поля createdByUserId, точная причина отказа ListBySubject и ListByScope и удаление найденной через список выдачи администратором и посторонним. Два пути Check сравнивают состояние до и после принятой операции. Go проверяет решения об удалении и сужении отдельно от передачи результата между публичными методами. Go — internal/apps/kaname/api/access_binding/delete_anti_leak_test.go:27, internal/apps/kaname/api/access_binding/delete_anti_leak_test.go:70, internal/apps/kaname/api/access_binding/list_by_subject_anti_leak_test.go:125."
     },
     "iam-flat-authz-vbc.postman_collection.json": {
@@ -217,7 +217,7 @@
       "note": "Жизненный цикл проверяется от выдачи до повторного отзыва, ответа списка владельца и результата на собственном фронте. Go проверяет выдачу и сохранённые данные. Для предела срока Go сравнивает предел и превышение на секунду. На стенде проверяется публичный ответ при превышении на сутки. Вызов выдачи выбран для #655. Go — internal/apps/kaname/api/user_tokens/usecase_secret_kind_test.go:30, internal/apps/kaname/api/user_tokens/usecase_secret_kind_test.go:229."
     },
     "iam-token-facade-conformance.postman_collection.json": {
-      "sha256": "fbb70605232c34c70b398891bdb22b5a612e3e020d412e721e6c5bddf8f4b9fe",
+      "sha256": "2c5646cc9d8b8bae55d40267edcd335c3551dae578390ddda1f3563421e88eb4",
       "note": "IBT-04/05 проверяют согласованность двух публичных поверхностей и жизненного цикла. IBT-13 читает JSON /me. В IBT-10 остаётся единственная проверка анонимного /me с HTTP 401 и кодом 16. Для отзыва Go проверяет записанное время и точность до секунд. Newman читает опубликованную операцию и сравнивает JSON createdAt и revokedAt. Go — internal/apps/kaname/api/user_tokens/revoke_response_whole_seconds_test.go:22, internal/apps/kaname/api/authorize/whoami_test.go:259, internal/apps/kaname/api/authorize/whoami_test.go:249."
     },
     "kaname-access-keys.postman_collection.json": {

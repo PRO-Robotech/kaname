@@ -110,18 +110,8 @@ VALUES($1,$2,'user',$3,$3)`, domain.NewKac127ID(domain.PrefixClusterAdminGrant),
 					UserId: self, TtlSeconds: 300, CredentialKind: kind,
 				})
 				require.NoError(t, err)
-				var response iamv1.IssueUserTokenResponse
-				if kind == iamv1.CredentialKind_CREDENTIAL_KIND_SECRET {
-					require.True(t, issued.GetDone())
-					require.Nil(t, issued.GetError())
-					require.NoError(t, issued.GetResponse().UnmarshalTo(&response))
-				} else {
-					completed := awaitOperation(t, asSelf, ops, issued.GetId())
-					require.Nil(t, completed.Error)
-					require.NoError(t, completed.Response.UnmarshalTo(&response))
-				}
-				require.Equal(t, kind, response.GetToken().GetCredentialKind())
-				presentation.requirePortableHolder(t, r, &response, self)
+				response := requireUserTokenDirectIssue(t, issued, awaitOperation(t, asSelf, ops, issued.GetId()), kind)
+				presentation.requirePortableHolder(t, r, response, self)
 				expected++
 
 				var credentials, audits, exact int

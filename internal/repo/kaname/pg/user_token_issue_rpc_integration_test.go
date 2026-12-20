@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/ids"
 	"github.com/PRO-Robotech/corelib/operations"
 	usertokens "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user_tokens"
@@ -22,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestUserTokenIssueRPCEnrolledFullWriterCommitsAndRefusesFallback(t *testing.T) {
@@ -130,25 +132,8 @@ func TestUserTokenIssueRPCEnrolledFullWriterCommitsAndRefusesFallback(t *testing
 	for _, kind := range []iamv1.CredentialKind{iamv1.CredentialKind_CREDENTIAL_KIND_SECRET, iamv1.CredentialKind_CREDENTIAL_KIND_KEYPAIR} {
 		op, err := handler.Issue(call, &iamv1.IssueUserTokenRequest{UserId: user, TtlSeconds: 3600, CredentialKind: kind})
 		require.NoError(t, err)
-		require.NotNil(t, op)
-		var response iamv1.IssueUserTokenResponse
-		if kind == iamv1.CredentialKind_CREDENTIAL_KIND_SECRET {
-			require.True(t, op.GetDone())
-			require.Nil(t, op.GetError())
-			require.NoError(t, op.GetResponse().UnmarshalTo(&response))
-			require.NotEmpty(t, response.GetSecret())
-		} else {
-			var completed *operations.Operation
-			require.Eventually(t, func() bool {
-				completed, err = ops.Get(call, op.GetId())
-				return err == nil && completed != nil && completed.Done
-			}, 15*time.Second, 30*time.Millisecond)
-			require.Nil(t, completed.Error)
-			require.NoError(t, completed.Response.UnmarshalTo(&response))
-			require.NotEmpty(t, response.GetPrivateKeyPem())
-		}
-		require.Equal(t, kind, response.GetToken().GetCredentialKind())
-		presentation.requirePortableHolder(t, r, &response, user)
+		response := requireUserTokenDirectIssue(t, op, awaitOperation(t, call, ops, op.GetId()), kind)
+		presentation.requirePortableHolder(t, r, response, user)
 		var exact bool
 		require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT EXISTS(SELECT FROM kaname.user_oauth_clients c
  JOIN kaname.audit_outbox a ON a.event_type='iam.user_token.issued' AND a.event_payload->>'resource_id'=c.id
@@ -192,23 +177,15 @@ func TestUserTokenIssueRPCEnrolledFullWriterCommitsAndRefusesFallback(t *testing
 	}
 	publishedOp, err := publishedHandler.Issue(pinned, request)
 	require.NoError(t, err)
-	require.True(t, publishedOp.GetDone())
-	require.Nil(t, publishedOp.GetError())
-	var publishedResponse iamv1.IssueUserTokenResponse
-	require.NoError(t, publishedOp.GetResponse().UnmarshalTo(&publishedResponse))
-	require.NotEmpty(t, publishedResponse.GetSecret())
-	presentation.requirePortableHolder(t, r, &publishedResponse, user)
+	publishedResponse := requireUserTokenDirectIssue(t, publishedOp, awaitOperation(t, pinned, ops, publishedOp.GetId()), iamv1.CredentialKind_CREDENTIAL_KIND_SECRET)
+	presentation.requirePortableHolder(t, r, publishedResponse, user)
 	credential := publishedResponse.GetToken().GetId()
 	publishedKey, err := publishedHandler.Issue(pinned, &iamv1.IssueUserTokenRequest{
 		UserId: user, TtlSeconds: 3600, CredentialKind: iamv1.CredentialKind_CREDENTIAL_KIND_KEYPAIR,
 	})
 	require.NoError(t, err)
-	completedKey := awaitOperation(t, pinned, ops, publishedKey.GetId())
-	require.Nil(t, completedKey.Error)
-	var keyResponse iamv1.IssueUserTokenResponse
-	require.NoError(t, completedKey.Response.UnmarshalTo(&keyResponse))
-	require.Equal(t, iamv1.CredentialKind_CREDENTIAL_KIND_KEYPAIR, keyResponse.GetToken().GetCredentialKind())
-	presentation.requirePortableHolder(t, r, &keyResponse, user)
+	keyResponse := requireUserTokenDirectIssue(t, publishedKey, awaitOperation(t, pinned, ops, publishedKey.GetId()), iamv1.CredentialKind_CREDENTIAL_KIND_KEYPAIR)
+	presentation.requirePortableHolder(t, r, keyResponse, user)
 	legacy := tokenStorageTx(t, r.ctx, r.runtime)
 	require.NoError(t, kanamepg.NewUserOAuthClientRepo(r.runtime).TouchLastUsed(r.ctx, legacy, domain.UserOAuthClientID(credential), time.Now().UTC()))
 	require.NoError(t, legacy.Commit(r.ctx))
@@ -247,4 +224,25 @@ func TestUserTokenIssueRPCEnrolledFullWriterCommitsAndRefusesFallback(t *testing
 	require.NoError(t, direct())
 	_, err = kanamepg.NewEnrolledUserTokenIssueWriter(pinned, newSeat, active.Revision, active.Digest)
 	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+}
+
+// Compare the direct response with the actual stored Operation, without
+// formatting private fields into a failure message.
+func requireUserTokenDirectIssue(t *testing.T, op *operationpb.Operation, saved *operations.Operation, kind iamv1.CredentialKind) *iamv1.IssueUserTokenResponse {
+	t.Helper()
+	require.True(t, op.GetDone() && op.GetError() == nil && saved.Done && saved.Error == nil)
+	require.Equal(t, op.GetId(), saved.ID)
+	var issued, receipt iamv1.IssueUserTokenResponse
+	require.NoError(t, op.GetResponse().UnmarshalTo(&issued))
+	require.NoError(t, saved.Response.UnmarshalTo(&receipt))
+	require.Equal(t, kind, issued.GetToken().GetCredentialKind())
+	if kind == iamv1.CredentialKind_CREDENTIAL_KIND_SECRET {
+		require.True(t, issued.GetSecret() != "" && issued.GetPrivateKeyPem() == "")
+	} else {
+		require.True(t, issued.GetPrivateKeyPem() != "" && issued.GetSecret() == "")
+	}
+	public := proto.Clone(&issued).(*iamv1.IssueUserTokenResponse)
+	public.Secret, public.PrivateKeyPem = "", ""
+	require.True(t, proto.Equal(public, &receipt), "saved issuance must contain only the public fields")
+	return &issued
 }

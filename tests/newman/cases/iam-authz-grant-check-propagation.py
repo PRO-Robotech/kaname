@@ -510,13 +510,12 @@ CASES.append(Case(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# SAKEY-SECRET-NOT-LEAKED-VIA-OP — Operation.response client_secret must be
-# redacted on second read (after first successful read by the issuer).
+# SAKEY-SECRET-NOT-LEAKED-VIA-OP — private material exists only in Issue.
 # ─────────────────────────────────────────────────────────────────────────────
 
 CASES.append(Case(
     id="AUTHZGCP-SAKEY-SECRET-NOT-LEAKED",
-    title="SAKey.Issue plaintext secret is redacted in Operation.response after first read",
+    title="SAKey.Issue delivers a private key once and both operation reads omit it",
     classes=["AUTHZ", "SECRET"],
     priority="P0",
     steps=[
@@ -539,82 +538,32 @@ CASES.append(Case(
             test_script=[
                 *assert_status(200),
                 *assert_op_envelope_iam(),
+                *assert_keypair_issue(),
                 *save_from_response("j.id", "_sakeyRedact_opId"),
-                # Координата УБОРКИ. Родитель `{{svaAId}}` посеян и живёт дольше
-                # прогона, поэтому выпущенное здесь удостоверение остаётся в нём
-                # навсегда, а вложенный потолок числа удостоверений на принципала
-                # считает именно их. Пока предела не существовало, неубранное
-                # ничего не занимало; теперь второй прогон подряд упирается в
-                # потолок, и красным становится не этот кейс, а тот, что оказался
-                # следующим, — разбор уходит в сторону.
-                #
-                # Берётся `metadata.keyId` — тот же источник, что у соседей
-                # (`iam-token-facade-conformance.py` :: issue-sa-key,
-                # `docker-lane-credential-kind.py`): другого источника id до
-                # завершения операции нет. Он ПРЕДВЫДЕЛЕН и присутствует даже у
-                # операции, которая завершится ошибкой, поэтому `save_from_response`
-                # регистрирует имя провизорным, а снимает регистрацию тот, кто
-                # первым узнаёт исход, — шаг опроса ниже (он же утверждает `done`
-                # и отсутствие `error` ДО того, как id кем-то прочитан).
+                # Убираем выданный ключ после сверки квитанции.
                 *save_from_response("j.metadata.keyId", "_sakeyRedact_keyId"),
             ],
         ), budget=20, interval_ms=500, retry_on=(403,)),
-        # Step 2: poll op until done; capture plaintext secret.
+        # Step 2: the very first Get is already safe.
         Step(
-            name="poll-op-plaintext",
+            name="poll-op-public-receipt",
             method="GET",
             path="/operations/{{_sakeyRedact_opId}}",
             auth="jwtAccountAdminA",
             test_script=[
                 "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay ~500ms (Koren #1) */ }",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "pm.test('op completed', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('op success', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                "if (j.response && j.response.client_secret) {",
-                "  pm.environment.set('_sakeyRedact_plaintext_secret', j.response.client_secret);",
-                "}",
+                "pm.test('op completed', () => pm.expect(j.done).to.eql(true));",
+                "pm.test('op success', () => pm.expect(j.error).to.not.exist);",
+                *assert_keypair_receipt("_sakeyRedact_keyId"),
             ],
         ),
-        # Step 3: second GET — verify the OBSERVABLE one-shot-delivery shape with the
-        # ACTUAL proto3-JSON field names (camelCase: `privateKeyPem` / `clientId` /
-        # `clientSecret`, under `response`). The prior version read snake_case
-        # `client_secret`/`client_id` — fields that DON'T EXIST in the JSON — so
-        # "secret redacted" passed vacuously (undefined ∈ allow-list) while "client_id
-        # present" failed on undefined. The real one-shot secret for a keypair SA key is
-        # `privateKeyPem` (an ES256 PEM); `clientSecret` is "" for this key type.
-        #
-        # Redaction is time-gated: the plaintext is deliberately re-readable for the
-        # `sakey-redact-grace` window (default 120s — the one-shot client's read+save
-        # budget) and only then cleared to "<redacted>". A fast e2e cannot observe the
-        # 120s-delayed redaction, so that timing behavior is unit-covered
-        # (.../sa_keys/usecase_redaction_grace_test.go, short injected grace
-        # — the correct layer for timing). Here we lock the black-box observable: the
-        # credential is delivered (privateKeyPem is a real PEM) and the identifier is
-        # present (clientId) — never over-redacted away.
+        # Step 3: repeated Get has the same safe public identity.
         Step(
             name="re-get-op-redacted",
             method="GET",
             path="/operations/{{_sakeyRedact_opId}}",
             auth="jwtAccountAdminA",
-            test_script=[
-                "const j = pm.response.json();",
-                "pm.test('one-shot secret delivered within grace (privateKeyPem is a real PEM)', () => {",
-                "  const pem = (j.response && j.response.privateKeyPem) || '';",
-                "  pm.expect(pem, JSON.stringify(j)).to.include('BEGIN PRIVATE KEY');",
-                "});",
-                "pm.test('clientId identifier present (not over-redacted)', () => {",
-                "  pm.expect(j.response && j.response.clientId, JSON.stringify(j)).to.be.a('string').and.not.empty;",
-                "});",
-            ],
+            test_script=assert_keypair_receipt("_sakeyRedact_keyId"),
         ),
         # Step 4: anonymous GET → 404 (companion to OP-GET-ANON-DENY).
         Step(

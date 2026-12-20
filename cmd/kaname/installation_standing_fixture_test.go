@@ -137,8 +137,12 @@ func newInstallationStandingWorld(t *testing.T, pace int, accessTTL time.Duratio
 	require.NoError(t, waitInstallationOperation(operator, f.ops, issued.GetId()))
 	saved, err = f.ops.Get(operator, issued.GetId())
 	require.NoError(t, err)
-	var key iamv1.IssueSAKeyResponse
-	require.NoError(t, saved.Response.UnmarshalTo(&key))
+	require.True(t, issued.GetDone() && issued.GetError() == nil)
+	var key, receipt iamv1.IssueSAKeyResponse
+	require.NoError(t, issued.GetResponse().UnmarshalTo(&key))
+	require.NoError(t, saved.Response.UnmarshalTo(&receipt))
+	require.True(t, receipt.GetPrivateKeyPem() == "" && receipt.GetSecret() == "" && receipt.GetClientSecret() == "")
+	require.Equal(t, key.GetKeyId(), receipt.GetKeyId())
 	require.NotEmpty(t, key.ClientId)
 	require.NotEmpty(t, key.KeyId)
 	require.NotEmpty(t, key.PrivateKeyPem)

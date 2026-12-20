@@ -7,7 +7,7 @@
     "iam-access-binding-include-revoked": "cb003b7f35683e3841d5f6632e4a6e4cb3c46dd308f548a1dca745b591919b52",
     "iam-access-binding-redesign": "9005f4802f125c7dc5b47aa178b11185492e74a653e2325d6af426f0c2456a2a",
     "iam-account": "3801cf0d125f364ac68cdac1fcb781b9d9007f81405bf84df0177e192c764a38",
-    "iam-authz-grant-check-propagation": "49ca3743e8c8dc3b319f42e70ebf14f68df3fc5cbf7c5f8b5c7da4abc7f054b9",
+    "iam-authz-grant-check-propagation": "0b3b515f19ef0c10f544771638068b861f3e7d8bc7a62383e596bbb5e2920769",
     "iam-grant-delegation": "285c372123acbcf68a53a6d18220a747fe57808f5c0e88d98e47559231857eb6",
     "iam-group": "a9e7c0fb9a7a7ceff0491e3eb242bb5359d9fc130324b144594b660e87d7c02d",
     "iam-invite-resend": "766773b85f9b31594d17ad9f91791d6bb71babc75648344e8a45d87be22811b4",

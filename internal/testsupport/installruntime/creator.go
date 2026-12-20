@@ -47,6 +47,17 @@ func (w *Wire) createOperation(ctx context.Context, operator *VerifiedOperator, 
 	return w.AwaitOperation(ctx, operator.Bearer(), op)
 }
 
+// Ключ приходит только в непосредственном ответе. Не подменяем его
+// результатом последующего Get даже при ошибочном асинхронном ответе.
+func (w *Wire) issueKeypair(ctx context.Context, operator *VerifiedOperator, path string, body any) (Operation, error) {
+	var op Operation
+	code, err := w.JSON(ctx, http.MethodPost, path, operator.Bearer(), body, &op)
+	if err != nil || code != http.StatusOK || !op.Done || op.ID == "" || op.Error != nil || len(op.Response) == 0 {
+		return Operation{}, errors.New("normal key Issue requires a successful terminal reply")
+	}
+	return op, nil
+}
+
 // The base serve can change issuer policy while its startup projections run.
 // An exhausted Create ends with a durable Aborted status after the rollback.
 // A new Create gets its own server-assigned Operation and service account IDs.
@@ -132,7 +143,7 @@ func (w *Wire) ProvisionStandingCreatorWithKeyTTL(ctx context.Context, operator 
 	if err != nil {
 		return nil, fmt.Errorf("standing creator Cluster.GrantAdmin: %w", err)
 	}
-	issued, err := w.createOperation(ctx, operator, "/iam/v1/serviceAccounts/"+sa.ID+"/keys", map[string]any{
+	issued, err := w.issueKeypair(ctx, operator, "/iam/v1/serviceAccounts/"+sa.ID+"/keys", map[string]any{
 		issuedKindField: issuedKeypairKind, "description": "RID durable standing creator", "ttlSeconds": ttlSeconds})
 	if err != nil {
 		return nil, fmt.Errorf("standing creator SAKey.Issue: %w", err)
@@ -144,6 +155,7 @@ func (w *Wire) ProvisionStandingCreatorWithKeyTTL(ctx context.Context, operator 
 		Algorithm     string `json:"algorithm"`
 	}
 	decodeErr := json.Unmarshal(issued.Response, &key)
+	issued.Response = nil
 	for _, observe := range observers {
 		if observe != nil {
 			observe(key.PrivateKeyPEM)

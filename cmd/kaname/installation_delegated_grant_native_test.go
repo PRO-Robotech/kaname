@@ -14,7 +14,7 @@ func rid03BothModes(t *testing.T, systemClass bool, run func(*testing.T, *ridLif
 }
 
 func ridBothModesWithSettledKeys(t *testing.T, systemClass bool, run func(*testing.T, *ridLifecycleWorld)) {
-	ridLifecycleBothModes(t, systemClass, nativeWorldOptions{settleIssuedKeys: true}, run)
+	ridLifecycleBothModes(t, systemClass, nativeWorldOptions{}, run)
 }
 
 func ridLifecycleBothModes(t *testing.T, systemClass bool, options nativeWorldOptions, run func(*testing.T, *ridLifecycleWorld)) {

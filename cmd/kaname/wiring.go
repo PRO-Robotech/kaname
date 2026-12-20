@@ -1282,16 +1282,7 @@ func buildSAKeysHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg config.
 	// Перечень доверенных издателей федеративного ключа — НАША таблица (kacho#1124):
 	// писатель провязан здесь, читает её проверка утверждения на пути запроса.
 	issueUC.WithTrustedIssuerWriter(kanamepg.NewTrustedIssuerRepo(pool))
-	// Провязать удаление секрета после Issue. После завершения Operation
-	// через MarkDone с открытым client_secret этот адаптер pg очищает
-	// поле client_secret в сериализованном proto response_data (BYTEA) одним
-	// оператором UPDATE строки operations. Идемпотентно.
-	issueUC.WithResponseRedactor(kanamepg.NewOpsResponseRedactor(pool, "kaname"))
 	issueUC.WithAuditEmitter(auditEmitter)
-	// Grace-окно перед затиранием одноразового private_key_pem: поллящий клиент
-	// (docker-login / CI / UI) должен успеть прочитать ключ из op.response до его
-	// вычистки. Без окна затирание выигрывало гонку и клиент получал пустое поле.
-	issueUC.WithRedactGrace(cfg.AuthN.SAKeyRedactGrace)
 	// Ограничение срока машинного удостоверения. Ключ служебной учётки — то,
 	// чем аутентифицируется машина, а машинные субъекты освобождены от
 	// повышения подтверждения (у машины нет второго фактора); исключение действует лишь пока
@@ -1299,8 +1290,6 @@ func buildSAKeysHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg config.
 	// «ttl_seconds пропущен ⇒ бессрочно»; MaxTTL — включительный верхний предел.
 	issueUC.DefaultTTL = cfg.AuthN.SAKeyDefaultTTL
 	issueUC.MaxTTL = cfg.AuthN.SAKeyMaxTTL
-	// Вывести сбои удаления секрета (ошибка, исчерпание попыток, перехваченная паника)
-	// отдельной горутины — единственного места, где ключ может остаться неочищенным.
 	issueUC.WithLogger(logger)
 	revokeUC := sakeysapp.NewRevokeSAKeyUseCase(saClientRepo, kanamepg.NewPoolTxBeginner(pool), opsRepo)
 	revokeUC.WithAuditEmitter(auditEmitter)
@@ -1341,14 +1330,7 @@ func buildUserTokensHandler(pool *pgxpool.Pool, opsRepo operations.Repo, cfg con
 	if ownIssuance {
 		issueUC.WithOwnIssuance()
 	}
-	// Post-Issue секрет-редактор: после MarkDone с plaintext private_key_pem этот
-	// pg-adapter затирает поле в proto-marshalled response_data (BYTEA) одним UPDATE.
-	issueUC.WithResponseRedactor(kanamepg.NewOpsResponseRedactor(pool, "kaname"))
 	issueUC.WithAuditEmitter(auditEmitter)
-	// Grace-окно перед затиранием одноразового private_key_pem: поллящий клиент
-	// (CLI/UI) должен успеть прочитать ключ из op.response до вычистки.
-	issueUC.WithRedactGrace(cfg.AuthN.UserTokenRedactGrace)
-	// Вывод сбоев удаления секрета отдельной горутины.
 	issueUC.WithLogger(logger)
 	revokeUC := usertokensapp.NewRevokeUserTokenUseCase(userClientRepo, kanamepg.NewPoolTxBeginner(pool), opsRepo)
 	revokeUC.WithAuditEmitter(auditEmitter)

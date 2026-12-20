@@ -718,6 +718,41 @@ def save_from_response(jsonpath: str, env_var: str) -> List[str]:
     ]
 
 
+def assert_keypair_issue() -> List[str]:
+    """Only Issue may carry the PEM. Never echo it or put it in the environment."""
+    return [
+        "pm.test('Issue directly returned one complete keypair', () => {",
+        "  const issued = pm.response.json();",
+        "  const body = issued.response || {};",
+        "  pm.expect(issued.done).to.eql(true);",
+        "  pm.expect(!!issued.error).to.eql(false);",
+        "  pm.expect(typeof body.privateKeyPem === 'string' && body.privateKeyPem.startsWith('-----BEGIN PRIVATE KEY-----')).to.eql(true);",
+        "  pm.expect(!!(body.secret || body.clientSecret)).to.eql(false);",
+        "  pm.expect(body.keyId).to.be.a('string').and.not.empty;",
+        "  pm.expect(body.keyId).to.eql(body.clientId);",
+        "  pm.expect(body.keyId).to.eql(issued.metadata.keyId);",
+        "  pm.expect(body.algorithm).to.eql('ES256');",
+        "});",
+    ]
+
+
+def assert_keypair_receipt(key_var: str) -> List[str]:
+    """Confirm the same issuance, including the first successful Get."""
+    return [
+        "pm.test('Get identifies the issued key without one-time material', () => {",
+        "  const receipt = pm.response.json();",
+        "  pm.expect(pm.response.code).to.eql(200);",
+        "  pm.expect(receipt.done).to.eql(true);",
+        "  pm.expect(!!receipt.error).to.eql(false);",
+        "  const body = receipt.response || {};",
+        "  pm.expect(!!(body.privateKeyPem || body.secret || body.clientSecret)).to.eql(false);",
+        "  pm.expect(body.keyId).to.be.a('string').and.not.empty;",
+        f"  pm.expect(body.keyId).to.eql(pm.environment.get({js_str(key_var)}));",
+        "  pm.expect(body.clientId).to.eql(body.keyId);",
+        "});",
+    ]
+
+
 def assert_operation_envelope() -> List[str]:
     """An async mutation returned an Operation envelope with an IAM operation id.
 
@@ -2287,6 +2322,8 @@ _INJECTED = {
     "assert_scoped_authz_deny": assert_scoped_authz_deny,
     "save_from_response": save_from_response,
     "assert_operation_envelope": assert_operation_envelope,
+    "assert_keypair_issue": assert_keypair_issue,
+    "assert_keypair_receipt": assert_keypair_receipt,
     "assert_created_at_seconds": assert_created_at_seconds,
     "require_env_url": require_env_url,
     "address_own_front": address_own_front,

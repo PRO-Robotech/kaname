@@ -260,9 +260,7 @@ func (f *installationNativeWorld) ridKey(t *testing.T, id, account, label string
 	raw, err := os.ReadFile(key.CredentialFile)
 	require.NoError(t, err)
 	f.secrets = append(f.secrets, string(raw))
-	if f.settleIssuedKeys {
-		f.awaitIssuedKeyResponseRedaction(t, key)
-	}
+	f.requirePublicKeyReceipt(t, key)
 	return key
 }
 func (f *installationNativeWorld) ridAdmin(t *testing.T, id string, grant bool) {
