@@ -1,6 +1,9 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Приёмка #1248, `docs/engineering/acceptance/operation-history-is-scoped-to-its-resource.md`.
+-- OH-01, OH-05, OH-08, OH-10, OH-11, OH-13, OH-15.
+
 -- +goose Up
 -- There is intentionally no backfill. Neither operations.resource_id nor
 -- operations.account_id proves what was accepted, who owned it or which

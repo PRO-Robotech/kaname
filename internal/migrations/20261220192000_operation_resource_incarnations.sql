@@ -1,6 +1,9 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Приёмка #1248, `docs/engineering/acceptance/operation-history-is-scoped-to-its-resource.md`.
+-- OH-10, OH-11, OH-15, OH-17.
+
 -- +goose Up
 -- Serialize the initial snapshot with each source's actual insert and delete.
 -- Do not infer the age of an object from its text ID, timestamps or metadata.

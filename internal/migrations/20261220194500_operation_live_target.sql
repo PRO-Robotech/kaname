@@ -1,6 +1,9 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Приёмка #1248, `docs/engineering/acceptance/operation-history-is-scoped-to-its-resource.md`.
+-- OH-03, OH-08, OH-15, OH-17.
+
 -- +goose Up
 -- Resolve one point on primary. A project-scoped role or access binding
 -- requires the actual project and its account. Global users and cluster

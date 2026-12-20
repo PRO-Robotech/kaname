@@ -1,6 +1,9 @@
 -- Copyright (c) PRO-Robotech
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 
+-- Приёмка #1248, `docs/engineering/acceptance/operation-history-is-scoped-to-its-resource.md`.
+-- OH-08, OH-12, OH-18.
+
 -- +goose Up
 -- Existing sessions have no evidence of an operation scope. NULL must not
 -- acquire the meaning "global" either during migration or during a read.
