@@ -957,7 +957,7 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	const measured = "FAKE_MEASURED_PACKAGES=1"
 	old := runShardFixture(t, script, "0/19", true, false, measured)
 	require.Zero(t, old.rc, old.output)
-	next := runShardFixture(t, script, "21/23", false, false, measured)
+	next := runShardFixture(t, script, "21/24", false, false, measured)
 	require.Zero(t, next.rc, next.output)
 	plan := func(o shardOutcome) []string {
 		return strings.Split(strings.TrimSpace(shardEvidence(t, o, "execution-plan.tsv")), "\n")
@@ -996,7 +996,7 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	const service = "github.com/PRO-Robotech/kaname/cmd/kaname"
 	const verdict = shardPG + "/relverdict"
 	require.ElementsMatch(t, before, append(after, verdict, service))
-	for i := range 23 {
+	for i := range 24 {
 		require.True(t, used[strconv.Itoa(i)], "пустое задание %d", i)
 	}
 	require.Len(t, run, 6)
@@ -1010,11 +1010,11 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	slices.Sort(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n") + "\n"))
-	require.Equal(t, "c25b02f6408ddeba7f56e1039104c1d16268cca89b7b0c4e4bc442a24a8aec09", fmt.Sprintf("%x", sum))
+	require.Equal(t, "8329066e26eddd3a2436ffe6afa7be5c542c2e7bdbab15a38766be2c7ef4a389", fmt.Sprintf("%x", sum))
 	require.Len(t, next.calls, 3)
 	require.Contains(t, next.calls[1], verdict)
 	require.Contains(t, next.calls[2], service)
-	for _, shard := range []string{"19/23", "20/23", "21/23", "22/23"} {
+	for _, shard := range []string{"19/24", "20/24", "21/24", "22/24", "23/24"} {
 		for _, defect := range []string{"run-missing", "run-duplicate", "run-one-skipped", "run-wrong-package"} {
 			o := runShardFixture(t, script, shard, false, false, measured, "FAKE_DEFECT="+defect)
 			require.Equal(t, 2, o.rc, "%s %s\n%s", shard, defect, o.output)
