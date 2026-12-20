@@ -1,0 +1,117 @@
+// Copyright (c) PRO-Robotech
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package pg
+
+import (
+	"context"
+	"errors"
+
+	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/jackc/pgx/v5"
+	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/types/known/anypb"
+)
+
+// Separate the wire port from the original repository. In particular,
+// verification of an already committed write in a recovery path still
+// needs its internal, typed payload.
+type operationOwnerReads struct {
+	*OperationRepo
+}
+
+func (r *OperationRepo) PublicReads() operations.Repo { return &operationOwnerReads{r} }
+
+var _ operations.OwnedOperationRepo = (*operationOwnerReads)(nil)
+
+func (r *operationOwnerReads) owner(ctx context.Context, id string, owner operations.Owner) (pgx.NamedArgs, error) {
+	login, ok, err := shared.ResolveOperationLogin(ctx, r.sessions)
+	if err != nil {
+		return nil, unavailableOperationProof()
+	}
+	if !ok || id == "" || owner.IsAnonymous() || owner != operations.OwnerFromPrincipal(login.Principal) {
+		return nil, operations.ErrNotFound
+	}
+	return pgx.NamedArgs{"id": id, "person": login.Principal.ID, "kind": login.Principal.Type,
+		"global": login.Scope.Global, "session": string(login.Session), "account": string(login.Scope.AccountID)}, nil
+}
+
+// Ownership, original admission and scope are all predicates of both
+// statements. An account login never acquires the legacy account-wide OR.
+// No authority to view the live resource is necessary for a receipt.
+const operationOwnerPredicate = `
+ o.id=@id AND a.operation_id=o.id
+ AND a.issued_at=o.created_at AND a.metadata_type=o.metadata_type
+ AND o.principal_type=@kind AND o.principal_id=@person
+ AND a.principal_type=@kind AND a.principal_id=@person
+ AND ((@session='' AND @global) OR EXISTS (
+     SELECT FROM kaname.operation_live_session(@person,@session,NULL) l
+      WHERE (@global AND l.scope_mode='global') OR
+            (NOT @global AND l.scope_mode='account' AND l.account_id=@account
+             AND l.account_id=a.account_id AND l.generation=a.account_generation)))`
+
+const readOwnerReceiptSQL = `SELECT o.done,o.error_code
+ FROM ONLY kaname.operations o JOIN ONLY kaname.operation_admissions a ON a.operation_id=o.id
+ WHERE ` + operationOwnerPredicate
+
+func (r *operationOwnerReads) GetOwned(ctx context.Context, id string, owner operations.Owner) (*operations.Operation, error) {
+	args, err := r.owner(ctx, id, owner)
+	if err != nil {
+		return nil, err
+	}
+	return r.receipt(ctx, id, args)
+}
+
+func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.NamedArgs) (*operations.Operation, error) {
+	op := &operations.Operation{ID: id}
+	var code *int32
+	err := r.pool.QueryRow(ctx, readOwnerReceiptSQL, args).Scan(&op.Done, &code)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, operations.ErrNotFound
+	}
+	if err != nil {
+		return nil, unavailableOperationProof()
+	}
+	if op.Done {
+		if code != nil {
+			op.Error = &rpcstatus.Status{Code: *code}
+		} else {
+			op.Response = &anypb.Any{TypeUrl: "type.googleapis.com/google.protobuf.Empty"}
+		}
+	}
+	return op, nil
+}
+
+// Match the Corelib terminal CAS, including idempotence, with admission
+// and scope in the UPDATE itself. A preliminary Get cannot authorize it.
+const cancelOwnerSQL = `UPDATE ONLY kaname.operations AS o
+ SET done=true,modified_at=statement_timestamp(),error_code=1,error_message='operation cancelled'
+ FROM ONLY kaname.operation_admissions a
+ WHERE NOT o.done AND ` + operationOwnerPredicate
+
+func (r *operationOwnerReads) CancelOwned(ctx context.Context, id string, owner operations.Owner) (*operations.Operation, error) {
+	args, err := r.owner(ctx, id, owner)
+	if err != nil {
+		return nil, err
+	}
+	tag, err := r.pool.Exec(ctx, cancelOwnerSQL, args)
+	if err != nil {
+		return nil, unavailableOperationProof()
+	}
+	if tag.RowsAffected() == 1 {
+		return &operations.Operation{ID: id, Done: true, Error: &rpcstatus.Status{Code: int32(codes.Canceled)}}, nil
+	}
+	existing, err := r.receipt(ctx, id, args)
+	if err != nil {
+		return nil, err
+	}
+	if existing.Done && existing.Error.GetCode() == int32(codes.Canceled) {
+		return existing, nil
+	}
+	if existing.Done {
+		return nil, operations.ErrAlreadyDone
+	}
+	return nil, operations.ErrNotFound
+}

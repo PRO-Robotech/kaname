@@ -285,7 +285,10 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	// РОВНО ОДИН раз: сырой репозиторий, попавший в use-case мимо надстройки,
 	// вернул бы синхронный текст в строку операции, и заметить это можно было бы
 	// только у арендатора.
-	opsRepo := shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname"))
+	opsRepo, err := kanamepg.NewOperationRepo(pool, shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname")))
+	if err != nil {
+		return startupFailureAt(err)
+	}
 
 	// Фоновая уборка терминальных строк таблицы операций.
 	//
@@ -1581,7 +1584,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		internal: internalAdmissions.internal, internalInstance: internalAdmissions.internalInstance}
 	admission.arm(logger, cfg)
 
-	registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo)
+	registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo.PublicReads())
 	registerInternalServices(admission.internalRegistrar(internalSrv), svcs, pool, cfg, logger)
 
 	publicAddr := cfg.APIServer.ListenAddress()
