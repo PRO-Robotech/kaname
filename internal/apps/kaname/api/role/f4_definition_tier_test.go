@@ -40,7 +40,7 @@ func TestRole_IAM_1_10_DtoEmitsDefinitionTier(t *testing.T) {
 		wantID     string
 		wantSystem bool
 	}{
-		{"account-tier custom", domain.Role{ID: "rol-x000000000000000", AccountID: "acc-A000000000000000", Name: "app-deployer", Rules: f4Rules()}, "iam.account", "acc-A000000000000000", false},
+		{"account-tier custom", domain.Role{ID: "rol-x000000000000000", AccountID: "acc00000000000058004", Name: "app-deployer", Rules: f4Rules()}, "iam.account", "acc00000000000058004", false},
 		{"project-tier custom", domain.Role{ID: "rol-y000000000000000", ProjectID: "prj-P000000000000000", Name: "p", Rules: f4Rules()}, "iam.project", "prj-P000000000000000", false},
 		// Stored IsSystem is intentionally left false to prove the projection derives
 		// system-ness from the cluster tier, not the stored flag.
@@ -80,11 +80,11 @@ func TestRole_IAM_1_10_CreateReqMapsDefinitionTier(t *testing.T) {
 	t.Run("account tier", func(t *testing.T) {
 		r, err := roleFromCreateReq(&iamv1.CreateRoleRequest{
 			Name:           "app-deployer",
-			DefinitionTier: &iamv1.DefinitionTier{TierType: "iam.account", TierId: "acc-A000000000000000"},
+			DefinitionTier: &iamv1.DefinitionTier{TierType: "iam.account", TierId: "acc00000000000058004"},
 			Rules:          []*iamv1.Rule{{Module: "compute", Resources: []string{"instance"}, Verbs: []string{"get"}}},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, domain.AccountID("acc-A000000000000000"), r.AccountID)
+		assert.Equal(t, domain.AccountID("acc00000000000058004"), r.AccountID)
 		assert.Equal(t, domain.ProjectID(""), r.ProjectID)
 	})
 	t.Run("project tier", func(t *testing.T) {
@@ -104,7 +104,7 @@ func TestRole_IAM_1_10_CreateReqMapsDefinitionTier(t *testing.T) {
 // unknown tierType all reject.
 func TestRole_IAM_1_11_CreateReqDefinitionTierNegative(t *testing.T) {
 	for _, tc := range []struct{ name, tt, tid string }{
-		{"empty tierType (pre-Phase-0 required)", "", "acc-A000000000000000"},
+		{"empty tierType (pre-Phase-0 required)", "", "acc00000000000058004"},
 		{"cluster tier rejected (seeded, not API)", "iam.cluster", "cluster_root"},
 		{"unknown tierType", "iam.folder", "x"},
 	} {

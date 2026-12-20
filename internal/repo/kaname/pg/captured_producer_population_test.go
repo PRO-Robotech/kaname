@@ -347,7 +347,7 @@ func TestCapturedUnboundNativeBudgetStopsBeforeAdmissionSQL(t *testing.T) {
 	require.NoError(t, c.budget.Charge(0, 4094)) // RR settings и capture page уже потратили два чтения
 	before := tx.rowQueries
 	for i := 0; i < 2; i++ {
-		allowed, err := newLiveAdministrativeChecker(w.authorityWriteTx, c.bundle).Check(context.Background(), "user:"+string(c.actor.ID), "admin", "account:acc_a---------------")
+		allowed, err := newLiveAdministrativeChecker(w.authorityWriteTx, c.bundle).Check(context.Background(), "user:"+string(c.actor.ID), "admin", "account:acc00000000000058022")
 		require.False(t, allowed)
 		require.ErrorIs(t, err, kaname.ErrSourceReadLimit)
 	}

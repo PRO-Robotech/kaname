@@ -14,11 +14,11 @@ import (
 func TestAccessLabelCoordinateBindsExactScopeAndDefinition(t *testing.T) {
 	base := grantcapability.Coordinate{
 		Kind:         domain.GrantCapabilityApplyAccessLabel,
-		Anchor:       domain.ScopeAnchor{Type: "account", ID: "accA"},
+		Anchor:       domain.ScopeAnchor{Type: "account", ID: "dlputi1u"},
 		DefinitionID: "3d9cd5bf-906f-4bbe-8a8b-234ba2efa54a",
 	}
 	otherScope, otherKey := base, base
-	otherScope.Anchor.ID = "accB"
+	otherScope.Anchor.ID = "acc0123456789abcdefg"
 	otherKey.DefinitionID = "4d9cd5bf-906f-4bbe-8a8b-234ba2efa54a"
 	seen := map[grantcapability.Reference]bool{}
 	for _, coord := range []grantcapability.Coordinate{base, otherScope, otherKey} {

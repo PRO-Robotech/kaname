@@ -38,9 +38,9 @@ func TestAuditEmit_CreateEmitsGranted_DeleteEmitsRevoked(t *testing.T) {
 		roleID    = "rol_admin_test_aud--"
 		roleName  = "admin"
 		subjectID = "usr_audit_subject---"
-		resID     = "acc_audit_target----"
+		resID     = "acc00000000000058028"
 		ownerID   = "usr_audit_owner-----"
-		accountID = "acc_audit_account---"
+		accountID = "acc00000000000058027"
 	)
 
 	perms := domain.Permissions{"iam.access_bindings.admin"}

@@ -421,7 +421,7 @@ message CheckResponse {
 
 message ListModuleRegistrationsRequest {
   string project_id = 1;
-  // Zero selects 50. The maximum is 200.
+  // Zero selects the default (50). The maximum is 200.
   int64 page_size = 2;
   string page_token = 3;
   string trace_id = 4;

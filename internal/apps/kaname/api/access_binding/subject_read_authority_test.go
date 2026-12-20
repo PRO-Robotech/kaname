@@ -46,7 +46,7 @@ import (
 	repoab "github.com/PRO-Robotech/kaname/internal/repo/kaname/access_binding"
 )
 
-// Выдачи субъекта usr-MEMBER: одна в его домашнем аккаунте acc-A---------------, вторая — в
+// Выдачи субъекта usr-MEMBER: одна в его домашнем аккаунте acc00000000000058003, вторая — в
 // чужом acc-B. Идентификаторы общие для ОБОИХ глаголов: сравнивать полосы можно
 // только на одном и том же предмете.
 const (
@@ -54,7 +54,7 @@ const (
 	srBindForeign = "acb00000000foreign2"
 )
 
-// srRepo — общая фикстура обеих полос: субъект usr-MEMBER (дом acc-A---------------) с двумя
+// srRepo — общая фикстура обеих полос: субъект usr-MEMBER (дом acc00000000000058003) с двумя
 // выдачами, видимыми ОБОИМ чтениям — сырым биндингом и обогащённой привилегией.
 func srRepo() *abFakeRepo {
 	repo := spRepo()
@@ -107,7 +107,7 @@ func TestSubjectReads_1352_BothVerbsAdmitTheSameCallers(t *testing.T) {
 		cluster   bool
 		admitted  bool
 	}
-	// Модель прав: распорядитель acc-A--------------- выводит `v_get` на выдаче в acc-A--------------- через
+	// Модель прав: распорядитель acc00000000000058003 выводит `v_get` на выдаче в acc00000000000058003 через
 	// `super_admin from account`; на выдаче в acc-B — не выводит ниоткуда.
 	adminQueries := func() *abQueriesStub {
 		q := newABQueriesStub()

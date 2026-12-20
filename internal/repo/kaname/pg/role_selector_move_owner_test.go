@@ -105,7 +105,7 @@ func TestRoleSelectorMovePendingSourceInputUsesFinalCoordinates(t *testing.T) {
 	owner.fence.decisionAt = time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
 	require.NoError(t, source.lifetime.bind(owner))
 	writer := &semanticAuthorityWriteTx{authorityWriteTx: owner, bundle: source.lifetime.bundle}
-	account := domain.ResourceRef{Type: "iam.account", ID: "acc_pending---------"}
+	account := domain.ResourceRef{Type: "iam.account", ID: "acc00000000000058062"}
 	project := domain.ResourceRef{Type: "iam.project", ID: "prj_pending---------"}
 	binding := domain.AccessBinding{
 		ID: "acb_pending---------", RoleID: "rol_pending---------", Status: domain.AccessBindingStatusPending, ResourceType: "account",
@@ -130,7 +130,7 @@ func TestRoleSelectorMovePendingSourceInputUsesFinalCoordinates(t *testing.T) {
 	raw, err := decision.pendingSourceInput(t.Context(), writer)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"acb_pending---------":[
-		{"Resource":{"Type":"iam.account","ID":"acc_pending---------"},"Present":true,"Before":null,"Proposed":null},
+		{"Resource":{"Type":"iam.account","ID":"acc00000000000058062"},"Present":true,"Before":null,"Proposed":null},
 		{"Resource":{"Type":"iam.project","ID":"prj_pending---------"},"Present":true,"Before":null,"Proposed":null}]}`, string(raw))
 	decision.changes.access.Bindings[0].Coordinates[1].Resource = account
 	_, err = decision.pendingSourceInput(t.Context(), writer)

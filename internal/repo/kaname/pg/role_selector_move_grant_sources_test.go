@@ -38,7 +38,7 @@ func TestSelectorMoveGrantBindingSourcesPreserveRecipientsAndCapabilityVersion(t
 	subjects := []domain.Subject{{Type: domain.SubjectTypeUser, ID: "usr-a---------------"}, {Type: domain.SubjectTypeGroup, ID: "grp-b---------------"}}
 	carrier := func(id domain.AccessBindingID, role domain.RoleID, status domain.AccessBindingStatus, expires *time.Time) accessLabelSelectorMoveScope {
 		return accessLabelSelectorMoveScope{Carrier: accessLabelSelectorMoveCarrier{Binding: domain.AccessBinding{
-			ID: id, RoleID: role, ResourceType: "account", ResourceID: "acc-own-------------", Scope: domain.ScopeAccount,
+			ID: id, RoleID: role, ResourceType: "account", ResourceID: "acc00000000000058014", Scope: domain.ScopeAccount,
 			Status: status, ExpiresAt: expires, Target: target, Subjects: subjects,
 		}}}
 	}
@@ -73,7 +73,7 @@ func TestSelectorMoveGrantBindingSourcesPreserveRecipientsAndCapabilityVersion(t
 	for i, recipient := range subjects {
 		pending, collateral := sources[i], sources[i+len(subjects)]
 		require.Equal(t, "acb-pending---------", pending.Before.SourceID)
-		require.Equal(t, domain.ScopeAnchor{Type: "account", ID: "acc-own-------------"}, pending.Before.Scope)
+		require.Equal(t, domain.ScopeAnchor{Type: "account", ID: "acc00000000000058014"}, pending.Before.Scope)
 		require.Equal(t, target, pending.Before.Target)
 		require.Equal(t, before.Rules, pending.Before.Role.Rules)
 		require.Equal(t, domain.Rules{proposed}, pending.After.Role.Rules)

@@ -60,7 +60,7 @@ func TestProposedAccessLabelRequiresExactWitnessBeforeShortcuts(t *testing.T) {
 	otherDefinition := proposed
 	otherDefinition.Role.Rules = domain.Rules{{Module: "iam", Resources: []string{"accessLabel"}, Verbs: []string{"apply"}, ResourceNames: []string{sibling}}}
 	otherScope := proposed
-	otherScope.Scope = domain.ScopeAnchor{Type: "account", ID: "acc_other"}
+	otherScope.Scope = domain.ScopeAnchor{Type: "account", ID: "acc-other"}
 	controls := proposed
 	controls.Role.Rules = domain.Rules{
 		{Module: "iam", Resources: []string{"accessBinding"}, Verbs: []string{"create"}},

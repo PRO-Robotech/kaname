@@ -68,14 +68,14 @@ func TestAB_IAM_1_18_DtoEmitsDottedScope(t *testing.T) {
 		SubjectID:    "usr-1---------------",
 		RoleID:       "rol-editor----------",
 		ResourceType: "account",
-		ResourceID:   "acc-A---------------",
+		ResourceID:   "acc00000000000058003",
 		Scope:        domain.ScopeAccount,
 		Status:       domain.AccessBindingStatusActive,
 	}
 	pb, err := abToPb(b)
 	require.NoError(t, err)
 	assert.Equal(t, "iam.account", pb.GetScopeType())
-	assert.Equal(t, "acc-A---------------", pb.GetScopeId())
+	assert.Equal(t, "acc00000000000058003", pb.GetScopeId())
 }
 
 // IAM-1-18: cluster/project round-trip on the dotted projection.
@@ -87,7 +87,7 @@ func TestAB_IAM_1_18_DtoDottedProjection_AllTiers(t *testing.T) {
 		wantDotted string
 	}{
 		{"cluster", domain.ScopeCluster, domain.ClusterSingletonID, "iam.cluster"},
-		{"account", domain.ScopeAccount, "acc-A---------------", "iam.account"},
+		{"account", domain.ScopeAccount, "acc00000000000058003", "iam.account"},
 		{"project", domain.ScopeProject, "prj-P", "iam.project"},
 	}
 	for _, tt := range tiers {

@@ -212,7 +212,7 @@ func newIntegrityHarness(t *testing.T) *integrityHarness {
 func (h *integrityHarness) addCustomRole(id string, rules ...domain.Rule) string {
 	h.repo.roles[id] = domain.Role{
 		ID:        domain.RoleID(id),
-		AccountID: domain.AccountID("acc-A000000000000000"),
+		AccountID: domain.AccountID("acc00000000000058004"),
 		Name:      domain.RoleName(id),
 		Rules:     domain.Rules(rules),
 	}

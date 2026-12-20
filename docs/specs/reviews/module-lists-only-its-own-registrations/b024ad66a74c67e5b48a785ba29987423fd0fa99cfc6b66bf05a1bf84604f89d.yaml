@@ -1,0 +1,24 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/module-lists-only-its-own-registrations.md
+  sha256: b024ad66a74c67e5b48a785ba29987423fd0fa99cfc6b66bf05a1bf84604f89d
+  base_commit: 5c93fa5b1e0f925bca0b2d1c17be3d7b061cb40e
+  content_commit: b9d476d6b7a12f7784a39fee9d990fda19d3a16b
+  task: PRO-Robotech/kaname#1060
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: arch942_contract
+effective_approval:
+  issued: false
+event:
+  type: issue_comment
+  status: not_performed
+review_scope: Independent technical review of the Kaname module listing contract, authorization on every page, ownership and bounded pagination.
+evidence:
+  technical_review: completed
+  production_approval: pending
+  published: false

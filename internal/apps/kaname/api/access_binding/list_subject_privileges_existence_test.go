@@ -30,7 +30,7 @@ import (
 // answerFor runs one probe and returns the observable pair (code, message).
 func answerFor(t *testing.T, uc *ListSubjectPrivilegesUseCase, subjectType domain.SubjectType, id string) (codes.Code, string) {
 	t.Helper()
-	ctx := userCtxAB(spOtherID) // acc-B; no authority over acc-A---------------, not a cluster-admin
+	ctx := userCtxAB(spOtherID) // acc-B; no authority over acc00000000000058003, not a cluster-admin
 	out, _, err := uc.Execute(ctx, subjectType, domain.SubjectID(id), repoab.PageFilter{})
 	if err == nil {
 		t.Fatalf("probe of %s %s must not succeed for a caller without authority, got %+v", subjectType, id, out)

@@ -60,7 +60,7 @@ func TestChildRegistrationParentSQL_ZeroChildrenExactAndClosed(t *testing.T) {
 			require.Len(t, selectors, 2)
 			binding := resourceeffect.ObjectBinding{
 				BindingID: "acb_parent----------", RoleID: "rol_parent----------", Active: true,
-				Scope:  domain.ScopeAnchor{Type: "account", ID: "account_one---------"},
+				Scope:  domain.ScopeAnchor{Type: "account", ID: "acc00000000000058085"},
 				Policy: domain.TenantPolicy(), Selectors: selectors,
 				Subjects: []domain.Subject{{Type: domain.SubjectTypeUser, ID: "u"}},
 				Target:   domain.AccessTarget{Resources: []domain.ResourceRef{{Type: "probe.boxes", ID: "one"}}},
@@ -68,7 +68,7 @@ func TestChildRegistrationParentSQL_ZeroChildrenExactAndClosed(t *testing.T) {
 			targetJSON, err := relverdict.EncodeTarget(binding.Target)
 			require.NoError(t, err)
 			parent := domain.MirrorObject{ObjectType: "probe.boxes", ObjectID: "one",
-				ParentAccountIDs: []string{"account_one---------"}, Labels: map[string]string{"team": "red"}}
+				ParentAccountIDs: []string{"acc00000000000058085"}, Labels: map[string]string{"team": "red"}}
 			desired, err := resourceeffect.CompileObjectDesired(facts, binding, parent, nil)
 			require.NoError(t, err)
 			require.Len(t, desired, 2)
@@ -95,7 +95,7 @@ func TestChildRegistrationParentSQL_ZeroChildrenExactAndClosed(t *testing.T) {
 			}
 			capture(8, "binding", "acb_parent----------", map[string]any{
 				"id": "acb_parent----------", "role_id": "rol_parent----------", "status": "ACTIVE",
-				"subject_type": "user", "subject_id": "u", "resource_type": "account", "resource_id": "account_one---------",
+				"subject_type": "user", "subject_id": "u", "resource_type": "account", "resource_id": "acc00000000000058085",
 				"scope": int(domain.ScopeAccount), "target": json.RawMessage(targetJSON),
 			})
 			capture(9, "binding", "acb_parent----------") // Используется основной субъект выдачи.
@@ -115,7 +115,7 @@ func TestChildRegistrationParentSQL_ZeroChildrenExactAndClosed(t *testing.T) {
 			for _, id := range []string{"one", "two"} {
 				capture(2, "probe.boxes", id, map[string]any{
 					"object_type": "probe.boxes", "object_id": id,
-					"parent_account_id": "account_one---------", "parent_project_id": "", "labels": parent.Labels,
+					"parent_account_id": "acc00000000000058085", "parent_project_id": "", "labels": parent.Labels,
 				})
 				capture(3, "odd_box", id)
 			}

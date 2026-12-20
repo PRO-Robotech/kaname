@@ -37,7 +37,7 @@ func TestAccessLabelSelectorMoveCountsEffectsAcrossBindings(t *testing.T) {
 	graphs[absentKey] = accessLabelMoveGraph{}
 	for _, key := range []domain.ResourceRef{copyKey, removedKey} {
 		graphs[key] = accessLabelMoveGraph{Present: true, Object: domain.MirrorObject{
-			ObjectType: key.Type, ObjectID: key.ID, ParentAccountIDs: []string{"acc-move------------"},
+			ObjectType: key.Type, ObjectID: key.ID, ParentAccountIDs: []string{"acc00000000000058012"},
 			Labels: map[string]string{"team": "red"}, AccessLabels: map[string]string{"owner": "support"},
 		}}
 	}
@@ -53,7 +53,7 @@ func TestAccessLabelSelectorMoveCountsEffectsAcrossBindings(t *testing.T) {
 		proposed := role
 		proposed.Rules = after
 		binding := domain.AccessBinding{
-			ID: id, RoleID: roleID, ResourceType: "account", ResourceID: "acc-move------------",
+			ID: id, RoleID: roleID, ResourceType: "account", ResourceID: "acc00000000000058012",
 			Scope: domain.ScopeAccount, Status: domain.AccessBindingStatusActive,
 			SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(subject),
 		}
@@ -216,7 +216,7 @@ func TestAccessLabelMoveNewForeignMatchProducesRejectedAudit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := parentCaptureFixture(t)
-			binding := domain.AccessBinding{ID: "acb-neighbor--------", RoleID: role.ID, ResourceType: "account", ResourceID: "acc-home------------",
+			binding := domain.AccessBinding{ID: "acb-neighbor--------", RoleID: role.ID, ResourceType: "account", ResourceID: "acc00000000000058010",
 				Scope: domain.ScopeAccount, Target: tc.target, Status: domain.AccessBindingStatusActive, SubjectType: domain.SubjectTypeUser, SubjectID: "usr-neighbor--------"}
 			scope := bindingScopeFrom(facts, binding, role)
 			coordinates, err := p.captureAccessLabelMoveCarrierOverlay(t.Context(), scope, map[string][]domain.MirrorObject{

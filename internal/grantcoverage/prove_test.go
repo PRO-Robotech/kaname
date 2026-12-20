@@ -95,6 +95,7 @@ func TestProveCoverageCounterexamples(t *testing.T) {
 		{"no_implicit_account_project_cascade", []Effect{withAnchor(get, domain.ScopeAccount, "acc-a")}, []Effect{get}, NotProved, ReasonUncovered},
 		{"bind_exact_role_and_scope", []Effect{bind("osetr")}, []Effect{bind("osetr")}, Proved, ReasonNone},
 		{"bind_treska_is_not_bind_osetr", []Effect{bind("treska")}, []Effect{bind("osetr")}, NotProved, ReasonUncovered},
+		{"same_text_different_anchor_type", []Effect{withAnchor(bind("osetr"), domain.ScopeAccount, "prj-a")}, []Effect{withAnchor(bind("osetr"), domain.ScopeProject, "prj-a")}, NotProved, ReasonUncovered},
 		{"bind_other_account", []Effect{bind("osetr")}, []Effect{withAnchor(bind("osetr"), domain.ScopeAccount, "acc-b")}, NotProved, ReasonUncovered},
 		{"bind_account_does_not_cover_project", []Effect{bind("osetr")}, []Effect{withAnchor(bind("osetr"), domain.ScopeProject, "prj-a")}, NotProved, ReasonUncovered},
 		{"bind_project_does_not_cover_sibling", []Effect{withAnchor(bind("osetr"), domain.ScopeProject, "prj-a")}, []Effect{withAnchor(bind("osetr"), domain.ScopeProject, "prj-b")}, NotProved, ReasonUncovered},
@@ -215,7 +216,7 @@ func TestMalformedSelectorsAndTaggedPayloads(t *testing.T) {
 	}{
 		{"unknown_effect", func(e *Effect) { e.Kind = EffectKind(255) }},
 		{"unknown_scope", func(e *Effect) { e.Anchor.Type = "unknown" }},
-		{"anchor_type_id_mismatch", func(e *Effect) { e.Anchor.Type = "account" }},
+		{"anchor_type_id_mismatch", func(e *Effect) { e.Anchor = Anchor{Type: "account", ID: "prj0123456789abcdefg"} }},
 		{"missing_anchor", func(e *Effect) { e.Anchor.ID = "" }},
 		{"unknown_action", func(e *Effect) { e.Resource.Action.Kind = ActionKind(255) }},
 		{"literal_star_verb", func(e *Effect) { e.Resource.Action.Name = "*" }},

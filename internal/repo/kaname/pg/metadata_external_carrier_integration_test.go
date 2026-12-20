@@ -47,9 +47,9 @@ func TestExternalMetadataCarrierCensusUsesExactCoordinateAndScope(t *testing.T) 
 		-- Правила опыта заведомо корректны; эта минимальная схема не проверяет валидатор правил.
 		CREATE FUNCTION kaname.access_label_rules_valid_v1(jsonb) RETURNS boolean
 			LANGUAGE sql IMMUTABLE AS 'SELECT jsonb_typeof($1) = ''array''';
-		INSERT INTO kaname.accounts VALUES ('acc-root------------','{}','{}'),('acc-neighbor','{}','{}');
+		INSERT INTO kaname.accounts VALUES ('acc00000000000058017','{}','{}'),('acc-neighbor','{}','{}');
 		INSERT INTO kaname.projects(id,account_id) VALUES
-			('prj-root------------','acc-root------------'),('prj-sibling','acc-root------------'),('prj-neighbor','acc-neighbor');
+			('prj-root------------','acc00000000000058017'),('prj-sibling','acc00000000000058017'),('prj-neighbor','acc-neighbor');
 		-- Принадлежность первого зеркала аккаунту известна только через реальный проект.
 		INSERT INTO kaname.resource_mirror(object_type,object_id,parent_project_id,parent_account_id,labels,access_labels) VALUES
 			('registry.registries','metadata/shared','prj-root------------',NULL,'{"team":"before"}','{"team":"before"}'),
@@ -65,16 +65,16 @@ func TestExternalMetadataCarrierCensusUsesExactCoordinateAndScope(t *testing.T) 
 			('rol-nested',ARRAY['registry.images'],'anchor','{}','{}','{}','registry.registries','access_labels','{}','{}','{"team":"after"}'),
 			('rol-peer',ARRAY['registry.repositories'],'access_labels','{}','{}','{"team":"after"}',NULL,NULL,'{}','{}','{}');
 		INSERT INTO kaname.access_bindings VALUES
-			('acb-direct-account','rol-direct','account','acc-root------------','ACTIVE',NULL),
+			('acb-direct-account','rol-direct','account','acc00000000000058017','ACTIVE',NULL),
 			('acb-direct-project','rol-direct','project','prj-root------------','PENDING',NULL),
-			('acb-nested','rol-nested','account','acc-root------------','ACTIVE',NULL),
+			('acb-nested','rol-nested','account','acc00000000000058017','ACTIVE',NULL),
 			('acb-authored','rol-authored','project','prj-root------------','ACTIVE',NULL),
 			('acb-sibling','rol-direct','project','prj-sibling','ACTIVE',NULL),
 			('acb-neighbor-account','rol-direct','account','acc-neighbor','ACTIVE',NULL),
 			('acb-neighbor-project','rol-direct','project','prj-neighbor','ACTIVE',NULL),
 			('acb-peer','rol-peer','project','prj-neighbor','ACTIVE',NULL),
 			('acb-revoked---------','rol-direct','project','prj-root------------','REVOKED',now()),
-			('acb-retired','rol-retired','account','acc-root------------','ACTIVE',NULL),
+			('acb-retired','rol-retired','account','acc00000000000058017','ACTIVE',NULL),
 			('acb-missing-scope','rol-direct','project','prj-absent----------','REVOKED',now());
 	`)
 	require.NoError(t, err)
@@ -203,13 +203,13 @@ func TestExternalMetadataCarrierCensusUsesExactCoordinateAndScope(t *testing.T) 
 				('registry.repositories','registry','registry_repository',true),
 				('registry.unlisted','registry','registry_unlisted',false);
 			INSERT INTO kaname.resource_mirror VALUES
-			('registry.registries','metadata/no-project','prj-absent----------','acc-root------------','{}','{}'),
+			('registry.registries','metadata/no-project','prj-absent----------','acc00000000000058017','{}','{}'),
 			('registry.registries','metadata/conflicting','prj-root------------','acc-neighbor','{}','{}'),
 			('registry.registries','metadata/no-account',NULL,'acc-absent','{}','{}'),
 			('registry.registries','metadata/no-scope',NULL,NULL,'{}','{}'),
-			('registry.registries','metadata/moved-parent','prj-root------------','acc-root------------','{}','{}'),
-			('registry.registries','metadata/moved-scope','prj-root------------','acc-root------------','{}','{}'),
-			('registry.unlisted','metadata/unlisted','prj-root------------','acc-root------------','{}','{}');
+			('registry.registries','metadata/moved-parent','prj-root------------','acc00000000000058017','{}','{}'),
+			('registry.registries','metadata/moved-scope','prj-root------------','acc00000000000058017','{}','{}'),
+			('registry.unlisted','metadata/unlisted','prj-root------------','acc00000000000058017','{}','{}');
 			INSERT INTO kaname.object_project_binding VALUES ('registry_registry','metadata/moved-parent','prj-sibling');
 			INSERT INTO kaname.resource_registration_scope VALUES ('registry_registry','metadata/moved-scope','prj-root------------','acc-neighbor');
 			INSERT INTO kaname.producer_source_receipt VALUES
@@ -261,7 +261,7 @@ func TestExternalMetadataCarrierCensusUsesExactCoordinateAndScope(t *testing.T) 
 		for _, key := range []resourceSourceKey{
 			{kind: resourceSourceMirror, typ: confirmed.typ, id: confirmed.id},
 			{kind: resourceSourceProject, typ: "project", id: "prj-root------------"},
-			{kind: resourceSourceAccount, typ: "account", id: "acc-root------------"},
+			{kind: resourceSourceAccount, typ: "account", id: "acc00000000000058017"},
 			{kind: resourceSourceObjectReceipts, typ: "registry_registry", id: confirmed.id},
 			{kind: resourceSourceObjectRetirement, typ: "registry_registry", id: confirmed.id},
 		} {

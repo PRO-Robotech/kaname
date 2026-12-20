@@ -32,7 +32,7 @@ func rtrMultiSubjectGrant(t *testing.T, roleID string, perms domain.Permissions,
 	t.Helper()
 	const (
 		ownerID   = "usr_rtr_owner-------"
-		accountID = "acc_rtr_account-----"
+		accountID = "acc00000000000058069"
 	)
 	repo := newABFakeRepo(ownerID, accountID, accountID, roleID, "viewer", perms)
 	opsRepo := newFakeOpsRepo()
@@ -87,7 +87,7 @@ func TestRoleTupleReconcile_MultiSubject_UnchangedTierKeepsEverySubject(t *testi
 			before := rtrEmitted(t, repo)
 			for _, s := range tc.subjects {
 				require.Contains(t, before, ab_repo.RelationTuple{
-					User: "user:" + string(s.ID), Relation: "viewer", Object: "account:acc_rtr_account-----",
+					User: "user:" + string(s.ID), Relation: "viewer", Object: "account:acc00000000000058069",
 				}, "контроль: создание выпустило кортеж яруса субъекту %s", s.ID)
 			}
 			repo.drainFGAWritten()
@@ -119,8 +119,8 @@ func TestRoleTupleReconcile_MultiSubject_TierChangeReachesEverySubject(t *testin
 			written, deleted := repo.drainFGAWritten(), repo.drainFGADeleted()
 			emitted := rtrEmitted(t, repo)
 			for _, s := range order {
-				viewer := ab_repo.RelationTuple{User: "user:" + string(s.ID), Relation: "viewer", Object: "account:acc_rtr_account-----"}
-				editor := ab_repo.RelationTuple{User: "user:" + string(s.ID), Relation: "editor", Object: "account:acc_rtr_account-----"}
+				viewer := ab_repo.RelationTuple{User: "user:" + string(s.ID), Relation: "viewer", Object: "account:acc00000000000058069"}
+				editor := ab_repo.RelationTuple{User: "user:" + string(s.ID), Relation: "editor", Object: "account:acc00000000000058069"}
 				assert.Contains(t, deleted, viewer, "прежний ярус снят субъекту %s", s.ID)
 				assert.Contains(t, written, editor, "новый ярус выпущен субъекту %s", s.ID)
 				assert.Contains(t, emitted, editor, "реестр несёт новый ярус субъекта %s", s.ID)

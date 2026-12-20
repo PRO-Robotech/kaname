@@ -51,7 +51,7 @@ func TestAccountCreationProtectedLabelGrowthRequiresHeldGrantEvenToRequester(t *
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := kaname.AccountCreateAuthority{
-				Account: domain.Account{ID: "acc_new", OwnerUserID: domain.UserID(actor.ID),
+				Account: domain.Account{ID: "acc-new", OwnerUserID: domain.UserID(actor.ID),
 					Labels: domain.Labels{"team": "blue"}, AccessLabels: tc.protected},
 				DefaultProjectID: "prj_new", OwnerBindingID: "acb_owner", IDSource: "generated",
 			}

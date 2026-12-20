@@ -96,13 +96,13 @@ func semanticWaitIdentity(t *testing.T, ctx context.Context, pool *pgxpool.Pool,
 func TestSemanticAuthorityWriterRejectsInvalidBundleBeforeTransaction(t *testing.T) {
 	repo := kanamepg.New(nil, nil)
 	for _, b := range []*granteffect.Bundle{nil, {}} {
-		w, err := repo.PlannedSemanticAuthorityWriter(context.Background(), authorityAccounts("acc-one-------------"), b, kaname.SemanticReadIntent{})
+		w, err := repo.PlannedSemanticAuthorityWriter(context.Background(), authorityAccounts("acc00000000000058013"), b, kaname.SemanticReadIntent{})
 		require.ErrorIs(t, err, granteffect.ErrInvalidBundle)
 		require.Nil(t, w)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one-------------"), nil, kaname.SemanticReadIntent{})
+	w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc00000000000058013"), nil, kaname.SemanticReadIntent{})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, w)
 }
@@ -115,7 +115,7 @@ func TestSemanticAuthorityWriterDefaultsAndAllIdentityAxesDeny(t *testing.T) {
 	b := semanticBundleDB(t, ctx, pool)
 	deny := func(t *testing.T) {
 		t.Helper()
-		w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one-------------"), b, kaname.SemanticReadIntent{})
+		w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc00000000000058013"), b, kaname.SemanticReadIntent{})
 		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
 		require.Nil(t, w)
 		authorityWaitReleased(t, pool)
@@ -146,7 +146,7 @@ func TestSemanticAuthorityWriterDefaultsAndAllIdentityAxesDeny(t *testing.T) {
 		_, err := pool.Exec(ctx, sql)
 		require.Error(t, err, "schema должна отвергнуть неполную active identity")
 	}
-	w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one-------------"), b, kaname.SemanticReadIntent{})
+	w, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc00000000000058013"), b, kaname.SemanticReadIntent{})
 	require.NoError(t, err)
 	require.Same(t, b, w.SemanticBundle())
 	require.NotNil(t, w.SemanticRelationChecker())
@@ -162,7 +162,7 @@ func TestSemanticAuthorityWriterReadsIdentityAfterFenceWait(t *testing.T) {
 	b := semanticBundleDB(t, ctx, pool)
 	semanticFixtureIdentity(t, ctx, pool, b)
 	holder := authorityOpen(t, ctx, repo, kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceGlobal})
-	pending := semanticStart(t, ctx, repo, authorityAccounts("acc-one-------------"), b)
+	pending := semanticStart(t, ctx, repo, authorityAccounts("acc00000000000058013"), b)
 	authorityWaitLock(t, ctx, pool)
 	_, err := pool.Exec(ctx, `UPDATE kaname.authority_semantic_identity SET phase='transition'`)
 	require.NoError(t, err)
@@ -181,7 +181,7 @@ func TestSemanticAuthorityWriterIdentityWaitCancellationReleasesTransaction(t *t
 	b := semanticBundleDB(t, ctx, pool)
 	semanticFixtureIdentity(t, ctx, pool, b)
 	holder, xid := semanticIdentityLock(t, ctx, pool)
-	pending := semanticStart(t, ctx, repo, authorityAccounts("acc-one-------------"), b)
+	pending := semanticStart(t, ctx, repo, authorityAccounts("acc00000000000058013"), b)
 	semanticWaitIdentity(t, ctx, pool, xid)
 	pending.cancel()
 	result := pending.take(t)
@@ -189,7 +189,7 @@ func TestSemanticAuthorityWriterIdentityWaitCancellationReleasesTransaction(t *t
 	require.Nil(t, result.w)
 	require.NoError(t, holder.Rollback(ctx))
 	authorityWaitReleased(t, pool)
-	next, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc-one-------------"), b, kaname.SemanticReadIntent{})
+	next, err := repo.PlannedSemanticAuthorityWriter(ctx, authorityAccounts("acc00000000000058013"), b, kaname.SemanticReadIntent{})
 	require.NoError(t, err)
 	require.NoError(t, next.Rollback(ctx))
 	authorityWaitReleased(t, pool)

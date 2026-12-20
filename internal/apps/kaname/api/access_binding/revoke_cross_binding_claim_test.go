@@ -72,7 +72,7 @@ func newCrossClaimFixture(t *testing.T) crossClaimFixture {
 		subjectID  = "usr_cross_claim_subj"
 		resourceID = "prj_cross_claim_proj"
 		ownerID    = "usr_cross_claim_owne"
-		accountID  = "acc_cross_claim_acco"
+		accountID  = "acc00000000000058031"
 	)
 	perms := domain.Permissions{
 		"iam.access_bindings.get",

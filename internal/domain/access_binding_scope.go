@@ -165,7 +165,7 @@ func ScopeTierByKind() map[string]Scope {
 // (resource_type, resource_id). Returns ErrScopeMismatch if not.
 //
 // CLUSTER ⇒ resource_type='cluster', resource_id='cluster_root'
-// ACCOUNT ⇒ resource_type='account', resource_id starts with 'acc'
+// ACCOUNT ⇒ resource_type='account', resource_id satisfies IsAccountID
 // PROJECT ⇒ resource_type='project', resource_id starts with 'prj'
 //
 // Виды и их требования к идентификатору берутся из [scopeVocabulary]; своего

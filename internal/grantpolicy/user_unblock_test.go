@@ -110,7 +110,7 @@ func TestUserUnblockRequiresMethodAndGrantForExactSources(t *testing.T) {
 	w.clusterAdmin = true
 	require.ErrorIs(t, check([]grantsource.BindingSource{source}, []kaname.CanonicalDirectSource{self}, nil), iamerr.ErrPermissionDenied,
 		"the canonical row still needs the native live Grant check")
-	implicit := []domain.AccountID{"acc_held", "acc_foreign"}
+	implicit := []domain.AccountID{"acc-held", "acc-foreign"}
 	require.ErrorIs(t, RequireUserUnblockGrant(t.Context(), w, actor, target, nil, nil, []kaname.CanonicalDirectSource{self},
 		nil, nil, implicit, granteffect.NewProofBudget()), iamerr.ErrPermissionDenied)
 	w.allow[cluster] = true
@@ -130,7 +130,7 @@ func TestUserUnblockStaticRoleNeedsExactBindingAuthority(t *testing.T) {
 	bundle := metadataPolicyBundle(t)
 	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor"}
 	target := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_target"}
-	scope := domain.ScopeAnchor{Type: "account", ID: "acc_held"}
+	scope := domain.ScopeAnchor{Type: "account", ID: "acc-held"}
 	role := domain.Role{ID: domain.OwnerRoleID, ClusterID: domain.ClusterSingletonID, IsSystem: true,
 		Rules: domain.Rules{{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}}}
 	binding := domain.AccessBinding{ID: "acb_owner", RoleID: role.ID, Status: domain.AccessBindingStatusActive,
@@ -154,7 +154,7 @@ func TestUserUnblockStaticRoleNeedsExactBindingAuthority(t *testing.T) {
 	w.allow["system_admin cluster:"+domain.ClusterSingletonID] = true
 	require.NoError(t, check(canonical))
 	otherScope := canonical
-	otherScope.Scope.ID = "acc_other"
+	otherScope.Scope.ID = "acc-other"
 	require.ErrorIs(t, check(otherScope), kaname.ErrSourceUnconfirmed)
 	otherRole := canonical
 	otherRole.Role = domain.ClusterAdminRoleID
@@ -180,9 +180,9 @@ func TestUserUnblockApplyRequiresExactNativeSources(t *testing.T) {
 	}}
 	source := grantsource.BindingSource{Recipient: target, Role: &role, CapabilityVersion: 1, Binding: domain.AccessBinding{
 		ID: "acb_apply", RoleID: role.ID, Status: domain.AccessBindingStatusActive,
-		ResourceType: "account", ResourceID: "acc_target", Target: domain.AccessTarget{AllInScope: true},
+		ResourceType: "account", ResourceID: "acc-target", Target: domain.AccessTarget{AllInScope: true},
 	}}
-	scope := domain.ScopeAnchor{Type: "account", ID: "acc_target"}
+	scope := domain.ScopeAnchor{Type: "account", ID: "acc-target"}
 	effect, _, err := compileIdentityRestoreBinding(bundle, target, source, scope, granteffect.NewProofBudget())
 	require.NoError(t, err)
 	require.True(t, effect.Complete(), "%+v", effect.Obligations())

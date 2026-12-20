@@ -21,10 +21,10 @@ func TestUserUnblockNamedEffectsRequireExactHeldSpeaker(t *testing.T) {
 	group := domain.Subject{Type: domain.SubjectTypeGroup, ID: "grp_held------------"}
 	probe := &userUnblockHeldSources{target: target}
 	decision := &userUnblockDecisionSources{bindings: []grantsource.BindingSource{{
-		Binding:   domain.AccessBinding{ID: "acb_held------------", ResourceType: "account", ResourceID: "acc_held------------"},
+		Binding:   domain.AccessBinding{ID: "acb_held------------", ResourceType: "account", ResourceID: "acc00000000000058043"},
 		Recipient: group,
 	}}, folded: []serviceAccountMaterializedSource{{
-		binding: "acb_held------------", objectType: "account", objectID: "acc_held------------", relation: "viewer", subject: "group:grp_held------------#member",
+		binding: "acb_held------------", objectType: "account", objectID: "acc00000000000058043", relation: "viewer", subject: "group:grp_held------------#member",
 	}}}
 	_, err := probe.namedEffects(decision)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed, "the canonical self fact must actually be held")
@@ -33,7 +33,7 @@ func TestUserUnblockNamedEffectsRequireExactHeldSpeaker(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, folded, 1)
 	require.Equal(t, group, folded[0].Source.Recipient)
-	require.Equal(t, "acc_held------------", folded[0].Scope.ID)
+	require.Equal(t, "acc00000000000058043", folded[0].Scope.ID)
 	decision.folded[0].subject = "user:usr_other-----------"
 	_, err = probe.namedEffects(decision)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed, "a matching binding ID does not prove a different speaker")
@@ -65,7 +65,7 @@ func TestUserUnblockImplicitEffectsIncludeHomeMirrorAndActiveAccounts(t *testing
 		"home":"acc_home------------", "membership_rows":[
 			{"account":"acc_foreign","state":"ACTIVE"},
 			{"account":"acc_home------------","state":"PENDING","home_sync":true},
-			{"account":"acc_pending---------","state":"PENDING"}
+			{"account":"acc00000000000058062","state":"PENDING"}
 		]
 	}`), &scope))
 	accounts, err := userUnblockImplicitAccountEffects(scope, []domain.AccountID{"acc_past_binding", "acc_foreign"})

@@ -69,36 +69,36 @@ func TestScopeCoordinate_UnknownDottedRejected(t *testing.T) {
 // ── request side wired through the handler (ListByScope) ─────────────────────────
 
 func TestABListByScope_AcceptsDottedScopePair(t *testing.T) {
-	repo := newABFakeRepo("usr_o", "acc_sc1-------------", "", "rol_v---------------", "kaname.view", nil)
+	repo := newABFakeRepo("usr_o", "acc00000000000058070", "", "rol_v---------------", "kaname.view", nil)
 	seedABListByScope(repo, []domain.AccessBinding{
-		{ID: "acb00000000000scope1", ResourceType: "account", ResourceID: "acc_sc1-------------", SubjectID: "usr_a---------------"},
+		{ID: "acb00000000000scope1", ResourceType: "account", ResourceID: "acc00000000000058070", SubjectID: "usr_a---------------"},
 	})
 	h := NewHandler(nil, nil, nil, NewListByScopeUseCase(repo), nil, nil, nil)
 
 	_, err := h.ListByScope(newOwnerContext("usr_o"), &iamv1.ListAccessBindingsByScopeRequest{
 		ScopeType: "iam.account",
-		ScopeId:   "acc_sc1-------------",
+		ScopeId:   "acc00000000000058070",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, domain.ResourceType("account"), repo.lastByScopeType,
 		"the dotted scopeType must reach the use-case as the bare anchor kind")
-	assert.Equal(t, "acc_sc1-------------", repo.lastByScopeID)
+	assert.Equal(t, "acc00000000000058070", repo.lastByScopeID)
 }
 
 func TestABListByScope_LegacyResourcePairStillWorks(t *testing.T) {
-	repo := newABFakeRepo("usr_o", "acc_sc2-------------", "", "rol_v---------------", "kaname.view", nil)
+	repo := newABFakeRepo("usr_o", "acc00000000000058071", "", "rol_v---------------", "kaname.view", nil)
 	seedABListByScope(repo, []domain.AccessBinding{
-		{ID: "acb00000000000scope2", ResourceType: "account", ResourceID: "acc_sc2-------------", SubjectID: "usr_a---------------"},
+		{ID: "acb00000000000scope2", ResourceType: "account", ResourceID: "acc00000000000058071", SubjectID: "usr_a---------------"},
 	})
 	h := NewHandler(nil, nil, nil, NewListByScopeUseCase(repo), nil, nil, nil)
 
 	_, err := h.ListByScope(newOwnerContext("usr_o"), &iamv1.ListAccessBindingsByScopeRequest{
 		ResourceType: "account",
-		ResourceId:   "acc_sc2-------------",
+		ResourceId:   "acc00000000000058071",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, domain.ResourceType("account"), repo.lastByScopeType)
-	assert.Equal(t, "acc_sc2-------------", repo.lastByScopeID)
+	assert.Equal(t, "acc00000000000058071", repo.lastByScopeID)
 }
 
 // ── response side: SubjectPrivilege carries BOTH spellings ───────────────────────

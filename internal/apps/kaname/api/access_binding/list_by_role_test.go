@@ -38,7 +38,7 @@ func TestListByRole_E33_OwnerSeesBinding(t *testing.T) {
 	const (
 		roleID    = domain.SystemAdminRoleID
 		ownerID   = "usr_owner-----------"
-		accountID = "acc_lbr_account-----"
+		accountID = "acc00000000000058049"
 	)
 	repo := newABFakeRepo(ownerID, accountID, accountID, roleID, "viewer", domain.Permissions{"iam.access_bindings.get"})
 	// Seed a binding carrying the role (the fake's single-binding store).

@@ -89,7 +89,7 @@ func TestFGASymmetric_CreateWritesTuples_DeleteRevokesSameSet(t *testing.T) {
 		subjectID  = "usr_test_subject----"
 		resourceID = "prj_test_project----"
 		ownerID    = "usr_test_owner------"
-		accountID  = "acc_test_account----"
+		accountID  = "acc00000000000058078"
 	)
 
 	// Viewer-class permissions → relation "viewer" via PermissionsToRelations.
@@ -181,9 +181,9 @@ func TestFGASymmetric_AccountBinding_RoleRelationAndHierarchyTuple(t *testing.T)
 		roleID    = "rol_admin_test_002--"
 		roleName  = "admin"
 		subjectID = "usr_test_admin------"
-		resID     = "acc_target_account--"
+		resID     = "acc00000000000058077"
 		ownerID   = "usr_test_owner------"
-		accountID = "acc_test_account----"
+		accountID = "acc00000000000058078"
 	)
 
 	// Admin-class permissions → relation "admin". The permission NAMES the account

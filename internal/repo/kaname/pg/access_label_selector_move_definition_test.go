@@ -16,7 +16,7 @@ import (
 
 func TestAccessLabelMoveDefinitionTargetsUseHeldAccountAndProject(t *testing.T) {
 	const typ = "registry.registries"
-	role := domain.Role{ID: "rol-move------------", AccountID: "acc-move------------", Rules: domain.Rules{{
+	role := domain.Role{ID: "rol-move------------", AccountID: "acc00000000000058012", Rules: domain.Rules{{
 		Module: "registry", Resources: []string{"registries"}, Verbs: []string{"get"},
 		MatchLabels: map[string]string{"team": "red"},
 	}}}

@@ -161,6 +161,14 @@ var _ = domain.UserID("` + injTruncated + `")
 	}
 }
 
+func TestInjection_FixtureForm_AccountUsesItsProductValidator(t *testing.T) {
+	// Укороченный идентификатор клиента разрешён. Строка штатной длины
+	// со знаком вне формы должна быть отвергнута даже при префиксе acc.
+	requireSilence(t, runScene(t, nil, scopedTest(`const accountID = "acct-root"`)))
+	const bad = "acc_1234567890123456"
+	requireFinding(t, runScene(t, nil, scopedTest(`const accountID = "`+bad+`"`)), bad)
+}
+
 func TestInjection_FixtureForm_WellFormedTwinIsSilentInEveryWriteForm(t *testing.T) {
 	forms := map[string]string{
 		"поле": `import "svc/internal/domain"
