@@ -71,6 +71,26 @@ Polling cannot retrieve a missed secret. Recover by revoking and reissuing
 the credential. The previous delayed erasure path is unnecessary for new
 issues. Cleanup of earlier rows is independent.
 
+### When a refusal may name a remaining object
+
+For an account or user deletion, the worker can record the first blocker
+and the count observed by the deletion guard. Its internal record identifies
+the original target and blocker generations. The terminal error must match
+the recorded refusal, including its typed detail. An unavailable lookup
+cannot be treated as an empty result.
+
+A personal login can see its own current ownership, direct grant or group
+membership when that relation still blocks its own removal. The disclosure
+is limited to the relationship and the original count. For an account
+deletion, the caller must be able to read both the account and the single
+blocking child. One readable project cannot justify disclosing a count of
+other projects. A recorded zero permits a retry hint only while the same
+class is empty and the caller is still the person or the account owner.
+The public response is reconstructed from these facts. Losing a grant,
+replacing a blocker, losing evidence or using a shared service identity
+leaves only the outcome code. Cancel and histories never contain these
+details.
+
 ## Operating an explicit history grant
 
 An operator uses a personal PostgreSQL login. The schema owner enrolls the

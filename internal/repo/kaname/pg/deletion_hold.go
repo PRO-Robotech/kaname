@@ -161,6 +161,9 @@ func holdRefusal(kind iamerr.HoldKind, subjectID string, first *heldBy) error {
 
 // readHolder — первый держащий вида и их число; (nil, nil) — держащих нет.
 func readHolder(ctx context.Context, q pgx.Tx, kind iamerr.HoldKind, subjectID string) (*heldBy, error) {
+	if observed, ok := ctx.Value(deletionObservationKey{}).(*deletionEvidence); ok {
+		return observed.observe(ctx, q, kind, subjectID)
+	}
 	var h heldBy
 	err := q.QueryRow(ctx, holdShapes[kind].read, subjectID).Scan(&h.ID, &h.ScopeType, &h.ScopeID, &h.Count)
 	if stderrors.Is(err, pgx.ErrNoRows) {

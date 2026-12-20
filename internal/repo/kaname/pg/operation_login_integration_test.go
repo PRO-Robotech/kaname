@@ -36,6 +36,11 @@ type operationLogins struct {
 
 func twoOperationLogins(t *testing.T, pool *pgxpool.Pool) operationLogins {
 	t.Helper()
+	return operationLoginsWithScope(t, pool, false)
+}
+
+func operationLoginsWithScope(t *testing.T, pool *pgxpool.Pool, personWide bool) operationLogins {
+	t.Helper()
 	ctx := context.Background()
 	f := newFamilyRig(t, pool)
 	scene := ceremonyScene(t, ctx, pool, "hs18")
@@ -69,7 +74,11 @@ func twoOperationLogins(t *testing.T, pool *pgxpool.Pool) operationLogins {
 	}
 	issue(b, false)
 	seedMembership(t, ctx, pool, user, b, "ACTIVE")
-	scene.SessionID = issue(a, true)
+	scope := a
+	if personWide {
+		scope = ""
+	}
+	scene.SessionID = issue(scope, true)
 	other := siblingOf(scene, "hs18")
 	other.SessionID = issue(b, true)
 	reader, err := presentedcred.New(presentedcred.Config{

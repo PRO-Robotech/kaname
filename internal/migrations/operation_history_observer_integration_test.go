@@ -15,7 +15,7 @@ func TestOperationInstances_HistoryGrantRollback(t *testing.T) {
 		t.Skip("integration: PostgreSQL")
 	}
 	const previous = 20261220192500
-	const current = 20261220202000
+	const current = 20261220205500
 	db := serOpenAt(t, previous)
 	person := serSeedPerson(t, db, "hg42")
 	var account, generation string
@@ -27,6 +27,11 @@ func TestOperationInstances_HistoryGrantRollback(t *testing.T) {
 		require.NoError(t, db.QueryRow(`SELECT generation::text,kaname.operation_history_allowed('iam.account',$1,$2) FROM kaname.operation_live_target('iam.account',$1)`, account, person).Scan(&live, &access))
 		require.Equal(t, generation, live)
 		require.False(t, access)
+		var hasHold bool
+		require.NoError(t, db.QueryRow(`SELECT EXISTS (SELECT FROM information_schema.columns
+  WHERE table_schema='kaname' AND table_name='operation_admissions'
+    AND column_name='deletion_hold' AND data_type='jsonb' AND is_nullable='YES')`).Scan(&hasHold))
+		require.True(t, hasHold)
 	}
 	require.NoError(t, goose.UpTo(db, ".", current))
 	check()

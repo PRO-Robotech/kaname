@@ -10,6 +10,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations/operationspb"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -39,6 +40,17 @@ func (r *publicOperationReads) GetOwned(ctx context.Context, id string, owner op
 	}
 	if op == nil || op.ID != id {
 		return nil, operations.ErrNotFound
+	}
+	if op.Done && op.Error.GetCode() == int32(codes.FailedPrecondition) && op.Response == nil {
+		receipt := authorReceipt(op)
+		if proof, ok := r.OwnedOperationRepo.(interface {
+			ConfirmedDeletionRefusal(context.Context, string, operations.Owner) *rpcstatus.Status
+		}); ok {
+			if safe := proof.ConfirmedDeletionRefusal(ctx, id, owner); safe.GetCode() == int32(codes.FailedPrecondition) {
+				receipt.Error = safe
+			}
+		}
+		return receipt, nil
 	}
 	return projectOwnedRead(op), nil
 }
