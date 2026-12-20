@@ -8017,14 +8017,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escDelete}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escDelete}}%22&pageSize=1000"
               ]
             }
           },
@@ -8048,7 +8048,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escDelete}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -8086,11 +8086,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{humanEscUserId}}\", \"subjectType\": \"user\", \"roleId\": \"{{escDelete}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
+                  "const query = {\"roleId\": \"{{escDelete}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{humanEscUserId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -8989,14 +8989,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escWildcard}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escWildcard}}%22&pageSize=1000"
               ]
             }
           },
@@ -9020,7 +9020,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escWildcard}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -9058,11 +9058,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escTwinHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escTwinHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{humanEscUserId}}\", \"subjectType\": \"user\", \"roleId\": \"{{escWildcard}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
+                  "const query = {\"roleId\": \"{{escWildcard}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{humanEscUserId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escTwinHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -11775,14 +11775,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escRegistryDelete}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escRegistryDelete}}%22&pageSize=1000"
               ]
             }
           },
@@ -11806,7 +11806,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escRegistryDelete}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -11844,11 +11844,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{humanEscUserId}}\", \"subjectType\": \"user\", \"roleId\": \"{{escRegistryDelete}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
+                  "const query = {\"roleId\": \"{{escRegistryDelete}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{humanEscUserId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -12844,14 +12844,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escBoth}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escBoth}}%22&pageSize=1000"
               ]
             }
           },
@@ -12875,7 +12875,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escBoth}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -12913,11 +12913,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escTwinHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escTwinHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{humanEscUserId}}\", \"subjectType\": \"user\", \"roleId\": \"{{escBoth}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
+                  "const query = {\"roleId\": \"{{escBoth}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{humanEscUserId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escTwinHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -14355,14 +14355,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escSaDelete}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escSaDelete}}%22&pageSize=1000"
               ]
             }
           },
@@ -14386,7 +14386,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escSaDelete}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -14424,11 +14424,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escSaHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escSaHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{humanEscUserId}}\", \"subjectType\": \"user\", \"roleId\": \"{{escSaDelete}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{escSaDelete}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{humanEscUserId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escSaHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -15448,14 +15448,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escSaBoth}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escSaBoth}}%22&pageSize=1000"
               ]
             }
           },
@@ -15479,7 +15479,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escSaBoth}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -15517,11 +15517,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escSaTwinHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escSaTwinHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{humanEscUserId}}\", \"subjectType\": \"user\", \"roleId\": \"{{escSaBoth}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{escSaBoth}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{humanEscUserId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escSaTwinHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -16730,14 +16730,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escSaDelete}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escSaDelete}}%22&pageSize=1000"
               ]
             }
           },
@@ -16761,7 +16761,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escSaDelete}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -16799,11 +16799,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escSaHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escSaHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{humanEscUserId}}\", \"subjectType\": \"user\", \"roleId\": \"{{escSaDelete}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{escSaDelete}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{humanEscUserId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escSaHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -18778,14 +18778,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -18809,7 +18809,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -18847,11 +18847,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{humanEscUserId}}\", \"subjectType\": \"user\", \"roleId\": \"{{escRole}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
+                  "const query = {\"roleId\": \"{{escRole}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{humanEscUserId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -19508,14 +19508,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escRoleEdit}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escRoleEdit}}%22&pageSize=1000"
               ]
             }
           },
@@ -19539,7 +19539,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escRoleEdit}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -19577,11 +19577,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escEditHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escEditHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{humanEscUserId}}\", \"subjectType\": \"user\", \"roleId\": \"{{escRoleEdit}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{escRoleEdit}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{humanEscUserId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escEditHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -21635,14 +21635,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=group&subjectId={{escGroup}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escGroupRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=group&subjectId={{escGroup}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escGroupRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -21666,7 +21666,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=group&subjectId={{escGroup}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escGroupRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -21704,11 +21704,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{escGroup}}\", \"subjectType\": \"group\", \"roleId\": \"{{escGroupRole}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
+                  "const query = {\"roleId\": \"{{escGroupRole}}\", \"scopeId\": \"{{gdRegistryProjectId}}\", \"scopeType\": \"iam.project\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_GROUP\", \"id\": \"{{escGroup}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -22252,14 +22252,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{escGroupEdit}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{escGroupEdit}}%22&pageSize=1000"
               ]
             }
           },
@@ -22283,7 +22283,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=user&subjectId={{humanEscUserId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{escGroupEdit}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — S2 r4: own public REST front of kaname', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -22321,11 +22321,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('escEditHoldConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('escEditHoldListedCandidate');",
-                  "const query = {\"subjectId\": \"{{humanEscUserId}}\", \"subjectType\": \"user\", \"roleId\": \"{{escGroupEdit}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{escGroupEdit}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_USER\", \"id\": \"{{humanEscUserId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('escEditHoldReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",

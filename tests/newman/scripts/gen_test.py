@@ -1679,3 +1679,69 @@ reset();assert(execute(poll,typed));assert(!execute(lookup,{accounts:[{...row,id
 assert(!env.has('accountListedCandidate'));
 """
     subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
+def test_binding_checks_subject_set_exact_resource_and_revoke_identity():
+    import json
+    import subprocess
+
+    request = gen.Step(name="multi", method="POST", path="/iam/v1/accessBindings", auth="jwtAccountAdminA",
+                       body={"scopeType": "iam.account", "scopeId": "{{accountAId}}", "roleId": "rol1",
+                             "subjects": [{"id": "usr2", "type": "SUBJECT_TYPE_USER"},
+                                          {"id": "grp3", "type": "SUBJECT_TYPE_GROUP"}],
+                             "target": {"resources": {"resources": [{"type": "compute.instance",
+                                                                    "id": "ins{{runId}}"}]}}})
+    steps = gen.confirmed_creation(request, gen.assert_op_success(auth=request.auth), result_var="grant")
+    assert steps[2].path == "/iam/v1/accessBindings?filter=role%3D%22rol1%22&pageSize=1000"
+    assert all(step.auth == request.auth for step in steps)
+    revoke, read = gen.confirmed_revoke(gen.assert_op_success(op_var="revOp"), op_var="revOp",
+                                        binding_var="grant", result_var="revoked")
+    assert read.path == "/iam/v1/accessBindings/{{grant}}" and read.auth == "jwtAccountAdminAStepUp"
+    scripts = ["\n".join(step.test_script) for step in steps[1:]]
+    scripts += ["\n".join(revoke.pre_script), "\n".join(revoke.test_script), "\n".join(read.test_script)]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [poll, lookup, history, clear, revoke, read] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['accountAId','acc1'],['runId','123']]);
+function execute(script, data, status=200) {
+  let failed = false;
+  const pm = {
+    info: {requestName:'create'},
+    variables:{replaceIn:v=>v.replace(/\{\{(\w+)\}\}/g,(_,key)=>env.get(key))},
+    response:{code:status,json:()=>data},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.equal(v,w)}}),
+    execution:{setNextRequest:()=>assert.fail('unexpected retry')},
+  };
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const a={id:'grp3',type:'SUBJECT_TYPE_GROUP'},b={id:'usr2',type:'SUBJECT_TYPE_USER'};
+const target={resources:{resources:[{type:'compute.instance',id:'ins123'}]}};
+const row={id:'acb1',roleId:'rol1',scopeType:'iam.account',scopeId:'acc1',status:'ACTIVE',subjects:[a,b],target};
+env.set('opId',ok.id);
+assert(execute(poll,ok));
+for (const wrong of [{subjects:[a]}, {subjects:[a,a]}, {subjects:[a,{...b,type:a.type}]}, {subjects:[a,b,b]},
+                     {scopeId:'acc2'}, {roleId:'rol9'}, {status:'REVOKED'}, {target:{allInScope:{}}},
+                     {target:{resources:{resources:[{type:'compute.instance',id:'ins124'}]}}},
+                     {target:{resources:{resources:[{type:'other',id:'ins123'}]}}}]) {
+  env.set('grantReadAttempts','30');
+  assert(!execute(lookup,{accessBindings:[{...row,...wrong}]}));
+  assert(!env.has('grantListedCandidate'));assert(!env.has('grant'));
+}
+assert(execute(lookup,{accessBindings:[row]}));assert(!env.has('grant'));
+assert(execute(history,{operations:[{...ok,createdAt:'2026-01-01',description:'Create'}]}));
+assert.equal(env.get('grant'),'acb1');
+const revoked={...row,status:'REVOKED'};
+for (const [receipt,result,valid] of [[ok,row,false],[ok,{...revoked,id:'acb9'},false],
+      [{...ok,id:'iop9'},revoked,false],[{...ok,metadata:{}},revoked,false],[ok,revoked,true]]) {
+  env.set('revOp',ok.id);env.set('revOpCommitted',ok.id);env.set('revoked','acb1');
+  assert(execute(clear,{}));assert(!env.has('revoked'));assert(!env.has('revOpCommitted'));
+  assert.equal(execute(revoke,receipt),receipt===ok);
+  assert.equal(execute(read,result),valid);assert(!env.has('revOpCommitted'));
+  assert.equal(env.get('revoked'),valid?'acb1':undefined);
+}
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)

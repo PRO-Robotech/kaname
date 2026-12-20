@@ -980,7 +980,8 @@ def grant_role(http: Http, public: str, token: str, sva_id: str, role_id: str,
          "target": {"allInScope": {}}},
         f"выдача роли {role_id} учётке {sva_id} на {scope_type}:{scope_id}")
     subject = {"subjectType": "service_account", "subjectId": sva_id}
-    row = listed_fixture(http, public, token, "accessBindings:listBySubject", "accessBindings", subject,
+    row = listed_fixture(http, public, token, "accessBindings", "accessBindings",
+                         {"filter": f'role="{role_id}"'},
                          {**subject, "scopeType": scope_type, "scopeId": scope_id, "roleId": role_id,
                           "target": {"allInScope": {}}, "status": "ACTIVE"}, "подтверждение выдачи")
     if result.get("id") and result["id"] != row["id"]:

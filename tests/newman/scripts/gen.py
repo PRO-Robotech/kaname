@@ -1484,6 +1484,36 @@ def confirmed_receipt(poll: Step, op_var: str, ready_var: str) -> Step:
     ])
 
 
+def confirmed_revoke(poll: Step, *, binding_var: str, op_var: str,
+                     auth: str = "jwtAccountAdminAStepUp", result_var: Optional[str] = None) -> List[Step]:
+    """Accept the revoke only after the author's receipt and a fresh read of the same grant."""
+    if poll.path != "/operations/{{" + op_var + "}}" or poll.auth not in (auth, AUTH_INHERIT_OP):
+        raise ValueError("revocation requires the author's own operation")
+    ready = op_var + "Committed"
+    receipt = confirmed_receipt(poll, op_var, ready)
+    receipt = replace(receipt, pre_script=[
+        f"pm.environment.unset({js_str(ready)});",
+        *([f"pm.environment.unset({js_str(result_var)});"] if result_var else []),
+        *receipt.pre_script,
+    ])
+    check = Step(
+        name=op_var + "-read-revoked", method="GET", auth=auth,
+        path="/iam/v1/accessBindings/{{" + binding_var + "}}",
+        test_script=[
+            f"const operation = pm.environment.get({js_str(op_var)});",
+            f"const expected = pm.environment.get({js_str(binding_var)});",
+            "const binding = pm.response.json();",
+            f"const revoked = !!operation && operation === pm.environment.get({js_str(ready)}) &&",
+            "  pm.response.code === 200 && /^acb[a-z0-9]+$/.test(expected || '') &&",
+            "  binding.id === expected && binding.status === 'REVOKED';",
+            "pm.test('the original binding is now REVOKED', () => pm.expect(revoked).to.eql(true));",
+            f"pm.environment.unset({js_str(ready)});",
+            *([f"if (revoked) pm.environment.set({js_str(result_var)}, expected);"] if result_var else []),
+        ],
+    )
+    return [receipt, check]
+
+
 def _personal_creation_receipt(poll: Step, op_var: str, ready_var: str, collection: str) -> Step:
     """A person can receive a typed result when the current resource Get allows it.
 
@@ -1554,23 +1584,39 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
         tier = fields["definitionTier"]
         parent = {"iam.account": "accountId", "iam.project": "projectId"}[tier["tierType"]]
         fields = {"name": fields["name"], parent: tier["tierId"]}
-    if collection == "accessBindings" and "subjects" in fields:
-        subjects = fields["subjects"]
-        if len(subjects) != 1 or "subjectId" in fields or "subjectType" in fields:
-            raise ValueError("the binding selector requires one unambiguous subject")
-        subject = subjects[0]
-        kind = {"SUBJECT_TYPE_" + key.upper(): key for key in ("user", "group", "service_account", "system_class")}
-        fields = {**fields, "subjectType": kind[subject["type"]], "subjectId": subject["id"]}
     if collection == "accessBindings":
-        if fields.get("target") != {"allInScope": {}} or "subjectId" not in fields:
-            raise ValueError("the binding selector requires one subject and an all-in-scope target")
-        lookup = (request.path + ":listBySubject?subjectType=" + fields["subjectType"]
-                  + "&subjectId=" + fields["subjectId"] + "&pageSize=1000")
-        keys = ["subjectId", "subjectType", "roleId", "scopeId", "scopeType"]
-        condition = "row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1"
+        # ListBySubject also checks administration of the subject's home account.
+        # The grantor may only administer the scope of this particular grant.
+        lookup = request.path + "?filter=role%3D%22" + fields["roleId"] + "%22&pageSize=1000"
+        keys = ["roleId", "scopeId", "scopeType"]
+        condition = "row.status === 'ACTIVE'"
         if "subjects" in fields:
-            condition += (" && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId"
-                          " && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase()")
+            subjects = fields["subjects"]
+            if not subjects or "subjectId" in fields or "subjectType" in fields:
+                raise ValueError("the binding selector requires unambiguous subjects")
+            expected = json.dumps(subjects, ensure_ascii=False)
+            condition += (f" && row.subjects?.length === {len(subjects)} && {expected}.every(expected => {{"
+                          " const id = pm.variables.replaceIn(expected.id);"
+                          " return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id &&"
+                          " s.type === expected.type).length === 1; })")
+            if len(subjects) == 1:
+                condition += (" && row.subjects[0].id === row.subjectId"
+                              " && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase()")
+        else:
+            keys += ["subjectId", "subjectType"]
+            condition += " && (row.subjects || []).length <= 1"
+        target = fields.get("target", {})
+        if target == {"allInScope": {}}:
+            condition += " && !!row.target?.allInScope && !row.target.resources"
+        else:
+            resources = target.get("resources", {}).get("resources", [])
+            if len(resources) != 1 or len(target) != 1:
+                raise ValueError("use a single resource or an all-in-scope target")
+            obj = resources[0]
+            condition += (" && !row.target?.allInScope && row.target?.resources?.resources?.length === 1"
+                          f" && row.target.resources.resources[0].type === {js_str(obj['type'])}"
+                          f" && row.target.resources.resources[0].id === pm.variables.replaceIn({js_str(obj['id'])})"
+                          " && !!row.target.resources.resources[0].id && !row.target.resources.resources[0].id.includes('{')")
     elif collection == "accounts":
         if not re.fullmatch(r"[a-zA-Z0-9_{}.-]+", fields["name"]):
             raise ValueError(f"{request.name}: use a URL-safe account fixture name")
@@ -2669,6 +2715,7 @@ _INJECTED = {
     "assert_op_success": assert_op_success,
     "create_subject_fixture": create_subject_fixture,
     "confirmed_creation": confirmed_creation,
+    "confirmed_revoke": confirmed_revoke,
     "confirmed_invitation": confirmed_invitation,
     "assert_private_op_error": assert_private_op_error,
     "js_regex_src": js_regex_src,

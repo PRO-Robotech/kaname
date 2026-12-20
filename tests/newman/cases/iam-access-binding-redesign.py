@@ -87,11 +87,7 @@ def _seed_role(suffix, save_var, tier_type="iam.account", tier_id="{{accountAId}
              test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
                           *assert_iam_op(), *save_from_response("j.id", op_var)])
     completion = assert_op_success(op_var=op_var, retry_unapplied_to=create_name)
-    completion.test_script += [
-        "if (!(j.done === true && j.response && !j.error)) return;",
-        *save_from_response("j.response.id", save_var),
-    ]
-    return [create, completion]
+    return confirmed_creation(create, completion, result_var=save_var, op_var=op_var)
 
 
 def _cleanup_role(save_var, name="cleanup-role"):
@@ -117,8 +113,7 @@ def _acb_body(role_var, target, scope_type="iam.account", scope_id="{{accountAId
 
 
 def _create_binding(name, body, save_var, *, retry_before_operation=False):
-    assertions = [*assert_iam_op(), *save_from_response("j.id", "opId"),
-                  *save_from_response("j.metadata && j.metadata.accessBindingId", save_var)]
+    assertions = [*assert_iam_op(), *save_from_response("j.id", "opId")]
     if retry_before_operation:
         # A fixture for a later operation may replay KN-RTX-02 before acceptance.
         create = retry_binding_create_before_operation(
@@ -130,7 +125,7 @@ def _create_binding(name, body, save_var, *, retry_before_operation=False):
     else:
         create = Step(name=name, method="POST", path="/iam/v1/accessBindings", body=body,
                       auth="jwtAccountAdminA", test_script=[*assert_status(200), *assertions])
-    return [create, poll_operation_until_done(), assert_op_success()]
+    return confirmed_creation(create, poll_operation_until_done(), assert_op_success(), result_var=save_var)
 
 
 def _cleanup_binding(save_var, name="cleanup-binding"):
@@ -342,15 +337,8 @@ CASES.append(Case(
                  "id": "ins-rdacb{{runId}}\ncompute.instance:ins-rdacb{{runId}}-2"}]}}),
             auth="jwtAccountAdminA",
             test_script=[
-                # Сборка без проверки формы примет вызов и заведёт выдачу. Её id берётся
-                # только с принятого ответа, чтобы уборка ниже сняла и её.
+                # Не используем предварительный ID для удаления даже при ошибочном допуске.
                 "pm.environment.unset('rdAcbOgLeak');",
-                "try {",
-                "  const j = pm.response.json();",
-                "  if (pm.response.code === 200 && j.metadata && j.metadata.accessBindingId) {",
-                "    pm.environment.set('rdAcbOgLeak', String(j.metadata.accessBindingId));",
-                "  }",
-                "} catch (e) {}",
                 *assert_status(400),
                 *assert_grpc_code(3, "INVALID_ARGUMENT"),
                 *assert_refusal_message(_ATI02, "ATI-02 refusal text verbatim"),
@@ -725,35 +713,13 @@ CASES.append(Case(
 ))
 
 
-def _rg_receipt(op_var, operation_type, expected_var, receipt_var, status, *, retry_unapplied_to=None):
-    """Record the exact binding from the matching terminal Operation."""
-    finish = assert_op_success(op_var=op_var, retry_unapplied_to=retry_unapplied_to)
-    receipt = [
-        "if (!(j.done === true && j.response && !j.error)) return;",
-        f"const expected = pm.environment.get({js_str(expected_var)});",
-        "const committed = pm.response.code === 200 &&",
-        f"  j.id === pm.environment.get({js_str(op_var)}) && /^acb[a-z0-9]+$/.test(expected || '') &&",
-        f"  j.metadata && j.metadata['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.{operation_type}Metadata' &&",
-        "  j.metadata.accessBindingId === expected &&",
-        "  j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
-        f"  j.response.id === expected && j.response.status === {js_str(status)};",
-        f"pm.test({js_str('RG: matching committed binding is ' + status)}, () => pm.expect(Boolean(committed)).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(receipt_var)}, expected);",
-    ]
-    # The retry guard's expected ID is for the Operation. Scope the binding ID to the receipt.
-    finish.test_script += ["{", *("  " + line for line in receipt), "}"] if retry_unapplied_to else receipt
-    return [poll_operation_until_done(op_var=op_var), finish]
-
-
 def _rg_create(name, save_var, *, after_revoke=False):
     body = _acb_body("rdRoleRg", {"allInScope": {}})
     op_var = save_var + "OpId"
-    candidate_var = save_var + "Candidate"
-    pre = [f"pm.environment.unset({js_str(var)});" for var in (op_var, candidate_var, save_var)]
+    pre = [f"pm.environment.unset({js_str(var)});" for var in (op_var, save_var)]
     accepted = [
         *assert_status(200), "if (pm.response.code !== 200) return;",
         *assert_iam_op(), *save_from_response("j.id", op_var),
-        *save_from_response("j.metadata && j.metadata.accessBindingId", candidate_var),
     ]
     if after_revoke:
         pre += [
@@ -771,7 +737,8 @@ def _rg_create(name, save_var, *, after_revoke=False):
             name, body, "jwtAccountAdminA", accepted,
             pre_script=pre, retry_cap=1, reject_operation_metadata=True,
         )
-    return [create, *_rg_receipt(op_var, "CreateAccessBinding", candidate_var, save_var, "ACTIVE")]
+    return confirmed_creation(create, poll_operation_until_done(op_var=op_var), assert_op_success(op_var=op_var),
+                              op_var=op_var, result_var=save_var)
 
 
 rg_cleanup_first = _cleanup_binding("rdAcbRg1", name="cleanup-binding-revoked")
@@ -804,8 +771,12 @@ CASES.append(Case(
         *_rg_create("rg-cr1", "rdAcbRg1"),
         # revoke the first grant → frees the active-grant UNIQUE slot.
         _rg_revoke,
-        *_rg_receipt("rdAcbRgRevokeOpId", "RevokeAccessBinding", "rdAcbRg1", "rdAcbRgRevoked", "REVOKED",
-                     retry_unapplied_to=f"IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK :: {_rg_revoke.name}"),
+        poll_operation_until_done(op_var="rdAcbRgRevokeOpId"),
+        *confirmed_revoke(
+            assert_op_success(op_var="rdAcbRgRevokeOpId",
+                              retry_unapplied_to=f"IAM-ACB-RD-REGRANT-AFTER-REVOKE-OK :: {_rg_revoke.name}"),
+            binding_var="rdAcbRg1", op_var="rdAcbRgRevokeOpId", auth="jwtAccountAdminA", result_var="rdAcbRgRevoked",
+        ),
         # re-grant identical (subject,role,scope,target) → NEW ACTIVE row, new id.
         *_rg_create("rg-cr2", "rdAcbRg2", after_revoke=True),
         Step(
@@ -848,12 +819,8 @@ CASES.append(Case(
             ],
             test_script=[*assert_status(200), *save_from_response("j.id", "opId")],
         ),
-        # Вхождением, а не равенством: хвост зависит от того, разобралась ли
-        # подсказка области («…granted to %s on %s» против «…granted to %s»), и
-        # статически он не вычисляется. Утверждается при этом ВЕСЬ текст
-        # владельца до подстановки, а не общая часть тона «already granted» (kacho#1748).
-        assert_op_error(6, "ALREADY_EXISTS",
-                        msg_text_contains="these permissions are already granted to {{userNOBId}}"),
+        # Точный текст проверяется на внутреннем результате, общий вход видит только код.
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         # Уборка снимает ОБЕ выдачи, а не только действующую. Отзыв — переход
         # состояния, а не удаление: строка `rdAcbRg1` остаётся с status=REVOKED как
         # запись о бывшей выдаче, и внешний ключ роли (ON DELETE RESTRICT) считает её

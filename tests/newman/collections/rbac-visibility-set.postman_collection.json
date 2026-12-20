@@ -5385,14 +5385,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{visSetRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{visSetRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -5416,7 +5416,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{visSetRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -5454,11 +5454,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('visSetAcbConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('visSetAcbListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaInviteeId}}\", \"subjectType\": \"service_account\", \"roleId\": \"{{visSetRole}}\", \"scopeId\": \"{{visSetAcct}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{visSetRole}}\", \"scopeId\": \"{{visSetAcct}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_SERVICE_ACCOUNT\", \"id\": \"{{svaInviteeId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('visSetAcbReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -10197,14 +10197,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{visVlRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{visVlRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -10228,7 +10228,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{visVlRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -10266,11 +10266,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('visVlAcbConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('visVlAcbListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaInviteeId}}\", \"subjectType\": \"service_account\", \"roleId\": \"{{visVlRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{visVlRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_SERVICE_ACCOUNT\", \"id\": \"{{svaInviteeId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('visVlAcbReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -11184,14 +11184,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{visVcRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{visVcRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -11215,7 +11215,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{visVcRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -11253,11 +11253,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('visVcAcbConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('visVcAcbListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaInviteeId}}\", \"subjectType\": \"service_account\", \"roleId\": \"{{visVcRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{visVcRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_SERVICE_ACCOUNT\", \"id\": \"{{svaInviteeId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('visVcAcbReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -18044,14 +18044,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{setSvaRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{setSvaRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -18075,7 +18075,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{setSvaRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -18113,11 +18113,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('setSvaAcbConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('setSvaAcbListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaInviteeId}}\", \"subjectType\": \"service_account\", \"roleId\": \"{{setSvaRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{setSvaRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_SERVICE_ACCOUNT\", \"id\": \"{{svaInviteeId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('setSvaAcbReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -25520,14 +25520,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{setRolRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{setRolRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -25551,7 +25551,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{setRolRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -25589,11 +25589,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('setRolAcbConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('setRolAcbListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaInviteeId}}\", \"subjectType\": \"service_account\", \"roleId\": \"{{setRolRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{setRolRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_SERVICE_ACCOUNT\", \"id\": \"{{svaInviteeId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('setRolAcbReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -32996,14 +32996,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{setGrpRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{setGrpRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -33027,7 +33027,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{setGrpRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -33065,11 +33065,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('setGrpAcbConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('setGrpAcbListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaInviteeId}}\", \"subjectType\": \"service_account\", \"roleId\": \"{{setGrpRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{setGrpRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_SERVICE_ACCOUNT\", \"id\": \"{{svaInviteeId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('setGrpAcbReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -37952,14 +37952,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{setSvaVlRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{setSvaVlRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -37983,7 +37983,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{setSvaVlRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -38021,11 +38021,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('setSvaVlAcbConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('setSvaVlAcbListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaInviteeId}}\", \"subjectType\": \"service_account\", \"roleId\": \"{{setSvaVlRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{setSvaVlRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_SERVICE_ACCOUNT\", \"id\": \"{{svaInviteeId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('setSvaVlAcbReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -38435,14 +38435,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{setSvaVcRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{setSvaVcRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -38466,7 +38466,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{setSvaVcRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -38504,11 +38504,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('setSvaVcAcbConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('setSvaVcAcbListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaInviteeId}}\", \"subjectType\": \"service_account\", \"roleId\": \"{{setSvaVcRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{setSvaVcRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_SERVICE_ACCOUNT\", \"id\": \"{{svaInviteeId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('setSvaVcAcbReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -42775,14 +42775,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{setGrpVlRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{setGrpVlRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -42806,7 +42806,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{setGrpVlRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -42844,11 +42844,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('setGrpVlAcbConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('setGrpVlAcbListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaInviteeId}}\", \"subjectType\": \"service_account\", \"roleId\": \"{{setGrpVlRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{setGrpVlRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_SERVICE_ACCOUNT\", \"id\": \"{{svaInviteeId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('setGrpVlAcbReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
@@ -43258,14 +43258,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22{{setGrpVcRole}}%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22{{setGrpVcRole}}%22&pageSize=1000"
               ]
             }
           },
@@ -43289,7 +43289,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaInviteeId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22{{setGrpVcRole}}%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -43327,11 +43327,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('setGrpVcAcbConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('setGrpVcAcbListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaInviteeId}}\", \"subjectType\": \"service_account\", \"roleId\": \"{{setGrpVcRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
+                  "const query = {\"roleId\": \"{{setGrpVcRole}}\", \"scopeId\": \"{{accountAId}}\", \"scopeType\": \"iam.account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1 && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase();",
+                  "}) && row.status === 'ACTIVE' && row.subjects?.length === 1 && [{\"type\": \"SUBJECT_TYPE_SERVICE_ACCOUNT\", \"id\": \"{{svaInviteeId}}\"}].every(expected => { const id = pm.variables.replaceIn(expected.id); return !!id && !id.includes('{') && row.subjects.filter(s => s.id === id && s.type === expected.type).length === 1; }) && row.subjects[0].id === row.subjectId && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase() && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('setGrpVcAcbReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",

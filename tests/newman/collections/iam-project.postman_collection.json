@@ -11138,14 +11138,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaAId}}&pageSize=1000",
+              "raw": "{{baseUrl}}/iam/v1/accessBindings?filter=role%3D%22rol674f6a6d7e4eeb3b6%22&pageSize=1000",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaAId}}&pageSize=1000"
+                "accessBindings?filter=role%3D%22rol674f6a6d7e4eeb3b6%22&pageSize=1000"
               ]
             }
           },
@@ -11169,7 +11169,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaAId}}&pageSize=1000');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings?filter=role%3D%22rol674f6a6d7e4eeb3b6%22&pageSize=1000');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -11207,11 +11207,11 @@
                   "const confirmed = !!operation && operation === pm.environment.get('keepGrantsAcbIdConfirmedOperation');",
                   "const page = pm.response.json();",
                   "pm.environment.unset('keepGrantsAcbIdListedCandidate');",
-                  "const query = {\"subjectId\": \"{{svaAId}}\", \"subjectType\": \"service_account\", \"roleId\": \"rol674f6a6d7e4eeb3b6\", \"scopeId\": \"{{keepGrantsProjectId}}\", \"scopeType\": \"iam.project\"};",
+                  "const query = {\"roleId\": \"rol674f6a6d7e4eeb3b6\", \"scopeId\": \"{{keepGrantsProjectId}}\", \"scopeType\": \"iam.project\", \"subjectId\": \"{{svaAId}}\", \"subjectType\": \"service_account\"};",
                   "const matches = row => Object.keys(query).every(key => {",
                   "  const value = pm.variables.replaceIn(query[key]);",
                   "  return !!value && !value.includes('{') && row[key] === value;",
-                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1;",
+                  "}) && row.status === 'ACTIVE' && (row.subjects || []).length <= 1 && !!row.target?.allInScope && !row.target.resources;",
                   "const rows = (page.accessBindings || []).filter(matches);",
                   "const attempt = Number(pm.environment.get('keepGrantsAcbIdReadAttempts') || 0);",
                   "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",

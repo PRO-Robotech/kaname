@@ -46,14 +46,7 @@ def _prepare_role(prefix, role_var):
     role_request = f"{prefix}-role"
     role_operation = role_var + "OpId"
     role_done = assert_op_success(op_var=role_operation, retry_unapplied_to=role_request)
-    role_done.test_script += [
-        "if (!(j.done === true && j.response && !j.error)) return;",
-        "const roleId = j.metadata && j.metadata.roleId;",
-        "const committed = typeof roleId === 'string' && /^rol[a-z0-9]+$/.test(roleId) && j.response.id === roleId;",
-        "pm.test('created role matches the Operation metadata', () => pm.expect(committed).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(role_var)}, roleId);",
-    ]
-    return [
+    return confirmed_creation(
         Step(name=role_request, method="POST", path="/iam/v1/roles",
              body={"name": prefix + "{{runId}}", "accountId": "{{accountAId}}",
                    "description": "URG-E: причина отзыва на крае",
@@ -63,8 +56,8 @@ def _prepare_role(prefix, role_var):
                          f"pm.environment.unset({js_str(role_var)});"],
              test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
                           *_assert_iam_op(), *save_from_response("j.id", role_operation)]),
-        role_done,
-    ]
+        role_done, op_var=role_operation, result_var=role_var,
+    )
 
 
 def _prepare_grant(prefix, role_var, binding_var):
@@ -73,19 +66,14 @@ def _prepare_grant(prefix, role_var, binding_var):
     grant_body = {"subjectType": "user", "subjectId": "{{userNOBId}}",
                   "roleId": "{{" + role_var + "}}", "scopeType": "iam.account", "scopeId": "{{accountAId}}",
                   "target": {"allInScope": {}}}
-    grant_operation = [*_assert_iam_op(), *save_from_response("j.id", "opId"),
-                       *save_from_response("j.metadata && j.metadata.accessBindingId", binding_var)]
+    grant_operation = [*_assert_iam_op(), *save_from_response("j.id", "opId")]
     grant = retry_binding_create_before_operation(
         grant_name, grant_body, "jwtAccountAdminA",
         [*assert_status(200), "if (pm.response.code !== 200) return;", *grant_operation],
         pre_script=["pm.environment.unset('opId');", f"pm.environment.unset({js_str(binding_var)});"],
         retry_cap=1, reject_operation_metadata=True,
     )
-    return [
-        grant,
-        poll_operation_until_done(),
-        assert_op_success(),
-    ]
+    return confirmed_creation(grant, poll_operation_until_done(), assert_op_success(), result_var=binding_var)
 
 
 def _cleanup(prefix, role_var, binding_var):
@@ -109,15 +97,6 @@ def _cleanup(prefix, role_var, binding_var):
 # KN-RTX-01 разрешает ещё один отзыв только после подтверждённого отката.
 revoke_done = assert_op_success(auth="jwtAccountAdminAStepUp", op_var="urgE1RevokeOpId",
                                 retry_unapplied_to="urge1-revoke")
-revoke_done.test_script += [
-    "if (!(j.done === true && j.response && !j.error)) return;",
-    "const bindingId = pm.environment.get('urgE1Acb');",
-    "pm.test('URG-E1: отозвана именно созданная выдача', () => {",
-    "  pm.expect(j.metadata && j.metadata.accessBindingId).to.eql(bindingId);",
-    "  pm.expect(j.response.id).to.eql(bindingId);",
-    "  pm.expect(j.response.status).to.eql('REVOKED');",
-    "});",
-]
 
 CASES.append(Case(
     id="IAM-AB-URG-E1-REVOCATION-REASON-VISIBLE-OK",
@@ -139,7 +118,7 @@ CASES.append(Case(
                           *save_from_response("typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && "
                                               "typeof j.done === 'boolean' ? j.id : undefined", "urgE1RevokeOpId")]),
         poll_operation_until_done(auth="jwtAccountAdminAStepUp", op_var="urgE1RevokeOpId"),
-        revoke_done,
+        *confirmed_revoke(revoke_done, binding_var="urgE1Acb", op_var="urgE1RevokeOpId"),
         Step(
             name="urge1-get",
             method="GET",

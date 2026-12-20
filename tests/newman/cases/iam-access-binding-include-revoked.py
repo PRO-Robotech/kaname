@@ -79,24 +79,15 @@ def _grant(name, role_id, scope_type, scope_id, save_var):
     body = {"subjectType": "user", "subjectId": "{{userNOBId}}", "roleId": role_id,
             "scopeType": scope_type, "scopeId": scope_id, "target": {"allInScope": {}}}
     completion = assert_op_success(op_var=operation, retry_unapplied_to=name, retry_once_var=retry)
-    completion.test_script += [
-        "if (!(j.done === true && j.response && !j.error)) return;",
-        "const bindingId = j.metadata && j.metadata.accessBindingId;",
-        "const committed = typeof bindingId === 'string' && /^acb[a-z0-9]+$/.test(bindingId) &&",
-        "  j.response.id === bindingId && j.response.status === 'ACTIVE';",
-        "pm.test('the created access binding matches its Operation and is ACTIVE', () =>",
-        "  pm.expect(committed).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(save_var)}, bindingId);",
-    ]
-    return [
+    return confirmed_creation(
         retry_binding_create_before_operation(
             name, body, "jwtAccountAdminA",
             [*assert_status(200), "if (pm.response.code !== 200) return;", *_assert_iam_op(),
              *save_from_response(OPERATION_ID, operation)],
             [f"pm.environment.unset({js_str(operation)});", f"pm.environment.unset({js_str(save_var)});"],
             retry_cap=1, retry_once_var=retry),
-        completion,
-    ]
+        completion, op_var=operation, result_var=save_var,
+    )
 
 
 def _revoke(name, save_var):
@@ -106,15 +97,6 @@ def _revoke(name, save_var):
     retry = save_var + "RevokeUnapplied"
     pending = js_str(retry + "Pending")
     completion = assert_op_success(op_var=operation, retry_unapplied_to=name, retry_once_var=retry)
-    completion.test_script += [
-        "if (!(j.done === true && j.response && !j.error)) return;",
-        f"const bindingId = pm.environment.get({js_str(save_var)});",
-        "pm.test('the intended access binding is revoked by its Operation', () => {",
-        "  pm.expect(j.metadata && j.metadata.accessBindingId).to.eql(bindingId);",
-        "  pm.expect(j.response.id).to.eql(bindingId);",
-        "  pm.expect(j.response.status).to.eql('REVOKED');",
-        "});",
-    ]
     return [
         Step(name=name, method="POST",
              path="/iam/v1/accessBindings/{{" + save_var + "}}:revoke", body={},
@@ -123,7 +105,7 @@ def _revoke(name, save_var):
                          f"pm.environment.unset({pending});", f"pm.environment.unset({js_str(operation)});"],
              test_script=[*assert_status(200), "if (pm.response.code !== 200) return;", *_assert_iam_op(),
                           *save_from_response(OPERATION_ID, operation)]),
-        completion,
+        *confirmed_revoke(completion, binding_var=save_var, op_var=operation),
     ]
 
 
