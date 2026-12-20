@@ -1467,6 +1467,23 @@ def assert_private_op_error(code: int, code_name: str, *, op_var: str = "opId",
     return step
 
 
+def confirmed_receipt(poll: Step, op_var: str, ready_var: str) -> Step:
+    op, ready = js_str(op_var), js_str(ready_var)
+    return replace(poll, test_script=[
+        *poll.test_script,
+        *assert_empty_operation_receipt(op_var),
+        "{",
+        "  const reply = pm.response.json();",
+        f"  const requested = pm.environment.get({op});",
+        "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+        "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+        "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+        "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+        f"  if (success) pm.environment.set({ready}, requested);",
+        "}",
+    ])
+
+
 def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str = "opId") -> List[Step]:
     """Resolve a generated ID without exposing the target in Operation.Get.
 
@@ -1520,20 +1537,7 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
         "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
         "});",
     ])
-    poll = polls[-1]
-    poll = replace(poll, test_script=[
-        *poll.test_script,
-        *assert_empty_operation_receipt(op_var),
-        "{",
-        "  const reply = pm.response.json();",
-        f"  const requested = pm.environment.get({op});",
-        "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
-        "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
-        "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-        "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
-        f"  if (success) pm.environment.set({ready}, requested);",
-        "}",
-    ])
+    poll = confirmed_receipt(polls[-1], op_var, result_var + "ConfirmedOperation")
     evidence = [
         f"const operation = pm.environment.get({op});",
         f"const confirmed = !!operation && operation === pm.environment.get({ready});",
@@ -1598,9 +1602,9 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
     The caller knows the unique name or email for this run. A membership
     requires a second, account-scoped check of the actual PENDING relationship.
     """
-    route, collection, attribute, prefix = {
-        "Group": ("groups", "groups", "name", "grp"),
-        "Membership": ("memberships", "users", "email", "usr"),
+    route, attribute = {
+        "Group": ("groups", "name"),
+        "Membership": ("memberships", "email"),
     }[kind]
     account = js_str(account_var)
     subject = fields[attribute]
@@ -1642,6 +1646,61 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
         "pm.test('successful receipt contains no resource', () => pm.expect(confirmed).to.eql(true));",
         f"if (confirmed) pm.environment.set({committed}, j.id);",
     ]
+    return [request, poll, *_subject_reads(name, auth, account_var, subject, kind, op_var, result_var)]
+
+
+def confirmed_invitation(request: Step, *polls: Step, result_var: str, op_var: str = "opId",
+                         same_as: Optional[str] = None, active: bool = False) -> List[Step]:
+    """Resolve the identity from its email and the account's own membership.
+
+    A single user may belong to more than one account. The user's historical
+    home account cannot stand in for the membership in this request.
+    """
+    if request.path not in ("/iam/v1/users:invite", "/iam/v1/memberships") or request.method != "POST":
+        raise ValueError(f"{request.name}: an invitation is required")
+    if result_var == same_as or (active and not same_as):
+        raise ValueError("the known identity must be independent of the lookup result")
+    account = re.fullmatch(r"\{\{(\w+)\}\}", request.body["accountId"])
+    if not account or not polls or any(s.path != "/operations/{{" + op_var + "}}" for s in polls):
+        raise ValueError("the membership and the admitted operation must be identified")
+    poll = polls[-1]
+    auth = request.auth if poll.auth == AUTH_INHERIT_OP else poll.auth
+    if not auth or auth not in (request.auth, request.auth.removesuffix("StepUp")):
+        raise ValueError("the credential must refer to the same author")
+    ready, candidate = op_var + "Committed", op_var + "Candidate"
+    request = replace(request, pre_script=[
+        *(f"pm.environment.unset({js_str(key)});" for key in (op_var, ready, candidate, result_var)),
+        *request.pre_script,
+    ], test_script=[
+        *request.test_script,
+        "pm.test('the invitation does not disclose a candidate user', () => {",
+        "  const issued = pm.response.json();",
+        "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
+        "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+        "  else pm.expect(issued.response).to.not.exist;",
+        "});",
+    ])
+    poll = confirmed_receipt(poll, op_var, ready)
+    checks = _subject_reads(request.name, auth, account[1], request.body["email"], "Membership", op_var,
+                            result_var, same_as=same_as, active=active, verify_status=True)
+    return [request, *polls[:-1], poll, *checks]
+
+
+def _subject_reads(name: str, auth: str, account_var: str, subject: str, kind: str, op_var: str, result_var: str,
+                   *, same_as: Optional[str] = None, active: bool = False, verify_status: bool = False) -> List[Step]:
+    collection, attribute, prefix = {
+        "Group": ("groups", "name", "grp"),
+        "Membership": ("users", "email", "usr"),
+    }[kind]
+    account = js_str(account_var)
+    candidate = js_str(op_var + "Candidate")
+    committed = js_str(op_var + "Committed")
+    state = "ACTIVE" if active else "PENDING"
+    identity_checks = []
+    if verify_status:
+        identity_checks.append(f"  row.inviteStatus === {js_str(state)} &&")
+    if same_as:
+        identity_checks.append(f"  row.id === pm.environment.get({js_str(same_as)}) &&")
     match = [
         f"const account = pm.environment.get({account});",
         f"const operation = pm.environment.get({js_str(op_var)});",
@@ -1660,6 +1719,7 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
             f"const requested = pm.variables.replaceIn({js_str(subject)});",
             "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
             f"  typeof row.id === 'string' && /^{prefix}[a-z0-9]+$/.test(row.id) &&",
+            *identity_checks,
             ("  row.accountId === account && row.name === requested;" if kind == "Group" else
              "  !!row.email && row.email.toLowerCase() === requested.toLowerCase();"),
             "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
@@ -1667,7 +1727,7 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
         ],
     )
     if kind == "Group":
-        return [request, poll, listing]
+        return [listing]
     membership = Step(
         name=name + "-read-membership", method="GET", auth=auth,
         path="/iam/v1/accounts/{{" + account_var + "}}/memberships?filter=userId%3D%22{{" + op_var + "Candidate}}%22",
@@ -1678,13 +1738,13 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
             "const row = rows[0] || {};",
             f"const candidate = pm.environment.get({candidate});",
             "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
-            "  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === 'PENDING';",
-            "pm.test('PENDING membership belongs to that account and user', () => pm.expect(valid).to.eql(true));",
+            f"  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === '{state}';",
+            f"pm.test('{state} membership belongs to that account and user', () => pm.expect(valid).to.eql(true));",
             f"if (valid) pm.environment.set({js_str(result_var)}, row.userId);",
             f"pm.environment.unset({candidate});",
         ],
     )
-    return [request, poll, listing, membership]
+    return [listing, membership]
 
 
 def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
@@ -2530,6 +2590,7 @@ _INJECTED = {
     "assert_op_success": assert_op_success,
     "create_subject_fixture": create_subject_fixture,
     "confirmed_creation": confirmed_creation,
+    "confirmed_invitation": confirmed_invitation,
     "assert_private_op_error": assert_private_op_error,
     "js_regex_src": js_regex_src,
     "js_name": js_name,

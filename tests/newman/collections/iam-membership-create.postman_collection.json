@@ -45,7 +45,7 @@
   ],
   "item": [
     {
-      "name": "IAM-ID1-MBR-CREATE-OK — POST /iam/v1/memberships заводит членство (response — Membership, PENDING), List аккаунта его видит; повтор через users:invite не удваивает",
+      "name": "IAM-ID1-MBR-CREATE-OK — POST /iam/v1/memberships заводит членство (PENDING), List аккаунта его видит; повтор через users:invite не удваивает",
       "description": "class:CRUD | class:HAPPY | class:IDEM | priority:P0",
       "item": [
         {
@@ -106,6 +106,11 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('mbrCreateOp');",
+                  "pm.environment.unset('mbrCreateOpCommitted');",
+                  "pm.environment.unset('mbrCreateOpCandidate');",
+                  "pm.environment.unset('mbrCreatedUserId');",
+                  "pm.environment.unset('mbrCreatedId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -133,7 +138,6 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.environment.unset('mbrCreateOp');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "pm.test('Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
@@ -141,16 +145,17 @@
                   "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
                   "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
                   "});",
-                  "pm.test('metadata операции — CreateMembershipMetadata: аккаунт и человек названы до исполнения', () => {",
-                  "  const j = pm.response.json();",
-                  "  pm.expect(j.metadata && j.metadata.accountId, JSON.stringify(j)).to.eql(pm.environment.get('accountAId'));",
-                  "  pm.expect(j.metadata && j.metadata.userId, JSON.stringify(j)).to.match(/^usr[a-z0-9]+$/);",
-                  "});",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('mbrCreateOp', String(v));",
-                  "} catch (e) {}"
+                  "} catch (e) {}",
+                  "pm.test('the invitation does not disclose a candidate user', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+                  "  else pm.expect(issued.response).to.not.exist;",
+                  "});"
                 ]
               }
             }
@@ -364,29 +369,274 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "const j = pm.response.json();",
-                  "pm.test('response операции — Membership названного аккаунта в состоянии PENDING', () => {",
-                  "  const m = j.response;",
-                  "  pm.expect(m, JSON.stringify(j)).to.be.an('object');",
-                  "  pm.expect(m.id, JSON.stringify(m)).to.match(/^mbr-[0-9a-z]{17}$/);",
-                  "  pm.expect(m.accountId, JSON.stringify(m)).to.eql(pm.environment.get('accountAId'));",
-                  "  pm.expect(m.userId, JSON.stringify(m)).to.match(/^usr[a-z0-9]+$/);",
-                  "  pm.expect(m.state, JSON.stringify(m)).to.eql('PENDING');",
-                  "  pm.expect(m.createdAt, JSON.stringify(m)).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/);",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('mbrCreateOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
                   "});",
-                  "pm.test('у НЕИЗВЕСТНОЙ почты строку завела эта операция — metadata.userId и response.userId совпадают', () => {",
-                  "  pm.expect(j.response && j.response.userId, JSON.stringify(j)).to.eql(j.metadata && j.metadata.userId);",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('mbrCreateOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
                   "});",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.response.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('mbrCreatedId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.response.userId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('mbrCreatedUserId', String(v));",
-                  "} catch (e) {}"
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('mbrCreateOp');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('mbrCreateOpCommitted', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ID1-MBR-CREATE-OK :: create-membership-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users?accountId={{accountAId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users?accountId={{accountAId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users?accountId={{accountAId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const account = pm.environment.get('accountAId');",
+                  "const operation = pm.environment.get('mbrCreateOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('mbrCreateOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.users || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('mbr-create-{{runId}}@kacho.local');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^usr[a-z0-9]+$/.test(row.id) &&",
+                  "  row.inviteStatus === 'PENDING' &&",
+                  "  !!row.email && row.email.toLowerCase() === requested.toLowerCase();",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('mbrCreateOpCandidate', row.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ID1-MBR-CREATE-OK :: create-membership-read-membership",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts/{{accountAId}}/memberships?filter=userId%3D%22{{mbrCreateOpCandidate}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts",
+                "{{accountAId}}",
+                "memberships?filter=userId%3D%22{{mbrCreateOpCandidate}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts/{{accountAId}}/memberships?filter=userId%3D%22{{mbrCreateOpCandidate}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const account = pm.environment.get('accountAId');",
+                  "const operation = pm.environment.get('mbrCreateOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('mbrCreateOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.memberships || [];",
+                  "const row = rows[0] || {};",
+                  "const candidate = pm.environment.get('mbrCreateOpCandidate');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === 'PENDING';",
+                  "pm.test('PENDING membership belongs to that account and user', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('mbrCreatedUserId', row.userId);",
+                  "pm.environment.unset('mbrCreateOpCandidate');",
+                  "pm.test('membership identifies the exact person and account after commit', () => {",
+                  "  pm.expect(valid).to.eql(true);",
+                  "  const m = row;",
+                  "  pm.expect(m).to.be.an('object');",
+                  "  pm.expect(m.id).to.match(/^mbr-[0-9a-z]{17}$/);",
+                  "  pm.expect(m.accountId).to.eql(pm.environment.get('accountAId'));",
+                  "  pm.expect(m.userId).to.match(/^usr[0-9a-z]{17}$/);",
+                  "  pm.expect(m.userId).to.eql(pm.environment.get('mbrCreatedUserId'));",
+                  "  pm.expect(m.state).to.eql('PENDING');",
+                  "  pm.expect(m.createdAt).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/);",
+                  "  pm.environment.set('mbrCreatedId', m.id);",
+                  "});"
                 ]
               }
             }
@@ -576,6 +826,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('mbrInviteOp');",
+                  "pm.environment.unset('mbrInviteOpCommitted');",
+                  "pm.environment.unset('mbrInviteOpCandidate');",
+                  "pm.environment.unset('mbrInviteOpUserId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -603,7 +857,6 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.environment.unset('mbrInviteOp');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "pm.test('Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
@@ -615,7 +868,13 @@
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('mbrInviteOp', String(v));",
-                  "} catch (e) {}"
+                  "} catch (e) {}",
+                  "pm.test('the invitation does not disclose a candidate user', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+                  "  else pm.expect(issued.response).to.not.exist;",
+                  "});"
                 ]
               }
             }
@@ -829,9 +1088,274 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('прежний глагол вернул ТУ ЖЕ строку человека', () => {",
-                  "  const j = pm.response.json();",
-                  "  pm.expect(j.response && j.response.id, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedUserId'));",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('mbrInviteOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('mbrInviteOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('mbrInviteOp');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('mbrInviteOpCommitted', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ID1-MBR-CREATE-OK :: repeat-via-users-invite-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users?accountId={{accountAId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users?accountId={{accountAId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users?accountId={{accountAId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const account = pm.environment.get('accountAId');",
+                  "const operation = pm.environment.get('mbrInviteOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('mbrInviteOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.users || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('mbr-create-{{runId}}@kacho.local');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^usr[a-z0-9]+$/.test(row.id) &&",
+                  "  row.inviteStatus === 'PENDING' &&",
+                  "  row.id === pm.environment.get('mbrCreatedUserId') &&",
+                  "  !!row.email && row.email.toLowerCase() === requested.toLowerCase();",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('mbrInviteOpCandidate', row.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ID1-MBR-CREATE-OK :: repeat-via-users-invite-read-membership",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts/{{accountAId}}/memberships?filter=userId%3D%22{{mbrInviteOpCandidate}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts",
+                "{{accountAId}}",
+                "memberships?filter=userId%3D%22{{mbrInviteOpCandidate}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts/{{accountAId}}/memberships?filter=userId%3D%22{{mbrInviteOpCandidate}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const account = pm.environment.get('accountAId');",
+                  "const operation = pm.environment.get('mbrInviteOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('mbrInviteOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.memberships || [];",
+                  "const row = rows[0] || {};",
+                  "const candidate = pm.environment.get('mbrInviteOpCandidate');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === 'PENDING';",
+                  "pm.test('PENDING membership belongs to that account and user', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('mbrInviteOpUserId', row.userId);",
+                  "pm.environment.unset('mbrInviteOpCandidate');",
+                  "pm.test('membership identifies the exact person and account after commit', () => {",
+                  "  pm.expect(valid).to.eql(true);",
+                  "  const m = row;",
+                  "  pm.expect(m).to.be.an('object');",
+                  "  pm.expect(m.id).to.match(/^mbr-[0-9a-z]{17}$/);",
+                  "  pm.expect(m.accountId).to.eql(pm.environment.get('accountAId'));",
+                  "  pm.expect(m.userId).to.match(/^usr[0-9a-z]{17}$/);",
+                  "  pm.expect(m.userId).to.eql(pm.environment.get('mbrCreatedUserId'));",
+                  "  pm.expect(m.state).to.eql('PENDING');",
+                  "  pm.expect(m.createdAt).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/);",
+                  "  pm.expect(pm.environment.get('mbrCreatedId')).to.match(/^mbr-[0-9a-z]{17}$/);\n  pm.expect(m.id).to.eql(pm.environment.get('mbrCreatedId'));",
                   "});"
                 ]
               }
@@ -1021,6 +1545,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('mbrRepeatOp');",
+                  "pm.environment.unset('mbrRepeatOpCommitted');",
+                  "pm.environment.unset('mbrRepeatOpCandidate');",
+                  "pm.environment.unset('mbrRepeatOpUserId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -1048,7 +1576,6 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.environment.unset('mbrRepeatOp');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "pm.test('Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
@@ -1056,16 +1583,17 @@
                   "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
                   "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
                   "});",
-                  "pm.test('metadata операции — CreateMembershipMetadata: аккаунт и человек названы до исполнения', () => {",
-                  "  const j = pm.response.json();",
-                  "  pm.expect(j.metadata && j.metadata.accountId, JSON.stringify(j)).to.eql(pm.environment.get('accountAId'));",
-                  "  pm.expect(j.metadata && j.metadata.userId, JSON.stringify(j)).to.match(/^usr[a-z0-9]+$/);",
-                  "});",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('mbrRepeatOp', String(v));",
-                  "} catch (e) {}"
+                  "} catch (e) {}",
+                  "pm.test('the invitation does not disclose a candidate user', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+                  "  else pm.expect(issued.response).to.not.exist;",
+                  "});"
                 ]
               }
             }
@@ -1279,10 +1807,274 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('повтор новым глаголом отвечает ТЕМ ЖЕ членством — ни второй строки, ни второго id', () => {",
-                  "  const j = pm.response.json();",
-                  "  pm.expect(j.response && j.response.id, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedId'));",
-                  "  pm.expect(j.response && j.response.userId, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedUserId'));",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('mbrRepeatOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('mbrRepeatOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('mbrRepeatOp');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('mbrRepeatOpCommitted', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ID1-MBR-CREATE-OK :: repeat-via-memberships-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users?accountId={{accountAId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users?accountId={{accountAId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users?accountId={{accountAId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const account = pm.environment.get('accountAId');",
+                  "const operation = pm.environment.get('mbrRepeatOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('mbrRepeatOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.users || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('mbr-create-{{runId}}@kacho.local');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^usr[a-z0-9]+$/.test(row.id) &&",
+                  "  row.inviteStatus === 'PENDING' &&",
+                  "  row.id === pm.environment.get('mbrCreatedUserId') &&",
+                  "  !!row.email && row.email.toLowerCase() === requested.toLowerCase();",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('mbrRepeatOpCandidate', row.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ID1-MBR-CREATE-OK :: repeat-via-memberships-read-membership",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts/{{accountAId}}/memberships?filter=userId%3D%22{{mbrRepeatOpCandidate}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts",
+                "{{accountAId}}",
+                "memberships?filter=userId%3D%22{{mbrRepeatOpCandidate}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts/{{accountAId}}/memberships?filter=userId%3D%22{{mbrRepeatOpCandidate}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const account = pm.environment.get('accountAId');",
+                  "const operation = pm.environment.get('mbrRepeatOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('mbrRepeatOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.memberships || [];",
+                  "const row = rows[0] || {};",
+                  "const candidate = pm.environment.get('mbrRepeatOpCandidate');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === 'PENDING';",
+                  "pm.test('PENDING membership belongs to that account and user', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('mbrRepeatOpUserId', row.userId);",
+                  "pm.environment.unset('mbrRepeatOpCandidate');",
+                  "pm.test('membership identifies the exact person and account after commit', () => {",
+                  "  pm.expect(valid).to.eql(true);",
+                  "  const m = row;",
+                  "  pm.expect(m).to.be.an('object');",
+                  "  pm.expect(m.id).to.match(/^mbr-[0-9a-z]{17}$/);",
+                  "  pm.expect(m.accountId).to.eql(pm.environment.get('accountAId'));",
+                  "  pm.expect(m.userId).to.match(/^usr[0-9a-z]{17}$/);",
+                  "  pm.expect(m.userId).to.eql(pm.environment.get('mbrCreatedUserId'));",
+                  "  pm.expect(m.state).to.eql('PENDING');",
+                  "  pm.expect(m.createdAt).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/);",
+                  "  pm.expect(pm.environment.get('mbrCreatedId')).to.match(/^mbr-[0-9a-z]{17}$/);\n  pm.expect(m.id).to.eql(pm.environment.get('mbrCreatedId'));",
                   "});"
                 ]
               }
@@ -1292,7 +2084,7 @@
       ]
     },
     {
-      "name": "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT — Та же почта в аккаунт B новым глаголом → та же строка человека (metadata.userId = известная), второе членство в B; в A членство цело",
+      "name": "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT — Та же почта в аккаунт B новым глаголом → та же строка человека, второе членство в B; в A членство цело",
       "description": "class:CRUD | class:HAPPY | priority:P0",
       "item": [
         {
@@ -1353,6 +2145,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('mbrSecondOp');",
+                  "pm.environment.unset('mbrSecondOpCommitted');",
+                  "pm.environment.unset('mbrSecondOpCandidate');",
+                  "pm.environment.unset('mbrSecondOpUserId');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -1380,7 +2176,6 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.environment.unset('mbrSecondOp');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "pm.test('Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
@@ -1388,15 +2183,17 @@
                   "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
                   "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
                   "});",
-                  "pm.test('ИЗВЕСТНАЯ почта: metadata.userId называет её строку, а не свежего кандидата', () => {",
-                  "  const j = pm.response.json();",
-                  "  pm.expect(j.metadata && j.metadata.userId, JSON.stringify(j)).to.eql(pm.environment.get('mbrCreatedUserId'));",
-                  "});",
                   "try {",
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('mbrSecondOp', String(v));",
-                  "} catch (e) {}"
+                  "} catch (e) {}",
+                  "pm.test('the invitation does not disclose a candidate user', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+                  "  else pm.expect(issued.response).to.not.exist;",
+                  "});"
                 ]
               }
             }
@@ -1610,12 +2407,274 @@
                   "pm.environment.unset('_authRetryCount');",
                   "pm.environment.unset('_authRetryStarted');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('ответ — членство в B ТОГО ЖЕ человека; строка одна на оба аккаунта', () => {",
-                  "  const j = pm.response.json();",
-                  "  const m = j.response;",
-                  "  pm.expect(m.accountId, JSON.stringify(m)).to.eql(pm.environment.get('accountBId'));",
-                  "  pm.expect(m.userId, JSON.stringify(m)).to.eql(pm.environment.get('mbrCreatedUserId'));",
-                  "  pm.expect(m.id, JSON.stringify(m)).to.not.eql(pm.environment.get('mbrCreatedId'));",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('mbrSecondOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('mbrSecondOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('mbrSecondOp');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('mbrSecondOpCommitted', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT :: create-membership-in-b-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users?accountId={{accountBId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users?accountId={{accountBId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminB'",
+                  "const __t = pm.environment.get('jwtAccountAdminB') || pm.variables.get('jwtAccountAdminB') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminB is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminB is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users?accountId={{accountBId}}&filter=email%3D%22mbr-create-{{runId}}%40kacho.local%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const account = pm.environment.get('accountBId');",
+                  "const operation = pm.environment.get('mbrSecondOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('mbrSecondOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.users || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('mbr-create-{{runId}}@kacho.local');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^usr[a-z0-9]+$/.test(row.id) &&",
+                  "  row.inviteStatus === 'PENDING' &&",
+                  "  row.id === pm.environment.get('mbrCreatedUserId') &&",
+                  "  !!row.email && row.email.toLowerCase() === requested.toLowerCase();",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('mbrSecondOpCandidate', row.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-ID1-MBR-CREATE-SECOND-ACCOUNT :: create-membership-in-b-read-membership",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts/{{accountBId}}/memberships?filter=userId%3D%22{{mbrSecondOpCandidate}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts",
+                "{{accountBId}}",
+                "memberships?filter=userId%3D%22{{mbrSecondOpCandidate}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminB'",
+                  "const __t = pm.environment.get('jwtAccountAdminB') || pm.variables.get('jwtAccountAdminB') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminB is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminB is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts/{{accountBId}}/memberships?filter=userId%3D%22{{mbrSecondOpCandidate}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const account = pm.environment.get('accountBId');",
+                  "const operation = pm.environment.get('mbrSecondOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('mbrSecondOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.memberships || [];",
+                  "const row = rows[0] || {};",
+                  "const candidate = pm.environment.get('mbrSecondOpCandidate');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === 'PENDING';",
+                  "pm.test('PENDING membership belongs to that account and user', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('mbrSecondOpUserId', row.userId);",
+                  "pm.environment.unset('mbrSecondOpCandidate');",
+                  "pm.test('membership identifies the exact person and account after commit', () => {",
+                  "  pm.expect(valid).to.eql(true);",
+                  "  const m = row;",
+                  "  pm.expect(m).to.be.an('object');",
+                  "  pm.expect(m.id).to.match(/^mbr-[0-9a-z]{17}$/);",
+                  "  pm.expect(m.accountId).to.eql(pm.environment.get('accountBId'));",
+                  "  pm.expect(m.userId).to.match(/^usr[0-9a-z]{17}$/);",
+                  "  pm.expect(m.userId).to.eql(pm.environment.get('mbrCreatedUserId'));",
+                  "  pm.expect(m.state).to.eql('PENDING');",
+                  "  pm.expect(m.createdAt).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/);",
+                  "  pm.expect(pm.environment.get('mbrCreatedId')).to.match(/^mbr-[0-9a-z]{17}$/);\n  pm.expect(m.id).to.not.eql(pm.environment.get('mbrCreatedId'));",
                   "});"
                 ]
               }

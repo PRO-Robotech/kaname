@@ -920,10 +920,16 @@ def test_fresh_invite_probes_use_only_the_committed_user_and_keep_denials_single
             receipt = list(items.values())[i + 1]
             script = _script(receipt, "test")
             assert f"setNextRequest({gen.js_str(item['name'])})" in script
-            for guard in ("InviteUserMetadata", "pm.environment.get('accountAId')",
-                          "j.id === expected && j.id !== retired", "j.response === undefined",
-                          "j.error.code === 10", "j.response.id === j.metadata.userId"):
+            for guard in ("j.id === expected && j.id !== retired", "j.response === undefined",
+                          "j.error.code === 10", "type.googleapis.com/google.protobuf.Empty"):
                 assert guard in script
+            lookup = _script(items[name + "-read-subject"], "test")
+            membership = _script(items[name + "-read-membership"], "test")
+            assert "row.inviteStatus === 'PENDING'" in lookup
+            assert "row.email.toLowerCase() === requested.toLowerCase()" in lookup
+            for guard in ("pm.environment.get('accountAId')", "row.accountId === account",
+                          "row.userId === candidate", "row.state === 'PENDING'", "rows.length === 1"):
+                assert guard in membership
             if name == "invite-govprobe":
                 assert "govVictimIdOpId" in gen._url_raw(receipt)
                 assert "pm.environment.unset('govVictimId')" in _script(item, "prerequest")
@@ -1083,10 +1089,15 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
                             "rows.length === 1", "operation === pm.environment.get", "row.userId"):
                 assert receipt in _script(member, "test")
         if collection == "iam-membership-mine":
-            for receipt in ("CreateMembershipMetadata", "pm.environment.get('accountAId')",
-                            "pm.environment.get('ceremonyUserId')", "j.id === expected && j.id !== retired",
-                            "j.response === undefined", "!retired"):
+            for receipt in ("j.id === expected && j.id !== retired", "j.response === undefined",
+                            "!retired", "type.googleapis.com/google.protobuf.Empty"):
                 assert receipt in matching[0][1]
+            listed = _script(_items(case)[name + "-read-subject"], "test")
+            verified = _script(_items(case)[name + "-read-membership"], "test")
+            assert "row.id === pm.environment.get('ceremonyUserId')" in listed
+            assert "row.inviteStatus === 'ACTIVE'" in listed
+            assert "pm.environment.get('accountAId')" in verified
+            assert "row.accountId === account && row.userId === candidate && row.state === 'ACTIVE'" in verified
 
 
 def test_creation_publishes_only_after_matching_history():
@@ -1469,3 +1480,59 @@ def test_esc_fixture_success_captures_only_its_own_operation_and_resource():
     assert result["opId"] == "current-op"
     assert result["captured"] == "current-resource"
     assert result["failures"] == []
+
+
+def test_invitation_publishes_only_a_confirmed_member_in_the_requested_account():
+    import json
+    import subprocess
+
+    request = gen.Step(name="invite", method="POST", path="/iam/v1/memberships", auth="jwtAccountAdminA",
+                       body={"accountId": "{{accountAId}}", "email": "{{email}}"})
+    poll = gen.Step(name="check", method="GET", path="/operations/{{opId}}", auth=request.auth)
+    steps = gen.confirmed_invitation(request, poll, result_var="confirmed", same_as="known", active=True)
+    assert len(steps) == 4 and all(s.auth == request.auth for s in steps)
+    assert steps[2].path == "/iam/v1/users?accountId={{accountAId}}&filter=email%3D%22{{email}}%22"
+    assert steps[3].path == "/iam/v1/accounts/{{accountAId}}/memberships?filter=userId%3D%22{{opIdCandidate}}%22"
+    scripts = ["\n".join(steps[0].pre_script)] + ["\n".join(s.test_script) for s in steps[1:]]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [start, poll, lookup, membership] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['accountAId','acc1'],['email','Invite@example.org'],['known','usr1']]);
+function execute(script, data) {
+  let failed = false;
+  const pm = {
+    variables:{replaceIn:v=>v.replace(/\{\{(\w+)\}\}/g,(_,key)=>env.get(key))},
+    response:{code:200,json:()=>data},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.equal(v,w)}}),
+  };
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const user={id:'usr1',email:'invite@example.org',inviteStatus:'ACTIVE',accountId:'other-home'};
+const row={id:'mbr-01',accountId:'acc1',userId:'usr1',state:'ACTIVE'};
+function reset(){
+  for (const k of ['opId','opIdCommitted','opIdCandidate','confirmed']) env.set(k,'old');
+  assert(execute(start,{}));
+  for (const k of ['opId','opIdCommitted','opIdCandidate','confirmed']) assert(!env.has(k));
+  env.set('opId',ok.id);
+}
+for (const wrong of [{id:'iop8'},{done:false},{metadata:{userId:'usr1'}},{response:{...ok.response,userId:'usr1'}}]) {
+  reset();assert(!execute(poll,{...ok,...wrong}));
+  assert(!execute(lookup,{users:[user]}));assert(!execute(membership,{memberships:[row]}));assert(!env.has('confirmed'));
+}
+for (const users of [[user,user],[{...user,id:'usr2'}],[{...user,email:'other'}],[{...user,inviteStatus:'PENDING'}]]) {
+  reset();assert(execute(poll,ok));assert(!execute(lookup,{users}));
+  assert(!execute(membership,{memberships:[row]}));assert(!env.has('confirmed'));
+}
+for (const members of [[row,row],[{...row,accountId:'acc2'}],[{...row,userId:'usr2'}],[{...row,state:'PENDING'}],[row]]) {
+  reset();assert(execute(poll,ok));assert(execute(lookup,{users:[user]}));assert(!env.has('confirmed'));
+  const good=members.length===1 && members[0]===row;
+  assert.equal(execute(membership,{memberships:members}),good);
+  assert.equal(env.get('confirmed'),good?'usr1':undefined);
+  assert(!env.has('opIdCandidate'));
+}
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)

@@ -36,6 +36,10 @@ import (
 
 func readDeletionRefusal(t *testing.T, l operationLogins, reader operations.Repo) func(string) *rpcstatus.Status {
 	t.Helper()
+	return readOperationRefusal(t, l, reader, codes.FailedPrecondition)
+}
+func readOperationRefusal(t *testing.T, l operationLogins, reader operations.Repo, code codes.Code) func(string) *rpcstatus.Status {
+	t.Helper()
 	conn, front := operationWireReader(t, l, reader, nil)
 	client := operationpb.NewOperationServiceClient(conn)
 	return func(id string) *rpcstatus.Status {
@@ -60,7 +64,7 @@ func readDeletionRefusal(t *testing.T, l operationLogins, reader operations.Repo
 		require.True(t, response.Done)
 		require.Empty(t, response.Description)
 		require.Nil(t, response.GetMetadata())
-		require.Equal(t, int32(codes.FailedPrecondition), response.GetError().GetCode())
+		require.Equal(t, int32(code), response.GetError().GetCode())
 		return response.GetError()
 	}
 }

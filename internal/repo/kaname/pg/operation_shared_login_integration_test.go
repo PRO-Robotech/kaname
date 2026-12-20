@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -26,8 +27,10 @@ import (
 	"github.com/PRO-Robotech/corelib/tokenpolicy"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/group"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/user"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/outboxtypes"
 	"github.com/PRO-Robotech/kaname/internal/refusaldomain"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/tokensigner"
@@ -169,4 +172,75 @@ func TestOperationTarget_SharedReferenceRefusals(t *testing.T) {
 	var count int
 	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM kaname.group_members WHERE group_id=$1", string(gid)).Scan(&count))
 	require.Zero(t, count)
+}
+
+// grantInvitation lets this test exercise the real invitation writer for the
+// signed machine and this one account. Other checks remain denied.
+type grantInvitation string
+
+func (a grantInvitation) Check(_ context.Context, subject, relation, object string) (bool, error) {
+	return subject == "service_account:sva00000000000000017" && object == "account:"+string(a) && relation == "editor", nil
+}
+
+func TestOperationTarget_SharedMembershipRefusals(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration: PostgreSQL")
+	}
+	ctx, pool := catalogPool(t)
+	l := twoOperationLogins(t, pool)
+	require.NoError(t, refusaldomain.Declare(refusaldomain.ProductSuffix))
+	repo, err := pg.NewOperationRepo(pool, shared.NewTerminalRefusalRepo(operations.NewRepo(pool, "kaname")))
+	require.NoError(t, err)
+	storage := pg.New(pool, nil)
+	l.first = sharedOperationLogin(t, l, "soc00000000000000011")
+	writer := l.presented(t, l.first)
+	read := readDeletionRefusal(t, l, repo.PublicReads())
+	pid := ids.NewID(domain.PrefixProject)
+	_, err = pool.Exec(ctx, `INSERT INTO kaname.projects(id,account_id,name) VALUES($1,$2,'test-oh')`, pid, string(l.a))
+	require.NoError(t, err)
+
+	rec, _ := newReconciler(pool)
+	create := user.NewInviteUserUseCase(storage, repo, grantInvitation(l.a)).
+		WithInviteMailRateLimit(outboxtypes.InviteMailRateLimit{MaxPerWindow: 5, Window: time.Hour}, nil).
+		WithObjectReconciler(rec)
+	in := user.InviteUserInput{AccountID: l.a, Email: "member@example.org", ProjectID: domain.ProjectID(pid), RoleID: domain.SystemViewerRoleID}
+	op, err := create.Execute(writer, in)
+	require.NoError(t, err)
+	require.Nil(t, awaitOperation(t, ctx, repo, op.ID).Error)
+	var uid, bid string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT subject_id,id FROM kaname.access_bindings WHERE resource_id=$1 AND role_id=$2`, pid, string(in.RoleID)).Scan(&uid, &bid))
+	again, err := create.Execute(writer, in)
+	require.NoError(t, err)
+	duplicate := awaitOperation(t, ctx, repo, again.ID)
+	require.Equal(t, int32(codes.AlreadyExists), duplicate.Error.GetCode(), "%v", duplicate.Error)
+	require.Equal(t, "these permissions are already granted to "+uid+" on project:"+pid, duplicate.Error.Message)
+	getDuplicate := readOperationRefusal(t, l, repo.PublicReads(), codes.AlreadyExists)
+	checkHoldDetail(t, getDuplicate(again.ID), "")
+
+	remove, err := user.NewRemoveFromAccountUseCase(storage, repo).Execute(writer, domain.UserID(uid), l.a)
+	require.NoError(t, err)
+	blocked := awaitOperation(t, ctx, repo, remove.ID)
+	require.Equal(t, int32(codes.FailedPrecondition), blocked.Error.GetCode(), "%v", blocked.Error)
+	require.Equal(t, "User "+uid+" still has active access bindings in Account "+string(l.a)+" and cannot be removed from it: "+bid+" (1 total); revoke them before removing the membership", blocked.Error.Message)
+	require.Len(t, blocked.Error.Details, 1)
+	var info errdetails.ErrorInfo
+	require.NoError(t, blocked.Error.Details[0].UnmarshalTo(&info))
+	require.Equal(t, "MEMBERSHIP_CARRIES_RIGHTS", info.Reason)
+	require.Equal(t, bid, info.Metadata["blocking_binding_ids"])
+	require.Equal(t, "1", info.Metadata["blocking_binding_count"])
+	checkHoldDetail(t, read(remove.ID), "")
+
+	unbound, err := create.Execute(writer, user.InviteUserInput{AccountID: l.a, Email: "unbound@example.org"})
+	require.NoError(t, err)
+	require.Nil(t, awaitOperation(t, ctx, repo, unbound.ID).Error)
+	var person string
+	require.NoError(t, pool.QueryRow(ctx, "SELECT id FROM kaname.users WHERE email='unbound@example.org'").Scan(&person))
+	e := &removalEnv{pool: pool, repo: storage, ops: repo}
+	grant := string(e.grantOn(t, "account", string(l.a), domain.UserID(person)))
+	del, err := user.NewDeleteUserUseCase(storage, repo).Execute(writer, domain.UserID(person))
+	require.NoError(t, err)
+	hold := awaitOperation(t, ctx, repo, del.ID)
+	require.Equal(t, int32(codes.FailedPrecondition), hold.Error.GetCode(), "%v", hold.Error)
+	require.Equal(t, "User "+person+" has active access bindings and cannot be deleted: AccessBinding "+grant+" on account "+string(l.a)+" is revoked by an administrator of that account (active bindings: 1)", hold.Error.Message)
+	checkHoldDetail(t, read(del.ID), "")
 }

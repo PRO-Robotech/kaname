@@ -170,10 +170,8 @@ CASES.append(Case(
             test_script=[
                 *assert_status(200),
                 *save_from_response("j.id", "mineInvOp"),
-                "pm.test('metadata называет ВТОРОГО человека — почта платформе известна, строка одна', () => {",
-                "  const j = pm.response.json();",
-                "  pm.expect(j.metadata && j.metadata.userId, JSON.stringify(j)).to.eql(pm.environment.get('ceremonyNoBindingsUserId'));",
-                "});",
+                *assert_operation_envelope(),
+                "pm.test('no candidate in membership receipt', () => pm.expect(!!pm.response.json().metadata).to.eql(false));",
             ],
         ),
         _poll("mineInvOp", "jwtHumanCeremonyStepUp"),
@@ -287,32 +285,13 @@ CASES.append(Case(
 # параметры ответа не меняют.
 # ---------------------------------------------------------------------------
 _PAGINATION_INVITE = "account-a-admin-invites-the-person"
-_PAGINATION_INVITE_SCOPE = [
-    "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
-    "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' &&",
-    "  j.metadata.accountId === pm.environment.get('accountAId') &&",
-    "  typeof j.metadata.userId === 'string' && j.metadata.userId !== '' &&",
-    "  j.metadata.userId === pm.environment.get('ceremonyUserId');",
-]
-
 # Повтор разрешён для той же пары только после явного отказа операции без применения.
 _pagination_invite_poll = assert_op_success(
     auth="jwtAccountAdminA", op_var="mineAInvOp", retry_unapplied_to=_PAGINATION_INVITE,
     poll_cap=60, retry_once_var="mineAInvUnapplied",
 )
 _pagination_invite_poll.name = "poll-mineAInvOp"
-_pagination_poll_parse, *_pagination_poll_checks = _pagination_invite_poll.test_script
-assert _pagination_poll_parse.startswith("const j = ")
-_pagination_invite_poll.test_script = [
-    "const j = (() => {",
-    "  try {",
-    "    const j = pm.response.json();",
-    *("    " + line for line in _PAGINATION_INVITE_SCOPE),
-    "    return target ? j : undefined;",
-    "  } catch { return undefined; }",
-    "})();",
-    *_pagination_poll_checks,
-]
+
 
 CASES.append(Case(
     id="IAM-ID2-MINE-PAGINATION",
@@ -320,30 +299,32 @@ CASES.append(Case(
     classes=["VAL", "NEG", "BVA", "HAPPY"],
     priority="P0",
     steps=[
-        Step(
-            name=_PAGINATION_INVITE,
-            method="POST",
-            path="/iam/v1/memberships",
-            body={"accountId": "{{accountAId}}", "email": "{{ceremonyEmail}}"},
-            auth="jwtAccountAdminA",
-            pre_script=[
-                "if (pm.environment.get('mineAInvUnappliedPending') !== '1') pm.environment.unset('mineAInvUnapplied');",
-                "pm.environment.unset('mineAInvUnappliedPending');",
-                "pm.environment.unset('mineAInvOp');",
-            ],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                _pagination_poll_parse,
-                *_PAGINATION_INVITE_SCOPE,
-                "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
-                "  j.id !== pm.environment.get('mineAInvUnapplied');",
-                "pm.test('операция создания членства называет аккаунт A и человека церемонии', () =>",
-                "  pm.expect(Boolean(accepted), JSON.stringify(j)).to.eql(true));",
-                "if (accepted) pm.environment.set('mineAInvOp', j.id);",
-            ],
+        *confirmed_invitation(
+            Step(
+                name=_PAGINATION_INVITE,
+                method="POST",
+                path="/iam/v1/memberships",
+                body={"accountId": "{{accountAId}}", "email": "{{ceremonyEmail}}"},
+                auth="jwtAccountAdminA",
+                pre_script=[
+                    "if (pm.environment.get('mineAInvUnappliedPending') !== '1') pm.environment.unset('mineAInvUnapplied');",
+                    "pm.environment.unset('mineAInvUnappliedPending');",
+                    "pm.environment.unset('mineAInvOp');",
+                ],
+                test_script=[
+                    *assert_status(200),
+                    "if (pm.response.code !== 200) return;",
+                    "const j = pm.response.json();",
+                    "const accepted = !j.metadata && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
+                    "  j.id !== pm.environment.get('mineAInvUnapplied');",
+                    "pm.test('получена новая квитанция создания без предварительного ID человека', () =>",
+                    "  pm.expect(Boolean(accepted), JSON.stringify(j)).to.eql(true));",
+                    "if (accepted) pm.environment.set('mineAInvOp', j.id);",
+                ],
+            ),
+            _pagination_invite_poll,
+            result_var="mineConfirmedUserId", op_var="mineAInvOp", same_as="ceremonyUserId", active=True,
         ),
-        _pagination_invite_poll,
         Step(
             name="page-size-out-of-range",
             method="GET",
