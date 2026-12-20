@@ -24,7 +24,10 @@ class Front:
         if self.field:
             row[self.field] = "PENDING" if self.field == "state" else "wrong"
         if "/operations/" in url:
-            return 200, {"done": True, "response": row}
+            return 200, {"id": "iop-fixture", "done": True,
+                         "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}}
+        if "/memberships?" in url:
+            return 200, {"memberships": [row]}
         return self.read_code, row
 
 
@@ -43,3 +46,47 @@ def test_one_fact_wrong_membership_is_rejected(field):
 def test_unreadable_membership_is_rejected():
     with pytest.raises(seed.Finding, match="чтение"):
         seed.active_group_account_member(Front(read_code=403), "https://fixture", "token", "acc-a", "group@fixture.invalid", "usr-group")
+
+
+def test_resource_capture_uses_authorized_pages_even_with_an_empty_receipt():
+    class Pages:
+        def json_ask(self, url, **kw):
+            assert kw.get("token") == "user-a"
+            if kw.get("method") == "POST":
+                return 200, {"id": "iop1"}
+            if "/operations/" in url:
+                return 200, {"id": "iop1", "done": True,
+                             "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}}
+            assert "/projects?accountId=acc-a" in url
+            if "pageToken=next%2B" not in url:
+                return 200, {"projects": [{"accountId": "acc-b", "name": "same", "id": "other"}],
+                             "nextPageToken": "next+"}
+            return 200, {"projects": [{"accountId": "acc-a", "name": "same", "id": "chosen"}]}
+
+    result = seed.create_named_fixture(Pages(), "https://fixture", "user-a", "/iam/v1/projects",
+                                       {"accountId": "acc-a", "name": "same"}, "fixture")
+    assert result["id"] == "chosen"
+
+
+@pytest.mark.parametrize("failure", ["wrong-op", "no-grant", "duplicate", "wrong-parent", "loop", "bad-result"])
+def test_failed_capture_does_not_publish_an_id(failure):
+    class Pages:
+        def json_ask(self, url, **kw):
+            if kw.get("method") == "POST":
+                return 200, {"id": "iop1"}
+            if "/operations/" in url:
+                response = {"@type": "type.googleapis.com/google.protobuf.Empty"}
+                if failure == "bad-result":
+                    response = {"@type": "type.googleapis.com/kaname.cloud.iam.v1.Group", "id": "unrelated"}
+                return 200, {"id": "other" if failure == "wrong-op" else "iop1", "done": True,
+                             "response": response}
+            assert failure != "wrong-op"
+            if failure == "no-grant":
+                return 403, {}
+            row = {"id": "grp1", "name": "same", "accountId": "acc-b" if failure == "wrong-parent" else "acc-a"}
+            return 200, {"groups": [row, {**row, "id": "grp2"}] if failure == "duplicate" else [row],
+                         "nextPageToken": "again" if failure == "loop" else ""}
+
+    with pytest.raises(seed.Finding):
+        seed.create_named_fixture(Pages(), "https://fixture", "user-a", "/iam/v1/groups",
+                                  {"accountId": "acc-a", "name": "same"}, "fixture")

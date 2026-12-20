@@ -84,7 +84,7 @@ def prepare_esc_given(http, public, values):
         response = own.post_operation(http, public, admin,
             "/iam/v1/accessBindings/" + binding["id"] + ":revoke", {}, "Esc повторное Дано")
         code, retained = http.json_ask(path, token=admin)
-        if (response.get("id") != binding["id"] or response.get("status") != "REVOKED"
+        if ((response.get("id") and (response["id"] != binding["id"] or response.get("status") != "REVOKED"))
                 or code != 200 or retained.get("id") != binding["id"]
                 or retained.get("status") != "REVOKED" or not retained.get("revokedAt")):
             raise own.Finding("Esc: отзыв не сохранил ту же отозванную строку")
@@ -200,7 +200,7 @@ def seed_update_given(args, http, values, patch, ledger, run_id):
             raise own.Finding("GDU живая личность/облачное полномочие не совпало: " + token_key)
     if len({user, values["humanEscUserId"], values["humanAidAdmSharedUserId"]}) != 3:
         raise own.Finding("GDU U/E/C должны быть разными людьми")
-    project = own.post_operation(http, public, owner, "/iam/v1/projects",
+    project = own.create_named_fixture(http, public, owner, "/iam/v1/projects",
         {"accountId": account, "name": "gdu-" + run_id}, "GDU Project.Create")["id"]
     code, row = http.json_ask(public + "/iam/v1/projects/" + project, token=owner)
     if code != 200 or row.get("accountId") != account:
@@ -245,7 +245,7 @@ def seed_update_given(args, http, values, patch, ledger, run_id):
             raise own.Finding("GDU машинное удостоверение не подтвердило свой субъект")
         patch.update({id_key: subject, token_key: token})
         ledger["subjects"].append({"id": subject, "accountId": account, "directBindings": 0})
-    group = own.post_operation(http, public, owner, "/iam/v1/groups",
+    group = own.create_named_fixture(http, public, owner, "/iam/v1/groups",
         {"accountId": account, "name": "gdu-only-m-" + run_id}, "GDU Group.Create")["id"]
     own.post_operation(http, public, owner, "/iam/v1/groups/" + group + ":addMember",
         {"memberType": "service_account", "memberId": patch["gduMId"]}, "GDU Group.AddMember")

@@ -573,10 +573,13 @@ def seed_cap(stand, lane, http, mailbox, person, ceremony, boot: str,
 
     name = CAP_TARGET_NAME.format(suffix)
     target_email = f"ceremony-cap-target-{suffix}@{domain}"
-    invited = own_seed.post_operation(http, stand.own, step_up, "/iam/v1/users:invite",
+    own_seed.post_operation(http, stand.own, step_up, "/iam/v1/users:invite",
                                       {"accountId": tenant["accountId"], "email": target_email,
                                        "displayName": name},
                                       "приглашение цели набора администраторов")
+    invited = own_seed.listed_fixture(http, stand.own, step_up, "users", "users",
+                                      {"accountId": tenant["accountId"]}, {"email": target_email},
+                                      "приглашённый участник")
     target = invited.get("id") or ""
     if not target:
         raise Finding("приглашение цели завершилось без идентификатора человека")
@@ -595,7 +598,7 @@ def seed_cap(stand, lane, http, mailbox, person, ceremony, boot: str,
                 "ceremonyCapTargetDisplayName": name})
     say("  ok   цель набора: приглашена с именем, зарегистрирована, имя сохранено активацией")
 
-    sva = own_seed.post_operation(http, stand.own, step_up, "/iam/v1/serviceAccounts",
+    sva = own_seed.create_named_fixture(http, stand.own, step_up, "/iam/v1/serviceAccounts",
                                   {"accountId": tenant["accountId"],
                                    "name": f"cap-sva-target-{suffix}"},
                                   "служебная учётка-цель набора администраторов")
@@ -886,7 +889,7 @@ def revoked_binding(http, public, token, bid):
     response = own_seed.post_operation(http, public, token,
                                        f"/iam/v1/accessBindings/{bid}:revoke", {}, "Esc public soft revoke")
     code, retained = http.json_ask(f"{public}/iam/v1/accessBindings/{bid}", token=token)
-    if (response.get("id") != bid or response.get("status") != "REVOKED"
+    if ((response.get("id") and (response["id"] != bid or response.get("status") != "REVOKED"))
             or code != 200 or retained.get("id") != bid
             or retained.get("status") != "REVOKED" or not retained.get("revokedAt")):
         raise Finding("Esc soft revoke did not retain the same REVOKED audit row")
@@ -1493,10 +1496,15 @@ class _WaveWorld:
             self.ops[f"iop{len(self.ops)}"] = {"id": uid, "displayName": name}
             return 200, {"id": f"iop{len(self.ops) - 1}"}
         if kw.get("method") == "POST" and url.endswith("/iam/v1/serviceAccounts"):
-            self.ops[f"iop{len(self.ops)}"] = {"id": f"sva{len(self.ops):017d}", "enabled": True}
+            self.ops[f"iop{len(self.ops)}"] = {**kw["body"], "id": f"sva{len(self.ops):017d}", "enabled": True}
             return 200, {"id": f"iop{len(self.ops) - 1}"}
         if "/operations/" in url:
-            return 200, {"done": True, "response": self.ops[url.rsplit("/", 1)[1]]}
+            op_id = url.rsplit("/", 1)[1]
+            if op_id not in self.ops:
+                return 404, {}
+            return 200, {"id": op_id, "done": True, "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}}
+        if "/iam/v1/serviceAccounts?" in url:
+            return 200, {"serviceAccounts": [r for r in self.ops.values() if r.get("id", "").startswith("sva")]}
         if "/iam/v1/users/" in url:
             uid = url.rsplit("/", 1)[1]
             who = next((w for w in self.people.values() if w["id"] == uid), None)

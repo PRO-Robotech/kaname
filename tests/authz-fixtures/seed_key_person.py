@@ -347,6 +347,7 @@ def operation_result(doors, auth, code, text, label, sleep) -> dict:
     op = _json(text)
     if code != 200 or not op.get("id"):
         raise Finding(f"{label}: ждали 200 с операцией, получили {code} ({message_of(text)!r})")
+    op_id = op["id"]
     waited = 0.0
     while not op.get("done"):
         if waited >= OP_BUDGET_S:
@@ -357,7 +358,9 @@ def operation_result(doors, auth, code, text, label, sleep) -> dict:
         if code != 200:
             raise Finding(f"{label}: опрос операции, ждали 200, получили {code}")
         op = _json(text)
-    if op.get("error") or not isinstance(op.get("response"), dict):
+        if op.get("id") != op_id:
+            raise Finding(f"{label}: получена квитанция другой операции")
+    if op.get("done") is not True or "error" in op or not isinstance(op.get("response"), dict) or not op["response"].get("@type"):
         raise Finding(f"{label}: операция завершилась без результата: error={op.get('error')!r}")
     return op["response"]
 
@@ -379,12 +382,18 @@ def register_key(doors, token: str, user: str, key: dict, rp_id: str, origin: st
                       f"объявляет своё имя, а {ENV_RP_ID} и {ENV_ORIGIN} его не называют либо называют "
                       "не то")
     cred_id = secrets.token_bytes(16)
+    name = "seed-" + secrets.token_hex(10)
     code, _, text = doors.http(base, method="POST", headers=auth, body={
-        "name": "", "description": "", "credential": registration_result(key, challenge, rp_id, origin, cred_id)})
+        "name": name, "description": "", "credential": registration_result(key, challenge, rp_id, origin, cred_id)})
     result = operation_result(doors, auth, code, text, "регистрация ключа", sleep)
-    key_id = (result.get("accessKey") or {}).get("id")
-    if not key_id:
-        raise Finding("операция регистрации завершилась без id ключа")
+    code, _, text = doors.http(base, headers=auth)
+    page = _json(text)
+    keys = [row for row in page.get("accessKeys", []) if row.get("name") == name and row.get("userId") == user]
+    if code != 200 or page.get("nextPageToken") or len(keys) != 1 or not keys[0].get("id"):
+        raise Finding("перечень ключей не подтвердил единственный зарегистрированный ключ")
+    key_id = keys[0]["id"]
+    if "accessKey" in result and result["accessKey"].get("id") != key_id:
+        raise Finding("операция регистрации и перечень ключей расходятся")
     return cred_id, handle, key_id
 
 
@@ -425,11 +434,11 @@ def revoke_bootstrap_key(doors, token, user, bootstrap_id, final_id, sleep):
     base = f"{doors.own}/iam/v1/users/{user}/accessKeys"
     code, _, text = doors.http(f"{base}/{bootstrap_id}", method="DELETE", headers=auth)
     result = operation_result(doors, auth, code, text, "отзыв начального ключа", sleep)
-    if result.get("accessKeyId") != bootstrap_id:
+    if "accessKeyId" in result and result["accessKeyId"] != bootstrap_id:
         raise Finding("операция отзыва назвала другой ключ")
     code, _, text = doors.http(base, headers=auth)
     keys = _json(text).get("accessKeys") or []
-    if code != 200 or [key.get("id") for key in keys] != [final_id]:
+    if code != 200 or _json(text).get("nextPageToken") or [key.get("id") for key in keys] != [final_id]:
         raise Finding("после отзыва начального ключа перечень не совпал с одним ключом набора")
 
 
@@ -577,14 +586,16 @@ class _FakeDoors:
             self.revoked.append(url.rpartition("/")[-1])
             return 200, {}, json.dumps({"id": "iopy", "done": False})
         if url.endswith("/operations/iopy"):
-            return 200, {}, json.dumps({"done": True, "response": {"accessKeyId": self.revoked[-1]}})
+            return 200, {}, json.dumps({"id": "iopy", "done": True, "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}})
         if url.endswith("/accessKeys"):
             ids = ["ak-x"] + (["unexpected"] if self.extra_key else [])
-            return 200, {}, json.dumps({"accessKeys": [{"id": key_id} for key_id in ids]})
+            rows = [{"id": key_id, "userId": url.split("/")[-2],
+                     "name": self.finished[-1]["name"] if key_id == "ak-x" else "unexpected"} for key_id in ids]
+            return 200, {}, json.dumps({"accessKeys": rows})
         if "/operations/" in url:
             if self.op_error:
                 return 200, {}, json.dumps({"id": "iopx", "done": True, "error": self.op_error})
-            return 200, {}, json.dumps({"id": "iopx", "done": True, "response": {"accessKey": {"id": "ak-x"}}})
+            return 200, {}, json.dumps({"id": "iopx", "done": True, "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}})
         return 404, {}, "{}"
 
 
