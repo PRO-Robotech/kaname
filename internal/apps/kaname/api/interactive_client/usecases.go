@@ -315,8 +315,9 @@ func (uc *CreateUseCase) Execute(ctx context.Context, req *iamv1.CreateInteracti
 	}
 	// Подмена ПОСЛЕ записи: в строке лежит тело без секрета, вызывающий
 	// получает тело с ним.
-	op.Done, op.Response = true, shown
-	return shared.OperationToProto(&op), nil
+	// The administrative caller gets the one-time creation result.
+	// The principal and the operation trace stay internal.
+	return shared.OperationToProto(&operations.Operation{ID: op.ID, Done: true, Response: shown}), nil
 }
 
 // secretMaterialAgrees — согласие тройки «способ ⟺ материал ⟺ секрет» в ответе
@@ -468,8 +469,7 @@ func (uc *UpdateUseCase) Execute(ctx context.Context, req *iamv1.UpdateInteracti
 		uc.logger.ErrorContext(ctx, "interactive client Update: operation complete failed",
 			"operation_id", op.ID, "err", err.Error())
 	}
-	op.Done, op.Response = true, resp
-	return shared.OperationToProto(&op), nil
+	return shared.OperationToProto(&operations.Operation{ID: op.ID, Done: true, Response: resp}), nil
 }
 
 // ── Delete ───────────────────────────────────────────────────────────────────
@@ -544,8 +544,7 @@ func (uc *DeleteUseCase) Execute(ctx context.Context, id string) (*operationpb.O
 		uc.logger.ErrorContext(ctx, "interactive client Delete: operation complete failed",
 			"operation_id", op.ID, "err", err.Error())
 	}
-	op.Done, op.Response = true, resp
-	return shared.OperationToProto(&op), nil
+	return shared.OperationToProto(&operations.Operation{ID: op.ID, Done: true, Response: resp}), nil
 }
 
 // normalizeFieldPath — masks arrive in either snake_case (proto) or camelCase

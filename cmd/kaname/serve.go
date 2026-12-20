@@ -1448,8 +1448,18 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		})
 	}
 
+	// Give the result reader only the seven authorized resource handlers.
+	publicOperations := opsRepo.PublicResultReads(operationResourceGetter(&services{
+		accountHandler:        svcs.accountHandler,
+		projectHandler:        svcs.projectHandler,
+		userHandler:           svcs.userHandler,
+		serviceAccountHandler: svcs.serviceAccountHandler,
+		groupHandler:          svcs.groupHandler,
+		roleHandler:           svcs.roleHandler,
+		accessBindingHandler:  svcs.accessBindingHandler,
+	}, publicObjectDoor))
 	publicUnaryLinks, publicStreamLinks, err := publicListenerChain(cfg, logger, latency, permRegistry,
-		presentedReader, publicCallerPolicy, addressGate, publicObjectDoor, publicationPin)
+		presentedReader, publicCallerPolicy, addressGate, publicObjectDoor, publicationPin, publicOperations)
 	if err != nil {
 		return startupFailureAt(err)
 	}
@@ -1584,7 +1594,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		internal: internalAdmissions.internal, internalInstance: internalAdmissions.internalInstance}
 	admission.arm(logger, cfg)
 
-	registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo.PublicResultReads(operationResourceGetter(svcs, publicObjectDoor)))
+	registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, publicOperations)
 	registerInternalServices(admission.internalRegistrar(internalSrv), svcs, pool, cfg, logger)
 
 	publicAddr := cfg.APIServer.ListenAddress()
@@ -2924,6 +2934,7 @@ func publicListenerChain(
 	addressGate *authzguard.AddressGate,
 	publicObjectDoor *authzguard.OwnDoor,
 	publicationPin grpc.UnaryServerInterceptor,
+	publicOperations operations.Repo,
 ) ([]grpc.UnaryServerInterceptor, []grpc.StreamServerInterceptor, error) {
 	publicIDFormLink, err := publicObjectDoor.FormUnary(publicIDForm{})
 	if err != nil {
@@ -2961,6 +2972,7 @@ func publicListenerChain(
 		// Проверка формы идёт после установления личности и закрепления
 		// публикации. При неверной форме вопрос модели не требуется.
 		publicIDFormLink,
+		shared.OperationReplyUnary(publicOperations),
 		// Дверь — ПОСЛЕДНЕЙ: субъект к этому месту уже назван и уже отсечён,
 		// если он аноним, поэтому вопрос к модели задаётся только о том, кого
 		// есть о чём спрашивать. Обратный порядок тратил бы обращение к модели

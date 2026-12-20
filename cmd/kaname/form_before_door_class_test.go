@@ -197,7 +197,7 @@ func testPublicChain(t testing.TB, in testPublicChainInputs) grpc.UnaryServerInt
 		t.Fatalf("дверь не собрана — условие пробы не создано: %v", err)
 	}
 	unary, _, err := publicChainUnderProbe(fwdCfg(fwdGatewaySAN, fwdVPCSAN), quiet, latency, in.catalog, in.reader,
-		policy, authzguard.NewAddressGate(chainRevocations{}), door, in.publicationPin)
+		policy, authzguard.NewAddressGate(chainRevocations{}), door, in.publicationPin, nil)
 	if err != nil {
 		t.Fatalf("публичная цепочка не собрана сборщиком корня: %v", err)
 	}

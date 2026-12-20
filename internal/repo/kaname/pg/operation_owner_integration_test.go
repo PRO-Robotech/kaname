@@ -43,7 +43,7 @@ func operationWireReader(t *testing.T, l operationLogins, repo operations.Repo, 
 	t.Helper()
 	listener := bufconn.Listen(1 << 20)
 	t.Cleanup(func() { _ = listener.Close() })
-	server := grpc.NewServer(grpc.ChainUnaryInterceptor(l.reader.UnaryOver(nil)))
+	server := grpc.NewServer(grpc.ChainUnaryInterceptor(l.reader.UnaryOver(nil), shared.OperationReplyUnary(repo)))
 	operationpb.RegisterOperationServiceServer(server, shared.PublicOperationHandler(repo))
 	if extra != nil {
 		extra(server)

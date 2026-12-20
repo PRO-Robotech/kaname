@@ -8,10 +8,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -54,6 +56,17 @@ func operationAssuredLogin(t *testing.T, f familyRig, scene codeScene) codeScene
 	return scene
 }
 
+// The writer has already completed and may still hold the raw private
+// snapshot when the response crosses the public listener.
+type completedProjectWrite struct {
+	iamv1.UnimplementedProjectServiceServer
+	raw *operationpb.Operation
+}
+
+func (w completedProjectWrite) Update(context.Context, *iamv1.UpdateProjectRequest) (*operationpb.Operation, error) {
+	return w.raw, nil
+}
+
 func TestOperationTarget_ResultRechecksCurrentGet(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration: PostgreSQL")
@@ -84,7 +97,12 @@ func TestOperationTarget_ResultRechecksCurrentGet(t *testing.T) {
 	require.NoError(t, repo.Create(writer, op))
 	require.NoError(t, repo.MarkDone(ctx, op.ID, packed))
 	op.Done = true
-	conn, front := operationWireReader(t, l, repo.PublicResultReads(reader), nil)
+	op.Description = "private description"
+	op.CreatedBy = "internal author"
+	op.Response = packed
+	conn, front := operationWireReader(t, l, repo.PublicResultReads(reader), func(server *grpc.Server) {
+		iamv1.RegisterProjectServiceServer(server, completedProjectWrite{raw: shared.OperationToProto(&op)})
+	})
 	client := operationpb.NewOperationServiceClient(conn)
 	check := func(details bool) {
 		t.Helper()
@@ -99,6 +117,18 @@ func TestOperationTarget_ResultRechecksCurrentGet(t *testing.T) {
 		var body operationpb.Operation
 		require.NoError(t, protojson.Unmarshal(rec.Body.Bytes(), &body))
 		require.True(t, proto.Equal(&body, response))
+		direct, err := iamv1.NewProjectServiceClient(conn).Update(gc, &iamv1.UpdateProjectRequest{ProjectId: id})
+		require.NoError(t, err)
+		require.True(t, proto.Equal(direct, response))
+		mutation := httptest.NewRecorder()
+		patch := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/iam/v1/projects/"+id, strings.NewReader("{}"))
+		patch.Header.Set("Authorization", "Bearer "+l.first.at.Token)
+		patch.Header.Set("Content-Type", "application/json")
+		front.ServeHTTP(mutation, patch)
+		require.Equal(t, 200, mutation.Code)
+		var initial operationpb.Operation
+		require.NoError(t, protojson.Unmarshal(mutation.Body.Bytes(), &initial))
+		require.True(t, proto.Equal(&initial, response))
 		require.Empty(t, response.Description)
 		require.Empty(t, response.CreatedBy)
 		require.Empty(t, response.GetPrincipalId())

@@ -139,6 +139,9 @@ func createWith(t *testing.T, repo clientRepo, reg ProviderClients, ops *fakeOps
 	if !op.GetDone() || op.GetError() != nil {
 		t.Fatalf("заведение обязано завершаться на пути запроса без ошибки: done=%t error=%v", op.GetDone(), op.GetError())
 	}
+	if op.GetId() == "" || op.GetDescription() != "" || op.GetMetadata() != nil || op.GetCreatedBy() != "" || op.GetPrincipalId() != "" {
+		t.Fatal("creation must expose only its own receipt and the direct typed result")
+	}
 	var resp iamv1.CreateInteractiveClientResponse
 	if uerr := op.GetResponse().UnmarshalTo(&resp); uerr != nil {
 		t.Fatalf("ответ операции Create обязан быть CreateInteractiveClientResponse (Р4): %v", uerr)

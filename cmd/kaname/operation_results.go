@@ -24,7 +24,7 @@ func operationResourceGetter(s *services, door *authzguard.OwnDoor) kanamepg.Ope
 	if s == nil || door == nil {
 		return nil
 	}
-	authorize := door.Unary()
+	authorize := door.FreshUnary()
 	return func(ctx context.Context, ref domain.ResourceRef) (proto.Message, error) {
 		switch ref.Type {
 		case "iam.account":

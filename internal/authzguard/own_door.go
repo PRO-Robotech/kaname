@@ -426,6 +426,17 @@ func (d *OwnDoor) questionGoesToItsOwnDecider(ctx context.Context, method string
 
 // Unary — звено публичного слушателя.
 func (d *OwnDoor) Unary() grpc.UnaryServerInterceptor {
+	return d.unary(false)
+}
+
+// FreshUnary applies the same admission policy and revision fence without
+// sharing positive decisions. A stored result is a separate disclosure even
+// if this subject has just read that object on the ordinary Get endpoint.
+func (d *OwnDoor) FreshUnary() grpc.UnaryServerInterceptor {
+	return d.unary(true)
+}
+
+func (d *OwnDoor) unary(fresh bool) grpc.UnaryServerInterceptor {
 	legacy := d.inner.Unary()
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if d.questionGoesToItsOwnDecider(ctx, info.FullMethod, req) {
@@ -436,14 +447,18 @@ func (d *OwnDoor) Unary() grpc.UnaryServerInterceptor {
 			// остаётся за дверью — см. godoc CallerAuthorityGatedMethods.
 			return handler(ctx, req)
 		}
+		door := legacy
 		if snapshot, ok := authzsnapshot.FromContext(ctx); ok {
-			door, err := d.unaryForPublication(snapshot)
+			var err error
+			door, err = d.unaryForPublication(snapshot)
 			if err != nil {
 				return nil, err
 			}
-			return door(ctx, req, info, handler)
 		}
-		return legacy(ctx, req, info, handler)
+		if fresh {
+			door = d.newInner().Unary()
+		}
+		return door(ctx, req, info, handler)
 	}
 }
 

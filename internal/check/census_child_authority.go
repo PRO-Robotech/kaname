@@ -345,7 +345,7 @@ func censusServingRoot(source, registrations *ast.File, protected string) bool {
 				compose, fullBinding = stmt, syntax.Body.List[2]
 			}
 		case *ast.ExprStmt:
-			if childAuthoritySame(stmt, "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo.PublicResultReads(operationResourceGetter(svcs, publicObjectDoor)))") {
+			if childAuthoritySame(stmt, "registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, publicOperations)") {
 				mount = stmt
 			}
 			if childAuthoritySame(stmt, "registerInternalServices(admission.internalRegistrar(internalSrv), svcs, pool, cfg, logger)") {
