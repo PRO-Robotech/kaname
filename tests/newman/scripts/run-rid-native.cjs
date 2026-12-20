@@ -70,7 +70,7 @@ const srci04RefusalPolicy = (() => {
   const refusalSource = Object.freeze({
     caseId,
     basename: 'iam-role-srci04-refusal.postman_collection.json',
-    collectionSHA256: '6bdc1ec88fcfe92771b42d534685889c6fc05a32934785131db50b4388c42512',
+    collectionSHA256: '5412d1d808c241e786e42c2b9c2be46c88ec8a28c06dc736670d563efdec15fa',
     publicOrigin: 'https://localhost:9098',
   });
   const itemName = caseId + ' :: srci04-grant-old-admin';
@@ -152,7 +152,7 @@ const srci04RefusalPolicy = (() => {
 const srci04FollowupPolicy = (() => {
   const followupSource = Object.freeze({
     basename: 'iam-role-srci04-followup.postman_collection.json',
-    collectionSHA256: '27de28b0a1506afa72364ef6c32bfb45501f73f29459aa8b4645dca06f94de94',
+    collectionSHA256: 'ac1de8c690de4573569735adf54c5d4ac6fd78000921c7ab6b3c9443be36aa4a',
     publicOrigin: srci04RefusalPolicy.refusalSource.publicOrigin,
   });
   const readsCase = srci04RefusalPolicy.refusalSource.caseId;
@@ -641,7 +641,7 @@ async function validatedInputACK(caseId, runId) {
 const publishedFullPositivePolicy = (() => {
   const caseId = 'IAM-PUBLISHED-FULL-POSITIVE';
   const basename = 'iam-published-full-positive.postman_collection.json';
-  const collectionSHA256 = '5448c24fd688fe2366473b778fcb2520f43de09044568dabbaf5f1ac0cd68dfd';
+  const collectionSHA256 = '46fe8e50e535a0cbc48ef0978276db63958716bd4e7b9bc105b6c6eafaf62092';
   const publicOrigin = 'https://localhost:9098';
   const leaves = [
     ['register-child', '/iam/v1/childRegistrations:register', 2],

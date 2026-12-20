@@ -24,7 +24,7 @@ const (
 	srci04ReadsLabel          = "srci04-reads"
 	srci08ControlsLabel       = "srci08-controls"
 	srci08ControlsCaseID      = "IAM-ROL-AB-SRCI08-SUPERUSER-NEW-ID"
-	srci04FollowupSHA256      = "27de28b0a1506afa72364ef6c32bfb45501f73f29459aa8b4645dca06f94de94"
+	srci04FollowupSHA256      = "ac1de8c690de4573569735adf54c5d4ac6fd78000921c7ab6b3c9443be36aa4a"
 
 	// SHA-256 of the historical admin ID, NUL, and historical viewer ID.
 	// The production migration snapshot parser supplies both IDs on the host.

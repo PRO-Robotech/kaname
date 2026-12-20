@@ -178,7 +178,7 @@ def test_non_operation_variables_are_left_alone():
     resource id in one step and read it many steps later, across requests that do
     not re-return it. Widening the reset would break those; the stale-poll class is
     specific to operation ids, which are consumed immediately by the next step."""
-    js = "\n".join(gen.save_from_response("j.metadata.roleId", "crudRoleId"))
+    js = "\n".join(gen.save_from_response("j.id", "crudRoleId"))
     assert "unset(" not in js
 
 
@@ -1898,5 +1898,59 @@ for (const receipt of [ok,detailed]) {
 assert(!run(userPoll,{...detailed,metadata:{...detailed.metadata,userId:'usr3'}}));
 assert(!run(userGet,person));
 assert(!run(userPoll,{...ok,id:'iop2'}));
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, check=True)
+
+
+def test_cluster_controls_require_separate_grant_and_disable_reads():
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "kaname-cluster-admins.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    request, poll, check, grant = module._cap12_disable_steps()
+    assert request.auth == poll.auth == check.auth == module.HA2
+    assert check.method == "GET" and check.path == "/iam/v1/serviceAccounts/{{capSvaOffId}}"
+    assert grant.auth == module.M and grant.body["subjectId"] == "{{capSvaOffId}}"
+    assert any("cap12DisabledSvaId" in line for line in grant.pre_script)
+    assert sum("setNextRequest('cap12-sa-disable')" in line for line in poll.test_script) == 1
+    scripts = ["\n".join(script) for script in (
+        module._target_grant("saved", capture=True, by="actor"), module._target_grant("saved"),
+        poll.test_script, check.test_script)]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [capture,same,poll,check] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map(Object.entries({ceremonyCapTargetUserId:'usr1',actor:'usr2',capSvaOffId:'sva1',
+  ceremonyCapAdminAccountId:'acc1',cap12DisableOpId:'iop1'}));
+function run(script,page) {
+  let failed=false;
+  const pm={info:{requestName:'disable'},response:{code:200,json:()=>page},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},expect:v=>({to:{eql:w=>assert.deepEqual(v,w)}})};
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const row={subjectType:'USER',subjectId:'usr1',grantedByUserId:'usr2',clusterAdminGrantId:'grant1'};
+for(const admins of [[],[row,row],[{...row,subjectId:'usr3'}],[{...row,grantedByUserId:'usr3'}],
+                    [{...row,subjectType:'SERVICE_ACCOUNT'}]]) {
+  env.set('saved','stale'); assert(!run(capture,{admins})); assert(!env.has('saved'));
+}
+assert(run(capture,{admins:[row]})); assert(run(same,{admins:[row]}));
+assert(!run(same,{admins:[{...row,clusterAdminGrantId:'grant2'}]}));
+const ok={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const service={id:'sva1',accountId:'acc1',enabled:false};
+const ns='type.googleapis.com/kaname.cloud.iam.v1.';
+const detailed={...ok,metadata:{'@type':ns+'DisableServiceAccountMetadata',accountId:'acc1',serviceAccountId:'sva1'},
+  response:{'@type':ns+'ServiceAccount',...service}};
+for(const receipt of [ok,detailed]) {
+  for(const invalid of [{...service,id:'sva2'},{...service,accountId:'acc2'},{...service,enabled:true}]) {
+    env.delete('cap12DisabledSvaId');
+    assert(run(poll,receipt)); assert(!run(check,invalid)); assert(!env.has('cap12DisabledSvaId'));
+  }
+  assert(run(poll,receipt)); assert(run(check,service)); assert.equal(env.get('cap12DisabledSvaId'),'sva1');
+}
+for(const bad of [{...ok,id:'iop2'},{...ok,metadata:{}},{...detailed,response:{...detailed.response,accountId:'acc2'}}]) {
+  env.delete('cap12DisabledSvaId');
+  assert(!run(poll,bad)); assert(!run(check,service)); assert(!env.has('cap12DisabledSvaId'));
+}
 """
     subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, check=True)

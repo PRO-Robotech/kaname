@@ -147,7 +147,9 @@ def _op_ok(label):
         *assert_status(200),
         f"pm.test({_q(label + ': Operation iop… done без error')}, () => {{",
         "  const j = pm.response.json();",
-        "  pm.expect(j.id, JSON.stringify(j)).to.match(/^iop/);",
+        "  pm.expect(j.id).to.match(/^iop[a-z0-9]+$/);",
+        "  pm.expect(j.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+        "  pm.expect(!!(j.metadata || j.description || j.createdBy || j.principalType || j.principalId || j.principalDisplayName)).to.eql(false);",
         "  pm.expect(j.done, JSON.stringify(j)).to.eql(true);",
         "  pm.expect(j.error, JSON.stringify(j)).to.not.exist;",
         "});",
@@ -187,11 +189,30 @@ def _entries_for(var_js, label, count):
     ]
 
 
+def _target_grant(var, *, capture=False, by=None):
+    """Идентификатор выдачи подтверждает перечень администраторов под собственным допуском."""
+    return [
+        "{",
+        f"  const wanted = {_env('ceremonyCapTargetUserId')};",
+        "  const rows = (pm.response.json().admins || []).filter(row => row.subjectId === wanted);",
+        "  const grant = rows[0] || {};",
+        "  const exact = pm.response.code === 200 && !!wanted && rows.length === 1 && grant.subjectType === 'USER' &&",
+        *([f"    !!{_env(by)} && grant.grantedByUserId === {_env(by)} &&"] if by else []),
+        "    typeof grant.clusterAdminGrantId === 'string' && !!grant.clusterAdminGrantId;",
+        "  pm.test('the target has exactly one active user grant', () => pm.expect(exact).to.eql(true));",
+        *([f"  pm.environment.unset({_q(var)});",
+           f"  if (exact) pm.environment.set({_q(var)}, grant.clusterAdminGrantId);"] if capture else [
+               f"  pm.test('the grant ID survived the transition', () => pm.expect(exact && grant.clusterAdminGrantId === {_env(var)}).to.eql(true));",
+        ]),
+        "}",
+    ]
+
+
 def _env(name):
     return f"pm.environment.get({_q(name)})"
 
 
-def _poll(op_var, auth):
+def _poll(op_var, auth, *, minimal=False):
     """Опрос операции с НАСТОЯЩЕЙ паузой между поллами; предмет создан, только
     если операция завершилась без отказа."""
     return Step(
@@ -211,9 +232,11 @@ def _poll(op_var, auth):
             "pm.environment.unset('_pollCount');",
             "pm.environment.unset('_pollStarted');",
             "pm.test('ПРЕДМЕТ КЕЙСА — операция завершилась без отказа', () => {",
+            f"  pm.expect(j.id).to.eql({_env(op_var)});",
             "  pm.expect(j.done, JSON.stringify(j)).to.eql(true);",
             "  pm.expect(j.error, JSON.stringify(j)).to.not.exist;",
             "});",
+            *(assert_empty_operation_receipt(op_var) if minimal else []),
         ],
     )
 
@@ -279,24 +302,16 @@ CASES.append(Case(
 
 CASES.append(Case(
     id="CAP-03-GRANT-HUMAN",
-    title="h-admin/2 назначает target: Operation done, ответ — выдача, перечень несёт имя и почту",
+    title="h-admin/2 назначает target: Operation done, перечень подтверждает выдачу, имя и почту",
     classes=["CRUD", "HAPPY"], priority="P0",
     steps=[
         _grant("cap03-grant", HA2, TARGET, tests=[
             *_op_ok("CAP-03"),
             *save_from_response("j.id", "cap03OpId"),
-            *save_from_response("j.metadata && j.metadata.clusterAdminGrantId", "capTargetGrantId"),
-            "pm.test('metadata и response называют выдачу target', () => {",
-            "  const j = pm.response.json();",
-            f"  pm.expect(j.metadata.subjectId, JSON.stringify(j)).to.eql({_env('ceremonyCapTargetUserId')});",
-            "  pm.expect(j.metadata.clusterAdminGrantId, JSON.stringify(j)).to.be.a('string').and.not.empty;",
-            "  pm.expect(j.response.id, JSON.stringify(j)).to.eql(j.metadata.clusterAdminGrantId);",
-            "  pm.expect(j.response.subjectType, JSON.stringify(j)).to.eql('USER');",
-            f"  pm.expect(j.response.grantedByUserId, JSON.stringify(j)).to.eql({_env('humanCapAdminUserId')});",
-            "});",
         ]),
-        _poll("cap03OpId", HA2),
+        _poll("cap03OpId", HA2, minimal=True),
         _list("cap03-list", HA1, [
+            *_target_grant("capTargetGrantId", capture=True, by="humanCapAdminUserId"),
             *_entries_for(_env("ceremonyCapTargetUserId"), "в перечне ровно одна запись target", 1),
             "pm.test('subjectEmail — адрес target, subjectDisplayName непуст и равен имени, grantedByEmail — адрес h-admin', () => {",
             f"  const e = pm.response.json().admins.find(a => a.subjectId === {_env('ceremonyCapTargetUserId')});",
@@ -314,30 +329,21 @@ CASES.append(Case(
     title="Повтор назначения target — тот же clusterAdminGrantId, запись одна",
     classes=["IDM"], priority="P1",
     steps=[
-        _grant("cap04-regrant", HA2, TARGET, tests=[
-            *_op_ok("CAP-04"),
-            "pm.test('тот же clusterAdminGrantId, что в CAP-03', () => {",
-            "  const j = pm.response.json();",
-            f"  pm.expect(j.metadata.clusterAdminGrantId, JSON.stringify(j)).to.eql({_env('capTargetGrantId')});",
-            "});",
+        _grant("cap04-regrant", HA2, TARGET, tests=_op_ok("CAP-04")),
+        _list("cap04-list", HA1, [
+            *_entries_for(_env("ceremonyCapTargetUserId"), "в перечне ровно одна запись target", 1),
+            *_target_grant("capTargetGrantId"),
         ]),
-        _list("cap04-list", HA1, _entries_for(_env("ceremonyCapTargetUserId"), "в перечне ровно одна запись target", 1)),
     ],
 ))
 
 CASES.append(Case(
     id="CAP-05-REVOKE",
-    title="h-admin/2 снимает target: Operation done, метаданные называют выдачу, перечень её не содержит",
+    title="h-admin/2 снимает target: Operation done, подтверждённая выдача исчезает из перечня",
     classes=["CRUD", "HAPPY"], priority="P0",
     steps=[
-        _revoke("cap05-revoke", HA2, TARGET, tests=[
-            *_op_ok("CAP-05"),
-            "pm.test('metadata: выдача CAP-03 и subjectId target', () => {",
-            "  const j = pm.response.json();",
-            f"  pm.expect(j.metadata.clusterAdminGrantId, JSON.stringify(j)).to.eql({_env('capTargetGrantId')});",
-            f"  pm.expect(j.metadata.subjectId, JSON.stringify(j)).to.eql({_env('ceremonyCapTargetUserId')});",
-            "});",
-        ]),
+        _list("cap05-grant-before", HA1, _target_grant("capTargetGrantId")),
+        _revoke("cap05-revoke", HA2, TARGET, tests=_op_ok("CAP-05")),
         _list("cap05-list", HA1, _entries_for(_env("ceremonyCapTargetUserId"), "перечень записи target не содержит", 0)),
     ],
 ))
@@ -347,14 +353,11 @@ CASES.append(Case(
     title="Повторное назначение после снятия — тот же clusterAdminGrantId, выдача активна",
     classes=["IDM"], priority="P1",
     steps=[
-        _grant("cap06-regrant", HA2, TARGET, tests=[
-            *_op_ok("CAP-06"),
-            "pm.test('тот же clusterAdminGrantId', () => {",
-            "  const j = pm.response.json();",
-            f"  pm.expect(j.metadata.clusterAdminGrantId, JSON.stringify(j)).to.eql({_env('capTargetGrantId')});",
-            "});",
+        _grant("cap06-regrant", HA2, TARGET, tests=_op_ok("CAP-06")),
+        _list("cap06-list", HA1, [
+            *_entries_for(_env("ceremonyCapTargetUserId"), "выдача target активна", 1),
+            *_target_grant("capTargetGrantId"),
         ]),
-        _list("cap06-list", HA1, _entries_for(_env("ceremonyCapTargetUserId"), "выдача target активна", 1)),
         _cleanup_target("cap06"),
     ],
 ))
@@ -488,12 +491,11 @@ CASES.append(Case(
 ))
 
 def _cap12_disable_steps():
-    target_scope = [
+    # Bind the retry to the admitted operation. The separately authorized
+    # read, not a provisional admission ID, proves the disable took effect.
+    subject = [
         "const subject = pm.environment.get('capSvaOffId');",
         "const account = pm.environment.get('ceremonyCapAdminAccountId');",
-        "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.DisableServiceAccountMetadata' &&",
-        "  Boolean(subject) && j.metadata.serviceAccountId === subject &&",
-        "  Boolean(account) && j.metadata.accountId === account;",
     ]
     disable = Step(
         name="cap12-sa-disable", method="POST",
@@ -501,15 +503,16 @@ def _cap12_disable_steps():
         pre_script=[
             "pm.environment.unset('cap12DisableOpId');",
             "pm.environment.unset('cap12DisabledSvaId');",
+            "pm.environment.unset('cap12ConfirmedDisable');",
         ],
         test_script=[
             *assert_status(200), "if (pm.response.code !== 200) return;", *assert_operation_envelope(),
             "const j = pm.response.json();",
-            *target_scope,
+            *subject,
             "const retired = JSON.parse(pm.environment.get('_cap12DisableOpIdUnapplied') || '[]');",
-            "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
-            "  typeof j.done === 'boolean' && !retired.includes(j.id);",
-            "pm.test('CAP-12 received the Disable Operation for the account and service account', () =>",
+            "const accepted = !!subject && !!account && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
+            "  j.done === false && !j.metadata && !j.response && !j.error && !retired.includes(j.id);",
+            "pm.test('CAP-12 received a fresh Disable operation without private details', () =>",
             "  pm.expect(accepted).to.eql(true));",
             "if (accepted) pm.environment.set('cap12DisableOpId', j.id);",
         ],
@@ -524,21 +527,33 @@ def _cap12_disable_steps():
         "  pm.environment.unset('_opOkStarted');",
         "}",
     ]
-    _, *checks = poll.test_script
-    poll.test_script = [
-        "const j = (() => { try { const j = pm.response.json();",
-        *("  " + line for line in target_scope),
-        "  return target && typeof j.done === 'boolean' ? j : undefined; } catch { return undefined; } })();",
-        *checks,
-        "if (!(j.done === true && !j.error && j.response)) return;",
-        "const serviceAccount = j.response;",
-        "const disabled = serviceAccount['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.ServiceAccount' &&",
-        "  serviceAccount.id === j.metadata.serviceAccountId && serviceAccount.accountId === j.metadata.accountId &&",
-        "  serviceAccount.enabled === false;",
-        "pm.test('CAP-12 Disable committed enabled=false for the original service account', () =>",
-        "  pm.expect(disabled).to.eql(true));",
-        "if (disabled) pm.environment.set('cap12DisabledSvaId', serviceAccount.id);",
+    poll.test_script += [
+        *subject,
+        "const minimal = !j.metadata && j.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' &&",
+        "  Object.keys(j.response).length === 1;",
+        "const detailed = j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.DisableServiceAccountMetadata' &&",
+        "  j.metadata.serviceAccountId === subject && j.metadata.accountId === account &&",
+        "  j.response?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.ServiceAccount' &&",
+        "  j.response.id === subject && j.response.accountId === account && j.response.enabled === false;",
+        "const confirmed = !!subject && !!account && j.done === true && !j.error &&",
+        "  !j.description && !j.createdBy && !j.principalType && !j.principalDisplayName && !j.principalId && (minimal || detailed);",
+        "pm.test('CAP-12 confirms the operation without trusting a provisional ID', () => pm.expect(confirmed).to.eql(true));",
+        "if (confirmed) pm.environment.set('cap12ConfirmedDisable', JSON.stringify([j.id, account, subject]));",
     ]
+    read = Step(
+        name="cap12-read-disabled", method="GET", path="/iam/v1/serviceAccounts/{{capSvaOffId}}", auth=HA2,
+        test_script=[
+            *subject,
+            "const op = pm.environment.get('cap12DisableOpId'), service = pm.response.json();",
+            "const disabled = !!op && !!account && !!subject && pm.response.code === 200 &&",
+            "  pm.environment.get('cap12ConfirmedDisable') === JSON.stringify([op, account, subject]) &&",
+            "  service.id === subject && service.accountId === account && service.enabled === false;",
+            "pm.test('CAP-12 Disable committed enabled=false for the original service account', () =>",
+            "  pm.expect(disabled).to.eql(true));",
+            "pm.environment.unset('cap12ConfirmedDisable');",
+            "if (disabled) pm.environment.set('cap12DisabledSvaId', service.id);",
+        ],
+    )
 
     grant = _grant("cap12-grant-sva-off", M, "{{capSvaOffId}}", subject_type="SERVICE_ACCOUNT", tests=[
         *_pair(400, CODE_FAILED_PRECONDITION, "CAP-12 sva-off"),
@@ -550,7 +565,7 @@ def _cap12_disable_steps():
         *report_then_skip("CAP-12 grant requires the disabled service account", "Disable did not commit enabled=false for this account", indent="  "),
         "}",
     ]
-    return [disable, poll, grant]
+    return [disable, poll, read, grant]
 
 
 CASES.append(Case(
@@ -566,32 +581,34 @@ CASES.append(Case(
             *_pair(400, CODE_FAILED_PRECONDITION, "CAP-12 blocked"),
             *_message("'User ' + " + _env("ceremonyCapBlockedUserId") + " + ' is blocked'", "CAP-12 blocked"),
         ]),
-        Step(name="cap12-invite-pending", method="POST", path="/iam/v1/users:invite",
-             pre_script=[
-                 "const __dom = (pm.environment.get('ceremonyCapTargetEmail') || '').split('@')[1] || '';",
-                 "pm.environment.set('capPendingEmail', 'cap-pending-' + pm.variables.get('runId') + '@' + __dom);",
-             ],
-             body={"accountId": "{{ceremonyCapAdminAccountId}}", "email": "{{capPendingEmail}}"},
-             auth=HA2,
-             test_script=[
-                 *assert_status(200),
-                 *save_from_response("j.id", "cap12InviteOpId"),
-                 *save_from_response("j.metadata && j.metadata.userId", "capPendingUserId"),
-             ]),
-        _poll("cap12InviteOpId", HA2),
+        *confirmed_invitation(
+            Step(name="cap12-invite-pending", method="POST", path="/iam/v1/users:invite",
+                 pre_script=[
+                     "const __dom = (pm.environment.get('ceremonyCapTargetEmail') || '').split('@')[1] || '';",
+                     "pm.environment.set('capPendingEmail', 'cap-pending-' + pm.variables.get('runId') + '@' + __dom);",
+                 ],
+                 body={"accountId": "{{ceremonyCapAdminAccountId}}", "email": "{{capPendingEmail}}"},
+                 auth=HA2,
+                 test_script=[
+                     *assert_status(200),
+                     *save_from_response("j.id", "cap12InviteOpId"),
+                 ]),
+            _poll("cap12InviteOpId", HA2), op_var="cap12InviteOpId", result_var="capPendingUserId",
+        ),
         _grant("cap12-grant-pending", M, "{{capPendingUserId}}", tests=[
             *_pair(400, CODE_FAILED_PRECONDITION, "CAP-12 pending"),
             *_message("'User ' + " + _env("capPendingUserId") + " + ' is not active'", "CAP-12 pending"),
         ]),
-        Step(name="cap12-sa-create", method="POST", path="/iam/v1/serviceAccounts",
-             body={"accountId": "{{ceremonyCapAdminAccountId}}", "name": "cap-sva-off-{{runId}}"},
-             auth=HA2,
-             test_script=[
-                 *assert_status(200),
-                 *save_from_response("j.id", "cap12SaOpId"),
-                 *save_from_response("j.metadata && j.metadata.serviceAccountId", "capSvaOffId"),
-             ]),
-        _poll("cap12SaOpId", HA2),
+        *confirmed_creation(
+            Step(name="cap12-sa-create", method="POST", path="/iam/v1/serviceAccounts",
+                 body={"accountId": "{{ceremonyCapAdminAccountId}}", "name": "cap-sva-off-{{runId}}"},
+                 auth=HA2,
+                 test_script=[
+                     *assert_status(200),
+                     *save_from_response("j.id", "cap12SaOpId"),
+                 ]),
+            _poll("cap12SaOpId", HA2), op_var="cap12SaOpId", result_var="capSvaOffId",
+        ),
         *_cap12_disable_steps(),
         _list("cap12-list", M, [
             "pm.test('ни одной выдачи barred-субъектам', () => {",
@@ -690,20 +707,15 @@ CASES.append(Case(
     title="Назначенное публичным путём видно публичным перечнем; повторное назначение после снятия — тот же id",
     classes=["CRUD", "IDM"], priority="P1",
     steps=[
-        _grant("cap20-grant", M, TARGET, tests=[
-            *_op_ok("CAP-20 назначение"),
-            *save_from_response("j.metadata && j.metadata.clusterAdminGrantId", "cap20GrantId"),
+        _grant("cap20-grant", M, TARGET, tests=_op_ok("CAP-20 назначение")),
+        _list("cap20-list", M, [
+            *_entries_for(_env("ceremonyCapTargetUserId"), "запись target видна", 1),
+            *_target_grant("cap20GrantId", capture=True),
         ]),
-        _list("cap20-list", M, _entries_for(_env("ceremonyCapTargetUserId"), "запись target видна", 1)),
         _revoke("cap20-revoke", M, TARGET, tests=_op_ok("CAP-20 снятие")),
         _list("cap20-list-gone", M, _entries_for(_env("ceremonyCapTargetUserId"), "после снятия записи нет", 0)),
-        _grant("cap20-regrant", M, TARGET, tests=[
-            *_op_ok("CAP-20 повторное назначение"),
-            "pm.test('тот же clusterAdminGrantId', () => {",
-            "  const j = pm.response.json();",
-            f"  pm.expect(j.metadata.clusterAdminGrantId, JSON.stringify(j)).to.eql({_env('cap20GrantId')});",
-            "});",
-        ]),
+        _grant("cap20-regrant", M, TARGET, tests=_op_ok("CAP-20 повторное назначение")),
+        _list("cap20-grant-after", M, _target_grant("cap20GrantId")),
         _cleanup_target("cap20", auth=M),
     ],
 ))

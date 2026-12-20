@@ -22,7 +22,7 @@ const (
 	publishedFullPositiveLabel         = "published-full-positive"
 	publishedFullPositiveOrigin        = "https://localhost:9098"
 	publishedFullPositiveCollection    = "../../tests/newman/collections/owned/iam-published-full-positive.postman_collection.json"
-	publishedFullPositiveCollectionSHA = "5448c24fd688fe2366473b778fcb2520f43de09044568dabbaf5f1ac0cd68dfd"
+	publishedFullPositiveCollectionSHA = "46fe8e50e535a0cbc48ef0978276db63958716bd4e7b9bc105b6c6eafaf62092"
 	publishedFullPositiveRunner        = "../../tests/newman/scripts/run-rid-native.cjs"
 	publishedFullPositiveChildID       = "public-parent/candidate"
 )
