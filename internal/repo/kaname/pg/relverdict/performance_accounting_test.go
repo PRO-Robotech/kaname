@@ -90,9 +90,9 @@ func TestPerformanceAccountingCollectorUsesCompiledScenarioPlan(t *testing.T) {
 func TestPerformanceAccountingMatrixReportsObservedPlans(t *testing.T) {
 	results := make([]matrixResult, 2)
 	for i := range results {
-		results[i] = matrixResult{point: matrixPoints[i], dbRows: int64(1000 * (i + 1)), tables: make([]tableCount, 10), ops: map[opKind]opResult{}}
+		results[i] = matrixResult{point: matrixPoints[i], dbRows: int64(1000 * (i + 1)), ops: map[opKind]opResult{}}
 		for _, k := range matrixOps() {
-			results[i].ops[k] = opResult{kind: k, rows: 1, touched: 1, planTaken: true, plan: []string{"Index Scan", "Seq Scan"}[i], p50: time.Millisecond}
+			results[i].ops[k] = opResult{kind: k, rows: 1, touched: 1, planTaken: true, plan: []string{"Index Scan", "Seq Scan"}[i], calls: 1, p50: time.Millisecond, p95: time.Millisecond}
 		}
 	}
 	prov := matrixProvenance()

@@ -67,32 +67,22 @@ func ratioOf(hi, lo int64) float64 {
 	return float64(hi) / float64(lo)
 }
 
-// growthVerdict — ответ на главный вопрос ОДНОЙ строкой, по сумме отданных и отброшенных строк.
-//
-// Порог назван ДО прогона и здесь же: до двух — «не растёт» (дребезг плана и
-// смена способа доступа дают такой разброс без всякой деградации); до
-// логарифма от кратности объёма — «логарифмически»; дальше — «линейно или
-// хуже». Порог, подобранный ПОСЛЕ прогона, описывал бы полученное число, а не
-// свойство запроса.
+// growthVerdict сравнивает «тронуто» на крайних точках с заранее выбранными
+// порогами. Две точки не определяют асимптотическую сложность запроса.
 func growthVerdict(hi, lo int64, volumeFactor float64) string {
 	switch {
 	case hi <= 0 || lo <= 0 || volumeFactor <= 1:
 		return "не установлено (нужны положительные замеры на обеих границах и рост объёма)"
 	case ratioOf(hi, lo) <= matrixFlatCeiling:
-		return "НЕ РАСТЁТ (плоско)"
+		return "в пределах плоского порога"
 	case ratioOf(hi, lo) <= logCeiling(volumeFactor):
-		return "растёт ЛОГАРИФМИЧЕСКИ"
+		return "в пределах логарифмического порога"
 	default:
-		return "растёт ЛИНЕЙНО или хуже"
+		return "выше обоих порогов"
 	}
 }
 
-// matrixFlatCeiling — во сколько раз несущая величина вправе вырасти, чтобы
-// это ещё считалось «не растёт».
-//
-// Два — тот же запас, что у соседних приборов этого дерева. Деградация этого
-// класса даёт ПОРЯДКИ, а не проценты, и двойка отделяет её от дребезга с
-// огромным запасом.
+// matrixFlatCeiling — верхняя граница первой категории отношения «тронуто».
 const matrixFlatCeiling = 2.0
 
 // logCeiling — потолок логарифмического роста при данной кратности объёма.
@@ -122,6 +112,20 @@ func renderMatrixReport(prov scalegrid.Provenance, results []matrixResult, wall 
 	if len(results) < 2 {
 		return "", fmt.Errorf("для сравнения нужны минимум две точки объёма")
 	}
+	for _, r := range results {
+		if r.dbRows <= 0 {
+			return "", fmt.Errorf("точка %s: отсутствует замер объёма", r.point.Name)
+		}
+		for _, k := range matrixOps() {
+			o, ok := r.ops[k]
+			if !ok || o.kind != k || o.rows <= 0 || o.touched <= 0 || o.calls <= 0 || o.p50 <= 0 || o.p95 <= 0 {
+				return "", fmt.Errorf("точка %s: неполный замер операции %s", r.point.Name, k)
+			}
+		}
+	}
+	if results[len(results)-1].dbRows <= results[0].dbRows {
+		return "", fmt.Errorf("объём на верхней точке не превышает нижний")
+	}
 	header, err := prov.Header("R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НАЛИТОЙ МАТРИЦЫ")
 	if err != nil {
 		return "", err
@@ -149,8 +153,8 @@ func renderMatrixReport(prov scalegrid.Provenance, results []matrixResult, wall 
 	w("             Между тем безусловное основание вердикта читается именно из\n")
 	w("             неё, а наполняет её триггер журнала намерений, то есть её\n")
 	w("             размер растёт со всяким владением и всяким указателем области.\n")
-	w("             Значит «плоско» и «логарифмически» ниже сказаны про ОСИ ЭТОЙ\n")
-	w("             СЕТКИ, а не про все. Предикат снятия оговорки: завести точку,\n")
+	w("             Сравнение с порогами относится только к осям этой сетки.\n")
+	w("             Предикат снятия оговорки: завести точку,\n")
 	w("             где растёт число фактов, и снять её тем же прибором.\n")
 	w("             Прежде здесь стояла строка про внешний движок отношений («его\n")
 	w("             здесь нет, он требует поднятого стенда»). Движка нет нигде —\n")
@@ -255,11 +259,11 @@ func renderMatrixReport(prov scalegrid.Provenance, results []matrixResult, wall 
 			}
 			w("  (утверждается, а не печатается: несовпадение роняет прогон)\n")
 		}
-		w("  план по точкам:\n")
+		w("  Сводки типов доступа и отношений по точкам:\n")
 		for _, r := range results {
 			o := r.ops[k]
-			if !o.planTaken || strings.TrimSpace(o.plan) == "" {
-				w("    %-12s план не снимался\n", r.point.Name)
+			if !o.hasAccessSummary() {
+				w("    %-12s сводка недоступна\n", r.point.Name)
 				continue
 			}
 			w("    %-12s [%s]\n", r.point.Name, o.plan)
@@ -296,27 +300,24 @@ func renderMatrixReport(prov scalegrid.Provenance, results []matrixResult, wall 
 			growthVerdict(hi.touched, lo.touched, volFactor))
 	}
 	w("\n  Потолки объявлены ДО прогона и стоят константами в коде:\n")
-	w("    «не растёт» — отношение «тронуто» ≤ %.1f\n", matrixFlatCeiling)
-	w("    «логарифмически» — отношение «тронуто» ≤ %.1f при этой кратности объёма\n",
+	w("    плоский порог — отношение «тронуто» ≤ %.1f\n", matrixFlatCeiling)
+	w("    логарифмический порог — отношение «тронуто» ≤ %.1f при этой кратности объёма\n",
 		logCeiling(volFactor))
-	w("  Потолок, подобранный ПОСЛЕ прогона, описывал бы полученное число, а не\n")
-	w("  свойство запроса, — поэтому он здесь, а не в выводах.\n")
+	w("  Сопоставлены две крайние точки. Вид зависимости от объёма не установлен.\n")
 
 	w("%s", clocksSection(results))
 
 	w("\n\nЧЕГО ЭТОТ ЗАМЕР НЕ ДОСТИГ — названо числом, а не умолчанием\n")
 	w("%s\n", strings.Repeat("-", 126))
-	w("  РАЗЛИЧНЫХ СУБЪЕКТОВ — %d, а не 10 000.\n", results[len(results)-1].tables[9].rows)
-	w("    Предел заведён посевщиком, которым прибор пользуется (пул на 1000\n")
-	w("    различных пользователей), и причина названа в его коде: сторож\n")
-	w("    существования субъекта берёт блокировку строки НА КАЖДУЮ вставку обеих\n")
-	w("    таблиц выдачи, и миллион различных субъектов означает миллион различных\n")
-	w("    блокировок в одной транзакции — измерено соседом: 58 минут без\n")
-	w("    завершения. Поднимать предел значило бы завести ВТОРУЮ копию посевщика,\n")
-	w("    которая разошлась бы с первой молча. Ось субъектов остаётся НЕ\n")
-	w("    ИЗМЕРЕННОЙ; на стоимость вердикта она, по устройству запроса, влияет\n")
-	w("    через ЧИСЛО СТРОК выдач (оно измерено), а не через число различных\n")
-	w("    значений в них.\n")
+	users := "нет данных"
+	for _, tc := range results[len(results)-1].tables {
+		if tc.table == "users" {
+			users = fmt.Sprint(tc.rows)
+			break
+		}
+	}
+	w("  Строк в таблице users на последней точке: %s\n", users)
+	w("  Число различных субъектов в выдачах не измерялось.\n")
 	w("  ОТПЕЧАТОК ПРЕДМЕТА покрывает путь ЧТЕНИЯ, но не путь ЗАПИСИ.\n")
 	w("    Он вычисляется общей с прибором R7-1 функцией и охватывает не-тестовые\n")
 	w("    файлы relverdict и scalegrid плюс миграции. Файлы продуктового писателя\n")
@@ -360,33 +361,39 @@ func clocksSection(results []matrixResult) string {
 	fmt.Fprintln(&b, strings.Repeat("-", 126))
 	fmt.Fprintf(&b, "  Отрицательное чтение: несущая ×%.2f, p50 ×%.2f, отношение ×%.2f при допуске %.1f.\n",
 		rowsFactor, timeFactor, spread, matrixFlatCeiling)
-	plans := matrixDistinctPlans(results, opCheck)
-	if plans == 1 && everyPointHasPlan(results, opCheck) {
-		fmt.Fprintln(&b, "  План НЕ МЕНЯЛСЯ, сняты все точки.")
-	} else {
-		fmt.Fprintf(&b, "  Снято различных форм плана: %d. Формы приведены по точкам.\n", plans)
+	summaries := make(map[string]bool)
+	missing := 0
+	for _, r := range results {
+		o := r.ops[opCheck]
+		if !o.hasAccessSummary() {
+			missing++
+			continue
+		}
+		summaries[o.plan] = true
 	}
+	if len(summaries) == 1 && missing == 0 {
+		fmt.Fprintln(&b, "  Во всех точках совпали сводки типов доступа и отношений.")
+	} else {
+		fmt.Fprintf(&b, "  Различных сводок типов доступа и отношений: %d. Без сводки: %d.\n", len(summaries), missing)
+	}
+	fmt.Fprintln(&b, "  Индексы, порядок и число повторений узлов, структура дерева плана не сравнивались.")
 	fmt.Fprintln(&b, "  Причину изменения часов этот замер не устанавливает. Для сравнения с p50 взяты отданные строки, для оценки роста — «тронуто».")
 	return b.String()
 }
 
-func everyPointHasPlan(results []matrixResult, kind opKind) bool {
-	for _, result := range results {
-		if o := result.ops[kind]; !o.planTaken || strings.TrimSpace(o.plan) == "" {
+// Запись может включать несколько верхних планов. Неполная сводка
+// не подтверждает совпадение даже при повторении ошибки разбора.
+func (o opResult) hasAccessSummary() bool {
+	if !o.planTaken {
+		return false
+	}
+	for part := range strings.SplitSeq(o.plan, "|") {
+		switch strings.TrimSpace(part) {
+		case "", "план не разобран":
 			return false
 		}
 	}
 	return true
-}
-
-func matrixDistinctPlans(results []matrixResult, k opKind) int {
-	shapes := map[string]bool{}
-	for _, r := range results {
-		if o := r.ops[k]; o.planTaken && strings.TrimSpace(o.plan) != "" {
-			shapes[o.plan] = true
-		}
-	}
-	return len(shapes)
 }
 
 // TestMatrixReportPathResolvesWhereTheFreshnessGateReadsIt — писатель отчёта

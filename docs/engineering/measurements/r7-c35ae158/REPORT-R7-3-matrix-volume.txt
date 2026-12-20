@@ -134,8 +134,8 @@ R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НА�
              Между тем безусловное основание вердикта читается именно из
              неё, а наполняет её триггер журнала намерений, то есть её
              размер растёт со всяким владением и всяким указателем области.
-             Значит «плоско» и «логарифмически» ниже сказаны про ОСИ ЭТОЙ
-             СЕТКИ, а не про все. Предикат снятия оговорки: завести точку,
+             Сравнение с порогами относится только к осям этой сетки.
+             Предикат снятия оговорки: завести точку,
              где растёт число фактов, и снять её тем же прибором.
              Прежде здесь стояла строка про внешний движок отношений («его
              здесь нет, он требует поднятого стенда»). Движка нет нигде —
@@ -261,8 +261,8 @@ R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НА�
   отношение верхней точки к нижней:
     строк(несущая) 1.00 · тронуто 1.00 · p50 1.07
     при росте объёма базы в 843 раз
-  ВЕРДИКТ по «тронуто» — НЕ РАСТЁТ (плоско)
-  план по точкам:
+  ВЕРДИКТ по «тронуто» — в пределах плоского порога
+  Сводки типов доступа и отношений по точкам:
     малая        [ModifyTable→access_bindings | ModifyTable→access_binding_subjects]
     средняя      [ModifyTable→access_bindings | ModifyTable→access_binding_subjects]
     большая      [ModifyTable→access_bindings | ModifyTable→access_binding_subjects]
@@ -33033,9 +33033,9 @@ R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НА�
   отношение верхней точки к нижней:
     строк(несущая) 1.36 · тронуто 0.94 · p50 1.24
     при росте объёма базы в 843 раз
-  ВЕРДИКТ по «тронуто» — НЕ РАСТЁТ (плоско)
+  ВЕРДИКТ по «тронуто» — в пределах плоского порога
   исход вердикта по точкам: малая→allow средняя→allow большая→allow предельная→allow  (утверждается, а не печатается: несовпадение роняет прогон)
-  план по точкам:
+  Сводки типов доступа и отношений по точкам:
     малая        [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→memberships Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
     средняя      [Index Only Scan→memberships Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→roles Seq Scan→service_accounts]
     большая      [Index Only Scan→memberships Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Index Scan→roles Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→service_accounts]
@@ -61227,8 +61227,8 @@ R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НА�
   отношение верхней точки к нижней:
     строк(несущая) 1.00 · тронуто 1.00 · p50 1.15
     при росте объёма базы в 843 раз
-  ВЕРДИКТ по «тронуто» — НЕ РАСТЁТ (плоско)
-  план по точкам:
+  ВЕРДИКТ по «тронуто» — в пределах плоского порога
+  Сводки типов доступа и отношений по точкам:
     малая        [Index Scan→access_bindings ModifyTable→access_bindings]
     средняя      [Index Scan→access_bindings ModifyTable→access_bindings]
     большая      [Index Scan→access_bindings ModifyTable→access_bindings]
@@ -78271,9 +78271,9 @@ R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НА�
   отношение верхней точки к нижней:
     строк(несущая) 1.03 · тронуто 0.45 · p50 1.25
     при росте объёма базы в 843 раз
-  ВЕРДИКТ по «тронуто» — НЕ РАСТЁТ (плоско)
+  ВЕРДИКТ по «тронуто» — в пределах плоского порога
   исход вердикта по точкам: малая→deny средняя→deny большая→deny предельная→deny  (утверждается, а не печатается: несовпадение роняет прогон)
-  план по точкам:
+  Сводки типов доступа и отношений по точкам:
     малая        [Index Only Scan→resource_parent_edge Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→memberships Index Scan→resource_mirror Index Scan→resource_parent_edge Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→role_rule_selectors Seq Scan→role_verb Seq Scan→roles Seq Scan→service_accounts]
     средняя      [Index Only Scan→memberships Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→roles Seq Scan→service_accounts]
     большая      [Index Only Scan→memberships Index Only Scan→resource_parent_edge Index Only Scan→role_verb Index Only Scan→users Index Scan→access_binding_subjects Index Scan→access_bindings Index Scan→resource_mirror Index Scan→resource_parent_edge Index Scan→role_rule_selectors Index Scan→roles Seq Scan→accounts Seq Scan→clusters Seq Scan→group_members Seq Scan→groups Seq Scan→relation_fact Seq Scan→service_accounts]
@@ -106429,6 +106429,10 @@ R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НА�
 ------------------------------------------------------------------------------------------------------------------------------
   объём базы вырос в 843 раз (7126 → 6004195 строк, 3.4 МиБ → 1.51 ГиБ)
 
+  В таблице сохранены исходные формулировки последнего столбца.
+  Во всех четырёх строках отношение «тронуто» в пределах плоского порога (≤ 2.0).
+  По двум крайним точкам нельзя установить вид зависимости от объёма.
+
 операция                                несущая ×      тронуто ×          p50 ×        вердикт
 запись (создать выдачу)                      1.00           1.00           1.07   НЕ РАСТЁТ (плоско)
 чтение (вердикт, allow)                      1.36           0.94           1.24   НЕ РАСТЁТ (плоско)
@@ -106438,30 +106442,21 @@ R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НА�
   Потолки объявлены ДО прогона и стоят константами в коде:
     «не растёт» — отношение «тронуто» ≤ 2.0
     «логарифмически» — отношение «тронуто» ≤ 16.5 при этой кратности объёма
-  Потолок, подобранный ПОСЛЕ прогона, описывал бы полученное число, а не
-  свойство запроса, — поэтому он здесь, а не в выводах.
+  Пороги применены только к отношению «тронуто» на крайних точках.
 
 
 ЧАСЫ И НЕСУЩАЯ ВЕЛИЧИНА НЕ РАСХОДЯТСЯ
 ------------------------------------------------------------------------------------------------------------------------------
   Отрицательное чтение: несущая ×1.03, p50 ×1.25, отношение ×1.22 при допуске 2.0.
-  Снято различных форм плана: 3. Формы приведены по точкам.
+  Различных сводок типов доступа и отношений: 3. Без сводки: 0.
+  Индексы, порядок и число повторений узлов, структура дерева плана не сравнивались.
   Причину изменения часов этот замер не устанавливает. Для сравнения с p50 взяты отданные строки, для оценки роста — «тронуто».
 
 
 ЧЕГО ЭТОТ ЗАМЕР НЕ ДОСТИГ — названо числом, а не умолчанием
 ------------------------------------------------------------------------------------------------------------------------------
-  РАЗЛИЧНЫХ СУБЪЕКТОВ — 1003, а не 10 000.
-    Предел заведён посевщиком, которым прибор пользуется (пул на 1000
-    различных пользователей), и причина названа в его коде: сторож
-    существования субъекта берёт блокировку строки НА КАЖДУЮ вставку обеих
-    таблиц выдачи, и миллион различных субъектов означает миллион различных
-    блокировок в одной транзакции — измерено соседом: 58 минут без
-    завершения. Поднимать предел значило бы завести ВТОРУЮ копию посевщика,
-    которая разошлась бы с первой молча. Ось субъектов остаётся НЕ
-    ИЗМЕРЕННОЙ; на стоимость вердикта она, по устройству запроса, влияет
-    через ЧИСЛО СТРОК выдач (оно измерено), а не через число различных
-    значений в них.
+  Строк в таблице users на последней точке: 1003
+  Число различных субъектов в выдачах не измерялось.
   ОТПЕЧАТОК ПРЕДМЕТА покрывает путь ЧТЕНИЯ, но не путь ЗАПИСИ.
     Он вычисляется общей с прибором R7-1 функцией и охватывает не-тестовые
     файлы relverdict и scalegrid плюс миграции. Файлы продуктового писателя
@@ -106482,4 +106477,4 @@ R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НА�
 Использованы исходные измерения. Пересъёмки не было.
 Исходная ревизия c35ae158864c4631a06c4f3eb6eba93ae77f3e77
 SHA-256 исходного отчёта fd0dd0c35ca711ca4ba33dd74ef1b5ad036df7fd10dad4dc7cc81b73f1e17703
-SHA-256 исправленного отчёта до этой пометки f2a86df5f8970a2f00f603d6c9fb4aa8fb4dbe2d1aa41f2c83bd14ee884d3505
+SHA-256 исправленного отчёта до этой пометки 29c067ad71ab56c356ea72044174f5c481447a6f01608a4a21fa59454e7f167b
