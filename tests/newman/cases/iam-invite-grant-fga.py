@@ -97,12 +97,8 @@ CASES = []
 POLL_CAP = 30
 
 
-def poll_op_done(op_var, auth="jwtAccountAdminA", out_id_var=None):
-    """Self-polling Step body: wait for an IAM Operation to be done; assert no error."""
-    capture = ""
-    if out_id_var:
-        capture = (f"if (j.response && j.response.id && !pm.environment.get('{out_id_var}')) "
-                   f"{{ pm.environment.set('{out_id_var}', j.response.id); }}")
+def poll_op_done(op_var, auth="jwtAccountAdminA"):
+    """Poll to a successful outcome without deriving the resource ID from the receipt."""
     return [
         "const j = pm.response.json();",
         "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
@@ -115,7 +111,6 @@ def poll_op_done(op_var, auth="jwtAccountAdminA", out_id_var=None):
         "}",
         "pm.environment.unset('_pollCount');",
         "pm.environment.unset('_pollStarted');",
-        capture,
         "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
         "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
     ]
@@ -202,28 +197,30 @@ def create_fresh_sa(sa_var, name_suffix):
     module docstring 'CLEAN SUBJECT'. The {{runId}} suffix keeps the name unique
     per run (self-contained, no cross-case collision)."""
     return [
-        Step(
-            name=f"create-sa-{name_suffix}",
-            method="POST",
-            path="/iam/v1/serviceAccounts",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": f"ig-sa-{name_suffix}-{{{{runId}}}}",
-                "description": "newman invite-grant RC-1 clean subject",
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.metadata && j.metadata.serviceAccountId", sa_var),
-                *save_from_response("j.id", f"_op_{sa_var}"),
-            ],
-        ),
-        Step(
-            name=f"poll-sa-{name_suffix}",
-            method="GET",
-            path=f"/operations/{{{{_op_{sa_var}}}}}",
-            auth="jwtAccountAdminA",
-            test_script=poll_op_done(f"_op_{sa_var}", out_id_var=sa_var),
+        *confirmed_creation(
+            Step(
+                name=f"create-sa-{name_suffix}",
+                method="POST",
+                path="/iam/v1/serviceAccounts",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": f"ig-sa-{name_suffix}-{{{{runId}}}}",
+                    "description": "newman invite-grant RC-1 clean subject",
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", f"_op_{sa_var}"),
+                ],
+            ),
+            Step(
+                name=f"poll-sa-{name_suffix}",
+                method="GET",
+                path=f"/operations/{{{{_op_{sa_var}}}}}",
+                auth="jwtAccountAdminA",
+                test_script=poll_op_done(f"_op_{sa_var}"),
+            ),
+            result_var=sa_var, op_var=f'_op_{sa_var}',
         ),
     ]
 
@@ -232,29 +229,31 @@ def create_account_rules_role(role_var, rules, name_suffix):
     """RoleService.Create(rules) on accountA + op-poll, stashing the role id.
     The role is ACCOUNT-scoped (this helper sets account_id only)."""
     return [
-        Step(
-            name=f"create-role-{name_suffix}",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": f"ig_{name_suffix}_{{{{runId}}}}",
-                "description": "newman invite-grant RC-1 probe role",
-                "rules": rules,
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.metadata && j.metadata.roleId", role_var),
-                *save_from_response("j.id", f"_op_{role_var}"),
-            ],
-        ),
-        Step(
-            name=f"poll-role-{name_suffix}",
-            method="GET",
-            path=f"/operations/{{{{_op_{role_var}}}}}",
-            auth="jwtAccountAdminA",
-            test_script=poll_op_done(f"_op_{role_var}", out_id_var=role_var),
+        *confirmed_creation(
+            Step(
+                name=f"create-role-{name_suffix}",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": f"ig_{name_suffix}_{{{{runId}}}}",
+                    "description": "newman invite-grant RC-1 probe role",
+                    "rules": rules,
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", f"_op_{role_var}"),
+                ],
+            ),
+            Step(
+                name=f"poll-role-{name_suffix}",
+                method="GET",
+                path=f"/operations/{{{{_op_{role_var}}}}}",
+                auth="jwtAccountAdminA",
+                test_script=poll_op_done(f"_op_{role_var}"),
+            ),
+            result_var=role_var, op_var=f'_op_{role_var}',
         ),
     ]
 

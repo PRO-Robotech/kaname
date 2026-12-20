@@ -421,20 +421,22 @@ CASES.append(Case(
     classes=["CRUD", "CONF"],
     priority="P0",
     steps=[
-        Step(
-            name="create-project",
-            method="POST",
-            path="/iam/v1/projects",
-            body={"accountId": "{{accountAId}}", "name": "rdprj{{runId}}", "description": "iam-1 project"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200), *assert_iam_op(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.projectId", "rdPrjId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-project",
+                method="POST",
+                path="/iam/v1/projects",
+                body={"accountId": "{{accountAId}}", "name": "rdprj{{runId}}", "description": "iam-1 project"},
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200), *assert_iam_op(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var='rdPrjId',
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         retry_until_authorized(Step(
             name="get-project",
             method="GET",
@@ -503,17 +505,20 @@ CASES.append(Case(
     priority="P1",
     steps=[
         # First create under accountA.
-        Step(
-            name="create-first-A",
-            method="POST",
-            path="/iam/v1/projects",
-            body={"accountId": "{{accountAId}}", "name": "rddup{{runId}}"},
-            auth="jwtAccountAdminA",
-            test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
-                         *save_from_response("j.metadata && j.metadata.projectId", "dupPrjA")],
+        *confirmed_creation(
+            Step(
+                name="create-first-A",
+                method="POST",
+                path="/iam/v1/projects",
+                body={"accountId": "{{accountAId}}", "name": "rddup{{runId}}"},
+                auth="jwtAccountAdminA",
+                test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
+                             ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var='dupPrjA',
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         # Duplicate name in the SAME account → op.error ALREADY_EXISTS.
         Step(
             name="create-dup-A",
@@ -529,21 +534,24 @@ CASES.append(Case(
         assert_op_error(6, "ALREADY_EXISTS",
                         msg_text="Project with name rddup{{runId}} already exists"),
         # Same name under accountB (jwtAccountAdminB) → success (per-account uniqueness).
-        Step(
-            name="create-same-name-B",
-            method="POST",
-            path="/iam/v1/projects",
-            body={"accountId": "{{accountBId}}", "name": "rddup{{runId}}"},
-            auth="jwtAccountAdminB",
-            test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
-                         *save_from_response("j.metadata && j.metadata.projectId", "dupPrjB")],
+        *confirmed_creation(
+            Step(
+                name="create-same-name-B",
+                method="POST",
+                path="/iam/v1/projects",
+                body={"accountId": "{{accountBId}}", "name": "rddup{{runId}}"},
+                auth="jwtAccountAdminB",
+                test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
+                             ],
+            ),
+            # OperationService.Get is account-scoped — the op minted under accountB
+            # (jwtAccountAdminB) is only visible to a caller with access to accountB;
+            # polling it with the default jwtAccountAdminA → hide-existence 404. Poll
+            # (and assert) with the CREATOR's identity.
+            poll_operation_until_done(auth="jwtAccountAdminB"),
+            assert_op_success(auth="jwtAccountAdminB"),
+            result_var='dupPrjB',
         ),
-        # OperationService.Get is account-scoped — the op minted under accountB
-        # (jwtAccountAdminB) is only visible to a caller with access to accountB;
-        # polling it with the default jwtAccountAdminA → hide-existence 404. Poll
-        # (and assert) with the CREATOR's identity.
-        poll_operation_until_done(auth="jwtAccountAdminB"),
-        assert_op_success(auth="jwtAccountAdminB"),
         # cleanup both. The DELETE is the FIRST authz-gated access of each just-
         # created project (the prior polls were on the Create *Operation*, not the
         # project resource), so its creator/owner FGA tuple can still be materialising

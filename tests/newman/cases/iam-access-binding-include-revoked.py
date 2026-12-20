@@ -212,26 +212,28 @@ CASES.append(Case(
     classes=["CONF", "NEG"],
     priority="P1",
     steps=[
-        Step(
-            name="byr-create-role",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "abrev{{runId}}",
-                "description": "newman IAM-AB-REV-02 probe role",
-                "rules": [{"module": "compute", "resources": ["instance"],
-                           "verbs": ["get", "list"]}],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200), *_assert_iam_op(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "revByRoleId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="byr-create-role",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "abrev{{runId}}",
+                    "description": "newman IAM-AB-REV-02 probe role",
+                    "rules": [{"module": "compute", "resources": ["instance"],
+                               "verbs": ["get", "list"]}],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200), *_assert_iam_op(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var='revByRoleId',
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         *_grant("byr-grant", "{{revByRoleId}}", "iam.account", "{{accountAId}}", "revByRoleAcb"),
         retry_until_present(Step(
             name="byr-visible-before",

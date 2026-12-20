@@ -1482,6 +1482,10 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
                 step.auth not in (request.auth, AUTH_INHERIT_OP) for step in polls)):
         raise ValueError(f"{request.name}: confirmation requires the creator's own operation")
     fields = request.body
+    if collection == "roles" and fields.get("definitionTier"):
+        tier = fields["definitionTier"]
+        parent = {"iam.account": "accountId", "iam.project": "projectId"}[tier["tierType"]]
+        fields = {"name": fields["name"], parent: tier["tierId"]}
     if collection == "accessBindings":
         if fields.get("target") != {"allInScope": {}} or "subjectId" not in fields:
             raise ValueError("the binding selector requires one subject and an all-in-scope target")

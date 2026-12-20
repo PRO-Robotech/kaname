@@ -1288,13 +1288,18 @@ def test_group_delegation_twins_create_the_group_before_delegation():
         create = f"{prefix}-create-group"
         poll = f"{prefix}-poll-group"
         delegation = f"{prefix}-create-delegation"
-        assert list(items)[:3] == [create, poll, delegation]
+        listed, history = create + "-read-created", create + "-verify-creation"
+        assert list(items)[:5] == [create, poll, listed, history, delegation]
         assert "group fixture committed" in _script(items[delegation], "prerequest")
         completion = _script(items[poll], "test")
         assert f"setNextRequest({gen.js_str(items[create]['name'])})" in completion
         assert "const retired = pm.environment.get(" in completion
-        assert "j.response.id === j.metadata.groupId" in completion
-        assert "j.response.accountId === j.metadata.accountId" in completion
+        assert "type.googleapis.com/google.protobuf.Empty" in completion
+        assert '"accountId": "{{accountAId}}"' in _script(items[listed], "test")
+        assert "rows.length === 1" in _script(items[listed], "test")
+        proof = _script(items[history], "test")
+        assert "row.id === operation" in proof and "record.description === 'Create'" in proof
+        assert f"if (committed) pm.environment.set('{prefix}Group', candidate)" in proof
         if prefix == "gdgroupdeny":
             denial = _script(items[f"{prefix}-grant-group"], "test")
             assert "status 403" in denial and "setNextRequest" not in denial

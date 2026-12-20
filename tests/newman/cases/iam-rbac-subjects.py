@@ -177,13 +177,8 @@ def poll_capture_acb(op_var, acb_var, auth="jwtAccountAdminA"):
     )
 
 
-def poll_op_done(op_var, auth="jwtAccountAdminA", out_id_var=None):
-    """GET /operations/{op} until done; assert done && !error; optionally stash
-    response.id into out_id_var (group/binding capture)."""
-    capture = ""
-    if out_id_var:
-        capture = (f"if (j.response && j.response.id && !pm.environment.get('{out_id_var}')) "
-                   f"{{ pm.environment.set('{out_id_var}', j.response.id); }}")
+def poll_op_done(op_var, auth="jwtAccountAdminA"):
+    """Poll to a successful outcome without deriving the resource ID from the receipt."""
     return Step(
         name=f"poll-{op_var}",
         method="GET",
@@ -202,7 +197,6 @@ def poll_op_done(op_var, auth="jwtAccountAdminA", out_id_var=None):
             "}",
             "pm.environment.unset('_pollCount');",
             "pm.environment.unset('_pollStarted');",
-            capture,
             "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
             "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
         ],
@@ -847,26 +841,28 @@ CASES.append(Case(
     steps=[
         # verifies (userset → concrete principals; audit "who really can X")
         # 1) Create a real group.
-        Step(
-            name="create-group",
-            method="POST",
-            path="/iam/v1/groups",
-            body={
-                # Group.name is kebab-case (domain GroupName.Validate →
-                # the single resource-name form of the tree, same as Account/Project/SvcAccount).
-                # Underscores are rejected sync 400 — keep this hyphenated.
-                "accountId": "{{accountAId}}",
-                "name": "rbac-e31-grp-{{runId}}",
-                "description": "newman ExpandAccess probe group",
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "e31GrpOpId"),
-                *save_from_response("j.metadata && j.metadata.groupId", "e31GroupId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-group",
+                method="POST",
+                path="/iam/v1/groups",
+                body={
+                    # Group.name is kebab-case (domain GroupName.Validate →
+                    # the single resource-name form of the tree, same as Account/Project/SvcAccount).
+                    # Underscores are rejected sync 400 — keep this hyphenated.
+                    "accountId": "{{accountAId}}",
+                    "name": "rbac-e31-grp-{{runId}}",
+                    "description": "newman ExpandAccess probe group",
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "e31GrpOpId"),
+                ],
+            ),
+            poll_op_done("e31GrpOpId"),
+            result_var='e31GroupId', op_var='e31GrpOpId',
         ),
-        poll_op_done("e31GrpOpId", out_id_var="e31GroupId"),
         # 2) Add two REAL user members (trigger enforces existence).
         # Retry PAST the 403 creator-tuple window (admin v_update on the fresh group
         # materializes a beat after Create→done). Once this first AddMember commits the
@@ -1022,23 +1018,25 @@ CASES.append(Case(
     priority="P0",
     steps=[
         # verifies the group-membership FGA mirror fix (AddMember emits group:#member)
-        Step(
-            name="create-group",
-            method="POST",
-            path="/iam/v1/groups",
-            body={
-                "accountId": "{{accountAId}}",
-                "name": "rbac-gm-grant-grp-{{runId}}",
-                "description": "newman group-grants-member probe group",
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "gmGrantGrpOpId"),
-                *save_from_response("j.metadata && j.metadata.groupId", "gmGrantGroupId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-group",
+                method="POST",
+                path="/iam/v1/groups",
+                body={
+                    "accountId": "{{accountAId}}",
+                    "name": "rbac-gm-grant-grp-{{runId}}",
+                    "description": "newman group-grants-member probe group",
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "gmGrantGrpOpId"),
+                ],
+            ),
+            poll_op_done("gmGrantGrpOpId"),
+            result_var='gmGrantGroupId', op_var='gmGrantGrpOpId',
         ),
-        poll_op_done("gmGrantGrpOpId", out_id_var="gmGrantGroupId"),
         # Добавляем НАСТОЯЩЕГО пользователя (триггер проверяет существование). У groupMemberAUserId НЕТ
         # independent grant on account A, so the Check below can only pass through
         # the group→member→binding userset — a decisive probe, not ownership.

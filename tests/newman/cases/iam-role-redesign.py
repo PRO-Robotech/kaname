@@ -85,29 +85,31 @@ CASES.append(Case(
     classes=["CRUD", "CONF"],
     priority="P0",
     steps=[
-        Step(
-            name="create-role-tier",
-            method="POST",
-            path="/iam/v1/roles",
-            body={
-                "name": "rdtier{{runId}}",
-                "definitionTier": {"tierType": "iam.account", "tierId": "{{accountAId}}"},
-                # `create` из набора снят: на `compute_instance` он инертен — тип не
-                # объявляет пообъектного `v_create`, а ярус записи уже даёт `update`.
-                "rules": [{"module": "compute", "resources": ["instance"],
-                           "verbs": ["get", "list", "update"]},
-                          {"module": "storage", "resources": ["volumes"],
-                           "verbs": ["get", "list"]}],
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200), *assert_iam_op(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.roleId", "rdRoleId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-role-tier",
+                method="POST",
+                path="/iam/v1/roles",
+                body={
+                    "name": "rdtier{{runId}}",
+                    "definitionTier": {"tierType": "iam.account", "tierId": "{{accountAId}}"},
+                    # `create` из набора снят: на `compute_instance` он инертен — тип не
+                    # объявляет пообъектного `v_create`, а ярус записи уже даёт `update`.
+                    "rules": [{"module": "compute", "resources": ["instance"],
+                               "verbs": ["get", "list", "update"]},
+                              {"module": "storage", "resources": ["volumes"],
+                               "verbs": ["get", "list"]}],
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    *assert_status(200), *assert_iam_op(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var='rdRoleId',
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         retry_until_authorized(Step(
             name="get-role-tier",
             method="GET",
@@ -224,18 +226,21 @@ CASES.append(Case(
     classes=["CONF", "SEC"],
     priority="P0",
     steps=[
-        Step(
-            name="seed-role-for-projection",
-            method="POST",
-            path="/iam/v1/roles",
-            body={"name": "rdproj{{runId}}", "accountId": "{{accountAId}}",
-                  "rules": [{"module": "compute", "resources": ["instance"], "verbs": ["get", "list"]}]},
-            auth="jwtAccountAdminA",
-            test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
-                         *save_from_response("j.metadata && j.metadata.roleId", "projRoleId")],
+        *confirmed_creation(
+            Step(
+                name="seed-role-for-projection",
+                method="POST",
+                path="/iam/v1/roles",
+                body={"name": "rdproj{{runId}}", "accountId": "{{accountAId}}",
+                      "rules": [{"module": "compute", "resources": ["instance"], "verbs": ["get", "list"]}]},
+                auth="jwtAccountAdminA",
+                test_script=[*assert_status(200), *assert_iam_op(), *save_from_response("j.id", "opId"),
+                             ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var='projRoleId',
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         retry_until_authorized(Step(
             name="get-role-no-compiled",
             method="GET",

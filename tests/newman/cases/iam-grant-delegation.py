@@ -123,23 +123,19 @@ def _subject_sa(prefix, var, *, retry_unapplied=False):
     if retry_unapplied:
         op_var = var + "OpId"
         done = assert_op_success(op_var=op_var, retry_unapplied_to=name)
-        done.test_script.extend(save_from_response("j.done === true && !j.error && j.response && j.response.id", var))
-        return [
+        return confirmed_creation(
             Step(name=name, method="POST", path="/iam/v1/serviceAccounts", body=body, auth=OWNER,
                  pre_script=[f"pm.environment.unset({js_str(var)});"],
                  test_script=[*assert_status(200),
                               f"if (pm.response.code !== 200) {{ pm.environment.unset({js_str(op_var)}); return; }}",
                               *save_from_response("j.id", op_var)]),
-            done,
-        ]
-    return [
+            done, result_var=var, op_var=op_var,
+        )
+    return confirmed_creation(
         Step(name=name, method="POST", path="/iam/v1/serviceAccounts", body=body, auth=OWNER,
-             test_script=[*assert_status(200),
-                          *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.serviceAccountId", var)]),
-        poll_operation_until_done(),
-        assert_op_success(),
-    ]
+             test_script=[*assert_status(200), *save_from_response("j.id", "opId")]),
+        poll_operation_until_done(), assert_op_success(), result_var=var,
+    )
 
 
 def _cleanup_sa(prefix, var):
@@ -462,50 +458,22 @@ def _prepare_membership_group(prefix, group_var, before):
     """Use a committed Group.Create receipt for both membership twins."""
     name = prefix + "-create-group"
     operation = group_var + "CreateOpId"
-    accepted = group_var + "AcceptedId"
     retired = operation + "Unapplied"
     pending = js_str(retired + "Pending")
-    metadata_type = js_str("type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata")
     completion = assert_op_success(auth=OWNER, op_var=operation, retry_unapplied_to=name,
                                    retry_once_var=retired)
     completion.name = prefix + "-poll-group"
-    parse_operation, *terminal_checks = completion.test_script
-    assert parse_operation.startswith("const j = ")
-    completion.test_script = [
-        "const j = (() => { try { const candidate = pm.response.json(); "
-        f"const matches = candidate?.metadata?.['@type'] === {metadata_type} && "
-        f"candidate.metadata.groupId === pm.environment.get({js_str(accepted)}) && "
-        "candidate.metadata.accountId === pm.environment.get('accountAId'); "
-        "return matches ? candidate : undefined; } catch { return undefined; } })();",
-        *terminal_checks,
-        f"pm.environment.unset({js_str(accepted)});",
-        "if (!(j.done === true && !j.error && j.response)) return;",
-        "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Group' &&",
-        "  j.response.id === j.metadata.groupId && j.response.accountId === j.metadata.accountId;",
-        "pm.test('committed Group matches the Create Operation metadata', () => pm.expect(committed).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(group_var)}, j.response.id);",
-    ]
-    return [
+    return confirmed_creation(
         Step(name=name, method="POST", path="/iam/v1/groups",
              body={"accountId": "{{accountAId}}", "name": prefix + "-{{runId}}",
                    "description": "Independent delegation membership twin"}, auth=OWNER,
              pre_script=[*before,
                          f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
-                         f"pm.environment.unset({pending});", f"pm.environment.unset({js_str(operation)});",
-                         f"pm.environment.unset({js_str(accepted)});", f"pm.environment.unset({js_str(group_var)});"],
+                         f"pm.environment.unset({pending});", f"pm.environment.unset({js_str(operation)});"],
              test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
-                          "const j = pm.response.json();",
-                          f"const typed = j?.metadata?.['@type'] === {metadata_type} &&",
-                          "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                          "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId) &&",
-                          "  j.metadata.accountId === pm.environment.get('accountAId');",
-                          "pm.test('response is a typed CreateGroup Operation', () => pm.expect(typed).to.eql(true));",
-                          "if (typed) {",
-                          f"  pm.environment.set({js_str(operation)}, j.id);",
-                          f"  pm.environment.set({js_str(accepted)}, j.metadata.groupId);",
-                          "}"]),
-        completion,
-    ]
+                          *assert_operation_envelope(), *save_from_response("j.id", operation)]),
+        completion, result_var=group_var, op_var=operation,
+    )
 
 
 def _group_self_grant_twin(contains_delegate):
