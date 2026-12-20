@@ -168,8 +168,10 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 		require.Equal(t, http.StatusOK, code)
 		require.True(t, operation.Done)
 		require.Nil(t, operation.Error)
+		require.NoError(t, replica.wire.ConfirmPublicReceipt(ctx, f.operator.Bearer(), operation.ID))
+		stored := f.ridOperatorPrimary(t, operation)
 		var result nativePublicationModel
-		require.NoError(t, json.Unmarshal(operation.Response, &result))
+		require.NoError(t, json.Unmarshal(stored.Response, &result))
 		require.Equal(t, plan.ModelRevision, result.ModelRevision)
 		require.Equal(t, plan.ModelDigest, result.ModelDigest)
 		return result
@@ -498,7 +500,7 @@ func requireNativePublishedProtectedSelector(t *testing.T, f *installationNative
 	operation, err = observer.wire.AwaitOperation(ctx, bearer, operation)
 	require.NoError(t, err, "published protected role creation must commit via the FULL writer: %+v", operation.Error)
 	var metadata struct{ RoleID string }
-	require.NoError(t, json.Unmarshal(operation.Metadata, &metadata))
+	require.NoError(t, json.Unmarshal(f.ridOperatorPrimary(t, operation).Metadata, &metadata))
 	require.NotEmpty(t, metadata.RoleID)
 	var role struct {
 		ID, Name string

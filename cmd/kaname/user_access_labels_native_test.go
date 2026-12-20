@@ -154,9 +154,10 @@ func TestUserAccessLabelsTwoNativeReplicas(t *testing.T) {
 		done, err := update(writer, observer, "classification", value, mixed)
 		require.NoError(t, err)
 		require.True(t, done.Done)
+		committed := f.ridOperatorPrimary(t, done)
 		var resultAny, metadataAny anypb.Any
-		require.NoError(t, protojson.Unmarshal(done.Response, &resultAny))
-		require.NoError(t, protojson.Unmarshal(done.Metadata, &metadataAny))
+		require.NoError(t, protojson.Unmarshal(committed.Response, &resultAny))
+		require.NoError(t, protojson.Unmarshal(committed.Metadata, &metadataAny))
 		var result iamv1.User
 		var md iamv1.UpdateUserMetadata
 		require.NoError(t, resultAny.UnmarshalTo(&result))

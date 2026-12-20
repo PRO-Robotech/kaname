@@ -245,10 +245,10 @@ message CreateAccountRequest {
   // An ID held by a live account, ever issued before — also to an account
   // deleted since — or equal, after folding `o` to `0` and `i`, `l` to `1`, to the
   // ID or the name of another live account is refused in the Operation outcome
-  // with ALREADY_EXISTS "Account <id> already exists", whatever the name. An
-  // issued ID is never issued again. A name equal, after the same folding, to
-  // the ID of another live account is refused with "Account with name <name>
-  // already exists".
+  // with ALREADY_EXISTS, whatever the name. An issued ID is never issued
+  // again. The same code applies to a name equal, after the same folding,
+  // to the ID of another live account. The public receipt omits details of
+  // the conflicting account.
   string id = 5;
 
   // Начальные защищённые метки для IAM match_access_labels.
