@@ -67,7 +67,7 @@ func ratioOf(hi, lo int64) float64 {
 	return float64(hi) / float64(lo)
 }
 
-// growthVerdict — ответ на главный вопрос ОДНОЙ строкой, по несущей величине.
+// growthVerdict — ответ на главный вопрос ОДНОЙ строкой, по сумме отданных и отброшенных строк.
 //
 // Порог назван ДО прогона и здесь же: до двух — «не растёт» (дребезг плана и
 // смена способа доступа дают такой разброс без всякой деградации); до
@@ -76,8 +76,8 @@ func ratioOf(hi, lo int64) float64 {
 // свойство запроса.
 func growthVerdict(hi, lo int64, volumeFactor float64) string {
 	switch {
-	case lo == 0:
-		return "не установлено (нижняя точка дала ноль — делить не на что)"
+	case hi <= 0 || lo <= 0 || volumeFactor <= 1:
+		return "не установлено (нужны положительные замеры на обеих границах и рост объёма)"
 	case ratioOf(hi, lo) <= matrixFlatCeiling:
 		return "НЕ РАСТЁТ (плоско)"
 	case ratioOf(hi, lo) <= logCeiling(volumeFactor):
@@ -119,6 +119,9 @@ func matrixProvenance() scalegrid.Provenance {
 
 // renderMatrixReport — отчёт целиком.
 func renderMatrixReport(prov scalegrid.Provenance, results []matrixResult, wall time.Duration) (string, error) {
+	if len(results) < 2 {
+		return "", fmt.Errorf("для сравнения нужны минимум две точки объёма")
+	}
 	header, err := prov.Header("R7-3 — ПРИБОР ОБЪЁМА: ОДНА ОПЕРАЦИЯ ПРОТИВ НАЛИТОЙ МАТРИЦЫ")
 	if err != nil {
 		return "", err
@@ -165,7 +168,7 @@ func renderMatrixReport(prov scalegrid.Provenance, results []matrixResult, wall 
 	w("                    сохранён отдельно с контекстом функций и backendPID ниже.\n")
 	w("                    Буферы и время родителя включают потомков и повторно не суммируются.\n")
 	w("  отброшено       — Rows Removed by Filter/Index Recheck/Join Filter, тем же прибором\n")
-	w("  тронуто         — несущая + отброшено; вердикт о стоимости выносится по НЕЙ\n")
+	w("  тронуто         — отданные и отброшенные строки. По их сумме оценивается рост\n")
 	w("  сверочная       — pg_stat_xact_all_tables (seq_tup_read + idx_tup_fetch),\n")
 	w("                    считает Postgres. Снимается ТОЛЬКО на чтениях: запись и\n")
 	w("                    отзыв идут в собственной транзакции продукта, изнутри\n")
@@ -244,7 +247,7 @@ func renderMatrixReport(prov scalegrid.Provenance, results []matrixResult, wall 
 			ratioOf(hi.rows, lo.rows), ratioOf(hi.touched, lo.touched),
 			ratioOf(int64(hi.p50), int64(lo.p50)))
 		w("    при росте объёма базы в %.0f раз\n", volFactor)
-		w("  ВЕРДИКТ по несущей величине: %s\n", growthVerdict(hi.rows, lo.rows, volFactor))
+		w("  ВЕРДИКТ по «тронуто» — %s\n", growthVerdict(hi.touched, lo.touched, volFactor))
 		if o := results[0].ops[k]; o.verdict != "" {
 			w("  исход вердикта по точкам:")
 			for _, r := range results {
@@ -255,7 +258,7 @@ func renderMatrixReport(prov scalegrid.Provenance, results []matrixResult, wall 
 		w("  план по точкам:\n")
 		for _, r := range results {
 			o := r.ops[k]
-			if !o.planTaken {
+			if !o.planTaken || strings.TrimSpace(o.plan) == "" {
 				w("    %-12s план не снимался\n", r.point.Name)
 				continue
 			}
@@ -290,11 +293,11 @@ func renderMatrixReport(prov scalegrid.Provenance, results []matrixResult, wall 
 		w("%-34s %14.2f %14.2f %14.2f   %s\n", k,
 			ratioOf(hi.rows, lo.rows), ratioOf(hi.touched, lo.touched),
 			ratioOf(int64(hi.p50), int64(lo.p50)),
-			growthVerdict(hi.rows, lo.rows, volFactor))
+			growthVerdict(hi.touched, lo.touched, volFactor))
 	}
 	w("\n  Потолки объявлены ДО прогона и стоят константами в коде:\n")
-	w("    «не растёт» — отношение несущей ≤ %.1f\n", matrixFlatCeiling)
-	w("    «логарифмически» — отношение несущей ≤ %.1f при этой кратности объёма\n",
+	w("    «не растёт» — отношение «тронуто» ≤ %.1f\n", matrixFlatCeiling)
+	w("    «логарифмически» — отношение «тронуто» ≤ %.1f при этой кратности объёма\n",
 		logCeiling(volFactor))
 	w("  Потолок, подобранный ПОСЛЕ прогона, описывал бы полученное число, а не\n")
 	w("  свойство запроса, — поэтому он здесь, а не в выводах.\n")
@@ -363,13 +366,13 @@ func clocksSection(results []matrixResult) string {
 	} else {
 		fmt.Fprintf(&b, "  Снято различных форм плана: %d. Формы приведены по точкам.\n", plans)
 	}
-	fmt.Fprintln(&b, "  Причину изменения часов этот замер не устанавливает. Вердикт вынесен по несущей величине.")
+	fmt.Fprintln(&b, "  Причину изменения часов этот замер не устанавливает. Для сравнения с p50 взяты отданные строки, для оценки роста — «тронуто».")
 	return b.String()
 }
 
 func everyPointHasPlan(results []matrixResult, kind opKind) bool {
 	for _, result := range results {
-		if !result.ops[kind].planTaken {
+		if o := result.ops[kind]; !o.planTaken || strings.TrimSpace(o.plan) == "" {
 			return false
 		}
 	}
@@ -379,7 +382,7 @@ func everyPointHasPlan(results []matrixResult, kind opKind) bool {
 func matrixDistinctPlans(results []matrixResult, k opKind) int {
 	shapes := map[string]bool{}
 	for _, r := range results {
-		if o := r.ops[k]; o.planTaken {
+		if o := r.ops[k]; o.planTaken && strings.TrimSpace(o.plan) != "" {
 			shapes[o.plan] = true
 		}
 	}

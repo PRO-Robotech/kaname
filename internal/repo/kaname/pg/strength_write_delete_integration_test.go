@@ -349,10 +349,6 @@ type wdResult struct {
 	// seedIn — время посева; печатается отдельно и НИКОГДА не складывается со
 	// временем прохода: посев — не предмет замера.
 	seedIn time.Duration
-	// saturated — доля наблюдений штатного прибора, ушедших в верхнюю корзину.
-	// Корзины кончаются на 5000, поэтому на худшем входе доля равна единице, и
-	// это предъявляется как РЕЗУЛЬТАТ: штатной наблюдаемости на этом режиме нет.
-	saturated bool
 }
 
 // wdLabels — метки, которыми объект накрывается меточным правилом.
@@ -564,9 +560,6 @@ func runBandPoint(t *testing.T, ctx context.Context, band string, p wdPoint, kin
 			) events ON events.object_ref='compute_instance:'||m.object_id
 			WHERE m.object_type='compute.instance'`, "user:"+string(fx.member)).Scan(&r.expiryOutboxPairs))
 	}
-	// Корзины штатного прибора кончаются на 5000: всё, что выше, попадает в
-	// верхнюю и там неразличимо.
-	r.saturated = int64(p.Members()) > 5000
 
 	t.Logf("[%s] %s\n    ИСХОД %s%s\n    время %s · стейтментов %d (%s)\n"+
 		"    членов ACTIVE %d / REJECTED %d / прочих %d · строк реестра %d\n"+
@@ -618,7 +611,6 @@ func runFanoutPoint(t *testing.T, ctx context.Context, p wdPoint) wdResult {
 	r.census = takeWDCensus(t, ctx, pool, bids[len(bids)-1])
 	// Члены считаются по ПОСЛЕДНЕЙ выдаче веера; общее число членов — веер ×
 	// членов на выдачу, и оно печатается отдельной колонкой.
-	r.saturated = int64(p.TotalMembers()) > 5000
 
 	t.Logf("[веер %d] %s\n    ИСХОД %s%s\n    время %s · стейтментов %d (%s)\n"+
 		"    членов у ПОСЛЕДНЕЙ выдачи ACTIVE %d · строк реестра %d · посев %s",
@@ -846,17 +838,17 @@ func renderWDReport(results []wdResult, wall time.Duration, final bool) string {
 		w("%-26s %-13d %14d %16s %s\n", r.band, r.point.TotalMembers(), r.stmts, per, r.topStmt)
 	}
 
-	w("\nНАСЫЩЕНИЕ ШТАТНОГО ПРИБОРА\n")
-	w("  Корзины `kaname_binding_materialization_tuples` кончаются на 5000. Точка,\n")
-	w("  чьё число членов выше, попадает в верхнюю корзину целиком и там неразличима:\n")
-	w("  штатной наблюдаемости на этом режиме НЕТ, и это результат, а не оговорка.\n")
-	sat := 0
+	w("\nРАЗМЕР ТОЧКИ\n")
+	w("  Сравнивается общее число членов во всей точке, включая все выдачи веера.\n")
+	w("  Реальная гистограмма не снималась. По размеру точки нельзя определить её насыщение.\n")
+	const modelLimit = 5000
+	above := 0
 	for _, r := range results {
-		if r.saturated {
-			sat++
+		if r.point.TotalMembers() > modelLimit {
+			above++
 		}
 	}
-	w("  точек сверх верхней корзины: %d из %d\n", sat, len(results))
+	w("  точек выше модельного порога %d — %d из %d\n", modelLimit, above, len(results))
 
 	w("\nСТОЛКНОВЕНИЕ ОТПЕЧАТКОВ ЗАМКА (полный проход берёт исключительный по hashtext(id))\n")
 	w("  `hashtext` 32-битный: две РАЗНЫЕ выдачи вправе сесть на один замок и дать\n")

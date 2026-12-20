@@ -1360,10 +1360,10 @@ if total == 23:
         "TestGrantLockOrderCensusPairsDoNotDeadlock",
     ])
     move(19, 11, pg, 170, ["TestSubjectFilterPlan"])
-    # Миграции заняли 1371 с на индексе 2 и 1317 с на 16. На 1 было 875 с.
-    move(16, 1, migration, 245, [
+    # В прогоне 50549997108 индекс 1 занял 1398 с, индекс 16 — 929 с.
+    # Тест обычного правила (123 с) оставляем на 16. На 1 переносим три других.
+    move(16, 1, migration, 150, [
         "TestBindingGenerationDeletionDownPreservesOutstandingWitness",
-        "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
         "TestIntegration_LINE_A_1_28_AccessTokenIsIssuedIntoALiveFamilyOnly",
         "TestIntegration_AWI01_ActiveWithoutAWayInIsNotCommitted",
     ])

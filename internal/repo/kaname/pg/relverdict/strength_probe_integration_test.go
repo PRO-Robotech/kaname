@@ -676,13 +676,14 @@ func measureAsk(t *testing.T, ctx context.Context, tx pgx.Tx, capture *verdictCa
 	before := tuplesRead(t, ctx, tx)
 	capture.reset()
 	verdict, _, err := relverdict.Ask(ctx, tx, q)
+	// Сверочный запрос прибора лежит за границей продуктового вызова.
+	res.calls = int64(capture.count())
 	after := tuplesRead(t, ctx, tx)
 	if err != nil {
 		t.Fatalf("вопрос %s в точке %s: %v", mode, p, err)
 	}
 	res.verdict = verdict.String()
 	res.tuples = after - before
-	res.calls = int64(capture.count())
 
 	axis, err := relverdict.LabelAxisForTest(strCatalogType, strModelType)
 	if err != nil {
@@ -768,9 +769,10 @@ func measureList(t *testing.T, ctx context.Context, tx pgx.Tx, capture *verdictC
 	if err != nil {
 		t.Fatalf("перечисление в точке %s: %v", p, err)
 	}
+	// Сверочный запрос прибора лежит за границей продуктового вызова.
+	res.calls = int64(capture.count())
 	after := tuplesRead(t, ctx, tx)
 	res.tuples = after - before
-	res.calls = int64(capture.count())
 	res.listed = len(ids)
 	res.elapsed = elapsed
 	res.verdict = fmt.Sprintf("отдано %d", len(ids))
@@ -1081,12 +1083,21 @@ func renderVerdictAxis(b *strings.Builder, axis []strPointResult) {
 			r.point.Value(), al.touched, dn.touched, dn.touched-al.touched,
 			ratioText(dn.touched, al.touched))
 	}
-	w("\n  КОНТРОЛЬ ДЕШЁВОГО ОТКАЗА: ddeny(глагол) обязан быть ДЕШЕВЛЕ deny(правило).\n")
-	w("  Без него отчёт сказал бы «отказ дёшев» — и это была бы правда про фикстуру.\n")
+	w("\n  СРАВНЕНИЕ ОТКАЗОВ по числу затронутых строк\n")
 	w("  %-9s %14s %14s\n", "значение", "deny(глагол)", "deny(правило)")
 	for _, r := range axis {
-		w("  %-9d %14d %14d\n", r.point.Value(),
-			r.ask(scalegrid.AskDenyVerb).touched, r.ask(scalegrid.AskDenyLabel).touched)
+		verb, label := r.ask(scalegrid.AskDenyVerb), r.ask(scalegrid.AskDenyLabel)
+		if verb.invocations <= 0 || label.invocations <= 0 {
+			w("  %-9d deny(глагол) — нет данных для сравнения\n", r.point.Value())
+			continue
+		}
+		order := "равно"
+		if verb.touched < label.touched {
+			order = "меньше"
+		} else if verb.touched > label.touched {
+			order = "больше"
+		}
+		w("  %-9d %14d %14d   deny(глагол) — %s\n", r.point.Value(), verb.touched, label.touched, order)
 	}
 	w("\n  план по точкам (отношение двух приборов читается ТОЛЬКО внутри одного плана):\n")
 	for _, r := range axis {
@@ -1116,8 +1127,8 @@ func renderListAxis(b *strings.Builder, axis []strPointResult) {
 			a.sweeps, a.listed, a.scanned, a.rows, a.touched, a.tuples,
 			a.elapsed.Round(time.Millisecond))
 	}
-	w("\n  «строк*» и «тронуто*» сняты с ПЕРВОГО захода: суммировать планы разных заходов\n")
-	w("  нельзя — это разные исполнения. Стоимость ВЫЗОВА читается по «заходов» × «строк*».\n")
+	w("\n  «строк*» и «тронуто*» относятся только к первому заходу.\n")
+	w("  Сумма по всем заходам не измерялась. Общее время относится к одному вызову List.\n")
 	w("  Колонка «осмотрено<=» — ВЕРХНЯЯ ОЦЕНКА (заходов × страница): последний заход\n")
 	w("  бывает неполон, а числа осмотренных кандидатов `List` наружу не отдаёт вовсе.\n")
 	w("  Точка 5000 помечена «*» и как СВЕРХ КОНТРАКТА: у `List` верхнего предела нет\n")

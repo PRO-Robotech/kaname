@@ -1,0 +1,185 @@
+R7-2 — ПРЕДЕЛ ПРОЧНОСТИ: ЗАПИСЬ и УДАЛЕНИЕ (продуктовый материализатор)
+=======================================================================
+
+ПРОВЕНАНС
+  снято               2026-12-18 15:15:33 MSK
+  ревизия дерева      2e5f14179571103245be3fab6732a0bdec47a10c
+  состояние дерева    чистое (несохранённых правок нет) — ревизия описывает
+                      исполнявшееся дерево целиком
+  машина              неизвестна (arm64), ядер 10
+  Postgres            16.16
+
+ОТПЕЧАТОК ПРЕДМЕТА ЗАМЕРА (гейт свежести сверяет его с текущим деревом)
+  отпечаток состава     733cd9e0ca3a376d
+  отпечаток содержимого a3e565b65dad072b
+  файлов под отпечатком 48, таблиц выведено 2 (kaname.ErrInvalidAuthorityFencePlan, kaname.resource_mirror)
+  предикат отпечатка    все не-тестовые .go каталога internal/apps/kaname/api/access_binding/reconcile; те .sql каталога internal/migrations, у которых хотя бы один оператор определения имеет СУБЪЕКТОМ таблицу, которую пишет материализатор: оператор РАЗБИРАЕТСЯ (глагол, вид объекта, имена в грамматически определённых позициях), а не ищется подстрокой; границы операторов тоже разбираются — точка с запятой внутри литерала (обычного и с экранированием E'…\'…'), внутри имени в кавычках и внутри тела в долларовых кавычках оператора не кончает; комментарий не исполняется и субъектом не бывает; DDL над временным объектом, над функцией и над последовательностью субъектом ТАБЛИЦЫ не является by construction, а безвредность вида объекта НЕ ОБЪЯВЛЯЕТСЯ, а доказывается парой операторов с положительным контролем; СВЕРХ ОПРЕДЕЛЕНИЯ судятся формы, меняющие план не будучи им, — расширенная статистика, политика построчной безопасности, наследование, ANALYZE/REINDEX/CLUSTER/VACUUM; исполняемый SQL (EXECUTE) разбирается ТЕМ ЖЕ разбором, второго перечня глаголов нет — выписанный оператор судится ТОЧНО по своему субъекту, а подстановка format(%I) делает имя подстановочным и совпадает с любой измеряемой таблицей В ТОМ ПОЛЕ, где стоит; индекс и расширенная статистика, названные по имени, связываются с таблицей по словарю, ВЫВЕДЕННОМУ обходом того же каталога, а неизвестное имя и незнакомый вид объекта судятся ОСТОРОЖНО — «задевает», потому что молчание на них было бы слепотой; ОТБОР ЧИТАЕТ ФАЙЛ ЦЕЛИКОМ, включая раздел ОТКАТА, который в работе не исполняется: миграция попадает под отпечаток и за оператор, стоящий только там; СВЕРХ ТОГО сюда идут триггер на такой таблице и ВХОДЯЩИЙ внешний ключ на неё — оба исполняются на ЗАПИСИ, то есть ровно на том пути, стоимость которого этот отчёт и меряет (у отпечатка ЧТЕНИЯ этих двух форм нет: план чтения они не меняют); имена таблиц ВЫВЕДЕНЫ из его кода по приставке "kaname.", а не выписаны; у .go под отпечаток идёт ЗНАЧАЩЕЕ содержимое — поток лексем БЕЗ комментариев (директивы //go: сохранены), поэтому смена заголовка лицензии или прозы замер НЕ обесценивает; строковая лексема, называющая КООРДИНАТУ собственного дерева (путь импорта своего модуля, координата модуля в дереве платформы либо путь, начинающийся с каталога верхнего уровня ПОСТАВКИ МОДУЛЯ), заменяется постоянной меткой — адрес кода не есть его поведение, поэтому переезд каталога замер тоже НЕ обесценивает, а словарь координат выведен из поставки модуля и потому ОДИН В ОБЕИХ ПОСАДКАХ; .sql берётся ПОБАЙТОВО — в его комментариях живут директивы мигратора (-- +goose), а отделить их текстом нельзя: две дефиса встречаются и внутри литерала; файл опознаётся ТОЖДЕСТВОМ «роль каталога/имя файла», а не путём, и в этом же порядке считается содержимое — поэтому оба плеча неподвижны при переименовании каталога by construction
+  ФАЙЛЫ ПОД ОТПЕЧАТКОМ (хэш · тождество · путь на момент замера)
+    fd2dcfbb2f582186  материализатор/captured_object_diff.go  internal/apps/kaname/api/access_binding/reconcile/captured_object_diff.go
+    c489c4e9d40b6bc5  материализатор/captured_object_shape.go  internal/apps/kaname/api/access_binding/reconcile/captured_object_shape.go
+    fab177fb226ec78f  материализатор/catalog_lag.go  internal/apps/kaname/api/access_binding/reconcile/catalog_lag.go
+    e0ebad964562eb64  материализатор/child_registration.go  internal/apps/kaname/api/access_binding/reconcile/child_registration.go
+    a0fd3a6f8874f832  материализатор/creator.go  internal/apps/kaname/api/access_binding/reconcile/creator.go
+    bbac1937164eb1a9  материализатор/emitted_completion.go  internal/apps/kaname/api/access_binding/reconcile/emitted_completion.go
+    0219fd31624b2321  материализатор/forward.go  internal/apps/kaname/api/access_binding/reconcile/forward.go
+    87a733fda186eb68  материализатор/nested.go  internal/apps/kaname/api/access_binding/reconcile/nested.go
+    9d3b9ca8ee425c57  материализатор/object_decision.go  internal/apps/kaname/api/access_binding/reconcile/object_decision.go
+    3b2bc72f90f010fc  материализатор/object_transactions.go  internal/apps/kaname/api/access_binding/reconcile/object_transactions.go
+    7cf68c661b73f8ac  материализатор/public_reader.go  internal/apps/kaname/api/access_binding/reconcile/public_reader.go
+    deddb536b9605afd  материализатор/reconcile.go  internal/apps/kaname/api/access_binding/reconcile/reconcile.go
+    3c4f1f84676e5450  материализатор/registry_removal.go  internal/apps/kaname/api/access_binding/reconcile/registry_removal.go
+    527e97d3d66bcd2f  материализатор/source_tuple.go  internal/apps/kaname/api/access_binding/reconcile/source_tuple.go
+    03694aeb1564b8a5  материализатор/staged_binding.go  internal/apps/kaname/api/access_binding/reconcile/staged_binding.go
+    5d9ab02f25b84237  материализатор/subjects.go  internal/apps/kaname/api/access_binding/reconcile/subjects.go
+    52014481ccb78550  материализатор/tuples.go  internal/apps/kaname/api/access_binding/reconcile/tuples.go
+    5ed0b860ed8e8607  миграции/0001_initial.sql  internal/migrations/0001_initial.sql
+    f0c353bfb01f8cfb  миграции/20260906214500_cluster_anchor_moves_to_its_declared_spelling.sql  internal/migrations/20260906214500_cluster_anchor_moves_to_its_declared_spelling.sql
+    f0286ed0f98dc685  миграции/20261026120000_object_keeps_its_project_after_unregistration.sql  internal/migrations/20261026120000_object_keeps_its_project_after_unregistration.sql
+    2dc9a2cc834419e7  миграции/20261031090000_registration_checks_its_complete_project_once.sql  internal/migrations/20261031090000_registration_checks_its_complete_project_once.sql
+    4e69213c12102734  миграции/20261113150000_authority_writer_protocol_checks_its_transaction.sql  internal/migrations/20261113150000_authority_writer_protocol_checks_its_transaction.sql
+    f535044be472ad7a  миграции/20261113190000_authority_bundle_lifecycle_drains_before_activation.sql  internal/migrations/20261113190000_authority_bundle_lifecycle_drains_before_activation.sql
+    394e827b2be0c2f5  миграции/20261113220000_binding_stage_epochs.sql  internal/migrations/20261113220000_binding_stage_epochs.sql
+    601f0ba23ddaabec  миграции/20261114000000_policy_source_epochs.sql  internal/migrations/20261114000000_policy_source_epochs.sql
+    bfc072daa3775176  миграции/20261114130000_resource_decisions_compile_before_clock.sql  internal/migrations/20261114130000_resource_decisions_compile_before_clock.sql
+    6f178e8ae493a4e3  миграции/20261114140000_full_writer_contract_is_owner_activated.sql  internal/migrations/20261114140000_full_writer_contract_is_owner_activated.sql
+    08785f41b0c5240c  миграции/20261115100000_metadata_updates_prepare_before_authority_clock.sql  internal/migrations/20261115100000_metadata_updates_prepare_before_authority_clock.sql
+    be4d192a6edb36bf  миграции/20261115110000_catalog_identity_closes_at_transaction_commit.sql  internal/migrations/20261115110000_catalog_identity_closes_at_transaction_commit.sql
+    6df6c0d619cadb7c  миграции/20261115120000_role_prelock_admission_before_catalog_locks.sql  internal/migrations/20261115120000_role_prelock_admission_before_catalog_locks.sql
+    de2953e575d416a0  миграции/20261115130000_service_account_state_prepares_all_cutoff_waits.sql  internal/migrations/20261115130000_service_account_state_prepares_all_cutoff_waits.sql
+    a077db61572f9a79  миграции/20261115140000_parent_prelock_admission_before_row_locks.sql  internal/migrations/20261115140000_parent_prelock_admission_before_row_locks.sql
+    5cfa2017225e4204  миграции/20261115150000_full_crud_commands_compile_before_clock.sql  internal/migrations/20261115150000_full_crud_commands_compile_before_clock.sql
+    2af847c47fdbab5b  миграции/20261115160000_child_registration_catalog_contract.sql  internal/migrations/20261115160000_child_registration_catalog_contract.sql
+    583ad6d2c70d623a  миграции/20261115170000_child_registration_parent_effect.sql  internal/migrations/20261115170000_child_registration_parent_effect.sql
+    cd3df96d02891d2d  миграции/20261115180000_child_registration_state.sql  internal/migrations/20261115180000_child_registration_state.sql
+    f7e365f7af970538  миграции/20261115200000_child_registration_recheck.sql  internal/migrations/20261115200000_child_registration_recheck.sql
+    546892e92ebd6f95  миграции/20261115230000_child_registration_hold.sql  internal/migrations/20261115230000_child_registration_hold.sql
+    7e2794f76e5e7a30  миграции/20261115250000_child_registration_manifest.sql  internal/migrations/20261115250000_child_registration_manifest.sql
+    8bfce7e6e9799fbe  миграции/20261115270000_child_registration_runtime.sql  internal/migrations/20261115270000_child_registration_runtime.sql
+    ba3c8116d7a4d47d  миграции/20261121150000_cluster_anchor_preserves_publication_history.sql  internal/migrations/20261121150000_cluster_anchor_preserves_publication_history.sql
+    1af59d85e1d4cb5d  миграции/20261121160000_catalog_wildcard_uses_live_authority_catalog.sql  internal/migrations/20261121160000_catalog_wildcard_uses_live_authority_catalog.sql
+    e68d2e224e0743c4  миграции/20261130153500_registry_delivery.sql  internal/migrations/20261130153500_registry_delivery.sql
+    6e4d5246d194383c  миграции/20261202140000_native_delete_fact_point_lock.sql  internal/migrations/20261202140000_native_delete_fact_point_lock.sql
+    78af235cb0fa4e95  миграции/20261203100000_authority_policy_discovery_reservation.sql  internal/migrations/20261203100000_authority_policy_discovery_reservation.sql
+    8960e0175afbee88  миграции/20261203100001_authority_resource_policy_discovery_reservation.sql  internal/migrations/20261203100001_authority_resource_policy_discovery_reservation.sql
+    fb348b254622e5cb  миграции/20261203100002_authority_group_policy_discovery_reservation.sql  internal/migrations/20261203100002_authority_group_policy_discovery_reservation.sql
+    e117a8a08a74fbc2  миграции/20261218110100_relation_fact_remembers_its_removal.sql  internal/migrations/20261218110100_relation_fact_remembers_its_removal.sql
+
+СЕТКА (константа в коде, ниоткуда не переопределяется)
+  полосы: аддитивная (создание выдачи) · полная (правка роли) · удаление истечением срока · веер выдач
+  точки по членам на выдачу (объектов × правил): 100 1000 10000 65536 655360*
+  веер выдач: 1 9 227 512*
+  «*» — состояние, объявленное продуктом невозможным либо им не производимое
+  сроки отсоединённого прохода: обычный 2m0s, веер выдач роли 2m30s
+
+ВОСПРОИЗВЕДЕНИЕ (дословно)
+  KACHO_STRENGTH_WRITE=1 go test ./internal/repo/kaname/pg/ -run TestStrengthWriteDelete_Report -count=1 -v -timeout 120m
+
+ЧТО ЭТОТ ОТЧЁТ ИЗМЕРЯЕТ И ЧЕГО НЕ ИЗМЕРЯЕТ (дословно)
+  ИЗМЕРЯЕТ  продуктовый материализатор прав (reconcile.Reconciler поверх
+            настоящего pg.ReconcileAdapter и настоящего Postgres): сходимость
+            прохода, стейтменты собственной БД, члены по статусам, строки
+            реестра, глубину обеих очередей.
+  НЕ ИЗМЕРЯЕТ кэши вердиктов края и сервиса-владельца и «время до первого
+            ОТКАЗА» — несущую величину удаления, чей предмет есть наблюдаемый
+            отказ на публичном RPC. Это ТРЕТИЙ исход по ним, а не «уложились».
+            Прежних слагаемых «применение кортежа к движку» и «ожидание в
+            очереди до дренажа» нет у самого предмета: прямой факт складывает
+            триггер в момент коммита журнала.
+  Числа этого отчёта НЕЛЬЗЯ складывать с числами прибора tools/authzformbench:
+  это другой прибор с другими единицами и другим предметом.
+
+ИСХОД ПРОХОДА — ПЕРВОЙ КОЛОНКОЙ, ДО ВСЯКИХ МИЛЛИСЕКУНД
+  Исходов ТРИ: СОШЁЛСЯ · ОБОРВАН ПО СРОКУ ПРОХОДА · ОТКАТИЛСЯ ПО СРОКУ
+  СТЕЙТМЕНТА. «Ноль записанных строк за быстро» — запрещённое прочтение:
+  отличить его от сошедшегося прохода можно только этой колонкой.
+
+полоса                     членов      исход                                       время   стейтм.     ACTIVE     реестр очер.движ.
+------------------------------------------------------------------------------------------------------------------------------------
+аддитивная (создание)      100         СОШЁЛСЯ                                     404ms        12        100        400       107
+аддитивная (создание)      1000        СОШЁЛСЯ                                     1.34s        12       1000       4000      1007
+аддитивная (создание)      10000       СОШЁЛСЯ                                   10.597s        14      10000      40000     10007
+аддитивная (создание)      65536       СОШЁЛСЯ                                     6.43s        27      65536       4096      1031
+аддитивная (создание)      655360*     СОШЁЛСЯ                                  1m9.251s       171     655360      40960     10247
+полная (правка роли)       100         СОШЁЛСЯ                                     201ms        15        100        400       107
+полная (правка роли)       1000        СОШЁЛСЯ                                    1.242s        15       1000       4000      1007
+полная (правка роли)       10000       СОШЁЛСЯ                                   15.422s        40      10000      40000     10007
+полная (правка роли)       65536       СОШЁЛСЯ                                    6.757s        29      65536       4096      1031
+полная (правка роли)       655360*     СОШЁЛСЯ                                 1m15.937s       198     655360      40960     10247
+удаление истечением срока  100         СОШЁЛСЯ                                     303ms       115          0          0       207
+удаление истечением срока  1000        СОШЁЛСЯ                                    1.995s      1015          0          0      2007
+удаление истечением срока  10000       СОШЁЛСЯ                                   21.459s     10015          0          0     20007
+удаление истечением срока  65536       СОШЁЛСЯ                                 1m37.259s     65551          0          0      2055
+полная, ВЕЕР выдач         1×100       СОШЁЛСЯ                                     236ms        15        100        400       107
+полная, ВЕЕР выдач         9×100       СОШЁЛСЯ                                    1.606s       135        100        400       907
+полная, ВЕЕР выдач         227×100     СОШЁЛСЯ                                   37.785s      3405        100        400     22707
+полная, ВЕЕР выдач         512×100*    СОШЁЛСЯ                                 1m31.026s      7680        100        400     51207
+
+СТЕЙТМЕНТОВ НА ЧЛЕНА — ЭТО И ЕСТЬ РАЗЛИЧИЕ ПАКЕТНОЙ И ПОШТУЧНОЙ ПОЛОС
+  Знаменатель — члены ВСЕГО (веер × членов на выдачу), а не члены одной выдачи:
+  делить стейтменты веера на вторую величину значит печатать число, верное для
+  другого предиката.
+полоса                     членов всего     стейтментов         на члена три самых частых
+------------------------------------------------------------------------------------------------------------------------------------
+аддитивная (создание)      100                       12           0.1200 INSERT INTO kaname.access_binding_emitted_tuples×1 · SELECT binding_id, role_id,×1 · SELECT id, subject_type,×1
+аддитивная (создание)      1000                      12           0.0120 SELECT m.object_type, m.object_id×1 · INSERT INTO kaname.access_binding_target_members×1 · SELECT kaname.authority_reconcile_enter_v3()×1
+аддитивная (создание)      10000                     14           0.0014 INSERT INTO kaname.access_binding_target_members×3 · SELECT id, cluster_id,×1 · INSERT INTO kaname.access_binding_emitted_tuples×1
+аддитивная (создание)      65536                     27           0.0004 INSERT INTO kaname.access_binding_target_members×16 · SELECT binding_id, role_id,×1 · SELECT id, subject_type,×1
+аддитивная (создание)      655360                   171           0.0003 INSERT INTO kaname.access_binding_target_members×160 · SELECT m.object_type, m.object_id×1 · SELECT kaname.authority_forward_emit_v4($1::jsonb[])×1
+полная (правка роли)       100                       15           0.1500 SELECT m.object_type, m.object_id×1 · INSERT INTO kaname.access_binding_target_members×1 · begin×1
+полная (правка роли)       1000                      15           0.0150 SELECT id, subject_type,×1 · SELECT subject_type, subject_id×1 · SELECT id, cluster_id,×1
+полная (правка роли)       10000                     40           0.0040 SELECT kaname.authority_forward_emit_v4($1::jsonb[])×10 · INSERT INTO kaname.access_binding_emitted_tuples×10 · INSERT INTO kaname.access_binding_target_members×10
+полная (правка роли)       65536                     29           0.0004 INSERT INTO kaname.access_binding_target_members×17 · SELECT pg_advisory_xact_lock(hashtext($1))×1 · SELECT subject_type, subject_id×1
+полная (правка роли)       655360                   198           0.0003 INSERT INTO kaname.access_binding_target_members×168 · SELECT kaname.authority_forward_emit_v4($1::jsonb[])×10 · INSERT INTO kaname.access_binding_emitted_tuples×10
+удаление истечением срока  100                      115           1.1500 DELETE FROM kaname.access_binding_target_members×100 · SELECT id, subject_type,×2 · SELECT kaname.authority_reconcile_enter_v3()×1
+удаление истечением срока  1000                    1015           1.0150 DELETE FROM kaname.access_binding_target_members×1000 · SELECT id, subject_type,×2 · SELECT subject_type, subject_id×1
+удаление истечением срока  10000                  10015           1.0015 DELETE FROM kaname.access_binding_target_members×10000 · SELECT id, subject_type,×2 · UPDATE kaname.access_bindings SET×1
+удаление истечением срока  65536                  65551           1.0002 DELETE FROM kaname.access_binding_target_members×65536 · SELECT id, subject_type,×2 · SELECT member_object_type, member_object_id,×1
+полная, ВЕЕР выдач         100                       15           0.1500 SELECT kaname.authority_reconcile_enter_v3()×1 · SELECT id, cluster_id,×1 · SELECT m.object_type, m.object_id×1
+полная, ВЕЕР выдач         900                      135           0.1500 SELECT subject_type, subject_id×9 · SELECT m.object_type, m.object_id,×9 · SELECT binding_id, role_id,×9
+полная, ВЕЕР выдач         22700                   3405           0.1500 SELECT binding_id, role_id,×227 · INSERT INTO kaname.fga_outbox(id,event_type,payload,created_at)×227 · INSERT INTO kaname.access_binding_emitted_tuples×227
+полная, ВЕЕР выдач         51200                   7680           0.1500 begin×512 · SELECT pg_advisory_xact_lock(hashtext($1))×512 · INSERT INTO kaname.access_binding_target_members×512
+
+РАЗМЕР ТОЧКИ
+  Сравнивается общее число членов во всей точке, включая все выдачи веера.
+  Реальная гистограмма не снималась. По размеру точки нельзя определить её насыщение.
+  точек выше модельного порога 5000 — 10 из 18
+
+СТОЛКНОВЕНИЕ ОТПЕЧАТКОВ ЗАМКА (полный проход берёт исключительный по hashtext(id))
+  `hashtext` 32-битный: две РАЗНЫЕ выдачи вправе сесть на один замок и дать
+  ЛОЖНУЮ сериализацию — ждать друг друга без причины. Ноль здесь — свидетельство.
+  веер 1 выдач: выдач, делящих отпечаток замка с другой — 0
+  веер 9 выдач: выдач, делящих отпечаток замка с другой — 0
+  веер 227 выдач: выдач, делящих отпечаток замка с другой — 0
+  веер 512 выдач: выдач, делящих отпечаток замка с другой — 0
+
+ОТЛОЖЕННАЯ РАБОТА, ОСТАВШАЯСЯ ПОСЛЕ ПРОХОДА (очереди)
+полоса                     членов всего  очередь движка очередь пересведения
+------------------------------------------------------------------------------------------------------------------------------------
+аддитивная (создание)      100                      107                    0
+аддитивная (создание)      1000                    1007                    0
+аддитивная (создание)      10000                  10007                    0
+аддитивная (создание)      65536                   1031                    0
+аддитивная (создание)      655360                 10247                    0
+полная (правка роли)       100                      107                    0
+полная (правка роли)       1000                    1007                    0
+полная (правка роли)       10000                  10007                    0
+полная (правка роли)       65536                   1031                    0
+полная (правка роли)       655360                 10247                    0
+удаление истечением срока  100                      207                    0
+удаление истечением срока  1000                    2007                    0
+удаление истечением срока  10000                  20007                    0
+удаление истечением срока  65536                   2055                    0
+полная, ВЕЕР выдач         100                      107                    0
+полная, ВЕЕР выдач         900                      907                    0
+полная, ВЕЕР выдач         22700                  22707                    0
+полная, ВЕЕР выдач         51200                  51207                    0
+
+
+ОБЪЁМ ОСМОТРЕННОГО
+  точек исполнено 18, настенное время 10m15s
+
+ИСПРАВЛЕНИЕ ИНТЕРПРЕТАЦИИ · kaname#1088
+Использованы исходные измерения. Пересъёмки не было.
+Исходная ревизия c35ae158864c4631a06c4f3eb6eba93ae77f3e77
+SHA-256 исходного отчёта 293af4cdab0987e4575e92d3e007a3026ebe26fa3461184b2f9c6dc3193718bf
+SHA-256 исправленного отчёта до этой пометки 1e68f7df1fde8341c78546adbff44bc23547808d4fa6f44d6f072fbc07d806ad
