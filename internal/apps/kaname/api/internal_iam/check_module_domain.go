@@ -44,6 +44,8 @@ package internal_iam
 // вне перечня фронт не пускает вовсе, и HTTP-полоса не шире gRPC-полосы.
 
 import (
+	"context"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -51,6 +53,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
+	"github.com/PRO-Robotech/kaname/internal/service"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
@@ -63,6 +66,14 @@ import (
 func objectInModuleDomain(service, object string) bool {
 	return proxytuple.ValidateTuple(service, "", string(proxytuple.RelationParent), object,
 		proxytuple.WithTypeOwner(catalogTypeOwner{})) == nil
+}
+
+// RegistryCheck проверяет привязку объекта и полномочия субъекта на одном снимке.
+type RegistryCheck func(context.Context, authzguard.RegistryTarget, service.CheckRelationRequest) (*service.CheckResult, error)
+
+func (h *Handler) WithRegistryCheck(check RegistryCheck) *Handler {
+	h.registryCheck = check
+	return h
 }
 
 // requireCheckInCallerDomain — отказ, если признанная плоскость данных спрашивает

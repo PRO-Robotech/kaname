@@ -139,7 +139,7 @@ SELECT current_user=session_user AND EXISTS(
     AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
     AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=CASE (` + inviteServiceOriginSchemaSQL + `)
         WHEN false THEN 'fb5c0d5c2c45147181bb11447dc616c262d0bcd6fafeb56c2faffff349aadd17'
-        WHEN true THEN '83d1c0d65d81acf75f56555679e338f265af0a097a5f27ae9c7e9942265794d4'
+        WHEN true THEN '31aeb23ac5271610562900e72463458a54855694b6bf4094a43e82ed4af3e438'
     END
     AND has_function_privilege(p.oid,'EXECUTE')
     AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc a WHERE a.pronamespace=n.oid AND a.proname=p.proname AND a.oid<>p.oid)

@@ -75,12 +75,12 @@ func (*roleQuestionRows) Close()       {}
 func roleQuestionFixture(n int) *roleQuestionTx {
 	tx := &roleQuestionTx{}
 	for i := 0; i < n; i++ {
-		tx.bindings = append(tx.bindings, domain.AccessBinding{ID: domain.AccessBindingID(fmt.Sprintf("acb_%04d", i)), ResourceType: "account", ResourceID: fmt.Sprintf("acc_%04d", i)})
+		tx.bindings = append(tx.bindings, domain.AccessBinding{ID: domain.AccessBindingID(fmt.Sprintf("acb_%04d", i)), ResourceType: "account", ResourceID: fmt.Sprintf("acc-%04d", i)})
 	}
 	return tx
 }
 func roleQuestionRequest() roleNativeRequest {
-	return roleNativeRequest{role: domain.Role{ID: "rol_target----------", AccountID: "acc_home------------", Rules: domain.Rules{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"bind"}, ResourceNames: []string{"rol_reference"}}}}, content: true}
+	return roleNativeRequest{role: domain.Role{ID: "rol_target----------", AccountID: "acct-home00000000000", Rules: domain.Rules{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"bind"}, ResourceNames: []string{"rol_reference"}}}}, content: true}
 }
 func TestRoleNativeQuestionsFullCarrierTailAndMethodReferences(t *testing.T) {
 	for _, size := range []int{255, 256, 257} {
@@ -92,11 +92,11 @@ func TestRoleNativeQuestionsFullCarrierTailAndMethodReferences(t *testing.T) {
 			require.Equal(t, 1+size/256, tx.calls)
 			for _, root := range []nativePolicyQuestion{
 				{"user:usr_native----------", "system_admin", "cluster", domain.ClusterSingletonID},
-				{"user:usr_native----------", "admin", "account", "acc_home------------"},
+				{"user:usr_native----------", "admin", "account", "acct-home00000000000"},
 				{"user:usr_native----------", "v_update", "iam_role", "rol_target----------"},
 				{"user:usr_native----------", "viewer", "iam_role", "rol_reference"},
 				{"user:usr_native----------", "v_list", "iam_role", "rol_reference"},
-				{"user:usr_native----------", "admin", "account", fmt.Sprintf("acc_%04d", size-1)},
+				{"user:usr_native----------", "admin", "account", fmt.Sprintf("acc-%04d", size-1)},
 			} {
 				require.Contains(t, q.roots, root)
 			}
@@ -144,7 +144,7 @@ func TestRoleNativeQuestionsExplicitMetadataProjectSystemAndNoScope(t *testing.T
 		typ      string
 		failure  bool
 	}{
-		{name: "account_create", role: domain.Role{AccountID: "acc_home------------"}, create: true, object: "acc_home------------", relation: "editor", typ: "account"},
+		{name: "account_create", role: domain.Role{AccountID: "acct-home00000000000"}, create: true, object: "acct-home00000000000", relation: "editor", typ: "account"},
 		{name: "project_create", role: domain.Role{ProjectID: "prj_home------------"}, create: true, object: "prj_home------------", relation: "editor", typ: "project"},
 		{name: "system_update", role: domain.Role{ID: "rol_system----------", IsSystem: true, ClusterID: domain.ClusterID(domain.ClusterSingletonID)}, object: "rol_system----------", relation: "v_update", typ: "iam_role"},
 		{name: "no_scope", role: domain.Role{ID: "rol_bad-------------"}, failure: true},

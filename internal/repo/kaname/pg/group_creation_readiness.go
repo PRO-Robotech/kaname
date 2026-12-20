@@ -96,12 +96,12 @@ expected(signature,sha,definer,vol,result,exposed) AS(VALUES
     ('kaname.authority_group_create_apply_v1(timestamptz,integer,integer,oid,text)','f47321172ec9a23f795d10447298c9d9266e86707ea46e84f81dd7a02e53bebd',true,'v','jsonb',true),
     ('kaname.authority_group_create_prewait_v1(jsonb,text,text,text,integer,integer,oid,text)','d54fdd584260904f2ca216a2e260ef53df42bdef57ce6ebf8c04568118e9e03f',true,'v','jsonb',true),
     ('kaname._authority_group_create_surface_v1(oid)',CASE
-        WHEN (SELECT signed_module_seed FROM abi) THEN 'ac13d4db9963d5fdd46b913736e57d3dea5ad6d27f57d519c4e7d5eb5b4fc06f'
+        WHEN (SELECT signed_module_seed FROM abi) THEN '49918250613e838befba2ed70698ff0a6a2d6017e171a7246c99c0f69efea09b'
         WHEN (SELECT access_labels FROM abi) THEN '7b9626c45c5288b1ff12628fc78a895116f1593e7e21e7b97b1ae6ff4496d949'
         WHEN (SELECT gen1 FROM abi) THEN 'cf3fadd9a24152109c3aa6c21c28294a7a0bb40a28fc70ebd4e8330a61e86f0f'
         ELSE '9f7162c19f91b2ff54752fb3464ecb8c85449ff966082798f7fab465862a5479' END,false,'s','boolean',false),
     ('kaname.authority_group_create_install_v1(regrole,regrole)',CASE WHEN (SELECT gen1 FROM abi) THEN '2c745024ae1e8d565607f63b387f936438f5305b44a40723f48dc2bf3a9e0b21' ELSE '4b7366dee16e11676a9d859b3185cc24b49cc34cc36f3c1e10a15f23b4ebfdfa' END,false,'v','void',false)
-    UNION ALL SELECT 'kaname.authority_group_create_gen1_enter_v1(text,text,text,text,text,text,text,jsonb,oid,text)','36c5e650e126d273d33538489b04de6aeb0fc238d1b8da0d64a90c45d8a6de71',true,'v','timestamptz',true FROM abi WHERE gen1
+    UNION ALL SELECT 'kaname.authority_group_create_gen1_enter_v1(text,text,text,text,text,text,text,jsonb,oid,text)','c737005f259ef884c0b0c6cf7011d87c0c729c4f282e9c515c6d985ec46db542',true,'v','timestamptz',true FROM abi WHERE gen1
 ),owner AS(
 	SELECT n.oid AS namespace,c.relowner FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid
 	WHERE n.nspname='kaname' AND c.relname='authority_writer_protocol' AND n.nspowner=c.relowner AND c.relkind='r'

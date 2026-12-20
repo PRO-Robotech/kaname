@@ -1090,6 +1090,14 @@ func (uc *RegisterResourceUseCase) emitAttempt(ctx context.Context, t tupleInten
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		rollbackErr := tx.Rollback(rollbackCtx)
+		if stderrors.Is(err, kanamerepo.ErrIoriRegistrationRetired) {
+			if rollbackErr == nil {
+				err = iamerr.Wrapf(iamerr.ErrFailedPrecondition, "%s", kanamerepo.ErrIoriRegistrationRetired)
+			} else {
+				err = iamerr.Wrapf(iamerr.ErrInternal, "resource registration rollback failed")
+			}
+			return
+		}
 		var expanded *descendantClosureExpanded
 		if rollbackErr != nil && stderrors.As(err, &expanded) {
 			// Следующая транзакция не начинается до подтверждения отката. Не раскрываем

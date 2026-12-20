@@ -120,13 +120,14 @@ type installationContextTestKey struct{}
 
 func TestInstallationTargetPresence(t *testing.T) {
 	empty := ""
-	malformed := "not-an-account"
+	malformed := "not--an-account"
+	custom := "not-an-account"
 	for _, tc := range []struct {
 		name   string
 		target *string
 		valid  bool
 	}{
-		{"omitted all accounts", nil, true}, {"explicit empty", &empty, false}, {"malformed", &malformed, false},
+		{"omitted all accounts", nil, true}, {"client ID", &custom, true}, {"explicit empty", &empty, false}, {"malformed", &malformed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validateInstallationInput(config.ModuleSeedInstallerConfig{TenantAccountID: tc.target})

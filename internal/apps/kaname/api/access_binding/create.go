@@ -312,7 +312,7 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 		// и объекте. Неполадка двери к нему не ведёт (условие CE-04). Ссылку на
 		// делегирование ставит только он.
 		if !isPermissionDenied(err) {
-			return nil, err
+			return nil, hideObjectExistence(err)
 		}
 		gdl, derr := delegatedGrantAuthority(ctx, u.delegated, b, false)
 		if derr != nil {

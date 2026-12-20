@@ -18,7 +18,7 @@ import (
 func initialRegistrationCaptureFixture(t *testing.T) *resourceRegistrationPreparation {
 	t.Helper()
 	parents, _, module, intent := resourceRegistrationPrepareFixture(t)
-	const project, account = "prj-next------------", "acc-next------------"
+	const project, account = "prj-next------------", "acc-next000000000000"
 	parentCaptureObject(t, parents, "object", "key", "", domain.WritePolicy{
 		Pointers: []domain.ParentPointer{{Name: "project", Type: "project"}},
 	})
@@ -89,7 +89,7 @@ func TestInitialRegistrationCaptureUsesAbsentRootAndCanonicalNew(t *testing.T) {
 	require.Equal(t, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: domain.SubjectID(p.module.actor)}, capture.actor)
 	require.Equal(t, domain.ResourceRef{Type: "example.object", ID: "key"}, capture.image.Root)
 	require.Equal(t, "prj-next------------", capture.image.New.ParentProjectID)
-	require.Equal(t, []string{"acc-next------------"}, capture.image.New.ParentAccountIDs)
+	require.Equal(t, []string{"acc-next000000000000"}, capture.image.New.ParentAccountIDs)
 	require.Equal(t, map[string]string{"team": "protected"}, capture.image.New.AccessLabels)
 	require.Equal(t, map[string]string{"team": "ordinary"}, capture.image.New.Labels)
 	require.Len(t, capture.image.Ancestors, 3)
@@ -102,7 +102,7 @@ func TestInitialRegistrationCaptureUsesAbsentRootAndCanonicalNew(t *testing.T) {
 	}, capture.image.Ancestors[2].Path)
 	require.Len(t, capture.ancestors, 3)
 	require.Empty(t, capture.bindings)
-	require.Equal(t, "account_owner:acc-next------------", capture.accountOwner.SourceID)
+	require.Equal(t, "account_owner:acc-next000000000000", capture.accountOwner.SourceID)
 	require.Equal(t, domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-owner-----------"}, capture.accountOwner.Recipient)
 	p.input.InitialAccessLabels["team"] = "later"
 	require.Equal(t, map[string]string{"team": "protected"}, capture.image.New.AccessLabels)
@@ -125,12 +125,12 @@ func TestInitialRegistrationCaptureRefusesUnconfirmedAccountOwner(t *testing.T) 
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			p := initialRegistrationCaptureFixture(t)
-			key := resourceSourceKey{kind: resourceSourcePointerFacts, typ: "account", id: "acc-next------------"}
+			key := resourceSourceKey{kind: resourceSourcePointerFacts, typ: "account", id: "acc-next000000000000"}
 			if test.subject == "" {
 				parentCaptureRows(t, p.parents, key)
 			} else {
 				row := map[string]any{
-					"object_type": "account", "object_id": "acc-next------------", "relation": "owner",
+					"object_type": "account", "object_id": "acc-next000000000000", "relation": "owner",
 					"subject": test.subject, "condition_params": test.params,
 				}
 				if !test.omitCondition {
@@ -206,8 +206,8 @@ func TestInitialRegistrationCaptureReadsLedgerOnlyRoleChildren(t *testing.T) {
 	p := initialRegistrationCaptureFixture(t)
 	parents := p.parents
 	const roleID, bindingID = "rol-ledger----------", "acb-ledger----------"
-	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceFactLedgerHolders, typ: "account", id: "acc-next------------"},
-		map[string]any{"binding_id": bindingID, "source": "binding", "object": "account:acc-next------------", "relation": "viewer", "fga_user": "user:usr-reader"})
+	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceFactLedgerHolders, typ: "account", id: "acc-next000000000000"},
+		map[string]any{"binding_id": bindingID, "source": "binding", "object": "account:acc-next000000000000", "relation": "viewer", "fga_user": "user:usr-reader"})
 	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: bindingID},
 		map[string]any{"id": bindingID, "role_id": roleID, "status": "REVOKED", "revoked_at": time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC),
 			"scope": int(domain.ScopeProject), "resource_type": "project", "resource_id": "prj-other-----------",
@@ -253,7 +253,7 @@ func TestInitialRegistrationCaptureRefusesOldSourcesAndUnprovenScope(t *testing.
 		func(p *resourceRegistrationPreparation) { p.row.SourceVersion = time.Time{} },
 		func(p *resourceRegistrationPreparation) { p.row.SourceVersion = p.row.SourceVersion.Add(time.Second) },
 		func(p *resourceRegistrationPreparation) { p.row.Labels["team"] = "mismatch" },
-		func(p *resourceRegistrationPreparation) { p.row.ParentAccountID = "acc-other-----------" },
+		func(p *resourceRegistrationPreparation) { p.row.ParentAccountID = "acc-other00000000000" },
 		func(p *resourceRegistrationPreparation) { p.row.ParentChain = p.row.ParentChain[:1] },
 		func(p *resourceRegistrationPreparation) { p.parents.source.sealed = true },
 	} {
@@ -265,7 +265,7 @@ func TestInitialRegistrationCaptureRefusesOldSourcesAndUnprovenScope(t *testing.
 	}
 	p := initialRegistrationCaptureFixture(t)
 	parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourcePointerFacts, typ: "project", id: "prj-next------------"},
-		map[string]any{"object_type": "project", "object_id": "prj-next------------", "relation": "account", "subject": "account:acc-other-----------",
+		map[string]any{"object_type": "project", "object_id": "prj-next------------", "relation": "account", "subject": "account:acc-other00000000000",
 			"condition_name": "", "condition_params": map[string]any{}})
 	capture, err := p.captureInitialRegistrationLabels(context.Background())
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)

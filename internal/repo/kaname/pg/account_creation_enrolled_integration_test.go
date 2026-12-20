@@ -157,9 +157,11 @@ func TestAccountCreationEnrolledPublicOperation(t *testing.T) {
 				created := new(iamv1.Account)
 				require.NoError(t, done.Response.UnmarshalTo(created))
 				require.Equal(t, meta.GetAccountId(), created.GetId())
-				require.True(t, ids.IsValid(created.GetId(), domain.PrefixAccount))
 				if source == "supplied" {
 					require.Equal(t, request.GetId(), created.GetId())
+					require.True(t, domain.IsAccountID(created.GetId()))
+				} else {
+					require.True(t, ids.IsValid(created.GetId(), domain.PrefixAccount))
 				}
 				require.Equal(t, actor, created.GetOwnerUserId())
 				require.Equal(t, request.GetName(), created.GetName())
@@ -229,6 +231,24 @@ func TestAccountCreationEnrolledPublicOperation(t *testing.T) {
 			require.ErrorIs(t, err, iamerr.ErrPermissionDenied)
 			require.Equal(t, before, accountCreationGrantSnapshot(t, w))
 			run(phase.admin, supplied, "supplied", true)
+			// Both roles must go through the checked write. Neither may edit the key.
+			for _, role := range []string{r.role, seatName} {
+				var exposed bool
+				require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+                    has_table_privilege($1::regrole,'kaname.authority_account_handles',
+                        'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                    OR has_function_privilege($1::regrole,'kaname.account_handles_follow()', 'EXECUTE')
+                    OR has_function_privilege($1::regrole,'kaname.account_insert_conflict()', 'EXECUTE')`, role).Scan(&exposed))
+				require.False(t, exposed, "account handle access for %s", role)
+			}
+			clientID := "godjee"
+			if phase.name == "active" {
+				clientID = "dlputi1u"
+			}
+			run(phase.admin, &iamv1.CreateAccountRequest{
+				Id: clientID, Name: phase.name + "-account-client",
+				Labels: map[string]string{"signup-cohort": "shared"},
+			}, "supplied", true)
 
 			before = accountCreationGrantSnapshot(t, w)
 			_, err = r.runtime.Exec(r.ctx, `INSERT INTO kaname.accounts(id,name,owner_user_id) VALUES($1,$2,$3)`,

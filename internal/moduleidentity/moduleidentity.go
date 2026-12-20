@@ -62,11 +62,22 @@ const (
 	ProfileModuleWriter Profile = "module-writer"
 	// ProfileDataPlane — плоскость данных: только вопрос о доступе.
 	ProfileDataPlane Profile = "data-plane"
+	// ProfileRegistryCheck — только прямой Check для одного реестра.
+	ProfileRegistryCheck Profile = "registry-check"
+	// ProfileIORICheck закрепляет прямой сертификат чтения решений Iori.
+	ProfileIORICheck Profile = "iori-check"
+	// ProfileIORIRegistrationRead закрепляет отдельный прямой сертификат чтения регистрации.
+	ProfileIORIRegistrationRead Profile = "iori-registration-read"
 )
 
 // Profiles — словарь профилей в порядке объявления.
 func Profiles() []Profile {
-	return []Profile{ProfileEdge, ProfileModuleWriter, ProfileDataPlane}
+	return []Profile{ProfileEdge, ProfileModuleWriter, ProfileDataPlane, ProfileRegistryCheck, ProfileIORICheck, ProfileIORIRegistrationRead}
+}
+
+// IORIRead — два выделенных профиля без доступа через REST-посредника.
+func (p Profile) IORIRead() bool {
+	return p == ProfileIORICheck || p == ProfileIORIRegistrationRead
 }
 
 // known — знает ли словарь профиль p.
@@ -98,6 +109,8 @@ type Identity struct {
 	CatalogModule string
 	// Profile — профиль, объявленный установкой для этой пары.
 	Profile Profile
+	// RegistryID задаётся установкой и никогда не выводится из имени службы или объекта.
+	RegistryID string
 	// Issuer — имя доверенного удостоверяющего центра, который ВПРАВЕ выпускать
 	// лист этой личности (kaname#988). Пусто — привязки нет: такая запись
 	// законна только вне боевого режима ([Roster.RequireIssuerBinding]).
@@ -260,7 +273,15 @@ func (f ServiceForm) parseEntry(entry string) (Identity, error) {
 		return Identity{}, fmt.Errorf("module identity %q: service account %q does not match authn.service-name-form %q", entry, account, f)
 	}
 	profile, issuer, bound := strings.Cut(rest, "@")
+	profile, registryID, scoped := strings.Cut(profile, ":")
 	p := Profile(profile)
+	if p == ProfileRegistryCheck {
+		if !bound || svc == "iori" || registryID == "" || strings.ContainsAny(registryID, " \t\r\n#:@=*/,") {
+			return Identity{}, fmt.Errorf("module identity %q requires registry-check:<registry-id>@<issuer> on a dedicated account", entry)
+		}
+	} else if scoped {
+		return Identity{}, fmt.Errorf("module identity %q: only registry-check takes a registry ID", entry)
+	}
 	if !p.known() {
 		return Identity{}, fmt.Errorf("module identity %q: unknown profile %q (known: %s)", entry, profile, profileList())
 	}
@@ -268,13 +289,16 @@ func (f ServiceForm) parseEntry(entry string) (Identity, error) {
 		return Identity{}, fmt.Errorf("module identity %q: issuer name %q is not a name "+
 			"(lower-case latin letters, digits and '-', starting and ending with a letter or a digit)", entry, issuer)
 	}
+	if p.IORIRead() && (svc != "iori" || !bound) {
+		return Identity{}, fmt.Errorf("module identity %q: Iori read profiles require the declared account for service iori and an explicit issuer", entry)
+	}
 	// Совместимость имён платформы разрешается один раз при сборке доверенного
 	// перечня, до запросов. Новый установленный модуль не требует вшитой записи.
 	catalogModule, known := platformmodules.CatalogModuleOfService(svc)
 	if !known {
 		catalogModule = svc
 	}
-	return Identity{Namespace: ns, Account: account, Service: svc, CatalogModule: catalogModule, Profile: p, Issuer: issuer}, nil
+	return Identity{Namespace: ns, Account: account, Service: svc, CatalogModule: catalogModule, Profile: p, RegistryID: registryID, Issuer: issuer}, nil
 }
 
 // profileList — словарь профилей строкой для текста отказа.
@@ -315,7 +339,13 @@ func (r Roster) pair(d grpcsrv.TrustDomain, san string) (Identity, bool) {
 // The local REST hop has its own verified leaf and method policy. A roster
 // entry never replaces runtime chain verification.
 func (r Roster) RequireForwarders(d grpcsrv.TrustDomain, sans []string, ownHop string) error {
+	if r.DeclaredRegistryCheck(d, ownHop) {
+		return fmt.Errorf("registry-check cannot be the local REST hop")
+	}
 	for _, san := range sans {
+		if r.DeclaredRegistryCheck(d, san) {
+			return fmt.Errorf("authn.trusted-forwarder-sans: registry-check %q cannot forward requests", san)
+		}
 		if san != "" && san == ownHop {
 			continue
 		}
@@ -339,6 +369,28 @@ func (r Roster) Lookup(d grpcsrv.TrustDomain, san string) (Identity, bool) {
 		return Identity{}, false
 	}
 	return id, true
+}
+
+// RestrictsRegistryCheck is a deny-only check. A certificate naming a
+// dedicated registry peer may never fall back to shared access, even if its
+// issuer was rejected. It does not authenticate the caller or grant rights.
+func (r Roster) RestrictsRegistryCheck(ctx context.Context) bool {
+	san, _ := grpcsrv.CertIdentityFromContext(ctx)
+	return r.DeclaredRegistryCheck(grpcsrv.CertIdentityDomainFromContext(ctx), san)
+}
+
+// DeclaredRegistryCheck опознаёт пару только для ограничения прав.
+// Сам допуск требует FromContext и проверки цепочки сертификата.
+func (r Roster) DeclaredRegistryCheck(d grpcsrv.TrustDomain, san string) bool {
+	id, ok := r.pair(d, san)
+	return ok && id.Profile == ProfileRegistryCheck
+}
+
+// DeclaredIORI сообщает о личности Iori по объявленной паре, в том числе о
+// прежнем общем профиле. Результат используется только для отказа.
+func (r Roster) DeclaredIORI(d grpcsrv.TrustDomain, san string) bool {
+	id, ok := r.pair(d, san)
+	return ok && id.Service == "iori"
 }
 
 // FromContext — признание вызывающего gRPC-слушателя: идентификатор

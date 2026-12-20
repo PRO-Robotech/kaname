@@ -11,8 +11,9 @@ package main
 //
 // # Что утверждается
 //
-// По каждому глаголу класса и каждому из трёх входов (приставки нет; приставка
-// ожидаемого вида при неверной длине; правильная форма ДРУГОГО вида) цепочка
+// Для каждого глагола проверяем три отказа. Для аккаунта это неверная
+// форма, малая длина и занятая форма генератора другого вида. Для прочих
+// видов проверяем приставку, длину и идентификатор другого вида. Цепочка
 // публичного слушателя отвечает `INVALID_ARGUMENT` с текстом обработчика
 // дословно, решатель модели не спрошен, обработчик не позван, причины рубежа
 // прав `AUTHZ_DENIED` в деталях нет.
@@ -125,6 +126,14 @@ const formProbeSeededRole = domain.SystemViewerRoleID
 
 // formProbeNoPrefix — вход (1): приставки нет ни у одного вида.
 const formProbeNoPrefix = "qqq-not-a-project"
+
+// Строка без приставки может быть допустимым именем аккаунта.
+func formProbeMalformed(kind string) string {
+	if kind == "account" {
+		return "qqq--not-a-project"
+	}
+	return formProbeNoPrefix
+}
 
 // formProbeKinds — таблица §11.3 приёмки: вид объекта двери → приставка и имя
 // вида в тексте отказа. Имена — литералами из приёмки: утверждение «равно тому,
@@ -613,7 +622,19 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		if v.kind == "project" {
 			other = domain.PrefixAccount
 		}
-		for _, bad := range []string{formProbeNoPrefix, kind.prefix + "123", formProbeWellFormed(other)} {
+		inputs := []string{formProbeNoPrefix, kind.prefix + "123", formProbeWellFormed(other)}
+		if v.kind == "account" {
+			// Все три прежних входа допустимы для клиентского ID. Буква
+			// «o» в notfnd не входит в алфавит генератора, форма не занята.
+			for _, id := range inputs {
+				areq, _ := formProbeRequest(v.method, v.field, id)
+				if why := formProbeTwinFailure(call(saCtx, v.method, areq), entry.Relation, v.kind+":"+id); why != "" {
+					findings = append(findings, v.method+" (клиентский "+id+"): "+why)
+				}
+			}
+			inputs = []string{formProbeMalformed(v.kind), "ac", domain.PrefixProject + "00000000000000000"}
+		}
+		for _, bad := range inputs {
 			breq, _ := formProbeRequest(v.method, v.field, bad)
 			o := call(saCtx, v.method, breq)
 			want := "invalid " + kind.name + " id '" + bad + "'"
@@ -642,7 +663,7 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 	var controls []string
 	// (а) поле вида области (§11.4, KE-2): неверная форма доходит до двери.
 	for _, v := range typedScope {
-		req, ok := formProbeRequest(v.method, v.field, formProbeNoPrefix)
+		req, ok := formProbeRequest(v.method, v.field, formProbeMalformed(v.kind))
 		if !ok {
 			controls = append(controls, v.method+" (вне класса): запрос не построен")
 			continue
@@ -660,9 +681,10 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		if !known {
 			continue
 		}
-		if req, ok := formProbeRequest(v.method, v.field, formProbeNoPrefix); ok {
+		malformed := formProbeMalformed(v.kind)
+		if req, ok := formProbeRequest(v.method, v.field, malformed); ok {
 			if o := anonCall(context.Background(), v.method, req); o.code() == codes.InvalidArgument &&
-				o.message() == "invalid "+kind.name+" id '"+formProbeNoPrefix+"'" {
+				o.message() == "invalid "+kind.name+" id '"+malformed+"'" {
 				controls = append(controls, v.method+" (безымянный): ступень формы ответила анониму: "+o.String())
 			}
 		}

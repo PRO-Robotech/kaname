@@ -155,7 +155,7 @@ func (u *CreateGrantDelegationUseCase) validateForm(ctx context.Context, in Crea
 	if in.AccountID == "" {
 		return d, shared.InvalidArg("account_id", "account_id: required")
 	}
-	if err := shared.ValidateResourceID(in.AccountID, domain.PrefixAccount, "account"); err != nil {
+	if err := shared.ValidateAccountID(in.AccountID); err != nil {
 		return d, err
 	}
 	if in.DelegateType != delegateTypeName {

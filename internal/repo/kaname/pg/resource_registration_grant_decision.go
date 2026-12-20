@@ -59,7 +59,7 @@ func (d *initialRegistrationDecision) authorize(ctx context.Context, gate *authz
 	}
 	// The ordinary account gate uses its own captured questions. Release that
 	// view before attaching the issuer questions to the same final clock.
-	err := stage.authorize(ctx, gate, w)
+	scoped, err := stage.authorizeRegistration(ctx, gate, w, d.noIncomingEdges)
 	w.nativeRead = nil
 	if err != nil {
 		return err
@@ -68,7 +68,7 @@ func (d *initialRegistrationDecision) authorize(ctx context.Context, gate *authz
 	if err != nil {
 		return err
 	}
-	return d.requireGrant(ctx, semantic)
+	return d.requireGrant(ctx, semantic, scoped)
 }
 
 func (d *initialRegistrationDecision) holdGrantProjections(ctx context.Context, proposal *resourceDecisionProposal, w *authorityWriteTx) error {
@@ -80,13 +80,20 @@ func (d *initialRegistrationDecision) holdGrantProjections(ctx context.Context, 
 	if err != nil {
 		return err
 	}
+	if d.installation != nil && d.installation.scoped && d.installation.initial != nil {
+		point := d.installation.initial
+		d.noIncomingEdges, err = registrationIncomingEdgesAbsent(ctx, w, d.capture.source.budget, point.modelType, point.objectID)
+		if err != nil {
+			return err
+		}
+	}
 	d.projectionWriter, d.projections = w, projections
 	return nil
 }
 
 // The only proposed input is the RR-derived NEW effect for this attempt.
 // The writer has already rechecked sources and selected the one final clock.
-func (d *initialRegistrationDecision) requireGrant(ctx context.Context, w *plannedSemanticWriteTx) error {
+func (d *initialRegistrationDecision) requireGrant(ctx context.Context, w *plannedSemanticWriteTx, scoped bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -102,18 +109,55 @@ func (d *initialRegistrationDecision) requireGrant(ctx context.Context, w *plann
 	}
 
 	effects := &d.effects
+	if err := d.checkFoldedGrantSources(ctx, lifetime.at, d.work); err != nil {
+		return err
+	}
+	var ownerBindings map[string]bool
+	var point *registrationInitialPoint
+	if scoped {
+		if d.installation == nil || d.installation.initial == nil || !d.noIncomingEdges {
+			return kaname.ErrSourceUnconfirmed
+		}
+		point = d.installation.initial
+		var err error
+		ownerBindings, err = d.capture.canonicalRegistrationOwnerBindings(point, lifetime.at, d.work)
+		if err != nil {
+			return err
+		}
+	}
 	changes := make([]grantpolicy.InitialRegistrationGrant, 0,
 		1+len(effects.bindings)+len(effects.clusterAdmins)+len(effects.scopeRelations))
-	changes = append(changes, grantpolicy.InitialRegistrationGrant{
+	appendResidual := func(change grantpolicy.InitialRegistrationGrant, heldSource bool) (bool, error) {
+		if point != nil && heldSource {
+			root := domain.ScopeAnchor{Type: point.modelType, ID: point.objectID}
+			confined, err := registrationUseConfinedToRoot(d.work, change.Authored, root, d.noIncomingEdges)
+			if err != nil || confined {
+				return confined, err
+			}
+		}
+		changes = append(changes, change)
+		return false, nil
+	}
+	owner := d.capture.accountOwner
+	if _, err := appendResidual(grantpolicy.InitialRegistrationGrant{
 		Recipient: d.capture.accountOwner.Recipient, Authored: effects.accountOwner,
-	})
+	}, scoped && canonicalInitialRegistrationOwner(owner, point.account)); err != nil {
+		return err
+	}
+	inherited := make(map[domain.MembershipTuple]*time.Time)
 	for _, grant := range effects.clusterAdmins {
-		changes = append(changes, grantpolicy.InitialRegistrationGrant{
+		confined, err := appendResidual(grantpolicy.InitialRegistrationGrant{
 			Recipient: grant.source.Recipient, Authored: grant.effects, ExpiresAt: grant.expiresAt,
-		})
+		}, grant.folded && (grant.expiresAt == nil || grant.expiresAt.After(lifetime.at)))
+		if err != nil {
+			return err
+		}
+		if confined {
+			inherited[initialRelationTuple(grant.source)] = grant.expiresAt
+		}
 	}
 	for _, grant := range effects.scopeRelations {
-		if grant.binding.Status == domain.AccessBindingStatusRevoked {
+		if grant.binding.Status == domain.AccessBindingStatusRevoked || canonicalClusterEffectCovers(grant, inherited, lifetime.at) {
 			continue
 		}
 		changes = append(changes, grantpolicy.InitialRegistrationGrant{
@@ -131,10 +175,14 @@ func (d *initialRegistrationDecision) requireGrant(ctx context.Context, w *plann
 		if grant.differentProjection {
 			change.Materialized = &grant.materialized
 		}
-		changes = append(changes, change)
+		heldOwner := ownerBindings[grant.binding.SourceID] && grant.binding.Recipient == owner.Recipient &&
+			!grant.pending && !grant.projectionPending && !grant.differentProjection
+		if _, err := appendResidual(change, heldOwner); err != nil {
+			return err
+		}
 	}
-	if err := d.checkFoldedGrantSources(ctx, lifetime.at, d.work); err != nil {
-		return err
+	if scoped && len(changes) == 0 {
+		return ctx.Err()
 	}
 	project := domain.ScopeAnchor{Type: "project", ID: d.capture.registration.row.ParentProjectID}
 	return grantpolicy.RequireInitialRegistrationGrant(ctx, w, d.capture.actor, project, d.work, changes)

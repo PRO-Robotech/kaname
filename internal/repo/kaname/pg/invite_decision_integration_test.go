@@ -230,9 +230,40 @@ func requireInviteGranted(t *testing.T, f inviteDecisionFixture, email domain.Em
 	}
 	if optional {
 		var bindings int
-		require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT count(*) FROM kaname.access_bindings WHERE subject_type='user' AND subject_id=$1 AND role_id=$2 AND resource_id=$3 AND status='ACTIVE' AND grant_capability_version=1`, uid, f.role, f.project).Scan(&bindings))
+		var binding string
+		require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT count(*), coalesce(min(id),'') FROM kaname.access_bindings
+            WHERE subject_type='user' AND subject_id=$1 AND role_id=$2 AND resource_id=$3
+              AND status='ACTIVE' AND grant_capability_version=1`, uid, f.role, f.project).Scan(&bindings, &binding))
 		require.Equal(t, 1, bindings)
+		if !membership {
+			requireFreshInviteEdges(t, f, uid, home, binding)
+		}
 	}
+}
+
+// A fresh user and the project grant must both be visible after the operation.
+// Counts for unrelated journal rows cannot stand in for either exact edge.
+func requireFreshInviteEdges(t *testing.T, f inviteDecisionFixture, uid, home, binding string) {
+	t.Helper()
+	for _, edge := range []struct{ typ, id, relation, subject string }{
+		{"iam_user", uid, "account", "account:" + home},
+		{"iam_access_binding", binding, "project", "project:" + string(f.project)},
+	} {
+		var writes, facts int
+		require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT
+          (SELECT count(*) FROM kaname.fga_outbox
+           WHERE event_type='fga.tuple.write' AND payload->>'object'=$1::text||':'||$2
+             AND payload->>'relation'=$3 AND payload->>'user'=$4),
+          (SELECT count(*) FROM kaname.relation_fact
+           WHERE object_type=$1 AND object_id=$2 AND relation=$3 AND subject=$4)`,
+			edge.typ, edge.id, edge.relation, edge.subject).Scan(&writes, &facts))
+		require.Equal(t, 1, writes, "journal %s", edge.typ)
+		require.Equal(t, 1, facts, "live %s", edge.typ)
+	}
+	var receipts int
+	require.NoError(t, f.r.admin.QueryRow(f.r.ctx, `SELECT count(*) FROM kaname.access_binding_emitted_tuples
+        WHERE binding_id=$1 AND object='iam_access_binding:'||$1 AND relation='project' AND fga_user='project:'||$2`, binding, f.project).Scan(&receipts))
+	require.Equal(t, 1, receipts)
 }
 
 // Источник capability и нижняя граница создаются настоящими repo writers и

@@ -99,6 +99,10 @@ func Resolve(s Scope, requested []string) ([]string, error) {
 				a, s.Subject, s.Declared, ErrOutsideDeclared)
 		}
 	}
+	// A key declared for one audience always yields one entry in the token.
+	if len(s.Declared) == 1 {
+		return []string{s.Declared[0]}, nil
+	}
 	return requested, nil
 }
 

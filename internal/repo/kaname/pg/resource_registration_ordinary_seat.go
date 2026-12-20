@@ -174,11 +174,15 @@ func (s *ordinaryRegistrationSeat) authorizeAndApply(ctx context.Context, gate *
 		return empty, kaname.ErrSourceUnconfirmed
 	}
 	work := granteffect.NewProofBudget()
-	effects, err := s.recipients.compileRegistrationEffects(ctx, w, s.tuple, s.program, work)
+	var initial *registrationInitialPoint
+	if stage.installation.scoped {
+		initial = stage.installation.initial
+	}
+	effects, err := s.recipients.compileRegistrationEffects(ctx, w, s.tuple, s.program, work, initial)
 	if err != nil {
 		return empty, err
 	}
-	if err := s.issuer.require(ctx, gate, proposal, w, work, effects); err != nil {
+	if err := s.issuer.require(ctx, gate, proposal, w, work, effects, s.program); err != nil {
 		if errors.Is(err, kaname.ErrCapturedProducerInsufficient) {
 			return empty, iamerr.Wrapf(iamerr.ErrPermissionDenied, "Grant authority denied")
 		}

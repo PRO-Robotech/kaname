@@ -72,8 +72,8 @@ func nativeBoundaryActor() domain.Subject {
 }
 func nativeBoundaryGraph() *nativeSnapshotFixture {
 	role := nativeReadNode{"iam_role", "rol_native----------"}
-	account := nativeReadNode{"account", "acc_native----------"}
-	return &nativeSnapshotFixture{owners: map[nativeReadNode]string{role: "acc_native----------", account: "acc_native----------"}, edges: map[nativeReadNode][]nativeReadNode{role: {account}, account: {{"cluster", domain.ClusterSingletonID}}}}
+	account := nativeReadNode{"account", "acct-native000000000"}
+	return &nativeSnapshotFixture{owners: map[nativeReadNode]string{role: "acct-native000000000", account: "acct-native000000000"}, edges: map[nativeReadNode][]nativeReadNode{role: {account}, account: {{"cluster", domain.ClusterSingletonID}}}}
 }
 func TestNativeReadBoundaryAbsenceHasScopeGuardAndNoForeignScope(t *testing.T) {
 	b := nativeBoundaryBundle(t)
@@ -81,11 +81,11 @@ func TestNativeReadBoundaryAbsenceHasScopeGuardAndNoForeignScope(t *testing.T) {
 	actor := nativeBoundaryActor()
 	require.NoError(t, q.add(actor, "viewer", "iam_role", "rol_native----------"))
 	s := nativeBoundaryGraph()
-	s.owners[nativeReadNode{"iam_role", "rol_foreign"}] = "acc_foreign"
+	s.owners[nativeReadNode{"iam_role", "rol_foreign"}] = "acct-foreign"
 	p, err := captureNativeReadBoundary(context.Background(), b, q, s, &nativeReadBudget{})
 	require.NoError(t, err)
 	require.False(t, p.global())
-	require.Equal(t, []string{"*", "scope:acc_native----------"}, p.guardKeys())
+	require.Equal(t, []string{"*", "scope:acct-native000000000"}, p.guardKeys())
 	// В fixture вообще нет relation_fact: guard защищает отсутствие, не только
 	// перечисленные существующие факты. Чужой объект не расширяет root closure.
 	require.NoError(t, p.requireQuestion(b, "user:usr_native----------", "viewer", "iam_role:rol_native----------"))
@@ -105,22 +105,22 @@ func TestNativeReadBoundaryLastPageAndLateErrorNeverPartial(t *testing.T) {
 	root := nativeReadNode{"iam_role", "rol_native----------"}
 	s.edges[root] = nil
 	for i := 0; i < 257; i++ {
-		n := nativeReadNode{"account", fmt.Sprintf("acc_%04d", i)}
+		n := nativeReadNode{"account", fmt.Sprintf("acc-%04d", i)}
 		s.edges[root] = append(s.edges[root], n)
 		s.owners[n] = n.id
 	}
 	p, err := captureNativeReadBoundary(context.Background(), b, q, s, &nativeReadBudget{})
 	require.NoError(t, err)
-	require.True(t, p.accounts["acc_0256"])
+	require.True(t, p.accounts["acc-0256"])
 	require.True(t, p.global())
 	// GLOBAL не отменяет сравнение exact guards, захваченных в RR.
 	require.Contains(t, p.guardKeys(), "*")
-	require.Contains(t, p.guardKeys(), "scope:acc_native----------")
-	require.Contains(t, p.guardKeys(), "scope:acc_0256")
+	require.Contains(t, p.guardKeys(), "scope:acct-native000000000")
+	require.Contains(t, p.guardKeys(), "scope:acc-0256")
 	require.Len(t, p.guardKeys(), 259)
 	boom := errors.New("late page unavailable")
 	s.err = boom
-	s.failAfter = "acc_0255"
+	s.failAfter = "acc-0255"
 	p, err = captureNativeReadBoundary(context.Background(), b, q, s, &nativeReadBudget{})
 	require.ErrorIs(t, err, boom)
 	require.Nil(t, p)
@@ -146,10 +146,10 @@ func TestNativeReadBoundaryCancellationAndBudgetAreErrors(t *testing.T) {
 func TestNativeReadQuestionsKeepScopeMetaAndIssuerDistinct(t *testing.T) {
 	q := newNativePolicyQuestions()
 	actor := nativeBoundaryActor()
-	scope := domain.ScopeAnchor{Type: "account", ID: "acc_native----------"}
+	scope := domain.ScopeAnchor{Type: "account", ID: "acct-native000000000"}
 	require.NoError(t, q.binding(actor, scope, "rol_native----------"))
 	issuer := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva_issuer----------"}
-	require.NoError(t, q.delegationIssuer(issuer, "acc_native----------"))
+	require.NoError(t, q.delegationIssuer(issuer, "acct-native000000000"))
 	roots, err := q.ordered(context.Background())
 	require.NoError(t, err)
 	require.Len(t, roots, 6)
@@ -170,8 +170,8 @@ func TestNativeReadQuestionsKeepScopeMetaAndIssuerDistinct(t *testing.T) {
 func TestNativeReadQuestionsRemovalAndRoleMethodDoNotBecomeD1(t *testing.T) {
 	q := newNativePolicyQuestions()
 	actor := nativeBoundaryActor()
-	require.NoError(t, q.removal(actor, domain.AccessBinding{ID: "abn_native", ResourceType: "account", ResourceID: "acc_native----------"}))
-	require.NoError(t, q.roleBase(actor, domain.Role{ID: "rol_native----------", AccountID: "acc_native----------"}, false, nil))
+	require.NoError(t, q.removal(actor, domain.AccessBinding{ID: "abn_native", ResourceType: "account", ResourceID: "acct-native000000000"}))
+	require.NoError(t, q.roleBase(actor, domain.Role{ID: "rol_native----------", AccountID: "acct-native000000000"}, false, nil))
 	roots, err := q.ordered(context.Background())
 	require.NoError(t, err)
 	var remove, update bool
@@ -217,7 +217,7 @@ func TestNativeReadBoundaryUnknownOwnershipRequiresGlobal(t *testing.T) {
 func TestNativeRoleReferencesUseBothCanonicalVisibilityQuestions(t *testing.T) {
 	q := newNativePolicyQuestions()
 	actor := nativeBoundaryActor()
-	role := domain.Role{ID: "rol_native----------", AccountID: "acc_native----------", Rules: domain.Rules{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"bind"}, ResourceNames: []string{"rol_reference"}}}}
+	role := domain.Role{ID: "rol_native----------", AccountID: "acct-native000000000", Rules: domain.Rules{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"bind"}, ResourceNames: []string{"rol_reference"}}}}
 	_, caps, err := domain.SplitGrantCapabilityRules(role.Rules)
 	require.NoError(t, err)
 	require.NoError(t, q.roleBase(actor, role, true, caps))
@@ -239,10 +239,10 @@ func TestNativeRoleReferencesUseBothCanonicalVisibilityQuestions(t *testing.T) {
 func TestNativePolicyQuestionsDeclareExactAccessLabelScopes(t *testing.T) {
 	actor := nativeBoundaryActor()
 	definition := domain.AccessLabelDefinitionID("12345678-1234-1234-1234-123456789abc")
-	role := domain.Role{ID: "rol_native----------", AccountID: "acc_native----------", Rules: domain.Rules{{
+	role := domain.Role{ID: "rol_native----------", AccountID: "acct-native000000000", Rules: domain.Rules{{
 		Module: "iam", Resources: []string{"accessLabel"}, Verbs: []string{"apply"}, ResourceNames: []string{string(definition)},
 	}}}
-	fallback := domain.ScopeAnchor{Type: "account", ID: "acc_native----------"}
+	fallback := domain.ScopeAnchor{Type: "account", ID: "acct-native000000000"}
 	project := domain.ScopeAnchor{Type: "project", ID: "prj_native----------"}
 	secondProject := domain.ScopeAnchor{Type: "project", ID: "prj_second----------"}
 	_, caps, err := domain.SplitGrantCapabilityRules(role.Rules)
@@ -285,15 +285,15 @@ func TestNativePolicyQuestionsDeclareExactAccessLabelScopes(t *testing.T) {
 func TestNativePopulationQuestionsRetainLastCarrierAndInvalidInput(t *testing.T) {
 	q := newNativePolicyQuestions()
 	actor := nativeBoundaryActor()
-	require.NoError(t, q.groupBase(actor, domain.Group{ID: "grp_native----------", AccountID: "acc_native----------"}))
+	require.NoError(t, q.groupBase(actor, domain.Group{ID: "grp_native----------", AccountID: "acct-native000000000"}))
 	for i := 0; i < 257; i++ {
-		require.NoError(t, q.groupCarrier(actor, domain.AccessBinding{ID: domain.AccessBindingID(fmt.Sprintf("abn_%04d", i)), RoleID: "rol_native----------", ResourceType: "account", ResourceID: fmt.Sprintf("acc_%04d", i)}))
+		require.NoError(t, q.groupCarrier(actor, domain.AccessBinding{ID: domain.AccessBindingID(fmt.Sprintf("abn_%04d", i)), RoleID: "rol_native----------", ResourceType: "account", ResourceID: fmt.Sprintf("acc-%04d", i)}))
 	}
 	roots, err := q.ordered(context.Background())
 	require.NoError(t, err)
 	var last bool
 	for _, r := range roots {
-		last = last || (r.objectType == "account" && r.objectID == "acc_0256" && r.relation == "admin")
+		last = last || (r.objectType == "account" && r.objectID == "acc-0256" && r.relation == "admin")
 	}
 	require.True(t, last)
 	require.Error(t, q.add(actor, "v_get", "iam_role", "rol_native----------:extra"))
@@ -333,9 +333,9 @@ func (tx *nativeFinalEpochTx) QueryRow(_ context.Context, query string, _ ...any
 		case strings.Contains(query, "transaction_isolation"):
 			*dst[0].(*string) = "repeatable read"
 		case strings.Contains(query, "authority_policy_object_account"):
-			*dst[0].(*string) = "acc_native----------"
+			*dst[0].(*string) = "acct-native000000000"
 		case strings.Contains(query, "authority_policy_epoch_read"):
-			*dst[0].(*json.RawMessage) = json.RawMessage(`{"*":[1,1],"scope:acc_native----------":[1,1]}`)
+			*dst[0].(*json.RawMessage) = json.RawMessage(`{"*":[1,1],"scope:acct-native000000000":[1,1]}`)
 			tx.epochScanned = true
 			if tx.cancel != nil {
 				tx.cancel()
@@ -366,7 +366,7 @@ func TestDiscoverNativeReadBoundaryCancellationAfterFinalEpochScan(t *testing.T)
 			} else {
 				require.NoError(t, err)
 				require.NotNil(t, boundary)
-				require.JSONEq(t, `{"*":[1,1],"scope:acc_native----------":[1,1]}`, string(boundary.epochs))
+				require.JSONEq(t, `{"*":[1,1],"scope:acct-native000000000":[1,1]}`, string(boundary.epochs))
 			}
 		})
 	}

@@ -121,7 +121,10 @@ func TestFGASymmetric_CreateWritesTuples_DeleteRevokesSameSet(t *testing.T) {
 	defer cancel()
 	require.NoError(t, operations.Wait(waitCtx), "async Create worker must complete")
 
-	// Journal rows captured via the writer-iface fake.
+	trace := repo.txOpTrace()
+	emitted := indexOfTxOp(trace, "emit_relation_write")
+	require.GreaterOrEqual(t, emitted, 0, "нет записи журнала в транзакции создания: %v", trace)
+	require.Greater(t, indexOfTxOp(trace, "commit"), emitted, "выдача должна попасть в журнал до commit: %v", trace)
 	writtenTuples := repo.drainFGAWritten()
 	require.GreaterOrEqual(t, len(writtenTuples), 2,
 		"Create must state ≥2 journal tuples (role-relation + hierarchy)")
@@ -1035,8 +1038,10 @@ func (w *fakeABWtr) EmitSubjectChangeEvent(_ context.Context, _ ab_repo.SubjectC
 	return nil
 }
 
-// Capture emitted FGA tuples for the symmetric test below.
+// Отмечаем запись выдачи в журнале до фиксации транзакции.
+// recordTxOp сам берёт блокировку, поэтому вызываем его до Lock.
 func (w *fakeABWtr) EmitRelationWrite(_ context.Context, tuples []ab_repo.RelationTuple) error {
+	w.repo.recordTxOp("emit_relation_write")
 	w.repo.mu.Lock()
 	defer w.repo.mu.Unlock()
 	w.repo.fgaWritten = append(w.repo.fgaWritten, tuples...)

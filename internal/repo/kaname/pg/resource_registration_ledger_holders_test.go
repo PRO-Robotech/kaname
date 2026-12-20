@@ -17,7 +17,7 @@ import (
 func TestInitialRegistrationLedgerHoldersKeepIndependentCarriers(t *testing.T) {
 	p := initialRegistrationCaptureFixture(t)
 	parents := p.parents
-	const account = "acc-next------------"
+	const account = "acc-next000000000000"
 	actor := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "same-id"}
 	tuple := domain.MembershipTuple{User: "service_account:same-id", Relation: "fga_writer", Object: "account:" + account}
 	key := resourceSourceKey{kind: resourceSourceFactLedgerHolders, typ: "account", id: account}
@@ -79,7 +79,7 @@ func TestInitialRegistrationLedgerHoldersKeepIndependentCarriers(t *testing.T) {
 		malformed := row("acb-active")
 		malformed["source"] = "member"
 		malformed["member_object_type"] = "iam.account"
-		malformed["member_object_id"] = "acc-other-----------"
+		malformed["member_object_id"] = "acc-other00000000000"
 		parentCaptureRows(t, parents, key, malformed)
 		capture, err := p.captureInitialRegistrationLabels(context.Background())
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
@@ -88,10 +88,10 @@ func TestInitialRegistrationLedgerHoldersKeepIndependentCarriers(t *testing.T) {
 }
 
 func TestInitialRegistrationRelationHoldersKeepTypedFoldAndLifecycle(t *testing.T) {
-	const account = "acc-next------------"
+	const account = "acc-next000000000000"
 	expiry := time.Date(2026, time.November, 26, 1, 0, 0, 0, time.UTC)
 	fact := resourceSourceRow{value: []byte(`{
-		"object_type":"account","object_id":"acc-next------------","relation":"fga_writer",
+		"object_type":"account","object_id":"acc-next000000000000","relation":"fga_writer",
 		"subject":"service_account:same-id","condition_name":"","condition_params":{}
 	}`)}
 	held := func(id, user string, typ domain.SubjectType) initialRegistrationLedgerHolder {

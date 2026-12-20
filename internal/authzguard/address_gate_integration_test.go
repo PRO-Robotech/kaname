@@ -355,7 +355,9 @@ func TestInternalAddressGateTablesAreClosed(t *testing.T) {
 	t.Logf("перепись: круг края %d · методов внутренних служб %d · строк таблиц %d", len(circle), len(internal), len(table))
 	require.Empty(t, findings)
 	require.Len(t, circle, 17)
-	require.Len(t, internal, 31)
+	require.Len(t, internal, 33)
+	require.Equal(t, authzguard.GateOutsideCircle, table[iamv1.InternalIAMService_ListModuleRegistrations_FullMethodName].Row)
+	require.Equal(t, authzguard.GateOutsideCircle, table[iamv1.InternalIAMService_CheckRegistration_FullMethodName].Row)
 }
 
 // TestInternalAddressGateTablesInjection — инъекция в обе стороны: метод круга

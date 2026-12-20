@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/config"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/testsupport/installruntime"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -17,6 +18,10 @@ import (
 // Отсутствие writer plan остаётся отказом, явная пустота не становится выдачей.
 func TestRenderedInstallerAndRegistrationWriterPlanTogether(t *testing.T) {
 	tenant := "acc00000000000000001"
+	scoped := installruntime.RegistryRegistrationWriterPlan([]string{tenant})
+	scoped.Assignments[0].InitialRegistrationScopes = []domain.RegistrationInitialScope{
+		{ProjectID: "prj00000000000000001", ResourceTypes: []string{"registry.registries"}},
+	}
 	for _, tc := range []struct {
 		name         string
 		plan         *installruntime.RegistrationWriterPlan
@@ -26,6 +31,7 @@ func TestRenderedInstallerAndRegistrationWriterPlanTogether(t *testing.T) {
 		{name: "explicit-null", explicitNull: true},
 		{name: "explicit-empty", plan: installruntime.EmptyRegistrationWriterPlan()},
 		{name: "exact-registry", plan: installruntime.RegistryRegistrationWriterPlan([]string{tenant})},
+		{name: "scoped-registry", plan: scoped},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := chartCopy(t)

@@ -34,7 +34,7 @@ func TestOrdinaryRegistrationNewRootRequiresHeldAncestorMember(t *testing.T) {
 	require.NoError(t, err)
 	root := domain.ResourceRef{Type: "registry.registries", ID: "reg-new"}
 	rootKey := domain.ScopeAnchor{Type: "registry_registry", ID: root.ID}
-	account := domain.ScopeAnchor{Type: "account", ID: "acc-a---------------"}
+	account := domain.ScopeAnchor{Type: "account", ID: "acc-a000000000000000"}
 	accountObject := domain.MirrorObject{ObjectType: "iam.account", ObjectID: account.ID, ParentAccountIDs: []string{account.ID}}
 	member := domain.ResourceRef{Type: accountObject.ObjectType, ID: accountObject.ObjectID}
 	project := domain.MirrorObject{ObjectType: "iam.project", ObjectID: "prj-a---------------", ParentAccountIDs: []string{account.ID}}

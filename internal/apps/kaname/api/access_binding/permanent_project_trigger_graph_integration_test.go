@@ -125,10 +125,9 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
         AND c.relkind='r' AND NOT (c.relispartition OR c.relhassubclass OR c.relrowsecurity OR c.relforcerowsecurity)
         AND NOT EXISTS (SELECT FROM pg_rewrite r WHERE r.ev_class=c.oid)`).Scan(&projectionTables))
 	require.Equal(t, 6, projectionTables)
-	// Остаток графа включает 16 AFTER STATEMENT epoch, два metadata и два withdrawal callback.
-	// Закреплены функция, событие, режим и transition tables; новое имя,
-	// BEFORE/ROW, условие, аргументы или иной transition alias не допускаются.
-	// Тела и private callees уже проверены AssertReviewedGraph выше.
+	// Остаток графа включает 16 AFTER STATEMENT epoch, два metadata, два withdrawal
+	// и четыре Iori registration callback. Для каждого закреплены имя, функция,
+	// событие, режим, transition tables, наличие условия и число аргументов.
 	var callbacks []string
 	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT array_agg(
  c.relname||'|'||t.tgname||'|'||n.nspname||'.'||p.proname||'('||pg_get_function_identity_arguments(p.oid)||')'||
@@ -151,6 +150,10 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		"resource_mirror|binding_epoch_insert|kaname.authority_binding_epoch_changed()|4|O||new_epoch_rows|0|false|false|false",
 		"resource_mirror|binding_epoch_truncate|kaname.authority_binding_epoch_changed()|32|O|||0|false|false|false",
 		"resource_mirror|binding_epoch_update|kaname.authority_binding_epoch_changed()|16|O|old_epoch_rows|new_epoch_rows|0|false|false|false",
+		"resource_mirror|iori_registration_delete|kaname.iori_registration_capture()|9|A|||0|true|false|false",
+		"resource_mirror|iori_registration_insert|kaname.iori_registration_capture()|5|A|||0|true|false|false",
+		"resource_mirror|iori_registration_no_truncate|kaname.iori_registration_capture()|34|A|||0|false|false|false",
+		"resource_mirror|iori_registration_update|kaname.iori_registration_capture()|17|A|||0|true|false|false",
 		"resource_mirror|policy_epoch_delete|kaname.authority_policy_changed()|8|O|old_policy_rows||0|false|false|false",
 		"resource_mirror|policy_epoch_insert|kaname.authority_policy_changed()|4|O||new_policy_rows|0|false|false|false",
 		"resource_mirror|policy_epoch_truncate|kaname.authority_policy_changed()|32|O|||0|false|false|false",
@@ -165,7 +168,7 @@ func TestPermanentProjectCommand_InstalledTriggerGraphIsClosed(t *testing.T) {
 		"resource_parent_edge|policy_epoch_insert|kaname.authority_policy_changed()|4|O||new_policy_rows|0|false|false|false",
 		"resource_parent_edge|policy_epoch_truncate|kaname.authority_policy_changed()|32|O|||0|false|false|false",
 		"resource_parent_edge|policy_epoch_update|kaname.authority_policy_changed()|16|O|old_policy_rows|new_policy_rows|0|false|false|false",
-	}, callbacks, "ожидаются точные epoch, metadata и withdrawal callbacks")
+	}, callbacks, "ожидаются точные epoch, metadata, withdrawal и Iori registration callbacks")
 	// Prove the exact WHEN expression and unrestricted column set of both metadata triggers.
 	require.NoError(t, w.pool.QueryRow(w.ctx, `SELECT count(*) FROM pg_catalog.pg_trigger t
  WHERE t.tgrelid='kaname.resource_mirror'::regclass AND t.tgattr=''::int2vector AND t.tgconstraint=0

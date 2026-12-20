@@ -48,7 +48,7 @@ import (
 // допуск фронта — кого не пускать.
 var callerNarrowedArguments = map[string][]moduleidentity.Profile{
 	// Плоскость данных спрашивает только об объектах своего модуля (kaname#987).
-	internalCheckMethod: {moduleidentity.ProfileDataPlane},
+	internalCheckMethod: {moduleidentity.ProfileDataPlane, moduleidentity.ProfileRegistryCheck},
 }
 
 // NarrowsCallerArgument — сужает ли обработчик метода fullMethod довод вызова
@@ -69,7 +69,7 @@ func NarrowsCallerArgument(fullMethod string, p moduleidentity.Profile) bool {
 // привязкой — не личность, отказ.
 func HopAdmits(modules moduleidentity.Roster, d grpcsrv.TrustDomain, st *tls.ConnectionState) bool {
 	id, ok := modules.FromTLSState(d, st)
-	if !ok {
+	if !ok || id.Service == "iori" || id.Profile == moduleidentity.ProfileRegistryCheck {
 		return false
 	}
 	for m := range hopMethodSet(profileMethodSets()) {
@@ -88,7 +88,10 @@ func HopAdmits(modules moduleidentity.Roster, d grpcsrv.TrustDomain, st *tls.Con
 // этой посадке был бы вторым местом об одном предмете.
 func InternalFrontAdmission(prodMode bool, modules moduleidentity.Roster, d grpcsrv.TrustDomain) func(*tls.ConnectionState) bool {
 	if !prodMode {
-		return func(*tls.ConnectionState) bool { return true }
+		return func(st *tls.ConnectionState) bool {
+			san := VerifiedPeerIdentity(d, st)
+			return !modules.DeclaredIORI(d, san) && !modules.DeclaredRegistryCheck(d, san)
+		}
 	}
 	return func(st *tls.ConnectionState) bool { return HopAdmits(modules, d, st) }
 }

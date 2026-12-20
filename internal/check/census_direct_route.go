@@ -599,7 +599,13 @@ func directPreparedRowProof(files map[string]*ast.File) bool {
 		"if err = captureResourceDirectSources(ctx, parents, registration.catalog, registration.row.ObjectID, in.Action); err != nil { return nil, err }",
 		"out := &resourceRegistrationStage{registration: registration, source: source}",
 	)
+	installationAt := childAuthorityStatementIndex(stage,
+		"out.installation, err = captureResourceInstallation(ctx, tx, lifetime, module, out.footprint.registration, budget, registration.initialRegistrationPoint())",
+		"if err != nil { return nil, err }",
+	)
 	if stageAt < 0 || routeLocalBindings(stage)["prepareResourceRegistration"] != 0 ||
+		installationAt <= stageAt+4 || routeLocalBindings(stage)["captureResourceInstallation"] != 0 ||
+		!directRegistrationInitialPointProof(files[dir+"resource_registration_initial_scope.go"]) ||
 		routeLocalBindings(stage)["registration"] != 1 || !directValueBinding(stage, "in") ||
 		!directPreparedReturn(stage, "out") ||
 		!directRegistrationReferenceUnchanged(stageFile, stage, "out", "registration") || stageAt+4 >= len(stage.Body.List) {
@@ -609,7 +615,8 @@ func directPreparedRowProof(files map[string]*ast.File) bool {
 	if !ok || withdraw.Init != nil || withdraw.Else != nil ||
 		childAuthorityText(withdraw.Cond) != "in.Action == kaname.ResourceDecisionUnregister" || len(withdraw.Body.List) == 0 ||
 		!childAuthoritySame(withdraw.Body.List[0], "out.unregistration, err = prepareResourceUnregistration(ctx, registration, module.actor, r.facts)") ||
-		!directRegistrationReferenceUnchanged(stageFile, stage, "registration", "row", stage.Body.List[stageAt+3], withdraw.Body.List[0]) {
+		!directRegistrationReferenceUnchanged(stageFile, stage, "registration", "row",
+			stage.Body.List[stageAt+3], withdraw.Body.List[0], stage.Body.List[installationAt]) {
 		return false
 	}
 	selectedAt := childAuthorityStatementIndex(prepare,
@@ -638,6 +645,51 @@ func directPreparedRowProof(files map[string]*ast.File) bool {
 		}
 	}
 	return false
+}
+
+// The installation reader receives a freshly derived coordinate, without a
+// reference to the prepared row. Admit that call only with this read-only
+// accessor and its exact provenance checks.
+func directRegistrationInitialPointProof(file *ast.File) bool {
+	point := routeMethod(file, "resourceRegistrationPreparation", "initialRegistrationPoint")
+	return point != nil && point.Body != nil && len(point.Body.List) == 5 &&
+		childAuthorityImports(file, map[string]string{"domain": "internal/domain", "kaname": "internal/repo/kaname"}) &&
+		routeImport(file, "slices") == "slices" && routeAliasUnshadowed(file, "slices") &&
+		childAuthorityStatements(point,
+			`if p == nil || p.input.Action != kaname.ResourceDecisionRegister || !p.catalog.live ||
+				!p.module.valid() || p.catalog.identity.Module != p.module.catalogModule ||
+				p.catalog.identity.Module == "iam" || p.row.ObjectType != p.catalog.identity.Dotted ||
+				!p.catalog.policy.PermanentProject || domain.FeedSourceForType(p.row.ObjectType) != domain.FeedMirror ||
+				len(p.row.Labels) != 0 || len(p.input.InitialAccessLabels) != 0 ||
+				p.row.SourceVersion.IsZero() || p.bindingRefuses || len(p.oldScopes) != 0 ||
+				len(p.newScopes) != 1 || len(p.hierarchies) != 1 || !nativeQuestionToken(p.row.ObjectID) {
+				return nil
+			}`,
+			"scope, hierarchy := p.newScopes[0], p.hierarchies[0]",
+			`if !scope.Registered || domain.ScopeProject.ValidateAgainst("project", scope.ProjectID) != nil ||
+				domain.ScopeAccount.ValidateAgainst("account", scope.AccountID) != nil ||
+				p.row.ParentProjectID != scope.ProjectID || p.row.ParentAccountID != scope.AccountID ||
+				hierarchy.ProjectID != scope.ProjectID || hierarchy.AccountID != scope.AccountID ||
+				len(hierarchy.Links) < 2 || p.input.Tuple.User != hierarchy.Links[0] ||
+				p.input.Tuple.Object != p.catalog.identity.ObjectType+":"+p.row.ObjectID ||
+				!slices.Equal(hierarchy.Links, p.row.ParentChain) ||
+				!slices.Equal(hierarchy.Links[len(hierarchy.Links)-2:], domain.ProjectHierarchy(scope.ProjectID, scope.AccountID).Links) {
+				return nil
+			}`,
+			`switch p.input.Tuple.Relation {
+			case "project":
+				if len(hierarchy.Links) != 2 { return nil }
+			case "parent":
+				if len(hierarchy.Links) <= 2 { return nil }
+			default:
+				return nil
+			}`,
+			`return &registrationInitialPoint{
+				account: domain.AccountID(scope.AccountID), project: scope.ProjectID,
+				dotted: p.catalog.identity.Dotted, modelType: p.catalog.identity.ObjectType, objectID: p.row.ObjectID,
+				sourceVersion: p.row.SourceVersion,
+			}`,
+		)
 }
 
 func directPreparedReturn(fn *ast.FuncDecl, name string) bool {

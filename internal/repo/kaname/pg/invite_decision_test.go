@@ -33,7 +33,7 @@ func TestInviteDecisionIntentIsBoundToAuthenticatedActor(t *testing.T) {
 				id = "sva_actor-----------"
 			}
 			ctx := operations.WithPrincipal(context.Background(), operations.Principal{Type: typ, ID: id})
-			in := kaname.InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectType(typ), ID: domain.SubjectID(id)}, CandidateUserID: "usr_candidate-------", AccountID: "acc_account---------", Email: "new@example.invalid", GrantedBy: domain.UserID(id)}
+			in := kaname.InviteDecisionIntent{Actor: domain.Subject{Type: domain.SubjectType(typ), ID: domain.SubjectID(id)}, CandidateUserID: "usr_candidate-------", AccountID: "acct-account00000000", Email: "new@example.invalid", GrantedBy: domain.UserID(id)}
 			if typ == "user" {
 				in.InvitedBy = domain.UserID(id)
 			}
@@ -61,7 +61,7 @@ func TestInviteeWriteUsesPreparedIdentityAndAccount(t *testing.T) {
 	ctx := context.Background()
 	intent := kaname.InviteDecisionIntent{
 		CandidateUserID: "usr_candidate-------",
-		AccountID:       "acc_invitation------",
+		AccountID:       "acct-invitation00000",
 		Email:           "new@example.invalid",
 		InvitedBy:       "usr_inviter",
 	}
@@ -74,7 +74,7 @@ func TestInviteeWriteUsesPreparedIdentityAndAccount(t *testing.T) {
 		change func(*domain.User)
 	}{
 		{"другая личность", func(u *domain.User) { u.ID = "usr_other-----------" }},
-		{"другой аккаунт", func(u *domain.User) { u.AccountID = "acc_other-----------" }},
+		{"другой аккаунт", func(u *domain.User) { u.AccountID = "acct-other0000000000" }},
 		{"другая почта", func(u *domain.User) { u.Email = "other@example.invalid" }},
 		{"другой приглашающий", func(u *domain.User) { u.InvitedBy = "usr_other-----------" }},
 		{"иной статус", func(u *domain.User) { u.InviteStatus = domain.InviteStatusActive }},
@@ -129,18 +129,18 @@ func TestInviteeWriteUsesPreparedIdentityAndAccount(t *testing.T) {
 func TestInviteDecisionRootsDeclareOptionalCapabilityBeforeDiscovery(t *testing.T) {
 	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor-----------"}
 	q := newNativePolicyQuestions()
-	require.NoError(t, q.invite(actor, "acc_account---------", "prj_project---------", "rol_role------------"))
+	require.NoError(t, q.invite(actor, "acct-account00000000", "prj_project---------", "rol_role------------"))
 	roots, err := q.ordered(context.Background())
 	require.NoError(t, err)
 	require.Len(t, roots, 7)
 	for _, rel := range []string{"editor", "admin", "owner"} {
-		_, found := q.roots[nativePolicyQuestion{"user:usr_actor-----------", rel, "account", "acc_account---------"}]
+		_, found := q.roots[nativePolicyQuestion{"user:usr_actor-----------", rel, "account", "acct-account00000000"}]
 		require.True(t, found)
 	}
 	_, found := q.roots[nativePolicyQuestion{"user:usr_actor-----------", "admin", "project", "prj_project---------"}]
 	require.True(t, found)
 	base := newNativePolicyQuestions()
-	require.NoError(t, base.invite(actor, "acc_account---------", "", ""))
+	require.NoError(t, base.invite(actor, "acct-account00000000", "", ""))
 	require.Len(t, base.roots, 4)
 }
 func TestInviteEditorUnknownProvenanceDoesNotBecomeOrdinaryAllow(t *testing.T) {
@@ -383,7 +383,7 @@ func (tx *inviteSourceTx) QueryRow(_ context.Context, query string, args ...any)
 		*dest[1].(*string) = "user"
 		*dest[2].(*string) = "usr_actor-----------"
 		*dest[4].(*string) = "account"
-		*dest[5].(*string) = "acc_account---------"
+		*dest[5].(*string) = "acct-account00000000"
 		*dest[6].(*string) = "ACTIVE"
 		*dest[14].(*[]byte) = []byte(`{}`)
 		*dest[15].(*[]byte) = []byte(`{"allInScope":true}`)
@@ -406,7 +406,7 @@ func (tx *inviteSourceTx) Query(_ context.Context, query string, _ ...any) (pgx.
 	}
 	keys := make([][3]string, 256)
 	for i := range keys {
-		keys[i] = [3]string{fmt.Sprintf("acb_%04d", i), "account", "acc_account---------"}
+		keys[i] = [3]string{fmt.Sprintf("acb_%04d", i), "account", "acct-account00000000"}
 	}
 	return &inviteSourceRows{keys: keys}, nil
 }
@@ -431,7 +431,7 @@ func TestInviteAccountEditorCompleteTailAndSharedBudget(t *testing.T) {
 			if mode == "already_exhausted" {
 				require.NoError(t, budget.Charge(0, 4096))
 			}
-			allowed, err := s.verify(ctx, relverdict.AdministrativeFact{ObjectType: "account", ObjectID: "acc_account---------", Relation: "editor", Subject: "user:usr_actor-----------"}, budget)
+			allowed, err := s.verify(ctx, relverdict.AdministrativeFact{ObjectType: "account", ObjectID: "acct-account00000000", Relation: "editor", Subject: "user:usr_actor-----------"}, budget)
 			switch mode {
 			case "complete":
 				require.NoError(t, err)
@@ -460,7 +460,7 @@ func TestInviteAccountEditorCompleteTailAndSharedBudget(t *testing.T) {
 }
 
 func TestInviteDecisionPreparedBindingCannotChangeAxes(t *testing.T) {
-	in := kaname.InviteDecisionIntent{AccountID: "acc_account---------", ProjectID: "prj_project---------", RoleID: "rol_role------------", BindingID: "acb_binding---------", GrantedBy: "usr_actor-----------"}
+	in := kaname.InviteDecisionIntent{AccountID: "acct-account00000000", ProjectID: "prj_project---------", RoleID: "rol_role------------", BindingID: "acb_binding---------", GrantedBy: "usr_actor-----------"}
 	p := &preparedInvite{recipient: "usr_recipient-------", binding: inviteBinding(in, "usr_recipient-------")}
 	writer := &inviteBindingWriter{prepared: p}
 	for _, axis := range []string{"binding", "role", "project", "subject", "target", "audit"} {

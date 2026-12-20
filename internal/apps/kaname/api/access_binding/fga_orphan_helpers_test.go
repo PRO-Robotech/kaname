@@ -340,6 +340,14 @@ func (w *fakeRoleWtr) ReplaceRuleRefs(context.Context, domain.RoleID, []domain.R
 	return nil
 }
 
+func (w *fakeRoleWtr) RoleVerbsMatch(context.Context, domain.RoleID, []domain.RoleVerb) (bool, error) {
+	return false, errors.New("дублёр не читает проекцию глаголов")
+}
+
+func (w *fakeRoleWtr) RuleRefsMatch(context.Context, domain.RoleID, []domain.RoleRuleRef) (bool, error) {
+	return false, errors.New("дублёр не читает проекцию сегментов")
+}
+
 // ─── Role.Update use-case wiring ─────────────────────────────────────────────
 
 // roleUpdateInput builds an UpdateRoleInput that changes only the role's rules

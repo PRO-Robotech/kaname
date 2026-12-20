@@ -74,7 +74,7 @@ func (a *Asker) SubjectsPage(
 func (a *Asker) DirectRelations(
 	ctx context.Context, subject, objectType, objectID string, limit int,
 ) ([]string, error) {
-	if a == nil || a.pool == nil {
+	if a == nil || (a.pool == nil && a.transaction == nil) {
 		return nil, fmt.Errorf("relverdict: источник не собран")
 	}
 	if subject == "" || objectType == "" || objectID == "" {
@@ -83,7 +83,11 @@ func (a *Asker) DirectRelations(
 	if limit <= 0 {
 		limit = 16
 	}
-	rows, err := a.pool.Query(ctx, `
+	query := a.pool.Query
+	if a.transaction != nil {
+		query = a.transaction.Query
+	}
+	rows, err := query(ctx, `
 		SELECT DISTINCT f.relation
 		  FROM kaname.relation_fact f
 		 WHERE f.object_type = $1

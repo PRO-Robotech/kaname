@@ -385,7 +385,7 @@ func (r *Resolver) resolveAccountCreation(ctx context.Context, op operations.Ope
 	// Account.Create allocates a fresh default project ID for this operation.
 	// Each other public creation path allocates its own project ID.
 	accountID, projectID := m.GetAccountId(), m.GetDefaultProjectId()
-	if !ids.IsValid(accountID, domain.PrefixAccount) || !ids.IsValid(projectID, domain.PrefixProject) {
+	if !domain.IsAccountID(accountID) || !ids.IsValid(projectID, domain.PrefixProject) {
 		return interrupted(), nil
 	}
 	proof, ok := r.repo.(interface {

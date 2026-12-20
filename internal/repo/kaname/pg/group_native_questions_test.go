@@ -104,9 +104,9 @@ func (r *groupQuestionRows) Scan(dst ...any) error {
 func (r *groupQuestionRows) Err() error { return r.failure }
 func (*groupQuestionRows) Close()       {}
 func groupQuestionFixture(n int, secondary bool) *groupQuestionTx {
-	tx := &groupQuestionTx{account: "acc_home------------"}
+	tx := &groupQuestionTx{account: "acct-home00000000000"}
 	for i := 0; i < n; i++ {
-		b := domain.AccessBinding{ID: domain.AccessBindingID(fmt.Sprintf("acb_%04d", i)), ResourceType: "account", ResourceID: fmt.Sprintf("acc_%04d", i), RoleID: domain.RoleID(fmt.Sprintf("rol_%04d", i))}
+		b := domain.AccessBinding{ID: domain.AccessBindingID(fmt.Sprintf("acb_%04d", i)), ResourceType: "account", ResourceID: fmt.Sprintf("acc-%04d", i), RoleID: domain.RoleID(fmt.Sprintf("rol_%04d", i))}
 		if secondary {
 			tx.additional = append(tx.additional, b)
 		} else {
@@ -131,7 +131,7 @@ func TestGroupNativeQuestionsEveryPrimaryAndAdditionalTail(t *testing.T) {
 				}
 				require.Equal(t, 1+physical, rows)
 				expected := newNativePolicyQuestions()
-				require.NoError(t, expected.groupBase(nativeBoundaryActor(), domain.Group{ID: "grp_native----------", AccountID: "acc_home------------"}))
+				require.NoError(t, expected.groupBase(nativeBoundaryActor(), domain.Group{ID: "grp_native----------", AccountID: "acct-home00000000000"}))
 				list := tx.primary
 				if secondary {
 					list = tx.additional

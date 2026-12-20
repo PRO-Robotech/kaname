@@ -302,6 +302,17 @@ var catalogPendingEntries = []CatalogPendingEntry{
 		Refs:    "PRO-Robotech/kaname#1032",
 	},
 	{
+		OwnFQN:  "kaname.cloud.iam.v1.InternalIAMService/CheckRegistration",
+		Why:     "прямой mTLS RPC чтения регистрации объявлен контрактом Kaname; каталог края порождает строку без HTTP-привязки",
+		Removal: "копия края содержит этот RPC после обновления пина Kaname и генерации каталога",
+		Refs:    "PRO-Robotech/kaname#1167",
+	},
+	{
+		OwnFQN:  "kaname.cloud.iam.v1.InternalIAMService/ListModuleRegistrations",
+		Why:     "закрытый метод перечня регистраций доступен только внутреннему слушателю Kaname",
+		Removal: "копия края содержит этот RPC после обновления пина Kaname и генерации каталога",
+		Refs:    "PRO-Robotech/kaname#1060",
+	}, {
 		OwnFQN:  "kaname.cloud.iam.v1.InternalIAMService/CloseChildParent",
 		Why:     "внутренний RPC закрытия регистрации родителя объявлен контрактом Kaname (kaname#1045)",
 		Removal: "копия края содержит этот RPC после обновления пина Kaname и генерации каталога",

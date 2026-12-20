@@ -139,16 +139,23 @@ func load(path string) (Config, *viper.Viper, error) {
 		"manifests.compose-model": "KANAME_MANIFESTS__COMPOSE_MODEL",
 		"manifests.admission":     "KANAME_MANIFESTS__ADMISSION",
 
-		"authn.domain":                 "KANAME_AUTHN__DOMAIN",
-		"authn.self-service-freshness": "KANAME_AUTHN__SELF_SERVICE_FRESHNESS",
-		"authn.trusted-forwarder-sans": "KANAME_AUTHN__TRUSTED_FORWARDER_SANS",
-		"authn.trust-domain":           "KANAME_AUTHN__TRUST_DOMAIN",
-		"authn.service-name-form":      "KANAME_AUTHN__SERVICE_NAME_FORM",
-		"authn.module-identities":      "KANAME_AUTHN__MODULE_IDENTITIES",
-		"authn.client-issuers":         "KANAME_AUTHN__CLIENT_ISSUERS",
-		"authn.trust-any-forwarder":    "KANAME_AUTHN__TRUST_ANY_FORWARDER",
-		registryServiceSetting:         registryServiceEnv,
-		registryIssuerSetting:          registryIssuerEnv,
+		"authn.domain":                        "KANAME_AUTHN__DOMAIN",
+		"authn.self-service-freshness":        "KANAME_AUTHN__SELF_SERVICE_FRESHNESS",
+		"authn.trusted-forwarder-sans":        "KANAME_AUTHN__TRUSTED_FORWARDER_SANS",
+		"authn.trust-domain":                  "KANAME_AUTHN__TRUST_DOMAIN",
+		"authn.service-name-form":             "KANAME_AUTHN__SERVICE_NAME_FORM",
+		"authn.module-identities":             "KANAME_AUTHN__MODULE_IDENTITIES",
+		"authn.iori-project-grants":           "KANAME_AUTHN__IORI_PROJECT_GRANTS",
+		"authn.iori-history.installation-id":  "KANAME_AUTHN__IORI_HISTORY__INSTALLATION_ID",
+		"authn.iori-history.origin":           "KANAME_AUTHN__IORI_HISTORY__ORIGIN",
+		"authn.iori-history.signing-key-file": "KANAME_AUTHN__IORI_HISTORY__SIGNING_KEY_FILE",
+		"authn.iori-history.ca-file":          "KANAME_AUTHN__IORI_HISTORY__CA_FILE",
+		"authn.iori-history.cert-file":        "KANAME_AUTHN__IORI_HISTORY__CERT_FILE",
+		"authn.iori-history.key-file":         "KANAME_AUTHN__IORI_HISTORY__KEY_FILE",
+		"authn.client-issuers":                "KANAME_AUTHN__CLIENT_ISSUERS",
+		"authn.trust-any-forwarder":           "KANAME_AUTHN__TRUST_ANY_FORWARDER",
+		registryServiceSetting:                registryServiceEnv,
+		registryIssuerSetting:                 registryIssuerEnv,
 	} {
 		if err := v.BindEnv(key, env); err != nil {
 			return Config{}, nil, fmt.Errorf("bind %s env: %w", key, err)
@@ -250,6 +257,13 @@ func load(path string) (Config, *viper.Viper, error) {
 	}
 	if err := v.Unmarshal(&cfg, decoderOpts); err != nil {
 		return Config{}, nil, fmt.Errorf("unmarshal config: %w", err)
+	}
+	if v.IsSet("registration-account-writers") {
+		var writers RegistrationAccountWritersConfig
+		if err := v.UnmarshalKey("registration-account-writers", &writers, strictRegistrationWriterConfig); err != nil {
+			return Config{}, nil, fmt.Errorf("registration-account-writers: %w", err)
+		}
+		cfg.RegistrationAccountWriters = &writers
 	}
 
 	// Наличие принадлежит входу оператора, а не декодированным нулевым значениям/умолчаниям.

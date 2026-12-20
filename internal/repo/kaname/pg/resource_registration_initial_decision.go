@@ -31,6 +31,8 @@ type initialRegistrationDecision struct {
 	work             *granteffect.ProofBudget
 	projections      map[domain.RoleID]bool
 	projectionWriter *authorityWriteTx
+	noIncomingEdges  bool
+	installation     *resourceInstallationCapture
 }
 
 func (s *resourceRegistrationStage) prepareInitialRegistrationDecision(ctx context.Context, repo *Repository) (*resourceDecisionProposal, *initialRegistrationDecision, error) {
@@ -118,5 +120,7 @@ func (s *resourceRegistrationStage) prepareInitialRegistrationDecision(ctx conte
 	if err != nil {
 		return nil, nil, err
 	}
-	return proposal, &initialRegistrationDecision{capture: captured, issuer: issuer, effects: effects, work: work}, nil
+	return proposal, &initialRegistrationDecision{
+		capture: captured, issuer: issuer, effects: effects, work: work, installation: s.installation,
+	}, nil
 }

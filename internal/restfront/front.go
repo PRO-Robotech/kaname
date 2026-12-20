@@ -13,6 +13,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
 
 // PublicServices отражает дополнительные службы уже собранного публичного
@@ -83,6 +85,16 @@ func NewInternal(ctx context.Context, grpcAddr string, opts []grpc.DialOption, a
 	mux := newMux()
 	if err := registerInternalRESTServices(ctx, mux, grpcAddr, opts); err != nil {
 		return nil, err
+	}
+	// The gateway generates a POST fallback for methods without HTTP bindings.
+	// A later registration shadows that exact fallback on the internal mux.
+	for _, method := range []string{
+		iamv1.InternalIAMService_CheckRegistration_FullMethodName,
+		iamv1.InternalIAMService_ListModuleRegistrations_FullMethodName,
+	} {
+		if err := mux.HandlePath(http.MethodPost, method, func(w http.ResponseWriter, r *http.Request, _ map[string]string) { http.NotFound(w, r) }); err != nil {
+			return nil, fmt.Errorf("внутренний REST-фронт, закрытие %s: %w", method, err)
+		}
 	}
 	return admitted(mux, admit), nil
 }
