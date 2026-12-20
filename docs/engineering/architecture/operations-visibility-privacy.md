@@ -8,11 +8,17 @@ cover the contract for [kaname#1248](https://github.com/PRO-Robotech/kaname/issu
 | Method | Required authority | Result |
 | --- | --- | --- |
 | `OperationService.Get` | Verified author within the admitted scope | Outcome. Additional fields require current authority on the resource and the fields. |
-| `OperationService.Cancel` | Verified author within the admitted scope, before terminal completion | Outcome only. A committed creation cannot be cancelled while the worker is preparing its reply. |
+| `OperationService.Cancel` | Verified individual author within the admitted scope, before terminal completion | Outcome only. A committed creation cannot be cancelled while the worker is preparing its reply. |
 | Seven resource `ListOperations` methods | Current `v_list` decision on the resource, restricted to the verified author | Short history of the caller's requests on this instance |
 | The same methods with `all_authors=true` (REST `allAuthors=true`) | A live, explicit grant to this person on this instance | Short history of all authors on the instance |
 | `AccountService.ListAllOperations` | Account owner, account admin or cluster admin, within the login scope | Short audit feed of this account generation |
 | `InternalOperationsService.ListIamOperations` | Internal listener and `system_admin` on the cluster, with a verified session | Short cluster feed or its account subset |
+
+The first public reply and repeated Get use the same permission checks.
+For a detailed result the service asks the resource's own Get again, without
+reusing cached approvals, and compares its authorized representation to the
+stored result. A changed snapshot or a missing grant leaves the receipt.
+The one-time credential material is delivered only by the issuing command.
 
 A receipt contains the operation ID, completion state and numeric failure code
 or empty success. A history row adds times and an action from a closed list.
@@ -36,7 +42,10 @@ login cannot read an operation in a different account even when the same
 person belongs to both. The trusted forwarder supplies the session record.
 A directly presented session credential must still belong to its live family.
 Standing credentials are recognized by the credential reader. A shared
-service account alone cannot identify the end user.
+service account alone cannot identify the end user. Different credentials of
+that machine share only the minimal direct receipt. They cannot use Cancel,
+even with the same machine key. Administrative and resource list permissions
+remain separate decisions.
 
 The admission and operation are inserted together. An operation uses its
 typed command and the current owners of its target. The legacy search

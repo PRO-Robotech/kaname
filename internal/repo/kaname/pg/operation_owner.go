@@ -114,13 +114,18 @@ const lockOwnerSQL = `SELECT true FROM ONLY kaname.operations o
 const cancelOwnerSQL = `UPDATE ONLY kaname.operations AS o
  SET done=true,modified_at=statement_timestamp(),error_code=1,error_message='operation cancelled'
  FROM ONLY kaname.operation_admissions a
- WHERE NOT o.done AND NOT (a.proposed AND a.target_generation IS NOT NULL)
+ WHERE @kind = 'user' AND NOT o.done AND NOT (a.proposed AND a.target_generation IS NOT NULL)
  AND ` + operationOwnerPredicate
 
 func (r *operationOwnerReads) CancelOwned(ctx context.Context, id string, owner operations.Owner) (*operations.Operation, error) {
 	args, err := r.owner(ctx, id, owner)
 	if err != nil {
 		return nil, err
+	}
+	// A shared service credential proves no end-user identity. Its common
+	// receipt does not authorize either operator to cancel another's work.
+	if args["kind"] != "user" {
+		return nil, operations.ErrNotFound
 	}
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
