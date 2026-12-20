@@ -1,0 +1,26 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/account-suspension-across-modules.md
+  sha256: d0060b5519306a208210c0a3dc5cebb68e98c13fbbe789316d674e0a0afc5c75
+  base_commit: cc0bb35f2965e36612c9bcf43bdfdd6d0ea4340b
+  content_commit: f159bb89da7031e64fa098852c826aad9b30bc12
+  task: PRO-Robotech/kaname#1061
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: arch942_contract
+effective_approval:
+  issued: false
+  publication_pending:
+    expected_actor: pointpu
+event:
+  type: issue_comment
+  status: not_performed
+review_scope: Independent technical review of the proposed account suspension contract, TOTP freshness at admission and commit, tenant isolation, credential issuance and renewal, and enforcement across modules and rollback. Implementation and rollout remain unverified.
+evidence:
+  technical_review: completed
+  production_approval: pending
+  published: false
