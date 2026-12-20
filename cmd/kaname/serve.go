@@ -1584,7 +1584,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		internal: internalAdmissions.internal, internalInstance: internalAdmissions.internalInstance}
 	admission.arm(logger, cfg)
 
-	registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo.PublicReads())
+	registerPublicServices(publicAdmission.Registrar(grpcSrv), svcs, opsRepo.PublicResultReads(operationResourceGetter(svcs, publicObjectDoor)))
 	registerInternalServices(admission.internalRegistrar(internalSrv), svcs, pool, cfg, logger)
 
 	publicAddr := cfg.APIServer.ListenAddress()

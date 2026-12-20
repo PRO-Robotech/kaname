@@ -21,9 +21,13 @@ import (
 // needs its internal, typed payload.
 type operationOwnerReads struct {
 	*OperationRepo
+	read OperationResultReader
 }
 
-func (r *OperationRepo) PublicReads() operations.Repo { return &operationOwnerReads{r} }
+func (r *OperationRepo) PublicReads() operations.Repo { return r.PublicResultReads(nil) }
+func (r *OperationRepo) PublicResultReads(read OperationResultReader) operations.Repo {
+	return &operationOwnerReads{OperationRepo: r, read: read}
+}
 
 var _ operations.OwnedOperationRepo = (*operationOwnerReads)(nil)
 
@@ -66,7 +70,11 @@ func (r *operationOwnerReads) GetOwned(ctx context.Context, id string, owner ope
 	if err != nil {
 		return nil, err
 	}
-	return r.receipt(ctx, id, args)
+	receipt, err := r.receipt(ctx, id, args)
+	if err != nil {
+		return nil, err
+	}
+	return r.withResult(ctx, args, receipt), nil
 }
 
 func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.NamedArgs) (*operations.Operation, error) {

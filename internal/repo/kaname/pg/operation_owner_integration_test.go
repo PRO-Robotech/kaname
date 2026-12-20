@@ -36,10 +36,15 @@ import (
 // user. No test-only scope or principal is attached to either transport.
 func operationWire(t *testing.T, l operationLogins, repo *pg.OperationRepo, extra func(*grpc.Server)) (*grpc.ClientConn, http.Handler) {
 	t.Helper()
+	return operationWireReader(t, l, repo.PublicReads(), extra)
+}
+
+func operationWireReader(t *testing.T, l operationLogins, repo operations.Repo, extra func(*grpc.Server)) (*grpc.ClientConn, http.Handler) {
+	t.Helper()
 	listener := bufconn.Listen(1 << 20)
 	t.Cleanup(func() { _ = listener.Close() })
 	server := grpc.NewServer(grpc.ChainUnaryInterceptor(l.reader.UnaryOver(nil)))
-	operationpb.RegisterOperationServiceServer(server, shared.PublicOperationHandler(repo.PublicReads()))
+	operationpb.RegisterOperationServiceServer(server, shared.PublicOperationHandler(repo))
 	if extra != nil {
 		extra(server)
 	}
