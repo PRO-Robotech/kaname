@@ -62,8 +62,7 @@ pm.test('exact actor receipt without resource data',()=>{
  pm.expect(op.error||null).to.eql(null);
  pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid04ActionOperationId'),op.done===true));
 });
-if(op.done!==true && op.id===pm.environment.get('rid04ActionOperationId') &&
- Number(pm.environment.get('rid04Polls'))<5000 && Date.now()<Number(pm.environment.get('rid04ActionDeadline'))){
+if(!op.done && op.id===pm.environment.get('rid04ActionOperationId') && Number(pm.environment.get('rid04Polls'))<5000 && Date.now()<Number(pm.environment.get('rid04ActionDeadline'))){
  pm.execution.setNextRequest(pm.info.requestName);
 }else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}
 """.strip()

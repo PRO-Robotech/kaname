@@ -56,8 +56,7 @@ pm.test('exact actor receipt without resource data',()=>{
  pm.expect(op.error||null).to.eql(null);
  pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid05ActionOperationId'),op.done===true));
 });
-if(op.done!==true && op.id===pm.environment.get('rid05ActionOperationId') &&
- Number(pm.environment.get('rid05Polls'))<5000 && Date.now()<Number(pm.environment.get('rid05ActionDeadline'))){
+if(!op.done && op.id===pm.environment.get('rid05ActionOperationId') && Number(pm.environment.get('rid05Polls'))<5000 && Date.now()<Number(pm.environment.get('rid05ActionDeadline'))){
  pm.execution.setNextRequest(pm.info.requestName);
 }else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}
 """.strip()
@@ -89,13 +88,23 @@ if(!op.done && op.id===pm.environment.get('rid05ActionOperationId') && Number(pm
  });
 }""".strip()
 _VERIFY_RECEIPT=r"""const e=JSON.parse(pm.environment.get('rid05Expected')),stored=e.operation;
+const current=pm.response.json(), key='rid05VerifyPolls', polls=Number(pm.environment.get(key)||'0');
+const deadlineKey='rid05VerifyDeadline', deadline=Number(pm.environment.get(deadlineKey)||Date.now()+30000);
+if(!current.done && current.id===stored.id && polls<50 && Date.now()<deadline){
+ pm.test('minimal pending response from the same operation',()=>pm.expect(current).to.eql(ridReceipt(stored.id,false)));
+ pm.environment.set(key,String(polls+1));
+ pm.environment.set(deadlineKey,String(deadline));
+ const pause=Date.now();while(Date.now()-pause<100)void 0;
+ pm.execution.setNextRequest(pm.info.requestName);
+ return;
+}
 pm.test('owner Delete receipt agrees with PRIMARY outcome',()=>{
  pm.expect(stored.principalId).to.eql(e.operatorId);
  pm.expect(stored.done).to.eql(true);
  pm.expect(stored.metadata.serviceAccountId).to.eql(e.oldCreatorId);
  const code=stored.error&&stored.error.code;
  pm.expect(code).to.eql(e.denied?9:undefined);
- pm.expect(pm.response.json()).to.eql(ridReceipt(stored.id,true,code));
+ pm.expect(current).to.eql(ridReceipt(stored.id,true,code));
 });""".strip()
 _PHASES=[
  ('registry-installation-rid05-S1-KEYS-AND-REFERENCES-CLEAN', 'S1', 'KEYS-AND-REFERENCES-CLEAN', 'KEYS-AND-REFERENCES-CLEAN', 'READ', False, False, False, False, True),

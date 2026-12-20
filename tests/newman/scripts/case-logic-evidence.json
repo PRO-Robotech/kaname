@@ -41,19 +41,19 @@
       "note": "4 публичные фазы до/после перестановки осей в S1 и S2. Во всех фазах просматривается полный Account/List по страницам 2, включая SYS и отличный от него system-tenant в S2, и проверяется JSON всех SYS SA и GD, включая пустой GD вне множества допуска. Независимый Go REST-обход SA/GD использует заранее известный список аккаунтов. rid02 → cmd/kaname/installation_rid_integration_test.go:48 → installation_repeat_draft_test.go:52,82 и installation_newman_repeat_test.go:40."
     },
     "registry-installation-rid03.postman_collection.json": {
-      "sha256": "cc9b43ead406f89107cfdca544277d795d714d7f555370d2cf5ea5857744ff80",
+      "sha256": "5655747936d12eba3234581b5c5c5dfc7eb3d288bf94b5315568074e30baaa87",
       "note": "44 фазы ACT/VERIFY в S1/S2. Реальное действие I/C или системного класса в своём мире проверяет отказ без Operation либо точный Operation/Get и материализацию GD/AB, включая delegationId и объект. Ролевой, целевой, субъектный, issuer-only и authenticated/anonymous близнецы сопоставлены с независимым O-чтением. rid03, пять разделов → cmd/kaname/installation_rid_integration_test.go:64 и installation_newman_delegated_grant_test.go:194,394,601."
     },
     "registry-installation-rid04.postman_collection.json": {
-      "sha256": "069c4f5fd01f73062d67f9b9a7186a4dec5a42c4c3996b17753c334b1c8db3c3",
+      "sha256": "3a5a657f11fa0957ec65a072f1cdf15da91301cb5cce990164ff4573aa39745e",
       "note": "14 фаз S1/S2 до снятия полномочия C, после отказа и явного восстановления. Настоящий I получает 403 без Operation, затем тот же I получает успешный ответ с исходным delegationId, а O получает точный owner-hidden 404 для Operation. Публичный снимок связывает старые G/GD с состояниями до и после. rid04 → cmd/kaname/installation_rid_integration_test.go:74 и installation_newman_retirement_test.go:102,122,434,454."
     },
     "registry-installation-rid05.postman_collection.json": {
-      "sha256": "c2f7247b2c98dbc5aead1d9fe27daf8dc72cda27d54196a6217e28507b73024d",
+      "sha256": "4b0d4d854278fd9a84ac002807a721a6e1c217ab42b0fc61262583ee09d13a21",
       "note": "30 фаз S1/S2. Пустая полная выдача ключей живого C, публичный 404 исходного C после Delete, старый ключ с /token 401, отдельный C2 с тем же именем. Публичный Delete и его Operation различают активную ссылку и revoke-only близнеца. После явного восстановления проверяются новая выдача и граница владельца операции. rid05 retirement/recovery → cmd/kaname/installation_rid_integration_test.go:80 и installation_newman_deletion_test.go:275,356,486,493."
     },
     "registry-installation-rid06.postman_collection.json": {
-      "sha256": "628644e3d5443bd028809aaed6cfb92301c2c05817805543ef494a6eb903210f",
+      "sha256": "0d57bfdf13ec737eec284cf81e8f495217c901bd69413c2329642b5433ae9a93",
       "note": "30 фаз S1/S2 вокруг реального барьера перед первой парой. O вызывает Revoke и читает терминал прежде, чем Go отпускает старый запуск. Публичный снимок различает последовательный отказ, no-revoke близнеца и явное восстановление. C/I видят свои результат и Operation, O получает 404 на чужой Operation. rid06 → cmd/kaname/installation_rid_integration_test.go:87, installation_revoke_full_startup_test.go:480,487,502,556 и installation_newman_revoke_test.go:185,207,406."
     },
     "registry-installation-rid07.postman_collection.json": {

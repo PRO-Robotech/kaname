@@ -41,8 +41,7 @@ pm.test('exact actor receipt without resource data',()=>{
  pm.expect(op.error||null).to.eql(null);
  pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));
 });
-if(op.done!==true && op.id===pm.environment.get('rid06ActionOperationId') &&
- Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){
+if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){
  pm.execution.setNextRequest(pm.info.requestName);
 }else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}
 """.strip()
@@ -53,10 +52,20 @@ pm.test('same minimal Revoke receipt',()=>{
  pm.expect(op.error||null).to.eql(null);
  pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));
 });
-if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline')))pm.execution.setNextRequest(pm.info.requestName);
+if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){pm.execution.setNextRequest(pm.info.requestName);}
 else pm.test('Revoke completed within pause',()=>pm.expect(op.done).to.eql(true));
 """.strip()
 _VERIFY_RECEIPT=r"""const e=JSON.parse(pm.environment.get('rid06Expected')),stored=e.operation;
+const current=pm.response.json(), key='rid06VerifyPolls', polls=Number(pm.environment.get(key)||'0');
+const deadlineKey='rid06VerifyDeadline', deadline=Number(pm.environment.get(deadlineKey)||Date.now()+30000);
+if(!current.done && current.id===stored.id && polls<50 && Date.now()<deadline){
+ pm.test('minimal pending response from the same operation',()=>pm.expect(current).to.eql(ridReceipt(stored.id,false)));
+ pm.environment.set(key,String(polls+1));
+ pm.environment.set(deadlineKey,String(deadline));
+ const pause=Date.now();while(Date.now()-pause<100)void 0;
+ pm.execution.setNextRequest(pm.info.requestName);
+ return;
+}
 pm.test('REVOKED on PRIMARY and successful owner receipt',()=>{
  pm.expect(stored.done).to.eql(true);
  pm.expect(stored.error||null).to.eql(null);
@@ -66,7 +75,7 @@ pm.test('REVOKED on PRIMARY and successful owner receipt',()=>{
  pm.expect(stored.response.id).to.eql(e.oldDelegationId);
  pm.expect(stored.response.status).to.eql('REVOKED');
  pm.expect(stored.response.accountId).to.eql(e.tenantId);
- pm.expect(pm.response.json()).to.eql(ridReceipt(stored.id,true));
+ pm.expect(current).to.eql(ridReceipt(stored.id,true));
 });""".strip()
 _PHASES=[('registry-installation-rid06-S1-BEFORE-REVOKE', 'S1', 'BEFORE-REVOKE', 'O', 'READ', 'ACTIVE', False), ('registry-installation-rid06-S1-REVOKE-ACT', 'S1', 'REVOKE-ACT', 'O', 'ACT', 'ACTIVE', False), ('registry-installation-rid06-S1-AFTER-REVOKE', 'S1', 'AFTER-REVOKE', 'O', 'VERIFY', 'REVOKED', False), ('registry-installation-rid06-S1-SEQUENTIAL-BEFORE-REVOKE', 'S1', 'SEQUENTIAL-BEFORE-REVOKE', 'O', 'READ', 'ACTIVE', False), ('registry-installation-rid06-S1-SEQUENTIAL-AFTER-OVERLAP', 'S1', 'SEQUENTIAL-AFTER-OVERLAP', 'O', 'READ', 'REVOKED', False), ('registry-installation-rid06-S1-AFTER-SEQUENTIAL-REFUSAL', 'S1', 'AFTER-SEQUENTIAL-REFUSAL', 'O', 'READ', 'REVOKED', False), ('registry-installation-rid06-S1-NO-REVOKE-BEFORE', 'S1', 'NO-REVOKE-BEFORE', 'O', 'READ', 'ACTIVE', False), ('registry-installation-rid06-S1-NO-REVOKE-TWIN', 'S1', 'NO-REVOKE-TWIN', 'O', 'READ', 'ACTIVE', False), ('registry-installation-rid06-S1-RECOVERY-BEFORE-REVOKE', 'S1', 'RECOVERY-BEFORE-REVOKE', 'O', 'READ', 'ACTIVE', False), ('registry-installation-rid06-S1-RECOVERY-AFTER-REVOKE', 'S1', 'RECOVERY-AFTER-REVOKE', 'O', 'READ', 'REVOKED', False), ('registry-installation-rid06-S1-EXPLICIT-CREATE-ACT', 'S1', 'EXPLICIT-CREATE-ACT', 'C', 'ACT', 'REVOKED', False), ('registry-installation-rid06-S1-EXPLICIT-CREATE-VERIFY', 'S1', 'EXPLICIT-CREATE-VERIFY', 'O', 'VERIFY', 'REVOKED', True), ('registry-installation-rid06-S1-RECOVERY-REAPPLY', 'S1', 'RECOVERY-REAPPLY', 'O', 'READ', 'REVOKED', True), ('registry-installation-rid06-S1-EXPLICIT-RECOVERY-ACT', 'S1', 'EXPLICIT-RECOVERY-ACT', 'I', 'ACT', 'REVOKED', True), ('registry-installation-rid06-S1-EXPLICIT-RECOVERY-VERIFY', 'S1', 'EXPLICIT-RECOVERY-VERIFY', 'O', 'VERIFY', 'REVOKED', True), ('registry-installation-rid06-S2-BEFORE-REVOKE', 'S2', 'BEFORE-REVOKE', 'O', 'READ', 'ACTIVE', False), ('registry-installation-rid06-S2-REVOKE-ACT', 'S2', 'REVOKE-ACT', 'O', 'ACT', 'ACTIVE', False), ('registry-installation-rid06-S2-AFTER-REVOKE', 'S2', 'AFTER-REVOKE', 'O', 'VERIFY', 'REVOKED', False), ('registry-installation-rid06-S2-SEQUENTIAL-BEFORE-REVOKE', 'S2', 'SEQUENTIAL-BEFORE-REVOKE', 'O', 'READ', 'ACTIVE', False), ('registry-installation-rid06-S2-SEQUENTIAL-AFTER-OVERLAP', 'S2', 'SEQUENTIAL-AFTER-OVERLAP', 'O', 'READ', 'REVOKED', False), ('registry-installation-rid06-S2-AFTER-SEQUENTIAL-REFUSAL', 'S2', 'AFTER-SEQUENTIAL-REFUSAL', 'O', 'READ', 'REVOKED', False), ('registry-installation-rid06-S2-NO-REVOKE-BEFORE', 'S2', 'NO-REVOKE-BEFORE', 'O', 'READ', 'ACTIVE', False), ('registry-installation-rid06-S2-NO-REVOKE-TWIN', 'S2', 'NO-REVOKE-TWIN', 'O', 'READ', 'ACTIVE', False), ('registry-installation-rid06-S2-RECOVERY-BEFORE-REVOKE', 'S2', 'RECOVERY-BEFORE-REVOKE', 'O', 'READ', 'ACTIVE', False), ('registry-installation-rid06-S2-RECOVERY-AFTER-REVOKE', 'S2', 'RECOVERY-AFTER-REVOKE', 'O', 'READ', 'REVOKED', False), ('registry-installation-rid06-S2-EXPLICIT-CREATE-ACT', 'S2', 'EXPLICIT-CREATE-ACT', 'C', 'ACT', 'REVOKED', False), ('registry-installation-rid06-S2-EXPLICIT-CREATE-VERIFY', 'S2', 'EXPLICIT-CREATE-VERIFY', 'O', 'VERIFY', 'REVOKED', True), ('registry-installation-rid06-S2-RECOVERY-REAPPLY', 'S2', 'RECOVERY-REAPPLY', 'O', 'READ', 'REVOKED', True), ('registry-installation-rid06-S2-EXPLICIT-RECOVERY-ACT', 'S2', 'EXPLICIT-RECOVERY-ACT', 'I', 'ACT', 'REVOKED', True), ('registry-installation-rid06-S2-EXPLICIT-RECOVERY-VERIFY', 'S2', 'EXPLICIT-RECOVERY-VERIFY', 'O', 'VERIFY', 'REVOKED', True)]
 for case_id,mode,suffix,actor,phase,status,recovered in _PHASES:

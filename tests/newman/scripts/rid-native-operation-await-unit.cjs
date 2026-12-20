@@ -209,6 +209,7 @@ for(const row of RID10) {
 // Execute the actual installation scripts against independent public and
 // primary fixtures, including the operator read after a shared-SA receipt.
 function renderedPhase(rid, suffix, name, input, body, extra={}) {
+  const next=[];
   const collection=JSON.parse(fs.readFileSync(path.join(__dirname,'../collections/registry-installation-rid'+rid+'.postman_collection.json'),'utf8'));
   const leafName='registry-installation-rid'+rid+'-S1-'+suffix+' :: '+name;
   const items=collection.item.flatMap(f=>f.item).filter(i=>i.name===leafName);
@@ -222,11 +223,12 @@ function renderedPhase(rid, suffix, name, input, body, extra={}) {
     Object.defineProperty(chain,'empty',{get:()=>assert.ok(value.length>0)});
     return chain;
   }
-  const pm={environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},expect,
+  const pm={info:{requestName:leafName},execution:{setNextRequest:name=>next.push(name)},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},expect,
     response:{code:200,json:()=>body,text:()=>JSON.stringify(body)},
     test:(name,fn)=>{try{fn();}catch(err){failures.push({name,err});}}};
   new vm.Script('(function(){\n'+code+'\n})();',{filename:leafName}).runInNewContext({pm},{timeout:1000});
-  return {env,failures};
+  return {env,failures,next};
 }
 for(const binding of [true,false]) {
   const suffix=binding?'GRANT-ACT':'CREATOR-GD-TWIN-ACT';
@@ -281,4 +283,21 @@ test('RID06 independent successful Revoke binds the same grant and actor',()=>{
     assert.ok(check({...operation,response:{...operation.response,...patch}}).failures.length>0);
   assert.ok(check(operation,operation).failures.length>0);
   assert.ok(check({...operation,principalId:'I'}).failures.length>0);
+});
+
+for (const rid of ['05','06'])test('RID'+rid+' verification polls the same ID with a hard cap',()=>{
+  const deletion=rid==='05',suffix=deletion?'ACTIVE-DELEGATE-DELETE-VERIFY':'AFTER-REVOKE';
+  const name=deletion?'independent-primary-owned-Operation-Get':'primary-owned-Operation-Get';
+  const pending=publicReceipt({id:'iop-1',done:false});
+  const input={operation:{id:pending.id,done:true,principalId:'O'},operatorId:'O'};
+  const key='rid'+rid+'VerifyPolls';
+  const read=(id,tries)=>renderedPhase(rid,suffix,name,input,{...pending,id},{[key]:String(tries)});
+  const again=read(pending.id,49);
+  assert.deepEqual(again.failures,[]);
+  assert.deepEqual(again.next,['registry-installation-rid'+rid+'-S1-'+suffix+' :: '+name]);
+  assert.equal(again.env.get(key),'50');
+  for(const stop of [read(pending.id,50),read('other',0)]) {
+    assert.deepEqual(stop.next,[]);
+    assert.ok(stop.failures.length>0);
+  }
 });

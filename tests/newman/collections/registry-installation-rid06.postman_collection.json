@@ -1995,7 +1995,7 @@
                   " pm.expect(op.error||null).to.eql(null);",
                   " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
                   "});",
-                  "if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline')))pm.execution.setNextRequest(pm.info.requestName);",
+                  "if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){pm.execution.setNextRequest(pm.info.requestName);}",
                   "else pm.test('Revoke completed within pause',()=>pm.expect(op.done).to.eql(true));"
                 ]
               }
@@ -3836,6 +3836,16 @@
                   " return expected;",
                   "}",
                   "const e=JSON.parse(pm.environment.get('rid06Expected')),stored=e.operation;",
+                  "const current=pm.response.json(), key='rid06VerifyPolls', polls=Number(pm.environment.get(key)||'0');",
+                  "const deadlineKey='rid06VerifyDeadline', deadline=Number(pm.environment.get(deadlineKey)||Date.now()+30000);",
+                  "if(!current.done && current.id===stored.id && polls<50 && Date.now()<deadline){",
+                  " pm.test('minimal pending response from the same operation',()=>pm.expect(current).to.eql(ridReceipt(stored.id,false)));",
+                  " pm.environment.set(key,String(polls+1));",
+                  " pm.environment.set(deadlineKey,String(deadline));",
+                  " const pause=Date.now();while(Date.now()-pause<100)void 0;",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  " return;",
+                  "}",
                   "pm.test('REVOKED on PRIMARY and successful owner receipt',()=>{",
                   " pm.expect(stored.done).to.eql(true);",
                   " pm.expect(stored.error||null).to.eql(null);",
@@ -3845,7 +3855,7 @@
                   " pm.expect(stored.response.id).to.eql(e.oldDelegationId);",
                   " pm.expect(stored.response.status).to.eql('REVOKED');",
                   " pm.expect(stored.response.accountId).to.eql(e.tenantId);",
-                  " pm.expect(pm.response.json()).to.eql(ridReceipt(stored.id,true));",
+                  " pm.expect(current).to.eql(ridReceipt(stored.id,true));",
                   "});"
                 ]
               }
@@ -18120,8 +18130,7 @@
                   " pm.expect(op.error||null).to.eql(null);",
                   " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
                   "});",
-                  "if(op.done!==true && op.id===pm.environment.get('rid06ActionOperationId') &&",
-                  " Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
+                  "if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
                   " pm.execution.setNextRequest(pm.info.requestName);",
                   "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
                 ]
@@ -23739,8 +23748,7 @@
                   " pm.expect(op.error||null).to.eql(null);",
                   " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
                   "});",
-                  "if(op.done!==true && op.id===pm.environment.get('rid06ActionOperationId') &&",
-                  " Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
+                  "if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
                   " pm.execution.setNextRequest(pm.info.requestName);",
                   "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
                 ]
@@ -27552,7 +27560,7 @@
                   " pm.expect(op.error||null).to.eql(null);",
                   " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
                   "});",
-                  "if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline')))pm.execution.setNextRequest(pm.info.requestName);",
+                  "if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){pm.execution.setNextRequest(pm.info.requestName);}",
                   "else pm.test('Revoke completed within pause',()=>pm.expect(op.done).to.eql(true));"
                 ]
               }
@@ -29393,6 +29401,16 @@
                   " return expected;",
                   "}",
                   "const e=JSON.parse(pm.environment.get('rid06Expected')),stored=e.operation;",
+                  "const current=pm.response.json(), key='rid06VerifyPolls', polls=Number(pm.environment.get(key)||'0');",
+                  "const deadlineKey='rid06VerifyDeadline', deadline=Number(pm.environment.get(deadlineKey)||Date.now()+30000);",
+                  "if(!current.done && current.id===stored.id && polls<50 && Date.now()<deadline){",
+                  " pm.test('minimal pending response from the same operation',()=>pm.expect(current).to.eql(ridReceipt(stored.id,false)));",
+                  " pm.environment.set(key,String(polls+1));",
+                  " pm.environment.set(deadlineKey,String(deadline));",
+                  " const pause=Date.now();while(Date.now()-pause<100)void 0;",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  " return;",
+                  "}",
                   "pm.test('REVOKED on PRIMARY and successful owner receipt',()=>{",
                   " pm.expect(stored.done).to.eql(true);",
                   " pm.expect(stored.error||null).to.eql(null);",
@@ -29402,7 +29420,7 @@
                   " pm.expect(stored.response.id).to.eql(e.oldDelegationId);",
                   " pm.expect(stored.response.status).to.eql('REVOKED');",
                   " pm.expect(stored.response.accountId).to.eql(e.tenantId);",
-                  " pm.expect(pm.response.json()).to.eql(ridReceipt(stored.id,true));",
+                  " pm.expect(current).to.eql(ridReceipt(stored.id,true));",
                   "});"
                 ]
               }
@@ -43677,8 +43695,7 @@
                   " pm.expect(op.error||null).to.eql(null);",
                   " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
                   "});",
-                  "if(op.done!==true && op.id===pm.environment.get('rid06ActionOperationId') &&",
-                  " Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
+                  "if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
                   " pm.execution.setNextRequest(pm.info.requestName);",
                   "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
                 ]
@@ -49296,8 +49313,7 @@
                   " pm.expect(op.error||null).to.eql(null);",
                   " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
                   "});",
-                  "if(op.done!==true && op.id===pm.environment.get('rid06ActionOperationId') &&",
-                  " Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
+                  "if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
                   " pm.execution.setNextRequest(pm.info.requestName);",
                   "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
                 ]
