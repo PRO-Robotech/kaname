@@ -14,6 +14,8 @@ attribution:
   assigned_agent: arch942_contract
 effective_approval:
   issued: false
+  publication_pending:
+    expected_actor: pointpu
 event:
   type: issue_comment
   status: not_performed
