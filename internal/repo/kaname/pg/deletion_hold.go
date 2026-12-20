@@ -64,6 +64,16 @@ func firstOf(table, column string) string {
 		` WHERE ` + column + ` = $1 ORDER BY id LIMIT 1`
 }
 
+// Read both the direct subject and all members of the subject set using
+// the same predicate at refusal and disclosure. Only the count needs
+// deduplication. Rechecking one binding or existence can stop at a match.
+const activeUserBindingRows = `SELECT b.id, b.resource_type, b.resource_id FROM ONLY kaname.access_bindings b
+ WHERE b.subject_type = 'user' AND b.subject_id = $1 AND b.revoked_at IS NULL
+UNION ALL
+SELECT b.id, b.resource_type, b.resource_id FROM ONLY kaname.access_binding_subjects s
+  JOIN ONLY kaname.access_bindings b ON b.id = s.binding_id
+ WHERE s.subject_type = 'user' AND s.subject_id = $1 AND b.revoked_at IS NULL`
+
 var holdShapes = map[iamerr.HoldKind]holdShape{
 	iamerr.HoldAccountsOwned: {
 		subject: "User", state: "owns accounts", metadataType: "account",
@@ -80,15 +90,10 @@ var holdShapes = map[iamerr.HoldKind]holdShape{
 		},
 		// Условие действующей выдачи — то же, что у охраны `userWriter.Delete`:
 		// legacy-проекция subjects[0] и строки `access_binding_subjects`,
-		// `revoked_at IS NULL`. UNION снимает выдачу, названную обеими.
+		// `revoked_at IS NULL`. DISTINCT снимает выдачу, названную обеими.
 		read: `
 			WITH h AS (
-				SELECT b.id, b.resource_type, b.resource_id FROM kaname.access_bindings b
-				 WHERE b.subject_type = 'user' AND b.subject_id = $1 AND b.revoked_at IS NULL
-				UNION
-				SELECT b.id, b.resource_type, b.resource_id FROM kaname.access_binding_subjects s
-				  JOIN kaname.access_bindings b ON b.id = s.binding_id
-				 WHERE s.subject_type = 'user' AND s.subject_id = $1 AND b.revoked_at IS NULL
+				SELECT DISTINCT id,resource_type,resource_id FROM (` + activeUserBindingRows + `) candidates
 			)
 			SELECT id, resource_type, resource_id, count(*) OVER () FROM h ORDER BY id LIMIT 1`,
 	},

@@ -169,7 +169,7 @@ var BindingSubjectPairLedger = map[string]BindingPairEntry{
 	"internal/repo/kaname/pg/access_binding_repo.go::const membershipHoldingBindingsPredicate": {
 		SQL: 2, Class: BindingPairFallback, Why: bindingPairFallbackSQL,
 	},
-	"internal/repo/kaname/pg/deletion_hold.go::var holdShapes": {
+	"internal/repo/kaname/pg/deletion_hold.go::const activeUserBindingRows": {
 		SQL: 2, Class: BindingPairFallback, Why: bindingPairFallbackSQL,
 	},
 	"internal/repo/kaname/pg/group_repo.go::groupWriter.Delete": {

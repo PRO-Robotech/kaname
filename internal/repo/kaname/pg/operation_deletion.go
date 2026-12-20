@@ -6,6 +6,7 @@ package pg
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -136,6 +137,9 @@ func (r *OperationRepo) ObserveDeletion(ctx context.Context, id string, work fun
 	return result, err
 }
 
+// The value remains a pgx parameter in both queries.
+var currentUserBindings = strings.ReplaceAll(activeUserBindingRows, "$1", "@target")
+
 // The one recorded holder must still be a blocker of this same subject.
 // These predicates are point reads, including for direct and multi-subject
 // grants. Never search for an alternative holder on a repeated Get.
@@ -144,11 +148,8 @@ func (e deletionEvidence) relation() string {
 	case iamerr.HoldAccountsOwned:
 		return "EXISTS (SELECT 1 FROM ONLY kaname.accounts WHERE id=@holder AND owner_user_id=@target)"
 	case iamerr.HoldActiveBindings:
-		return `EXISTS (SELECT 1 FROM ONLY kaname.access_bindings b
-   WHERE b.id=@holder AND b.revoked_at IS NULL AND b.resource_type=@scope AND b.resource_id=@scope_id
-     AND ((b.subject_type='user' AND b.subject_id=@target) OR EXISTS (
-       SELECT 1 FROM ONLY kaname.access_binding_subjects s WHERE s.binding_id=b.id
-       AND s.subject_type='user' AND s.subject_id=@target)))`
+		return `EXISTS (SELECT 1 FROM (` + currentUserBindings + `) b
+         WHERE b.id=@holder AND b.resource_type=@scope AND b.resource_id=@scope_id)`
 	case iamerr.HoldGroupMembership:
 		return "EXISTS (SELECT 1 FROM ONLY kaname.group_members WHERE group_id=@holder AND member_type='user' AND member_id=@target)"
 	case iamerr.HoldProjects, iamerr.HoldServiceAccounts, iamerr.HoldGroups, iamerr.HoldCustomRoles:
@@ -278,10 +279,8 @@ func (r *operationOwnerReads) ConfirmedDeletionRefusal(ctx context.Context, id s
 
 // Existence only. The first-holder count is not recomputed on a poll.
 var holdPresence = map[iamerr.HoldKind]string{
-	iamerr.HoldAccountsOwned: "SELECT 1 FROM ONLY kaname.accounts WHERE owner_user_id=@target",
-	iamerr.HoldActiveBindings: `SELECT 1 FROM ONLY kaname.access_bindings b WHERE b.revoked_at IS NULL AND b.subject_type='user' AND b.subject_id=@target
- UNION ALL SELECT 1 FROM ONLY kaname.access_binding_subjects s JOIN ONLY kaname.access_bindings b ON b.id=s.binding_id
- WHERE b.revoked_at IS NULL AND s.subject_type='user' AND s.subject_id=@target`,
+	iamerr.HoldAccountsOwned:   "SELECT 1 FROM ONLY kaname.accounts WHERE owner_user_id=@target",
+	iamerr.HoldActiveBindings:  currentUserBindings,
 	iamerr.HoldGroupMembership: "SELECT 1 FROM ONLY kaname.group_members WHERE member_type='user' AND member_id=@target",
 	iamerr.HoldProjects:        "SELECT 1 FROM ONLY kaname.projects WHERE account_id=@target",
 	iamerr.HoldServiceAccounts: "SELECT 1 FROM ONLY kaname.service_accounts WHERE account_id=@target",
