@@ -306,7 +306,7 @@
     },
     "account_create_operation": {
       "test": "internal/repo/kaname/pg/account_creation_enrolled_integration_test.go::TestAccountCreationEnrolledPublicOperation",
-      "sha256": "3753fcb49237cb055c40537285bc31994bc0a453a56aba0a0ee8e0a6108e034c",
+      "sha256": "142c3b47677ed7b5d1f4e6cfd85265a13afb1a0ba09cbfedc9a56dacf4c66663",
       "declaration_line": 28
     },
     "group_repeat_operation": {
@@ -615,7 +615,7 @@
             "pm.test('error code 6 (ALREADY_EXISTS)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6));",
             "pm.expect(opMsg, JSON.stringify(j)).to.eql('Account with name crud-' + pm.environment.get('runId') + ' already exists');"
           ],
-          "go": {"account_create_operation": [199, 200, 202, 203, 205, 206, 207]},
+          "go": {"account_create_operation": [201, 202, 204, 205, 207, 208, 209]},
           "note": "Повтор Create с тем же именем завершается отдельной операцией. Проверены завершение, код AlreadyExists и полный текст с исходным именем."
         }
       ]
