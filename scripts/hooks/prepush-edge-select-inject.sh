@@ -49,7 +49,7 @@ run_hook() {
     local old="$1" supplier="$2" tip arg
     tip="$(git -C "$svc" rev-parse HEAD)"
     arg="refs/heads/7 $tip refs/heads/7 $old"
-    (cd "$svc" && KACHO_MONOREPO="$supplier" bash scripts/hooks/pre-push --kaname-prepush-in-memory-scope origin <<< "$arg")
+    (cd "$svc" && KACHO_MONOREPO="$supplier" bash scripts/hooks/pre-push --kaname-prepush-in-memory-scope origin "" <<< "$arg")
 }
 
 assert_hook() {

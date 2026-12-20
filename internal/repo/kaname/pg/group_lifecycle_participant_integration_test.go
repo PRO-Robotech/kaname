@@ -402,6 +402,57 @@ func TestGroupObjectParticipantExpiryAfterFenceWait(t *testing.T) {
 		})
 	}
 }
+func TestGroupObjectParticipantKeepsMemberClockAfterFenceWait(t *testing.T) {
+	for _, forward := range []bool{false, true} {
+		t.Run(map[bool]string{false: "full", true: "forward_batch"}[forward], func(t *testing.T) {
+			r := writerProtocolRig(t)
+			g, uid, _ := membershipFixture(t, r)
+			rule := domain.Rule{Module: "iam", Resources: []string{"group"}, Verbs: []string{"get"}}
+			bid := groupLifecycleBinding(t, r, r.a, uid, "group_lifecycle_clocks", rule)
+			p := membershipParticipant(t, r)
+			engine, _ := groupLifecycleEngine(t, r, p)
+			hold, err := r.runtime.Begin(r.ctx)
+			require.NoError(t, err)
+			lifecycleRollback(t, hold)
+			r.enter(t, hold, r.intent(r.a), "participant")
+			var blocker int
+			require.NoError(t, hold.QueryRow(r.ctx, `SELECT pg_backend_pid()`).Scan(&blocker))
+			done := lifecycleAsync(t, r.ctx, func(ctx context.Context) error {
+				if forward {
+					return engine.ReconcileObjectForwardNoStale(ctx, "iam.group", string(g.ID))
+				}
+				return engine.ReconcileObject(ctx, "iam.group", string(g.ID))
+			})
+			receiptWaitForBlocker(t, r.ctx, r.admin, blocker)
+			// Вторая транзакция уже начата и ждёт. Владелец блокировки
+			// материализует того же участника до освобождения ресурса.
+			var inserted time.Time
+			require.NoError(t, hold.QueryRow(r.ctx, `WITH stamp AS (SELECT clock_timestamp() AS at)
+				INSERT INTO kaname.access_binding_target_members
+				 (binding_id, role_id, rule_fp, object_type, object_id, verification_status, created_at, updated_at)
+				SELECT b.id, b.role_id, $2, 'iam.group', $3, 'PENDING_VERIFICATION', stamp.at, stamp.at
+				FROM kaname.access_bindings b CROSS JOIN stamp WHERE b.id=$1 RETURNING created_at`,
+				bid, rule.Fingerprint(), g.ID).Scan(&inserted))
+			require.NoError(t, hold.Commit(r.ctx))
+			require.NoError(t, lifecycleResult(t, r.ctx, done))
+
+			var created, updated time.Time
+			var status string
+			require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT created_at, updated_at, verification_status
+				FROM kaname.access_binding_target_members
+				WHERE binding_id=$1 AND rule_fp=$2 AND object_type='iam.group' AND object_id=$3`,
+				bid, rule.Fingerprint(), g.ID).Scan(&created, &updated, &status))
+			require.Equal(t, "ACTIVE", status)
+			require.True(t, created.Equal(inserted))
+			require.False(t, updated.Before(created), "обновление предшествует созданию участника")
+			// Обычный глагол регистрируется в журнале, без копии в relation_fact.
+			require.True(t, ledgerHasTuple(t, r.ctx, r.runtime, bid, "user:"+uid, "v_get", "iam_group:"+string(g.ID)))
+			groupLifecycleFacts(t, r, string(g.ID), uid, false)
+			authorityWaitReleased(t, r.runtime)
+		})
+	}
+}
+
 func TestGroupObjectBackstopCanonicalEmitterAndTypedOldNew(t *testing.T) {
 	r := writerProtocolRig(t)
 	g, uid, _ := membershipFixture(t, r)

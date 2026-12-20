@@ -197,7 +197,7 @@ tip="$(git -C "$mod" rev-parse HEAD)" || unmet "не найден коммит �
 # Одинаковые вершины проверяют провязку группы без подключения линтера к фикстуре.
 hook_run() {
     ( cd "$mod" && printf 'refs/heads/1 %s refs/heads/1 %s\n' "$tip" "$tip" |
-        env -u KACHO_MONOREPO "$@" bash scripts/hooks/pre-push --kaname-prepush-in-memory-scope 2>&1 )
+        env -u KACHO_MONOREPO "$@" bash scripts/hooks/pre-push --kaname-prepush-in-memory-scope origin "" 2>&1 )
 }
 out="$(hook_run)"; rc=$?
 [ "$rc" -eq 0 ] && ok "H1: без клона исход прежний (0)" || bad "H1: код $rc, ожидался 0: $(printf '%s' "$out" | grep -E "условие не создано|УСЛОВИЕ|без условия" | tr '\n' ' ')"

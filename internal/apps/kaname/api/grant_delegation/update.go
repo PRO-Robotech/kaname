@@ -116,7 +116,7 @@ func validateUpdateInput(in UpdateInput) (updatePatch, error) {
 		}
 	}
 	if p.setRoles {
-		if err := validateSet("role_ids", "role", "roles", in.RoleIDs, domain.MaxGrantDelegationRoles); err != nil {
+		if err := validateRoleIDs(in.RoleIDs); err != nil {
 			return p, err
 		}
 		for _, role := range in.RoleIDs {
@@ -124,7 +124,7 @@ func validateUpdateInput(in UpdateInput) (updatePatch, error) {
 		}
 	}
 	if p.setTargets {
-		if err := validateSet("target_types", "type", "types", in.TargetTypes, domain.MaxGrantDelegationTargetTypes); err != nil {
+		if err := validateTargetTypes(in.TargetTypes); err != nil {
 			return p, err
 		}
 		p.targets = slices.Clone(in.TargetTypes)

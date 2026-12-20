@@ -30,7 +30,7 @@ import (
 
 // loginWithKeyRow — вход ключом над дублёрами; seeded — лежит ли строка ключа
 // в хранилище транзакции выдачи (снята ли она после чтения входом).
-func loginWithKeyRow(t *testing.T, seeded bool) (*harness, domain.User, error) {
+func loginWithKeyRow(t *testing.T, seeded bool, stored, reported uint32) (*harness, domain.User, error) {
 	t.Helper()
 	h := newHarness(t, nil)
 	u := h.person(t, "usr-akrv", "akrv@example.invalid", "", true)
@@ -38,7 +38,7 @@ func loginWithKeyRow(t *testing.T, seeded bool) (*harness, domain.User, error) {
 	handle := bytes.Repeat([]byte{5}, 64)
 	keys := &akStore{user: u, key: domain.AccessKey{
 		ID: "ak-akrv", UserID: u.ID, CredentialID: auth.CredentialID(), PublicKey: auth.COSEPublicKey(t),
-		Algorithm: auth.Algorithm(), UserHandle: handle,
+		Algorithm: auth.Algorithm(), UserHandle: handle, SignCount: stored,
 	}}
 	if seeded {
 		h.store.accessKeyRows[keys.key.ID] = u.ID
@@ -61,7 +61,7 @@ func loginWithKeyRow(t *testing.T, seeded bool) (*harness, domain.User, error) {
 	ctx := context.Background()
 	ch, err := begin.Execute(ctx, humansession.BeginAccessKeyLoginInput{FormContext: form, Source: "203.0.113.9"})
 	require.NoError(t, err)
-	as := auth.Assert(t, webauthntest.AssertionOptions{Challenge: ch.Challenge, Origin: clkOrigin, RPID: clkRPID})
+	as := auth.Assert(t, webauthntest.AssertionOptions{Challenge: ch.Challenge, Origin: clkOrigin, RPID: clkRPID, SignCount: &reported})
 	_, err = login.Execute(ctx, humansession.AccessKeyLoginInput{
 		FormContext: form, CredentialID: as.CredentialID, ClientDataJSON: as.ClientDataJSON,
 		AuthenticatorData: as.AuthenticatorData, Signature: as.Signature, UserHandle: handle, Source: "203.0.113.9",
@@ -83,7 +83,7 @@ func liveRowsOf(h *harness, user domain.UserID) int {
 }
 
 func TestAccessKeyLogin_KeyGoneBeforeIssueIsTheUnifiedRefusal(t *testing.T) {
-	h, u, err := loginWithKeyRow(t, false)
+	h, u, err := loginWithKeyRow(t, false, 0, 1)
 	require.ErrorIs(t, err, humansession.ErrAuthenticationFailed,
 		"Р8/Р15: ключ снят после чтения входом — выдача отказывает единым отказом")
 	require.Zero(t, liveRowsOf(h, u.ID), "Р8: снятый ключ записи сессии не выдаёт")
@@ -91,7 +91,29 @@ func TestAccessKeyLogin_KeyGoneBeforeIssueIsTheUnifiedRefusal(t *testing.T) {
 
 // Близнец: тот же вход, строка ключа лежит — запись выдана.
 func TestAccessKeyLogin_KeyStillThereAtIssueIssuesTheSession(t *testing.T) {
-	h, u, err := loginWithKeyRow(t, true)
+	h, u, err := loginWithKeyRow(t, true, 0, 1)
 	require.NoError(t, err)
 	require.Equal(t, 1, liveRowsOf(h, u.ID))
+}
+
+func TestAccessKeyLogin_RegressionObservedOnlyForRejectedSignatureCounter(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		stored, reported uint32
+		regressions      int
+	}{{"lower", 7, 6, 1}, {"same_nonzero", 7, 7, 1}, {"advancing", 7, 8, 0}, {"unsupported", 0, 0, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, u, err := loginWithKeyRow(t, true, tc.stored, tc.reported)
+			if tc.regressions == 1 {
+				require.ErrorIs(t, err, humansession.ErrAuthenticationFailed)
+				require.Zero(t, liveRowsOf(h, u.ID))
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, 1, liveRowsOf(h, u.ID))
+			}
+			h.obs.mu.Lock()
+			defer h.obs.mu.Unlock()
+			require.Equal(t, tc.regressions, h.obs.regressions)
+		})
+	}
 }

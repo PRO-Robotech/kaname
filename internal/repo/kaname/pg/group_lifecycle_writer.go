@@ -146,7 +146,8 @@ func (p *groupObjectTransactions) WithObjectTx(ctx context.Context, typ, id stri
 		defer cancel()
 		_ = w.Rollback(cleanup)
 	}()
-	if err = fn(ctx, &reconcileStore{tx: w.tx, cat: p.facts, decisionAt: w.AuthorityFence().DecisionAt()}); err != nil {
+	store := &reconcileStore{tx: w.tx, cat: p.facts, decisionAt: w.AuthorityFence().DecisionAt()}
+	if err = fn(ctx, liveMemberStore{store}); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {

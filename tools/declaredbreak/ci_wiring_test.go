@@ -98,9 +98,8 @@ func keysOf(m map[string][]wfStep) []string {
 
 // TestGateRunsWhereItsSubjectExpires — ШАГ НЕ СУЖЕН СОБЫТИЕМ.
 //
-// Предмет записи перечня истекает при ВЛИВАНИИ, а не при правке контракта: база
-// сравнения поднимается, и разрыв становится историей. Сузи шаг до
-// `pull_request` — и проверка не смотрит ровно туда, где её предмет истекает.
+// Посадка должна сверять разрыв с предыдущей ревизией ствола.
+// Следующий запрос видит уже изменённую базу и требует убрать старую запись.
 func TestGateRunsWhereItsSubjectExpires(t *testing.T) {
 	wf := readWorkflow(t)
 
@@ -222,6 +221,9 @@ func TestStepNamesTheRequestHead(t *testing.T) {
 		for _, s := range ss {
 			n++
 			v := s.Env["HEAD_SHA"]
+			if before := s.Env["PUSH_BEFORE"]; before != "${{ github.event.before }}" {
+				t.Errorf("задание %s не передаёт исходную ревизию push, PUSH_BEFORE=%q", job, before)
+			}
 			if !strings.Contains(v, "github.event.pull_request.head.sha") || !strings.Contains(v, "github.sha") {
 				t.Errorf("задание %s: HEAD_SHA шага адъюдикации — %q, а не голова запроса "+
 					"с откатом на коммит прогона", job, v)

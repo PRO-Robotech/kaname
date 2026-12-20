@@ -44,8 +44,8 @@ func TestRegistryTokenPolicy_Defaults(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	tok := cfg.APIServer.RegistryToken
-	if got := tok.TokenIssuer(); got != "https://api.kacho.local/iam/token" {
-		t.Errorf("TokenIssuer() = %q, want https://api.kacho.local/iam/token", got)
+	if got := tok.TokenIssuer(); got != "" {
+		t.Errorf("TokenIssuer() = %q, want empty realm", got)
 	}
 	// АДРЕСАТ УМОЛЧАНИЯ НЕ ИМЕЕТ (задача kacho#1184): имя службы реестра объявляет
 	// посадка ОДИН раз на обе стороны полосы. Встроенное умолчание здесь было
@@ -66,8 +66,8 @@ func TestRegistryTokenPolicy_Defaults(t *testing.T) {
 func TestRegistryTokenConfig_AccessorFallbacks(t *testing.T) {
 	t.Parallel()
 	var empty config.RegistryTokenConfig
-	if got := empty.TokenIssuer(); got != "https://api.kacho.local/iam/token" {
-		t.Errorf("empty TokenIssuer() = %q, want default issuer", got)
+	if got := empty.TokenIssuer(); got != "" {
+		t.Errorf("empty TokenIssuer() = %q, want empty realm", got)
 	}
 	if got := empty.TokenService(); got != "" {
 		t.Errorf("empty TokenService() = %q, want empty (у адресата умолчания нет)", got)

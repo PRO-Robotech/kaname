@@ -41,6 +41,7 @@ import (
 )
 
 const (
+	anonLaneRealm     = "https://iam.example.test/iam/token"
 	anonLaneService   = "registry.probe.local"
 	anonLanePrincipal = "registry-anonymous"
 	// anonLanePace — темп анонимной выдачи, которого пробы пары не исчерпают.
@@ -67,6 +68,7 @@ func anonymousLaneFromSettings(t *testing.T, principal, pace string, pool *pgxpo
 func anonymousLaneWithSourceRule(t *testing.T, principal, pace string, pool *pgxpool.Pool, rule *issuingsource.Rule) http.Handler {
 	t.Helper()
 	t.Setenv("KANAME_API_SERVER__REGISTRY_TOKEN__SERVICE", anonLaneService)
+	t.Setenv("KANAME_API_SERVER__REGISTRY_TOKEN__ISSUER", anonLaneRealm)
 	t.Setenv("KANAME_API_SERVER__REGISTRY_TOKEN__ANONYMOUS_CLIENT_ID", principal)
 	if pace != "" {
 		t.Setenv("KANAME_API_SERVER__REGISTRY_TOKEN__ANONYMOUS_PER_SOURCE_PER_SEC", pace)
@@ -74,6 +76,7 @@ func anonymousLaneWithSourceRule(t *testing.T, principal, pace string, pool *pgx
 	// Доверенный пересыльщик точки (kaname#930) — прокси реестра в домене
 	// доверия пробы: без него страж старта не пускает анонимный поток.
 	t.Setenv("KANAME_AUTHN__TRUST_DOMAIN", anonLaneTrustDomain)
+	t.Setenv("KANAME_AUTHN__SERVICE_NAME_FORM", "test-{service}")
 	t.Setenv("KANAME_API_SERVER__REGISTRY_TOKEN__ANONYMOUS_FORWARDER_SAN", anonLaneForwarderSAN)
 	cfg, err := config.Load("")
 	if err != nil {
@@ -171,8 +174,8 @@ func TestAnonymousRegistryToken_UnsetKnobKeepsTheChallenge(t *testing.T) {
 		t.Fatalf("вход без удостоверения без ручки: статус %d, ждали 401-вызов; тело %q",
 			rec.Code, rec.Body.String())
 	}
-	if rec.Header().Get("WWW-Authenticate") == "" {
-		t.Error("401 без вызова на аутентификацию — докер-клиенту некуда идти за входом")
+	if got, want := rec.Header().Get("WWW-Authenticate"), `Bearer realm="`+anonLaneRealm+`",service="`+anonLaneService+`"`; got != want {
+		t.Errorf("WWW-Authenticate = %q, want %q", got, want)
 	}
 }
 

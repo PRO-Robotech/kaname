@@ -41,9 +41,9 @@ import (
 
 // Идентификаторы личностей набора.
 const (
-	rosterGatewaySAN   = "spiffe://" + moduleroster.DomainName + "/ns/kacho/sa/kacho-api-gateway"
-	rosterDataPlaneSAN = "spiffe://" + moduleroster.DomainName + "/ns/registry/sa/kacho-registry-dp"
-	rosterIntruderSAN  = "spiffe://" + moduleroster.DomainName + "/ns/intruder/sa/kacho-vpc"
+	rosterGatewaySAN   = fixtureAccount + "api-gateway"
+	rosterDataPlaneSAN = fixtureDataPlane + "registry-dp"
+	rosterIntruderSAN  = fixtureForeign + "vpc"
 )
 
 // rosterPolicy — боевая политика внутреннего слушателя с перечнем набора.
@@ -74,7 +74,7 @@ func requireDenied(t *testing.T, err error, what string) {
 
 // TestModuleRoster_UndeclaredNamespaceLeafIsNotAModule — DoD п. 1.
 //
-// Учётка `kacho-vpc` объявлена в пространстве `kacho`. Тот же лист из
+// Учётка `vpc` объявлена в пространстве `kacho`. Тот же лист из
 // пространства `intruder` — не модуль: вызов метода модуля отвергается и
 // политикой вызывающего, и посредником записи отношений. Близнец — та же
 // учётка в объявленном пространстве — проходит оба.

@@ -151,6 +151,12 @@ func (p *GrantPolicyWriters) RoleMutationWriter(ctx context.Context, request kan
 			closeRoleStageConnection(conn)
 		}
 	}()
+	if kaname.RolePopulationRetry(ctx) {
+		phase = "wait-snapshot-writers"
+		if err = awaitSnapshotWriters(ctx, conn); err != nil {
+			return nil, err
+		}
+	}
 	phase = "open-discovery"
 	snapshot, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {

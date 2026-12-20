@@ -20,6 +20,8 @@ import (
 
 // Имена настройки и переменной окружения принадлежат контракту оператора.
 const (
+	registryIssuerSetting  = "api-server.registry-token.issuer"
+	registryIssuerEnv      = "KANAME_API_SERVER__REGISTRY_TOKEN__ISSUER"
 	registryServiceSetting = "api-server.registry-token.service"
 	registryServiceEnv     = "KANAME_API_SERVER__REGISTRY_TOKEN__SERVICE"
 )
@@ -141,10 +143,12 @@ func load(path string) (Config, *viper.Viper, error) {
 		"authn.self-service-freshness": "KANAME_AUTHN__SELF_SERVICE_FRESHNESS",
 		"authn.trusted-forwarder-sans": "KANAME_AUTHN__TRUSTED_FORWARDER_SANS",
 		"authn.trust-domain":           "KANAME_AUTHN__TRUST_DOMAIN",
+		"authn.service-name-form":      "KANAME_AUTHN__SERVICE_NAME_FORM",
 		"authn.module-identities":      "KANAME_AUTHN__MODULE_IDENTITIES",
 		"authn.client-issuers":         "KANAME_AUTHN__CLIENT_ISSUERS",
 		"authn.trust-any-forwarder":    "KANAME_AUTHN__TRUST_ANY_FORWARDER",
 		registryServiceSetting:         registryServiceEnv,
+		registryIssuerSetting:          registryIssuerEnv,
 	} {
 		if err := v.BindEnv(key, env); err != nil {
 			return Config{}, nil, fmt.Errorf("bind %s env: %w", key, err)

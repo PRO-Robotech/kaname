@@ -12,6 +12,7 @@
 #                       на коммите слияния, и база берётся из него (ниже);
 #   BASE_REF          — имя базы (шаг ставит базу запроса, на ручном запуске — вход
 #                       `base`); пусто — `main`;
+#   PUSH_BEFORE       — исходная ревизия main из github.event.before для push;
 #   HEAD_SHA          — голова запроса (на pull_request клон стоит на коммите
 #                       слияния, а не на ней); пусто — HEAD.
 #
@@ -35,12 +36,9 @@
 # Клон не на коммите слияния головы (два родителя, второй — HEAD_SHA) — третий
 # исход: базы, с которой собран запрос, нет, а подставить вершину — судить не то.
 #
-# На push и ручном запуске коммита слияния нет: сравнивается голова прогона с
-# ВЕРШИНОЙ базы (BASE_REF; на push — `main`, судьба этой ветви — kaname#243; на
-# ручном запуске — вход `base`, штатный путь для запроса в ветку эпика, на который
-# триггер прогона не заводит). Здесь сравнение видит И правку головы, И её
-# отставание от базы: всё, что база получила после ответвления, приходит
-# находкой — у такой находки отказ называет «в общем предке предмета НЕТ».
+# При push в main проверяется весь диапазон от github.event.before (kaname#243).
+# Для ручного запуска вход base выбирает ветку сравнения. Такое сравнение
+# с текущей вершиной ветки учитывает и отставание от неё.
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # ОТКАЗ НАЗЫВАЕТ, ЕСТЬ ЛИ ПРЕДМЕТ В ОБЩЕМ ПРЕДКЕ
@@ -114,19 +112,23 @@ if [ "$event" = pull_request ]; then
     # Родители коммита слияния — из самого объекта: в клоне глубины 1 git
     # показывает их отрезанными (`HEAD^1` не разрешается), а объект их хранит.
     # Заголовок коммита кончается первой пустой строкой — сообщение не читается.
-    mapfile -t parents < <(git cat-file -p HEAD | awk '$0 == "" { exit } $1 == "parent" { print $2 }')
+    parents=()
+    while IFS= read -r parent; do
+        parents+=("$parent")
+    done < <(git cat-file -p HEAD | awk '$0 == "" { exit } $1 == "parent" { print $2 }')
     if [ "${#parents[@]}" -ne 2 ] || [ "${parents[1]}" != "$head_sha" ]; then
         echo "::error title=ГЕЙТ НЕ СДЕЛАЛ СВОЕЙ РАБОТЫ::клон не на коммите слияния головы $head_sha (родители: ${parents[*]:-нет}) — базы, с которой собран запрос, нет"
         exit 2
     fi
     base_sha="${parents[0]}"
     base_how="первый родитель коммита слияния — база, с которой собран запрос"
-    if ! git cat-file -e "$base_sha^{commit}" 2>/dev/null &&
-        ! git fetch --no-tags --quiet --depth=1 origin "$base_sha" 2>"$work/fetch.err"; then
-        echo "::error title=ГЕЙТ НЕ СДЕЛАЛ СВОЕЙ РАБОТЫ::база запроса $base @$base_sha не получена"
-        cat "$work/fetch.err" >&2
+elif [ "$event" = push ]; then
+    base_sha="${PUSH_BEFORE:-}"
+    if [[ ! "$base_sha" =~ ^[0-9a-f]{40}$ || "$base_sha" =~ ^0+$ || "$base_sha" = "$head_sha" ]]; then
+        echo "::error title=ГЕЙТ НЕ СДЕЛАЛ СВОЕЙ РАБОТЫ::нет корректной исходной ревизии push"
         exit 2
     fi
+    base_how="ревизия до push"
 else
     if ! git fetch --no-tags --quiet --depth=1 origin "+refs/heads/$base:refs/remotes/origin/$base" 2>"$work/fetch.err"; then
         echo "::error title=ГЕЙТ НЕ СДЕЛАЛ СВОЕЙ РАБОТЫ::база $base не получена"
@@ -135,6 +137,12 @@ else
     fi
     base_sha="$(git rev-parse "refs/remotes/origin/$base")" || exit 2
     base_how="вершина ветки в момент шага; событие ${event:-не названо}; имя — BASE_REF, пусто — main"
+fi
+if ! git cat-file -e "$base_sha^{commit}" 2>/dev/null &&
+    ! git fetch --no-tags --quiet --depth=1 origin "$base_sha" 2>"$work/fetch.err"; then
+    echo "::error title=ГЕЙТ НЕ СДЕЛАЛ СВОЕЙ РАБОТЫ::база $base @$base_sha не получена"
+    cat "$work/fetch.err" >&2
+    exit 2
 fi
 echo "база сравнения: $base @$base_sha ($base_how) · голова @$head_sha"
 

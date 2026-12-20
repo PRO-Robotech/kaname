@@ -948,3 +948,76 @@ func TestRunIntegrationShardsMeasuredWholePackages(t *testing.T) {
 		})
 	}
 }
+
+// Сравниваем старый и новый планы на одном отборе. У разделённого пакета
+// все именованные тесты встречаются один раз и исключены из единственного
+// дополнения. Оно же автоматически подхватит будущие тесты.
+func TestRunIntegrationShardsHostedBudget(t *testing.T) {
+	script := runIntegrationSource(t)
+	const measured = "FAKE_MEASURED_PACKAGES=1"
+	old := runShardFixture(t, script, "0/19", true, false, measured)
+	require.Zero(t, old.rc, old.output)
+	next := runShardFixture(t, script, "21/23", false, false, measured)
+	require.Zero(t, next.rc, next.output)
+	plan := func(o shardOutcome) []string {
+		return strings.Split(strings.TrimSpace(shardEvidence(t, o, "execution-plan.tsv")), "\n")
+	}
+	var before, after, parts []string
+	for _, line := range plan(old) {
+		f := strings.Split(line, "\t")
+		if f[2] == "all" {
+			before = append(before, f[1])
+		}
+	}
+	run, skip := map[string][]string{}, map[string][]string{}
+	used := map[string]bool{}
+	for _, line := range plan(next) {
+		f := strings.Split(line, "\t")
+		require.Len(t, f, 4)
+		i, pkg, mode, rx := f[0], f[1], f[2], f[3]
+		used[i] = true
+		if mode == "all" {
+			after = append(after, pkg)
+			continue
+		}
+		parts = append(parts, line)
+		require.True(t, strings.HasPrefix(rx, "^(") && strings.HasSuffix(rx, ")$"))
+		names := strings.Split(rx[2:len(rx)-2], "|")
+		switch mode {
+		case "run":
+			run[pkg] = append(run[pkg], names...)
+		case "skip":
+			require.NotContains(t, skip, pkg)
+			skip[pkg] = names
+		default:
+			t.Fatal(line)
+		}
+	}
+	const service = "github.com/PRO-Robotech/kaname/cmd/kaname"
+	const verdict = shardPG + "/relverdict"
+	require.ElementsMatch(t, before, append(after, verdict, service))
+	for i := range 23 {
+		require.True(t, used[strconv.Itoa(i)], "пустое задание %d", i)
+	}
+	require.Len(t, run, 6)
+	require.Len(t, skip, 6)
+	for _, pkg := range []string{shardAccessBinding, shardPG, shardMigrations, shardMigratorCLI, verdict, service} {
+		names := run[pkg]
+		require.NotEmpty(t, names, pkg)
+		slices.Sort(names)
+		require.Equal(t, skip[pkg], names, pkg)
+		require.Len(t, slices.Compact(names), len(names), pkg)
+	}
+	slices.Sort(parts)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\n") + "\n"))
+	require.Equal(t, "efe2b9416c72f404275782686d47a0567390d02d3fda9da964093584f139488f", fmt.Sprintf("%x", sum))
+	require.Len(t, next.calls, 3)
+	require.Contains(t, next.calls[1], verdict)
+	require.Contains(t, next.calls[2], service)
+	for _, shard := range []string{"19/23", "20/23", "21/23", "22/23"} {
+		for _, defect := range []string{"run-missing", "run-duplicate", "run-one-skipped", "run-wrong-package"} {
+			o := runShardFixture(t, script, shard, false, false, measured, "FAKE_DEFECT="+defect)
+			require.Equal(t, 2, o.rc, "%s %s\n%s", shard, defect, o.output)
+		}
+	}
+}

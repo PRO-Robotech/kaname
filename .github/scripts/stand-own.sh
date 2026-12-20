@@ -339,6 +339,7 @@ stand_env() {
   export KANAME_JWKS_ENC_KEY="$(cat "$WRAPKEY_FILE")"
   export KANAME_AUTHN__DOMAIN=kaname.local
   export KANAME_AUTHN__TRUST_DOMAIN=kaname.local
+  export KANAME_AUTHN__SERVICE_NAME_FORM='kacho-{service}'
   # КРУГ ПЕРЕСЫЛАЮЩИХ ЛИЧНОСТЬ — имя службы И имя края (kaname#398), как у
   # стенда чарта посадки `own` (`stand-chart.sh`, накладка `own`). Глагол `Create`
   # интерактивного клиента фронтируется краем (`GatewayFrontedInternalRPCs`):
@@ -366,6 +367,7 @@ stand_env() {
   # что у пула клиентских центров слушателей ниже.
   export KANAME_AUTHN__CLIENT_ISSUERS="internal=$PKI/ca.crt"
   export KANAME_API_SERVER__REGISTRY_TOKEN__SERVICE=registry.kaname.local
+  export KANAME_API_SERVER__REGISTRY_TOKEN__ISSUER=https://iam.kaname.local/iam/token
   export KANAME_OWN_CEILINGS__ACCOUNTS_PER_IDENTITY=3
   export KANAME_OWN_CEILINGS__CREDENTIALS_PER_USER=5
   export KANAME_OWN_CEILINGS__CREDENTIALS_PER_SERVICE_ACCOUNT=5

@@ -11,22 +11,19 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/moduleidentity"
 )
 
-// ModuleActor — машинная личность модуля-вызывающего по ПОДТВЕРЖДЁННОМУ
-// сертификату: субъект `service_account:<учётка службы>` и имя службы
-// (kaname#1005, аудит регистрации объектов модулем).
-//
-// Личность выводится тем же разбором, которым ворота записи регистрации
-// (`RelationWriteGate.Authorize`) узнают модуль: единственный разбор SAN
-// (`moduleidentity.ParseSAN`, kaname#984) → учётка → служба
-// (`moduleidentity.ServiceFromAccount`, та же функция, которой перечень
-// личностей выводит `Identity.Service`) → учётка службы
-// (`ServiceAccountIDForService`). Поэтому для вызова, пропущенного воротами, актор
-// события аудита — ровно тот субъект, чьё право на запись проверено, а не слово
-// вызывающего. Признание по перечню и привязку к выпустившему центру (kaname#984,
-// kaname#988) судят ворота до use-case; здесь личность только называется.
-// ok=false — подтверждённой личности по сертификату нет (вызов не по mTLS либо
-// SAN не называет службу продукта).
+type actorRosterKey struct{}
+
+// ModuleActor names the authenticated peer using the same roster that checked
+// its RPC. A foreign namespace or issuer never falls back to the seed form.
 func ModuleActor(ctx context.Context) (subject, module string, ok bool) {
+	if roster, configured := ctx.Value(actorRosterKey{}).(moduleidentity.Roster); configured {
+		id, recognized := roster.FromContext(ctx)
+		if !recognized {
+			return "", "", false
+		}
+		return "service_account:" + ServiceAccountIDForService(id.Service), id.Service, true
+	}
+	// Direct repository callers only have the original verified certificate.
 	san, verified := grpcsrv.CertIdentityFromContext(ctx)
 	if !verified || san == "" {
 		return "", "", false

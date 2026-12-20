@@ -21,7 +21,7 @@
 //	ручной запуск той же головы без входа base (контроль: main)       → 1, предмета в предке НЕТ
 //	запрос: удаление поля относительно базы запроса (инъекция)        → 1, координата, предмет ЕСТЬ
 //	запрос в main с удалением поля, которого в эпике нет              → 1: сравнение — с main
-//	push в main (базы запроса нет)                                    → 0, база main
+//	push с объявленным разрывом, следующий PR и удаление записи       → 0, 1, 0
 //	база ушла ПОСЛЕ сборки коммита слияния (+поле 27), удалений нет   → 0, база B1, M.27 не названо
 //	то же, голова сняла поле 2                                        → 1, только M.2
 //	ручной запуск с base=эпик на голове, отставшей от main            → 0, база — эпик
@@ -299,12 +299,51 @@ func TestStepJudgesTheRequestAgainstItsBase(t *testing.T) {
 		expect(t, o, 1, "база сравнения: main @", "FIELD_NO_DELETE probe/v1/m.proto M.26", inAncestorMark)
 	})
 
-	t.Run("push в main: базы запроса нет — сравнение с main", func(t *testing.T) {
+	t.Run("push с разрывом и истечение записи в следующем запросе", func(t *testing.T) {
 		s := newScene(t)
-		s.commit([]int{1, 2, 3}, "fork")
+		before := s.commit([]int{1, 2, 3}, "before")
+		// В одном push есть и удаление, и следующий коммит с объявлением.
+		// Сравнение с HEAD^ пропустило бы разрыв.
+		s.commit([]int{1, 3}, "remove field")
+		writeTree(t, s.work, map[string]string{"proto/declared-breaks.yaml": `breaks:
+  - rule: FIELD_NO_DELETE
+    path: probe/v1/m.proto
+    symbol: M.2
+    reason: Поле выведено из обращения после перехода всех читателей на новую форму.
+    issue: kaname#243
+`})
+		s.git(s.work, "commit", "-qam", "declare removal")
+		landed := s.git(s.work, "rev-parse", "HEAD")
 		s.git(s.work, "push", "-q", "origin", "main")
-		o := s.judge(s.checkout("refs/heads/main"), adj, script, "push", "", "")
-		expect(t, o, 0, "база сравнения: main @", "вне перечня 0")
+		s.env = append(s.env, "PUSH_BEFORE="+before)
+		o := s.judge(s.checkout("refs/heads/main"), adj, script, "push", "", landed)
+		expect(t, o, 0, "база сравнения: main @"+before, "объявлено и найдено 1", "записей без предмета 0")
+
+		s.git(s.work, "checkout", "-qb", "next", "main")
+		s.git(s.work, "commit", "-q", "--allow-empty", "-m", "unrelated")
+		head := s.git(s.work, "rev-parse", "HEAD")
+		s.git(s.work, "push", "-q", "origin", "next")
+		s.pullRequest("main", "next")
+		o = s.judge(s.checkout("refs/pull/1/merge"), adj, script, "pull_request", "main", head)
+		expect(t, o, 1, "база сравнения: main @"+landed, "записей без предмета 1", "FIELD_NO_DELETE probe/v1/m.proto M.2")
+
+		s.git(s.work, "checkout", "-q", "next")
+		head = s.commit([]int{1, 3}, "retire declaration")
+		s.git(s.work, "push", "-q", "origin", "next")
+		s.pullRequest("main", "next")
+		o = s.judge(s.checkout("refs/pull/1/merge"), adj, script, "pull_request", "main", head)
+		expect(t, o, 0, "база сравнения: main @"+landed, "вне перечня 0", "записей без предмета 0")
+	})
+
+	t.Run("push без пригодной исходной ревизии не сравнивается с собой", func(t *testing.T) {
+		s := newScene(t)
+		head := s.commit([]int{1}, "initial")
+		s.git(s.work, "push", "-q", "origin", "main")
+		clone := s.checkout("refs/heads/main")
+		for _, invalid := range []string{"", "refs/heads/main", strings.Repeat("0", 40), head, strings.Repeat("a", 40)} {
+			s.env = append(s.env, "PUSH_BEFORE="+invalid)
+			expect(t, s.judge(clone, adj, script, "push", "", head), 2, "ГЕЙТ НЕ СДЕЛАЛ СВОЕЙ РАБОТЫ")
+		}
 	})
 
 	// Коммит слияния собран с базой B1; затем база уходит в B2 (+поле 27) —

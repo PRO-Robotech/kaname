@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
+	"go.uber.org/multierr"
 
 	"github.com/PRO-Robotech/kaname/internal/audiencepolicy"
 	"github.com/PRO-Robotech/kaname/pkg/generatedid"
@@ -44,16 +45,13 @@ import (
 // же предмета, живущим в другом дереве, — и оно молча расходилось с тем, что
 // объявляет посадка реестра. Умолчания у величины, которую нельзя выбрать за
 // оператора, быть не может: незаданный адресат отвергается стражем старта.
-const (
-	defaultRegistryIssuerURL = "https://api.kacho.local/iam/token"
-	defaultRegistryTokenTTL  = 5 * time.Minute
-)
+const defaultRegistryTokenTTL = 5 * time.Minute
 
 // RegistryTokenConfig — api-server.registry-token section.
 //
 //	Endpoint — HTTP listen address (`tcp://0.0.0.0:9096` or bare `9096`).
 //	           Empty disables the listener.
-//	Issuer   — the `iss` claim + the WWW-Authenticate realm URL.
+//	Issuer   — the public WWW-Authenticate realm URL. JWT iss comes from authn.token-signing.issuer.
 //	Service  — the default registry service name (→ `aud` + challenge service).
 //	TTL      — minted-token lifetime (clamped to registry_token.MaxTTL downstream).
 type RegistryTokenConfig struct {
@@ -278,13 +276,9 @@ func (c RegistryTokenConfig) KeyMaterialWindowUntil() (time.Time, error) {
 // the gRPC / hooks / metrics listeners.
 func (c RegistryTokenConfig) ListenAddress() string { return listenAddress(c.Endpoint) }
 
-// TokenIssuer — the `iss` claim + WWW-Authenticate realm. Falls back to the
-// built-in default when unset.
+// TokenIssuer returns the public Registry challenge realm of this installation.
 func (c RegistryTokenConfig) TokenIssuer() string {
-	if s := strings.TrimSpace(c.Issuer); s != "" {
-		return s
-	}
-	return defaultRegistryIssuerURL
+	return strings.TrimSpace(c.Issuer)
 }
 
 // TokenService — объявленное имя службы реестра (`aud` + `service=` в вызове на
@@ -382,15 +376,25 @@ func (c RegistryTokenConfig) Validate(clientToken ClientTokenConfig, trust grpcs
 				"the proxy's client certificate in the form %s<namespace>/sa/<service account>. "+
 				"Env KANAME_API_SERVER__REGISTRY_TOKEN__ANONYMOUS_FORWARDER_SAN", trust.NamespacePrefix())
 	}
+	var undeclared error
 	if c.TokenService() == "" {
-		return fmt.Errorf(
+		undeclared = multierr.Append(undeclared, fmt.Errorf(
 			"api-server.registry-token.service is not declared while the docker lane listener is up (%s) — "+
 				"this addressee is not ours to default: it is the registry's own service name, declared once "+
 				"by the deployment as global.kacho.registry.serviceAud and read by BOTH sides of the lane "+
 				"(the registry ships it as KACHO_REGISTRY_SERVICE_AUD and advertises it to the docker client; "+
 				"we mint it into aud). Declare global.kacho.registry.serviceAud, or set this key directly "+
 				"when running iam on its own (env KANAME_API_SERVER__REGISTRY_TOKEN__SERVICE)",
-			c.ListenAddress())
+			c.ListenAddress()))
+	}
+	if c.TokenIssuer() == "" {
+		undeclared = multierr.Append(undeclared, fmt.Errorf(
+			"api-server.registry-token.issuer is not declared while the docker lane listener is up (%s). "+
+				"Set its public WWW-Authenticate realm URL (env KANAME_API_SERVER__REGISTRY_TOKEN__ISSUER)",
+			c.ListenAddress()))
+	}
+	if undeclared != nil {
+		return undeclared
 	}
 	if !clientToken.Enabled {
 		// Перечень платформы не объявлен вовсе. Внешняя граница этой полосы при

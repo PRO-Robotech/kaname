@@ -421,7 +421,7 @@ func (c Config) validateModuleIdentities() error {
 	for _, i := range issuers {
 		names = append(names, i.name)
 	}
-	r, err := moduleidentity.ParseDeclared(c.AuthN.ModuleIdentities, names)
+	r, err := c.AuthN.serviceForm().ParseDeclared(c.AuthN.ModuleIdentities, names)
 	if err != nil {
 		return fmt.Errorf("%s / %s: %w", moduleIdentitiesKnob, clientIssuersKnob, err)
 	}

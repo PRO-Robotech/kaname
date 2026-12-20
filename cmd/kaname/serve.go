@@ -1204,6 +1204,9 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 	if err != nil {
 		return startupFailureAt(err)
 	}
+	if err := moduleRoster.RequireForwarders(cfg.AuthN.TrustDomain(), cfg.AuthN.TrustedForwarders().SANs(), ownFrontSAN); err != nil {
+		return startupFailureAt(err)
+	}
 	if err := requireOwnFrontHopIdentity(productionMode,
 		cfg.APIServer.InternalRESTListenAddress(),
 		cfg.APIServer.RESTListenAddress(),
@@ -2456,7 +2459,7 @@ func runServe(cfg config.Config, optional ...installationServeDependencies) erro
 		backfillRunner.RunEvery(taskCtx, convergeWindows.Interval)
 		return nil
 	})
-	verifyGate := seed.NewVerifyGate(reconcileEngine, backfillAdapter,
+	verifyGate := seed.NewVerifyGate(backfillAdapter,
 		logger.With(slog.String("component", "p8_verify_gate"))).
 		// Страж перехода на Design-B: НАСТОЯЩИЙ FGA Check требуемой тройки отношения
 		// каждой активной привязки доказывает, что материализованный кортеж v_* РАЗРЕШАЕТ

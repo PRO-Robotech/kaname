@@ -407,10 +407,10 @@ func routeProductionProof(files map[string]*ast.File, wire, registration, handle
 	if !ok || required != 1 || !routeImportedCall(wire, ucBase, app, "NewRegisterResourceUseCase") {
 		return false
 	}
-	if !routeLaterAssignments(files, wire, build, ucInit, handlerInit, ucName, appDir, "RegisterResourceUseCase", "resourceDecision") || !routeLaterAssignments(files, wire, build, handlerInit, nil, handlerName, appDir, "Handler", "registrar") {
+	if !routeLaterAssignments(files, build, ucInit, handlerInit, ucName, appDir, "RegisterResourceUseCase", "resourceDecision") || !routeLaterAssignments(files, build, handlerInit, nil, handlerName, appDir, "Handler", "registrar") {
 		return false
 	}
-	if !routeConstructor(adapter, "NewResourceMirrorEmitter", "ResourceMirrorEmitter", "", -1) || !routeConstructor(usecase, "NewRegisterResourceUseCase", "RegisterResourceUseCase", "", -1) || !routeConstructor(handler, "NewHandler", "Handler", "", -1) {
+	if !routeConstructor(adapter, "NewResourceMirrorEmitter", "ResourceMirrorEmitter") || !routeConstructor(usecase, "NewRegisterResourceUseCase", "RegisterResourceUseCase") || !routeConstructor(handler, "NewHandler", "Handler") {
 		return false
 	}
 	if !routeFieldType(wire, "services", "internalIAMHandler", app, "Handler") || !routeFieldType(wire, "services", "resourceRegistrar", app, "RegisterResourceUseCase") || !routeFieldType(handler, "Handler", "registrar", "", "resourceRegistrar") {
@@ -860,7 +860,7 @@ func routeDirectDefinition(fn *ast.FuncDecl, name string) *ast.AssignStmt {
 
 // Constructor admission намеренно узок: один прямой return &ExpectedType{...}.
 // Правильный discarded literal и перезаписанный parameter сюда не проходят.
-func routeConstructor(file *ast.File, name, typ, protected string, parameter int) bool {
+func routeConstructor(file *ast.File, name, typ string) bool {
 	fn := routeFunction(file, name)
 	if fn == nil || fn.Body == nil || len(fn.Body.List) != 1 || fn.Type.Results == nil || len(fn.Type.Results.List) != 1 {
 		return false
@@ -883,16 +883,6 @@ func routeConstructor(file *ast.File, name, typ, protected string, parameter int
 			params[id.Name] = true
 		}
 	}
-	protectedParam := ""
-	if parameter >= 0 {
-		if parameter >= len(fn.Type.Params.List) || len(fn.Type.Params.List[parameter].Names) != 1 {
-			return false
-		}
-		protectedParam = fn.Type.Params.List[parameter].Names[0].Name
-		if !routeType(file, fn.Type.Params.List[parameter].Type, "", "resourceMirrorEmitter") {
-			return false
-		}
-	}
 	seen := map[string]bool{}
 	for _, elt := range lit.Elts {
 		kv, ok := elt.(*ast.KeyValueExpr)
@@ -908,11 +898,8 @@ func routeConstructor(file *ast.File, name, typ, protected string, parameter int
 		if !ok || !params[value.Name] {
 			return false
 		}
-		if key.Name == protected && value.Name != protectedParam {
-			return false
-		}
 	}
-	return protected == "" || seen[protected]
+	return true
 }
 
 func routeMethodIn(files map[string]*ast.File, dir, typ, name string) *ast.FuncDecl {
@@ -1020,7 +1007,7 @@ func routeUnwrapChain(files map[string]*ast.File, file *ast.File, expr ast.Expr,
 	}
 }
 
-func routeLaterAssignments(files map[string]*ast.File, file *ast.File, fn *ast.FuncDecl, initial, consumer *ast.AssignStmt, name, dir, typ, protected string) bool {
+func routeLaterAssignments(files map[string]*ast.File, fn *ast.FuncDecl, initial, consumer *ast.AssignStmt, name, dir, typ, protected string) bool {
 	valid := routeMethodValuesAbsent(files, dir, typ, fn, name)
 	ast.Inspect(fn, func(n ast.Node) bool {
 		if !valid {

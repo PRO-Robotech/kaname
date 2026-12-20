@@ -134,16 +134,135 @@ set -uo pipefail
 executed=0
 edge_note="НЕ ВЫПОЛНИЛОСЬ — сверка с краем не запущена"
 
+# Ведомость групп — ЕДИНСТВЕННЫЙ источник и перечня, и числа.
+groups=(
+    "сборка|go build ./...|group_build"
+    "vet|make vet|group_vet"
+    "vet+integration|go vet -tags=integration ./...|group_vet_integration"
+    "gofmt|gofmt по индексу git|group_gofmt"
+    "пробы|go test ./... -short (вердикт прогонщиком)|group_probes"
+    "listfilter|make audit-list-filter|group_listfilter"
+    "golangci-lint|пин Makefile, пакеты диапазона отправки|group_lint"
+)
+
+# CI_LEDGER — ЕДИНСТВЕННЫЙ источник перечня непроверенного (kaname#273).
+# Строка — шаг `.github/workflows/ci.yml`, у которого есть `run:`:
+#   <задание>|<ключ шага>|<исход>
+# ключ — `name:` шага, у безымянного — `run:<первая строка run>`; исход —
+#   группа:<имя>         — шаг здесь повторяет группа хука (имя из `groups`);
+#   не-гоняется:<метка>  — печатается в перечне ниже, по заданию, метки без повтора;
+#   не-проверка:<почему> — подготовка или свод, о дереве не судит.
+# Шаг `uses:` (действие) в ведомость не входит: он ставит инструмент или
+# переносит артефакт. Сверку в ОБЕ стороны — шаг конвейера без строки и строка
+# без шага — держит scripts/hooks/prepush-coverage-inject.sh.
+CI_LEDGER='changes|выбор затронутого по карте путей|не-проверка:выбор заданий
+build|go mod download|не-проверка:подготовка
+build|хук отправки — провязка доказана инъекцией|не-гоняется:самопробы хука и его стражей (scripts/hooks/*-inject.sh)
+build|категория группы не выводится из её вывода — инъекция|не-гоняется:самопробы хука и его стражей (scripts/hooks/*-inject.sh)
+build|хук отправки держит бюджет памяти — опыт|не-гоняется:самопробы хука и его стражей (scripts/hooks/*-inject.sh)
+build|стражи правила git — проба с воссозданными дефектами|не-гоняется:самопробы хука и его стражей (scripts/hooks/*-inject.sh)
+build|хук отправки — перечень непроверенного выведен из конвейера, обход громок — опыт|не-гоняется:самопробы хука и его стражей (scripts/hooks/*-inject.sh)
+build|сборка|группа:сборка
+build|vet|группа:vet
+build|vet под тегом integration (иначе тегированное не проверяется нигде)|группа:vet+integration
+build|gofmt|группа:gofmt
+build|записи ревью — самопроба гейта молчания о событии|не-гоняется:записи ревью против событий трекера (review-event-silence.py — сеть и токен)
+build|записи ревью не молчат об опубликованном событии|не-гоняется:записи ревью против событий трекера (review-event-silence.py — сеть и токен)
+unitmain|run:go mod download|не-проверка:подготовка
+unitmain|прогонщик вердикта способен упасть|не-гоняется:детектор гонок (-race) и сверка исполнения
+unitmain|отдельные сырые потоки и числовые вердикты|не-гоняется:детектор гонок (-race) и сверка исполнения
+unitcensus|run:go mod download|не-проверка:подготовка
+unitcensus|прогонщик вердикта способен упасть|не-гоняется:детектор гонок (-race) и сверка исполнения
+unitcensus|отдельные сырые потоки и числовые вердикты|не-гоняется:детектор гонок (-race) и сверка исполнения
+unit|обязательное объединение compiled inventory и фактических событий|не-гоняется:детектор гонок (-race) и сверка исполнения
+lint|установка golangci-lint нашим toolchain'"'"'ом|не-проверка:установка инструмента
+lint|хук отправки — настоящий lint и законный близнец|не-гоняется:самопробы хука
+lint|golangci-lint|группа:golangci-lint
+proto|установка Buf 1.72.0|не-проверка:подготовка
+proto|buf lint|не-гоняется:buf lint
+proto|adjudicate breaking (vs база запроса)|не-гоняется:buf breaking против базы запроса
+proto|проба базы запроса (настоящий buf)|не-гоняется:buf breaking против базы запроса
+proto|generate-diff (стабы в синхроне с .proto)|не-гоняется:make proto-gen-diff (стабы против .proto)
+standalone|установка Buf 1.72.0|не-проверка:подготовка
+standalone|run:go mod download|не-проверка:подготовка
+standalone|контроли публикации диагностики standalone|не-гоняется:проверки самостоятельного клона и его диагностики
+standalone|цели рецепта в самостоятельном клоне (без -short)|не-гоняется:самостоятельный клон (цели рецепта без -short)
+standalone|очистка диагностики standalone|не-гоняется:проверки самостоятельного клона и его диагностики
+standalone_race|установка Buf 1.72.0|не-проверка:подготовка
+standalone_race|контроли публикации диагностики standalone|не-гоняется:проверки самостоятельного клона и его диагностики
+standalone_race|образ PostgreSQL для контейнерных проб|не-проверка:подготовка
+standalone_race|полный самостоятельный прогон|не-гоняется:проверки самостоятельного клона и его диагностики
+standalone_race|очистка диагностики полного прогона|не-гоняется:проверки самостоятельного клона и его диагностики
+gosec|установка gosec|не-проверка:установка инструмента
+gosec|гейт gosec способен упасть (самопроба инъекцией)|не-гоняется:gosec
+gosec|прогон gosec|не-гоняется:gosec
+gosec|гейт (level=error, с отличением несостоявшегося сканирования)|не-гоняется:gosec
+integrationshard|run:go mod download|не-проверка:подготовка
+integrationshard|классификатор исхода способен упасть (самопроба инъекцией)|не-гоняется:интеграция на контейнерах
+integrationshard|контекст сырых событий проб|не-проверка:подготовка
+integrationshard|образ PostgreSQL для контейнерных проб|не-проверка:подготовка
+integrationshard|контейнерные пробы|не-гоняется:интеграция на контейнерах
+integration|исход всех шардов|не-проверка:свод шардов
+listfilter|run:go mod download|не-проверка:подготовка
+listfilter|audit-list-filter|группа:listfilter
+authzartifacts|run:go mod download|не-проверка:подготовка
+authzartifacts|манифесты модулей — форму судит один загрузчик|не-гоняется:make module-manifest-check (форма манифестов модулей)
+authzartifacts|пробы, судящие манифесты всего набора модулей|не-гоняется:канон модели и манифесты всего набора (нужен чекаут дерева платформы)
+authzartifacts|разбор исхода сверки канона — доказательство инъекцией|не-гоняется:канон модели и манифесты всего набора (нужен чекаут дерева платформы)
+authzartifacts|канон модели доступов — блоки сверяются с манифестами побайтово|не-гоняется:канон модели и манифесты всего набора (нужен чекаут дерева платформы)
+govulncheck|установка govulncheck|не-проверка:установка инструмента
+govulncheck|govulncheck|не-гоняется:govulncheck
+catalogparity|выборка дерева платформы не удалась — это третий исход|не-гоняется:каталог прав против края (нужен чекаут дерева платформы)
+catalogparity|сверка копии каталога прав с копией края|не-гоняется:каталог прав против края (нужен чекаут дерева платформы)
+catalogparity|хук отправки — выбор сверки по тронутым путям|не-гоняется:самопробы хука
+catalogparity|хук отправки — опыт сверки с краем (kaname#826)|не-гоняется:самопробы хука
+trunkverdict|держатель — доказательство инъекцией в обе стороны|не-гоняется:вердикт ствола
+trunkverdict|вердикт ствола|не-гоняется:вердикт ствола
+prverdict|целевой или полный — и исход|не-проверка:свод запроса'
+
+# РЕЖИМ ВЕДОМОСТИ — для опыта, до всего прочего: ни git, ни области systemd, ни
+# входа отправки он не трогает, и проверок ниже не исполняет.
+#
+# ПРИЗНАК РЕЖИМА — ЧИСЛО ДОВОДОВ, А НЕ ТОЛЬКО ИХ ТЕКСТ (SEC-942-k1-1). git зовёт
+# хук отправки РОВНО с двумя доводами — имя удалённого и его адрес, — и имя
+# удалённого выбирает отправляющий: `git remote add -- --kaname-prepush-coverage
+# <адрес>` git принимает, и `git push -- --kaname-prepush-coverage …` подаёт хуку
+# этот текст первым доводом. Прежняя редакция узнавала режим по одному тексту
+# первого довода, и такая отправка выходила нулём ДО стражей и проверок.
+# Один довод git не подаёт никогда, поэтому режим — только при `$# = 1`. Держит
+# это ось D опыта scripts/hooks/prepush-coverage-inject.sh (отправка настоящим
+# git на удалённый с таким именем — проверки исполнены).
+if [ "$#" -eq 1 ] && [ "$1" = '--kaname-prepush-coverage' ]; then
+    for entry in "${groups[@]}"; do printf 'группа\t%s\n' "${entry%%|*}"; done
+    while IFS='|' read -r l_job l_key l_out; do
+        [ -n "$l_job" ] && printf 'шаг\t%s\t%s\t%s\n' "$l_job" "$l_key" "$l_out"
+    done <<< "$CI_LEDGER"
+    exit 0
+fi
+
+# ledger_not_run_lines — строка на задание: метки его шагов «не-гоняется» без
+# повтора, в порядке ведомости.
+ledger_not_run_lines() {
+    local l_job l_key l_out label prev="" line="" seen=""
+    while IFS='|' read -r l_job l_key l_out; do
+        case "$l_out" in не-гоняется:*) label="${l_out#не-гоняется:}" ;; *) continue ;; esac
+        if [ "$l_job" != "$prev" ]; then
+            [ -z "$prev" ] || echo "  $prev: $line"
+            prev="$l_job"; line="$label"; seen="|$label|"
+        else
+            case "$seen" in *"|$label|"*) ;; *) line="$line · $label"; seen="$seen$label|" ;; esac
+        fi
+    done <<< "$CI_LEDGER"
+    [ -z "$prev" ] || echo "  $prev: $line"
+}
+
 not_run_notice() {
     {
         echo
         echo "pre-push: исполнено групп проверок: $executed"
-        echo "ЗДЕСЬ НЕ ГОНЯЛОСЬ (и потому «хук зелен» не значит «конвейер зелен»):"
-        echo "  детектор гонок (-race) — на агрегате конвейером ·"
-        echo "  интеграция на контейнерах · самостоятельный клон · buf breaking против ствола ·"
+        echo "ЗДЕСЬ НЕ ГОНЯЛОСЬ — шаги ci.yml без группы хука (и потому «хук зелен» не значит «конвейер зелен»):"
+        ledger_not_run_lines
         [ -z "$edge_note" ] || echo "  сверка с краем: $edge_note"
-        echo "  govulncheck · gosec ·"
-        echo "  вердикт ствола"
     } >&2
 }
 
@@ -181,7 +300,7 @@ case "$GO_PARALLEL" in
     *) finish 2 "pre-push: ОТКАЗ — KANAME_PREPUSH_GO_PARALLEL должен быть одним из 1, 2, 3, 4." ;;
 esac
 memory_cap=""
-if [ "${1:-}" = "$SCOPE_ARG" ]; then
+if [ "$#" -eq 3 ] && [ "$1" = "$SCOPE_ARG" ]; then
     shift
     memory_cap="повторный/внешний вызов с internal scope-arg; хук не выставлял и не проверял потолок памяти"
 elif ! command -v systemd-run >/dev/null 2>&1; then
@@ -189,8 +308,11 @@ elif ! command -v systemd-run >/dev/null 2>&1; then
 elif ! systemd-run --user --scope --quiet -p MemoryMax="$MEMORY_MAX" -p MemorySwapMax=0 -- true </dev/null >/dev/null 2>&1; then
     memory_cap="потолок памяти не выставлен: systemd-run --user --scope отказал (нет пользовательского systemd?)"
 else
+    # Git передаёт имя и адрес. При прямом вызове для пробы один или оба
+    # могут отсутствовать. Перезапуск всегда получает маркер и два поля,
+    # иначе он повторно создаст ту же область systemd.
     exec systemd-run --user --scope --quiet -p MemoryMax="$MEMORY_MAX" -p MemorySwapMax=0 -- \
-        bash "$0" "$SCOPE_ARG" "$@"
+        bash "$0" "$SCOPE_ARG" "${1:-origin}" "${2:-}"
 fi
 # Ввод относится к хуку и нужен при перезапуске области, но не самим проверкам.
 # Передаём им только вычисленный -p через GOFLAGS.
@@ -559,17 +681,6 @@ group_lint() {
     fi
     return 0
 }
-
-# Ведомость групп — ЕДИНСТВЕННЫЙ источник и перечня, и числа.
-groups=(
-    "сборка|go build ./...|group_build"
-    "vet|make vet|group_vet"
-    "vet+integration|go vet -tags=integration ./...|group_vet_integration"
-    "gofmt|gofmt по индексу git|group_gofmt"
-    "пробы|go test ./... -short (вердикт прогонщиком)|group_probes"
-    "listfilter|make audit-list-filter|group_listfilter"
-    "golangci-lint|пин Makefile, пакеты диапазона отправки|group_lint"
-)
 
 declared=0
 green=0

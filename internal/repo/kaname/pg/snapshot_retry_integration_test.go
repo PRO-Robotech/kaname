@@ -15,6 +15,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 	bindingapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding"
+	roleapp "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/role"
 	sakeys "github.com/PRO-Robotech/kaname/internal/apps/kaname/api/sa_keys"
 	"github.com/PRO-Robotech/kaname/internal/authzcascade"
 	"github.com/PRO-Robotech/kaname/internal/authzmodel"
@@ -28,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 )
 
 // A foreign write invalidates the first snapshot. A second writer is already
@@ -40,6 +42,7 @@ type snapshotRace struct {
 	expected      string
 	foreign       string
 	accountWriter bool
+	secondWriter  func() pgx.Tx
 	snapshots     atomic.Int32
 }
 
@@ -118,7 +121,12 @@ func (b *snapshotRace) run(t *testing.T, r protocolRig, operation func() error) 
 	case <-r.ctx.Done():
 		t.Fatal(r.ctx.Err())
 	}
-	writer := change("second")
+	var writer pgx.Tx
+	if b.secondWriter != nil {
+		writer = b.secondWriter()
+	} else {
+		writer = change("second")
+	}
 	if b.accountWriter {
 		// Hold an unrelated account through the entire retry. An exclusive
 		// root or a wider account wait would block even after writer commits.
@@ -135,6 +143,7 @@ func (b *snapshotRace) run(t *testing.T, r protocolRig, operation func() error) 
 			WHERE datname=current_database() AND $1::integer=ANY(pg_blocking_pids(pid)))`, writer.Conn().PgConn().PID()).Scan(&waiting)
 		return e == nil && waiting
 	}, 5*time.Second, 10*time.Millisecond)
+	require.EqualValues(t, 1, b.snapshots.Load(), "the retry must wait before opening another snapshot")
 	require.NoError(t, writer.Commit(r.ctx))
 	select {
 	case err := <-done:
@@ -207,6 +216,58 @@ func TestRoleUpdateAdmissionAfterForeignWrite(t *testing.T) {
 	require.NoError(t, barrier.run(t, w.r, func() error {
 		return writers.CheckRoleUpdateAuthority(declarerCtx(w.r.ctx, w.owner), request, actor)
 	}))
+}
+
+func TestRoleCreateRestagesAfterForeignWrite(t *testing.T) {
+	t.Run("unchanged authority", func(t *testing.T) { roleCreateAfterForeignWrite(t, false) })
+	t.Run("former owner", func(t *testing.T) { roleCreateAfterForeignWrite(t, true) })
+}
+
+func roleCreateAfterForeignWrite(t *testing.T, replaceOwner bool) {
+	t.Helper()
+	w := delegationUCFixture(t)
+	r := w.r
+	barrier := newSnapshotRace(t, r, "SELECT kaname.authority_protocol_enter_full_", "full policy population changed")
+	if replaceOwner {
+		barrier.secondWriter = func() pgx.Tx {
+			tx, err := r.runtime.Begin(r.ctx)
+			require.NoError(t, err)
+			lifecycleRollback(t, tx)
+			r.enter(t, tx, kaname.AuthorityWriteIntent{Kind: kaname.AuthorityIdentity, Bundle: r.bundle,
+				Plan: kaname.AuthorityFencePlan{Mode: kaname.AuthorityFenceGlobal}}, "participant")
+			tag, err := tx.Exec(r.ctx, `UPDATE kaname.accounts SET owner_user_id=$2 WHERE id=$1 AND owner_user_id=$3`, r.a, w.member, w.owner)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, tag.RowsAffected())
+			return tx
+		}
+	}
+	writers, err := kanamepg.NewGrantPolicyWriters(r.ctx, barrier.repo(t, r, r.runtime), r.bundle)
+	require.NoError(t, err)
+	require.NoError(t, lifecycleOwner(r).ActivateAuthorityBundle(r.ctx, r.bundle))
+	create := roleapp.NewCreateRoleUseCase(r.repo, w.ops, w.source).WithRoleAuthorityWriter(writers)
+	op, err := create.Execute(declarerCtx(r.ctx, w.owner), domain.Role{
+		AccountID: domain.AccountID(r.a), Name: "restaged_role",
+		Rules: domain.Rules{{Module: "iam", Resources: []string{"role"}, Verbs: []string{"list"}}},
+	})
+	require.NoError(t, err)
+	err = barrier.run(t, r, func() error { return awaitOperationOutcome(r.ctx, w.ops, op.ID) })
+	want := [3]int{1, 1, 1}
+	if replaceOwner {
+		require.Error(t, err)
+		require.EqualValues(t, codes.PermissionDenied, roleFinalAwaitOperation(t, w, op.ID).Error.GetCode())
+		want = [3]int{}
+	} else {
+		require.NoError(t, err)
+	}
+	meta := new(iamv1.CreateRoleMetadata)
+	require.NoError(t, op.Metadata.UnmarshalTo(meta))
+	var roles, links, audits int
+	require.NoError(t, r.admin.QueryRow(r.ctx, `SELECT
+		(SELECT count(*) FROM kaname.roles WHERE id=$1),
+		(SELECT count(*) FROM kaname.relation_fact WHERE object_type='iam_role' AND object_id=$1 AND relation='account' AND subject=$2),
+		(SELECT count(*) FROM kaname.audit_outbox WHERE event_type='iam.role.created' AND event_payload->>'resource_id'=$1)`,
+		meta.GetRoleId(), "account:"+r.a).Scan(&roles, &links, &audits))
+	require.Equal(t, want, [3]int{roles, links, audits})
 }
 
 func TestSAKeyIssueRestagesAfterForeignWrite(t *testing.T) {

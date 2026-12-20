@@ -67,6 +67,7 @@ import (
 var deliveryRoster = []string{
 	"Chart.yaml",
 	"absence_rules_ring_without_series_test.go",
+	"access_key_alert_rules_test.go",
 	"alert_rules_delivered_injection_test.go",
 	"alert_rules_delivered_test.go",
 	"anonymous_registry_lane_render_test.go",
@@ -146,6 +147,7 @@ var deliveryRoster = []string{
 	"second_factor_alert_cells_test.go",
 	"second_factor_producer_ledger_test.go",
 	"second_factor_promql_engine_test.go",
+	"series_alert_policy_test.go",
 	"self_service_freshness_named_paths_test.go",
 	"self_service_store_failure_ledger_test.go",
 	"service_links_are_off_injection_test.go",

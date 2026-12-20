@@ -25,7 +25,8 @@ package pg_test
 //     ОДНОГО ACTIVE binding → ровно один success, остальные FAILED_PRECONDITION
 //     (row-lock сериализует; проигравшие видят строку уже REVOKED). Под -race.
 //
-// Запуск: TESTCONTAINERS_RYUK_DISABLED=true go test ./internal/repo/kaname/pg/... -race
+// Локально оставляем уборщик testcontainers включённым на случай обрыва прогона.
+// Запуск go test ./internal/repo/kaname/pg/... -race
 
 import (
 	"context"

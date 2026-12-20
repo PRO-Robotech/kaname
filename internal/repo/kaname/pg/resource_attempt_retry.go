@@ -10,6 +10,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
+	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/target_members"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -36,7 +37,7 @@ func (e *resourceAttemptError) Unwrap() []error {
 }
 
 func resourceRetryableSQL(err error) bool {
-	if errors.Is(err, kaname.ErrAuthorityClassificationChanged) || errors.Is(err, iamerr.ErrAborted) {
+	if errors.Is(err, kaname.ErrAuthorityClassificationChanged) || errors.Is(err, iamerr.ErrAborted) || errors.Is(err, target_members.ErrMemberClockConflict) {
 		return true
 	}
 	var pgerr *pgconn.PgError

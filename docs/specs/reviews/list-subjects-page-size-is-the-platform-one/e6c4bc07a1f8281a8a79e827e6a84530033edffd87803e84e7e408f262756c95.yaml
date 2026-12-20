@@ -182,7 +182,8 @@ publication_pending:
     учёткой; до него запись — объявление вердикта рецензента.
 
 effective_approval:
-  issued: false
+  issued: true
+  # Ниже сохранены условия и обоснование на момент ревью, до публикации event.
   ban1_lifted: false
   pending_on: publication of event_body to PRO-Robotech/kaname#615 by pointpu
   publication_pending:

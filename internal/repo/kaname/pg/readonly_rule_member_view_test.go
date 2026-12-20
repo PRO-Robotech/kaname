@@ -54,7 +54,7 @@ func TestLegacyReadOnlyRuleMemberViewHasPrivateLifetime(t *testing.T) {
 		ReadOnlyRuleMemberStore() reconcile.ReconcileStore
 	})
 	require.False(t, genericHasCapability)
-	legacy := &legacyForwardStore{reconcileStore: base}
+	legacy := &legacyForwardStore{liveMemberStore: liveMemberStore{base}}
 	firstView := legacy.ReadOnlyRuleMemberStore()
 	secondView := legacy.ReadOnlyRuleMemberStore()
 	ctx := context.Background()

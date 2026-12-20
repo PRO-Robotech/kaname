@@ -181,6 +181,69 @@ func TestTargetMemberUpdateDoesNotBackdateLaterInsert(t *testing.T) {
 	}
 }
 
+// Подготовленный образ содержит время транзакции. При более свежей строке
+// повторяем всю запись в новой транзакции, включая соседей того же пакета.
+func TestPreparedMemberClockConflict(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	ctx := context.Background()
+	pool, err := coredb.NewPool(ctx, setupTestDB(t))
+	require.NoError(t, err)
+	defer pool.Close()
+	repo := kanamepg.New(pool, nil)
+	owner := mustSeedUser(t, ctx, pool, "prepared-clock")
+	account := seedAccount(t, ctx, repo, "acc-prepared-clock", owner)
+	role := seedCustomRole(t, ctx, repo, account.ID, "prepared_clock")
+	b := insertAB(t, ctx, repo, domain.AccessBinding{
+		SubjectType: domain.SubjectTypeUser, SubjectID: domain.SubjectID(owner), RoleID: role.ID,
+		ResourceType: "account", ResourceID: string(account.ID), GrantedByUserID: owner,
+	})
+	for _, mode := range []string{"single", "batch"} {
+		t.Run(mode, func(t *testing.T) {
+			m := target_members.Member{BindingID: string(b.ID), RoleID: string(role.ID), RuleFP: mode,
+				ObjectType: "compute.instance", ObjectID: "existing", VerificationStatus: domain.VerificationActive}
+			apply := func(tx pgx.Tx) error {
+				if mode == "single" {
+					return target_members.UpsertTx(ctx, tx, m)
+				}
+				first := m
+				first.ObjectID = "sibling"
+				return target_members.UpsertManyTx(ctx, tx, []target_members.Member{first, m, first})
+			}
+			early, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = early.Rollback(ctx) }()
+			var start, inserted time.Time
+			require.NoError(t, early.QueryRow(ctx, "SELECT now()").Scan(&start))
+			require.NoError(t, pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&inserted))
+			require.True(t, inserted.After(start))
+			seedTargetMember(t, ctx, pool, m.BindingID, m.RoleID, mode, m.ObjectType, m.ObjectID, "PENDING_VERIFICATION", inserted)
+			require.ErrorIs(t, apply(early), target_members.ErrMemberClockConflict)
+			require.NoError(t, early.Rollback(ctx))
+			var untouched bool
+			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(verification_status='PENDING_VERIFICATION'
+				AND created_at=$3 AND updated_at=$3) FROM kaname.access_binding_target_members
+				WHERE binding_id=$1 AND rule_fp=$2`, b.ID, mode, inserted).Scan(&untouched))
+			require.True(t, untouched)
+			retry, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = retry.Rollback(ctx) }()
+			require.NoError(t, apply(retry))
+			var exact bool
+			want := 1
+			if mode == "batch" {
+				want++
+			}
+			require.NoError(t, retry.QueryRow(ctx, `SELECT count(*)=$3 AND bool_and(verification_status='ACTIVE'
+				AND updated_at=now() AND created_at=CASE WHEN object_id='existing' THEN $4 ELSE now() END)
+				FROM kaname.access_binding_target_members WHERE binding_id=$1 AND rule_fp=$2`, b.ID, mode, want, inserted).Scan(&exact))
+			require.True(t, exact)
+			require.NoError(t, retry.Commit(ctx))
+		})
+	}
+}
+
 // seedTargetMember inserts one reconciler-ledger row with a controlled updated_at
 // so the MAX/status semantics are observable without running the reconciler.
 func seedTargetMember(t *testing.T, ctx context.Context, pool *pgxpool.Pool,

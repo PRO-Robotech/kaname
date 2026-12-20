@@ -129,6 +129,7 @@ route_signs:
   new_domain: false
   security_surface: true
 effective_approval:
+  issued: true
   issued_by_this_record: true
   why: >-
     Фактический вердикт AI-роли acceptance-reviewer о точном отпечатке опубликован курьером в событии, указанном ниже. Личное одобрение человеком, приёмка кода, выполнение DoD и готовность доставки не заявляются.

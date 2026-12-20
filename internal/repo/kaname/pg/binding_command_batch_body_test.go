@@ -5,6 +5,7 @@ package pg
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/access_binding/reconcile"
@@ -25,6 +26,9 @@ type bindingBodyCapture struct {
 func (c *bindingBodyCapture) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	c.calls++
 	c.statement, c.args = sql, args
+	if ids, ok := args[0].([]string); ok {
+		return pgconn.NewCommandTag(fmt.Sprintf("INSERT 0 %d", len(ids))), nil
+	}
 	return pgconn.CommandTag{}, nil
 }
 
@@ -53,8 +57,7 @@ func TestBindingCommandBatchBodyMatchesOriginalStores(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, 1, capture.calls)
-			sql, args, _, supported, err := bindingCommandBatchBody(command)
-			require.NoError(t, err)
+			sql, args, _, supported := bindingCommandBatchBody(command)
 			require.True(t, supported)
 			require.Equal(t, capture.statement, sql, "исходный SQL, включая conflict clause")
 			require.Equal(t, capture.args, args, "исходный порядок, полные ключи и first wins")
@@ -79,8 +82,7 @@ func TestBindingCommandBatchDeleteMatchesOriginalStores(t *testing.T) {
 			capture := &bindingBodyCapture{}
 			require.NoError(t, command.Apply(context.Background(), &reconcileStore{tx: capture}))
 			require.Equal(t, 1, capture.calls)
-			sql, args, _, supported, err := bindingCommandBatchBody(command)
-			require.NoError(t, err)
+			sql, args, _, supported := bindingCommandBatchBody(command)
 			require.True(t, supported)
 			require.Equal(t, capture.statement, sql)
 			require.Equal(t, capture.args, args)
@@ -100,18 +102,15 @@ func TestBindingCommandBatchBodyKeepsWholeCommandBoundary(t *testing.T) {
 					command.Refs[i].Tuple = domain.MembershipTuple{User: "user:one", Relation: "viewer", Object: "iam_group:one"}
 				}
 			}
-			_, _, _, supported, err := bindingCommandBatchBody(command)
-			require.NoError(t, err)
+			_, _, _, supported := bindingCommandBatchBody(command)
 			require.Equal(t, size > 0 && size <= 4096, supported, "%s/%d", kind, size)
 		}
 	}
 	for _, kind := range []string{"write", "delete", "forget", "audit", "unknown"} {
-		_, _, _, supported, err := bindingCommandBatchBody(reconcile.BindingCommand{Kind: kind})
-		require.NoError(t, err)
+		_, _, _, supported := bindingCommandBatchBody(reconcile.BindingCommand{Kind: kind})
 		require.False(t, supported, kind)
 	}
-	_, _, _, supported, err := bindingCommandBatchBody(reconcile.BindingCommand{Kind: "record", Refs: []reconcile.EmittedTupleRef{{}}})
-	require.NoError(t, err)
+	_, _, _, supported := bindingCommandBatchBody(reconcile.BindingCommand{Kind: "record", Refs: []reconcile.EmittedTupleRef{{}}})
 	require.False(t, supported, "malformed record сохраняет прежний Begin перед ошибкой body")
 	row := reconcile.LedgerRow{
 		Member: reconcile.MemberCoord{ObjectType: "iam.group", ObjectID: "group"},
@@ -122,11 +121,9 @@ func TestBindingCommandBatchBodyKeepsWholeCommandBoundary(t *testing.T) {
 		for i := range command.Rows {
 			command.Rows[i] = row
 		}
-		_, _, _, supported, err := bindingCommandBatchBody(command)
-		require.NoError(t, err)
+		_, _, _, supported := bindingCommandBatchBody(command)
 		require.Equal(t, size > 0 && size <= 4096, supported, "forget/%d", size)
 	}
-	_, _, _, supported, err = bindingCommandBatchBody(reconcile.BindingCommand{Kind: "forget", Rows: []reconcile.LedgerRow{{}}})
-	require.NoError(t, err)
+	_, _, _, supported = bindingCommandBatchBody(reconcile.BindingCommand{Kind: "forget", Rows: []reconcile.LedgerRow{{}}})
 	require.False(t, supported, "некорректный forget идёт через обычную последовательность Begin и проверки тела")
 }
