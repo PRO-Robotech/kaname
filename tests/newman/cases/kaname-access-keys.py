@@ -385,7 +385,6 @@ _ALG_REFUSED = ("ALGORITHM_NOT_ALLOWED",
 _NOT_DISCOVERABLE = ("CREDENTIAL_NOT_DISCOVERABLE",
                      "credential is not discoverable: begin registration again with a discoverable "
                      "credential")
-_CEILING_NEXT_STEP = "revoke an access key you no longer need"
 # Алгоритм вне словаря проверяющего и вне профиля: PS256 (COSE -37).
 _ALG_OUTSIDE = -37
 
@@ -1208,6 +1207,7 @@ def _await_op(p, name, slot, *, ok=True, error_into=None, error_code=None, tests
         f"pm.environment.unset({js_str(counter)});",
         f"pm.environment.unset({js_str(started)});",
         *_status_is(200, label),
+        f"pm.test({js_str(label + ': ответ на переданную операцию')}, () => pm.expect(__j.id).to.eql({_env(op)}));",
         f"pm.test({js_str(label + ': операция завершена')}, () => pm.expect(__j.done).to.eql(true));",
     ]
     if ok:
@@ -1219,6 +1219,11 @@ def _await_op(p, name, slot, *, ok=True, error_into=None, error_code=None, tests
         body += [
             f"pm.test({js_str(label + ': операция завершилась отказом')}, () => "
             "pm.expect(!!__j.error && typeof __j.error.code === 'number' && __j.error.code !== 0).to.eql(true));",
+            f"pm.test({js_str(label + ': доступен только код отказа')}, () => {{",
+            "  pm.expect(!!(__j.metadata || __j.response || __j.description || __j.createdBy || __j.principalId || __j.principalType || __j.principalDisplayName)).to.eql(false);",
+            "  pm.expect(__j.error.message || '').to.eql('');",
+            "  pm.expect(__j.error.details || []).to.eql([]);",
+            "});",
         ]
         if error_code is not None:
             body.append(f"pm.test({js_str(label + f': код отказа операции {error_code}')}, () => "
@@ -1241,16 +1246,54 @@ def _await_op(p, name, slot, *, ok=True, error_into=None, error_code=None, tests
     )
 
 
-def _key_registered(slot, label, key=_MAT_MAIN):
-    """Ответ операции заведения: ключ назван `ak-…`; id записан для перечня и снятия."""
+def _key_snapshot(p, tag, slot):
+    """Снимок той же личности до подачи результата. У слота заполнения бывает несколько запросов."""
+    before, op = "ak" + slot + "Before", "ak" + slot + "Op"
+    return _own(p, tag + "-keys-before", "GET", _keys_path(p), pre=[
+        *(f"pm.environment.unset({js_str(var)});" for var in (before, op, op + "Committed", "ak" + slot + "KeyId")),
+    ], tests=[
+        "const __j = pm.response.json();",
+        *_complete_key_list(p),
+        f"if (_akValid) {{ {_set(before, 'JSON.stringify({user: _akUser, keys: _akIds})')} }}",
+    ])
+
+
+def _complete_key_list(p):
     return [
-        "const _akK = (__j.response && __j.response.accessKey) || {};",
-        f"pm.test({js_str(label + ': ключ назван платформенным id формы ak-<17>')}, () => "
-        "pm.expect(/^ak-[0-9a-hjkmnp-tv-z]{17}$/.test(String(_akK.id || ''))).to.eql(true));",
-        f"if (_akK.id) {{ {_set('ak' + slot + 'KeyId', '_akK.id')} }}",
-        _set("ak" + slot + "Count", "'0'"),
-        _set("ak" + slot + "LastUsed", "''"),
-        _set("ak" + slot + "Mat", f"'{int(key)}'"),
+        f"const _akUser = {_env(p + 'UserId')};",
+        "const _akRows = __j.accessKeys === undefined ? [] : __j.accessKeys;",
+        "const _akIds = Array.isArray(_akRows) ? _akRows.map(k => k?.id) : [];",
+        "const _akValid = pm.response.code === 200 && !!_akUser && !__j.nextPageToken && Array.isArray(_akRows) &&",
+        "  _akRows.every(k => k?.userId === _akUser && /^ak-[0-9a-hjkmnp-tv-z]{17}$/.test(k.id)) &&",
+        "  new Set(_akIds).size === _akIds.length;",
+        "pm.test('one complete list of this person’s access keys', () => pm.expect(_akValid).to.eql(true));",
+    ]
+
+
+def _registered_key(p, tag, slot, key=_MAT_MAIN, *, tests=()):
+    """Своя квитанция и один новый ключ. При расхождении не используем ни один ID для снятия."""
+    before, op = "ak" + slot + "Before", "ak" + slot + "Op"
+    label = tag.upper() + "-OP"
+    return [
+        confirmed_receipt(_await_op(p, tag + "-op", slot), op, op + "Committed"),
+        _own(p, tag + "-keys-after", "GET", _keys_path(p), tests=[
+            "const __j = pm.response.json();",
+            *_complete_key_list(p),
+            f"const _akBefore = JSON.parse({_env(before)} || 'null');",
+            f"const _akConfirmed = !!{_env(op)} && {_env(op)} === {_env(op + 'Committed')};",
+            "const _akSame = _akValid && _akConfirmed && _akBefore?.user === _akUser &&",
+            "  _akBefore.keys.every(id => _akIds.includes(id));",
+            "const _akNew = _akSame ? _akRows.filter(k => !_akBefore.keys.includes(k.id)) : [];",
+            "const _akK = _akNew.length === 1 ? _akNew[0] : {};",
+            f"pm.test({js_str(label + ': ровно один новый ключ с id формы ak-<17>')}, () => pm.expect(!!_akK.id).to.eql(true));",
+            f"pm.environment.unset({js_str(before)});",
+            f"pm.environment.unset({js_str(op + 'Committed')});",
+            f"if (_akK.id) {{ {_set('ak' + slot + 'KeyId', '_akK.id')} }}",
+            _set("ak" + slot + "Count", "'0'"),
+            _set("ak" + slot + "LastUsed", "''"),
+            _set("ak" + slot + "Mat", f"'{int(key)}'"),
+            *tests,
+        ]),
     ]
 
 
@@ -1260,10 +1303,11 @@ def _register_ok(p, tag, slot, *, key=_MAT_MAIN, flags=_UP | _UV | _AT, discover
     up = tag.upper()
     return [
         _begin_registration(p, f"{tag}-begin", slot),
+        _key_snapshot(p, tag, slot),
         _finish_registration(p, f"{tag}-finish", slot=slot, ch="akRegCh" + slot, key=key, flags=flags,
                              discoverable=discoverable, key_name=key_name, description=description,
                              keep_as=keep_as, tests=_registration_accepted(slot, f"{up}-FINISH")),
-        _await_op(p, f"{tag}-op", slot, tests=[*_key_registered(slot, f"{up}-OP", key), *tests]),
+        *_registered_key(p, tag, slot, key, tests=tests),
     ]
 
 
@@ -1541,10 +1585,11 @@ CASES.append(Case(
         _list(_A, "akx-list-unchanged", count=1, extra=_key_listed("K1", "AKX-LIST-UNCHANGED")),
         # Положительный контроль: то же испытание; имя законной формы, описание на
         # границе, свойства удостоверения НЕ сообщены, присутствие без проверки.
+        _key_snapshot(_A, "akx-control", "K2"),
         _finish_registration(_A, "akx-control", slot="K2", ch="akRegChX", key=_MAT_SECOND, flags=_UP | _AT,
                              discoverable=None, key_name="moy-noutbuk", description=_EDGE_DESC,
                              tests=_registration_accepted("K2", "AKX-CONTROL")),
-        _await_op(_A, "akx-control-op", "K2", tests=_key_registered("K2", "AKX-CONTROL-OP", _MAT_SECOND)),
+        *_registered_key(_A, "akx-control", "K2", _MAT_SECOND),
         _list(_A, "akx-list", count=2, extra=[
             *_key_listed("K1", "AKX-LIST"),
             *_key_listed("K2", "AKX-LIST", row_tests=[
@@ -1687,14 +1732,15 @@ def _fill_next():
 _CEILING_SAYS = "— потолок стенда"
 CASES.append(Case(
     id="IAM-ACCESSKEY-BVA-CEILING",
-    title="Ф7-37, Ф7-14: ключей ровно потолок стенда — принят, ещё один — отказ со следующим шагом; снятие возвращает слот",
+    title="Ф7-37, Ф7-14: ключей ровно потолок стенда — принят, ещё один — отказ без раскрытия подробностей; снятие возвращает слот",
     classes=["BVA", "NEG"],
     priority="P1",
     steps=[
         _begin_registration(_A, "ak37-fill-begin", "F", pre=_fill_reset()),
+        _key_snapshot(_A, "ak37-fill", "F"),
         _finish_registration(_A, "ak37-fill-finish", slot="F", ch="akRegChF",
                              tests=_registration_accepted("F", "AK37-FILL-FINISH")),
-        _await_op(_A, "ak37-fill-op", "F", tests=[*_key_registered("F", "AK37-FILL-OP"), *_fill_next()]),
+        *_registered_key(_A, "ak37-fill", "F", tests=_fill_next()),
         _list(_A, "ak37-list-full", count=_CEILING_JS, count_says=_CEILING_SAYS),
         _begin_assertion(_A, "ak14-begin", "14"),
         _finish_assertion(_A, "ak14-first-key-unchanged", slot="K1", ch="akAsCh14",
@@ -1702,10 +1748,10 @@ CASES.append(Case(
         _begin_registration(_A, "ak37-over-begin", "37"),
         _finish_registration(_A, "ak37-over-finish", slot="K37", ch="akRegCh37",
                              tests=_registration_accepted("K37", "AK37-OVER-FINISH")),
+        # Внутреннюю подсказку и численный предел проверяет TestAccessKey_F7_37_F7_38_CeilingIsJudgedByTheStore.
         _await_op(_A, "ak37-over-op", "K37", ok=False, error_code=8, tests=[
-            "pm.test('AK37-OVER-OP: отказ называет следующий шаг и действующую величину', () => {",
-            "  const __m = String((__j.error && __j.error.message) || '');",
-            f"  pm.expect([__m.indexOf({js_str(_CEILING_NEXT_STEP)}) >= 0, __m.indexOf(String({_CEILING_JS})) >= 0]).to.eql([true, true]); }});",
+            f"pm.test('AK37-OVER-OP: отказ после заполнения потолка стенда', () => "
+            f"pm.expect({_HELD_BEFORE_FILL} + JSON.parse({_env(_FILL_IDS)} || '[]').length).to.eql({_CEILING_JS}));",
         ]),
         _list(_A, "ak37-list-still-full", count=_CEILING_JS, count_says=_CEILING_SAYS),
         # Потолок другого человека не расходуется: у B один ключ, второй заводится.
@@ -1940,9 +1986,11 @@ CASES.append(Case(
         _list(_A, "ak47-list-a-kept", count=_CEILING_JS, count_says=_CEILING_SAYS),
         # Ф7-25: снятие K2; утверждение K2 перестаёт проходить, K1 проходит.
         _revoke(_A, "ak25-revoke", "K2", tests=_registration_accepted("K2R", "AK25-REVOKE")),
-        _await_op(_A, "ak25-revoke-op", "K2R", tests=[
-            f"pm.test('AK25-REVOKE-OP: ответ называет снятый ключ', () => "
-            f"pm.expect(__j.response && __j.response.accessKeyId).to.eql({_env('akK2KeyId')}));",
+        _await_op(_A, "ak25-revoke-op", "K2R", tests=assert_empty_operation_receipt("akK2ROp")),
+        _list(_A, "ak25-keys-after", count=f"{_CEILING_JS} - 1", count_says="на один меньше потолка", extra=[
+            f"pm.test('AK25: в полном перечне нет снятого ключа', () => "
+            f"pm.expect(!!{_env('akK2KeyId')} && !__j.nextPageToken && !_akL.some(k => k.id === {_env('akK2KeyId')})).to.eql(true));",
+            *_key_listed("K1", "AK25"),
         ]),
         _begin_assertion(_A, "ak25-begin", "25"),
         _finish_assertion(_A, "ak25-revoked-key", slot="K2", ch="akAsCh25",
@@ -2311,9 +2359,10 @@ def _register_key(p, tag, slot, *, key=_MAT_MAIN, handle_var=None):
         begin_tests.append(f"if (__j.user && __j.user.id) {{ {_set(handle_var, '__j.user.id')} }}")
     return [
         _begin_registration(p, f"{tag}-begin", slot, tests=begin_tests),
+        _key_snapshot(p, tag, slot),
         _finish_registration(p, f"{tag}-finish", slot=slot, ch="akRegCh" + slot, key=key,
                              tests=_registration_accepted(slot, f"{up}-FINISH")),
-        _await_op(p, f"{tag}-op", slot, tests=_key_registered(slot, f"{up}-OP", key)),
+        *_registered_key(p, tag, slot, key),
     ]
 
 
@@ -3042,9 +3091,10 @@ CASES.append(Case(
             f"pm.expect([!!{_env(_F + 'Handle')}, String((__j.user && __j.user.id) || '').split('+').join('-')"
             f".split('/').join('_').split('=').join('') === {_env(_F + 'Handle')}]).to.eql([true, true]));",
         ]),
+        _key_snapshot(_F, "f13-23", "F2"),
         _finish_registration(_F, "f13-23-finish", slot="F2", ch="akRegChF2", key=_MAT_SECOND,
                              tests=_registration_accepted("F2", "F13-23-FINISH")),
-        _await_op(_F, "f13-23-op", "F2", tests=_key_registered("F2", "F13-23-OP", _MAT_SECOND)),
+        *_registered_key(_F, "f13-23", "F2", _MAT_SECOND),
         _list(_F, "f13-23-two-keys", count=2, extra=[*_key_listed("F1", "F13-23-TWO-KEYS"),
                                                      *_key_listed("F2", "F13-23-TWO-KEYS")]),
         *_f13_sign_in("f13-23-new-key", "F2", "f13NewKey"),
@@ -3528,9 +3578,10 @@ CASES.append(Case(
         _finish_registration(_HB, "kn747-03-finish-from-one", slot="H1", ch="akRegChH03",
                              tests=_level_hint("KN747-03-FINISH-FROM-ONE", presented="1")),
         _list(_H, "kn747-03-list-empty", count=0),
+        _key_snapshot(_H, "kn747-03", "H1"),
         _finish_registration(_H, "kn747-03-finish-from-two", slot="H1", ch="akRegChH03",
                              tests=_registration_accepted("H1", "KN747-03-FINISH-FROM-TWO")),
-        _await_op(_H, "kn747-03-op", "H1", tests=_key_registered("H1", "KN747-03-OP")),
+        *_registered_key(_H, "kn747-03", "H1"),
         _list(_H, "kn747-03-list", count=1, extra=_key_listed("H1", "KN747-03-LIST")),
         # Уборка: ключ H снят (сессия «2»), перечень пуст.
         _revoke(_H, "kn747-03-cleanup", "H1", tests=_registration_accepted("H1C", "KN747-03-CLEANUP")),
@@ -4288,14 +4339,12 @@ def _keys_of(p, name, target, *, count, extra=()):
 
 
 def _reset(p, name, verb, target, slot):
-    """`p` сбрасывает `verb` у `target`: 200, операция; затем — исход без ошибки, ответ — `User` цели."""
+    """`p` сбрасывает `verb` у `target`: 200, операция и чтение той же цели."""
     return [
         _acting(p, name, "POST", _user_path(target, ":" + verb), target=target, body={},
                 tests=_registration_accepted(slot, name.upper())),
-        _await_op(p, f"{name}-op", slot, tests=[
-            f"pm.test({js_str(name.upper() + '-OP: ответ — User цели')}, () => "
-            f"pm.expect(__j.response && __j.response.id).to.eql({_env(target + 'UserId')}));",
-        ]),
+        *confirmed_user_change(_await_op(p, f"{name}-op", slot), op_var="ak" + slot + "Op",
+                               user_var=target + "UserId", verb=verb, why=_OWN_WHY),
     ]
 
 
@@ -4344,18 +4393,15 @@ def _absent_and_formless(p, tag, verb):
 def _invite(inviter, invitee, tag, account_var):
     """`inviter` приглашает `invitee` (адрес назначен `_person_init`) в свой аккаунт."""
     up = tag.upper()
-    return [
+    return confirmed_invitation(
         _own(inviter, f"{tag}-invite", "POST", _INVITE,
              body={"accountId": "{{" + account_var + "}}", "email": "{{" + invitee + "Email}}"},
              pre=[*_person_init(invitee, tag), *_need(account_var, f"{up}-INVITE: аккаунт не назван",
                                                       "снимок выше не назвал аккаунт пригласившего")],
              tests=_registration_accepted(invitee + "I", f"{up}-INVITE")),
-        _await_op(inviter, f"{tag}-invite-op", invitee + "I", tests=[
-            f"pm.test({js_str(up + '-INVITE-OP: строка приглашения ожидает')}, () => "
-            "pm.expect(__j.response && __j.response.inviteStatus).to.eql('PENDING'));",
-            f"if (__j.response && __j.response.id) {{ {_set(invitee + 'InvitedId', '__j.response.id')} }}",
-        ]),
-    ]
+        _await_op(inviter, f"{tag}-invite-op", invitee + "I"),
+        op_var="ak" + invitee + "IOp", result_var=invitee + "InvitedId", own_front=_OWN_WHY,
+    )
 
 
 def _owned_account(p, name, into):

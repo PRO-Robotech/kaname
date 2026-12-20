@@ -1564,7 +1564,7 @@ def _default_project(name: str, auth: str, account_var: str, project_var: str) -
 def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str = "opId",
                        default_project_var: Optional[str] = None, unnamed_owner: Optional[str] = None,
                        listed_checks: Optional[List[str]] = None,
-                       derived_subject_type: Optional[str] = None) -> List[Step]:
+                       derived_subject_type: Optional[str] = None, personal_login: bool = False) -> List[Step]:
     """Resolve a generated ID without exposing the target in Operation.Get.
 
     Look up a single candidate under the creator's own list rights. Prove the
@@ -1580,7 +1580,7 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
         raise ValueError(f"{request.name}: confirmation requires the creator's own operation")
     if default_project_var and (collection != "accounts" or default_project_var in (result_var, op_var)):
         raise ValueError("the default project belongs to a separately confirmed account")
-    personal = request.auth.startswith("jwtHuman")
+    personal = personal_login or request.auth.startswith("jwtHuman")
     fields = request.body
     if collection == "roles" and fields.get("definitionTier"):
         tier = fields["definitionTier"]
@@ -1794,8 +1794,59 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
     return [request, poll, *_subject_reads(name, auth, account_var, subject, kind, op_var, result_var)]
 
 
+def own_front_checks(steps: List[Step], why: str) -> List[Step]:
+    """Additional resource reads follow the same direct HTTPS route as the receipt."""
+    if any(s.method != "GET" or not s.path.startswith("/iam/v1/") for s in steps):
+        raise ValueError("only own-front resource checks are expected")
+    return [replace(s, insecure_tls=True, pre_script=[
+        *require_env_url(OWN_FRONT_VAR, s.path, why), *s.pre_script,
+    ]) for s in steps]
+
+
+def confirmed_user_change(poll: Step, *, op_var: str, user_var: str, verb: str,
+                          why: str, state: Optional[str] = None) -> List[Step]:
+    """The same administrator reads the affected person separately from the result."""
+    if poll.path != "/operations/{{" + op_var + "}}" or not poll.auth or not poll.insecure_tls:
+        raise ValueError("expected an authenticated poll on the own front")
+    metadata = {"block": "BlockUserMetadata", "unblock": "UnblockUserMetadata",
+                "resetSecondFactor": "ResetSecondFactorMetadata", "resetAccessKeys": "ResetAccessKeysMetadata"}[verb]
+    ns = "type.googleapis.com/kaname.cloud.iam.v1."
+    user, op, ready = map(js_str, (user_var, op_var, op_var + "Committed"))
+    receipt = replace(poll, pre_script=[
+        f"pm.environment.unset({ready});", *poll.pre_script,
+    ], test_script=[*poll.test_script,
+        "{",
+        "  const reply = pm.response.json();",
+        f"  const operation = pm.environment.get({op}), user = pm.environment.get({user});",
+        "  const result = reply.response, meta = reply.metadata;",
+        "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+        f"  const current = meta?.['@type'] === {js_str(ns + metadata)} && meta.userId === user &&",
+        "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
+        f"    result?.['@type'] === {js_str(ns + 'User')} && result.id === user" +
+        (f" && result.inviteStatus === {js_str(state)};" if state else ";"),
+        "  const ok = !!user && /^iop[a-z0-9]+$/.test(operation) && pm.response.code === 200 && reply.id === operation &&",
+        "    reply.done === true && !reply.error && !reply.description && !reply.createdBy && !reply.principalType &&",
+        "    !reply.principalId && !reply.principalDisplayName && (empty || current);",
+        "  pm.test('the original command succeeded for the requested person', () => pm.expect(ok).to.eql(true));",
+        f"  if (ok) pm.environment.set({ready}, operation);",
+        "}",
+    ])
+    check = Step(name=poll.name + "-read-user", method="GET", auth=poll.auth,
+                 path="/iam/v1/users/{{" + user_var + "}}", test_script=[
+                     "const person = pm.response.json();",
+                     f"const op = pm.environment.get({op}), expected = pm.environment.get({user});",
+                     f"const ok = !!op && op === pm.environment.get({ready}) && !!expected &&",
+                     "  pm.response.code === 200 && person.id === expected" +
+                     (f" && person.inviteStatus === {js_str(state)};" if state else ";"),
+                     "pm.test('the administrator can verify the current user state', () => pm.expect(ok).to.eql(true));",
+                     f"pm.environment.unset({ready});",
+                 ])
+    return [receipt, *own_front_checks([check], why)]
+
+
 def confirmed_invitation(request: Step, *polls: Step, result_var: str, op_var: str = "opId",
-                         same_as: Optional[str] = None, active: bool = False) -> List[Step]:
+                         same_as: Optional[str] = None, active: bool = False,
+                         own_front: Optional[str] = None) -> List[Step]:
     """Resolve the identity from its email and the account's own membership.
 
     A single user may belong to more than one account. The user's historical
@@ -1828,6 +1879,10 @@ def confirmed_invitation(request: Step, *polls: Step, result_var: str, op_var: s
     poll = confirmed_receipt(poll, op_var, ready)
     checks = _subject_reads(request.name, auth, account[1], request.body["email"], "Membership", op_var,
                             result_var, same_as=same_as, active=active, verify_status=True)
+    if own_front:
+        if not request.insecure_tls or not poll.insecure_tls:
+            raise ValueError("an own-front invitation must use the same direct route")
+        checks = own_front_checks(checks, own_front)
     return [request, *polls[:-1], poll, *checks]
 
 
@@ -2738,6 +2793,8 @@ _INJECTED = {
     "confirmed_receipt": confirmed_receipt,
     "confirmed_revoke": confirmed_revoke,
     "confirmed_invitation": confirmed_invitation,
+    "confirmed_user_change": confirmed_user_change,
+    "own_front_checks": own_front_checks,
     "assert_private_op_error": assert_private_op_error,
     "js_regex_src": js_regex_src,
     "js_name": js_name,

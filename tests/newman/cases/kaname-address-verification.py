@@ -1218,65 +1218,62 @@ CASES.append(Case(
             f"if (__own.length === 1) {{ pm.environment.set({js_str(_v(_PS, 'AccountId'))}, __own[0].accountId); }}",
         ]),
         # Приглашение в его аккаунт без выдачи роли.
-        Step(
-            name="f427-invite", method="POST", path=_INVITE,
-            body={"accountId": f"{{{{{_v(_PS, 'AccountId')}}}}}", "email": f"{{{{{_v(_PI, 'Email')}}}}}"},
-            auth=_v(_PS, "Token"), insecure_tls=True,
-            pre_script=[
-                *require_env_url("ownRestBaseUrl", _INVITE, _OWN_WHY),
-                f"if (!pm.environment.get({js_str(_v(_PS, 'AccountId'))}) || !pm.environment.get({js_str(_v(_PS, 'Token'))})) {{",
-                *report_then_skip("F427-INVITE: аккаунт либо токен пригласившего не захвачен",
-                                  "шаги выше не назвали аккаунт пригласившего либо не выдали его "
-                                  "токен — приглашать некуда; причина — в них, не здесь", indent="  "),
-                "}",
-                f"pm.environment.unset({js_str(_v(_PI, 'InviteOp'))});",
-            ],
-            test_script=[
-                *_status_is(200, "F427-INVITE"),
-                "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
-                "pm.test('F427-INVITE: ответ — операция с id', () => "
-                "pm.expect(typeof __j.id === 'string' && __j.id.length > 0).to.eql(true));",
-                f"if (typeof __j.id === 'string' && __j.id) {{ pm.environment.set({js_str(_v(_PI, 'InviteOp'))}, __j.id); }}",
-            ],
-        ),
-        Step(
-            name="f427-invite-op", method="GET", path="/operations/{{" + _v(_PI, "InviteOp") + "}}",
-            auth=_v(_PS, "Token"), insecure_tls=True,
-            pre_script=[
-                *require_env_url("ownRestBaseUrl", "/operations/{{" + _v(_PI, "InviteOp") + "}}", _OWN_WHY),
-                f"if (!pm.environment.get({js_str(_v(_PI, 'InviteOp'))})) {{",
-                *report_then_skip("F427-INVITE-OP: операция не возвращена шагом выше",
-                                  "приглашение выше отвергнуто синхронно либо не вернуло id "
-                                  "операции — опрашивать нечего; причина — в нём, не здесь",
-                                  indent="  "),
-                "}",
-                "if (pm.environment.get('_f427opStarted') !== pm.info.requestName) {",
-                "  pm.environment.set('_f427opCount', '0');",
-                "  pm.environment.set('_f427opStarted', pm.info.requestName);",
-                "}",
-            ],
-            test_script=[
-                "const __n = parseInt(pm.environment.get('_f427opCount') || '0', 10);",
-                "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
-                f"if (pm.response.code === 200 && !__j.done && __n < {_OP_POLL_CAP}) {{",
-                "  pm.environment.set('_f427opCount', String(__n + 1));",
-                f"  const _opd = Date.now(); while (Date.now() - _opd < {_OP_POLL_MS}) {{ /* inter-poll delay: operation not done yet */ }}",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_f427opCount');",
-                "pm.environment.unset('_f427opStarted');",
-                *_status_is(200, "F427-INVITE-OP"),
-                "pm.test('F427-INVITE-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
-                "pm.test('F427-INVITE-OP: операция без ошибки и с ответом', () => "
-                "pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                "pm.test('F427-INVITE-OP: строка приглашения — на адрес приглашённого и ожидает', () => "
-                f"pm.expect([__j.response && __j.response.email, __j.response && __j.response.inviteStatus])"
-                f".to.eql([pm.environment.get({js_str(_v(_PI, 'Email'))}), 'PENDING']));",
-                "if (!__j.error && __j.response && __j.response.id) {",
-                f"  pm.environment.set({js_str(_v(_PI, 'InvitedUserId'))}, __j.response.id);",
-                "}",
-            ],
+        *confirmed_invitation(
+            Step(
+                name="f427-invite", method="POST", path=_INVITE,
+                body={"accountId": f"{{{{{_v(_PS, 'AccountId')}}}}}", "email": f"{{{{{_v(_PI, 'Email')}}}}}"},
+                auth=_v(_PS, "Token"), insecure_tls=True,
+                pre_script=[
+                    *require_env_url("ownRestBaseUrl", _INVITE, _OWN_WHY),
+                    f"if (!pm.environment.get({js_str(_v(_PS, 'AccountId'))}) || !pm.environment.get({js_str(_v(_PS, 'Token'))})) {{",
+                    *report_then_skip("F427-INVITE: аккаунт либо токен пригласившего не захвачен",
+                                      "шаги выше не назвали аккаунт пригласившего либо не выдали его "
+                                      "токен — приглашать некуда; причина — в них, не здесь", indent="  "),
+                    "}",
+                    f"pm.environment.unset({js_str(_v(_PI, 'InviteOp'))});",
+                ],
+                test_script=[
+                    *_status_is(200, "F427-INVITE"),
+                    "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
+                    "pm.test('F427-INVITE: ответ — операция с id', () => "
+                    "pm.expect(typeof __j.id === 'string' && __j.id.length > 0).to.eql(true));",
+                    f"if (typeof __j.id === 'string' && __j.id) {{ pm.environment.set({js_str(_v(_PI, 'InviteOp'))}, __j.id); }}",
+                ],
+            ),
+            Step(
+                name="f427-invite-op", method="GET", path="/operations/{{" + _v(_PI, "InviteOp") + "}}",
+                auth=_v(_PS, "Token"), insecure_tls=True,
+                pre_script=[
+                    *require_env_url("ownRestBaseUrl", "/operations/{{" + _v(_PI, "InviteOp") + "}}", _OWN_WHY),
+                    f"if (!pm.environment.get({js_str(_v(_PI, 'InviteOp'))})) {{",
+                    *report_then_skip("F427-INVITE-OP: операция не возвращена шагом выше",
+                                      "приглашение выше отвергнуто синхронно либо не вернуло id "
+                                      "операции — опрашивать нечего; причина — в нём, не здесь",
+                                      indent="  "),
+                    "}",
+                    "if (pm.environment.get('_f427opStarted') !== pm.info.requestName) {",
+                    "  pm.environment.set('_f427opCount', '0');",
+                    "  pm.environment.set('_f427opStarted', pm.info.requestName);",
+                    "}",
+                ],
+                test_script=[
+                    "const __n = parseInt(pm.environment.get('_f427opCount') || '0', 10);",
+                    "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
+                    f"if (pm.response.code === 200 && !__j.done && __n < {_OP_POLL_CAP}) {{",
+                    "  pm.environment.set('_f427opCount', String(__n + 1));",
+                    f"  const _opd = Date.now(); while (Date.now() - _opd < {_OP_POLL_MS}) {{ /* inter-poll delay: operation not done yet */ }}",
+                    "  pm.execution.setNextRequest(pm.info.requestName);",
+                    "  return;",
+                    "}",
+                    "pm.environment.unset('_f427opCount');",
+                    "pm.environment.unset('_f427opStarted');",
+                    *_status_is(200, "F427-INVITE-OP"),
+                    "pm.test('F427-INVITE-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
+                    "pm.test('F427-INVITE-OP: операция без ошибки и с ответом', () => "
+                    "pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
+                ],
+            ),
+            op_var=_v(_PI, "InviteOp"), result_var=_v(_PI, "InvitedUserId"), own_front=_OWN_WHY,
         ),
         # Приглашённый регистрируется той же полосой, что человек с улицы, и
         # подтверждает адрес выданной регистрацией сессией.
@@ -1627,14 +1624,17 @@ _PX, _PXR, _PY, _PYR, _PO, _POR = "avX", "avXr", "avY", "avYr", "avO", "avOr"
 def _extra_account(p, tag, n):
     """`AccountService.Create` — n-е заведение сверх личного аккаунта, до done без ошибки."""
     op = _v(p, f"AccOp{n}")
-    return [
+    steps = confirmed_creation(
         _mutation(p, f"{tag}-create-account-{n}", "POST", _ACCOUNTS,
                   {"name": f"{{{{{_v(p, f'AccName{n}')}}}}}"}, op),
-        _op_done(p, f"{tag}-create-account-{n}-op", op, [
-            f"pm.test({js_str(tag.upper() + f'-ACCOUNT-{n}: ответ — аккаунт, которым он владеет')}, () => "
-            f"pm.expect(__j.response && __j.response.ownerUserId).to.eql(pm.environment.get({js_str(_v(p, 'UserId'))})));",
-        ]),
-    ]
+        _op_done(p, f"{tag}-create-account-{n}-op", op, []),
+        op_var=op, result_var=_v(p, f"AccId{n}"), personal_login=True,
+        listed_checks=[
+            f"pm.test({js_str(tag.upper() + f'-ACCOUNT-{n}: созданный аккаунт принадлежит пользователю')}, () => "
+            f"pm.expect(r.ownerUserId).to.eql(pm.environment.get({js_str(_v(p, 'UserId'))})));",
+        ],
+    )
+    return [*steps[:2], *own_front_checks(steps[2:], _OWN_WHY)]
 
 
 def _move_address(p, tag):
@@ -1840,15 +1840,13 @@ CASES.append(Case(
             f"if (__own.length === 1) {{ pm.environment.set({js_str(_v(_P23S, 'AccountId'))}, __own[0].accountId); }}",
             f"if (__j.userId) {{ pm.environment.set({js_str(_v(_P23S, 'UserId'))}, __j.userId); }}",
         ]),
-        _mutation(_P23S, "f423-invite", "POST", _INVITE,
-                  {"accountId": f"{{{{{_v(_P23S, 'AccountId')}}}}}", "email": f"{{{{{_v(_P23I, 'Email')}}}}}"},
-                  _v(_P23I, "InviteOp"), need=(_v(_P23S, "AccountId"),)),
-        _op_done(_P23S, "f423-invite-op", _v(_P23I, "InviteOp"), [
-            "pm.test('F423-INVITE-OP: строка приглашения — на адрес приглашённого и ожидает', () => "
-            f"pm.expect([__j.response && __j.response.email, __j.response && __j.response.inviteStatus])"
-            f".to.eql([pm.environment.get({js_str(_v(_P23I, 'Email'))}), 'PENDING']));",
-            f"if (!__j.error && __j.response && __j.response.id) {{ pm.environment.set({js_str(_v(_P23I, 'InvitedUserId'))}, __j.response.id); }}",
-        ]),
+        *confirmed_invitation(
+            _mutation(_P23S, "f423-invite", "POST", _INVITE,
+                      {"accountId": f"{{{{{_v(_P23S, 'AccountId')}}}}}", "email": f"{{{{{_v(_P23I, 'Email')}}}}}"},
+                      _v(_P23I, "InviteOp"), need=(_v(_P23S, "AccountId"),)),
+            _op_done(_P23S, "f423-invite-op", _v(_P23I, "InviteOp"), []),
+            op_var=_v(_P23I, "InviteOp"), result_var=_v(_P23I, "InvitedUserId"), own_front=_OWN_WHY,
+        ),
         _csrf_step(_P23I, "f423-csrf-register", "register", with_session=None),
         _post(_P23I, "f423-register", _REGISTER,
               {"email": f"{{{{{_v(_P23I, 'Email')}}}}}", "password": f"{{{{{_v(_P23I, 'Password')}}}}}",

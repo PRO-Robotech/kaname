@@ -10218,6 +10218,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rcvGBlockOpCommitted');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -10279,7 +10280,147 @@
                   "pm.test('BLOCKED-BLOCK-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('BLOCKED-BLOCK-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('BLOCKED-BLOCK-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('BLOCKED-BLOCK-OP: личность — та, что названа, в состоянии BLOCKED', () => pm.expect([__j.response && __j.response.id, __j.response && __j.response.inviteStatus]).to.eql([pm.environment.get('rcvGUserId'), 'BLOCKED']));"
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const operation = pm.environment.get('rcvGBlockOp'), user = pm.environment.get('rcvGUserId');",
+                  "  const result = reply.response, meta = reply.metadata;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.BlockUserMetadata' && meta.userId === user &&",
+                  "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
+                  "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user && result.inviteStatus === 'BLOCKED';",
+                  "  const ok = !!user && /^iop[a-z0-9]+$/.test(operation) && pm.response.code === 200 && reply.id === operation &&",
+                  "    reply.done === true && !reply.error && !reply.description && !reply.createdBy && !reply.principalType &&",
+                  "    !reply.principalId && !reply.principalDisplayName && (empty || current);",
+                  "  pm.test('the original command succeeded for the requested person', () => pm.expect(ok).to.eql(true));",
+                  "  if (ok) pm.environment.set('rcvGBlockOpCommitted', operation);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-RECOVERY-NEG-BLOCKED-STAYS-BLOCKED :: blocked-block-op-read-user",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users/{{rcvGUserId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users",
+                "{{rcvGUserId}}"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'rcvSGToken'",
+                  "const __t = pm.environment.get('rcvSGToken') || pm.variables.get('rcvSGToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: rcvSGToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('rcvSGToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users/{{rcvGUserId}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: глаголы блокировки и опрос операций; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const person = pm.response.json();",
+                  "const op = pm.environment.get('rcvGBlockOp'), expected = pm.environment.get('rcvGUserId');",
+                  "const ok = !!op && op === pm.environment.get('rcvGBlockOpCommitted') && !!expected &&",
+                  "  pm.response.code === 200 && person.id === expected && person.inviteStatus === 'BLOCKED';",
+                  "pm.test('the administrator can verify the current user state', () => pm.expect(ok).to.eql(true));",
+                  "pm.environment.unset('rcvGBlockOpCommitted');"
                 ]
               }
             }
@@ -11299,6 +11440,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rcvGUnblockOpCommitted');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -11360,7 +11502,147 @@
                   "pm.test('BLOCKED-UNBLOCK-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('BLOCKED-UNBLOCK-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('BLOCKED-UNBLOCK-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('BLOCKED-UNBLOCK-OP: личность — та, что названа, в состоянии ACTIVE', () => pm.expect([__j.response && __j.response.id, __j.response && __j.response.inviteStatus]).to.eql([pm.environment.get('rcvGUserId'), 'ACTIVE']));"
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const operation = pm.environment.get('rcvGUnblockOp'), user = pm.environment.get('rcvGUserId');",
+                  "  const result = reply.response, meta = reply.metadata;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UnblockUserMetadata' && meta.userId === user &&",
+                  "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
+                  "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user && result.inviteStatus === 'ACTIVE';",
+                  "  const ok = !!user && /^iop[a-z0-9]+$/.test(operation) && pm.response.code === 200 && reply.id === operation &&",
+                  "    reply.done === true && !reply.error && !reply.description && !reply.createdBy && !reply.principalType &&",
+                  "    !reply.principalId && !reply.principalDisplayName && (empty || current);",
+                  "  pm.test('the original command succeeded for the requested person', () => pm.expect(ok).to.eql(true));",
+                  "  if (ok) pm.environment.set('rcvGUnblockOpCommitted', operation);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-RECOVERY-NEG-BLOCKED-STAYS-BLOCKED :: blocked-unblock-op-read-user",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users/{{rcvGUserId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users",
+                "{{rcvGUserId}}"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'rcvSGToken'",
+                  "const __t = pm.environment.get('rcvSGToken') || pm.variables.get('rcvSGToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: rcvSGToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('rcvSGToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users/{{rcvGUserId}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: глаголы блокировки и опрос операций; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const person = pm.response.json();",
+                  "const op = pm.environment.get('rcvGUnblockOp'), expected = pm.environment.get('rcvGUserId');",
+                  "const ok = !!op && op === pm.environment.get('rcvGUnblockOpCommitted') && !!expected &&",
+                  "  pm.response.code === 200 && person.id === expected && person.inviteStatus === 'ACTIVE';",
+                  "pm.test('the administrator can verify the current user state', () => pm.expect(ok).to.eql(true));",
+                  "pm.environment.unset('rcvGUnblockOpCommitted');"
                 ]
               }
             }
@@ -16295,6 +16577,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rcvLCBlockOpCommitted');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -16356,7 +16639,147 @@
                   "pm.test('RL-C-BLOCK-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('RL-C-BLOCK-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('RL-C-BLOCK-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('RL-C-BLOCK-OP: личность — та, что названа, в состоянии BLOCKED', () => pm.expect([__j.response && __j.response.id, __j.response && __j.response.inviteStatus]).to.eql([pm.environment.get('rcvLCUserId'), 'BLOCKED']));"
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const operation = pm.environment.get('rcvLCBlockOp'), user = pm.environment.get('rcvLCUserId');",
+                  "  const result = reply.response, meta = reply.metadata;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.BlockUserMetadata' && meta.userId === user &&",
+                  "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
+                  "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user && result.inviteStatus === 'BLOCKED';",
+                  "  const ok = !!user && /^iop[a-z0-9]+$/.test(operation) && pm.response.code === 200 && reply.id === operation &&",
+                  "    reply.done === true && !reply.error && !reply.description && !reply.createdBy && !reply.principalType &&",
+                  "    !reply.principalId && !reply.principalDisplayName && (empty || current);",
+                  "  pm.test('the original command succeeded for the requested person', () => pm.expect(ok).to.eql(true));",
+                  "  if (ok) pm.environment.set('rcvLCBlockOpCommitted', operation);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-RECOVERY-OK-COMPLETION-RESETS-AS-FULL-LOGIN :: rl-c-block-op-read-user",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users/{{rcvLCUserId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users",
+                "{{rcvLCUserId}}"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'rcvSLToken'",
+                  "const __t = pm.environment.get('rcvSLToken') || pm.variables.get('rcvSLToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: rcvSLToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('rcvSLToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users/{{rcvLCUserId}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: глаголы блокировки и опрос операций; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const person = pm.response.json();",
+                  "const op = pm.environment.get('rcvLCBlockOp'), expected = pm.environment.get('rcvLCUserId');",
+                  "const ok = !!op && op === pm.environment.get('rcvLCBlockOpCommitted') && !!expected &&",
+                  "  pm.response.code === 200 && person.id === expected && person.inviteStatus === 'BLOCKED';",
+                  "pm.test('the administrator can verify the current user state', () => pm.expect(ok).to.eql(true));",
+                  "pm.environment.unset('rcvLCBlockOpCommitted');"
                 ]
               }
             }
@@ -17389,6 +17812,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rcvLCUnblockOpCommitted');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -17450,7 +17874,147 @@
                   "pm.test('RL-C-UNBLOCK-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('RL-C-UNBLOCK-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('RL-C-UNBLOCK-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('RL-C-UNBLOCK-OP: личность — та, что названа, в состоянии ACTIVE', () => pm.expect([__j.response && __j.response.id, __j.response && __j.response.inviteStatus]).to.eql([pm.environment.get('rcvLCUserId'), 'ACTIVE']));"
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const operation = pm.environment.get('rcvLCUnblockOp'), user = pm.environment.get('rcvLCUserId');",
+                  "  const result = reply.response, meta = reply.metadata;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UnblockUserMetadata' && meta.userId === user &&",
+                  "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
+                  "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user && result.inviteStatus === 'ACTIVE';",
+                  "  const ok = !!user && /^iop[a-z0-9]+$/.test(operation) && pm.response.code === 200 && reply.id === operation &&",
+                  "    reply.done === true && !reply.error && !reply.description && !reply.createdBy && !reply.principalType &&",
+                  "    !reply.principalId && !reply.principalDisplayName && (empty || current);",
+                  "  pm.test('the original command succeeded for the requested person', () => pm.expect(ok).to.eql(true));",
+                  "  if (ok) pm.environment.set('rcvLCUnblockOpCommitted', operation);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-RECOVERY-OK-COMPLETION-RESETS-AS-FULL-LOGIN :: rl-c-unblock-op-read-user",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users/{{rcvLCUserId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users",
+                "{{rcvLCUserId}}"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'rcvSLToken'",
+                  "const __t = pm.environment.get('rcvSLToken') || pm.variables.get('rcvSLToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: rcvSLToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('rcvSLToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users/{{rcvLCUserId}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: глаголы блокировки и опрос операций; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const person = pm.response.json();",
+                  "const op = pm.environment.get('rcvLCUnblockOp'), expected = pm.environment.get('rcvLCUserId');",
+                  "const ok = !!op && op === pm.environment.get('rcvLCUnblockOpCommitted') && !!expected &&",
+                  "  pm.response.code === 200 && person.id === expected && person.inviteStatus === 'ACTIVE';",
+                  "pm.test('the administrator can verify the current user state', () => pm.expect(ok).to.eql(true));",
+                  "pm.environment.unset('rcvLCUnblockOpCommitted');"
                 ]
               }
             }
@@ -27094,6 +27658,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rcvWayBBlockOpCommitted');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -27155,7 +27720,147 @@
                   "pm.test('WAY-B-BLOCK-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('WAY-B-BLOCK-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('WAY-B-BLOCK-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('WAY-B-BLOCK-OP: личность — та, что названа, в состоянии BLOCKED', () => pm.expect([__j.response && __j.response.id, __j.response && __j.response.inviteStatus]).to.eql([pm.environment.get('rcvWayBUserId'), 'BLOCKED']));"
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const operation = pm.environment.get('rcvWayBBlockOp'), user = pm.environment.get('rcvWayBUserId');",
+                  "  const result = reply.response, meta = reply.metadata;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.BlockUserMetadata' && meta.userId === user &&",
+                  "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
+                  "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user && result.inviteStatus === 'BLOCKED';",
+                  "  const ok = !!user && /^iop[a-z0-9]+$/.test(operation) && pm.response.code === 200 && reply.id === operation &&",
+                  "    reply.done === true && !reply.error && !reply.description && !reply.createdBy && !reply.principalType &&",
+                  "    !reply.principalId && !reply.principalDisplayName && (empty || current);",
+                  "  pm.test('the original command succeeded for the requested person', () => pm.expect(ok).to.eql(true));",
+                  "  if (ok) pm.environment.set('rcvWayBBlockOpCommitted', operation);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-RECOVERY-NEG-BLOCKED-UNVERIFIED-WITH-PASSWORD-NO-CODE :: way-b-block-op-read-user",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users/{{rcvWayBUserId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users",
+                "{{rcvWayBUserId}}"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'rcvWaySB31Token'",
+                  "const __t = pm.environment.get('rcvWaySB31Token') || pm.variables.get('rcvWaySB31Token') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: rcvWaySB31Token is set (subject under test)', () => {",
+                  "    pm.expect.fail('rcvWaySB31Token is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users/{{rcvWayBUserId}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: глаголы блокировки и опрос операций; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const person = pm.response.json();",
+                  "const op = pm.environment.get('rcvWayBBlockOp'), expected = pm.environment.get('rcvWayBUserId');",
+                  "const ok = !!op && op === pm.environment.get('rcvWayBBlockOpCommitted') && !!expected &&",
+                  "  pm.response.code === 200 && person.id === expected && person.inviteStatus === 'BLOCKED';",
+                  "pm.test('the administrator can verify the current user state', () => pm.expect(ok).to.eql(true));",
+                  "pm.environment.unset('rcvWayBBlockOpCommitted');"
                 ]
               }
             }
@@ -30615,6 +31320,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rcvWayNBBlockOpCommitted');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -30676,7 +31382,111 @@
                   "pm.test('WAY-NB-BLOCK-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('WAY-NB-BLOCK-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('WAY-NB-BLOCK-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('WAY-NB-BLOCK-OP: личность — та, что названа, в состоянии BLOCKED', () => pm.expect([__j.response && __j.response.id, __j.response && __j.response.inviteStatus]).to.eql([pm.environment.get('rcvWayNBUserId'), 'BLOCKED']));"
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const operation = pm.environment.get('rcvWayNBBlockOp'), user = pm.environment.get('rcvWayNBUserId');",
+                  "  const result = reply.response, meta = reply.metadata;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.BlockUserMetadata' && meta.userId === user &&",
+                  "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
+                  "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user && result.inviteStatus === 'BLOCKED';",
+                  "  const ok = !!user && /^iop[a-z0-9]+$/.test(operation) && pm.response.code === 200 && reply.id === operation &&",
+                  "    reply.done === true && !reply.error && !reply.description && !reply.createdBy && !reply.principalType &&",
+                  "    !reply.principalId && !reply.principalDisplayName && (empty || current);",
+                  "  pm.test('the original command succeeded for the requested person', () => pm.expect(ok).to.eql(true));",
+                  "  if (ok) pm.environment.set('rcvWayNBBlockOpCommitted', operation);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-RECOVERY-OK-WAYLESS-COMPLETION-CREATES-THE-ROW :: way-nb-block-op-read-user",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users/{{rcvWayNBUserId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users",
+                "{{rcvWayNBUserId}}"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'rcvWaySBToken'",
+                  "const __t = pm.environment.get('rcvWaySBToken') || pm.variables.get('rcvWaySBToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: rcvWaySBToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('rcvWaySBToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users/{{rcvWayNBUserId}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: глаголы блокировки и опрос операций; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const person = pm.response.json();",
+                  "const op = pm.environment.get('rcvWayNBBlockOp'), expected = pm.environment.get('rcvWayNBUserId');",
+                  "const ok = !!op && op === pm.environment.get('rcvWayNBBlockOpCommitted') && !!expected &&",
+                  "  pm.response.code === 200 && person.id === expected && person.inviteStatus === 'BLOCKED';",
+                  "pm.test('the administrator can verify the current user state', () => pm.expect(ok).to.eql(true));",
+                  "pm.environment.unset('rcvWayNBBlockOpCommitted');"
                 ]
               }
             }
@@ -31473,6 +32283,7 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rcvWayNBUnblockOpCommitted');",
                   "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
@@ -31534,7 +32345,111 @@
                   "pm.test('WAY-NB-UNBLOCK-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('WAY-NB-UNBLOCK-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('WAY-NB-UNBLOCK-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([false, true]));",
-                  "pm.test('WAY-NB-UNBLOCK-OP: личность — та, что названа, в состоянии ACTIVE', () => pm.expect([__j.response && __j.response.id, __j.response && __j.response.inviteStatus]).to.eql([pm.environment.get('rcvWayNBUserId'), 'ACTIVE']));"
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const operation = pm.environment.get('rcvWayNBUnblockOp'), user = pm.environment.get('rcvWayNBUserId');",
+                  "  const result = reply.response, meta = reply.metadata;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UnblockUserMetadata' && meta.userId === user &&",
+                  "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
+                  "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user && result.inviteStatus === 'ACTIVE';",
+                  "  const ok = !!user && /^iop[a-z0-9]+$/.test(operation) && pm.response.code === 200 && reply.id === operation &&",
+                  "    reply.done === true && !reply.error && !reply.description && !reply.createdBy && !reply.principalType &&",
+                  "    !reply.principalId && !reply.principalDisplayName && (empty || current);",
+                  "  pm.test('the original command succeeded for the requested person', () => pm.expect(ok).to.eql(true));",
+                  "  if (ok) pm.environment.set('rcvWayNBUnblockOpCommitted', operation);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-RECOVERY-OK-WAYLESS-COMPLETION-CREATES-THE-ROW :: way-nb-unblock-op-read-user",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users/{{rcvWayNBUserId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users",
+                "{{rcvWayNBUserId}}"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'rcvWaySBToken'",
+                  "const __t = pm.environment.get('rcvWaySBToken') || pm.variables.get('rcvWaySBToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: rcvWaySBToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('rcvWaySBToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users/{{rcvWayNBUserId}}');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: глаголы блокировки и опрос операций; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const person = pm.response.json();",
+                  "const op = pm.environment.get('rcvWayNBUnblockOp'), expected = pm.environment.get('rcvWayNBUserId');",
+                  "const ok = !!op && op === pm.environment.get('rcvWayNBUnblockOpCommitted') && !!expected &&",
+                  "  pm.response.code === 200 && person.id === expected && person.inviteStatus === 'ACTIVE';",
+                  "pm.test('the administrator can verify the current user state', () => pm.expect(ok).to.eql(true));",
+                  "pm.environment.unset('rcvWayNBUnblockOpCommitted');"
                 ]
               }
             }
@@ -32507,6 +33422,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('rcvWayCInviteOp');",
+                  "pm.environment.unset('rcvWayCInviteOpCommitted');",
+                  "pm.environment.unset('rcvWayCInviteOpCandidate');",
+                  "pm.environment.unset('rcvWayCUserId');",
                   "{",
                   "  const __nonce = () => Math.floor(Math.random() * 2176782336).toString(36);",
                   "  pm.environment.set('rcvWayCEmail', 'pend-' + pm.environment.get('runId') + '-' + __nonce() + '@kaname.local');",
@@ -32611,7 +33530,13 @@
                   "pm.test('PEND-INVITE: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
                   "pm.test('PEND-INVITE: ответ — операция с id', () => pm.expect(typeof __j.id === 'string' && __j.id.length > 0).to.eql(true));",
-                  "if (typeof __j.id === 'string' && __j.id) { pm.environment.set('rcvWayCInviteOp', __j.id); }"
+                  "if (typeof __j.id === 'string' && __j.id) { pm.environment.set('rcvWayCInviteOp', __j.id); }",
+                  "pm.test('the invitation does not disclose a candidate user', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+                  "  else pm.expect(issued.response).to.not.exist;",
+                  "});"
                 ]
               }
             }
@@ -32717,8 +33642,293 @@
                   "pm.environment.unset('_pendOpStarted');",
                   "pm.test('PEND-INVITE-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('PEND-INVITE-OP: операция завершена без ошибки и с ответом', () => pm.expect([__j.done, !!__j.error, !!__j.response], JSON.stringify(__j.error || {})).to.eql([true, false, true]));",
-                  "pm.test('PEND-INVITE-OP: строка приглашения — на адрес C и ожидает (PENDING)', () => pm.expect([__j.response && __j.response.email, __j.response && __j.response.inviteStatus]).to.eql([pm.environment.get('rcvWayCEmail'), 'PENDING']));",
-                  "if (!__j.error && __j.response && __j.response.id) { pm.environment.set('rcvWayCUserId', __j.response.id); }"
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('rcvWayCInviteOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('rcvWayCInviteOp');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('rcvWayCInviteOpCommitted', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-RECOVERY-NEG-PENDING-WITHOUT-PASSWORD-NO-CODE :: pend-invite-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/users?accountId={{rcvWaySCAccountId}}&filter=email%3D%22{{rcvWayCEmail}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "users?accountId={{rcvWaySCAccountId}}&filter=email%3D%22{{rcvWayCEmail}}%22"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'rcvWaySCToken'",
+                  "const __t = pm.environment.get('rcvWaySCToken') || pm.variables.get('rcvWaySCToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: rcvWaySCToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('rcvWaySCToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users?accountId={{rcvWaySCAccountId}}&filter=email%3D%22{{rcvWayCEmail}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: глаголы блокировки и опрос операций; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const account = pm.environment.get('rcvWaySCAccountId');",
+                  "const operation = pm.environment.get('rcvWayCInviteOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('rcvWayCInviteOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.users || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('{{rcvWayCEmail}}');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^usr[a-z0-9]+$/.test(row.id) &&",
+                  "  row.inviteStatus === 'PENDING' &&",
+                  "  !!row.email && row.email.toLowerCase() === requested.toLowerCase();",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('rcvWayCInviteOpCandidate', row.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-RECOVERY-NEG-PENDING-WITHOUT-PASSWORD-NO-CODE :: pend-invite-read-membership",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accounts/{{rcvWaySCAccountId}}/memberships?filter=userId%3D%22{{rcvWayCInviteOpCandidate}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accounts",
+                "{{rcvWaySCAccountId}}",
+                "memberships?filter=userId%3D%22{{rcvWayCInviteOpCandidate}}%22"
+              ]
+            }
+          },
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'rcvWaySCToken'",
+                  "const __t = pm.environment.get('rcvWaySCToken') || pm.variables.get('rcvWaySCToken') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: rcvWaySCToken is set (subject under test)', () => {",
+                  "    pm.expect.fail('rcvWaySCToken is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accounts/{{rcvWaySCAccountId}}/memberships?filter=userId%3D%22{{rcvWayCInviteOpCandidate}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный фронт службы: глаголы блокировки и опрос операций; адрес пишет посев церемонии стенда посадки `own`', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const account = pm.environment.get('rcvWaySCAccountId');",
+                  "const operation = pm.environment.get('rcvWayCInviteOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('rcvWayCInviteOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.memberships || [];",
+                  "const row = rows[0] || {};",
+                  "const candidate = pm.environment.get('rcvWayCInviteOpCandidate');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === 'PENDING';",
+                  "pm.test('PENDING membership belongs to that account and user', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('rcvWayCUserId', row.userId);",
+                  "pm.environment.unset('rcvWayCInviteOpCandidate');"
                 ]
               }
             }

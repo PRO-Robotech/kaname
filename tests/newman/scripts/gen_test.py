@@ -1835,3 +1835,68 @@ for(const op of ['iop3','iop2']){
 }
 """
     subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
+def test_self_registration_requires_a_complete_single_key_delta_and_the_original_receipt():
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "kaname-access-keys.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    before = module._key_snapshot("alice", "add", "A")
+    poll, after = module._registered_key("alice", "add", "A")
+    assert before.auth == poll.auth == after.auth == "aliceToken"
+    assert before.path == after.path == "/iam/v1/users/{{aliceUserId}}/accessKeys"
+    assert all(step.insecure_tls for step in (before, poll, after))
+    user_poll, user_read = gen.confirmed_user_change(poll, op_var="akAOp", user_var="target",
+                                                     verb="block", why="proof", state="BLOCKED")
+    assert user_read.path == "/iam/v1/users/{{target}}" and user_read.auth == poll.auth
+    assert user_read.insecure_tls and any("ownRestBaseUrl" in line for line in user_read.pre_script)
+    scripts = ["\n".join(script) for script in (before.pre_script, before.test_script, poll.test_script,
+                                                after.test_script, user_poll.test_script[len(poll.test_script):],
+                                                user_read.test_script)]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [start,read,confirm,delta,userPoll,userGet] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map(Object.entries({aliceUserId:'usr1',target:'usr2'}));
+function run(script,page) {
+  let failed=false;
+  const pm={info:{requestName:'add'},response:{code:200,json:()=>page},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},expect:v=>({to:{eql:w=>assert.deepEqual(v,w)}})};
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const old={id:'ak-'+'1'.repeat(17),userId:'usr1'}, fresh={...old,id:'ak-'+'2'.repeat(17)};
+const ok={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const initial={accessKeys:[old]}, current={accessKeys:[fresh,old]};
+function add(first,receipt,last,valid=false) {
+  for (const name of ['akAKeyId','akAOp','akAOpCommitted','akABefore']) env.set(name,'stale');
+  assert(run(start,{}));
+  for (const name of ['akAKeyId','akAOp','akAOpCommitted','akABefore']) assert(!env.has(name));
+  const before=run(read,first);
+  env.set('akAOp','iop1');
+  const done=run(confirm,receipt);
+  const added=run(delta,last);
+  assert.equal(before && done && added,valid);
+  assert.equal(env.get('akAKeyId'),valid ? fresh.id : undefined);
+}
+add(initial,ok,current,true);
+add({},ok,{accessKeys:[fresh]},true);
+add({...initial,nextPageToken:'p'},ok,current);
+for(const receipt of [{...ok,id:'iop2'},{...ok,error:{code:6}},{...ok,metadata:{id:'ak1'}},
+                      {...ok,response:{...ok.response,accessKey:fresh}}]) add(initial,receipt,current);
+for(const page of [initial,{accessKeys:[fresh]}, {...current,nextPageToken:'p'},
+                   {accessKeys:[old,{...fresh,userId:'usr2'}]}, {accessKeys:[old,fresh,fresh]},
+                   {accessKeys:[old,fresh,{...old,id:'ak-'+'3'.repeat(17)}]}]) add(initial,ok,page);
+const person={id:'usr2',inviteStatus:'BLOCKED'}, ns='type.googleapis.com/kaname.cloud.iam.v1.';
+const detailed={...ok,metadata:{'@type':ns+'BlockUserMetadata',userId:'usr2'},response:{'@type':ns+'User',...person}};
+for (const receipt of [ok,detailed]) {
+  assert(run(userPoll,receipt)); assert(run(userGet,person));
+  assert(run(userPoll,receipt)); assert(!run(userGet,{...person,id:'usr1'}));
+  assert(run(userPoll,receipt)); assert(!run(userGet,{...person,inviteStatus:'ACTIVE'}));
+}
+assert(!run(userPoll,{...detailed,metadata:{...detailed.metadata,userId:'usr3'}}));
+assert(!run(userGet,person));
+assert(!run(userPoll,{...ok,id:'iop2'}));
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, check=True)

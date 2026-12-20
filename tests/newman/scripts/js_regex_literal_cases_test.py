@@ -196,6 +196,7 @@ RECORDED = {
     # читающая то же объявление, чеканит значения кодом продукта и требует,
     # чтобы образец их принимал, а подделки отвергал (kacho#1253).
     ("tests/newman/cases/basic-access-token.py", "'userToken'"): CODE,
+    ("tests/newman/cases/iam-service-account-creator.py", "'serviceAccountKey'"): CODE,
     ("tests/newman/cases/docker-lane-credential-kind.py",
      "'serviceAccountKey'"): CODE,
 }
