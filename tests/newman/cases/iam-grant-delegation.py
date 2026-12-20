@@ -42,6 +42,8 @@ GD-E1…GD-E5. Интеграционные пробы GD-01…GD-70 —
 best-effort, отказ теардауна — не дефект предмета); имена — через {{runId}}.
 """
 
+import json
+
 # ДОМ МОДУЛЯ — репозиторий его ПРЕДМЕТА (e2e-flow.md §7а).
 HOME = "kaname"
 
@@ -50,6 +52,7 @@ CASES = []
 OWNER = "jwtAccountAdminA"
 OWNER_STEP_UP = "jwtAccountAdminAStepUp"
 DELEGATE = "jwtGDDelegate"
+_GDU_U = "jwtHumanCeremonyStepUp"
 
 _SEED_VARS = [
     ("gdRegistryId", "реестр (registry.registries), зарегистрированный модулем в проекте аккаунта A"),
@@ -90,18 +93,45 @@ def _d1_body():
     }
 
 
-def _create_d1(prefix, var, first=True):
-    """Заведение D1 владельцем до `done` без ошибки; id — в `var`."""
-    return [
-        Step(name=f"{prefix}-create-delegation", method="POST", path="/iam/v1/grantDelegations",
-             body=_d1_body(), auth=OWNER_STEP_UP,
-             pre_script=_seeded() if first else [],
-             test_script=[*assert_status(200),
-                          *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.grantDelegationId", var)]),
-        poll_operation_until_done(),
-        assert_op_success(),
+def _confirmed_delegation(request, *polls, var):
+    """Match the active delegation in the account owner's authorized list."""
+    operation = var + "Committed"
+    request.pre_script[:0] = [f"pm.environment.unset({js_str(key)});" for key in ("opId", var, operation)]
+    request.test_script += [
+        "pm.test('no provisional delegation', () => {",
+        "  const issued = pm.response.json();",
+        "  pm.expect(!!(issued.metadata || issued.response || issued.error || issued.description)).to.eql(false);",
+        "});",
     ]
+    completed = confirmed_receipt(polls[-1], "opId", operation)
+    observed = Step(
+        name=request.name + "-read-created", method="GET", auth=request.auth,
+        path="/iam/v1/grantDelegations?accountId=" + request.body["accountId"] + "&pageSize=1000",
+        test_script=[
+            f"const expected = JSON.parse(pm.variables.replaceIn({js_str(json.dumps(request.body))}));",
+            "const result = pm.response.json();",
+            "const operation = pm.environment.get('opId');",
+            "const rows = (result.grantDelegations || []).filter(d => d.status === 'ACTIVE' &&",
+            "  d.accountId === expected.accountId && d.delegate?.id === expected.delegate.id &&",
+            "  d.delegate.type === expected.delegate.type);",
+            f"const committed = !!operation && operation === pm.environment.get({js_str(operation)}) &&",
+            "  pm.response.code === 200 && !result.nextPageToken && rows.length === 1 &&",
+            "  /^gdl[a-z0-9]+$/.test(rows[0].id) && !JSON.stringify(expected).includes('{{') &&",
+            "  ['roleIds','targetTypes','subjectTypes'].every(k => Array.isArray(rows[0][k]) &&",
+            "    JSON.stringify([...rows[0][k]].sort()) === JSON.stringify([...expected[k]].sort()));",
+            "pm.test('the unique active delegation has exactly the requested sets', () => pm.expect(committed).to.eql(true));",
+            f"pm.environment.unset({js_str(operation)});",
+            f"if (committed) pm.environment.set({js_str(var)}, rows[0].id);",
+        ],
+    )
+    return [request, *polls[:-1], completed, observed]
+
+
+def _create_d1(prefix, var, first=True):
+    request = Step(name=f"{prefix}-create-delegation", method="POST", path="/iam/v1/grantDelegations",
+                   body=_d1_body(), auth=OWNER_STEP_UP, pre_script=_seeded() if first else [],
+                   test_script=[*assert_status(200), *save_from_response("j.id", "opId")])
+    return _confirmed_delegation(request, poll_operation_until_done(), assert_op_success(), var=var)
 
 
 def _revoke_delegation(prefix, var, required=True):
@@ -161,7 +191,62 @@ def _v_body(subject_var, role_var="gdRolePusherId", protection=False):
     return body
 
 
-def _create_binding(name, body, auth, out_var, before=()):
+def _observed_binding(request, completion, var, op_var, owner, delegation):
+    """The delegate has no read right. The owner checks the exact grant before and after the command."""
+    if len(request.body["subjects"]) != 1 or len(request.body["target"]["resources"]["resources"]) != 1:
+        raise ValueError("the delegated fixture requires one subject and one object")
+    initial = js_str(var + "AbsentBefore")
+    ready = js_str(var + "Committed")
+    path = "/iam/v1/accessBindings?filter=role%3D%22" + request.body["roleId"] + "%22&pageSize=1000"
+    select = [
+        f"const expected = JSON.parse(pm.variables.replaceIn({js_str(json.dumps(request.body))}));",
+        f"const delegation = pm.environment.get({js_str(delegation)});",
+        "const page = pm.response.json();",
+        "const subject = expected.subjects[0], target = expected.target.resources.resources[0];",
+        "const complete = pm.response.code === 200 && !page.nextPageToken && /^gdl[a-z0-9]+$/.test(delegation) &&",
+        "  !JSON.stringify(expected).includes('{{') && !!expected.roleId && !!expected.scopeId && !!subject.id && !!target.id;",
+        "const rows = (page.accessBindings || []).filter(row => row.status === 'ACTIVE' &&",
+        "  row.scopeType === expected.scopeType && row.scopeId === expected.scopeId && row.roleId === expected.roleId &&",
+        "  row.subjects?.length === 1 && row.subjects[0].type === subject.type && row.subjects[0].id === subject.id &&",
+        "  !row.target?.allInScope && row.target?.resources?.resources?.length === 1 &&",
+        "  row.target.resources.resources[0].type === target.type && row.target.resources.resources[0].id === target.id);",
+        "const submitted = JSON.stringify([delegation,expected]);",
+    ]
+    first = Step(name=request.name + "-before-grant", method="GET", path=path, auth=owner,
+        pre_script=[f"pm.environment.unset({key});" for key in (initial, ready, js_str(var), js_str(op_var))],
+        test_script=[*select,
+            "const absent = complete && rows.length === 0;",
+            "pm.test('no live grant already matches the requested tuple', () => pm.expect(absent).to.eql(true));",
+            f"if (absent) pm.environment.set({initial}, submitted);",
+        ])
+    request.pre_script[:0] = [
+        f"if (!pm.environment.get({initial})) {{",
+        *report_then_skip("grant checked by the owner", "cannot distinguish an existing binding", indent="  "),
+        "}",
+    ]
+    request.test_script += [
+        "pm.test('the admission contains no provisional binding', () => {",
+        "  const issued = pm.response.json();",
+        "  pm.expect(!!(issued.metadata || issued.response || issued.description || issued.error)).to.eql(false);",
+        "});",
+    ]
+    receipt = confirmed_receipt(completion, op_var, var + "Committed")
+    last = Step(name=request.name + "-read-created", method="GET", path=path, auth=owner,
+        test_script=[*select,
+            f"const operation = pm.environment.get({js_str(op_var)});",
+            f"const committed = !!operation && operation === pm.environment.get({ready}) &&",
+            f"  complete && submitted === pm.environment.get({initial}) && rows.length === 1 &&",
+            "  /^acb[a-z0-9]+$/.test(rows[0].id) && rows[0].delegationId === delegation &&",
+            "  !!rows[0].deletionProtection === !!expected.deletionProtection;",
+            "pm.test('the owner sees one new grant under this delegation', () => pm.expect(committed).to.eql(true));",
+            f"pm.environment.unset({initial});",
+            f"pm.environment.unset({ready});",
+            f"if (committed) pm.environment.set({js_str(var)}, rows[0].id);",
+        ])
+    return [first, request, receipt, last]
+
+
+def _create_binding(name, body, auth, out_var, before=(), *, owner=None, delegation=None):
     """Положительная выдача с одним повтором после подтверждённого отката."""
     op_var = name.replace("-", "_") + "OpId"
     retry_var = op_var + "Resubmitted"
@@ -175,18 +260,16 @@ def _create_binding(name, body, auth, out_var, before=()):
     )
     completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=name,
                                    retry_once_var=retry_var)
-    completion.test_script += [
-        "if (!(j.done === true && j.response && !j.error)) return;",
-        "const bindingId = j.metadata && j.metadata.accessBindingId;",
-        "const committed = typeof bindingId === 'string' && /^acb[a-z0-9]+$/.test(bindingId) && j.response.id === bindingId;",
-        "pm.test('идентификатор записанной выдачи совпадает с metadata', () => pm.expect(committed).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(out_var)}, j.response.id);",
-    ]
-    return [request, completion]
+    if owner and delegation:
+        return _observed_binding(request, completion, out_var, op_var, owner, delegation)
+    if auth not in (OWNER_STEP_UP, _GDU_U):
+        raise ValueError(f"{name}: delegated creation needs a separate owner read")
+    return confirmed_creation(request, completion, result_var=out_var, op_var=op_var)
 
 
-def _grant(prefix, subject_var, out_var, auth=DELEGATE, protection=False, role_var="gdRolePusherId"):
-    return _create_binding(f"{prefix}-grant", _v_body(subject_var, role_var, protection), auth, out_var)
+def _grant(prefix, subject_var, out_var, auth=DELEGATE, protection=False, role_var="gdRolePusherId", *, delegation=None):
+    return _create_binding(f"{prefix}-grant", _v_body(subject_var, role_var, protection), auth, out_var,
+                           owner=OWNER, delegation=delegation)
 
 
 def _denied(case):
@@ -338,7 +421,7 @@ CASES.append(Case(
     steps=[
         *_create_d1("gde3", "gdE3Id"),
         *_subject_sa("gde3s", "gdE3Sa"),
-        *_grant("gde3", "gdE3Sa", "gdE3Acb"),
+        *_grant("gde3", "gdE3Sa", "gdE3Acb", delegation="gdE3Id"),
         retry_until_authorized(Step(
             name="gde3-get-binding", method="GET", path="/iam/v1/accessBindings/{{gdE3Acb}}", auth=OWNER,
             test_script=[
@@ -396,9 +479,9 @@ CASES.append(Case(
         *_subject_sa("gde5s2", "gdE5Sa2"),
         *_subject_sa("gde5s3", "gdE5Sa3", retry_unapplied=True),
         *_subject_sa("gde5s4", "gdE5Sa4", retry_unapplied=True),
-        *_grant("gde5-bd", "gdE5Sa1", "gdE5Bd"),
-        *_grant("gde5-bd2", "gdE5Sa2", "gdE5Bd2"),
-        *_grant("gde5-bp", "gdE5Sa3", "gdE5Bp", protection=True),
+        *_grant("gde5-bd", "gdE5Sa1", "gdE5Bd", delegation="gdE5Id"),
+        *_grant("gde5-bd2", "gdE5Sa2", "gdE5Bd2", delegation="gdE5Id"),
+        *_grant("gde5-bp", "gdE5Sa3", "gdE5Bp", protection=True, delegation="gdE5Id"),
         *_grant("gde5-bo", "gdE5Sa4", "gdE5Bo", auth=OWNER_STEP_UP, role_var="gdRolePullerId"),
         # a — своя выдача: отзыв.
         Step(name="gde5-a-revoke-own", method="POST", path="/iam/v1/accessBindings/{{gdE5Bd}}:revoke",
@@ -488,7 +571,8 @@ def _group_self_grant_twin(contains_delegate):
     # introducing the delegation writer into the membership fixture.
     steps = [
         *_prepare_membership_group(prefix, group_var, first),
-        Step(name=prefix + "-create-delegation", method="POST", path="/iam/v1/grantDelegations",
+        *_confirmed_delegation(
+            Step(name=prefix + "-create-delegation", method="POST", path="/iam/v1/grantDelegations",
              body={"accountId": "{{accountAId}}",
                    "delegate": {"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": "{{gdGroupDelegateSaId}}"},
                    "roleIds": ["{{gdRolePusherId}}"], "targetTypes": ["registry.registries"],
@@ -497,9 +581,9 @@ def _group_self_grant_twin(contains_delegate):
                          f"if (!pm.environment.get({js_str(group_var)})) {{",
                          *report_then_skip("group fixture committed", "the membership Group was not created", indent="  "),
                          "}"],
-             test_script=[*assert_status(200), *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.grantDelegationId", delegation_var)]),
-        poll_operation_until_done(), assert_op_success(),
+             test_script=[*assert_status(200), *save_from_response("j.id", "opId")]),
+            poll_operation_until_done(), assert_op_success(), var=delegation_var,
+        ),
     ]
     if contains_delegate:
         steps += [Step(name=prefix + "-add-delegate", method="POST",
@@ -523,7 +607,8 @@ def _group_self_grant_twin(contains_delegate):
                        test_script=[*_denied("kaname#1011 group contains delegate"),
                                     "pm.test('synchronous refusal is not an operation', () => pm.expect(pm.response.json()).not.to.have.property('id'));"])]
     else:
-        steps += [*_create_binding(prefix + "-grant-group", grant_body, "jwtGDGroupDelegate", binding_var),
+        steps += [*_create_binding(prefix + "-grant-group", grant_body, "jwtGDGroupDelegate", binding_var,
+                                  owner=OWNER, delegation=delegation_var),
                   Step(name=prefix + "-verify-delegated-binding", method="GET",
                        path="/iam/v1/accessBindings/{{" + binding_var + "}}", auth=OWNER,
                        test_script=[*assert_status(200),
@@ -559,7 +644,6 @@ CASES.extend([_group_self_grant_twin(True), _group_self_grant_twin(False)])
 # kaname наружу краем платформы не публикуется (Р-В5 приёмки), делегат ходит к ней
 # напрямую.
 # kaname#1032: настоящий собственный край. Check всегда предъявляется самим S/S2/M.
-_GDU_U = "jwtHumanCeremonyStepUp"
 _GDU_E = "jwtHumanEscStepUp"
 _GDU_C = "jwtHumanAidAdmSharedStepUp"
 _GDU_D = "jwtGDDelegate"
@@ -605,22 +689,20 @@ def _gdu_check(name, subject="S", target="X", relation="get", allowed=False, wai
               "action": "registry." + resource + "." + relation, "requiredRelation": "v_" + relation}, test_script=checks)
 
 
-def _gdu_mutate(name, path, body, capture=None, auth=_GDU_U, method="POST", response=None, *, retry_unapplied=False):
+def _gdu_mutate(name, path, body, capture=None, auth=_GDU_U, method="POST", *, retry_unapplied=False):
     tests = [*assert_status(200), *save_from_response("j.id", "opId")]
     if retry_unapplied:
         tests.insert(1, "if (pm.response.code !== 200) { pm.environment.unset('opId'); return; }")
-    if capture:
-        tests.extend(save_from_response("j.metadata && j.metadata." + capture[0], capture[1]))
     followup = [assert_op_success(retry_unapplied_to=name)] if retry_unapplied else [poll_operation_until_done(), assert_op_success()]
-    result = [Step(name=name, method=method, path=path, body=body, auth=auth, test_script=tests),
-              *followup]
-    if response:
-        result.append(Step(name=name + "-response", method="GET", path="/operations/{{opId}}", auth=auth,
-            test_script=[*assert_status(200),
-                "pm.test('Operation.response присутствует', () => pm.expect(pm.response.json().response).to.be.an('object'));",
-                "const result = Object.assign({}, pm.response.json().response); delete result['@type'];",
-                "pm.environment.set(" + js_str(response) + ", JSON.stringify(result));"]))
-    return result
+    request = Step(name=name, method=method, path=path, body=body, auth=auth, test_script=tests)
+    if capture or method == "PATCH":
+        followup.append(Step(name=name + "-response", method="GET", path="/operations/{{opId}}", auth=auth,
+                             test_script=[*assert_status(200)]))
+    if capture:
+        return _confirmed_delegation(request, *followup, var=capture)
+    if method == "PATCH":
+        followup[-1].test_script += assert_empty_operation_receipt("opId")
+    return [request, *followup]
 
 
 def _gdu_binding(axis="old"):
@@ -651,7 +733,7 @@ def _gdu_grant(name, axis="old", denied=False, compare=False):
                      pre_script=before, test_script=[*_denied(name),
                          "pm.test('отказ синхронный без операции', () => pm.expect(pm.response.json().id).to.eql(undefined));"])]
     key = "gduB0" if axis == "old" else "gduNewBinding"
-    result = _create_binding(name, body, _GDU_D, key, before)
+    result = _create_binding(name, body, _GDU_D, key, before, owner=_GDU_U, delegation="gduId")
     result.append(Step(name=name + "-attribution", method="GET", path="/iam/v1/accessBindings/" + _gdu_var(key), auth=_GDU_U,
         test_script=[*assert_status(200),
             "pm.test('выдача принадлежит тому же d', () => pm.expect(pm.response.json().delegationId).to.eql(pm.environment.get('gduId')));",
@@ -711,11 +793,16 @@ def _gdu_invariant(name):
     return [_gdu_snapshot(name + "-B0"), _gdu_check(name + "-S-B0-effective", allowed=True), _gdu_inventory(name + "-bindings")]
 
 
-def _gdu_readback(name, response="gduResponse", creator="ceremonyUserId"):
+def _gdu_readback(name, creator="ceremonyUserId"):
     return [Step(name=name + "-Get", method="GET", path="/iam/v1/grantDelegations/{{gduId}}", auth=_GDU_U,
         test_script=[*assert_status(200),
             "const j = pm.response.json();",
-            "pm.test('Get = Operation.response', () => pm.expect(j).to.deep.eql(JSON.parse(pm.environment.get(" + js_str(response) + "))));",
+            "pm.test('the original account and delegate are active', () => {",
+            "  pm.expect(j.accountId).to.eql(pm.environment.get('gduAccountId'));",
+            "  pm.expect(j.delegate.id).to.eql(pm.environment.get('gdDelegateSaId'));",
+            "  pm.expect(j.delegate.type).to.eql('SUBJECT_TYPE_SERVICE_ACCOUNT');",
+            "  pm.expect(j.status).to.eql('ACTIVE');",
+            "});",
             "pm.test('тот же ID и первоначальный автор', () => { pm.expect(j.id).to.eql(pm.environment.get('gduId')); pm.expect(j.delegatedBy).to.deep.eql({type:'user', id:pm.environment.get(" + js_str(creator) + ")}); });",
             "pm.test('наборы нормализованы', () => ['roleIds','targetTypes','subjectTypes'].forEach(k => pm.expect(j[k]).to.deep.eql([...j[k]].sort())));",
             "pm.environment.set('gduCurrent', pm.response.text());"]),
@@ -726,7 +813,7 @@ def _gdu_readback(name, response="gduResponse", creator="ceremonyUserId"):
 
 
 def _gdu_patch(name, body, auth=_GDU_U, creator="ceremonyUserId"):
-    result = _gdu_mutate(name, "/iam/v1/grantDelegations/{{gduId}}", body, auth=auth, method="PATCH", response="gduResponse")
+    result = _gdu_mutate(name, "/iam/v1/grantDelegations/{{gduId}}", body, auth=auth, method="PATCH")
     result[0].pre_script.extend([
         "const before = JSON.parse(pm.environment.get('gduCurrent'));",
         "const requested = JSON.parse(pm.variables.replaceIn(pm.request.body.raw));",
@@ -734,7 +821,7 @@ def _gdu_patch(name, body, auth=_GDU_U, creator="ceremonyUserId"):
         "for (const k of selected) before[k] = [...requested[k]].sort();",
         "pm.environment.set('gduExpected', JSON.stringify(before));"])
     result[0].test_script.append(
-        "pm.test('Update metadata связывает d и A', () => { const m=pm.response.json().metadata || {}; pm.expect(m.grantDelegationId).to.eql(pm.environment.get('gduId')); pm.expect(m.accountId).to.eql(pm.environment.get('gduAccountId')); });")
+        "pm.test('the update admission contains no target metadata', () => pm.expect(pm.response.json().metadata).to.not.exist);")
     result.extend(_gdu_readback(name, creator=creator))
     result.append(Step(name=name + "-exact-after", method="GET", path="/iam/v1/grantDelegations/{{gduId}}", auth=_GDU_U,
         test_script=[*assert_status(200),
@@ -764,7 +851,7 @@ def _gdu_given(name, creator=_GDU_U, creator_id="ceremonyUserId"):
     steps.extend(_gdu_mutate(name + "-D0", "/iam/v1/grantDelegations",
         {"accountId": "{{gduAccountId}}", "delegate": {"type": _GDU_SA, "id": "{{gdDelegateSaId}}"},
          "roleIds": ["{{gdRolePullerId}}"], "targetTypes": ["registry.registries"], "subjectTypes": [_GDU_SA]},
-        capture=("grantDelegationId", "gduId"), auth=creator, response="gduResponse"))
+        capture="gduId", auth=creator))
     steps.extend(_gdu_readback(name + "-D0", creator=creator_id))
     steps.extend(_gdu_grant(name + "-B0"))
     steps.extend([_gdu_check(name + "-B0-ready", allowed=True, wait=True),

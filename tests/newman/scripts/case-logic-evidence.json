@@ -105,7 +105,7 @@
       "note": "URG-E1 сверяет GET и List с includeRevoked у той же выдачи после завершённого Revoke. URG-E2 проверяет отсутствие ключа revocationReason у действующей выдачи. Проверка сериализации в Go работает на подготовленном объекте. Публичный сценарий дополнительно проверяет переход состояния и обе формы чтения через слушатель. Go — internal/restfront/revocation_reason_presence_test.go:46, internal/apps/kaname/api/access_binding/revoke_test.go:93."
     },
     "iam-authz-grant-check-propagation.postman_collection.json": {
-      "sha256": "4bf769d69e9c2b0b83e0d8e327887aacafaab8359ffed574d89e6f91772d302a",
+      "sha256": "1579e9e76f2b20e1c0c40452ca955e665b3933309e696e29e811013ca28af682",
       "note": "Проверяются границы Operation.Get/Cancel, опубликованная форма ключа, отказ поля createdByUserId, точная причина отказа ListBySubject и ListByScope и удаление найденной через список выдачи администратором и посторонним. Два пути Check сравнивают состояние до и после принятой операции. Go проверяет решения об удалении и сужении отдельно от передачи результата между публичными методами. Go — internal/apps/kaname/api/access_binding/delete_anti_leak_test.go:27, internal/apps/kaname/api/access_binding/delete_anti_leak_test.go:70, internal/apps/kaname/api/access_binding/list_by_subject_anti_leak_test.go:125."
     },
     "iam-flat-authz-vbc.postman_collection.json": {
@@ -113,7 +113,7 @@
       "note": "При отсутствии типа в JSON проверяются принятие запроса с префиксом usr и завершение операции. Неизвестный префикс даёт синхронные HTTP 400 и код 3. Таблица Go проверяет вывод типа из protobuf без отправки запроса. Go — internal/apps/kaname/api/access_binding/subject_proto_derive_test.go:28."
     },
     "iam-grant-delegation.postman_collection.json": {
-      "sha256": "f333325d7d71eda642f3322d51677c0f93aa6bcefdd055495fe217948dcb3273",
+      "sha256": "e0c30e3f4ff58d245946b58d1c7d899c104fdbd043eddc0fef8851fc96bc50b8",
       "note": "GD-E1…E5 проверяют прохождение Create/Get/Revoke/Delete и поле delegationId. Две группы kaname#1011 различаются членством делегата. Для GDU через фактические роли вызывающих сравниваются состояния выдачи и доступ до и после PATCH по каждой оси, отказ при сужении, повтор без изменений и отзыв. У владельца сравнивается полный публичный список. Проверки авторизации группы и изменения набора полномочий в Go не заменяют эти цепочки с разными предъявителями. Go — internal/apps/kaname/api/access_binding/delegated_grant_group_subject_test.go:28, internal/apps/kaname/api/access_binding/grant_delegation_update_integration_test.go:21, internal/apps/kaname/api/access_binding/grant_delegation_update_integration_test.go:66, internal/apps/kaname/api/access_binding/grant_delegation_update_integration_test.go:342."
     },
     "iam-list-visibility.postman_collection.json": {

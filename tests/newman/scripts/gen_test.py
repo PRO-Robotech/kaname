@@ -1308,7 +1308,16 @@ def test_gdu_positive_bindings_share_one_resubmission_each_and_denials_stay_sing
             assert f"const retired = pm.environment.get({retry_var})" in terminal
             assert f"pm.environment.set({retry_var}, j.id)" in terminal
             assert f"pm.environment.unset({retry_var})" in terminal
-            assert "j.response.id === bindingId" in terminal
+            assert "j.response.id" not in terminal and "j.metadata.accessBindingId" not in terminal
+            observed = _script(items[name + "-read-created"], "test")
+            if name + "-before-grant" in items:
+                before = _script(items[name + "-before-grant"], "test")
+                assert "rows.length === 0" in before and "submitted === pm.environment.get" in observed
+                assert "rows.length === 1" in observed and "rows[0].delegationId === delegation" in observed
+                assert "operation === pm.environment.get" in observed
+            else:
+                assert "row.id === operation" in _script(items[name + "-verify-creation"], "test")
+
     assert positive == expected and denials == expected_denials
     role_case = next(case for case in module.CASES if case.id == "IAM-GDU-EXPAND-ROLE-ALLOWED")
     assert any("IAM-GDU-EXPAND-ROLE-ALLOWED-Revoke" in _script(item, "test")
@@ -1767,6 +1776,62 @@ for (const [receipt,result,valid] of [[ok,row,false],[ok,{...revoked,id:'acb9'},
   assert.equal(execute(revoke,receipt),receipt===ok);
   assert.equal(execute(read,result),valid);assert(!env.has('revOpCommitted'));
   assert.equal(env.get('revoked'),valid?'acb1':undefined);
+}
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
+def test_delegation_owner_observes_only_a_new_exact_grant():
+    import json
+    import subprocess
+
+    module = gen.load_cases_module(gen.CASES_DIR / "iam-grant-delegation.py", gen._INJECTED,
+                                   before=gen._reset_step_name_counters)
+    d = module._create_d1("test", "delegation")
+    first, request, receipt, last = module._grant("grant", "service", "grantId", delegation="delegation")
+    assert request.auth == receipt.auth == module.DELEGATE
+    assert first.auth == last.auth == module.OWNER
+    assert first.path == last.path and "/accessBindings?filter=role" in first.path
+    scripts = ["\n".join(step.test_script) for step in (d[-1], first, last)]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [select,before,after] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map(Object.entries({
+  accountAId:'acc1',gdRolePullerId:'rol1',gdRolePusherId:'rol2',gdRoleAdminId:'rol3',
+  gdDelegateSaId:'sva1',gdRegistryProjectId:'prj1',gdRegistryId:'reg1',service:'sva2',opId:'iop1',
+}));
+function run(script,page) {
+  let failed=false;
+  const pm={variables:{replaceIn:v=>v.replace(/\{\{(\w+)\}\}/g,(_,key)=>env.get(key))},
+    response:{code:200,json:()=>page},environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},expect:v=>({to:{eql:w=>assert.equal(v,w)}})};
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const sa='SUBJECT_TYPE_SERVICE_ACCOUNT';
+const d={id:'gdl1',status:'ACTIVE',accountId:'acc1',delegate:{type:sa,id:'sva1'},
+  roleIds:['rol3','rol2','rol1'],subjectTypes:[sa,'SUBJECT_TYPE_SYSTEM_CLASS'],
+  targetTypes:['registry.repositories','registry.registries']};
+for(const wrong of [{accountId:'acc2'},{delegate:{type:sa,id:'sva3'}},{status:'REVOKED'},
+                    {roleIds:['rol2']},{targetTypes:[]},{subjectTypes:[sa]}]) {
+  env.set('delegationCommitted','iop1');
+  assert(!run(select,{grantDelegations:[{...d,...wrong}]}));assert(!env.has('delegation'));
+}
+env.set('delegationCommitted','iop1');assert(run(select,{grantDelegations:[d]}));assert.equal(env.get('delegation'),'gdl1');
+const row={id:'acb1',roleId:'rol2',scopeType:'iam.project',scopeId:'prj1',status:'ACTIVE',delegationId:'gdl1',
+  subjects:[{id:'sva2',type:sa}],target:{resources:{resources:[{id:'reg1',type:'registry.registries'}]}}};
+const present={accessBindings:[row]};
+env.set('grant_grantOpId','iop2');env.set('grantIdCommitted','iop2');
+assert(!run(before,present));assert(!run(after,present));assert(!env.has('grantId'));
+for(const wrong of [{delegationId:'gdl2'},{scopeId:'prj2'},{status:'REVOKED'},{target:{allInScope:{}}},
+                    {subjects:[{id:'sva3',type:sa}]},{roleId:'rol3'},{deletionProtection:true}]) {
+  env.set('grantIdCommitted','iop2');assert(run(before,{}));
+  assert(!run(after,{accessBindings:[{...row,...wrong}]}));assert(!env.has('grantId'));
+}
+for(const op of ['iop3','iop2']){
+  env.set('grantIdCommitted',op);assert(run(before,{}));
+  assert.equal(run(after,present),op==='iop2');
+  assert.equal(env.get('grantId'),op==='iop2'?'acb1':undefined);
 }
 """
     subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
