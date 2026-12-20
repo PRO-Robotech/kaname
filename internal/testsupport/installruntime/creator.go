@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"time"
 
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -55,7 +57,29 @@ func (w *Wire) issueKeypair(ctx context.Context, operator *VerifiedOperator, pat
 	if err != nil || code != http.StatusOK || !op.Done || op.ID == "" || op.Error != nil || len(op.Response) == 0 {
 		return Operation{}, errors.New("normal key Issue requires a successful terminal reply")
 	}
+	if err := w.ConfirmPublicReceipt(ctx, operator.Bearer(), op.ID); err != nil {
+		return Operation{}, err
+	}
 	return op, nil
+}
+
+// ConfirmPublicReceipt always reads the durable outcome. A synchronous
+// GrantAdmin or Issue reply cannot substitute for a fresh public Get.
+func (w *Wire) ConfirmPublicReceipt(ctx context.Context, bearer, id string) error {
+	if id == "" || bearer == "" {
+		return errors.New("operator and operation required")
+	}
+	var got map[string]any
+	code, err := w.JSON(ctx, http.MethodGet, "/operations/"+url.PathEscape(id), bearer, nil, &got)
+	want := map[string]any{
+		"id": id, "description": "", "createdAt": nil, "createdBy": "", "modifiedAt": nil,
+		"done": true, "metadata": nil, "principalType": "", "principalId": "", "principalDisplayName": "",
+		"response": map[string]any{"@type": "type.googleapis.com/google.protobuf.Empty", "value": map[string]any{}},
+	}
+	if err != nil || code != http.StatusOK || !reflect.DeepEqual(got, want) {
+		return errors.New("public Get did not confirm the same minimal receipt")
+	}
+	return nil
 }
 
 // The base serve can change issuer policy while its startup projections run.
@@ -139,7 +163,10 @@ func (w *Wire) ProvisionStandingCreatorWithKeyTTL(ctx context.Context, operator 
 	if json.Unmarshal(raw, &grant) != nil {
 		return nil, errors.New("gateway Operation shape is invalid")
 	}
-	grant, err = w.AwaitOperation(ctx, operator.Bearer(), grant)
+	if !grant.Done || grant.Error != nil || len(grant.Response) == 0 {
+		return nil, errors.New("gateway GrantAdmin did not finish synchronously")
+	}
+	err = w.ConfirmPublicReceipt(ctx, operator.Bearer(), grant.ID)
 	if err != nil {
 		return nil, fmt.Errorf("standing creator Cluster.GrantAdmin: %w", err)
 	}

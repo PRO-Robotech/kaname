@@ -23,6 +23,7 @@ import (
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/domain"
+	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 )
 
 // Handler implements iamv1.InternalClusterServiceServer.
@@ -66,7 +67,7 @@ func (h *Handler) GrantAdmin(ctx context.Context, req *iamv1.GrantClusterAdminRe
 	if st == iamv1.ClusterGrantSubjectType_CLUSTER_GRANT_SUBJECT_TYPE_UNSPECIFIED {
 		st = iamv1.ClusterGrantSubjectType_USER
 	}
-	return h.grant.Execute(ctx, st, req.GetSubjectId())
+	return h.grant.Execute(edgecredential.From(ctx), st, req.GetSubjectId())
 }
 
 // RevokeAdmin — revokes cluster-admin authority from a subject (synchronous).
@@ -76,7 +77,7 @@ func (h *Handler) RevokeAdmin(ctx context.Context, req *iamv1.RevokeClusterAdmin
 	if st == iamv1.ClusterGrantSubjectType_CLUSTER_GRANT_SUBJECT_TYPE_UNSPECIFIED {
 		st = iamv1.ClusterGrantSubjectType_USER
 	}
-	return h.revoke.Execute(ctx, st, req.GetSubjectId())
+	return h.revoke.Execute(edgecredential.From(ctx), st, req.GetSubjectId())
 }
 
 // ListAdmins — returns all currently-active cluster admin entries.

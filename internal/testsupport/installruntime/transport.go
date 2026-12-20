@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/PRO-Robotech/corelib/grpcsrv"
+	"github.com/PRO-Robotech/corelib/principalwire"
 	"github.com/golang-jwt/jwt/v5"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -129,18 +130,19 @@ func (w *Wire) JWKSReady(ctx context.Context) error {
 // Он не несёт административной выдачи. Только штатная начальная настройка запуска даёт O
 // эти полномочия; штатный запрос /me должен принять полученный токен церемонии.
 type OperatorGiven struct {
-	UserID, SessionBearer, ClientID, ClientSecret, RedirectURI string
+	UserID, SessionID, SessionBearer, ClientID, ClientSecret, RedirectURI string
 }
 
 // VerifiedOperator не может создаваться вне этого пакета. Его шлюзовые
 // идентичность/ACR выводятся из того же токена, принятого настоящим считывателем /me.
-type VerifiedOperator struct{ token, userID, acr string }
+type VerifiedOperator struct{ token, userID, acr, sessionID, issuance string }
 
 func (o *VerifiedOperator) Bearer() string { return o.token }
 func (o *VerifiedOperator) UserID() string { return o.userID }
 func (o *VerifiedOperator) GatewayContext(ctx context.Context) context.Context {
 	return metadata.NewOutgoingContext(ctx, metadata.Pairs(grpcsrv.MDKeyPrincipalType, "user",
-		grpcsrv.MDKeyPrincipalID, o.userID, grpcsrv.MDKeyTokenACR, o.acr))
+		grpcsrv.MDKeyPrincipalID, o.userID, grpcsrv.MDKeyTokenACR, o.acr,
+		principalwire.MetaTokenSessionID, o.sessionID, principalwire.MetaTokenJti, o.issuance))
 }
 
 func randomURLToken() (string, error) {
@@ -206,7 +208,13 @@ func (w *Wire) ExchangeOperator(ctx context.Context, given OperatorGiven) (*Veri
 	if _, _, err := new(jwt.Parser).ParseUnverified(token.AccessToken, claims); err != nil || claims["sub"] != given.UserID || claims["kaname_principal_type"] != "user" || claims["acr"] != "2" {
 		return nil, errors.New("accepted operator credential does not carry the expected user/ACR2")
 	}
-	return &VerifiedOperator{token: token.AccessToken, userID: given.UserID, acr: "2"}, nil
+	// Only after /me has verified this exact token. The RPC server checks
+	// that the issuance and the session used to obtain it still match.
+	jti, _ := claims["jti"].(string)
+	if given.SessionID == "" || jti == "" {
+		return nil, errors.New("operator session or issuance missing")
+	}
+	return &VerifiedOperator{token: token.AccessToken, userID: given.UserID, acr: "2", sessionID: given.SessionID, issuance: jti}, nil
 }
 
 // JSON использует штатный предъявленный токен. Отрицательные случаи получают настоящий

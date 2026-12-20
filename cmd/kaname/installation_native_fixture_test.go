@@ -482,7 +482,7 @@ func (f *installationNativeWorld) renewOperator(t *testing.T, ctx context.Contex
 	t.Helper()
 	var err error
 	f.operator, err = f.wire.ExchangeOperator(ctx, installruntime.OperatorGiven{UserID: string(f.given.user),
-		SessionBearer: f.given.session.bearer.CookieValue(), ClientID: f.given.ic1.rec.ClientID,
+		SessionID: string(f.given.session.id), SessionBearer: f.given.session.bearer.CookieValue(), ClientID: f.given.ic1.rec.ClientID,
 		ClientSecret: f.given.ic1.secret, RedirectURI: lineA1R})
 	require.NoError(t, err)
 	f.secrets = append(f.secrets, f.operator.Bearer())

@@ -106,7 +106,7 @@ func (g *nativeAccessLabelGiven) readerBearer(t *testing.T, f *installationNativ
 	t.Helper()
 	r := g.reader
 	credential, err := f.wire.ExchangeOperator(f.given.ctx, installruntime.OperatorGiven{UserID: string(r.user),
-		SessionBearer: r.session.bearer.CookieValue(), ClientID: r.ic1.rec.ClientID, ClientSecret: r.ic1.secret, RedirectURI: lineA1R})
+		SessionID: string(r.session.id), SessionBearer: r.session.bearer.CookieValue(), ClientID: r.ic1.rec.ClientID, ClientSecret: r.ic1.secret, RedirectURI: lineA1R})
 	require.NoError(t, err)
 	f.secrets = append(f.secrets, r.session.bearer.CookieValue(), r.ic1.secret, credential.Bearer())
 	require.NotEqual(t, f.given.user, r.user)

@@ -47,7 +47,7 @@ func TestCatalogPublicationTwoNativeReplicas(t *testing.T) {
 	reader.markPerson()
 	reader.session = reader.seedSession("2")
 	reader.ic1 = reader.seedClient("catalog-native-reader", domain.InteractiveClientActive, []string{lineA1R})
-	credential, err := f.wire.ExchangeOperator(ctx, installruntime.OperatorGiven{UserID: string(reader.user), SessionBearer: reader.session.bearer.CookieValue(), ClientID: reader.ic1.rec.ClientID, ClientSecret: reader.ic1.secret, RedirectURI: lineA1R})
+	credential, err := f.wire.ExchangeOperator(ctx, installruntime.OperatorGiven{UserID: string(reader.user), SessionID: string(reader.session.id), SessionBearer: reader.session.bearer.CookieValue(), ClientID: reader.ic1.rec.ClientID, ClientSecret: reader.ic1.secret, RedirectURI: lineA1R})
 	require.NoError(t, err)
 	f.secrets = append(f.secrets, reader.session.bearer.CookieValue(), reader.ic1.secret, credential.Bearer())
 	requireNativeAuthority(t, reader, "user", string(reader.user), 0)

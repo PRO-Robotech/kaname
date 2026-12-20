@@ -283,8 +283,10 @@ func (f *installationNativeWorld) ridAdmin(t *testing.T, id string, grant bool) 
 	require.NoError(t, err)
 	var op installruntime.Operation
 	require.NoError(t, json.Unmarshal(raw, &op))
-	_, err = f.wire.AwaitOperation(f.given.ctx, f.operator.Bearer(), op)
-	require.NoError(t, err)
+	require.True(t, op.Done)
+	require.Nil(t, op.Error)
+	require.NotEmpty(t, op.Response)
+	require.NoError(t, f.wire.ConfirmPublicReceipt(f.given.ctx, f.operator.Bearer(), op.ID))
 	ctx, cancel := context.WithTimeout(f.given.ctx, 20*time.Second)
 	defer cancel()
 	for {

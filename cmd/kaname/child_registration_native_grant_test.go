@@ -35,7 +35,7 @@ func childNativePerson(t *testing.T, f *installationNativeWorld, name string) *c
 func exchangeChildNativePerson(t *testing.T, f *installationNativeWorld, person *ceremonyWorld) *installruntime.VerifiedOperator {
 	t.Helper()
 	operator, err := f.wire.ExchangeOperator(f.given.ctx, installruntime.OperatorGiven{
-		UserID: string(person.user), SessionBearer: person.session.bearer.CookieValue(),
+		UserID: string(person.user), SessionID: string(person.session.id), SessionBearer: person.session.bearer.CookieValue(),
 		ClientID: f.given.ic1.rec.ClientID, ClientSecret: f.given.ic1.secret, RedirectURI: lineA1R,
 	})
 	require.NoError(t, err)
