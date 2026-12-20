@@ -107,6 +107,15 @@ func TestPerformanceAccountingMatrixReportsObservedPlans(t *testing.T) {
 	require.Contains(t, text, "триггер")
 }
 
+func TestPerformanceAccountingSinglePointHasNoGrowthVerdict(t *testing.T) {
+	prov := matrixProvenance()
+	prov.Postgres = "PostgreSQL fixture"
+	points := syntheticMatrix(10, 10, time.Millisecond, time.Millisecond, "Index Scan", "Index Scan")
+	body, err := renderMatrixReport(prov, points[:1], time.Second)
+	require.ErrorContains(t, err, "минимум две точки")
+	require.Empty(t, body)
+}
+
 func TestPerformanceAccountingMatrixIncludesSubjects(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -129,9 +138,25 @@ func TestPerformanceAccountingMatrixIncludesSubjects(t *testing.T) {
 			require.NotEmpty(t, root.SQL)
 		}
 	}
-	prov := matrixProvenance()
-	prov.Postgres = "PostgreSQL integration"
-	text, err := renderMatrixReport(prov, results, time.Second)
+	// У этой пробы одна точка. Сохраняем полные планы и вложенные запросы
+	// каждой операции без сравнения точки с самой собой.
+	point := results[0]
+	type evidence struct {
+		Roots              []matrixRootPlan  `json:"roots"`
+		PhysicalSQL        []matrixSQLNotice `json:"physicalSQL"`
+		ConstraintsChecked bool              `json:"constraintsChecked"`
+	}
+	ops := make(map[opKind]evidence, len(point.ops))
+	for _, k := range matrixOps() {
+		o, ok := point.ops[k]
+		require.True(t, ok, "нет свидетельства операции %s", k)
+		require.NotEmpty(t, o.roots, "нет плана операции %s", k)
+		ops[k] = evidence{o.roots, o.physicalSQL, o.constraintsChecked}
+	}
+	text, err := json.Marshal(struct {
+		Point matrixPoint         `json:"point"`
+		Ops   map[opKind]evidence `json:"operations"`
+	}{point.point, ops})
 	require.NoError(t, err)
 	t.Logf("MATRIX_SQL_EVIDENCE %s", text)
 }
