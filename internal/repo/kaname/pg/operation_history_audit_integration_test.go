@@ -79,6 +79,25 @@ func TestOperationTarget_HistoryGrantAuditFeeds(t *testing.T) {
 	*checker = auditPermission{subject, "admin", "account:" + a}
 	feed(author, codes.OK)
 	internal := internal_operations.NewHandler(internal_operations.NewListIamOperationsUseCase(repo).WithAdminChecker(checker))
+	// A rejected create naming A never belonged to the existing A. Only
+	// the requester and cluster audit can see its safe outcome (OH-10).
+	attemptAuthor := globalOperationLogin(t, ctx, pool, pool, other.ctx.UserID, "adm76")
+	attempt := operationFor(t, attemptAuthor, &iamv1.CreateAccountMetadata{AccountId: a})
+	require.NoError(t, repo.Create(attemptAuthor, attempt))
+	require.NoError(t, repo.MarkError(attemptAuthor, attempt.ID, status.New(codes.AlreadyExists, "private duplicate").Proto()))
+	feed(owner, codes.OK)
+	feed(author, codes.OK)
+	reader := shared.PublicOperationHandler(repo.PublicReads())
+	requested := &operationpb.GetOperationRequest{OperationId: attempt.ID}
+	receipt, err := reader.Get(attemptAuthor, requested)
+	require.NoError(t, err)
+	require.True(t, receipt.Done)
+	require.Equal(t, int32(codes.AlreadyExists), receipt.GetError().GetCode())
+	require.Empty(t, receipt.GetError().GetMessage())
+	require.Nil(t, receipt.Metadata)
+	_, err = reader.Get(owner, requested)
+	require.Equal(t, codes.NotFound, status.Code(err))
+
 	raw, session := forwardedOperationLogin(t, ctx, pool, other.ctx.UserID, "adm75")
 	request := &iamv1.ListIamOperationsRequest{}
 	_, err = internal.ListIamOperations(raw, request)
@@ -91,10 +110,19 @@ func TestOperationTarget_HistoryGrantAuditFeeds(t *testing.T) {
 	require.NoError(t, err)
 	got := []string{}
 	for _, row := range page.Operations {
-		check(row)
+		if row.Id == attempt.ID {
+			require.Equal(t, "Create", row.Description)
+			require.True(t, row.Done)
+			require.Equal(t, int32(codes.AlreadyExists), row.GetError().GetCode())
+			require.Empty(t, row.GetError().GetMessage())
+			require.Nil(t, row.Metadata)
+			require.Empty(t, row.GetPrincipalId())
+		} else {
+			check(row)
+		}
 		got = append(got, row.Id)
 	}
-	require.ElementsMatch(t, []string{id, foreign}, got)
+	require.ElementsMatch(t, []string{id, foreign, attempt.ID}, got)
 	_, err = pool.Exec(ctx, "UPDATE kaname.human_sessions SET ended_at=now(),ended_reason='logout' WHERE id=$1", string(session.ID))
 	require.NoError(t, err)
 	_, err = internal.ListIamOperations(raw, request)

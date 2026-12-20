@@ -11,7 +11,7 @@ tenancy-authz-core-acceptance.md, F1/F2/F3), НЕ легаси owner-required-п
 
 Трассировка IAM-1-NN (verifies-аннотация в title каждого кейса):
   F1 ownerUserId° output-only derived-from-caller (01/02/03) ·
-  F2 Account.Create one-shot сага: metadata несёт accountId+defaultProjectId,
+  F2 Account.Create one-shot сага: идентификаторы подтверждаются отдельным чтением,
      default Project("default") + owner-AccessBinding(deletionProtection=true) (04) ·
      Account.Delete RESTRICT на непустой аккаунт (06) ·
   F3 Project.accountId immutable (Move удалён, строго 2 уровня) (07/08) ·
@@ -21,7 +21,7 @@ tenancy-authz-core-acceptance.md, F1/F2/F3), НЕ легаси owner-required-п
 cross-account name), decision-table (owner-in-body × значение: attacker-id vs self-id
 — оба reject), state-transition (Operation done→durable; immutable-поля на Update),
 error-guessing (output-only-field reject, dup-name, RESTRICT-непустой), conformance
-(flat-shape, createdAt truncate, saga two-id metadata, default-project co-commit).
+(flat-shape, createdAt truncate, confirmed account and default project).
 
 Дисциплина (testing.md): read-your-writes → retry_until_authorized/poll_request_until_
 status на ПЕРВЫЙ доступ к своему свежему ресурсу; async op-poll с задержкой; negatives
@@ -113,33 +113,30 @@ CASES.append(Case(
     classes=["CRUD", "CONF"],
     priority="P0",
     steps=[
-        Step(
-            name="create-no-owner",
-            method="POST",
-            path="/iam/v1/accounts",
-            # NB: NO ownerUserId in body — owner° is derived from the authenticated caller.
-            body={"name": "rdown{{runId}}", "description": "iam-1 owner-derive probe"},
-            # Владельцем аккаунта может быть только ПОЛЬЗОВАТЕЛЬ (`owner_user_id` →
-            # `users(id)`), поэтому вызывающий — человек, а не служебная учётка
-            # матрицы: у неё запрос отвергается первым стейтментом. Человек — СВОЙ
-            # у этого кейса: заведение списывается с темпа личности, и складывать
-            # заведения разных кейсов в одного человека значит воспроизводить
-            # сценарий, который продукт отвергает.
-            auth=_HUMAN_DERIVE,
-            test_script=[
-                *assert_status(200),
-                *assert_iam_op(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accountId", "rdAccId"),
-                # Захват потомка САГИ — ради уборки, а не ради утверждения (его
-                # предмет — соседний кейс SAGA-TWO-ID). Без него снять аккаунт
-                # нельзя: `Account.Delete` отвергает непустой аккаунт (RESTRICT),
-                # а `default`-проект приезжает только этими метаданными.
-                *save_from_response("j.metadata && j.metadata.defaultProjectId", "rdDefPrjId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-no-owner",
+                method="POST",
+                path="/iam/v1/accounts",
+                # NB: NO ownerUserId in body — owner° is derived from the authenticated caller.
+                body={"name": "rdown{{runId}}", "description": "iam-1 owner-derive probe"},
+                # Владельцем аккаунта может быть только ПОЛЬЗОВАТЕЛЬ (`owner_user_id` →
+                # `users(id)`), поэтому вызывающий — человек, а не служебная учётка
+                # матрицы: у неё запрос отвергается первым стейтментом. Человек — СВОЙ
+                # у этого кейса: заведение списывается с темпа личности, и складывать
+                # заведения разных кейсов в одного человека значит воспроизводить
+                # сценарий, который продукт отвергает.
+                auth=_HUMAN_DERIVE,
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_op(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var="rdAccId", default_project_var="rdDefPrjId",
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         retry_until_authorized(Step(
             name="get-owner-derived",
             method="GET",
@@ -267,38 +264,36 @@ CASES.append(Case(
 
 
 # ===========================================================================
-# F2 — Account.Create one-shot сага: metadata(accountId+defaultProjectId),
+# F2 — Account.Create создаёт аккаунт вместе с проектом по умолчанию,
 #      default Project("default") + owner-AccessBinding(deletionProtection=true)
 #      (IAM-1-04); Account.Delete RESTRICT на непустой аккаунт (IAM-1-06)
 # ===========================================================================
 
 CASES.append(Case(
     id="IAM-ACC-RD-CR-SAGA-TWO-ID-OK",
-    title="IAM-1-04: Account.Create сага → metadata несёт accountId И defaultProjectId (оба до done); "
-          "default Project name=='default', accountId==metadata.accountId (co-commit); owner-AccessBinding "
+    title="IAM-1-04: Account.Create → ID аккаунта и проекта проверяются после завершения; "
+          "default Project name=='default', accountId совпадает с созданным аккаунтом; owner-AccessBinding "
           "scopeType iam.account, deletionProtection=true (F5 owner-binding защищён)",
     classes=["CRUD", "SAGA", "CONF"],
     priority="P0",
     steps=[
-        Step(
-            name="create-saga",
-            method="POST",
-            path="/iam/v1/accounts",
-            body={"name": "rdsaga{{runId}}", "description": "iam-1 saga two-id metadata"},
-            auth=_HUMAN_SAGA,
-            test_script=[
-                *assert_status(200),
-                *assert_iam_op(),
-                *save_from_response("j.id", "opId"),
-                # F2: BOTH ids present in metadata BEFORE done (client не List'ит дефолт-проект).
-                *save_from_response("j.metadata && j.metadata.accountId", "sagaAccId"),
-                *save_from_response("j.metadata && j.metadata.defaultProjectId", "sagaDefProjId"),
-                "pm.test('metadata carries accountId (acc-prefix)', () => pm.expect(pm.environment.get('sagaAccId')||'').to.match(/^acc[a-z0-9]/));",
-                "pm.test('metadata carries defaultProjectId (prj-prefix)', () => pm.expect(pm.environment.get('sagaDefProjId')||'').to.match(/^prj[a-z0-9]/));",
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-saga",
+                method="POST",
+                path="/iam/v1/accounts",
+                body={"name": "rdsaga{{runId}}", "description": "iam-1 saga two-id metadata"},
+                auth=_HUMAN_SAGA,
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_op(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var="sagaAccId", default_project_var="sagaDefProjId",
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         # Default Project co-committed in the SAME writer-tx: name=="default", accountId matches.
         retry_until_authorized(Step(
             name="get-default-project",
@@ -357,25 +352,22 @@ CASES.append(Case(
     priority="P1",
     steps=[
         # Self-seed a fresh saga account (carries a default project → RESTRICT-non-empty).
-        Step(
-            name="seed-acc-for-restrict",
-            method="POST",
-            path="/iam/v1/accounts",
-            body={"name": "rdrst{{runId}}", "description": "iam-1 delete-restrict probe"},
-            auth=_HUMAN_RESTRICT,
-            test_script=[
-                *assert_status(200), *assert_iam_op(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accountId", "rstAccId"),
-                # Тот самый проект, из-за которого аккаунт непуст, — предмет
-                # утверждения ниже и одновременно единственный способ убрать за
-                # собой: пока он есть, аккаунт не снять, а после его снятия
-                # аккаунт снимается обычным порядком.
-                *save_from_response("j.metadata && j.metadata.defaultProjectId", "rstDefPrjId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="seed-acc-for-restrict",
+                method="POST",
+                path="/iam/v1/accounts",
+                body={"name": "rdrst{{runId}}", "description": "iam-1 delete-restrict probe"},
+                auth=_HUMAN_RESTRICT,
+                test_script=[
+                    *assert_status(200), *assert_iam_op(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            assert_op_success(),
+            result_var="rstAccId", default_project_var="rstDefPrjId",
         ),
-        poll_operation_until_done(),
-        assert_op_success(),
         # Delete the non-empty account → async Operation.error FAILED_PRECONDITION.
         retry_until_authorized(Step(
             name="delete-nonempty",
@@ -528,11 +520,7 @@ CASES.append(Case(
             auth="jwtAccountAdminA",
             test_script=[*assert_status(200), *save_from_response("j.id", "opId")],
         ),
-        # Текст владельца ЦЕЛИКОМ: «already exists» несут пять разных отказов iam
-        # (Account/Group/Project/Role/ServiceAccount), и утверждение об общей части
-        # проходило на отказе о ЧУЖОМ ресурсе (kacho#1748).
-        assert_op_error(6, "ALREADY_EXISTS",
-                        msg_text="Project with name rddup{{runId}} already exists"),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         # Same name under accountB (jwtAccountAdminB) → success (per-account uniqueness).
         *confirmed_creation(
             Step(

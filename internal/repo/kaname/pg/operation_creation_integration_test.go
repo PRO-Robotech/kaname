@@ -16,6 +16,7 @@ import (
 	"github.com/PRO-Robotech/corelib/grpcsrv"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/principalwire"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/account"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationresolver"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
@@ -179,6 +180,43 @@ func forwardedOperationLogin(t *testing.T, base context.Context, admin *pgxpool.
 	require.NoError(t, err)
 	require.NotNil(t, verified)
 	return verified, session
+}
+
+func TestOperationTarget_FullAccountCreationCommitsGeneration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration: PostgreSQL")
+	}
+	w := sevenCRUDPublicFixture(t, "account.create", "")
+	c := globalOperationLogin(t, w.ctx, w.r.admin, w.r.runtime, w.actor, "wn22")
+	repo, err := pg.NewOperationRepo(w.r.runtime, shared.NewTerminalRefusalRepo(operations.NewRepo(w.r.runtime, "kaname")))
+	require.NoError(t, err)
+	uc := account.NewCreateAccountUseCase(w.full, repo).WithAccountCreateWriter(w.factory)
+	op, err := uc.Execute(c, domain.Account{Name: "account-history"})
+	require.NoError(t, err)
+	require.NotNil(t, op)
+	done := awaitOperation(t, w.ctx, repo, op.ID)
+	require.Nil(t, done.Error)
+	var created iamv1.CreateAccountMetadata
+	require.NoError(t, done.Metadata.UnmarshalTo(&created))
+	require.NotEmpty(t, created.GetAccountId())
+	require.NotEmpty(t, created.GetDefaultProjectId())
+	require.Equal(t, 1, sevenCRUDCount(t, w, `SELECT count(*) FROM kaname.projects WHERE id=$1 AND account_id=$2 AND name='default'`, created.GetDefaultProjectId(), created.GetAccountId()))
+	// The same transaction creates two objects. The command belongs to
+	// the account and must not be attributed to its default project.
+	check := &operationListCheck{}
+	accounts := shared.NewResourceOperationsUseCase(repo, "iam.account", check)
+	projects := shared.NewResourceOperationsUseCase(repo, "iam.project", check)
+	page, _, err := accounts.Execute(c, created.GetAccountId(), 1, "")
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, op.ID, page[0].ID)
+	children, _, err := projects.Execute(c, created.GetDefaultProjectId(), 1, "")
+	require.NoError(t, err)
+	require.Empty(t, children)
+	all, _, err := repo.List(c, operations.ListFilter{AccountID: created.GetAccountId()})
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Equal(t, op.ID, all[0].ID)
 }
 
 func TestOperationTarget_FullProjectCreationCommitsGeneration(t *testing.T) {

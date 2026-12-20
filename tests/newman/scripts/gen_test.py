@@ -1633,10 +1633,20 @@ def test_account_teardown_uses_only_a_committed_account_and_its_own_default_proj
     poll = gen.Step(name="poll", method="GET", path="/operations/{{opId}}", auth=request.auth)
     steps = gen.confirmed_creation(request, poll, result_var="account", default_project_var="child")
     assert len(steps) == 5 and all(s.auth == request.auth for s in steps)
+    unnamed = gen.confirmed_creation(
+        gen.Step(name="unnamed", method="POST", path=request.path, auth=request.auth, body={}),
+        poll, result_var="account", unnamed_owner="owner",
+    )
+    supplied = gen.confirmed_creation(
+        gen.Step(name="supplied", method="POST", path=request.path, auth=request.auth, body={"id": "{{customId}}"}),
+        poll, result_var="account", listed_checks=["pm.test('owner', () => pm.expect(r.ownerUserId).to.eql('usr1'));"],
+    )
+    assert supplied[2].path == "/iam/v1/accounts?filter=name%3D%22{{customId}}%22"
     scripts = ["\n".join(steps[0].pre_script)] + ["\n".join(step.test_script) for step in steps[1:]]
+    scripts.extend("\n".join(flow[2].test_script) for flow in (unnamed, supplied))
     driver = r"""
 const assert = require('node:assert/strict');
-const [start, poll, lookup, history, child] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const [start, poll, lookup, history, child, unnamed, supplied] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
 const env = new Map([['opId','iop7'],['runId','123']]);
 function execute(script, data) {
   let failed = false;
@@ -1673,6 +1683,19 @@ for (const op of [receipt,typed]) {
     assert.equal(execute(child,{projects:rows}),good);
     assert.equal(env.get('child'),good?'prj1':undefined);
   }
+}
+const auto={id:'acc2',name:'acc2',ownerUserId:'usr1'},explicit={id:'office-a',name:'office-a',ownerUserId:'usr1'};
+env.set('owner',auto.ownerUserId);env.set('customId',explicit.id);
+for (const [selector, account] of [[unnamed,auto],[supplied,explicit]]) {
+  for (const bad of [{...account,name:'other'}, {...account,id:'acc3'}]) {
+    reset();assert(execute(poll,receipt));env.set('accountReadAttempts','30');
+    assert(!execute(selector,{accounts:[bad]}));assert(!env.has('accountListedCandidate'));
+  }
+  reset();assert(execute(poll,receipt));env.set('accountReadAttempts','30');
+  assert(!execute(selector,{accounts:[{...account,ownerUserId:'usr2'}]}));
+  reset();assert(execute(poll,receipt));assert(execute(selector,{accounts:[account]}));
+  assert(!env.has('account'));assert(execute(history,{operations:[created]}));
+  assert.equal(env.get('account'),account.id);
 }
 reset();assert(!execute(poll,{...typed,metadata:{...typed.metadata,defaultProjectId:'prj2'}}));
 reset();assert(execute(poll,typed));assert(!execute(lookup,{accounts:[{...row,id:'acc2'}]}));

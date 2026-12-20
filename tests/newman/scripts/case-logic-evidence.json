@@ -169,11 +169,11 @@
       "note": "Для scope и target сверяются настоящие ответы Create, данные операции, чтение ссылок и отказы с именем типа или поля. Один PATCH проверяет неизменяемость scope. Удаление, отзыв и повторная выдача различаются последующим чтением и исходом новой операции. Для List остаются публичный отказ размера при −1 с контролем 1000, неверный токен, неизвестный ключ и фильтр со свежей выдачей. Второй отказ диапазона при 2000 перенесён в TestAccessBindingListPageSizeHTTPMapping. Go — internal/apps/kaname/api/access_binding/f9_gates_integration_test.go:48, internal/apps/kaname/api/access_binding/f9_gates_integration_test.go:89, internal/apps/kaname/api/access_binding/target_live_catalog_test.go:135, internal/apps/kaname/api/access_binding/target_object_id_grammar_world_integration_test.go:30, internal/apps/kaname/api/access_binding/revoke_test.go:93, internal/repo/kaname/pg/access_binding_integration_test.go:473, internal/apps/kaname/api/access_binding/f11_list_test.go:54, internal/apps/kaname/api/access_binding/f11_list_test.go:77."
     },
     "iam-account-redesign.postman_collection.json": {
-      "sha256": "aec6996229f3e6cf1cf1baa2f4a36057190e960051389a3dbd19a0558297969c",
+      "sha256": "c48155fee6acdfee870560b559c9b7716d91adb98398e0e44460db933b307b68",
       "note": "Проверяются владелец, ID аккаунта и выдачи при чтении REST после операции. Создание с явным владельцем сравнивает собственный и чужой ID. Для чужого проверяется также отсутствие ID операции. PATCH использует имена ownerUserId и accountId, тогда как основной набор проверяет поля с подчёркиваниями. Удаление непустого аккаунта и создание одноимённых проектов под двумя аккаунтами наблюдаются по завершению операций. Для повтора имени в A сохраняются контроль в B и уборка. Go — internal/apps/kaname/api/account/owner_derive_iam1_test.go:38, internal/apps/kaname/api/account/owner_derive_iam1_test.go:60, internal/apps/kaname/api/account/owner_derive_iam1_test.go:83, internal/apps/kaname/api/project/update_immutable_iam1_test.go:25, internal/apps/kaname/api/project/create_duplicate_name_integration_test.go:23."
     },
     "iam-account.postman_collection.json": {
-      "sha256": "3801cf0d125f364ac68cdac1fcb781b9d9007f81405bf84df0177e192c764a38",
+      "sha256": "afa7c3eabfc36770d5f7c22aeb6a7e9d20fd7d643552cb72b49caf041303fbc5",
       "note": "Для CRUD сверяются выдача операции, публичные чтения, статусы, формат ошибок и маски. ownerUserId с существующим чужим ID дополняет литерал и собственный ID из redesign. В списках меняются приглашённый администратор, посторонний субъект, размер страницы и токен. AID различает пустой и отсутствующий ID, владельца и служебную учётку, форму до проверки права, занятый и удалённый ID, ответы постороннему, ленту операций и ограничения имени. AID-05 и 07 посылают неверный ID при разных полномочиях. Индивидуальные сравнения отказов и префиксов вынесены отдельно. Go — internal/apps/kaname/api/account/owner_derive_iam1_test.go:60, internal/apps/kaname/api/account/list_authz_test.go:267, internal/apps/kaname/api/account/list_page_size_rejected_test.go:34, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:46, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:88, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:141, internal/apps/kaname/api/account/list_all_operations_test.go:76."
     },
     "iam-group.postman_collection.json": {
@@ -536,7 +536,7 @@
       ]
     },
     "IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE": {
-      "folder_sha256": "98900a495c5dc4006949c9fbc05a2511db5e97d8412331e3c7df43666055d5a0",
+      "folder_sha256": "ec75f30224f200e8b15bada4dc6fc32e672bf15aa0abc21fb46c8fa7233ba993",
       "verdict": "partial",
       "remaining_coverage": "В Newman сохраняются HTTP-статусы, текст в JSON и проверка публичного списка. Положительный близнец создаёт аккаунт для Ф4-30.",
       "comparisons": [
@@ -569,7 +569,7 @@
           "note": "Оба теста отличают ошибку формы от резерва. В FULL проверены начало сообщения с именем поля и отсутствие текста резерва."
         },
         {
-          "request_index": 5,
+          "request_index": 8,
           "request": "IAM-ACC-F4-29-RESERVED-PREFIX-ON-CREATE :: f429-twin-created",
           "result": "same_service_property",
           "newman": ["pm.expect(pm.response.json().name).to.eql('personal-cloud' + pm.environment.get('rsvTail'));"],
@@ -622,9 +622,9 @@
       ]
     },
     "IAM-ACC-CR-NEG-NAME-DUP": {
-      "folder_sha256": "e4d254cfff277959dba17122923cc9c8ba292ea6c0fb547b6bb2a37785266d83",
+      "folder_sha256": "6198ee3bcdee9f36fcceb7a6a4d1c5095be9b494aa1ae7af05687e3ddf7b2b59",
       "verdict": "partial",
-      "remaining_coverage": "POST создания аккаунта и чтение операции служат живыми проверками #655. Newman проверяет HTTP 200 и текст в JSON.",
+      "remaining_coverage": "POST создания аккаунта и чтение операции служат живыми проверками #655. Newman проверяет HTTP 200, совпадение ID, код отказа и отсутствие закрытых данных. Go проверяет точный текст в хранилище.",
       "comparisons": [
         {
           "request_index": 1,
@@ -632,11 +632,21 @@
           "result": "same_service_property",
           "newman": [
             "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-            "pm.test('error code 6 (ALREADY_EXISTS)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6));",
-            "pm.expect(opMsg, JSON.stringify(j)).to.eql('Account with name crud-' + pm.environment.get('runId') + ' already exists');"
+            "pm.test('error code 6 (ALREADY_EXISTS)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6));"
           ],
-          "go": {"account_create_operation": [201, 202, 204, 205, 207, 208, 209]},
-          "note": "Повтор Create с тем же именем завершается отдельной операцией. Проверены завершение, код AlreadyExists и полный текст с исходным именем."
+          "go": {"account_create_operation": [201, 202, 204, 205, 207]},
+          "note": "Повтор Create с тем же именем завершается отдельной операцией с кодом AlreadyExists."
+        },
+        {
+          "request_index": 1,
+          "request": "IAM-ACC-CR-NEG-NAME-DUP :: assert-op-error",
+          "result": "partial_match",
+          "newman": [
+            "pm.expect(j.error.message || '').to.eql('');",
+            "pm.expect(j.error.details || []).to.eql([]);"
+          ],
+          "go": {"account_create_operation": [205, 206, 207, 208, 209]},
+          "note": "Go сверяет сохранённый текст с точным именем и отсутствие побочного изменения. Публичный ответ возвращает автору код без имени другого аккаунта."
         }
       ]
     },

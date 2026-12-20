@@ -1562,7 +1562,8 @@ def _default_project(name: str, auth: str, account_var: str, project_var: str) -
 
 
 def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str = "opId",
-                       default_project_var: Optional[str] = None) -> List[Step]:
+                       default_project_var: Optional[str] = None, unnamed_owner: Optional[str] = None,
+                       listed_checks: Optional[List[str]] = None) -> List[Step]:
     """Resolve a generated ID without exposing the target in Operation.Get.
 
     Look up a single candidate under the creator's own list rights. Prove the
@@ -1618,14 +1619,24 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
                           f" && row.target.resources.resources[0].id === pm.variables.replaceIn({js_str(obj['id'])})"
                           " && !!row.target.resources.resources[0].id && !row.target.resources.resources[0].id.includes('{')")
     elif collection == "accounts":
-        if not re.fullmatch(r"[a-zA-Z0-9_{}.-]+", fields["name"]):
-            raise ValueError(f"{request.name}: use a URL-safe account fixture name")
-        lookup = request.path + "?filter=name%3D%22" + fields["name"] + "%22"
-        keys = ["name"]
-        if fields.get("id"):
-            keys.append("id")
-            prefix = "[a-z][a-z0-9-]*"
-        condition = "true"
+        if unnamed_owner:
+            if fields.get("name") or fields.get("id") or not personal:
+                raise ValueError("use the default name selector only for a personal creation without id or name")
+            lookup = request.path + "?pageSize=1000"
+            keys = []
+            condition = (f"row.name === row.id && !!row.ownerUserId && "
+                         f"row.ownerUserId === pm.environment.get({js_str(unnamed_owner)})")
+        else:
+            # For an explicit ID without a name the server uses that ID as the name.
+            fields = {**fields, "name": fields.get("name") or fields.get("id", "")}
+            if not re.fullmatch(r"[a-zA-Z0-9_{}.-]+", fields["name"]):
+                raise ValueError(f"{request.name}: use a URL-safe account fixture name")
+            lookup = request.path + "?filter=name%3D%22" + fields["name"] + "%22"
+            keys = ["name"]
+            if fields.get("id"):
+                keys.append("id")
+                prefix = "[a-z][a-z0-9-]*"
+            condition = "true"
     else:
         scope = "projectId" if "projectId" in fields else "accountId"
         if scope == "projectId" and collection != "roles":
@@ -1688,6 +1699,8 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
             f"  typeof rows[0].id === 'string' && /^{prefix}[a-z0-9]+$/.test(rows[0].id);",
             "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
             f"if (found) pm.environment.set({candidate}, rows[0].id);",
+            *(["if (found) {", "  const r = rows[0];", *("  " + line for line in listed_checks), "}"]
+              if listed_checks else []),
         ],
     )
     history = Step(

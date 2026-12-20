@@ -222,53 +222,46 @@ CASES.append(Case(
         # `owner_user_id` is derived from the authenticated principal and references
         # `users(id)`, so the caller must be a user — a service-account bearer is
         # refused synchronously. The slot human is produced by the ceremony wave.
-        Step(
-            name="create",
-            method="POST",
-            path="/iam/v1/accounts",
-            # IAM-1 F1: ownerUserId° is derived-from-caller — NOT sent in the body.
-            body={"name": "crud-{{runId}}", "description": "newman account create probe"},
-            auth=_HUMAN_CRUD,
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accountId", "crudAccountId"),
-                # IAM-1 F2: Account.Create co-creates a "default" Project (id in
-                # metadata.defaultProjectId). Capture it so the Delete case can remove
-                # the child first — projects_account_fk is ON DELETE RESTRICT, so
-                # Account.Delete fails FailedPrecondition while the default project exists.
-                *save_from_response("j.metadata && j.metadata.defaultProjectId", "crudDefaultProjectId"),
-            ],
-        ),
-        # Step 2: Poll Operation until done.
-        Step(
-            name="poll-op",
-            method="GET",
-            path="/operations/{{opId}}",
-            # OperationService.Get is principal-scoped and hides a foreign operation
-            # behind 404 — the poll must run as whoever MINTED the operation.
-            auth=_HUMAN_CRUD,
-            test_script=[
-                "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                # Extract accountId from operation response if not yet saved from metadata above.
-                "if (j.response && j.response.id && !pm.environment.get('crudAccountId')) {",
-                "  pm.environment.set('crudAccountId', j.response.id);",
-                "}",
-            ],
+        *confirmed_creation(
+            Step(
+                name="create",
+                method="POST",
+                path="/iam/v1/accounts",
+                # IAM-1 F1: ownerUserId° is derived-from-caller — NOT sent in the body.
+                body={"name": "crud-{{runId}}", "description": "newman account create probe"},
+                auth=_HUMAN_CRUD,
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            # Step 2: Poll Operation until done.
+            Step(
+                name="poll-op",
+                method="GET",
+                path="/operations/{{opId}}",
+                # OperationService.Get is principal-scoped and hides a foreign operation
+                # behind 404 — the poll must run as whoever MINTED the operation.
+                auth=_HUMAN_CRUD,
+                test_script=[
+                    "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
+                    "const j = pm.response.json();",
+                    "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
+                    "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
+                    "if (!j.done && pc < 30) {",
+                    "  pm.environment.set('_pollCount', String(pc + 1));",
+                    "  const _ipd1 = Date.now(); while (Date.now() - _ipd1 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
+                    "  pm.execution.setNextRequest(pm.info.requestName);",
+                    "  return;",
+                    "}",
+                    "pm.environment.unset('_pollCount');",
+                    "pm.environment.unset('_pollStarted');",
+                    "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                    "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
+                ],
+            ),
+            result_var="crudAccountId", default_project_var="crudDefaultProjectId",
         ),
         # Step 3: Get confirms the created Account.
         retry_until_authorized(Step(
@@ -371,11 +364,7 @@ CASES.append(Case(
                 *save_from_response("j.id", "opId"),
             ],
         ),
-        # Poll and assert error.code == 6 (ALREADY_EXISTS).
-        # Текст владельца ЦЕЛИКОМ: «already exists» несут пять разных отказов iam,
-        # и утверждение об общей части проходило на отказе о ЧУЖОМ ресурсе (kacho#1748).
-        assert_op_error(6, "ALREADY_EXISTS",
-                        msg_text="Account with name crud-{{runId}} already exists"),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
     ],
 ))
 
@@ -1214,22 +1203,23 @@ CASES.append(Case(
     classes=["BVA"],
     priority="P2",
     steps=[
-        Step(
-            name="cr-name-min",
-            method="POST",
-            path="/iam/v1/accounts",
-            body={"name": "{{bvaMinName}}"},
-            auth=_HUMAN_BVA_MIN,
-            pre_script=_bva_name_script("bvaMinName", 3),
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accountId", "bvaMinAccId"),
-                *save_from_response("j.metadata && j.metadata.defaultProjectId", "bvaMinPrjId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="cr-name-min",
+                method="POST",
+                path="/iam/v1/accounts",
+                body={"name": "{{bvaMinName}}"},
+                auth=_HUMAN_BVA_MIN,
+                pre_script=_bva_name_script("bvaMinName", 3),
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            result_var="bvaMinAccId", default_project_var="bvaMinPrjId",
         ),
-        poll_operation_until_done(),
         # Уборка: сперва дочерний проект (FK RESTRICT), затем аккаунт.
         *reliable_delete("teardown-bva-min-project", "/iam/v1/projects/{{bvaMinPrjId}}",
                          auth=_HUMAN_BVA_MIN_STEPUP, op_key="bvaMinPrj"),
@@ -1245,22 +1235,23 @@ CASES.append(Case(
     classes=["BVA"],
     priority="P2",
     steps=[
-        Step(
-            name="cr-name-max",
-            method="POST",
-            path="/iam/v1/accounts",
-            body={"name": "{{bvaMaxName}}"},
-            auth=_HUMAN_BVA_MAX,
-            pre_script=_bva_name_script("bvaMaxName", 63),
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accountId", "bvaMaxAccId"),
-                *save_from_response("j.metadata && j.metadata.defaultProjectId", "bvaMaxPrjId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="cr-name-max",
+                method="POST",
+                path="/iam/v1/accounts",
+                body={"name": "{{bvaMaxName}}"},
+                auth=_HUMAN_BVA_MAX,
+                pre_script=_bva_name_script("bvaMaxName", 63),
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            result_var="bvaMaxAccId", default_project_var="bvaMaxPrjId",
         ),
-        poll_operation_until_done(),
         *reliable_delete("teardown-bva-max-project", "/iam/v1/projects/{{bvaMaxPrjId}}",
                          auth=_HUMAN_BVA_MAX_STEPUP, op_key="bvaMaxPrj"),
         *reliable_delete("teardown-bva-max-account", "/iam/v1/accounts/{{bvaMaxAccId}}",
@@ -1346,13 +1337,7 @@ CASES.append(Case(
                 *save_from_response("j.id", "opId"),
             ],
         ),
-        # Текст владельца ЦЕЛИКОМ: «cannot be deleted» несут ОДИННАДЦАТЬ разных
-        # отказов iam, и утверждение об общей части не различало, какая именно
-        # помеха удержала удаление (kacho#1748).
-        assert_op_error(9, "FAILED_PRECONDITION",
-                        msg_text="Account {{accountAId}} contains projects and cannot be deleted: "
-                                 "delete Project {{accHasChildrenFirstPrjId}} first "
-                                 "(projects: {{accHasChildrenPrjCount}})"),
+        assert_private_op_error(9, "FAILED_PRECONDITION"),
     ],
 ))
 
@@ -1426,41 +1411,39 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P1",
     steps=[
-        Step(
-            name="create-for-lsop",
-            method="POST",
-            path="/iam/v1/accounts",
-            body={"name": "lsop-{{runId}}", "description": "newman account list-ops test"},
-            auth=_HUMAN_LSOP,
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accountId", "lsopAccId"),
-                *save_from_response("j.metadata && j.metadata.defaultProjectId", "lsopPrjId"),
-            ],
-        ),
-        Step(
-            name="poll-create-for-lsop",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth=_HUMAN_LSOP,
-            test_script=[
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "if (j.response && j.response.id && !pm.environment.get('lsopAccId')) {",
-                "  pm.environment.set('lsopAccId', j.response.id);",
-                "}",
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-for-lsop",
+                method="POST",
+                path="/iam/v1/accounts",
+                body={"name": "lsop-{{runId}}", "description": "newman account list-ops test"},
+                auth=_HUMAN_LSOP,
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            Step(
+                name="poll-create-for-lsop",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth=_HUMAN_LSOP,
+                test_script=[
+                    "const j = pm.response.json();",
+                    "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
+                    "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
+                    "if (!j.done && pc < 30) {",
+                    "  pm.environment.set('_pollCount', String(pc + 1));",
+                    "  const _ipd2 = Date.now(); while (Date.now() - _ipd2 < 500) void 0; /* real inter-poll delay: cap 30 x 500ms ~= 15s budget (testing.md) */",
+                    "  pm.execution.setNextRequest(pm.info.requestName);",
+                    "  return;",
+                    "}",
+                    "pm.environment.unset('_pollCount');",
+                    "pm.environment.unset('_pollStarted');",
+                ],
+            ),
+            result_var="lsopAccId", default_project_var="lsopPrjId",
         ),
         Step(
             name="list-ops",
@@ -1667,35 +1650,22 @@ def _aid_reset(*names) -> list:
     return [f"pm.environment.unset({js_str(n)});" for n in names]
 
 
-def _aid_create(name, body, auth, acc_var=None, prj_var=None, pre=(), extra=()):
-    """Синхронный приём создания: Operation; захват проекта и (провизорно) аккаунта."""
-    script = [*assert_status(200), *assert_iam_operation_envelope(),
-              *save_from_response("j.id", "opId")]
-    if acc_var:
-        script += save_from_response("j.metadata && j.metadata.accountId", acc_var)
-    if prj_var:
-        script += save_from_response("j.metadata && j.metadata.defaultProjectId", prj_var)
+def _aid_create(name, body, auth, pre=(), extra=()):
+    """До завершения сохраняем только выданный идентификатор операции."""
     return Step(name=name, method="POST", path="/iam/v1/accounts", body=body, auth=auth,
-                pre_script=list(pre), test_script=[*script, *extra])
-
-
-def _aid_metadata_is(var) -> list:
-    return [f"pm.test({js_str(f'metadata.accountId is the supplied id ({var})')}, () => "
-            f"pm.expect((pm.response.json().metadata || {{}}).accountId, JSON.stringify(pm.response.json()))"
-            f".to.eql(pm.environment.get({js_str(var)})));"]
-
-
-def _aid_op_response(name, auth, checks) -> Step:
-    """Завершённая операция `opId`: `response` без `error`, и проверки ответа."""
-    return Step(name=name, method="GET", path="/operations/{{opId}}", auth=auth, op_var="opId",
-                test_script=[
-                    *assert_status(200),
-                    "const j = pm.response.json();",
-                    "pm.test('operation done with response, no error', () => "
-                    "pm.expect(j.done === true && Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                    "const r = j.response || {};",
-                    *checks,
+                pre_script=list(pre), test_script=[
+                    *assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId"),
+                    "pm.test('no provisional account details', () => {",
+                    "  const issued = pm.response.json();",
+                    "  pm.expect(!!(issued.metadata || issued.response || issued.description || issued.error)).to.eql(false);",
+                    "});",
+                    *extra,
                 ])
+
+
+def _aid_receipt(name, auth):
+    return Step(name=name, method="GET", path="/operations/{{opId}}", auth=auth, op_var="opId",
+                test_script=assert_status(200))
 
 
 def _aid_sync_refusal(name, body, auth, http, code, message, field=None, pre=()) -> Step:
@@ -1743,22 +1713,27 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P0",
     steps=[
-        _aid_create("create-without-id", {"name": "aid01-{{runId}}"}, _t1, "aid01Acc", "aid01Prj",
-                    extra=["pm.test('metadata.accountId has the generator form', () => "
-                           f"pm.expect((pm.response.json().metadata || {{}}).accountId).to.match({_AID_FORM}));"]),
-        poll_operation_until_done(),
-        _aid_op_response("op-response", _t1, [
-            "pm.test('response.id equals metadata.accountId', () => pm.expect(r.id).to.eql(pm.environment.get('aid01Acc')));",
-            f"pm.test('ownerUserId is the creating human', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get({js_str(_t1u)})));",
-        ]),
+        *confirmed_creation(
+            _aid_create("create-without-id", {"name": "aid01-{{runId}}"}, _t1),
+            poll_operation_until_done(),
+            _aid_receipt("op-response", _t1),
+            result_var="aid01Acc", default_project_var="aid01Prj",
+            listed_checks=[
+                f"pm.test('generated account id', () => pm.expect(r.id).to.match({_AID_FORM}));",
+                f"pm.test('ownerUserId is the creating human', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get({js_str(_t1u)})));",
+            ],
+        ),
         _aid_get_account("get-created", "aid01Acc", _t1, [
             "pm.test('same account', () => pm.expect(j.id).to.eql(pm.environment.get('aid01Acc')));"]),
-        _aid_create("create-empty-id", {"name": "aid01b-{{runId}}", "id": ""}, _t1, "aid01bAcc", "aid01bPrj",
-                    extra=["pm.test('empty id: metadata.accountId has the generator form', () => "
-                           f"pm.expect((pm.response.json().metadata || {{}}).accountId).to.match({_AID_FORM}));"]),
-        poll_operation_until_done(),
-        _aid_op_response("op-response-empty-id", _t1, [
-            "pm.test('response.id equals metadata.accountId', () => pm.expect(r.id).to.eql(pm.environment.get('aid01bAcc')));"]),
+        *confirmed_creation(
+            _aid_create("create-empty-id", {"name": "aid01b-{{runId}}", "id": ""}, _t1),
+            poll_operation_until_done(),
+            _aid_receipt("op-response-empty-id", _t1),
+            result_var="aid01bAcc", default_project_var="aid01bPrj",
+            listed_checks=[
+                f"pm.test('generated account id', () => pm.expect(r.id).to.match({_AID_FORM}));",
+            ],
+        ),
         *_aid_teardown("aid01", "aid01Acc", "aid01Prj", _t1s),
         *_aid_teardown("aid01b", "aid01bAcc", "aid01bPrj", _t1s),
     ],
@@ -1773,15 +1748,18 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P0",
     steps=[
-        _aid_create("create-with-id", {"id": "{{aid03X}}", "name": "aid03-{{runId}}"}, _a3,
-                    "aid03Acc", "aid03Prj", pre=[*_aid_reset("aid03X"), *_aid_ids(aid03X="aid03")],
-                    extra=_aid_metadata_is("aid03X")),
-        poll_operation_until_done(),
-        _aid_op_response("op-response", _a3, [
-            "pm.test('response.id = X', () => pm.expect(r.id).to.eql(pm.environment.get('aid03X')));",
-            "pm.test('response.name', () => pm.expect(r.name).to.eql('aid03-' + pm.environment.get('runId')));",
-            f"pm.test('ownerUserId is the admin', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get({js_str(_a3u)})));",
-        ]),
+        *confirmed_creation(
+            _aid_create("create-with-id", {"id": "{{aid03X}}", "name": "aid03-{{runId}}"}, _a3,
+                        pre=[*_aid_reset("aid03X"), *_aid_ids(aid03X="aid03")]),
+            poll_operation_until_done(),
+            _aid_receipt("op-response", _a3),
+            result_var="aid03Acc", default_project_var="aid03Prj",
+            listed_checks=[
+                "pm.test('listed resource.id = X', () => pm.expect(r.id).to.eql(pm.environment.get('aid03X')));",
+                "pm.test('listed resource.name', () => pm.expect(r.name).to.eql('aid03-' + pm.environment.get('runId')));",
+                f"pm.test('ownerUserId is the admin', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get({js_str(_a3u)})));",
+            ],
+        ),
         _aid_get_account("get-x", "aid03X", _a3, [
             "pm.test('id = X', () => pm.expect(j.id).to.eql(pm.environment.get('aid03X')));"]),
         retry_until_authorized(Step(
@@ -1800,14 +1778,17 @@ CASES.append(Case(
     classes=["CRUD"],
     priority="P1",
     steps=[
-        _aid_create("create-id-only", {"id": "{{aid04X}}"}, _a4, "aid04Acc", "aid04Prj",
-                    pre=[*_aid_reset("aid04X"), *_aid_ids(aid04X="aid04")], extra=_aid_metadata_is("aid04X")),
-        poll_operation_until_done(),
-        _aid_op_response("op-response", _a4, [
-            "pm.test('response.id = X', () => pm.expect(r.id).to.eql(pm.environment.get('aid04X')));",
-            "pm.test('response.name = X', () => pm.expect(r.name).to.eql(pm.environment.get('aid04X')));",
-            "pm.test('description names X', () => pm.expect(j.description).to.eql('Create account ' + pm.environment.get('aid04X')));",
-        ]),
+        *confirmed_creation(
+            _aid_create("create-id-only", {"id": "{{aid04X}}"}, _a4,
+                        pre=[*_aid_reset("aid04X"), *_aid_ids(aid04X="aid04")]),
+            poll_operation_until_done(),
+            _aid_receipt("op-response", _a4),
+            result_var="aid04Acc", default_project_var="aid04Prj",
+            listed_checks=[
+                "pm.test('listed resource.id = X', () => pm.expect(r.id).to.eql(pm.environment.get('aid04X')));",
+                "pm.test('listed resource.name = X', () => pm.expect(r.name).to.eql(pm.environment.get('aid04X')));",
+            ],
+        ),
         *_aid_teardown("aid04", "aid04Acc", "aid04Prj", _a4s),
     ],
 ))
@@ -1939,22 +1920,29 @@ CASES.append(Case(
     classes=["NEG"],
     priority="P0",
     steps=[
-        _aid_create("world-i-create", {"id": "{{aid12X}}", "name": "aid12-{{runId}}"}, _a12, None, "aid12Prj",
-                    pre=[*_aid_reset("aid12X", "aid12X2"), *_aid_ids(aid12X="aid12"), *_aid_str_ids(aid12X2=("dlputi1u-", "aid12xl"))],
-                    extra=_aid_metadata_is("aid12X")),
-        poll_operation_until_done(),
-        _aid_op_response("world-i-created", _a12, [
-            "pm.test('response.id = X', () => pm.expect(r.id).to.eql(pm.environment.get('aid12X')));"]),
-        _aid_create("world-i-again", {"id": "{{aid12X}}", "name": "aid12b-{{runId}}"}, _a12,
-                    extra=_aid_metadata_is("aid12X")),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account {{aid12X}} already exists"),
-        _aid_create("world-ii-create", {"id": "{{aid12X2}}"}, _a12, None, "aid12Prj2",
-                    extra=_aid_metadata_is("aid12X2")),
-        poll_operation_until_done(),
-        _aid_op_response("world-ii-created", _a12, [
-            "pm.test('response.name = X2', () => pm.expect(r.name).to.eql(pm.environment.get('aid12X2')));"]),
-        _aid_create("world-ii-again", {"id": "{{aid12X2}}"}, _a12, extra=_aid_metadata_is("aid12X2")),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account {{aid12X2}} already exists"),
+        *confirmed_creation(
+            _aid_create("world-i-create", {"id": "{{aid12X}}", "name": "aid12-{{runId}}"}, _a12,
+                        pre=[*_aid_reset("aid12X", "aid12X2"), *_aid_ids(aid12X="aid12"), *_aid_str_ids(aid12X2=("dlputi1u-", "aid12xl"))]),
+            poll_operation_until_done(),
+            _aid_receipt("world-i-created", _a12),
+            result_var="aid12PrjAccount", default_project_var="aid12Prj",
+            listed_checks=[
+                "pm.test('listed resource.id = X', () => pm.expect(r.id).to.eql(pm.environment.get('aid12X')));",
+            ],
+        ),
+        _aid_create("world-i-again", {"id": "{{aid12X}}", "name": "aid12b-{{runId}}"}, _a12),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
+        *confirmed_creation(
+            _aid_create("world-ii-create", {"id": "{{aid12X2}}"}, _a12),
+            poll_operation_until_done(),
+            _aid_receipt("world-ii-created", _a12),
+            result_var="aid12Prj2Account", default_project_var="aid12Prj2",
+            listed_checks=[
+                "pm.test('listed resource.name = X2', () => pm.expect(r.name).to.eql(pm.environment.get('aid12X2')));",
+            ],
+        ),
+        _aid_create("world-ii-again", {"id": "{{aid12X2}}"}, _a12),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         _aid_get_account("x-unchanged", "aid12X", _a12, [
             "pm.test('name unchanged', () => pm.expect(j.name).to.eql('aid12-' + pm.environment.get('runId')));"]),
         _aid_get_account("x2-unchanged", "aid12X2", _a12, [
@@ -1971,23 +1959,39 @@ CASES.append(Case(
     classes=["IDM", "NEG"],
     priority="P1",
     steps=[
-        _aid_create("first", {"id": "{{aid13X}}", "name": "aid13-{{runId}}", "labels": {"k": "v1"}}, _a13,
-                    None, "aid13Prj", pre=[*_aid_reset("aid13X"), *_aid_ids(aid13X="aid13")],
-                    extra=[*_aid_metadata_is("aid13X"), "pm.environment.set('aid13FirstOp', pm.response.json().id || '');"]),
-        poll_operation_until_done(),
+        *confirmed_creation(
+            _aid_create("first", {"id": "{{aid13X}}", "name": "aid13-{{runId}}", "labels": {"k": "v1"}}, _a13,
+                        pre=[*_aid_reset("aid13X"), *_aid_ids(aid13X="aid13")],
+                        extra=["pm.environment.set('aid13FirstOp', pm.response.json().id || '');"]),
+            poll_operation_until_done(),
+            result_var="aid13PrjAccount", default_project_var="aid13Prj",
+        ),
         _aid_get_account("first-state", "aid13X", _a13, [
             "pm.environment.set('aid13CreatedAt', j.createdAt || '');",
             "pm.test('labels', () => pm.expect(j.labels).to.eql({k: 'v1'}));"]),
         _aid_create("repeat", {"id": "{{aid13X}}", "name": "aid13-{{runId}}", "labels": {"k": "v1"}}, _a13),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account {{aid13X}} already exists"),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         # Первая операция читается ПОСЛЕ опроса её же переменной: шаг ниже — одиночный
         # GET, и без опроса той же операции его `done` судил бы расписание воркера
         # (kaname#948, проба op_read_awaits_done_test.py).
         assert_op_success(auth=_a13, op_var="aid13FirstOp"),
         Step(name="first-op-still-succeeded", method="GET", path="/operations/{{aid13FirstOp}}", auth=_a13,
              test_script=[*assert_status(200), "const j = pm.response.json();",
-                          "pm.test('first op done with response.id = X', () => pm.expect(j.done && j.response && "
-                          "j.response.id, JSON.stringify(j)).to.eql(pm.environment.get('aid13X')));"]),
+                          "pm.test('same successful operation without a private description', () => {",
+                          "  pm.expect(j.id).to.eql(pm.environment.get('aid13FirstOp'));",
+                          "  pm.expect(j.done).to.eql(true);",
+                          "  pm.expect(j.error).to.not.exist;",
+                          "  pm.expect(j.description || '').to.eql('');",
+                          "  const r = j.response || {};",
+                          "  if (r['@type'] === 'type.googleapis.com/google.protobuf.Empty') {",
+                          "    pm.expect(Object.keys(r).length).to.eql(1);",
+                          "    pm.expect(j.metadata).to.not.exist;",
+                          "  } else {",
+                          "    pm.expect(r['@type']).to.eql('type.googleapis.com/kaname.cloud.iam.v1.Account');",
+                          "    pm.expect(r.id).to.eql(pm.environment.get('aid13X'));",
+                          "    pm.expect(j.metadata.accountId).to.eql(r.id);",
+                          "  }",
+                          "});"]),
         _aid_get_account("account-unchanged", "aid13X", _a13, [
             "pm.test('labels unchanged', () => pm.expect(j.labels).to.eql({k: 'v1'}));",
             "pm.test('createdAt unchanged', () => pm.expect(j.createdAt).to.eql(pm.environment.get('aid13CreatedAt')));"],
@@ -2011,7 +2015,7 @@ CASES.append(Case(
                           "pm.expect(pm.response.json().name || '').to.not.eql(''));",
                           "pm.environment.set('aid15SeededName', pm.response.json().name || '');"]),
         _aid_create("create-seeded-id", {"id": _AID_SEEDED, "name": "aid15-{{runId}}"}, _as),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text=f"Account {_AID_SEEDED} already exists"),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         Step(name="seeded-unchanged", method="GET", path=f"/iam/v1/accounts/{_AID_SEEDED}", auth=_as,
              test_script=[*assert_status(200),
                           "pm.test('seeded account keeps its name', () => pm.expect(pm.response.json().name)"
@@ -2026,26 +2030,33 @@ CASES.append(Case(
     classes=["NEG"],
     priority="P0",
     steps=[
-        _aid_create("create-x", {"id": "{{aid16X}}", "name": "aid16-{{runId}}"}, _a16, None, "aid16Prj",
-                    pre=[*_aid_reset("aid16X", "aid16Y"), *_aid_ids(aid16X="aid16", aid16Y="aid16y")],
-                    extra=_aid_metadata_is("aid16X")),
-        poll_operation_until_done(),
-        _aid_op_response("x-created", _a16, [
-            "pm.test('response.id = X', () => pm.expect(r.id).to.eql(pm.environment.get('aid16X')));"]),
+        *confirmed_creation(
+            _aid_create("create-x", {"id": "{{aid16X}}", "name": "aid16-{{runId}}"}, _a16,
+                        pre=[*_aid_reset("aid16X", "aid16Y"), *_aid_ids(aid16X="aid16", aid16Y="aid16y")]),
+            poll_operation_until_done(),
+            _aid_receipt("x-created", _a16),
+            result_var="aid16PrjAccount", default_project_var="aid16Prj",
+            listed_checks=[
+                "pm.test('listed resource.id = X', () => pm.expect(r.id).to.eql(pm.environment.get('aid16X')));",
+            ],
+        ),
         *reliable_delete("delete-x-project", "/iam/v1/projects/{{aid16Prj}}", auth=_a16s, op_key="aid16Prj",
                          terminal_codes=(200,), require_operation=True),
         *reliable_delete("delete-x", "/iam/v1/accounts/{{aid16X}}", auth=_a16s, op_key="aid16Acc",
                          terminal_codes=(200,), require_operation=True),
         _aid_get_absent("x-is-gone", "aid16X", _a16),
-        _aid_create("create-x-again", {"id": "{{aid16X}}", "name": "aid16b-{{runId}}"}, _a16,
-                    extra=_aid_metadata_is("aid16X")),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account {{aid16X}} already exists"),
+        _aid_create("create-x-again", {"id": "{{aid16X}}", "name": "aid16b-{{runId}}"}, _a16),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         _aid_get_absent("x-still-gone", "aid16X", _a16),
-        _aid_create("twin-fresh-y", {"id": "{{aid16Y}}", "name": "aid16y-{{runId}}"}, _a16, None, "aid16PrjY",
-                    extra=_aid_metadata_is("aid16Y")),
-        poll_operation_until_done(),
-        _aid_op_response("y-created", _a16, [
-            "pm.test('response.id = Y', () => pm.expect(r.id).to.eql(pm.environment.get('aid16Y')));"]),
+        *confirmed_creation(
+            _aid_create("twin-fresh-y", {"id": "{{aid16Y}}", "name": "aid16y-{{runId}}"}, _a16),
+            poll_operation_until_done(),
+            _aid_receipt("y-created", _a16),
+            result_var="aid16PrjYAccount", default_project_var="aid16PrjY",
+            listed_checks=[
+                "pm.test('listed resource.id = Y', () => pm.expect(r.id).to.eql(pm.environment.get('aid16Y')));",
+            ],
+        ),
         *_aid_teardown("aid16y", "aid16Y", "aid16PrjY", _a16s),
     ],
 ))
@@ -2092,13 +2103,17 @@ CASES.append(Case(
     classes=["AUTHZ", "NEG", "SEC"],
     priority="P0",
     steps=[
-        _aid_create("admin-creates-xl", {"id": "{{aid19X}}"}, _a19, None, "aid19Prj",
-                    pre=[*_aid_reset("aid19X", "aid19Y"),
-                         *_aid_str_ids(aid19X=("dlputi1u-", "aid19"), aid19Y=("dlputi1u-", "aid19y"))],
-                    extra=_aid_metadata_is("aid19X")),
-        poll_operation_until_done(),
-        _aid_op_response("xl-created", _a19, [
-            "pm.test('response.id = Xl', () => pm.expect(r.id).to.eql(pm.environment.get('aid19X')));"]),
+        *confirmed_creation(
+            _aid_create("admin-creates-xl", {"id": "{{aid19X}}"}, _a19,
+                        pre=[*_aid_reset("aid19X", "aid19Y"),
+                             *_aid_str_ids(aid19X=("dlputi1u-", "aid19"), aid19Y=("dlputi1u-", "aid19y"))]),
+            poll_operation_until_done(),
+            _aid_receipt("xl-created", _a19),
+            result_var="aid19PrjAccount", default_project_var="aid19Prj",
+            listed_checks=[
+                "pm.test('listed resource.id = Xl', () => pm.expect(r.id).to.eql(pm.environment.get('aid19X')));",
+            ],
+        ),
         _aid_get_account("twin-admin-reads-xl", "aid19X", _a19, [
             "pm.test('id = Xl', () => pm.expect(j.id).to.eql(pm.environment.get('aid19X')));"]),
         Step(name="stranger-get-xl", method="GET", path="/iam/v1/accounts/{{aid19X}}", auth=_hs,
@@ -2133,15 +2148,19 @@ CASES.append(Case(
                   "aid19Y", "aid19Ab", _hss, False,
                   extra=[*assert_status(403), *assert_grpc_code(7, "PERMISSION_DENIED"),
                          *assert_refusal_message("permission denied")]),
-        # Близнец создания привязки: тот же запрос на Xl под A — Operation, response.scopeId = Xl.
+        # После успеха область выдачи сверяется по отдельному чтению.
         # Близнец меняет ровно субъекта: тот же поднятый уровень входа, что у постороннего.
-        Step(name="twin-admin-binding-on-xl", method="POST", path="/iam/v1/accessBindings",
-             body=_aid_binding_body(_hsu, "aid19X"), auth=_a19s,
-             test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", "aid19AbId")]),
-        poll_operation_until_done(),
-        _aid_op_response("twin-binding-created", _a19, [
-            "pm.test('response.scopeId = Xl', () => pm.expect(r.scopeId).to.eql(pm.environment.get('aid19X')));"]),
+        *confirmed_creation(
+            Step(name="twin-admin-binding-on-xl", method="POST", path="/iam/v1/accessBindings",
+                 body=_aid_binding_body(_hsu, "aid19X"), auth=_a19s,
+                 test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
+            poll_operation_until_done(),
+            _aid_receipt("twin-binding-created", _a19),
+            result_var="aid19AbId",
+            listed_checks=[
+                "pm.test('listed resource.scopeId = Xl', () => pm.expect(r.scopeId).to.eql(pm.environment.get('aid19X')));",
+            ],
+        ),
         *reliable_delete("twin-admin-revokes-binding", "/iam/v1/accessBindings/{{aid19AbId}}", auth=_a19s,
                          op_key="aid19Ab"),
         *_aid_teardown("aid19", "aid19X", "aid19Prj", _a19s),
@@ -2157,15 +2176,18 @@ CASES.append(Case(
     classes=["CRUD", "CONF"],
     priority="P0",
     steps=[
-        _aid_create("create-xl", {"id": "{{aid28Xl}}"}, _a28, None, "aid28Prj",
-                    pre=[*_aid_reset("aid28Xl"), *_aid_str_ids(aid28Xl=("dlputi1u-", "aid28"))],
-                    extra=_aid_metadata_is("aid28Xl")),
-        poll_operation_until_done(),
-        _aid_op_response("xl-created", _a28, [
-            "pm.test('response.id = Xl', () => pm.expect(r.id).to.eql(pm.environment.get('aid28Xl')));",
-            "pm.test('response.name = Xl', () => pm.expect(r.name).to.eql(pm.environment.get('aid28Xl')));",
-            f"pm.test('ownerUserId is the admin', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get({js_str(_a28u)})));",
-        ]),
+        *confirmed_creation(
+            _aid_create("create-xl", {"id": "{{aid28Xl}}"}, _a28,
+                        pre=[*_aid_reset("aid28Xl"), *_aid_str_ids(aid28Xl=("dlputi1u-", "aid28"))]),
+            poll_operation_until_done(),
+            _aid_receipt("xl-created", _a28),
+            result_var="aid28PrjAccount", default_project_var="aid28Prj",
+            listed_checks=[
+                "pm.test('listed resource.id = Xl', () => pm.expect(r.id).to.eql(pm.environment.get('aid28Xl')));",
+                "pm.test('listed resource.name = Xl', () => pm.expect(r.name).to.eql(pm.environment.get('aid28Xl')));",
+                f"pm.test('ownerUserId is the admin', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get({js_str(_a28u)})));",
+            ],
+        ),
         _aid_get_account("get-xl", "aid28Xl", _a28, [
             "pm.test('id = Xl', () => pm.expect(j.id).to.eql(pm.environment.get('aid28Xl')));"]),
         retry_until_authorized(Step(
@@ -2173,15 +2195,18 @@ CASES.append(Case(
             test_script=[*assert_status(200),
                          "pm.test('project.accountId = Xl', () => pm.expect(pm.response.json().accountId)"
                          ".to.eql(pm.environment.get('aid28Xl')));"])),
-        Step(name="create-project-in-xl", method="POST", path="/iam/v1/projects", auth=_a28,
-             body={"accountId": "{{aid28Xl}}", "name": "aid28-{{runId}}"},
-             test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
-        poll_operation_until_done(),
-        _aid_op_response("project-created", _a28, [
-            "pm.test('response.accountId = Xl', () => pm.expect(r.accountId).to.eql(pm.environment.get('aid28Xl')));",
-            "pm.test('project id has the generator form', () => pm.expect(r.id).to.match(/^prj[0-9abcdefghjkmnpqrstvwxyz]{17}$/));",
-            "pm.environment.set('aid28Prj2', r.id || '');",
-        ]),
+        *confirmed_creation(
+            Step(name="create-project-in-xl", method="POST", path="/iam/v1/projects", auth=_a28,
+                 body={"accountId": "{{aid28Xl}}", "name": "aid28-{{runId}}"},
+                 test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
+            poll_operation_until_done(),
+            _aid_receipt("project-created", _a28),
+            result_var="aid28Prj2",
+            listed_checks=[
+                "pm.test('listed resource.accountId = Xl', () => pm.expect(r.accountId).to.eql(pm.environment.get('aid28Xl')));",
+                "pm.test('project id has the generator form', () => pm.expect(r.id).to.match(/^prj[0-9abcdefghjkmnpqrstvwxyz]{17}$/));",
+            ],
+        ),
         Step(name="list-projects-of-xl", method="GET", path="/iam/v1/projects?accountId={{aid28Xl}}&pageSize=1000",
              auth=_a28,
              test_script=[*assert_status(200),
@@ -2202,35 +2227,52 @@ CASES.append(Case(
     classes=["CRUD", "NEG", "STATE"],
     priority="P0",
     steps=[
-        _aid_create("create-xg", {"id": "{{aid30Xg}}", "name": "aid30-{{runId}}"}, _a30, None, "aid30Prj",
-                    pre=[*_aid_reset("aid30Xg"), *_aid_str_ids(aid30Xg=("godjee-", "aid30"))],
-                    extra=_aid_metadata_is("aid30Xg")),
-        poll_operation_until_done(),
-        _aid_op_response("xg-created", _a30, [
-            "pm.test('response.id = Xg', () => pm.expect(r.id).to.eql(pm.environment.get('aid30Xg')));"]),
+        *confirmed_creation(
+            _aid_create("create-xg", {"id": "{{aid30Xg}}", "name": "aid30-{{runId}}"}, _a30,
+                        pre=[*_aid_reset("aid30Xg"), *_aid_str_ids(aid30Xg=("godjee-", "aid30"))],
+                        extra=["pm.environment.set('aid30CreateOp', pm.response.json().id || '');"]),
+            poll_operation_until_done(),
+            _aid_receipt("xg-created", _a30),
+            result_var="aid30PrjAccount", default_project_var="aid30Prj",
+            listed_checks=[
+                "pm.test('listed resource.id = Xg', () => pm.expect(r.id).to.eql(pm.environment.get('aid30Xg')));",
+            ],
+        ),
         _aid_get_absent("stranger-before-grant", "aid30Xg", _hs),
-        Step(name="create-service-account-in-xg", method="POST", path="/iam/v1/serviceAccounts", auth=_a30,
-             body={"accountId": "{{aid30Xg}}", "name": "aid30-sa-{{runId}}"},
-             test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
-        poll_operation_until_done(),
-        _aid_op_response("service-account-created", _a30, [
-            "pm.test('sa.accountId = Xg', () => pm.expect(r.accountId).to.eql(pm.environment.get('aid30Xg')));",
-            "pm.environment.set('aid30Sa', r.id || '');"]),
-        Step(name="create-group-in-xg", method="POST", path="/iam/v1/groups", auth=_a30,
-             body={"accountId": "{{aid30Xg}}", "name": "aid30-grp-{{runId}}"},
-             test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
-        poll_operation_until_done(),
-        _aid_op_response("group-created", _a30, [
-            "pm.test('group.accountId = Xg', () => pm.expect(r.accountId).to.eql(pm.environment.get('aid30Xg')));",
-            "pm.environment.set('aid30Grp', r.id || '');"]),
+        *confirmed_creation(
+            Step(name="create-service-account-in-xg", method="POST", path="/iam/v1/serviceAccounts", auth=_a30,
+                 body={"accountId": "{{aid30Xg}}", "name": "aid30-sa-{{runId}}"},
+                 test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
+            poll_operation_until_done(),
+            _aid_receipt("service-account-created", _a30),
+            result_var="aid30Sa",
+            listed_checks=[
+                "pm.test('sa.accountId = Xg', () => pm.expect(r.accountId).to.eql(pm.environment.get('aid30Xg')));",
+            ],
+        ),
+        *confirmed_creation(
+            Step(name="create-group-in-xg", method="POST", path="/iam/v1/groups", auth=_a30,
+                 body={"accountId": "{{aid30Xg}}", "name": "aid30-grp-{{runId}}"},
+                 test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
+            poll_operation_until_done(),
+            _aid_receipt("group-created", _a30),
+            result_var="aid30Grp",
+            listed_checks=[
+                "pm.test('group.accountId = Xg', () => pm.expect(r.accountId).to.eql(pm.environment.get('aid30Xg')));",
+            ],
+        ),
         # Создание привязки чувствительно (acr>=2 по каталогу) → поднятый вход.
-        Step(name="grant-stranger-view-on-xg", method="POST", path="/iam/v1/accessBindings", auth=_a30s,
-             body=_aid_binding_body(_hsu, "aid30Xg"),
-             test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId"),
-                          *save_from_response("j.metadata && j.metadata.accessBindingId", "aid30Ab")]),
-        poll_operation_until_done(),
-        _aid_op_response("binding-created", _a30, [
-            "pm.test('binding.scopeId = Xg', () => pm.expect(r.scopeId).to.eql(pm.environment.get('aid30Xg')));"]),
+        *confirmed_creation(
+            Step(name="grant-stranger-view-on-xg", method="POST", path="/iam/v1/accessBindings", auth=_a30s,
+                 body=_aid_binding_body(_hsu, "aid30Xg"),
+                 test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
+            poll_operation_until_done(),
+            _aid_receipt("binding-created", _a30),
+            result_var="aid30Ab",
+            listed_checks=[
+                "pm.test('binding.scopeId = Xg', () => pm.expect(r.scopeId).to.eql(pm.environment.get('aid30Xg')));",
+            ],
+        ),
         Step(name="relabel-xg", method="PATCH", path="/iam/v1/accounts/{{aid30Xg}}", auth=_a30,
              body={"labels": {"k": "v"}, "updateMask": "labels"},
              test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
@@ -2240,7 +2282,8 @@ CASES.append(Case(
              test_script=[*assert_status(200),
                           "const ops = (pm.response.json().operations || []);",
                           "pm.test('the creation operation is in the ledger of Xg', () => pm.expect(ops.some(o => "
-                          "(o.metadata || {}).accountId === pm.environment.get('aid30Xg')), pm.response.text()).to.eql(true));"]),
+                          "o.id === pm.environment.get('aid30CreateOp') && o.description === 'Create' && o.done && "
+                          "!o.metadata && !o.createdBy && !o.principalId && !o.error), pm.response.text()).to.eql(true));"]),
         Step(name="memberships-of-xg", method="GET", path="/iam/v1/accounts/{{aid30Xg}}/memberships", auth=_a30,
              test_script=[*assert_status(200),
                           "pm.test('a list page, not a form refusal', () => pm.expect(pm.response.json(), "
@@ -2258,8 +2301,8 @@ CASES.append(Case(
         *reliable_delete("delete-xg", "/iam/v1/accounts/{{aid30Xg}}", auth=_a30s, op_key="aid30Acc",
                          terminal_codes=(200,), require_operation=True),
         _aid_get_absent("xg-is-gone", "aid30Xg", _a30),
-        _aid_create("create-xg-again", {"id": "{{aid30Xg}}"}, _a30, extra=_aid_metadata_is("aid30Xg")),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account {{aid30Xg}} already exists"),
+        _aid_create("create-xg-again", {"id": "{{aid30Xg}}"}, _a30),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
     ],
 ))
 
@@ -2273,27 +2316,34 @@ CASES.append(Case(
     classes=["NEG", "CONF"],
     priority="P0",
     steps=[
-        _aid_create("tenant-creates-n1", {"name": "{{aid32N1}}"}, _t32, "aid32Ah", "aid32PrjH",
-                    pre=[*_aid_reset("aid32N1", "aid32Xl"),
-                         *_aid_str_ids(aid32N1=("aid32n-", "aid32n"), aid32Xl=("dlputi1u-", "aid32"))]),
-        poll_operation_until_done(),
-        _aid_op_response("n1-created", _t32, [
-            "pm.test('response.name = N1', () => pm.expect(r.name).to.eql(pm.environment.get('aid32N1')));",
-            "pm.environment.set('aid32Ah', r.id || '');"]),
-        _aid_create("admin-creates-xl", {"id": "{{aid32Xl}}", "name": "aid32-{{runId}}"}, _a32, None, "aid32PrjA",
-                    extra=_aid_metadata_is("aid32Xl")),
-        poll_operation_until_done(),
-        _aid_op_response("xl-created", _a32, [
-            "pm.test('response.id = Xl', () => pm.expect(r.id).to.eql(pm.environment.get('aid32Xl')));"]),
-        _aid_create("admin-id-equal-to-a-live-name", {"id": "{{aid32N1}}", "name": "aid32b-{{runId}}"}, _a32,
-                    extra=_aid_metadata_is("aid32N1")),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account {{aid32N1}} already exists"),
+        *confirmed_creation(
+            _aid_create("tenant-creates-n1", {"name": "{{aid32N1}}"}, _t32,
+                        pre=[*_aid_reset("aid32N1", "aid32Xl"),
+                             *_aid_str_ids(aid32N1=("aid32n-", "aid32n"), aid32Xl=("dlputi1u-", "aid32"))]),
+            poll_operation_until_done(),
+            _aid_receipt("n1-created", _t32),
+            result_var="aid32Ah", default_project_var="aid32PrjH",
+            listed_checks=[
+                "pm.test('listed resource.name = N1', () => pm.expect(r.name).to.eql(pm.environment.get('aid32N1')));",
+            ],
+        ),
+        *confirmed_creation(
+            _aid_create("admin-creates-xl", {"id": "{{aid32Xl}}", "name": "aid32-{{runId}}"}, _a32),
+            poll_operation_until_done(),
+            _aid_receipt("xl-created", _a32),
+            result_var="aid32PrjAAccount", default_project_var="aid32PrjA",
+            listed_checks=[
+                "pm.test('listed resource.id = Xl', () => pm.expect(r.id).to.eql(pm.environment.get('aid32Xl')));",
+            ],
+        ),
+        _aid_create("admin-id-equal-to-a-live-name", {"id": "{{aid32N1}}", "name": "aid32b-{{runId}}"}, _a32),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         _aid_create("tenant-name-equal-to-a-live-id", {"name": "{{aid32Xl}}"}, _t32),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account with name {{aid32Xl}} already exists"),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         Step(name="tenant-renames-to-a-live-id", method="PATCH", path="/iam/v1/accounts/{{aid32Ah}}", auth=_t32,
              body={"name": "{{aid32Xl}}", "updateMask": "name"},
              test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account with name {{aid32Xl}} already exists"),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         _aid_get_account("tenant-account-unchanged", "aid32Ah", _t32, [
             "pm.test('name = N1', () => pm.expect(j.name).to.eql(pm.environment.get('aid32N1')));"], fresh=False),
         _aid_get_account("xl-unchanged", "aid32Xl", _a32, [
@@ -2319,15 +2369,19 @@ CASES.append(Case(
     classes=["NEG", "AUTHZ", "STATE"],
     priority="P0",
     steps=[
-        _aid_create("tenant-takes-sq-as-a-name", {"name": "{{aid37Sq}}"}, _t37, "aid37Ah", "aid37PrjH",
-                    pre=[*_aid_reset("aid37Sq", "aid37Fresh"),
-                         *_aid_str_ids(aid37Sq=("dlputi1u-q", "aid37"), aid37Fresh=("dlputi1u-q", "aid37fresh"))]),
-        poll_operation_until_done(),
-        _aid_op_response("ah-created", _t37, [
-            "pm.test('response.name = Sq', () => pm.expect(r.name).to.eql(pm.environment.get('aid37Sq')));",
-            "pm.environment.set('aid37Ah', r.id || '');"]),
-        _aid_create("admin-sq-is-taken", {"id": "{{aid37Sq}}"}, _a37, extra=_aid_metadata_is("aid37Sq")),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account {{aid37Sq}} already exists"),
+        *confirmed_creation(
+            _aid_create("tenant-takes-sq-as-a-name", {"name": "{{aid37Sq}}"}, _t37,
+                        pre=[*_aid_reset("aid37Sq", "aid37Fresh"),
+                             *_aid_str_ids(aid37Sq=("dlputi1u-q", "aid37"), aid37Fresh=("dlputi1u-q", "aid37fresh"))]),
+            poll_operation_until_done(),
+            _aid_receipt("ah-created", _t37),
+            result_var="aid37Ah", default_project_var="aid37PrjH",
+            listed_checks=[
+                "pm.test('listed resource.name = Sq', () => pm.expect(r.name).to.eql(pm.environment.get('aid37Sq')));",
+            ],
+        ),
+        _aid_create("admin-sq-is-taken", {"id": "{{aid37Sq}}"}, _a37),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         _aid_pair("stranger-renames-ah", "PATCH", "/iam/v1/accounts/{{aid37Ah}}",
                   {"name": "aid37r-{{runId}}", "updateMask": "name"}, "aid37Ah", "aid37Rn", _hs, True,
                   extra=["pm.test('stranger does not rename a foreign account', () => pm.expect(pm.response.code).to.not.eql(200));"]),
@@ -2337,21 +2391,31 @@ CASES.append(Case(
              body={"name": "aid37r-{{runId}}", "updateMask": "name"},
              test_script=[*assert_status(200), *assert_iam_operation_envelope(), *save_from_response("j.id", "opId")]),
         poll_operation_until_done(),
-        _aid_op_response("ah-renamed", _a37, [
-            "pm.test('response.id = Ah', () => pm.expect(r.id).to.eql(pm.environment.get('aid37Ah')));",
-            "pm.test('response.name is the new name', () => pm.expect(r.name).to.eql('aid37r-' + pm.environment.get('runId')));",
-            f"pm.test('ownerUserId is still the tenant', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get({js_str(_t37u)})));",
-        ]),
+        Step(name="ah-renamed", method="GET", path="/operations/{{opId}}", auth=_a37, op_var="opId",
+             test_script=[*assert_status(200), "const j = pm.response.json();",
+                          "pm.test('the rename completed', () => {",
+                          "  pm.expect(j.id).to.eql(pm.environment.get('opId'));",
+                          "  pm.expect(j.done && !!j.response && !j.error && !j.description).to.eql(true);",
+                          "});"]),
+        _aid_get_account("ah-renamed-read-confirmed", "aid37Ah", _a37, [
+            "pm.test('id = Ah', () => pm.expect(j.id).to.eql(pm.environment.get('aid37Ah')));",
+            "pm.test('name is the new name', () => pm.expect(j.name).to.eql('aid37r-' + pm.environment.get('runId')));",
+            f"pm.test('ownerUserId is still the tenant', () => pm.expect(j.ownerUserId).to.eql(pm.environment.get({js_str(_t37u)})));",
+        ], fresh=False),
         _aid_get_account("tenant-reads-renamed-ah", "aid37Ah", _t37, [
             "pm.test('tenant still reads Ah, under the new name', () => pm.expect(j.name).to.eql('aid37r-' + pm.environment.get('runId')));"],
             fresh=False),
-        _aid_create("admin-creates-sq", {"id": "{{aid37Sq}}"}, _a37, None, "aid37PrjA", extra=_aid_metadata_is("aid37Sq")),
-        poll_operation_until_done(),
-        _aid_op_response("sq-created", _a37, [
-            "pm.test('response.id = Sq', () => pm.expect(r.id).to.eql(pm.environment.get('aid37Sq')));",
-            "pm.test('response.name = Sq', () => pm.expect(r.name).to.eql(pm.environment.get('aid37Sq')));",
-            f"pm.test('ownerUserId is the admin', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get({js_str(_a37u)})));",
-        ]),
+        *confirmed_creation(
+            _aid_create("admin-creates-sq", {"id": "{{aid37Sq}}"}, _a37),
+            poll_operation_until_done(),
+            _aid_receipt("sq-created", _a37),
+            result_var="aid37PrjAAccount", default_project_var="aid37PrjA",
+            listed_checks=[
+                "pm.test('listed resource.id = Sq', () => pm.expect(r.id).to.eql(pm.environment.get('aid37Sq')));",
+                "pm.test('listed resource.name = Sq', () => pm.expect(r.name).to.eql(pm.environment.get('aid37Sq')));",
+                f"pm.test('ownerUserId is the admin', () => pm.expect(r.ownerUserId).to.eql(pm.environment.get({js_str(_a37u)})));",
+            ],
+        ),
         *_aid_teardown("aid37a", "aid37Sq", "aid37PrjA", _a37s),
         *_aid_teardown("aid37h", "aid37Ah", "aid37PrjH", _t37s),
     ],
@@ -2362,7 +2426,7 @@ _AID20_COUNT = ("const _ops = (pm.response.json().operations || []);"
                 "pm.expect(pm.response.json().nextPageToken || '').to.eql(''));")
 CASES.append(Case(
     id="IAM-ACC-ID-20",
-    title="AID-20: неудавшаяся попытка с id P видна в ленте аккаунта P (названный остаток Р9)",
+    title="AID-20: неудавшаяся попытка занять id P не попадает в ленту существующего аккаунта P",
     classes=["AUTHZ"],
     priority="P2",
     steps=[
@@ -2379,16 +2443,15 @@ CASES.append(Case(
                           "pm.test('no ALREADY_EXISTS operation before', () => pm.expect(_ops.filter(o => o.error && o.error.code === 6).length).to.eql(0));",
                           "pm.environment.set('aid20Count', String(_ops.length));"]),
         _aid_create("admin-tries-p", {"id": "{{aid20P}}", "name": "aid20-{{runId}}"}, _as,
-                    extra=[*_aid_metadata_is("aid20P"), "pm.environment.set('aid20Op', pm.response.json().id || '');"]),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account {{aid20P}} already exists"),
+                    extra=["pm.environment.set('aid20Op', pm.response.json().id || '');"]),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
         Step(name="ledger-after", method="GET", path="/iam/v1/accounts/{{aid20P}}/operations:all?pageSize=1000", auth=_hs,
              test_script=[*assert_status(200), _AID20_COUNT,
-                          "pm.test('exactly one operation more', () => pm.expect(_ops.length).to.eql(parseInt(pm.environment.get('aid20Count'), 10) + 1));",
-                          "const it = _ops.find(o => o.id === pm.environment.get('aid20Op')) || {};",
-                          "pm.test('it is the admin attempt, done with ALREADY_EXISTS on P', () => {",
-                          "  pm.expect(it.done, JSON.stringify(it)).to.eql(true);",
-                          "  pm.expect(it.error && it.error.code).to.eql(6);",
-                          "  pm.expect((it.metadata || {}).accountId).to.eql(pm.environment.get('aid20P'));",
+                          "pm.test('a rejected create belongs to no existing account', () => {",
+                          "  const attempt = pm.environment.get('aid20Op');",
+                          "  pm.expect(attempt).to.match(/^iop[a-z0-9]+$/);",
+                          "  pm.expect(_ops.length).to.eql(Number(pm.environment.get('aid20Count')));",
+                          "  pm.expect(_ops.some(o => o.id === attempt)).to.eql(false);",
                           "});"]),
         Step(name="p-unchanged", method="GET", path="/iam/v1/accounts/{{aid20P}}", auth=_hs,
              test_script=[*assert_status(200), "const j = pm.response.json();",
@@ -2410,10 +2473,15 @@ CASES.append(Case(
         _aid_sync_refusal("create-name-id-form", {"name": "{{aid21N}}"}, _t21, 400, 3, _AID_NAME_RESERVED,
                           pre=[*_aid_reset("aid21N", "aid21Twin"), *_aid_ids(aid21N="aid21"),
                                "pm.environment.set('aid21Twin', (pm.environment.get('aid21N') || '').slice(0, 19) + 'u');"]),
-        _aid_create("twin-last-char-u", {"name": "{{aid21Twin}}"}, _t21, "aid21Acc", "aid21Prj"),
-        poll_operation_until_done(),
-        _aid_op_response("twin-created", _t21, [
-            "pm.test('response.name is the sent name', () => pm.expect(r.name).to.eql(pm.environment.get('aid21Twin')));"]),
+        *confirmed_creation(
+            _aid_create("twin-last-char-u", {"name": "{{aid21Twin}}"}, _t21),
+            poll_operation_until_done(),
+            _aid_receipt("twin-created", _t21),
+            result_var="aid21Acc", default_project_var="aid21Prj",
+            listed_checks=[
+                "pm.test('listed resource.name is the sent name', () => pm.expect(r.name).to.eql(pm.environment.get('aid21Twin')));",
+            ],
+        ),
         *_aid_teardown("aid21", "aid21Acc", "aid21Prj", _t21s),
     ],
 ))
@@ -2425,14 +2493,18 @@ CASES.append(Case(
     classes=["NEG"],
     priority="P1",
     steps=[
-        _aid_create("name-equals-own-id", {"id": "{{aid22X}}", "name": "{{aid22X}}"}, _a22, None, "aid22Prj",
-                    pre=[*_aid_reset("aid22X", "aid22Z", "aid22X2"),
-                         *_aid_ids(aid22X="aid22", aid22Z="aid22z", aid22X2="aid22x2")],
-                    extra=_aid_metadata_is("aid22X")),
-        poll_operation_until_done(),
-        _aid_op_response("own-name-created", _a22, [
-            "pm.test('response.id = X', () => pm.expect(r.id).to.eql(pm.environment.get('aid22X')));",
-            "pm.test('response.name = X', () => pm.expect(r.name).to.eql(pm.environment.get('aid22X')));"]),
+        *confirmed_creation(
+            _aid_create("name-equals-own-id", {"id": "{{aid22X}}", "name": "{{aid22X}}"}, _a22,
+                        pre=[*_aid_reset("aid22X", "aid22Z", "aid22X2"),
+                             *_aid_ids(aid22X="aid22", aid22Z="aid22z", aid22X2="aid22x2")]),
+            poll_operation_until_done(),
+            _aid_receipt("own-name-created", _a22),
+            result_var="aid22PrjAccount", default_project_var="aid22Prj",
+            listed_checks=[
+                "pm.test('listed resource.id = X', () => pm.expect(r.id).to.eql(pm.environment.get('aid22X')));",
+                "pm.test('listed resource.name = X', () => pm.expect(r.name).to.eql(pm.environment.get('aid22X')));",
+            ],
+        ),
         _aid_sync_refusal("name-is-another-id", {"id": "{{aid22Z}}", "name": "{{aid22X2}}"}, _a22, 400, 3,
                           _AID_NAME_RESERVED),
         _aid_get_absent("z-is-absent", "aid22Z", _a22),
@@ -2440,18 +2512,24 @@ CASES.append(Case(
     ],
 ))
 
-_t23, _t23s, _ = _AID_TEN["23"]
+_t23, _t23s, _t23u = _AID_TEN["23"]
 CASES.append(Case(
     id="IAM-ACC-ID-23",
     title="AID-23: правка имени подчиняется правилу формы идентификатора, правка меток — нет",
     classes=["NEG"],
     priority="P1",
     steps=[
-        _aid_create("create-q", {"name": "aid23-{{runId}}"}, _t23, "aid23Q", "aid23PrjQ",
-                    pre=[*_aid_reset("aid23N"), *_aid_ids(aid23N="aid23")]),
-        poll_operation_until_done(),
-        _aid_create("create-r-unnamed", {}, _t23, "aid23R", "aid23PrjR"),
-        poll_operation_until_done(),
+        *confirmed_creation(
+            _aid_create("create-q", {"name": "aid23-{{runId}}"}, _t23,
+                        pre=[*_aid_reset("aid23N"), *_aid_ids(aid23N="aid23")]),
+            poll_operation_until_done(),
+            result_var="aid23Q", default_project_var="aid23PrjQ",
+        ),
+        *confirmed_creation(
+            _aid_create("create-r-unnamed", {}, _t23),
+            poll_operation_until_done(),
+            result_var="aid23R", default_project_var="aid23PrjR", unnamed_owner=_t23u,
+        ),
         Step(name="rename-q-to-id-form", method="PATCH", path="/iam/v1/accounts/{{aid23Q}}", auth=_t23,
              body={"name": "{{aid23N}}", "updateMask": "name"},
              test_script=[*assert_status(400), *assert_grpc_code(3, "INVALID_ARGUMENT"),
@@ -2483,14 +2561,22 @@ CASES.append(Case(
     classes=["NEG"],
     priority="P1",
     steps=[
-        _aid_create("create-name", {"name": "aid25-{{runId}}"}, _t25, "aid25Acc", "aid25Prj"),
-        poll_operation_until_done(),
+        *confirmed_creation(
+            _aid_create("create-name", {"name": "aid25-{{runId}}"}, _t25),
+            poll_operation_until_done(),
+            result_var="aid25Acc", default_project_var="aid25Prj",
+        ),
         _aid_create("create-same-name", {"name": "aid25-{{runId}}"}, _t25),
-        assert_op_error(6, "ALREADY_EXISTS", msg_text="Account with name aid25-{{runId}} already exists"),
-        _aid_create("twin-fresh-name", {"name": "aid25b-{{runId}}"}, _t25, "aid25bAcc", "aid25bPrj"),
-        poll_operation_until_done(),
-        _aid_op_response("twin-created", _t25, [
-            "pm.test('response.name', () => pm.expect(r.name).to.eql('aid25b-' + pm.environment.get('runId')));"]),
+        assert_private_op_error(6, "ALREADY_EXISTS"),
+        *confirmed_creation(
+            _aid_create("twin-fresh-name", {"name": "aid25b-{{runId}}"}, _t25),
+            poll_operation_until_done(),
+            _aid_receipt("twin-created", _t25),
+            result_var="aid25bAcc", default_project_var="aid25bPrj",
+            listed_checks=[
+                "pm.test('listed resource.name', () => pm.expect(r.name).to.eql('aid25b-' + pm.environment.get('runId')));",
+            ],
+        ),
         *_aid_teardown("aid25", "aid25Acc", "aid25Prj", _t25s),
         *_aid_teardown("aid25b", "aid25bAcc", "aid25bPrj", _t25s),
     ],
@@ -2599,21 +2685,22 @@ CASES.append(Case(
             ],
         ),
         # Положительный близнец — одно различие: нет дефиса на границе префикса.
-        Step(
-            name="f429-twin-create",
-            method="POST",
-            path="/iam/v1/accounts",
-            body={"name": "personal-cloud{{rsvTail}}"},
-            auth=_HUMAN_RSV,
-            test_script=[
-                *assert_status(200),
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accountId", "rsvAccId"),
-                *save_from_response("j.metadata && j.metadata.defaultProjectId", "rsvPrjId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="f429-twin-create",
+                method="POST",
+                path="/iam/v1/accounts",
+                body={"name": "personal-cloud{{rsvTail}}"},
+                auth=_HUMAN_RSV,
+                test_script=[
+                    *assert_status(200),
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            result_var="rsvAccId", default_project_var="rsvPrjId",
         ),
-        poll_operation_until_done(),
         Step(
             name="f429-twin-created",
             method="GET",
