@@ -169,51 +169,43 @@ CASES.append(Case(
         ),
         # Grant: bind ROLE_VIEW(invitee) на account:accountAId. accountAdminA держит
         # grant-authority (owner). Материализует v_get на account:accountAId для invitee.
-        Step(
-            name="grant-view",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                # Wire form of the enum, not the console's internal lowercase label:
-                # the edge refuses an enum value outside the dictionary, and this is a
-                # PRECONDITION step — a 400 here would fail the case for a reason that
-                # has nothing to do with what it asserts.
-                "subjects": [{"type": "SUBJECT_TYPE_USER", "id": "{{ceremonyUserId}}"}],
-                "roleId": ROLE_VIEW,
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                "const j = pm.response.json();",
-                "pm.test('grant accepted (200 Operation)', () => pm.expect(pm.response.code, JSON.stringify(j)).to.eql(200));",
-                "pm.test('IAM Operation envelope', () => pm.expect(j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "rdAuthzAcbId"),
-            ],
-        ),
-        poll_operation_until_done(),
-        Step(
-            name="grant-op-success",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                "const j = pm.response.json();",
-                "pm.test('grant Operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                # Свежий grant: либо без error, либо AlreadyExists (6), если ПАРАЛЛЕЛЬНАЯ
-                # суита выдала тот же 5-tuple между предочисткой и этим созданием.
-                # (Прежняя причина — «предочистка не смогла снести, listBySubject 403 для
-                # чужого субъекта» — больше не действует: разведка идёт авторизованным
-                # перечислением по области аккаунта и реально сносит остаток.)
-                # ОБА доказывают, что v_get-грант существует → GET ниже даст 200. Жесткий
-                # fail — реальная ошибка гранта (НЕ 6).
-                "pm.test('grant materialized (done w/o hard error)', () => {",
-                "  const code = j.error && j.error.code;",
-                "  pm.expect([undefined, null, 0, 6], 'grant must not hard-fail: ' + JSON.stringify(j.error)).to.include(code);",
-                "});",
-            ],
+        *confirmed_creation(
+            Step(
+                name="grant-view",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={
+                    # Wire form of the enum, not the console's internal lowercase label:
+                    # the edge refuses an enum value outside the dictionary, and this is a
+                    # PRECONDITION step — a 400 here would fail the case for a reason that
+                    # has nothing to do with what it asserts.
+                    "subjects": [{"type": "SUBJECT_TYPE_USER", "id": "{{ceremonyUserId}}"}],
+                    "roleId": ROLE_VIEW,
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "const j = pm.response.json();",
+                    "pm.test('grant accepted (200 Operation)', () => pm.expect(pm.response.code, JSON.stringify(j)).to.eql(200));",
+                    "pm.test('IAM Operation envelope', () => pm.expect(j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            Step(
+                name="grant-op-success",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "const j = pm.response.json();",
+                    "pm.test('grant Operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                    "pm.test('the grant completed without a conflict', () => pm.expect(j.error).to.not.exist);",
+                ],
+            ),
+            result_var="rdAuthzAcbId",
         ),
         # THE ASSERTION: granted-non-owner reads the account. v_get propagation —
         # poll 403→200 (grant→FGA gate visibility window). Терминальный 200 = фикс.

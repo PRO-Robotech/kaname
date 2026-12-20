@@ -490,43 +490,45 @@ CASES.append(Case(
     classes=["SEC", "CONF", "CRUD"],
     priority="P0",
     steps=[
-        Step(
-            name="create-conformance-sa",
-            method="POST",
-            path="/iam/v1/serviceAccounts",
-            auth="jwtBootstrap",
-            pre_script=_ACCOUNT_FROM_CALLER,
-            body={"accountId": "{{ibtAccountId}}", "name": "ibt05-{{runId}}",
-                  "description": "IBT-05 facade-conformance fixture"},
-            test_script=[
-                *assert_answered("create SA fixture"),
-                # THE PRODUCER ASSERTS EVERYTHING IT PUBLISHES. Two of these three
-                # values were read by IBT-06 when it lived here, and when only the
-                # account was asserted the other two went missing silently — the
-                # failure then surfaced in a different case, on a step that was
-                # behaving correctly for an input nobody had captured. The three
-                # claims ARE the composition this case presents, so they stay
-                # asserted after IBT-06 left (see the module docstring).
-                "pm.test('the caller Bearer carried the composed claims this suite reads', () => {",
-                "  const _form = pm.environment.get('ibtCallerClaimForm') || 'none';",
-                "  pm.expect(_form, 'no kaname_* claims in ANY of the three declared forms"
-                " (top-level / ext.ext_claims / ext_claims)').to.not.eql('none');",
-                "  pm.expect(pm.environment.get('ibtAccountId'), 'kaname_account_id claim (form: ' + _form + ')')",
-                "    .to.be.a('string').with.length.greaterThan(0);",
-                "  pm.expect(pm.environment.get('ibtCallerPrincipalId'),",
-                "    'kaname_principal_id claim (form: ' + _form + ')')",
-                "    .to.be.a('string').with.length.greaterThan(0);",
-                "  pm.expect(pm.environment.get('ibtCallerPrincipalType'),",
-                "    'kaname_principal_type claim (form: ' + _form + ')')",
-                "    .to.be.a('string').with.length.greaterThan(0);",
-                "});",
-                *assert_status(200),
-                *assert_operation_envelope(),
-                *save_from_response("pm.response.json().id", "opId"),
-                *save_from_response("pm.response.json().metadata.serviceAccountId", "ibtSvaId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-conformance-sa",
+                method="POST",
+                path="/iam/v1/serviceAccounts",
+                auth="jwtBootstrap",
+                pre_script=_ACCOUNT_FROM_CALLER,
+                body={"accountId": "{{ibtAccountId}}", "name": "ibt05-{{runId}}",
+                      "description": "IBT-05 facade-conformance fixture"},
+                test_script=[
+                    *assert_answered("create SA fixture"),
+                    # THE PRODUCER ASSERTS EVERYTHING IT PUBLISHES. Two of these three
+                    # values were read by IBT-06 when it lived here, and when only the
+                    # account was asserted the other two went missing silently — the
+                    # failure then surfaced in a different case, on a step that was
+                    # behaving correctly for an input nobody had captured. The three
+                    # claims ARE the composition this case presents, so they stay
+                    # asserted after IBT-06 left (see the module docstring).
+                    "pm.test('the caller Bearer carried the composed claims this suite reads', () => {",
+                    "  const _form = pm.environment.get('ibtCallerClaimForm') || 'none';",
+                    "  pm.expect(_form, 'no kaname_* claims in ANY of the three declared forms"
+                    " (top-level / ext.ext_claims / ext_claims)').to.not.eql('none');",
+                    "  pm.expect(pm.environment.get('ibtAccountId'), 'kaname_account_id claim (form: ' + _form + ')')",
+                    "    .to.be.a('string').with.length.greaterThan(0);",
+                    "  pm.expect(pm.environment.get('ibtCallerPrincipalId'),",
+                    "    'kaname_principal_id claim (form: ' + _form + ')')",
+                    "    .to.be.a('string').with.length.greaterThan(0);",
+                    "  pm.expect(pm.environment.get('ibtCallerPrincipalType'),",
+                    "    'kaname_principal_type claim (form: ' + _form + ')')",
+                    "    .to.be.a('string').with.length.greaterThan(0);",
+                    "});",
+                    *assert_status(200),
+                    *assert_operation_envelope(),
+                    *save_from_response("pm.response.json().id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            result_var="ibtSvaId",
         ),
-        poll_operation_until_done(),
         Step(
             name="issue-sa-key",
             method="POST",

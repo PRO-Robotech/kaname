@@ -1563,7 +1563,8 @@ def _default_project(name: str, auth: str, account_var: str, project_var: str) -
 
 def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str = "opId",
                        default_project_var: Optional[str] = None, unnamed_owner: Optional[str] = None,
-                       listed_checks: Optional[List[str]] = None) -> List[Step]:
+                       listed_checks: Optional[List[str]] = None,
+                       derived_subject_type: Optional[str] = None) -> List[Step]:
     """Resolve a generated ID without exposing the target in Operation.Get.
 
     Look up a single candidate under the creator's own list rights. Prove the
@@ -1595,6 +1596,12 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
             subjects = fields["subjects"]
             if not subjects or "subjectId" in fields or "subjectType" in fields:
                 raise ValueError("the binding selector requires unambiguous subjects")
+            if derived_subject_type:
+                if len(subjects) != 1 or "type" in subjects[0]:
+                    raise ValueError("the derived type applies to a single untyped subject")
+                subjects = [{**subjects[0], "type": derived_subject_type}]
+            if any(not sub.get("type") or not sub.get("id") for sub in subjects):
+                raise ValueError("specify each expected subject type")
             expected = json.dumps(subjects, ensure_ascii=False)
             condition += (f" && row.subjects?.length === {len(subjects)} && {expected}.every(expected => {{"
                           " const id = pm.variables.replaceIn(expected.id);"
@@ -2728,6 +2735,7 @@ _INJECTED = {
     "assert_op_success": assert_op_success,
     "create_subject_fixture": create_subject_fixture,
     "confirmed_creation": confirmed_creation,
+    "confirmed_receipt": confirmed_receipt,
     "confirmed_revoke": confirmed_revoke,
     "confirmed_invitation": confirmed_invitation,
     "assert_private_op_error": assert_private_op_error,

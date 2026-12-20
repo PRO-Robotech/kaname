@@ -1203,61 +1203,57 @@ CASES.append(Case(
     priority="P0",
     steps=[
         # 1) AAA grants INV admin@account-A.
-        Step(
-            name="setup-grant-admin-to-inv",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            body={
-                # Читает шаг ниже `jwtInvitee` — предъявитель СЛУЖЕБНОЙ УЧЁТКИ
-                # (`svaInviteeId`, объявленная пара в principal_pairings.py). Выдача на
-                # `userINVId` называла бы субъектом ряд, которым ни один запрос не
-                # аутентифицируется: отношение не резолвится ни при каком бюджете, и шаг
-                # прогорал по времени, сообщая о материализации вместо неверного субъекта.
-                "subjectType": "service_account",
-                "subjectId": "{{svaInviteeId}}",
-                "roleId": ROLE_ADMIN,
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                "pm.test('grant create accepted (200; мутация возвращает Operation, 202 краем не производится)', () => pm.expect(pm.response.code).to.eql(200));",
-                "const j = pm.response.json();",
-                # Clear FIRST — a rejected create mints no Operation and must not
-                # inherit a previous case's id (the poll below would confirm it).
-                "pm.environment.set('opId', '');",
-                "if (j && j.id) pm.environment.set('opId', j.id);",
-                "if (j && j.metadata && j.metadata.accessBindingId) {",
-                "  pm.environment.set('w12RevokeBindingId', j.metadata.accessBindingId);",
-                "}",
-            ],
-        ),
-        # 2) Poll create-op to done; capture binding id from response if not in metadata.
-        Step(
-            name="poll-grant-op",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
-                "const j = pm.response.json();",
-                "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
-                "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
-                "if (!j.done && pc < 30) {",
-                "  pm.environment.set('_pollCount', String(pc + 1));",
-                "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay ~500ms (Koren #1) */ }",
-                "  pm.execution.setNextRequest(pm.info.requestName);",
-                "  return;",
-                "}",
-                "pm.environment.unset('_pollCount');",
-                "pm.environment.unset('_pollStarted');",
-                "pm.test('grant op done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('grant succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                "if (j.response && j.response.id && !pm.environment.get('w12RevokeBindingId')) {",
-                "  pm.environment.set('w12RevokeBindingId', j.response.id);",
-                "}",
-            ],
+        *confirmed_creation(
+            Step(
+                name="setup-grant-admin-to-inv",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                body={
+                    # Читает шаг ниже `jwtInvitee` — предъявитель СЛУЖЕБНОЙ УЧЁТКИ
+                    # (`svaInviteeId`, объявленная пара в principal_pairings.py). Выдача на
+                    # `userINVId` называла бы субъектом ряд, которым ни один запрос не
+                    # аутентифицируется: отношение не резолвится ни при каком бюджете, и шаг
+                    # прогорал по времени, сообщая о материализации вместо неверного субъекта.
+                    "subjectType": "service_account",
+                    "subjectId": "{{svaInviteeId}}",
+                    "roleId": ROLE_ADMIN,
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "pm.test('grant create accepted (200; мутация возвращает Operation, 202 краем не производится)', () => pm.expect(pm.response.code).to.eql(200));",
+                    "const j = pm.response.json();",
+                    # Clear FIRST — a rejected create mints no Operation and must not
+                    # inherit a previous case's id (the poll below would confirm it).
+                    "pm.environment.set('opId', '');",
+                    "if (j && j.id) pm.environment.set('opId', j.id);",
+                ],
+            ),
+            Step(
+                name="poll-grant-op",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "pm.test('poll status 200', () => pm.expect(pm.response.code).to.eql(200));",
+                    "const j = pm.response.json();",
+                    "if (pm.environment.get('_pollStarted') !== pm.info.requestName) { pm.environment.set('_pollCount', '0'); pm.environment.set('_pollStarted', pm.info.requestName); }",
+                    "const pc = parseInt(pm.environment.get('_pollCount') || '0', 10);",
+                    "if (!j.done && pc < 30) {",
+                    "  pm.environment.set('_pollCount', String(pc + 1));",
+                    "  const _pd = Date.now(); while (Date.now() - _pd < 500) { /* inter-poll delay ~500ms (Koren #1) */ }",
+                    "  pm.execution.setNextRequest(pm.info.requestName);",
+                    "  return;",
+                    "}",
+                    "pm.environment.unset('_pollCount');",
+                    "pm.environment.unset('_pollStarted');",
+                    "pm.test('grant op done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                    "pm.test('grant succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
+                ],
+            ),
+            result_var="w12RevokeBindingId",
         ),
         # 3) INV's first GET → ALLOW (200) — populates the gateway's authz decision cache.
         #

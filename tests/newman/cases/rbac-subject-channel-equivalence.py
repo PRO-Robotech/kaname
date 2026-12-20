@@ -158,42 +158,9 @@ def _internal_url_override(path):
         "service's own internal REST front")
 
 
-def poll_op(op_var, out_id_var=None, auth="jwtAccountAdminA", allow_already_exists=False):
-    """GET /operations/{op_var} until done; assert done; capture response.id.
-
-    Self-re-invoking poll with a request-name-scoped counter (per-case reset
-    discipline). allow_already_exists tolerates Operation.error ALREADY_EXISTS (6) — a
-    grant a CONCURRENT suite issued between this pre-clean and this create is still
-    ACTIVE, so the downstream read converges either way.
-    """
-    # Значение вызывающего становится ЧАСТЬЮ ИМЕНИ переменной прогона, а имя не
-    # экранируется: оно либо годно, либо порождаемый скрипт не разбирается — и
-    # newman запишет это в testScripts, отчитавшись НУЛЁМ упавших утверждений.
-    # То же имя уезжает и в АДРЕС (`{{…}}`), который JavaScript'ом не является
-    # вовсе, — экранировать одну сторону значит развести писателя и читателя
-    # молча. Поэтому исход — проверка годности при генерации (kacho#1220).
-    op_var = js_name(op_var,
-                     where="iam/rbac-subject-channel-equivalence/poll_op/op_var")
-    capture = ""
-    if out_id_var:
-        capture = (f"if (j.response && j.response.id && !pm.environment.get('{out_id_var}')) "
-                   f"{{ pm.environment.set('{out_id_var}', j.response.id); }}")
-    if allow_already_exists:
-        # ПОЛОСА ALREADY_EXISTS ЗАПИСЫВАЕТСЯ ФАКТОМ, а не остаётся догадкой. Здесь
-        # операция вправе закончиться ошибкой 6: выдачу с тем же 5-кортежем мог создать
-        # ПАРАЛЛЕЛЬНЫЙ прогон между предочисткой и этим созданием. Но `metadata` несёт
-        # ПРЕДВЫДЕЛЕННЫЙ id ДАЖЕ на такой операции, поэтому захваченный вызывающим
-        # `acb_var` в этой полосе — фантом: строки под ним нет, и её удаление ответит
-        # 404. Флаг делает это проверяемым предусловием для шага отзыва вместо
-        # безусловной терпимости к 404 (см. revoke_await).
-        err_test = ("pm.test('grant done (no hard error; ALREADY_EXISTS tolerated)', () => {"
-                    " const c = j.error && j.error.code;"
-                    " pm.expect([undefined, null, 0, 6], JSON.stringify(j.error)).to.include(c); });"
-                    f" pm.environment.unset('_alreadyExists_{op_var}');"
-                    " if ((j.error && j.error.code) === 6)"
-                    f" {{ pm.environment.set('_alreadyExists_{op_var}', '1'); }}")
-    else:
-        err_test = "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);"
+def poll_op(op_var, auth="jwtAccountAdminA"):
+    """Await the exact command. An existing grant belongs to a different creation."""
+    op_var = js_name(op_var, where="iam/rbac-subject-channel-equivalence/poll_op/op_var")
     return Step(
         name=f"poll-{op_var}",
         method="GET",
@@ -212,9 +179,9 @@ def poll_op(op_var, out_id_var=None, auth="jwtAccountAdminA", allow_already_exis
             "}",
             "pm.environment.unset('_pollCount');",
             "pm.environment.unset('_pollStarted');",
-            capture,
             "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-            err_test,
+            "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
+            f"pm.test('same operation', () => pm.expect(j.id).to.eql(pm.environment.get({js_str(op_var)})));",
         ],
     )
 
@@ -308,8 +275,8 @@ def pre_clean(tag, subject_type, subject_id_tmpl, grant_step_name):
 
 
 def grant_view(name, subjects, acb_var, op_var):
-    """AccessBinding.Create(ROLE_VIEW @ ACCOUNT:accountAId) for the given subjects[]."""
-    return Step(
+    """Publish only a grant confirmed in the new binding's own history."""
+    create = Step(
         name=name,
         method="POST",
         path="/iam/v1/accessBindings",
@@ -320,9 +287,9 @@ def grant_view(name, subjects, acb_var, op_var):
             "pm.test('grant accepted (200 Operation)', () => pm.expect(pm.response.code, JSON.stringify(j)).to.eql(200));",
             "pm.test('IAM Operation envelope (iop)', () => pm.expect(j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
             *save_from_response("j.id", op_var),
-            *save_from_response("j.metadata && j.metadata.accessBindingId", acb_var),
         ],
     )
+    return confirmed_creation(create, poll_op(op_var), result_var=acb_var, op_var=op_var)
 
 
 def poll_until_status(name, method, path, test_script, auth="jwtAccountAdminA",
@@ -451,49 +418,7 @@ def _revoke_committed():
     ]
 
 
-def _revoke_phantom(grant_op_var):
-    """ФОРМА 2 — удалять было НЕЧЕГО, и это ДОКАЗАНО, а не предположено.
-
-    404 законен ровно в одной полосе: создание выдачи закончилось ALREADY_EXISTS (её
-    успел создать параллельный прогон), а `metadata` отдала ПРЕДВЫДЕЛЕННЫЙ id, которого
-    в базе нет. `poll_op(allow_already_exists=True)` записывает эту полосу флагом,
-    поэтому здесь она ТРЕБУЕТСЯ, а не допускается: 404 при успешном создании означает,
-    что выдачу снёс кто-то посторонний, — и это обязано валить кейс, потому что тогда
-    отзыв, который кейс объявляет своим предметом, не выполнен ничем."""
-    # Значение вызывающего становится ЧАСТЬЮ ИМЕНИ переменной прогона, а имя не
-    # экранируется: оно либо годно, либо порождаемый скрипт не разбирается — и
-    # newman запишет это в testScripts, отчитавшись НУЛЁМ упавших утверждений.
-    # То же имя уезжает и в АДРЕС (`{{…}}`), который JavaScript'ом не является
-    # вовсе, — экранировать одну сторону значит развести писателя и читателя
-    # молча. Поэтому исход — проверка годности при генерации (kacho#1220).
-    grant_op_var = js_name(
-        grant_op_var,
-        where="iam/rbac-subject-channel-equivalence/_revoke_phantom/grant_op_var")
-    return [
-        "pm.test('404 допустим ТОЛЬКО как фантом-id полосы ALREADY_EXISTS', () => {",
-        "  pm.expect(pm.response.code, JSON.stringify(j)).to.eql(404);",
-        f"  pm.expect(pm.environment.get('_alreadyExists_{grant_op_var}'),",
-        "    'DELETE ответил 404, а создание выдачи прошло без ALREADY_EXISTS: id был "
-        "настоящим, значит строку снёс кто-то посторонний и отзыв этим шагом не "
-        "выполнен').to.eql('1');",
-        "});",
-    ]
-
-
-def revoke_outcome(grant_op_var=None):
-    """Развилка двух форм. Без `grant_op_var` полоса фантома невозможна → только форма 1."""
-    if grant_op_var is None:
-        return _revoke_committed()
-    return [
-        "if (pm.response.code === 200) {",
-        *["  " + line for line in _revoke_committed()],
-        "} else {",
-        *["  " + line for line in _revoke_phantom(grant_op_var)],
-        "}",
-    ]
-
-
-def revoke_await(name_prefix, acb_var, rev_op_var, grant_op_var=None, *, retry_unapplied=False):
+def revoke_await(name_prefix, acb_var, rev_op_var, *, retry_unapplied=False):
     """Revoke the binding DETERMINISTICALLY via the cluster-admin principal, then poll the revoke
     Operation to done.
 
@@ -528,7 +453,7 @@ def revoke_await(name_prefix, acb_var, rev_op_var, grant_op_var=None, *, retry_u
                 f"const _dc = parseInt(pm.environment.get('_{rev_op_var}DelCount') || '0', 10);",
                 f"if (pm.response.code === 403 && _dc < {POLL_CAP}) {{ pm.environment.set('_{rev_op_var}DelCount', String(_dc + 1)); const _ipd5 = Date.now(); while (Date.now() - _ipd5 < 100) void 0; /* real inter-poll delay: cap 300 x 100ms ~= 30s budget (testing.md) */ pm.execution.setNextRequest(pm.info.requestName); return; }}",
                 f"pm.environment.unset('_{rev_op_var}DelCount'); pm.environment.unset('_{rev_op_var}DelStarted');",
-                *revoke_outcome(grant_op_var),
+                *_revoke_committed(),
                 f"pm.environment.unset('{rev_op_var}');",
                 f"if (pm.response.code === 200 && j && j.id) pm.environment.set('{rev_op_var}', j.id);",
             ],
@@ -559,7 +484,7 @@ def revoke_await(name_prefix, acb_var, rev_op_var, grant_op_var=None, *, retry_u
     return steps
 
 
-def revoke_then_gone(name_prefix, acb_var, fga_subject, claim, rev_op_var, grant_op_var=None, *, retry_unapplied=False):
+def revoke_then_gone(name_prefix, acb_var, fga_subject, claim, rev_op_var, *, retry_unapplied=False):
     """Revoke the binding (awaiting the revoke Operation), then assert the subject's access is
     GONE via an FGA Check-poll-until-deny on the `v_get` verb relation the ROLE_VIEW@ACCOUNT
     binding emitted (`account:<id>#v_get@<subject>` — the exact relation the account Get
@@ -567,7 +492,7 @@ def revoke_then_gone(name_prefix, acb_var, fga_subject, claim, rev_op_var, grant
     the access-removed assertion AND a clean-slate teardown (the binding is removed so a
     later case reading as the same principal starts clean)."""
     return [
-        *revoke_await(name_prefix, acb_var, rev_op_var, grant_op_var, retry_unapplied=retry_unapplied),
+        *revoke_await(name_prefix, acb_var, rev_op_var, retry_unapplied=retry_unapplied),
         check_until_deny(f"{name_prefix}-gone", fga_subject, "v_get", "account:{{accountAId}}", claim),
     ]
 
@@ -644,11 +569,10 @@ CASES.append(Case(
     steps=[
         # verifies (user-direct baseline)
         *pre_clean("chUser", "user", "{{ceremonyUserId}}", "grant-user"),
-        grant_view("grant-user", USER_INV, "chUserAcb", "chUserOp"),
-        poll_op("chUserOp", allow_already_exists=True),
+        *grant_view("grant-user", USER_INV, "chUserAcb", "chUserOp"),
         read_account_appears("read-acct-user", "jwtHumanCeremony", "user-direct"),
         read_projects_visible("read-prj-user", "jwtHumanCeremony", "user-direct"),
-        *revoke_then_gone("teardown-user", "chUserAcb", "user:{{ceremonyUserId}}", "user-direct", "chUserRevOp", grant_op_var="chUserOp"),
+        *revoke_then_gone("teardown-user", "chUserAcb", "user:{{ceremonyUserId}}", "user-direct", "chUserRevOp"),
     ],
 ))
 
@@ -667,8 +591,7 @@ CASES.append(Case(
         # verifies (group-member channel ≡ user-direct via group#member userset)
         *create_group("create-group", "chgrp-equiv-{{runId}}", "chgEquivGrp", "chgEquivGrpOp"),
         *member_op("add-member", "addMember", "chgEquivGrp", "{{ceremonyGroupUserId}}", "chgEquivAddOp"),
-        grant_view("grant-group", [{"type": "SUBJECT_TYPE_GROUP", "id": "{{chgEquivGrp}}"}], "chgEquivAcb", "chgEquivBindOp"),
-        poll_op("chgEquivBindOp"),
+        *grant_view("grant-group", [{"type": "SUBJECT_TYPE_GROUP", "id": "{{chgEquivGrp}}"}], "chgEquivAcb", "chgEquivBindOp"),
         read_account_appears("read-acct-grp", "jwtHumanGroupCeremony", "group-member"),
         read_projects_visible("read-prj-grp", "jwtHumanGroupCeremony", "group-member"),
         *revoke_then_gone("teardown-grp", "chgEquivAcb", "user:{{ceremonyGroupUserId}}", "group-member", "chgEquivRevOp"),
@@ -694,8 +617,7 @@ CASES.append(Case(
         # heavy CI load. The exemption they used to carry was REMOVED with the runner's whole
         # subtraction list — the bounded retry above is what absorbs the tail now.
         *create_group("create-group", "chgrp-flip-{{runId}}", "chgFlipGrp", "chgFlipGrpOp"),
-        grant_view("grant-group", [{"type": "SUBJECT_TYPE_GROUP", "id": "{{chgFlipGrp}}"}], "chgFlipAcb", "chgFlipBindOp"),
-        poll_op("chgFlipBindOp"),
+        *grant_view("grant-group", [{"type": "SUBJECT_TYPE_GROUP", "id": "{{chgFlipGrp}}"}], "chgFlipAcb", "chgFlipBindOp"),
         *member_op("add-member", "addMember", "chgFlipGrp", "{{ceremonyGroupUserId}}", "chgFlipAddOp"),
         read_account_appears("read-after-add", "jwtHumanGroupCeremony", "group add-member"),
         *member_op("remove-member", "removeMember", "chgFlipGrp", "{{ceremonyGroupUserId}}", "chgFlipRmOp"),
@@ -722,8 +644,7 @@ CASES.append(Case(
         # verifies (group userset confers access only on members)
         *create_group("create-group", "chgrp-nonmem-{{runId}}", "chgNmGrp", "chgNmGrpOp"),
         *member_op("add-member", "addMember", "chgNmGrp", "{{ceremonyGroupUserId}}", "chgNmAddOp"),
-        grant_view("grant-group", [{"type": "SUBJECT_TYPE_GROUP", "id": "{{chgNmGrp}}"}], "chgNmAcb", "chgNmBindOp"),
-        poll_op("chgNmBindOp"),
+        *grant_view("grant-group", [{"type": "SUBJECT_TYPE_GROUP", "id": "{{chgNmGrp}}"}], "chgNmAcb", "chgNmBindOp"),
         # member gains access (poll — proves the group grant materialized).
         read_account_appears("member-reads", "jwtHumanGroupCeremony", "group member"),
         # non-member is denied — single-shot (steady-state, never granted; polling would mask a leak).
@@ -747,8 +668,7 @@ CASES.append(Case(
         # verifies (revoke binding removes materialized tuples for all members)
         *create_group("create-group", "chgrp-revoke-{{runId}}", "chgRvGrp", "chgRvGrpOp"),
         *member_op("add-member", "addMember", "chgRvGrp", "{{ceremonyGroupUserId}}", "chgRvAddOp"),
-        grant_view("grant-group", [{"type": "SUBJECT_TYPE_GROUP", "id": "{{chgRvGrp}}"}], "chgRvAcb", "chgRvBindOp"),
-        poll_op("chgRvBindOp"),
+        *grant_view("grant-group", [{"type": "SUBJECT_TYPE_GROUP", "id": "{{chgRvGrp}}"}], "chgRvAcb", "chgRvBindOp"),
         read_account_appears("member-reads", "jwtHumanGroupCeremony", "group member (pre-revoke)"),
         *revoke_then_gone("revoke-binding", "chgRvAcb", "user:{{ceremonyGroupUserId}}", "group binding revoked", "chgRvRevOp",
                           retry_unapplied=True),
@@ -771,11 +691,10 @@ CASES.append(Case(
     steps=[
         # verifies (SA-token channel ≡ user-direct; service_account principal)
         *pre_clean("chSa", "service_account", "{{svaAId}}", "grant-sa"),
-        grant_view("grant-sa", SA_A, "chSaAcb", "chSaOp"),
-        poll_op("chSaOp", allow_already_exists=True),
+        *grant_view("grant-sa", SA_A, "chSaAcb", "chSaOp"),
         read_account_appears("read-acct-sa", "jwtSAA", "SA-token"),
         read_projects_visible("read-prj-sa", "jwtSAA", "SA-token"),
-        *revoke_then_gone("teardown-sa", "chSaAcb", "service_account:{{svaAId}}", "SA-token", "chSaRevOp", grant_op_var="chSaOp"),
+        *revoke_then_gone("teardown-sa", "chSaAcb", "service_account:{{svaAId}}", "SA-token", "chSaRevOp"),
     ],
 ))
 
@@ -793,11 +712,10 @@ CASES.append(Case(
     steps=[
         # verifies (grant materializes for the SA principal only, not a user)
         *pre_clean("chSaIso", "service_account", "{{svaAId}}", "grant-sa"),
-        grant_view("grant-sa", SA_A, "chSaIsoAcb", "chSaIsoOp"),
-        poll_op("chSaIsoOp", allow_already_exists=True),
+        *grant_view("grant-sa", SA_A, "chSaIsoAcb", "chSaIsoOp"),
         read_account_appears("sa-reads", "jwtSAA", "SA principal"),
         deny_account_singleshot("user-not-inherits", "jwtPureNoBindings", "user does not inherit SA grant"),
-        *revoke_then_gone("teardown-sa-iso", "chSaIsoAcb", "service_account:{{svaAId}}", "SA-isolation-case", "chSaIsoRevOp", grant_op_var="chSaIsoOp"),
+        *revoke_then_gone("teardown-sa-iso", "chSaIsoAcb", "service_account:{{svaAId}}", "SA-isolation-case", "chSaIsoRevOp"),
     ],
 ))
 
@@ -815,11 +733,10 @@ CASES.append(Case(
     steps=[
         # verifies (grant materializes for the user principal only, not an SA)
         *pre_clean("chUsrIso", "user", "{{ceremonyUserId}}", "grant-user"),
-        grant_view("grant-user", USER_INV, "chUsrIsoAcb", "chUsrIsoOp"),
-        poll_op("chUsrIsoOp", allow_already_exists=True),
+        *grant_view("grant-user", USER_INV, "chUsrIsoAcb", "chUsrIsoOp"),
         read_account_appears("user-reads", "jwtHumanCeremony", "user principal"),
         deny_account_singleshot("sa-not-inherits", "jwtSANoGrant", "SA does not inherit user grant"),
-        *revoke_then_gone("teardown-usr-iso", "chUsrIsoAcb", "user:{{ceremonyUserId}}", "reverse-isolation-case", "chUsrIsoRevOp", grant_op_var="chUsrIsoOp"),
+        *revoke_then_gone("teardown-usr-iso", "chUsrIsoAcb", "user:{{ceremonyUserId}}", "reverse-isolation-case", "chUsrIsoRevOp"),
     ],
 ))
 

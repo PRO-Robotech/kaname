@@ -2094,13 +2094,12 @@ CASES.append(Case(
                 *assert_grpc_code(7, "PERMISSION_DENIED"),
                 *assert_refusal_message("permission denied"),
                 "pm.test('Operation не возвращена', () => { const j = pm.response.json(); pm.expect(j.id, JSON.stringify(j)).to.not.exist; pm.expect(j.done, JSON.stringify(j)).to.not.exist; });",
-                # Выдача всё же принята (красное этого шага): её операция и выдача
-                # запоминаются, чтобы кейс убрал за собой и не оставил соседнему
-                # кейсу занятую пару «субъект, роль, кластер».
+                # Even an unexpected admission does not authorize deleting a provisional target.
+                "pm.environment.unset('srci04LeakAcbId');",
+                "pm.environment.unset('srci04LeakOpId');",
                 "if (pm.response.code === 200) {",
                 *["  " + s for s in save_from_response("j.id", "srci04LeakOpId")],
-                *["  " + s for s in save_from_response("j.metadata && j.metadata.accessBindingId", "srci04LeakAcbId")],
-                "} else { pm.environment.unset('srci04LeakOpId'); pm.environment.unset('srci04LeakAcbId'); }",
+                "}",
             ],
         ),
         poll_operation_until_done(auth="jwtBootstrap", required=False, op_var="srci04LeakOpId"),
@@ -2151,24 +2150,26 @@ CASES.append(Case(
                 "  for (const key of ['id', 'done', 'metadata']) pm.expect(j).not.to.have.property(key); });",
             ],
         ),
-        Step(
-            name="srci08-account-granted", method="POST", path="/iam/v1/accessBindings",
-            auth="jwtBootstrap",
-            body=dict(_srci_cluster_body("{{srciAdminRoleId}}"), scopeType="iam.account", scopeId="{{accountAId}}"),
-            pre_script=_srci_captured_guard("srciAdminRoleId"),
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", "srci08OpId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "srci08AcbId"),
-            ],
+        *confirmed_creation(
+            Step(
+                name="srci08-account-granted", method="POST", path="/iam/v1/accessBindings",
+                auth="jwtBootstrap",
+                body=dict(_srci_cluster_body("{{srciAdminRoleId}}"), scopeType="iam.account", scopeId="{{accountAId}}"),
+                pre_script=_srci_captured_guard("srciAdminRoleId"),
+                test_script=[
+                    *assert_status(200),
+                    *save_from_response("j.id", "srci08OpId"),
+                ],
+            ),
+            assert_op_success(auth="jwtBootstrap", op_var="srci08OpId"),
+            op_var="srci08OpId", result_var="srci08AcbId",
         ),
-        assert_op_success(auth="jwtBootstrap", op_var="srci08OpId"),
         Step(
             name="srci08-get-binding", method="GET", path="/iam/v1/accessBindings/{{srci08AcbId}}",
             auth="jwtBootstrap",
             pre_script=[
                 "if (!pm.environment.get('srci08AcbId')) {",
-                *report_then_skip("выдача SRCI-08 создана", "Create не назвал выдачу в metadata", indent="  "),
+                *report_then_skip("выдача SRCI-08 создана", "Принадлежность выдачи операции не подтверждена", indent="  "),
                 "}",
             ],
             test_script=[

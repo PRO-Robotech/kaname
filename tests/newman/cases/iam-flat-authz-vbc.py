@@ -167,60 +167,54 @@ CASES.append(Case(
                 "pm.test('dup-revoke operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
             ],
         ),
-        Step(
-            name="create-derive",
-            method="POST",
-            path="/iam/v1/accessBindings",
-            # `type` OMITTED — that is what SUBJECT_TYPE_UNSPECIFIED looks like on
-            # the wire, and it is the actual precondition of the derive:
-            # subjectsFromProto reads `user` off the `usr` id-prefix.
-            #
-            # It used to say `"type":"user"` and lean on the edge dropping the
-            # lowercase name to the zero enum. That prop is gone: an enum value
-            # outside the dictionary is now refused (INVALID_ARGUMENT), because
-            # accepting it meant answering 200 for a setting the server never made.
-            # Leaning on it also made this case test the WRONG thing — it asserted
-            # the edge's swallow, not the service's derive, and it would have stayed
-            # green if the derive were deleted.
-            body={
-                "subjects": [{"id": "{{userNOBId}}"}],
-                "roleId": ROLE_VIEW,
-                "scopeType": "iam.account",
-                "scopeId": "{{accountAId}}",
-                "target": {"allInScope": {}},
-            },
-            auth="jwtAccountAdminA",
-            test_script=[
-                "const j = pm.response.json();",
-                "pm.test('subject type derived from id prefix (200)', () => pm.expect(pm.response.code, JSON.stringify(j)).to.eql(200));",
-                *assert_iam_operation_envelope(),
-                *save_from_response("j.id", "opId"),
-                *save_from_response("j.metadata && j.metadata.accessBindingId", "vbcAcbId"),
-            ],
-        ),
-        poll_operation_until_done(),
-        Step(
-            name="op-success",
-            method="GET",
-            path="/operations/{{opId}}",
-            auth="jwtAccountAdminA",
-            test_script=[
-                "const j = pm.response.json();",
-                # This asserts the LOWERCASE subject type was DERIVED from the id-prefix
-                # (usr→user) and the binding-create proceeded — i.e. the subject resolved
-                # to a real `user`, NOT rejected as UNSPECIFIED. The operation is `done`;
-                # the create either succeeded (no error) OR — when a CONCURRENT suite
-                # granted the same 5-tuple between this pre-clean and this create — returned
-                # ALREADY_EXISTS
-                # (code 6). BOTH prove the derive worked (a derive FAILURE would be sync 400
-                # / INVALID_ARGUMENT code 3, never an Operation). The hard fail is a derive
-                # rejection: error code 3.",
-                "pm.test('derive-create Operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('subject derived (no INVALID_ARGUMENT — lowercase type resolved)', () => {",
-                "  const code = j.error && j.error.code;",
-                "  pm.expect(code, 'derive must NOT be rejected as INVALID_ARGUMENT: ' + JSON.stringify(j.error)).to.not.eql(3);",
-                "});",
-            ],
+        *confirmed_creation(
+            Step(
+                name="create-derive",
+                method="POST",
+                path="/iam/v1/accessBindings",
+                # `type` OMITTED — that is what SUBJECT_TYPE_UNSPECIFIED looks like on
+                # the wire, and it is the actual precondition of the derive:
+                # subjectsFromProto reads `user` off the `usr` id-prefix.
+                #
+                # It used to say `"type":"user"` and lean on the edge dropping the
+                # lowercase name to the zero enum. That prop is gone: an enum value
+                # outside the dictionary is now refused (INVALID_ARGUMENT), because
+                # accepting it meant answering 200 for a setting the server never made.
+                # Leaning on it also made this case test the WRONG thing — it asserted
+                # the edge's swallow, not the service's derive, and it would have stayed
+                # green if the derive were deleted.
+                body={
+                    "subjects": [{"id": "{{userNOBId}}"}],
+                    "roleId": ROLE_VIEW,
+                    "scopeType": "iam.account",
+                    "scopeId": "{{accountAId}}",
+                    "target": {"allInScope": {}},
+                },
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "const j = pm.response.json();",
+                    "pm.test('subject type derived from id prefix (200)', () => pm.expect(pm.response.code, JSON.stringify(j)).to.eql(200));",
+                    *assert_iam_operation_envelope(),
+                    *save_from_response("j.id", "opId"),
+                ],
+            ),
+            poll_operation_until_done(),
+            Step(
+                name="op-success",
+                method="GET",
+                path="/operations/{{opId}}",
+                auth="jwtAccountAdminA",
+                test_script=[
+                    "const j = pm.response.json();",
+                    # Successful Create and the separate read must prove that the omitted type became a user.
+                    "pm.test('derive-create Operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
+                    "pm.test('subject derived (no INVALID_ARGUMENT — lowercase type resolved)', () => {",
+                    "  const code = j.error && j.error.code;",
+                    "  pm.expect(code, 'derive must NOT be rejected as INVALID_ARGUMENT: ' + JSON.stringify(j.error)).to.not.eql(3);",
+                    "});",
+                ],
+            ),
+            result_var="vbcAcbId", derived_subject_type="SUBJECT_TYPE_USER",
         ),
         *_revoke_teardown("teardown-vbc16", "vbcAcbId"),
     ],
