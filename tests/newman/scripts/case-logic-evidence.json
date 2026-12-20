@@ -161,7 +161,7 @@
       "note": "GET аккаунта и проекта проверяются у человека, группы и служебной учётки. У групп меняются и членство, и выдача в разных последовательностях. Проверяется отказ участнику вне группы и взаимная изоляция человека и службы. Первичное членство в аккаунте само по себе чтения не даёт. Go проверяет ветви полномочий по каждой поверхности отдельно. Go — internal/apps/kaname/api/readauthz/get_vget_authz_integration_test.go:265, internal/apps/kaname/api/readauthz/get_vget_authz_integration_test.go:296, internal/apps/kaname/api/listvisibility/paths_645_integration_test.go:122."
     },
     "rbac-visibility-set.postman_collection.json": {
-      "sha256": "b4ba1697a7c919b6d47796f8d46490bdf8b9569267f32b502403bb13d9cf7432",
+      "sha256": "7948c9f6ddba09b5600bec306ccb2c88ced8fec3ee0a818dd65e74ce8f50a9f8",
       "note": "На публичных списках проектов, служебных учёток, ролей и групп сопоставляются точные множества ID с совпавшими, отсутствующими и другими метками. Для проектов, служебных учёток и групп отдельно сравниваются List и Get при разных глаголах. Интеграционные пробы Go проверяют материализацию правил и полноту страниц. Go — internal/repo/kaname/pg/reconcile_rules_integration_test.go:110, internal/apps/kaname/api/listvisibility/pagination_645_integration_test.go:88."
     },
     "iam-access-binding-redesign.postman_collection.json": {

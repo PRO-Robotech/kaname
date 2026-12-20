@@ -1218,17 +1218,21 @@ def test_visibility_fixtures_retry_only_rolled_back_creates_and_finish_before_pa
             items = _items(case)
             order = list(items)
             for i, name in enumerate(order):
-                if not name.startswith("create-" + stem):
+                if not name.startswith("create-" + stem) or name.endswith(("-read-created", "-verify-creation")):
                     continue
                 seen += 1
                 create = items[name]
                 assert "_provisionalIds" not in _script(create, "test")
-                assert f"Create{kind}Metadata" in _script(create, "test")
+                assert "!j.metadata" in _script(create, "test")
+                assert f"Create{kind}Metadata" not in _script(create, "test")
                 poll = _script(items[order[i + 1]], "test")
                 assert f"setNextRequest({gen.js_str(create['name'])})" in poll
                 for check in ("j.id === expected && j.id !== retired", "!retired", "j.response === undefined",
-                              "j.error.code === 10", f"j.metadata.{field}", "j.response.id === id"):
+                              "j.error.code === 10", "type.googleapis.com/google.protobuf.Empty"):
                     assert check in poll
+                assert f"j.metadata.{field}" not in poll
+                assert order[i + 2:i + 4] == [name + "-read-created", name + "-verify-creation"]
+                assert "record.description === 'Create'" in _script(items[order[i + 3]], "test")
         assert seen == count
     for kind, prefix in (("GRP", "setGrp"), ("SVA", "setSva")):
         case = next(case for case in fixture.CASES if case.id == f"IAM-SET-{kind}-LIST-READ-PARITY")
@@ -1240,7 +1244,19 @@ def test_visibility_fixtures_retry_only_rolled_back_creates_and_finish_before_pa
             assert order.index(f"create-{role}") < order.index(f"poll-{role}Op") < order.index("grant-bylabel")
             assert "_provisionalIds" not in _script(create, "test")
             assert f"setNextRequest({gen.js_str(create['name'])})" in _script(poll, "test")
-            assert "j.response.id === id" in _script(poll, "test")
+            assert order.index(f"create-{role}-verify-creation") < order.index("grant-bylabel")
+            assert "row.id === operation" in _script(items[f"create-{role}-verify-creation"], "test")
+    project = next(case for case in fixture.CASES if "create-suite-account" in _items(case))
+    items = _items(project)
+    history = "create-suite-account-verify-creation"
+    child = "create-suite-account-read-default-project"
+    assert list(items).index(history) + 1 == list(items).index(child)
+    assert "defaultProjectId" not in _script(items["create-suite-account"], "test")
+    assert "/projects?accountId={{visSetAcct}}&filter=name%3D%22default%22" in gen._url_raw(items[child])
+    assert "rows[0].accountId === account" in _script(items[child], "test")
+    assert "pm.environment.set('visSetDefPrj', rows[0].id)" in _script(items[child], "test")
+    assert any("{{visSetDefPrj}}" in gen._url_raw(item) and item['request']['method'] == "DELETE"
+               for item in items.values())
 
 
 def test_gdu_positive_bindings_share_one_resubmission_each_and_denials_stay_single():
@@ -1604,5 +1620,62 @@ for (const op of [receipt,typed]) {
 }
 check(empty,typed,{accessBindings:[{...row,id:'acb2'}]},false);
 check(empty,{...typed,response:{...typed.response,roleId:'rol9'}},active,false);
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
+def test_account_teardown_uses_only_a_committed_account_and_its_own_default_project():
+    import json
+    import subprocess
+
+    request = gen.Step(name="setup", method="POST", path="/iam/v1/accounts", auth="jwtHumanTest",
+                       body={"name": "account-{{runId}}"})
+    poll = gen.Step(name="poll", method="GET", path="/operations/{{opId}}", auth=request.auth)
+    steps = gen.confirmed_creation(request, poll, result_var="account", default_project_var="child")
+    assert len(steps) == 5 and all(s.auth == request.auth for s in steps)
+    scripts = ["\n".join(steps[0].pre_script)] + ["\n".join(step.test_script) for step in steps[1:]]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [start, poll, lookup, history, child] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['opId','iop7'],['runId','123']]);
+function execute(script, data) {
+  let failed = false;
+  const pm = {
+    variables:{replaceIn:v=>v.replace(/\{\{(\w+)\}\}/g,(_,key)=>env.get(key))},
+    response:{code:200,json:()=>data},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.equal(v,w)}}),
+    execution:{setNextRequest:()=>assert.fail('unexpected retry')},
+  };
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const row={id:'acc1',name:'account-123'};
+const receipt={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const typed={id:'iop7',done:true,response:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.Account',...row},
+             metadata:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.CreateAccountMetadata',accountId:row.id}};
+const created={...receipt,description:'Create',createdAt:'2026-01-02T03:04:05Z'};
+const project={id:'prj1',accountId:'acc1',name:'default'};
+function reset() {
+  env.set('account','old');env.set('child','old');assert(execute(start,{}));
+  assert(!env.has('child') && !env.has('account'));
+}
+for (const op of [receipt,typed]) {
+  reset();assert(execute(poll,op));assert(execute(lookup,{accounts:[row]}));
+  assert(!execute(history,{operations:[{...created,id:'iop8'}]}));
+  assert(!execute(child,{projects:[project]}));assert(!env.has('child'));
+  for(const rows of [[project,project],[{...project,name:'not-default'}],[{...project,accountId:'acc2'}],[project]]) {
+    reset();assert(execute(poll,op));assert(execute(lookup,{accounts:[row]}));
+    assert(!env.has('account'));assert(execute(history,{operations:[created]}));
+    assert.equal(env.get('account'),row.id);
+    const good=rows.length===1 && rows[0]===project;
+    assert.equal(execute(child,{projects:rows}),good);
+    assert.equal(env.get('child'),good?'prj1':undefined);
+  }
+}
+reset();assert(!execute(poll,{...typed,metadata:{...typed.metadata,defaultProjectId:'prj2'}}));
+reset();assert(execute(poll,typed));assert(!execute(lookup,{accounts:[{...row,id:'acc2'}]}));
+assert(!env.has('accountListedCandidate'));
 """
     subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)

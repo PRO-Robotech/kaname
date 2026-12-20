@@ -1484,7 +1484,55 @@ def confirmed_receipt(poll: Step, op_var: str, ready_var: str) -> Step:
     ])
 
 
-def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str = "opId") -> List[Step]:
+def _personal_creation_receipt(poll: Step, op_var: str, ready_var: str, collection: str) -> Step:
+    """A person can receive a typed result when the current resource Get allows it.
+
+    A receipt confirms the command. Neither projection publishes a resource ID.
+    If the receipt includes a target, it must agree with the separate list.
+    """
+    kind, field = {"accounts": ("Account", "accountId"), "projects": ("Project", "projectId"),
+                   "roles": ("Role", "roleId"), "groups": ("Group", "groupId"),
+                   "serviceAccounts": ("ServiceAccount", "serviceAccountId"),
+                   "accessBindings": ("AccessBinding", "accessBindingId")}[collection]
+    ns = "type.googleapis.com/kaname.cloud.iam.v1."
+    return replace(poll, test_script=[*poll.test_script,
+        "{",
+        "  const receipt = pm.response.json();",
+        f"  const requested = pm.environment.get({js_str(op_var)});",
+        "  const meta = receipt.metadata, result = receipt.response;",
+        "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+        f"  const typed = meta?.['@type'] === {js_str(ns + 'Create' + kind + 'Metadata')} &&",
+        f"    result?.['@type'] === {js_str(ns + kind)} && !!result.id && result.id === meta[{js_str(field)}] &&",
+        f"    Object.keys(meta).every(k => ['@type', 'accountId', {js_str(field)}].includes(k)) &&",
+        "    (!meta.accountId || meta.accountId === (result.accountId || result.id));",
+        "  const confirmed = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && requested === receipt.id &&",
+        "    receipt.done === true && !receipt.error && !receipt.description && !receipt.principalId &&",
+        "    !receipt.createdBy && !receipt.principalType && !receipt.principalDisplayName && (empty || typed);",
+        "  pm.test('the creation completed with an authorized projection', () => pm.expect(confirmed).to.eql(true));",
+        f"  if (confirmed) pm.environment.set({js_str(ready_var)}, requested);",
+        f"  if (confirmed && typed) pm.environment.set({js_str(ready_var + 'Target')}, result.id);",
+        "}",
+    ])
+
+
+def _default_project(name: str, auth: str, account_var: str, project_var: str) -> Step:
+    return Step(
+        name=name + "-read-default-project", method="GET", auth=auth,
+        path="/iam/v1/projects?accountId={{" + account_var + "}}&filter=name%3D%22default%22",
+        test_script=[
+            "const page = pm.response.json();",
+            "const rows = page.projects || [];",
+            f"const account = pm.environment.get({js_str(account_var)});",
+            "const unique = !!account && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+            "  rows[0].name === 'default' && rows[0].accountId === account && /^prj[a-z0-9]+$/.test(rows[0].id);",
+            "pm.test('the new account has its own default project', () => pm.expect(unique).to.eql(true));",
+            f"if (unique) pm.environment.set({js_str(project_var)}, rows[0].id);",
+        ],
+    )
+
+
+def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str = "opId",
+                       default_project_var: Optional[str] = None) -> List[Step]:
     """Resolve a generated ID without exposing the target in Operation.Get.
 
     Look up a single candidate under the creator's own list rights. Prove the
@@ -1492,12 +1540,15 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
     history. A matching name alone never publishes an ID to a later mutation.
     """
     collection = request.path.removeprefix("/iam/v1/")
-    prefix = {"groups": "grp", "projects": "prj", "roles": "rol", "serviceAccounts": "sva",
+    prefix = {"accounts": "acc", "groups": "grp", "projects": "prj", "roles": "rol", "serviceAccounts": "sva",
               "accessBindings": "acb"}[collection]
     if (request.method != "POST" or not request.auth or not polls or
             any(step.method != "GET" or step.path != "/operations/{{" + op_var + "}}" or
-                step.auth not in (request.auth, AUTH_INHERIT_OP) for step in polls)):
+                step.auth not in (request.auth, request.auth.removesuffix("StepUp"), AUTH_INHERIT_OP) for step in polls)):
         raise ValueError(f"{request.name}: confirmation requires the creator's own operation")
+    if default_project_var and (collection != "accounts" or default_project_var in (result_var, op_var)):
+        raise ValueError("the default project belongs to a separately confirmed account")
+    personal = request.auth.startswith("jwtHuman")
     fields = request.body
     if collection == "roles" and fields.get("definitionTier"):
         tier = fields["definitionTier"]
@@ -1520,6 +1571,15 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
         if "subjects" in fields:
             condition += (" && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId"
                           " && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase()")
+    elif collection == "accounts":
+        if not re.fullmatch(r"[a-zA-Z0-9_{}.-]+", fields["name"]):
+            raise ValueError(f"{request.name}: use a URL-safe account fixture name")
+        lookup = request.path + "?filter=name%3D%22" + fields["name"] + "%22"
+        keys = ["name"]
+        if fields.get("id"):
+            keys.append("id")
+            prefix = "[a-z][a-z0-9-]*"
+        condition = "true"
     else:
         scope = "projectId" if "projectId" in fields else "accountId"
         if scope == "projectId" and collection != "roles":
@@ -1537,8 +1597,10 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
     ready = js_str(result_var + "ConfirmedOperation")
     candidate = js_str(result_var + "ListedCandidate")
     wait = js_str(result_var + "ReadAttempts")
+    reported = js_str(result_var + "ConfirmedOperationTarget")
+    extra = ([reported] if personal else []) + ([js_str(default_project_var)] if default_project_var else [])
     request = replace(request, pre_script=[
-        *(f"pm.environment.unset({key});" for key in (var, ready, candidate, wait)),
+        *(f"pm.environment.unset({key});" for key in (var, ready, candidate, wait, *extra)),
         *request.pre_script,
     ], test_script=[
         *request.test_script,
@@ -1547,7 +1609,10 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
         "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
         "});",
     ])
-    poll = confirmed_receipt(polls[-1], op_var, result_var + "ConfirmedOperation")
+    if personal:
+        poll = _personal_creation_receipt(polls[-1], op_var, result_var + "ConfirmedOperation", collection)
+    else:
+        poll = confirmed_receipt(polls[-1], op_var, result_var + "ConfirmedOperation")
     evidence = [
         f"const operation = pm.environment.get({op});",
         f"const confirmed = !!operation && operation === pm.environment.get({ready});",
@@ -1573,6 +1638,7 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
             "}",
             f"pm.environment.unset({wait});",
             "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+            *([f"  (!pm.environment.get({reported}) || rows[0].id === pm.environment.get({reported})) &&"] if personal else []),
             f"  typeof rows[0].id === 'string' && /^{prefix}[a-z0-9]+$/.test(rows[0].id);",
             "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
             f"if (found) pm.environment.set({candidate}, rows[0].id);",
@@ -1601,7 +1667,10 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
             f"if (committed) pm.environment.set({var}, candidate);",
         ],
     )
-    return [request, *polls[:-1], poll, listing, history]
+    steps = [request, *polls[:-1], poll, listing, history]
+    if default_project_var:
+        steps.append(_default_project(request.name, request.auth, result_var, default_project_var))
+    return steps
 
 
 def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, account_var: str,

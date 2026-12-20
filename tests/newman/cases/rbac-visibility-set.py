@@ -146,43 +146,8 @@ _HUMAN_STEPUP = "jwtHumanRbacVisSetStepUp"
 # Helpers (local — mirror iam-rbac-scope-grant.py / iam-read-authz-vget.py idioms).
 # ---------------------------------------------------------------------------
 
-def poll_op(op_var, out_id_var=None, auth="jwtAccountAdminA", also_clear_on_error=()):
-    """GET /operations/{op_var} until done; assert done && no error; optionally capture id.
-
-    `also_clear_on_error` — прочие ПРОВИЗОРНЫЕ переменные того же шага создания
-    (сопутствующий потомок саги). Они сняты той же логикой фантома, что и
-    `out_id_var`: их идентификаторы тоже предвыделены и присутствуют у операции,
-    завершившейся ошибкой, поэтому на ошибке они обязаны исчезнуть вместе с ней.
-    """
-    capture = ""
-    clear_extra = "".join(
-        f"if (j.error) {{ pm.environment.unset('{v}'); }} " for v in also_clear_on_error)
-    if out_id_var:
-        # ФАНТОМНЫЙ ИДЕНТИФИКАТОР: снимается ЗДЕСЬ, потому что здесь впервые известен исход.
-        #
-        # Create-шаг сохраняет `metadata.<res>Id` СРАЗУ, до завершения операции — и это
-        # неизбежно: до `done` другого источника id нет. Но идентификатор в метаданных
-        # ПРЕДВЫДЕЛЕН и присутствует даже у операции, которая завершится ОШИБКОЙ. Значит
-        # после `done` с ошибкой в переменной лежит id ресурса, которого в базе нет.
-        #
-        # Замер 2026-07-30 на боевой посадке: `POST /iam/v1/accounts` → 200 + Operation →
-        # `done:true` С ошибкой `code 9 "referenced resource not found or still in use"`,
-        # `metadata.accountId = accs403jtr4t654xgg8m`, а `SELECT … FROM kaname.accounts`
-        # по этому id — ПУСТО. Кейс продолжил работать с фантомом: каждый последующий
-        # `POST /iam/v1/projects` в несуществующий аккаунт честно отвечал 403 «no
-        # authorization path» (модель права — выдавать не на что), мутации отвергались,
-        # `opId` оставался пустым, поллер звал `GET /operations/` без идентификатора и
-        # получал 400. Одна неудача создания дала **550 упавших утверждений** в этой
-        # коллекции и увела разбор в ложную сторону («у служебных субъектов нет прав»).
-        #
-        # Поэтому: на ошибке операции переменная СНИМАЕТСЯ. Дальше шаги упадут на пустом
-        # id — там, где предусловие действительно отсутствует, — а не размножат сотни
-        # производных отказов вокруг правдоподобного, но несуществующего объекта.
-        # Правило дерева: опросить до `done` → утвердить отсутствие ошибки → и только
-        # потом извлекать id (testing.md, «Fixture-seed обязан проверять op.error»).
-        capture = (f"if (j.error) {{ pm.environment.unset('{out_id_var}'); }} "
-                   f"else if (j.response && j.response.id && !pm.environment.get('{out_id_var}')) "
-                   f"{{ pm.environment.set('{out_id_var}', j.response.id); }}")
+def poll_op(op_var, auth="jwtAccountAdminA"):
+    """Poll the submitted command. Resource IDs require a separate read."""
     return Step(
         name=f"poll-{op_var}",
         method="GET",
@@ -201,8 +166,6 @@ def poll_op(op_var, out_id_var=None, auth="jwtAccountAdminA", also_clear_on_erro
             "}",
             "pm.environment.unset('_pollCount');",
             "pm.environment.unset('_pollStarted');",
-            capture,
-            clear_extra,
             "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
             "pm.test('operation no error', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
         ],
@@ -329,16 +292,9 @@ def create_suite_account(acc_var, op_var, auth=_HUMAN, def_prj_var=None):
     """Create a FRESH, suite-private account per run so the by-label PROJECT exact-set reads
     an account in which the reading subject (svaInviteeId) is NOT a member.
 
-    АККАУНТ РОЖДАЕТСЯ НЕ ПУСТЫМ, И ЭТО ЗАБОТА УБОРКИ. Сага создания co-commit'ит в
-    той же транзакции проект `default` (redesign-2026 F2), а `Account.Delete`
-    отказывается сносить аккаунт, пока в нём есть хоть один проект. Этого потомка
-    кейс не заводил и в своих шагах не видит — единственный его след здесь
-    `metadata.defaultProjectId`, доступный ещё до `done`. Не захватив id, уборка
-    получает ЗАКОННЫЙ отказ `FAILED_PRECONDITION "Account <id> contains projects"`
-    на последнем шаге, аккаунт переживает прогон, и красным становится кейс, а не
-    продукт. Поэтому `def_prj_var` — не удобство, а условие того, чтобы уборка
-    вообще могла завершиться; свойство держит гейт
-    `deploy/scripts/assert-cocreated-child-is-torn-down.py`.
+    Создание аккаунта одновременно заводит проект default. До добавления
+    остальных проектов проверяем отдельным списком его имя и родителя.
+    Уборка удаляет именно этот проект до удаления аккаунта.
 
     ВЛАДЕЛЕЦ — ЧЕЛОВЕК, И ИНАЧЕ БЫТЬ НЕ МОЖЕТ. `owner_user_id` ссылается на `users(id)`, а
     владелец выводится из принципала. Все предъявители матричного посева — служебные учётки,
@@ -362,22 +318,14 @@ def create_suite_account(acc_var, op_var, auth=_HUMAN, def_prj_var=None):
     rbacvis-<runId> name), so it cannot be contaminated. (VLIST-ONLY / SVA / GRP / ROL cases stay
     on accountAId — they already pass; the member floor only breaks the exact-set's M−/baz-hidden
     assertion.)"""
-    def_prj_capture = ([] if def_prj_var is None else
-                       save_from_response("j.metadata && j.metadata.defaultProjectId",
-                                          def_prj_var))
-    return [
+    return confirmed_creation(
         Step(name="create-suite-account", method="POST", path="/iam/v1/accounts",
-             # IAM-1 F1: ownerUserId° derived-from-caller — not sent in the body.
              body={"name": "rbacvis-{{runId}}",
                    "description": "rbac-visibility-set per-run private account"},
-             auth=auth,
-             test_script=[*assert_status(200),
-                          *save_from_response("j.metadata && j.metadata.accountId", acc_var),
-                          *def_prj_capture,
-                          *save_from_response("j.id", op_var)]),
-        poll_op(op_var, out_id_var=acc_var, auth=auth,
-                also_clear_on_error=() if def_prj_var is None else (def_prj_var,)),
-    ]
+             auth=auth, test_script=[*assert_status(200), *assert_operation_envelope(),
+                                     *save_from_response("j.id", op_var)]),
+        poll_op(op_var, auth=auth), result_var=acc_var, op_var=op_var, default_project_var=def_prj_var,
+    )
 
 
 def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jwtAccountAdminA", *,
@@ -398,23 +346,13 @@ def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jw
     pre = []
     checks = assert_status(200)
     if retry_unapplied:
-        # A terminal rollback leaves a provisional resource ID in metadata.
-        # Capture the project only from the successful operation's response.
         pre = [f"pm.environment.unset({js_str(id_var)});"]
         checks.append(f"if (pm.response.code !== 200) {{ pm.environment.unset({js_str(op_var)}); return; }}")
         completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=create_name)
         completion.name = f"poll-{op_var}"
-        completion.test_script += [
-            "if (!(j.done === true && j.response && !j.error)) return;",
-            "const projectId = j.response.id;",
-            "const validProject = typeof projectId === 'string' && projectId.startsWith('prj');",
-            "pm.test('successful creation identifies the project', () => pm.expect(validProject).to.eql(true));",
-            f"if (validProject) pm.environment.set({js_str(id_var)}, projectId);",
-        ]
     else:
-        checks += save_from_response("j.metadata && j.metadata.projectId", id_var)
-        completion = poll_op(op_var, out_id_var=id_var, auth=auth)
-    return [
+        completion = poll_op(op_var, auth=auth)
+    return confirmed_creation(
         Step(
             name=create_name,
             method="POST",
@@ -424,8 +362,8 @@ def mk_project(short, label_key, id_var, op_var, acct_var="accountAId", auth="jw
             pre_script=pre,
             test_script=[*checks, *save_from_response("j.id", op_var)],
         ),
-        completion,
-    ]
+        completion, result_var=id_var, op_var=op_var,
+    )
 
 
 def _create_bylabel_role(role_var, role_op, body, auth):
@@ -435,26 +373,12 @@ def _create_bylabel_role(role_var, role_op, body, auth):
 
 def _create_label_fixture(id_var, op_var, body, auth, *, create_name, path, kind):
     """Retry one confirmed rollback and expose only a committed fixture to List and teardown."""
-    id_field, id_pattern = {
-        "Role": ("roleId", "/^rol[a-z0-9]+$/"),
-        "Group": ("groupId", "/^grp[a-z0-9]+$/"),
-        "ServiceAccount": ("serviceAccountId", "/^sva[a-z0-9]+$/"),
-    }[kind]
     retired = op_var + "Unapplied"
     pending = js_str(retired + "Pending")
-    metadata_type = js_str(f"type.googleapis.com/kaname.cloud.iam.v1.Create{kind}Metadata")
     completion = assert_op_success(auth=auth, op_var=op_var, retry_unapplied_to=create_name,
                                    retry_once_var=retired, poll_cap=POLL_CAP)
     completion.name = f"poll-{op_var}"
-    completion.test_script += [
-        "if (!(j.done === true && j.response && !j.error)) return;",
-        f"const id = j.metadata && j.metadata.{id_field};",
-        f"const committed = j.metadata && j.metadata['@type'] === {metadata_type} && "
-        f"typeof id === 'string' && {id_pattern}.test(id) && j.response.id === id;",
-        f"pm.test('created {kind[0].lower() + kind[1:]} matches the Operation metadata', () => pm.expect(Boolean(committed)).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(id_var)}, id);",
-    ]
-    return [
+    return confirmed_creation(
         Step(name=create_name, method="POST", path=path, body=body, auth=auth,
              pre_script=[f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
                          f"pm.environment.unset({pending});", f"pm.environment.unset({js_str(id_var)});"],
@@ -462,16 +386,16 @@ def _create_label_fixture(id_var, op_var, body, auth, *, create_name, path, kind
                           *assert_operation_envelope(),
                           "const j = pm.response.json();",
                           "const accepted = typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && "
-                          f"typeof j.done === 'boolean' && j.metadata && j.metadata['@type'] === {metadata_type};",
-                          f"pm.test('{kind}.Create returned its Operation metadata', () => pm.expect(Boolean(accepted)).to.eql(true));",
+                          "typeof j.done === 'boolean' && !j.metadata;",
+                          f"pm.test({js_str(kind + '.Create returned a receipt')}, () => pm.expect(Boolean(accepted)).to.eql(true));",
                           f"if (accepted) pm.environment.set({js_str(op_var)}, j.id);"]),
-        completion,
-    ]
+        completion, result_var=id_var, op_var=op_var,
+    )
 
 
-def _grant_bylabel_binding(role_var, acb_var, bind_op, acct_var, auth):
+def _grant_bylabel_binding(role_var, acb_var, bind_op, acct_var, auth, poll_auth):
     # jwtInvitee is the service account, so the grant must name svaInviteeId.
-    return retry_binding_create_before_operation(
+    request = retry_binding_create_before_operation(
         "grant-bylabel",
         body={"subjects": [{"type": "SUBJECT_TYPE_SERVICE_ACCOUNT", "id": "{{svaInviteeId}}"}],
               "roleId": "{{" + role_var + "}}",
@@ -487,10 +411,10 @@ def _grant_bylabel_binding(role_var, acb_var, bind_op, acct_var, auth):
             "const j = pm.response.json();",
             "pm.test('IAM Operation envelope (iop)', () => pm.expect(j.id, JSON.stringify(j)).to.match(/^iop[a-z0-9]+$/));",
             *save_from_response("j.id", bind_op),
-            *save_from_response("j.metadata && j.metadata.accessBindingId", acb_var),
         ],
         retry_cap=1,
     )
+    return confirmed_creation(request, poll_op(bind_op, auth=poll_auth), result_var=acb_var, op_var=bind_op)
 
 
 def grant_bylabel_role(role_var, acb_var, role_op, bind_op, verbs, role_name, acct_var="accountAId",
@@ -529,8 +453,7 @@ def grant_bylabel_role(role_var, acb_var, role_op, bind_op, verbs, role_name, ac
                 ],
             },
         ),
-        _grant_bylabel_binding(role_var, acb_var, bind_op, acct_var, auth_stepup),
-        poll_op(bind_op, auth=auth),
+        *_grant_bylabel_binding(role_var, acb_var, bind_op, acct_var, auth_stepup, auth),
     ]
 
 
@@ -881,10 +804,8 @@ def grant_bylabel_generic(spec, role_var, acb_var, role_op, bind_op, verbs, role
                               "verbs": verbs,
                               "matchLabels": {match_key: "{{runId}}"}}]},
              auth="jwtAccountAdminA")
-    grant = [
-        _grant_bylabel_binding(role_var, acb_var, bind_op, "accountAId", "jwtAccountAdminA"),
-        poll_op(bind_op),
-    ]
+    grant = _grant_bylabel_binding(role_var, acb_var, bind_op, "accountAId",
+                                   "jwtAccountAdminA", "jwtAccountAdminA")
     return create_role, grant
 
 
