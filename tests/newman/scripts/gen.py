@@ -1421,7 +1421,7 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
     pending = js_str(retired + "Pending")
     type_url = "type.googleapis.com/kaname.cloud.iam.v1."
     target = [
-        f"const target = j?.metadata?.['@type'] === '{type_url}Create{kind}Metadata' &&",
+        f"const target = j?.metadata?.['@type'] === {js_str(type_url + 'Create' + kind + 'Metadata')} &&",
         f"  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get({account}) &&",
         f"  typeof j.metadata.{key} === 'string' && /^{prefix}[a-z0-9]+$/.test(j.metadata.{key});",
     ]
@@ -1463,7 +1463,7 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
         *checks,
         f"pm.environment.unset({candidate});",
         "if (!(j.done === true && !j.error && j.response)) return;",
-        f"const committed = j.response['@type'] === '{type_url}{kind}' &&",
+        f"const committed = j.response['@type'] === {js_str(type_url + kind)} &&",
         "  j.response.accountId === j.metadata.accountId &&",
         *(["  j.response.state === 'PENDING' &&"] if kind == "Membership" else []),
         f"  j.response.{result} === j.metadata.{key};",
