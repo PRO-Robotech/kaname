@@ -21,10 +21,55 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+const retiredAccountID = "godjee-retired"
+const unissuedAccountID = "godjee-unissued"
+
+// AID-30. Удаление уже закоммичено. До завершения фонового сведения
+// ссылка от дочерней учётки ещё присутствует. Контроль с такой же
+// ссылкой для невыданного ID обязан остановить создание.
+func seedAccountReplay(t *testing.T, r protocolRig, owner string) {
+	t.Helper()
+	_, err := r.admin.Exec(r.ctx, `INSERT INTO kaname.accounts(id,name,owner_user_id) VALUES ($1,'aid30-before',$2)`, retiredAccountID, owner)
+	require.NoError(t, err)
+	_, err = r.admin.Exec(r.ctx, `DELETE FROM kaname.accounts WHERE id=$1`, retiredAccountID)
+	require.NoError(t, err)
+	for _, id := range []string{retiredAccountID, unissuedAccountID} {
+		_, err = r.admin.Exec(r.ctx, `INSERT INTO kaname.relation_fact(object_type,object_id,relation,subject)
+  VALUES ('iam_service_account',$1,'account',$2)`, ids.NewID(domain.PrefixServiceAccount), "account:"+id)
+		require.NoError(t, err)
+	}
+}
+
+func requireAccountReplay(t *testing.T, w sevenCRUDPublicWorld, handler *accountapp.Handler, ops operations.Repo, admin, caller string) {
+	t.Helper()
+	before := accountCreationGrantSnapshot(t, w)
+	request := &iamv1.CreateAccountRequest{Id: retiredAccountID}
+	op, err := handler.Create(declarerCtx(w.ctx, caller), request)
+	require.Nil(t, op)
+	require.Equal(t, codes.PermissionDenied, status.Code(err))
+	for _, name := range []string{"", "aid30-replay"} {
+		op, err := handler.Create(declarerCtx(w.ctx, admin), &iamv1.CreateAccountRequest{Id: retiredAccountID, Name: name})
+		require.NoError(t, err)
+		done := awaitOperation(t, w.ctx, ops, op.GetId())
+		require.Nil(t, done.Response)
+		require.NotNil(t, done.Error)
+		require.Equal(t, int32(codes.AlreadyExists), done.Error.Code)
+		require.Equal(t, "Account "+retiredAccountID+" already exists", done.Error.Message)
+	}
+	op, err = handler.Create(declarerCtx(w.ctx, admin), &iamv1.CreateAccountRequest{Id: unissuedAccountID})
+	require.NoError(t, err)
+	done := awaitOperation(t, w.ctx, ops, op.GetId())
+	require.Nil(t, done.Response)
+	require.NotNil(t, done.Error)
+	require.Contains(t, []codes.Code{codes.Internal, codes.Unavailable}, status.FromProto(done.Error).Code())
+	require.Equal(t, before, accountCreationGrantSnapshot(t, w))
+}
+
 func TestFullAccountCreateRequiresGrantForNewHolders(t *testing.T) {
 	var holder string
 	var reader domain.AccessBindingID
 	w := sevenCRUDPublicFixture(t, "account.create", "", func(w *sevenCRUDPublicWorld) {
+		seedAccountReplay(t, w.r, w.outsider)
 		holder = w.outsider
 		reader = scopedGroupLifecycleBinding(t, w.r,
 			domain.ScopeAnchor{Type: "cluster", ID: domain.ClusterSingletonID}, holder, "account_creation_reader",
@@ -59,6 +104,10 @@ func TestFullAccountCreateRequiresGrantForNewHolders(t *testing.T) {
 
 	handler := accountapp.NewHandler(accountapp.NewCreateAccountUseCase(w.full, w.ops).
 		WithRelationStore(w.door, nil).WithAccountCreateWriter(w.factory), nil, nil, nil, nil)
+	t.Run("retired_id_with_pending_child", func(t *testing.T) {
+		requireAccountReplay(t, w, handler, w.ops, w.owner, w.actor)
+		sevenCRUDObserveResult(t, w, false)
+	})
 	create := func(t *testing.T, caller string, req *iamv1.CreateAccountRequest, want codes.Code) *operations.Operation {
 		t.Helper()
 		op, err := handler.Create(declarerCtx(w.ctx, caller), req)

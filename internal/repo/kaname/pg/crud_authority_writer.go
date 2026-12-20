@@ -181,7 +181,7 @@ func (p *CRUDWriters) stageCRUD(ctx context.Context, tx pgx.Tx, in crudIntent, b
 			err = stage.questions.add(actor, "system_admin", "cluster", domain.ClusterSingletonID)
 		}
 		if err == nil {
-			stage.account, err = p.captureAccountCreation(ctx, tx, lifetime, request, actor, budget)
+			stage.account, err = p.captureAccountCreation(ctx, tx, lifetime, request, actor, budget, stage.capture.Sources)
 		}
 		if err == nil && stage.account.plan != nil {
 			if stage.capture.Plan.Mode != kaname.AuthorityFenceGlobal || !stage.account.plan.global {

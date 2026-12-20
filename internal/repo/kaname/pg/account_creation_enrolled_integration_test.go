@@ -50,6 +50,7 @@ func TestAccountCreationEnrolledPublicOperation(t *testing.T) {
 		domain.Rule{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"},
 			MatchLabels: map[string]string{"signup-cohort": "shared"}},
 	)
+	seedAccountReplay(t, r, holder)
 	require.NoError(t, owner.PrepareAuthorityBundle(r.ctx, r.bundle))
 	seatPool, seatName, _ := roleActorFiniteLogin(t, r)
 	seat := kanamepg.New(seatPool, nil)
@@ -136,6 +137,7 @@ func TestAccountCreationEnrolledPublicOperation(t *testing.T) {
 
 			handler := accountapp.NewHandler(accountapp.NewCreateAccountUseCase(r.repo, ops).
 				WithRelationStore(door, nil).WithAccountCreationCommand(command), nil, nil, nil, nil)
+			requireAccountReplay(t, w, handler, ops, phase.admin, caller)
 			engine := bindingStageEngine(t, r, nil)
 			create := func(actor string, request *iamv1.CreateAccountRequest) *operations.Operation {
 				t.Helper()
