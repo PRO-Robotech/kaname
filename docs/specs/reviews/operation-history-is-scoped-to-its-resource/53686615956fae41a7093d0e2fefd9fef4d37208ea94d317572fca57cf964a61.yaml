@@ -1,0 +1,26 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/operation-history-is-scoped-to-its-resource.md
+  sha256: 53686615956fae41a7093d0e2fefd9fef4d37208ea94d317572fca57cf964a61
+  base_commit: 17f3a15698dc74dfe096bc3676e3e097fed582b0
+  content_commit: c0ce6c5192bffbc883fa45e6229f65eb859c0bf9
+  task: PRO-Robotech/kaname#1248
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: arch942_contract
+effective_approval:
+  issued: false
+  publication_pending:
+    expected_actor: pointpu
+event:
+  type: issue_comment
+  status: not_performed
+review_scope: Independent technical review of OH-01 through OH-18 including instance-bound grants, active session scope, limited receipts and one-time delivery. Implementation and release are outside this review.
+evidence:
+  technical_review: completed
+  production_approval: pending
+  published: false
