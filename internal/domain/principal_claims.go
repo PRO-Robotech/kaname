@@ -37,4 +37,6 @@ const (
 	// удостоверению и не несущий этого имени, отзыв удостоверения не снимает —
 	// он действует до своего срока.
 	ClaimSAKeyID = "kaname_sa_key_id"
+	// ClaimUserTokenID names a standing personal credential, not an OAuth session.
+	ClaimUserTokenID = "kaname_user_token_id"
 )

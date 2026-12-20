@@ -241,7 +241,7 @@ func (s *TokenEnrichmentService) userTokenClaims(uoc domain.UserOAuthClient, u d
 		domain.ClaimPrincipalType:  "user",
 		domain.ClaimPrincipalID:    string(uoc.UserID),
 		"kaname_user_id":           string(uoc.UserID),
-		"kaname_user_token_id":     string(uoc.ID),
+		domain.ClaimUserTokenID:    string(uoc.ID),
 		"kaname_device_compliance": "unknown",
 		"kaname_jkt":               hookCtx.CnfJkt,
 		"kaname_x5t_s256":          hookCtx.CnfX5tS256,

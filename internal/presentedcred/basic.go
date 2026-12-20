@@ -47,6 +47,7 @@ func (r *Reader) verifyBasic(ctx context.Context, raw string) (verified, error) 
 		principal:    operations.Principal{Type: credential.PrincipalType, ID: credential.PrincipalID, DisplayName: credential.DisplayName},
 		acr:          "1",
 		credentialID: credential.CredentialID,
+		login:        StandingLogin,
 	}, nil
 }
 
