@@ -1403,6 +1403,76 @@ def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
                 auth=auth, op_var=op_var, pre_script=_op_id_guard(op_var, True), test_script=body)
 
 
+def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, account_var: str,
+                           fields: dict, op_var: str, result_var: str, poll_cap: int,
+                           poll_delay_ms: int = 500) -> List[Step]:
+    """Publish a group or a new member's user id only after a matching commit.
+
+    The operation may carry a provisional id even when the transaction rolls
+    back. Only the exact NotApplied receipt for this attempt permits resubmission.
+    """
+    route, key, prefix, result = {
+        "Group": ("groups", "groupId", "grp", "id"),
+        "Membership": ("memberships", "userId", "usr", "userId"),
+    }[kind]
+    account = js_str(account_var)
+    candidate = js_str(op_var + "Candidate")
+    retired = op_var + "Unapplied"
+    pending = js_str(retired + "Pending")
+    type_url = "type.googleapis.com/kaname.cloud.iam.v1."
+    target = [
+        f"const target = j?.metadata?.['@type'] === '{type_url}Create{kind}Metadata' &&",
+        f"  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get({account}) &&",
+        f"  typeof j.metadata.{key} === 'string' && /^{prefix}[a-z0-9]+$/.test(j.metadata.{key});",
+    ]
+    request = Step(
+        name=name, method="POST", path="/iam/v1/" + route, auth=auth,
+        body={"accountId": "{{" + account_var + "}}", **fields},
+        pre_script=[
+            f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
+            f"pm.environment.unset({pending});",
+            f"pm.environment.unset({js_str(op_var)});",
+            f"pm.environment.unset({candidate});",
+            f"pm.environment.unset({js_str(result_var)});",
+        ],
+        test_script=[
+            *assert_status(200),
+            "if (pm.response.code !== 200) return;",
+            *assert_operation_envelope(),
+            "const j = pm.response.json();",
+            *target,
+            "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
+            "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
+            "if (accepted) {",
+            f"  pm.environment.set({js_str(op_var)}, j.id);",
+            f"  pm.environment.set({candidate}, j.metadata.{key});",
+            "}",
+        ],
+    )
+    poll = assert_op_success(auth=auth, op_var=op_var, poll_cap=poll_cap, poll_delay_ms=poll_delay_ms,
+                             retry_unapplied_to=name, retry_once_var=retired)
+    poll.name = poll_name
+    read, *checks = poll.test_script
+    assert read.startswith("const j = ")
+    poll.test_script = [
+        "const j = (() => { try {",
+        "  const j = pm.response.json();",
+        *target,
+        f"  return target && j.metadata.{key} === pm.environment.get({candidate}) ? j : undefined;",
+        "} catch { return undefined; } })();",
+        *checks,
+        f"pm.environment.unset({candidate});",
+        "if (!(j.done === true && !j.error && j.response)) return;",
+        f"const committed = j.response['@type'] === '{type_url}{kind}' &&",
+        "  j.response.accountId === j.metadata.accountId &&",
+        *(["  j.response.state === 'PENDING' &&"] if kind == "Membership" else []),
+        f"  j.response.{result} === j.metadata.{key};",
+        "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
+        f"if (committed) pm.environment.set({js_str(result_var)}, j.response.{result});",
+    ]
+    return [request, poll]
+
+
 def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
                       retry_unapplied_to: Optional[str] = None, *, poll_cap: int = POLL_CAP,
                       poll_delay_ms: int = 500, retry_once_var: Optional[str] = None,
@@ -2238,6 +2308,7 @@ _INJECTED = {
     "POLL_CAP": POLL_CAP,
     "assert_op_error": assert_op_error,
     "assert_op_success": assert_op_success,
+    "create_subject_fixture": create_subject_fixture,
     "js_regex_src": js_regex_src,
     "js_name": js_name,
     # СЕРИАЛИЗАТОР СТРОКИ — впрыскивается, потому что без него декларация не

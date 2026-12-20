@@ -59,14 +59,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/users:invite",
+              "raw": "{{baseUrl}}/iam/v1/memberships",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "users:invite"
+                "memberships"
               ]
             },
             "body": {
@@ -99,7 +99,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users:invite');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/memberships');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -109,7 +109,7 @@
                   "if (pm.environment.get('e30UserIdMintOpUnappliedPending') !== '1') pm.environment.unset('e30UserIdMintOpUnapplied');",
                   "pm.environment.unset('e30UserIdMintOpUnappliedPending');",
                   "pm.environment.unset('e30UserIdMintOp');",
-                  "pm.environment.unset('e30UserIdMintCandidate');",
+                  "pm.environment.unset('e30UserIdMintOpCandidate');",
                   "pm.environment.unset('e30UserId');",
                   "(function () {",
                   "  var _u = '';",
@@ -140,15 +140,20 @@
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "if (pm.response.code !== 200) return;",
+                  "pm.test('Operation envelope returned', () => {",
+                  "  const j = pm.response.json();",
+                  "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
+                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+                  "});",
                   "const j = pm.response.json();",
-                  "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
-                  "  j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
                   "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
-                  "pm.test('response identifies the accepted InviteUser Operation and candidate', () => pm.expect(accepted).to.eql(true));",
+                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
+                  "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
                   "if (accepted) {",
                   "  pm.environment.set('e30UserIdMintOp', j.id);",
-                  "  pm.environment.set('e30UserIdMintCandidate', j.metadata.userId);",
+                  "  pm.environment.set('e30UserIdMintOpCandidate', j.metadata.userId);",
                   "}"
                 ]
               }
@@ -245,11 +250,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try { const result = pm.response.json();",
-                  "  const matches = result?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
-                  "    result.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "    result.metadata.userId === pm.environment.get('e30UserIdMintCandidate');",
-                  "  return matches ? result : undefined; } catch { return undefined; } })();",
+                  "const j = (() => { try {",
+                  "  const j = pm.response.json();",
+                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
+                  "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
+                  "  return target && j.metadata.userId === pm.environment.get('e30UserIdMintOpCandidate') ? j : undefined;",
+                  "} catch { return undefined; } })();",
                   "const retired = pm.environment.get('e30UserIdMintOpUnapplied');",
                   "const expected = pm.environment.get('e30UserIdMintOp');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -282,12 +289,14 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('e30UserIdMintCandidate');",
+                  "pm.environment.unset('e30UserIdMintOpCandidate');",
                   "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' &&",
-                  "  j.response.id === j.metadata.userId;",
-                  "pm.test('committed User matches the InviteUser Operation metadata', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('e30UserId', j.response.id);"
+                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Membership' &&",
+                  "  j.response.accountId === j.metadata.accountId &&",
+                  "  j.response.state === 'PENDING' &&",
+                  "  j.response.userId === j.metadata.userId;",
+                  "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
+                  "if (committed) pm.environment.set('e30UserId', j.response.userId);"
                 ]
               }
             }
@@ -1404,14 +1413,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/users:invite",
+              "raw": "{{baseUrl}}/iam/v1/memberships",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "users:invite"
+                "memberships"
               ]
             },
             "body": {
@@ -1444,7 +1453,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users:invite');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/memberships');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -1454,7 +1463,7 @@
                   "if (pm.environment.get('e34NewUserIdMintOpUnappliedPending') !== '1') pm.environment.unset('e34NewUserIdMintOpUnapplied');",
                   "pm.environment.unset('e34NewUserIdMintOpUnappliedPending');",
                   "pm.environment.unset('e34NewUserIdMintOp');",
-                  "pm.environment.unset('e34NewUserIdMintCandidate');",
+                  "pm.environment.unset('e34NewUserIdMintOpCandidate');",
                   "pm.environment.unset('e34NewUserId');",
                   "(function () {",
                   "  var _u = '';",
@@ -1485,15 +1494,20 @@
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "if (pm.response.code !== 200) return;",
+                  "pm.test('Operation envelope returned', () => {",
+                  "  const j = pm.response.json();",
+                  "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
+                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+                  "});",
                   "const j = pm.response.json();",
-                  "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
-                  "  j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
                   "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
-                  "pm.test('response identifies the accepted InviteUser Operation and candidate', () => pm.expect(accepted).to.eql(true));",
+                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
+                  "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
                   "if (accepted) {",
                   "  pm.environment.set('e34NewUserIdMintOp', j.id);",
-                  "  pm.environment.set('e34NewUserIdMintCandidate', j.metadata.userId);",
+                  "  pm.environment.set('e34NewUserIdMintOpCandidate', j.metadata.userId);",
                   "}"
                 ]
               }
@@ -1590,11 +1604,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try { const result = pm.response.json();",
-                  "  const matches = result?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
-                  "    result.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "    result.metadata.userId === pm.environment.get('e34NewUserIdMintCandidate');",
-                  "  return matches ? result : undefined; } catch { return undefined; } })();",
+                  "const j = (() => { try {",
+                  "  const j = pm.response.json();",
+                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
+                  "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
+                  "  return target && j.metadata.userId === pm.environment.get('e34NewUserIdMintOpCandidate') ? j : undefined;",
+                  "} catch { return undefined; } })();",
                   "const retired = pm.environment.get('e34NewUserIdMintOpUnapplied');",
                   "const expected = pm.environment.get('e34NewUserIdMintOp');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -1627,12 +1643,14 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('e34NewUserIdMintCandidate');",
+                  "pm.environment.unset('e34NewUserIdMintOpCandidate');",
                   "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' &&",
-                  "  j.response.id === j.metadata.userId;",
-                  "pm.test('committed User matches the InviteUser Operation metadata', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('e34NewUserId', j.response.id);"
+                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Membership' &&",
+                  "  j.response.accountId === j.metadata.accountId &&",
+                  "  j.response.state === 'PENDING' &&",
+                  "  j.response.userId === j.metadata.userId;",
+                  "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
+                  "if (committed) pm.environment.set('e34NewUserId', j.response.userId);"
                 ]
               }
             }
@@ -2235,14 +2253,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/users:invite",
+              "raw": "{{baseUrl}}/iam/v1/memberships",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "users:invite"
+                "memberships"
               ]
             },
             "body": {
@@ -2275,7 +2293,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users:invite');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/memberships');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -2285,7 +2303,7 @@
                   "if (pm.environment.get('e34LegUserIdMintOpUnappliedPending') !== '1') pm.environment.unset('e34LegUserIdMintOpUnapplied');",
                   "pm.environment.unset('e34LegUserIdMintOpUnappliedPending');",
                   "pm.environment.unset('e34LegUserIdMintOp');",
-                  "pm.environment.unset('e34LegUserIdMintCandidate');",
+                  "pm.environment.unset('e34LegUserIdMintOpCandidate');",
                   "pm.environment.unset('e34LegUserId');",
                   "(function () {",
                   "  var _u = '';",
@@ -2316,15 +2334,20 @@
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "if (pm.response.code !== 200) return;",
+                  "pm.test('Operation envelope returned', () => {",
+                  "  const j = pm.response.json();",
+                  "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
+                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+                  "});",
                   "const j = pm.response.json();",
-                  "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
-                  "  j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
                   "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
-                  "pm.test('response identifies the accepted InviteUser Operation and candidate', () => pm.expect(accepted).to.eql(true));",
+                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
+                  "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
                   "if (accepted) {",
                   "  pm.environment.set('e34LegUserIdMintOp', j.id);",
-                  "  pm.environment.set('e34LegUserIdMintCandidate', j.metadata.userId);",
+                  "  pm.environment.set('e34LegUserIdMintOpCandidate', j.metadata.userId);",
                   "}"
                 ]
               }
@@ -2421,11 +2444,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try { const result = pm.response.json();",
-                  "  const matches = result?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
-                  "    result.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "    result.metadata.userId === pm.environment.get('e34LegUserIdMintCandidate');",
-                  "  return matches ? result : undefined; } catch { return undefined; } })();",
+                  "const j = (() => { try {",
+                  "  const j = pm.response.json();",
+                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
+                  "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
+                  "  return target && j.metadata.userId === pm.environment.get('e34LegUserIdMintOpCandidate') ? j : undefined;",
+                  "} catch { return undefined; } })();",
                   "const retired = pm.environment.get('e34LegUserIdMintOpUnapplied');",
                   "const expected = pm.environment.get('e34LegUserIdMintOp');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -2458,12 +2483,14 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('e34LegUserIdMintCandidate');",
+                  "pm.environment.unset('e34LegUserIdMintOpCandidate');",
                   "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' &&",
-                  "  j.response.id === j.metadata.userId;",
-                  "pm.test('committed User matches the InviteUser Operation metadata', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('e34LegUserId', j.response.id);"
+                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Membership' &&",
+                  "  j.response.accountId === j.metadata.accountId &&",
+                  "  j.response.state === 'PENDING' &&",
+                  "  j.response.userId === j.metadata.userId;",
+                  "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
+                  "if (committed) pm.environment.set('e34LegUserId', j.response.userId);"
                 ]
               }
             }
@@ -3050,14 +3077,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/users:invite",
+              "raw": "{{baseUrl}}/iam/v1/memberships",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "users:invite"
+                "memberships"
               ]
             },
             "body": {
@@ -3090,7 +3117,7 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users:invite');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/memberships');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
@@ -3100,7 +3127,7 @@
                   "if (pm.environment.get('e33UserIdMintOpUnappliedPending') !== '1') pm.environment.unset('e33UserIdMintOpUnapplied');",
                   "pm.environment.unset('e33UserIdMintOpUnappliedPending');",
                   "pm.environment.unset('e33UserIdMintOp');",
-                  "pm.environment.unset('e33UserIdMintCandidate');",
+                  "pm.environment.unset('e33UserIdMintOpCandidate');",
                   "pm.environment.unset('e33UserId');",
                   "(function () {",
                   "  var _u = '';",
@@ -3131,15 +3158,20 @@
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
                   "if (pm.response.code !== 200) return;",
+                  "pm.test('Operation envelope returned', () => {",
+                  "  const j = pm.response.json();",
+                  "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
+                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+                  "});",
                   "const j = pm.response.json();",
-                  "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
-                  "  j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
                   "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
-                  "pm.test('response identifies the accepted InviteUser Operation and candidate', () => pm.expect(accepted).to.eql(true));",
+                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
+                  "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
                   "if (accepted) {",
                   "  pm.environment.set('e33UserIdMintOp', j.id);",
-                  "  pm.environment.set('e33UserIdMintCandidate', j.metadata.userId);",
+                  "  pm.environment.set('e33UserIdMintOpCandidate', j.metadata.userId);",
                   "}"
                 ]
               }
@@ -3236,11 +3268,13 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try { const result = pm.response.json();",
-                  "  const matches = result?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
-                  "    result.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "    result.metadata.userId === pm.environment.get('e33UserIdMintCandidate');",
-                  "  return matches ? result : undefined; } catch { return undefined; } })();",
+                  "const j = (() => { try {",
+                  "  const j = pm.response.json();",
+                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
+                  "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
+                  "  return target && j.metadata.userId === pm.environment.get('e33UserIdMintOpCandidate') ? j : undefined;",
+                  "} catch { return undefined; } })();",
                   "const retired = pm.environment.get('e33UserIdMintOpUnapplied');",
                   "const expected = pm.environment.get('e33UserIdMintOp');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -3273,12 +3307,14 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('e33UserIdMintCandidate');",
+                  "pm.environment.unset('e33UserIdMintOpCandidate');",
                   "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' &&",
-                  "  j.response.id === j.metadata.userId;",
-                  "pm.test('committed User matches the InviteUser Operation metadata', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('e33UserId', j.response.id);"
+                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Membership' &&",
+                  "  j.response.accountId === j.metadata.accountId &&",
+                  "  j.response.state === 'PENDING' &&",
+                  "  j.response.userId === j.metadata.userId;",
+                  "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
+                  "if (committed) pm.environment.set('e33UserId', j.response.userId);"
                 ]
               }
             }

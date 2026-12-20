@@ -211,60 +211,24 @@ CASES.append(Case(
 # условие, либо открытый долг с числом. Условие СОЗДАНО: человек церемонии
 # существует, владеет своим аккаунтом (`owner` → `admin` → `editor` → `viewer` по
 # модели, `proto/kaname/cloud/iam/v1/fga_model.fga` §type account) и несёт
-# поднятый уровень входа, которого требует запись каталога у `UserService/Invite`
+# поднятый уровень входа, которого требует запись каталога у `MembershipService/Create`
 # (`required_acr_min: "2"`).
 #
 # Положительный контроль состояния остаётся на аккаунте A: он утверждает, что
 # поле РАЗЛИЧАЕТ, и для этого ему довольно любого членства в состоянии «активно».
 # ---------------------------------------------------------------------------
-pending_invitation = assert_op_success(
-    auth="jwtHumanCeremonyStepUp", op_var="mbrInvOp", retry_unapplied_to="invite-fresh-person",
-    poll_cap=60, retry_once_var="mbrInvUnapplied",
-)
-pending_invitation.name = "invite-poll"
-pending_invitation.test_script += [
-    "if (!(j.done === true && j.response && !j.error)) return;",
-    "const invitedUser = j.response.id;",
-    "const committed = typeof invitedUser === 'string' && /^usr[a-z0-9]+$/.test(invitedUser) &&",
-    "  j.metadata && j.metadata.userId === invitedUser;",
-    "pm.test('приглашённый человек совпадает в результате и метаданных операции', () =>",
-    "  pm.expect(Boolean(committed)).to.eql(true));",
-    "if (committed) pm.environment.set('mbrInvUserId', invitedUser);",
-]
 CASES.append(Case(
     id="IAM-ID2-INVITED-PENDING-OK",
     title="Приглашённый ЧЕЛОВЕКОМ в его аккаунт виден как PENDING с непустым invitedBy; активный сосед — ACTIVE",
     classes=["CRUD", "STATE"],
     priority="P0",
     steps=[
-        Step(
-            name="invite-fresh-person",
-            method="POST",
-            path="/iam/v1/users:invite",
-            body={
-                "accountId": "{{ceremonyAccountId}}",
-                "email": "mbr-pending-{{runId}}@kacho.local",
-                "displayName": "membership pending {{runId}}",
-            },
-            auth="jwtHumanCeremonyStepUp",
-            pre_script=[
-                "if (pm.environment.get('mbrInvUnappliedPending') !== '1') pm.environment.unset('mbrInvUnapplied');",
-                "pm.environment.unset('mbrInvUnappliedPending');",
-                "pm.environment.unset('mbrInvOp');",
-                "pm.environment.unset('mbrInvUserId');",
-            ],
-            test_script=[
-                *assert_status(200),
-                "if (pm.response.code !== 200) return;",
-                *assert_operation_envelope(),
-                *save_from_response("j.id", "mbrInvOp"),
-                "pm.test('приглашение вернуло идентификатор человека', () => {",
-                "  const j = pm.response.json();",
-                "  pm.expect(j.metadata && j.metadata.userId, 'invited user id').to.match(/^usr[a-z0-9]+$/);",
-                "});",
-            ],
+        *create_subject_fixture(
+            name="invite-fresh-person", poll_name="invite-poll", kind="Membership",
+            auth="jwtHumanCeremonyStepUp", account_var="ceremonyAccountId",
+            op_var="mbrInvOp", result_var="mbrInvUserId", poll_cap=60,
+            fields={"email": "mbr-pending-{{runId}}@kacho.local", "displayName": "membership pending {{runId}}"},
         ),
-        pending_invitation,
         Step(
             name="read-invited-membership",
             method="GET",
@@ -274,7 +238,7 @@ CASES.append(Case(
             # (`required_acr_min: "1"`), и шаг, идущий поднятым по маршруту, где
             # порога нет, перестаёт проверять, что его здесь нет: он зеленел бы и
             # тогда, когда порог завели бы молча. Поднятый вход нужен ровно двум
-            # шагам выше — `UserService/Invite` несёт `required_acr_min: "2"`.
+            # шагам выше — `MembershipService/Create` несёт `required_acr_min: "2"`.
             # Личность та же: `jwtHumanCeremony` и `jwtHumanCeremonyStepUp` —
             # один человек `ceremonyUserId`, различающийся только уровнем входа
             # (`tests/authz-fixtures/seed_ceremony.py --wave`: `l1`/`l2` одного человека),

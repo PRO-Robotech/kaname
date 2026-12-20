@@ -921,6 +921,79 @@ def test_fresh_invite_probes_use_only_the_committed_user_and_keep_denials_single
     assert len(set(covered)) == len(covered) == 11
 
 
+def test_subject_setup_retries_only_the_matching_unapplied_operation():
+    import subprocess
+
+    driver = r"""
+const assert = require('node:assert/strict');
+const {submit, poll, name, kind, key, value, metadata, response} =
+  JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const env = new Map([['accountAId', 'acc1']]);
+const refused = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
+function run(script, body) {
+  const result = {next: null, failed: false};
+  const pm = {
+    info: {requestName: name + '-poll'},
+    environment: {get: k => env.get(k), set: (k,v) => env.set(k,v), unset: k => env.delete(k)},
+    execution: {setNextRequest: n => {result.next = n;}},
+    response: {code: 200, json: () => body, text: () => JSON.stringify(body)},
+    test: (_, fn) => {try {fn();} catch {result.failed = true;}},
+    expect: v => ({to: {eql: w => assert.equal(v,w), match: r => assert.match(v,r),
+                          be: {an: t => assert.equal(typeof v,t)}}}),
+  };
+  new Function('pm', script)(pm);
+  return result;
+}
+const send = id => {
+  const out = run(submit, {id, done:false, metadata});
+  assert.equal(out.failed, false);
+  assert.equal(env.has('committedId'), false);
+};
+const complete = (id, fields) => run(poll, {id, done:true, metadata, ...fields});
+const ok = {next:null, failed:false};
+const fail = {next:null, failed:true};
+const retry = {next:name, failed:false};
+env.set('committedId','stale');
+send('iop1');
+assert.deepEqual(complete('iop1', {error:refused}), retry);
+send('iop2');
+assert.deepEqual(complete('iop2', {error:refused}), fail);
+assert.equal(env.has('committedId'), false);
+for (const bad of [
+  {id:'iop0', error:refused}, {error:{...refused,code:13}},
+  {error:{...refused,message:'different'}}, {response,error:refused},
+  {metadata:{...metadata,accountId:'other'},error:refused},
+  {metadata:{...metadata,[key]:value+'2'},error:refused},
+  {metadata:{...metadata,'@type':'wrong'},error:refused},
+  {response:{...response,accountId:'other'}}, {response:{...response,'@type':'wrong'}},
+  {response:{...response,[kind === 'Group' ? 'id':'userId']:value+'2'}}
+]) {
+  send('iop3');
+  assert.deepEqual(complete('iop3', bad), fail);
+  assert.equal(env.has('committedId'),false);
+}
+send('iop4');
+assert.deepEqual(complete('iop4', {error:refused}), retry);
+send('iop5');
+assert.deepEqual(complete('iop5', {response}), ok);
+assert.equal(env.get('committedId'),value);
+"""
+    for kind, key, value in (("Group", "groupId", "grp1"), ("Membership", "userId", "usr1")):
+        submit, poll = gen.create_subject_fixture(
+            name="create", poll_name="poll", kind=kind, auth="jwtAccountAdminA", account_var="accountAId",
+            fields={}, op_var="setupOp", result_var="committedId", poll_cap=30,
+        )
+        prefix = "type.googleapis.com/kaname.cloud.iam.v1."
+        scripts = {
+            "submit": "\n".join(submit.pre_script + submit.test_script), "poll": "\n".join(poll.test_script),
+            "name": submit.name, "kind": kind, "key": key, "value": value,
+            "metadata": {"@type": prefix + "Create" + kind + "Metadata", "accountId": "acc1", key: value},
+            "response": {"@type": prefix + kind, "accountId": "acc1", "id": value if kind == "Group" else "mbr-1",
+                         "userId": value, "state": "PENDING"},
+        }
+        subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
 def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
     observed = [
         ("iam-user", "IAM-USR-GOV-NEG-ACCOUNT-ADMIN", "invite-govprobe", "govVictimIdOpId"),
@@ -953,6 +1026,16 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         steps = [item for bare, item in _items(case).items() if bare == name or bare.startswith(f"{name}-rya")]
         assert len(steps) == 1 and steps[0]["request"]["method"] == "POST"
         assert f"setNextRequest({gen.js_str(steps[0]['name'])})" in matching[0][1]
+        if collection == "iam-membership-read" or (collection == "iam-rbac-subjects" and name.startswith("mint-")):
+            assert gen._url_raw(steps[0]).endswith("/iam/v1/memberships")
+            account = "ceremonyAccountId" if collection == "iam-membership-read" else "accountAId"
+            for script in (_script(steps[0], "test"), matching[0][1]):
+                assert "CreateMembershipMetadata" in script
+                assert f"pm.environment.get('{account}')" in script
+            for receipt in ("j.id === expected && j.id !== retired", "j.response === undefined",
+                            "j.response.accountId === j.metadata.accountId", "j.response.state === 'PENDING'",
+                            "kaname.cloud.iam.v1.Membership'", "j.response.userId"):
+                assert receipt in matching[0][1]
         if collection == "iam-membership-mine":
             for receipt in ("CreateMembershipMetadata", "pm.environment.get('accountAId')",
                             "pm.environment.get('ceremonyUserId')", "j.id === expected && j.id !== retired",

@@ -25,20 +25,8 @@ package session_revocations
 // Поэтому гейт судит ЗАКРЫТЫЙ НАБОР файлов, а не один: перечень ниже, и
 // исчезнувший файл — находка, а не тишина.
 //
-// # Что утверждает гейт — ОДНА ось, и вторая СНЯТА ВМЕСТЕ С ПРЕДМЕТОМ
-//
-//  1. ЧИСЛО. Ровно один файл набора называет, сколько вызывающих у метода в
-//     прод-коде дерева; гейт считает их САМ и требует совпадения. Появился
-//     вызывающий — утверждение обязано это признать; исчез — тоже.
-//
-// Вторая ось («клиент КРАЯ экспонирует метод чтения ⟺ каждый файл набора его
-// называет») СНЯТА: её предмет — файл платформы
-// `gateway/internal/clients/session_revocations_client.go`, — и в этот
-// репозиторий он не входит. После выноса службы ось не исполнялась НИ РАЗУ:
-// резолв координаты объявлял «условие не создано», и вся проба пропускала себя.
-// Ось, судящая дерево, которого здесь нет, не «ослаблена» — у неё здесь нет
-// предмета; её место в репозитории платформы, и она заведена там задачей.
-//
+// Число вызывающих внутри службы сверяется с её деревом. Для проверки внешнего
+// клиента нужен экспорт его исходного файла (см. INSTALL.md).
 // # Почему разбор, а не поиск по тексту
 //
 // Текстовый предикат считает и упоминания в комментариях — в том числе в ЭТОЙ
@@ -201,6 +189,37 @@ func isRevokedCallSites(t *testing.T, root string, prodOnly bool) (callers []str
 	}
 	sort.Strings(callers)
 	return callers, scanned, parsed
+}
+
+func TestInstallationContractRevocations(t *testing.T) {
+	const method = "IsSessionRevoked"
+	comments := laneComments(t, monorepoRootForDoc(t))
+	mentions := regexp.MustCompile(`\b` + method + `\b`)
+	for _, path := range laneFiles {
+		require.Regexp(t, mentions, comments[path], "%s: пропала ссылка на метод клиента", path)
+	}
+
+	// Одноимённая функция или упоминание в комментарии не заменяют метод.
+	path := filepath.Join(t.TempDir(), "client.go")
+	for _, tc := range []struct {
+		decl string
+		want bool
+	}{
+		{"func (c Client) IsSessionRevoked() {}", true},
+		{"func (c Client) Renamed() {} // IsSessionRevoked", false},
+		{"func IsSessionRevoked() {}", false},
+	} {
+		require.NoError(t, os.WriteFile(path, []byte("package client\ntype Client struct{}\n"+tc.decl), 0600))
+		require.Equal(t, tc.want, fileDeclaresMethod(t, path, method))
+	}
+
+	if dir, supplied := os.LookupEnv("KANAME_CONSUMER_DIR"); supplied {
+		t.Run("consumer", func(t *testing.T) {
+			require.True(t, filepath.IsAbs(dir), "нужен абсолютный путь к экспорту")
+			require.True(t, fileDeclaresMethod(t, filepath.Join(dir, "session_revocations_client.go"), method),
+				"клиент не объявляет метод %s", method)
+		})
+	}
 }
 
 // fileDeclaresMethod — объявляет ли файл метод с этим именем (получатель любой).

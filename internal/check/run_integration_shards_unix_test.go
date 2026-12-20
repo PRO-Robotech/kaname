@@ -971,18 +971,23 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	run, skip := map[string][]string{}, map[string][]string{}
 	used := map[string]bool{}
+	const internal = "github.com/PRO-Robotech/kaname/internal/"
+	whole := map[string]string{
+		internal + "testsupport/accesssnapshot":      "5",
+		internal + "scopesourcecensus":               "19",
+		internal + "apps/kaname/api/audit":           "5",
+		internal + "apps/kaname/api/bootstrap_token": "5",
+		internal + "apps/kaname/api/cluster":         "21",
+	}
 	for _, line := range plan(next) {
 		f := strings.Split(line, "\t")
 		require.Len(t, f, 4)
 		i, pkg, mode, rx := f[0], f[1], f[2], f[3]
 		used[i] = true
-		if pkg == "github.com/PRO-Robotech/kaname/internal/testsupport/accesssnapshot" {
-			require.Equal(t, "all", mode)
-			require.Equal(t, "5", i)
-		}
-		if pkg == "github.com/PRO-Robotech/kaname/internal/scopesourcecensus" {
-			require.Equal(t, "all", mode)
-			require.Equal(t, "19", i)
+		if expected, ok := whole[pkg]; ok {
+			require.Equal(t, "all", mode, pkg)
+			require.Equal(t, expected, i, pkg)
+			delete(whole, pkg)
 		}
 		if mode == "all" {
 			after = append(after, pkg)
@@ -1003,6 +1008,7 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	const service = "github.com/PRO-Robotech/kaname/cmd/kaname"
 	const verdict = shardPG + "/relverdict"
+	require.Empty(t, whole, "пакеты не вошли в план")
 	require.ElementsMatch(t, before, append(after, verdict, service))
 	for i := range 24 {
 		require.True(t, used[strconv.Itoa(i)], "пустое задание %d", i)
