@@ -1178,6 +1178,7 @@
                   "pm.environment.unset('chgEquivGrpOpUnappliedPending');",
                   "pm.environment.unset('chgEquivGrpOp');",
                   "pm.environment.unset('chgEquivGrpOpCandidate');",
+                  "pm.environment.unset('chgEquivGrpOpCommitted');",
                   "pm.environment.unset('chgEquivGrp');",
                   "(function () {",
                   "  var _u = '';",
@@ -1211,18 +1212,13 @@
                   "pm.test('Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
                   "});",
                   "const j = pm.response.json();",
-                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata' &&",
-                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId);",
-                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
-                  "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
-                  "if (accepted) {",
-                  "  pm.environment.set('chgEquivGrpOp', j.id);",
-                  "  pm.environment.set('chgEquivGrpOpCandidate', j.metadata.groupId);",
-                  "}"
+                  "const accepted = !!pm.environment.get('accountAId') && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && !j.metadata;",
+                  "pm.test('accepted operation has no provisional target', () => pm.expect(accepted).to.eql(true));",
+                  "if (accepted) pm.environment.set('chgEquivGrpOp', j.id);"
                 ]
               }
             }
@@ -1318,13 +1314,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try {",
-                  "  const j = pm.response.json();",
-                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata' &&",
-                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId);",
-                  "  return target && j.metadata.groupId === pm.environment.get('chgEquivGrpOpCandidate') ? j : undefined;",
-                  "} catch { return undefined; } })();",
+                  "const j = (() => { try { const row = pm.response.json(); return row.metadata ? undefined : row; } catch { return undefined; } })();",
                   "const retired = pm.environment.get('chgEquivGrpOpUnapplied');",
                   "const expected = pm.environment.get('chgEquivGrpOp');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -1357,13 +1347,103 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('chgEquivGrpOpCandidate');",
                   "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Group' &&",
-                  "  j.response.accountId === j.metadata.accountId &&",
-                  "  j.response.id === j.metadata.groupId;",
-                  "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('chgEquivGrp', j.response.id);"
+                  "const confirmed = j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1;",
+                  "pm.test('successful receipt contains no resource', () => pm.expect(confirmed).to.eql(true));",
+                  "if (confirmed) pm.environment.set('chgEquivGrpOpCommitted', j.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-CH-GRP-EQUIV-OK :: create-group-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/groups?accountId={{accountAId}}&filter=name%3D%22chgrp-equiv-{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "groups?accountId={{accountAId}}&filter=name%3D%22chgrp-equiv-{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/groups?accountId={{accountAId}}&filter=name%3D%22chgrp-equiv-{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const account = pm.environment.get('accountAId');",
+                  "const operation = pm.environment.get('chgEquivGrpOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('chgEquivGrpOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.groups || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('chgrp-equiv-{{runId}}');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^grp[a-z0-9]+$/.test(row.id) &&",
+                  "  row.accountId === account && row.name === requested;",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('chgEquivGrp', row.id);"
                 ]
               }
             }
@@ -2436,6 +2516,7 @@
                   "pm.environment.unset('chgFlipGrpOpUnappliedPending');",
                   "pm.environment.unset('chgFlipGrpOp');",
                   "pm.environment.unset('chgFlipGrpOpCandidate');",
+                  "pm.environment.unset('chgFlipGrpOpCommitted');",
                   "pm.environment.unset('chgFlipGrp');",
                   "(function () {",
                   "  var _u = '';",
@@ -2469,18 +2550,13 @@
                   "pm.test('Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
                   "});",
                   "const j = pm.response.json();",
-                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata' &&",
-                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId);",
-                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
-                  "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
-                  "if (accepted) {",
-                  "  pm.environment.set('chgFlipGrpOp', j.id);",
-                  "  pm.environment.set('chgFlipGrpOpCandidate', j.metadata.groupId);",
-                  "}"
+                  "const accepted = !!pm.environment.get('accountAId') && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && !j.metadata;",
+                  "pm.test('accepted operation has no provisional target', () => pm.expect(accepted).to.eql(true));",
+                  "if (accepted) pm.environment.set('chgFlipGrpOp', j.id);"
                 ]
               }
             }
@@ -2576,13 +2652,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try {",
-                  "  const j = pm.response.json();",
-                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata' &&",
-                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId);",
-                  "  return target && j.metadata.groupId === pm.environment.get('chgFlipGrpOpCandidate') ? j : undefined;",
-                  "} catch { return undefined; } })();",
+                  "const j = (() => { try { const row = pm.response.json(); return row.metadata ? undefined : row; } catch { return undefined; } })();",
                   "const retired = pm.environment.get('chgFlipGrpOpUnapplied');",
                   "const expected = pm.environment.get('chgFlipGrpOp');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -2615,13 +2685,103 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('chgFlipGrpOpCandidate');",
                   "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Group' &&",
-                  "  j.response.accountId === j.metadata.accountId &&",
-                  "  j.response.id === j.metadata.groupId;",
-                  "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('chgFlipGrp', j.response.id);"
+                  "const confirmed = j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1;",
+                  "pm.test('successful receipt contains no resource', () => pm.expect(confirmed).to.eql(true));",
+                  "if (confirmed) pm.environment.set('chgFlipGrpOpCommitted', j.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-CH-GRP-MEMBERSHIP-FLIP-OK :: create-group-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/groups?accountId={{accountAId}}&filter=name%3D%22chgrp-flip-{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "groups?accountId={{accountAId}}&filter=name%3D%22chgrp-flip-{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/groups?accountId={{accountAId}}&filter=name%3D%22chgrp-flip-{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const account = pm.environment.get('accountAId');",
+                  "const operation = pm.environment.get('chgFlipGrpOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('chgFlipGrpOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.groups || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('chgrp-flip-{{runId}}');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^grp[a-z0-9]+$/.test(row.id) &&",
+                  "  row.accountId === account && row.name === requested;",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('chgFlipGrp', row.id);"
                 ]
               }
             }
@@ -3815,6 +3975,7 @@
                   "pm.environment.unset('chgNmGrpOpUnappliedPending');",
                   "pm.environment.unset('chgNmGrpOp');",
                   "pm.environment.unset('chgNmGrpOpCandidate');",
+                  "pm.environment.unset('chgNmGrpOpCommitted');",
                   "pm.environment.unset('chgNmGrp');",
                   "(function () {",
                   "  var _u = '';",
@@ -3848,18 +4009,13 @@
                   "pm.test('Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
                   "});",
                   "const j = pm.response.json();",
-                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata' &&",
-                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId);",
-                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
-                  "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
-                  "if (accepted) {",
-                  "  pm.environment.set('chgNmGrpOp', j.id);",
-                  "  pm.environment.set('chgNmGrpOpCandidate', j.metadata.groupId);",
-                  "}"
+                  "const accepted = !!pm.environment.get('accountAId') && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && !j.metadata;",
+                  "pm.test('accepted operation has no provisional target', () => pm.expect(accepted).to.eql(true));",
+                  "if (accepted) pm.environment.set('chgNmGrpOp', j.id);"
                 ]
               }
             }
@@ -3955,13 +4111,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try {",
-                  "  const j = pm.response.json();",
-                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata' &&",
-                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId);",
-                  "  return target && j.metadata.groupId === pm.environment.get('chgNmGrpOpCandidate') ? j : undefined;",
-                  "} catch { return undefined; } })();",
+                  "const j = (() => { try { const row = pm.response.json(); return row.metadata ? undefined : row; } catch { return undefined; } })();",
                   "const retired = pm.environment.get('chgNmGrpOpUnapplied');",
                   "const expected = pm.environment.get('chgNmGrpOp');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -3994,13 +4144,103 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('chgNmGrpOpCandidate');",
                   "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Group' &&",
-                  "  j.response.accountId === j.metadata.accountId &&",
-                  "  j.response.id === j.metadata.groupId;",
-                  "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('chgNmGrp', j.response.id);"
+                  "const confirmed = j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1;",
+                  "pm.test('successful receipt contains no resource', () => pm.expect(confirmed).to.eql(true));",
+                  "if (confirmed) pm.environment.set('chgNmGrpOpCommitted', j.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-CH-GRP-NONMEMBER-DENY :: create-group-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/groups?accountId={{accountAId}}&filter=name%3D%22chgrp-nonmem-{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "groups?accountId={{accountAId}}&filter=name%3D%22chgrp-nonmem-{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/groups?accountId={{accountAId}}&filter=name%3D%22chgrp-nonmem-{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const account = pm.environment.get('accountAId');",
+                  "const operation = pm.environment.get('chgNmGrpOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('chgNmGrpOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.groups || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('chgrp-nonmem-{{runId}}');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^grp[a-z0-9]+$/.test(row.id) &&",
+                  "  row.accountId === account && row.name === requested;",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('chgNmGrp', row.id);"
                 ]
               }
             }
@@ -5068,6 +5308,7 @@
                   "pm.environment.unset('chgRvGrpOpUnappliedPending');",
                   "pm.environment.unset('chgRvGrpOp');",
                   "pm.environment.unset('chgRvGrpOpCandidate');",
+                  "pm.environment.unset('chgRvGrpOpCommitted');",
                   "pm.environment.unset('chgRvGrp');",
                   "(function () {",
                   "  var _u = '';",
@@ -5101,18 +5342,13 @@
                   "pm.test('Operation envelope returned', () => {",
                   "  const j = pm.response.json();",
                   "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
                   "});",
                   "const j = pm.response.json();",
-                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata' &&",
-                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId);",
-                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
-                  "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
-                  "if (accepted) {",
-                  "  pm.environment.set('chgRvGrpOp', j.id);",
-                  "  pm.environment.set('chgRvGrpOpCandidate', j.metadata.groupId);",
-                  "}"
+                  "const accepted = !!pm.environment.get('accountAId') && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && !j.metadata;",
+                  "pm.test('accepted operation has no provisional target', () => pm.expect(accepted).to.eql(true));",
+                  "if (accepted) pm.environment.set('chgRvGrpOp', j.id);"
                 ]
               }
             }
@@ -5208,13 +5444,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try {",
-                  "  const j = pm.response.json();",
-                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateGroupMetadata' &&",
-                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('accountAId') &&",
-                  "  typeof j.metadata.groupId === 'string' && /^grp[a-z0-9]+$/.test(j.metadata.groupId);",
-                  "  return target && j.metadata.groupId === pm.environment.get('chgRvGrpOpCandidate') ? j : undefined;",
-                  "} catch { return undefined; } })();",
+                  "const j = (() => { try { const row = pm.response.json(); return row.metadata ? undefined : row; } catch { return undefined; } })();",
                   "const retired = pm.environment.get('chgRvGrpOpUnapplied');",
                   "const expected = pm.environment.get('chgRvGrpOp');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -5247,13 +5477,103 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('chgRvGrpOpCandidate');",
                   "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Group' &&",
-                  "  j.response.accountId === j.metadata.accountId &&",
-                  "  j.response.id === j.metadata.groupId;",
-                  "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('chgRvGrp', j.response.id);"
+                  "const confirmed = j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1;",
+                  "pm.test('successful receipt contains no resource', () => pm.expect(confirmed).to.eql(true));",
+                  "if (confirmed) pm.environment.set('chgRvGrpOpCommitted', j.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-CH-GRP-REVOKE-BINDING-OK :: create-group-read-subject",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/groups?accountId={{accountAId}}&filter=name%3D%22chgrp-revoke-{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "groups?accountId={{accountAId}}&filter=name%3D%22chgrp-revoke-{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/groups?accountId={{accountAId}}&filter=name%3D%22chgrp-revoke-{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const account = pm.environment.get('accountAId');",
+                  "const operation = pm.environment.get('chgRvGrpOp');",
+                  "const confirmed = !!account && !!operation && operation === pm.environment.get('chgRvGrpOpCommitted');",
+                  "const page = pm.response.json();",
+                  "const rows = page.groups || [];",
+                  "const row = rows[0] || {};",
+                  "const requested = pm.variables.replaceIn('chgrp-revoke-{{runId}}');",
+                  "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof row.id === 'string' && /^grp[a-z0-9]+$/.test(row.id) &&",
+                  "  row.accountId === account && row.name === requested;",
+                  "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+                  "if (valid) pm.environment.set('chgRvGrp', row.id);"
                 ]
               }
             }

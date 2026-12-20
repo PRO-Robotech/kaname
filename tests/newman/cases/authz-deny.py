@@ -321,7 +321,8 @@ def allow_operation_asserts(case_id):
         "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
         f"pm.test('[{case_id}] ALLOW: конверт Operation', () => {{",
         "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-        "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+        "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+        "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
         "});",
     ]
 

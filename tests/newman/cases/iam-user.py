@@ -3102,13 +3102,17 @@ CASES.append(Case(
 
 
 def _assert_self_token_issue():
-    step = assert_op_success(op_var="actAsSelfIssueOpId", retry_unapplied_to="self-issues-own-token")
+    step = assert_op_success(op_var="actAsSelfIssueOpId", retry_unapplied_to="self-issues-own-token",
+                             direct_refusal_var="actAsSelfUnapplied")
     step.test_script += [
         "if (!(j.done === true && j.response && !j.error)) return;",
-        "const keyId = j.metadata && j.metadata.keyId;",
-        "const validKey = typeof keyId === 'string' && keyId.startsWith('uoc');",
-        "pm.test('успешная операция содержит ключ выпущенного токена', () => pm.expect(validKey).to.eql(true));",
+        "const keyId = pm.environment.get('actAsSelfIssuedId');",
+        "const validKey = typeof keyId === 'string' && keyId.startsWith('uoc') &&",
+        "  j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1 && !j.metadata;",
+        "pm.test('выпуск того же токена подтверждён без повторной выдачи', () => pm.expect(validKey).to.eql(true));",
         "if (validKey) pm.environment.set('actAsSelfTokenId', keyId);",
+        "pm.environment.unset('actAsSelfIssuedId');",
+        "pm.environment.unset('actAsSelfUnapplied');",
     ]
     return step
 
@@ -3140,6 +3144,17 @@ CASES.append(Case(
                 "if (pm.response.code !== 200) { pm.environment.unset('actAsSelfIssueOpId'); return; }",
                 *assert_iam_operation_envelope(),
                 *save_from_response("j.id", "actAsSelfIssueOpId"),
+                "pm.environment.unset('actAsSelfIssuedId');",
+                "pm.environment.unset('actAsSelfUnapplied');",
+                "const issue = pm.response.json();",
+                "if (issue.done === true && !issue.error && issue.response && issue.response.token &&",
+                "    issue.response.token.id === issue.response.keyId && issue.response.keyId === issue.response.clientId) {",
+                "  pm.environment.set('actAsSelfIssuedId', issue.response.keyId);",
+                "}",
+                "if (issue.done === true && issue.response === undefined && issue.error && issue.error.code === 10 &&",
+                "    issue.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                "  pm.environment.set('actAsSelfUnapplied', issue.id);",
+                "}",
             ],
         ),
         _assert_self_token_issue(),
@@ -3224,10 +3239,8 @@ CASES.append(Case(
                 *assert_status(200),
                 *assert_iam_operation_envelope(),
                 *save_from_response("j.id", "opId"),
-                # Идентификатор берётся из metadata, где он предвыделен ДО
-                # асинхронного исхода, — поэтому следующим шагом стоит проверка
-                # самого исхода, а не только `done`.
-                *save_from_response("j.metadata && j.metadata.keyId", "readSelfTokenId"),
+                *assert_keypair_issue(),
+                *save_from_response("j.response.keyId", "readSelfTokenId"),
             ],
         ),
         poll_operation_until_done(),

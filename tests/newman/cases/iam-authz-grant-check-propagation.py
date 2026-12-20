@@ -541,7 +541,7 @@ CASES.append(Case(
                 *assert_keypair_issue(),
                 *save_from_response("j.id", "_sakeyRedact_opId"),
                 # Убираем выданный ключ после сверки квитанции.
-                *save_from_response("j.metadata.keyId", "_sakeyRedact_keyId"),
+                *save_from_response("j.response.keyId", "_sakeyRedact_keyId"),
             ],
         ), budget=20, interval_ms=500, retry_on=(403,)),
         # Step 2: the very first Get is already safe.
@@ -568,16 +568,16 @@ CASES.append(Case(
                 "pm.environment.unset('_pollStarted');",
                 "pm.test('op completed', () => pm.expect(j.done).to.eql(true));",
                 "pm.test('op success', () => pm.expect(j.error).to.not.exist);",
-                *assert_keypair_receipt("_sakeyRedact_keyId"),
+                *assert_keypair_receipt("_sakeyRedact_keyId", "_sakeyRedact_opId"),
             ],
         ),
-        # Step 3: repeated Get has the same safe public identity.
+        # Step 3: repeated Get confirms the same operation without the key.
         Step(
             name="re-get-op-redacted",
             method="GET",
             path="/operations/{{_sakeyRedact_opId}}",
             auth="jwtAccountAdminA",
-            test_script=assert_keypair_receipt("_sakeyRedact_keyId"),
+            test_script=assert_keypair_receipt("_sakeyRedact_keyId", "_sakeyRedact_opId"),
         ),
         # Step 4: anonymous GET → 404 (companion to OP-GET-ANON-DENY).
         Step(

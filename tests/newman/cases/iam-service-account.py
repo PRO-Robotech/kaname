@@ -83,8 +83,8 @@ def _revoke_key_steps(name, key_var):
 
     Two steps, not one: the mutation returns an Operation, and an Operation that
     finished WITH an error is indistinguishable from success at the HTTP layer.
-    The id is read from a variable the issuing step captured out of the operation
-    metadata; an empty variable is a broken case, so the guard says so instead of
+    The id is read from a variable the issuing step captured from the direct
+    result; an empty variable is a broken case, so the guard says so instead of
     firing a DELETE at an unresolved template."""
     return [
         Step(
@@ -952,6 +952,8 @@ CASES.append(Case(
                 *assert_answered("issue-key-while-enabled"),
                 *assert_status(200),
                 *assert_iam_operation_envelope(),
+                *assert_keypair_issue(),
+                *save_from_response("j.response.keyId", "disKeyBeforeId"),
                 *save_from_response("j.id", "opId"),
             ],
         ), budget=20, interval_ms=500, retry_on=(403,)),
@@ -961,13 +963,7 @@ CASES.append(Case(
             method="GET", path="/operations/{{opId}}", auth="jwtAccountAdminA",
             op_var="opId",
             test_script=[
-                "const j = pm.response.json();",
-                "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                "pm.test('issue metadata names the key it minted', () => {",
-                "  pm.expect(j.metadata && j.metadata.keyId, JSON.stringify(j)).to.be.a('string').and.not.empty;",
-                "});",
-                "if (j.metadata && j.metadata.keyId) { pm.environment.set('disKeyBeforeId', j.metadata.keyId); }",
+                *assert_keypair_receipt("disKeyBeforeId"),
             ],
         ),
 
@@ -1067,11 +1063,13 @@ CASES.append(Case(
                 *assert_answered("issue-key-after-enable"),
                 *assert_status(200),
                 *assert_iam_operation_envelope(),
+                *assert_keypair_issue(),
+                *save_from_response("j.response.keyId", "disKeyAfterId"),
                 *save_from_response("j.id", "opId"),
             ],
         ), budget=20, interval_ms=500, retry_on=(403,)),
         poll_operation_until_done(auth="jwtAccountAdminA"),
-        # Both issued keys are captured from the operation metadata, because the
+        # Both IDs are captured from the direct Issue replies, because the
         # teardown below CANNOT succeed while they live: the OAuth-client row that
         # backs a key references the service account `ON DELETE RESTRICT`, so the
         # platform refuses to delete a machine identity whose credentials are still
@@ -1084,13 +1082,7 @@ CASES.append(Case(
             method="GET", path="/operations/{{opId}}", auth="jwtAccountAdminA",
             op_var="opId",
             test_script=[
-                "const j = pm.response.json();",
-                "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                "pm.test('issue metadata names the key it minted', () => {",
-                "  pm.expect(j.metadata && j.metadata.keyId, JSON.stringify(j)).to.be.a('string').and.not.empty;",
-                "});",
-                "if (j.metadata && j.metadata.keyId) { pm.environment.set('disKeyAfterId', j.metadata.keyId); }",
+                *assert_keypair_receipt("disKeyAfterId"),
             ],
         ),
 

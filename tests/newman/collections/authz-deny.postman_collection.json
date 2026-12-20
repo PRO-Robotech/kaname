@@ -1987,7 +1987,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-ACCT-UP-OWN-AAA] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -2666,7 +2667,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-ACCT-UP-CROSS-AAB] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -3244,7 +3246,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-ACCT-UP-CROSS-INV] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -5659,7 +5662,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-PRJ-UP-A1-PA1] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -6140,7 +6144,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-PRJ-CR-A-AAA] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -6529,7 +6534,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-PRJ-UP-A1-AAA] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -7110,7 +7116,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-PRJ-CR-B-AAB] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -7500,7 +7507,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-PRJ-UP-B1-AAB] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -7980,7 +7988,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-PRJ-CR-B-INV] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -8271,7 +8280,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-PRJ-UP-A1-INV] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -8374,7 +8384,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-PRJ-UP-B1-INV] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -10400,7 +10411,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-GRP-CR-A-AAA] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -11072,7 +11084,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-GRP-CR-B-AAB] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -11644,7 +11657,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-GRP-CR-B-INV] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -13762,7 +13776,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-SA-CR-A-AAA] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -14434,7 +14449,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-SA-CR-B-AAB] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -15006,7 +15022,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-SA-CR-B-INV] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -16600,7 +16617,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-AB-CR-A-AAA] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});",
                   "pm.environment.unset('_abTeardownOpId_AUTHZ_AB_CR_A_AAA'); pm.environment.unset('_abTeardownId_AUTHZ_AB_CR_A_AAA'); pm.environment.unset('_abDelOpId_AUTHZ_AB_CR_A_AAA');",
                   "try { const _op = pm.response.json(); if (_op && _op.id) pm.environment.set('_abTeardownOpId_AUTHZ_AB_CR_A_AAA', _op.id); } catch(e) {}"
@@ -17408,7 +17426,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-AB-CR-B-AAB] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});",
                   "pm.environment.unset('_abTeardownOpId_AUTHZ_AB_CR_B_AAB'); pm.environment.unset('_abTeardownId_AUTHZ_AB_CR_B_AAB'); pm.environment.unset('_abDelOpId_AUTHZ_AB_CR_B_AAB');",
                   "try { const _op = pm.response.json(); if (_op && _op.id) pm.environment.set('_abTeardownOpId_AUTHZ_AB_CR_B_AAB', _op.id); } catch(e) {}"
@@ -18116,7 +18135,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-AB-CR-B-INV] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});",
                   "pm.environment.unset('_abTeardownOpId_AUTHZ_AB_CR_B_INV'); pm.environment.unset('_abTeardownId_AUTHZ_AB_CR_B_INV'); pm.environment.unset('_abDelOpId_AUTHZ_AB_CR_B_INV');",
                   "try { const _op = pm.response.json(); if (_op && _op.id) pm.environment.set('_abTeardownOpId_AUTHZ_AB_CR_B_INV', _op.id); } catch(e) {}"
@@ -22326,7 +22346,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-INV-A-AAA] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -22628,7 +22649,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-INV-B-AAB] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -22830,7 +22852,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-INV-B-INV] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -26531,7 +26554,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-ESC-SELF-ADMIN-A-AAA] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -26895,7 +26919,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-ESC-SELF-ADMIN-B-AAB] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -27137,7 +27162,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-ESC-SELF-ADMIN-B-INV] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }
@@ -28116,7 +28142,8 @@
                   "let _j; try { _j = pm.response.json(); } catch(e) { _j = null; }",
                   "pm.test('[AUTHZ-ESC-CUSTOM-ROLE-AAA] ALLOW: конверт Operation', () => {",
                   "  pm.expect(_j && _j.id, 'operation.id: ' + pm.response.text()).to.match(/^iop[a-z0-9]+$/);",
-                  "  pm.expect(_j.metadata, 'operation.metadata').to.be.an('object');",
+                  "  pm.expect(_j.done, 'operation.done').to.be.a('boolean');",
+                  "  pm.expect(!!(_j.description || _j.createdBy || _j.principalId || (!_j.done && _j.metadata))).to.eql(false);",
                   "});"
                 ]
               }

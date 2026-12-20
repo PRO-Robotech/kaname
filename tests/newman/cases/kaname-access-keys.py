@@ -3446,13 +3446,15 @@ def _issue_user_token(p, tag, slot):
     token_id = "ak" + slot + "IssuedId"
     return [
         _own(p, f"{tag}-issue", "POST", tokens, body={"description": "kn747 level two"},
-             tests=_registration_accepted(slot, f"{up}-ISSUE")),
-        _await_op(p, f"{tag}-issue-op", slot, tests=[
-            "const _akT = (__j.response && __j.response.token) || {};",
-            f"pm.test({js_str(up + '-ISSUE-OP: выпущенный токен назван id')}, () => "
-            "pm.expect(typeof _akT.id === 'string' && _akT.id.length > 0).to.eql(true));",
-            f"if (_akT.id) {{ {_set(token_id, '_akT.id')} }}",
-        ]),
+             tests=[
+                 *_registration_accepted(slot, f"{up}-ISSUE"),
+                 *assert_keypair_issue(),
+                 "const _akT = (__j.response && __j.response.token) || {};",
+                 f"pm.test({js_str(up + '-ISSUE: выпущенный токен назван id')}, () => "
+                 "pm.expect(typeof _akT.id === 'string' && _akT.id.length > 0).to.eql(true));",
+                 f"if (_akT.id) {{ {_set(token_id, '_akT.id')} }}",
+             ]),
+        _await_op(p, f"{tag}-issue-op", slot, tests=assert_keypair_receipt(token_id, "ak" + slot + "Op")),
         _own(p, f"{tag}-issued-revoke", "DELETE", tokens + "/{{" + token_id + "}}",
              pre=_need(token_id, f"{up}-ISSUED-REVOKE: выпущенный токен не назван",
                        "операция выпуска выше не вернула id — снимать нечего; причина — в ней"),

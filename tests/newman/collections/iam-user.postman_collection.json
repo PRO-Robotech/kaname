@@ -19998,7 +19998,18 @@
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('actAsSelfIssueOpId', String(v));",
-                  "} catch (e) {}"
+                  "} catch (e) {}",
+                  "pm.environment.unset('actAsSelfIssuedId');",
+                  "pm.environment.unset('actAsSelfUnapplied');",
+                  "const issue = pm.response.json();",
+                  "if (issue.done === true && !issue.error && issue.response && issue.response.token &&",
+                  "    issue.response.token.id === issue.response.keyId && issue.response.keyId === issue.response.clientId) {",
+                  "  pm.environment.set('actAsSelfIssuedId', issue.response.keyId);",
+                  "}",
+                  "if (issue.done === true && issue.response === undefined && issue.error && issue.error.code === 10 &&",
+                  "    issue.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
+                  "  pm.environment.set('actAsSelfUnapplied', issue.id);",
+                  "}"
                 ]
               }
             }
@@ -20107,7 +20118,7 @@
                   "  pm.execution.setNextRequest(pm.info.requestName);",
                   "  return;",
                   "}",
-                  "if (!retired && pc < 50 && j.done === true && j.response === undefined && j.error &&",
+                  "if (!retired && pm.environment.get('actAsSelfUnapplied') === expected && pc < 50 && j.done === true && j.response === undefined && j.error &&",
                   "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
                   "  pm.environment.set('_actAsSelfIssueOpIdUnapplied', j.id);",
                   "  pm.execution.setNextRequest('IAM-USR-TOK-ACTAS-POS-SELF :: self-issues-own-token');",
@@ -20119,10 +20130,13 @@
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
                   "if (!(j.done === true && j.response && !j.error)) return;",
-                  "const keyId = j.metadata && j.metadata.keyId;",
-                  "const validKey = typeof keyId === 'string' && keyId.startsWith('uoc');",
-                  "pm.test('успешная операция содержит ключ выпущенного токена', () => pm.expect(validKey).to.eql(true));",
-                  "if (validKey) pm.environment.set('actAsSelfTokenId', keyId);"
+                  "const keyId = pm.environment.get('actAsSelfIssuedId');",
+                  "const validKey = typeof keyId === 'string' && keyId.startsWith('uoc') &&",
+                  "  j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1 && !j.metadata;",
+                  "pm.test('выпуск того же токена подтверждён без повторной выдачи', () => pm.expect(validKey).to.eql(true));",
+                  "if (validKey) pm.environment.set('actAsSelfTokenId', keyId);",
+                  "pm.environment.unset('actAsSelfIssuedId');",
+                  "pm.environment.unset('actAsSelfUnapplied');"
                 ]
               }
             }
@@ -20595,15 +20609,23 @@
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
                   "} catch (e) {}",
+                  "pm.test('Issue directly returned one complete keypair', () => {",
+                  "  const issued = pm.response.json();",
+                  "  const body = issued.response || {};",
+                  "  pm.expect(issued.done).to.eql(true);",
+                  "  pm.expect(!!issued.error).to.eql(false);",
+                  "  pm.expect(typeof body.privateKeyPem === 'string' && body.privateKeyPem.startsWith('-----BEGIN PRIVATE KEY-----')).to.eql(true);",
+                  "  pm.expect(!!(body.secret || body.clientSecret)).to.eql(false);",
+                  "  pm.expect(body.keyId).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body.keyId).to.eql(body.clientId);",
+                  "  pm.expect(body.keyId).to.eql((body.key || body.token || {}).id);",
+                  "  pm.expect(!!issued.metadata).to.eql(false);",
+                  "  pm.expect(body.algorithm).to.eql('ES256');",
+                  "});",
                   "try {",
                   "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.keyId);",
+                  "  const v = (j.response.keyId);",
                   "  if (v !== undefined && v !== null) pm.environment.set('readSelfTokenId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('readSelfTokenId') === -1) _pv.push('readSelfTokenId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
                   "} catch (e) {}"
                 ]
               }

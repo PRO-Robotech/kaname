@@ -730,25 +730,37 @@ def assert_keypair_issue() -> List[str]:
         "  pm.expect(!!(body.secret || body.clientSecret)).to.eql(false);",
         "  pm.expect(body.keyId).to.be.a('string').and.not.empty;",
         "  pm.expect(body.keyId).to.eql(body.clientId);",
-        "  pm.expect(body.keyId).to.eql(issued.metadata.keyId);",
+        "  pm.expect(body.keyId).to.eql((body.key || body.token || {}).id);",
+        "  pm.expect(!!issued.metadata).to.eql(false);",
         "  pm.expect(body.algorithm).to.eql('ES256');",
         "});",
     ]
 
 
-def assert_keypair_receipt(key_var: str) -> List[str]:
-    """Confirm the same issuance, including the first successful Get."""
+def assert_empty_operation_receipt(op_var: str) -> List[str]:
+    """The repeated result is an acknowledgement, including for shared service accounts."""
     return [
-        "pm.test('Get identifies the issued key without one-time material', () => {",
+        "pm.test('Get confirms the same operation without any private fields', () => {",
         "  const receipt = pm.response.json();",
         "  pm.expect(pm.response.code).to.eql(200);",
+        f"  pm.expect(receipt.id).to.eql(pm.environment.get({js_str(op_var)}));",
+        "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
         "  pm.expect(receipt.done).to.eql(true);",
-        "  pm.expect(!!receipt.error).to.eql(false);",
+        "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
         "  const body = receipt.response || {};",
-        "  pm.expect(!!(body.privateKeyPem || body.secret || body.clientSecret)).to.eql(false);",
-        "  pm.expect(body.keyId).to.be.a('string').and.not.empty;",
-        f"  pm.expect(body.keyId).to.eql(pm.environment.get({js_str(key_var)}));",
-        "  pm.expect(body.clientId).to.eql(body.keyId);",
+        "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+        "  pm.expect(Object.keys(body).length).to.eql(1);",
+        "});",
+    ]
+
+
+def assert_keypair_receipt(key_var: str, op_var: str = "opId") -> List[str]:
+    """The captured key ID remains local to Issue. A receipt names the operation only."""
+    return [
+        *assert_empty_operation_receipt(op_var),
+        "pm.test('the issued key is absent even on the first Get', () => {",
+        f"  const key = pm.environment.get({js_str(key_var)});",
+        "  pm.expect(typeof key === 'string' && key.length > 0 && !pm.response.text().includes(key)).to.eql(true);",
         "});",
     ]
 
@@ -765,7 +777,8 @@ def assert_operation_envelope() -> List[str]:
         "pm.test('Operation envelope returned', () => {",
         "  const j = pm.response.json();",
         "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
-        "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
+        "  pm.expect(j.done, 'operation.done').to.be.a('boolean');",
+        "  pm.expect(!!(j.description || j.createdBy || j.principalId || (!j.done && (j.response || j.error || j.metadata)))).to.eql(false);",
         "});",
     ]
 
@@ -1441,25 +1454,21 @@ def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
 def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, account_var: str,
                            fields: dict, op_var: str, result_var: str, poll_cap: int,
                            poll_delay_ms: int = 500) -> List[Step]:
-    """Publish a group or a new member's user id only after a matching commit.
+    """Publish a group or user ID only after success and an authorized resource read.
 
-    The operation may carry a provisional id even when the transaction rolls
-    back. Only the exact NotApplied receipt for this attempt permits resubmission.
+    The caller knows the unique name or email for this run. A membership
+    requires a second, account-scoped check of the actual PENDING relationship.
     """
-    route, key, prefix, result = {
-        "Group": ("groups", "groupId", "grp", "id"),
-        "Membership": ("memberships", "userId", "usr", "userId"),
+    route, collection, attribute, prefix = {
+        "Group": ("groups", "groups", "name", "grp"),
+        "Membership": ("memberships", "users", "email", "usr"),
     }[kind]
     account = js_str(account_var)
+    subject = fields[attribute]
     candidate = js_str(op_var + "Candidate")
+    committed = js_str(op_var + "Committed")
     retired = op_var + "Unapplied"
     pending = js_str(retired + "Pending")
-    type_url = "type.googleapis.com/kaname.cloud.iam.v1."
-    target = [
-        f"const target = j?.metadata?.['@type'] === {js_str(type_url + 'Create' + kind + 'Metadata')} &&",
-        f"  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get({account}) &&",
-        f"  typeof j.metadata.{key} === 'string' && /^{prefix}[a-z0-9]+$/.test(j.metadata.{key});",
-    ]
     request = Step(
         name=name, method="POST", path="/iam/v1/" + route, auth=auth,
         body={"accountId": "{{" + account_var + "}}", **fields},
@@ -1468,6 +1477,7 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
             f"pm.environment.unset({pending});",
             f"pm.environment.unset({js_str(op_var)});",
             f"pm.environment.unset({candidate});",
+            f"pm.environment.unset({committed});",
             f"pm.environment.unset({js_str(result_var)});",
         ],
         test_script=[
@@ -1475,13 +1485,9 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
             "if (pm.response.code !== 200) return;",
             *assert_operation_envelope(),
             "const j = pm.response.json();",
-            *target,
-            "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
-            "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
-            "if (accepted) {",
-            f"  pm.environment.set({js_str(op_var)}, j.id);",
-            f"  pm.environment.set({candidate}, j.metadata.{key});",
-            "}",
+            f"const accepted = !!pm.environment.get({account}) && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && !j.metadata;",
+            "pm.test('accepted operation has no provisional target', () => pm.expect(accepted).to.eql(true));",
+            f"if (accepted) pm.environment.set({js_str(op_var)}, j.id);",
         ],
     )
     poll = assert_op_success(auth=auth, op_var=op_var, poll_cap=poll_cap, poll_delay_ms=poll_delay_ms,
@@ -1490,28 +1496,63 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
     read, *checks = poll.test_script
     assert read.startswith("const j = ")
     poll.test_script = [
-        "const j = (() => { try {",
-        "  const j = pm.response.json();",
-        *target,
-        f"  return target && j.metadata.{key} === pm.environment.get({candidate}) ? j : undefined;",
-        "} catch { return undefined; } })();",
+        "const j = (() => { try { const row = pm.response.json(); return row.metadata ? undefined : row; } catch { return undefined; } })();",
         *checks,
-        f"pm.environment.unset({candidate});",
         "if (!(j.done === true && !j.error && j.response)) return;",
-        f"const committed = j.response['@type'] === {js_str(type_url + kind)} &&",
-        "  j.response.accountId === j.metadata.accountId &&",
-        *(["  j.response.state === 'PENDING' &&"] if kind == "Membership" else []),
-        f"  j.response.{result} === j.metadata.{key};",
-        "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(result_var)}, j.response.{result});",
+        "const confirmed = j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1;",
+        "pm.test('successful receipt contains no resource', () => pm.expect(confirmed).to.eql(true));",
+        f"if (confirmed) pm.environment.set({committed}, j.id);",
     ]
-    return [request, poll]
+    match = [
+        f"const account = pm.environment.get({account});",
+        f"const operation = pm.environment.get({js_str(op_var)});",
+        f"const confirmed = !!account && !!operation && operation === pm.environment.get({committed});",
+    ]
+    found = js_str(result_var) if kind == "Group" else candidate
+    listing = Step(
+        name=name + "-read-subject", method="GET", auth=auth,
+        path="/iam/v1/" + collection + "?accountId={{" + account_var + "}}&filter=" +
+             attribute + "%3D%22" + subject.replace("@", "%40") + "%22",
+        test_script=[
+            *match,
+            "const page = pm.response.json();",
+            f"const rows = page.{collection} || [];",
+            "const row = rows[0] || {};",
+            f"const requested = pm.variables.replaceIn({js_str(subject)});",
+            "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+            f"  typeof row.id === 'string' && /^{prefix}[a-z0-9]+$/.test(row.id) &&",
+            ("  row.accountId === account && row.name === requested;" if kind == "Group" else
+             "  !!row.email && row.email.toLowerCase() === requested.toLowerCase();"),
+            "pm.test('exactly one authorized subject matches the request', () => pm.expect(valid).to.eql(true));",
+            f"if (valid) pm.environment.set({found}, row.id);",
+        ],
+    )
+    if kind == "Group":
+        return [request, poll, listing]
+    membership = Step(
+        name=name + "-read-membership", method="GET", auth=auth,
+        path="/iam/v1/accounts/{{" + account_var + "}}/memberships?filter=userId%3D%22{{" + op_var + "Candidate}}%22",
+        test_script=[
+            *match,
+            "const page = pm.response.json();",
+            "const rows = page.memberships || [];",
+            "const row = rows[0] || {};",
+            f"const candidate = pm.environment.get({candidate});",
+            "const valid = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+            "  !!candidate && !!row.id && row.accountId === account && row.userId === candidate && row.state === 'PENDING';",
+            "pm.test('PENDING membership belongs to that account and user', () => pm.expect(valid).to.eql(true));",
+            f"if (valid) pm.environment.set({js_str(result_var)}, row.userId);",
+            f"pm.environment.unset({candidate});",
+        ],
+    )
+    return [request, poll, listing, membership]
 
 
 def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
                       retry_unapplied_to: Optional[str] = None, *, poll_cap: int = POLL_CAP,
                       poll_delay_ms: int = 500, retry_once_var: Optional[str] = None,
-                      retry_unapplied_delays_ms: Tuple[int, ...] = ()) -> Step:
+                      retry_unapplied_delays_ms: Tuple[int, ...] = (),
+                      direct_refusal_var: Optional[str] = None) -> Step:
     """Опрашивает /operations/{op_var} до done и утверждает успех: response есть, error нет.
 
     The auth parameter ensures the step carries a valid Bearer token; by default
@@ -1583,6 +1624,8 @@ def assert_op_success(auth: str = AUTH_INHERIT_OP, op_var: str = "opId",
             "  return;",
             "}",
         ]
+        if direct_refusal_var:
+            remaining += f" && pm.environment.get({js_str(direct_refusal_var)}) === expected"
         retry = [
             f"if ({remaining} && pc < {poll_cap} && j.done === true && j.response === undefined && j.error &&",
             "    j.error.code === 10 && j.error.message === "
@@ -2324,6 +2367,7 @@ _INJECTED = {
     "assert_operation_envelope": assert_operation_envelope,
     "assert_keypair_issue": assert_keypair_issue,
     "assert_keypair_receipt": assert_keypair_receipt,
+    "assert_empty_operation_receipt": assert_empty_operation_receipt,
     "assert_created_at_seconds": assert_created_at_seconds,
     "require_env_url": require_env_url,
     "address_own_front": address_own_front,

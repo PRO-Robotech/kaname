@@ -77930,7 +77930,23 @@
                   "pm.test('KN747-01-ISSUE: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
                   "pm.test('KN747-01-ISSUE: ответ — операция службы iam', () => pm.expect(typeof __j.id === 'string' && /^iop[a-z0-9]+$/.test(__j.id)).to.eql(true));",
-                  "if (__j.id) { pm.environment.set('akG01TOp', __j.id); }"
+                  "if (__j.id) { pm.environment.set('akG01TOp', __j.id); }",
+                  "pm.test('Issue directly returned one complete keypair', () => {",
+                  "  const issued = pm.response.json();",
+                  "  const body = issued.response || {};",
+                  "  pm.expect(issued.done).to.eql(true);",
+                  "  pm.expect(!!issued.error).to.eql(false);",
+                  "  pm.expect(typeof body.privateKeyPem === 'string' && body.privateKeyPem.startsWith('-----BEGIN PRIVATE KEY-----')).to.eql(true);",
+                  "  pm.expect(!!(body.secret || body.clientSecret)).to.eql(false);",
+                  "  pm.expect(body.keyId).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body.keyId).to.eql(body.clientId);",
+                  "  pm.expect(body.keyId).to.eql((body.key || body.token || {}).id);",
+                  "  pm.expect(!!issued.metadata).to.eql(false);",
+                  "  pm.expect(body.algorithm).to.eql('ES256');",
+                  "});",
+                  "const _akT = (__j.response && __j.response.token) || {};",
+                  "pm.test('KN747-01-ISSUE: выпущенный токен назван id', () => pm.expect(typeof _akT.id === 'string' && _akT.id.length > 0).to.eql(true));",
+                  "if (_akT.id) { pm.environment.set('akG01TIssuedId', _akT.id); }"
                 ]
               }
             }
@@ -78037,9 +78053,21 @@
                   "pm.test('KN747-01-ISSUE-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('KN747-01-ISSUE-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('KN747-01-ISSUE-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response]).to.eql([false, true]));",
-                  "const _akT = (__j.response && __j.response.token) || {};",
-                  "pm.test('KN747-01-ISSUE-OP: выпущенный токен назван id', () => pm.expect(typeof _akT.id === 'string' && _akT.id.length > 0).to.eql(true));",
-                  "if (_akT.id) { pm.environment.set('akG01TIssuedId', _akT.id); }"
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('akG01TOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "pm.test('the issued key is absent even on the first Get', () => {",
+                  "  const key = pm.environment.get('akG01TIssuedId');",
+                  "  pm.expect(typeof key === 'string' && key.length > 0 && !pm.response.text().includes(key)).to.eql(true);",
+                  "});"
                 ]
               }
             }
@@ -83834,7 +83862,23 @@
                   "pm.test('KN747-11-ISSUE: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "let __j = {}; try { __j = pm.response.json(); } catch (e) { __j = {}; }",
                   "pm.test('KN747-11-ISSUE: ответ — операция службы iam', () => pm.expect(typeof __j.id === 'string' && /^iop[a-z0-9]+$/.test(__j.id)).to.eql(true));",
-                  "if (__j.id) { pm.environment.set('akG11TOp', __j.id); }"
+                  "if (__j.id) { pm.environment.set('akG11TOp', __j.id); }",
+                  "pm.test('Issue directly returned one complete keypair', () => {",
+                  "  const issued = pm.response.json();",
+                  "  const body = issued.response || {};",
+                  "  pm.expect(issued.done).to.eql(true);",
+                  "  pm.expect(!!issued.error).to.eql(false);",
+                  "  pm.expect(typeof body.privateKeyPem === 'string' && body.privateKeyPem.startsWith('-----BEGIN PRIVATE KEY-----')).to.eql(true);",
+                  "  pm.expect(!!(body.secret || body.clientSecret)).to.eql(false);",
+                  "  pm.expect(body.keyId).to.be.a('string').and.not.empty;",
+                  "  pm.expect(body.keyId).to.eql(body.clientId);",
+                  "  pm.expect(body.keyId).to.eql((body.key || body.token || {}).id);",
+                  "  pm.expect(!!issued.metadata).to.eql(false);",
+                  "  pm.expect(body.algorithm).to.eql('ES256');",
+                  "});",
+                  "const _akT = (__j.response && __j.response.token) || {};",
+                  "pm.test('KN747-11-ISSUE: выпущенный токен назван id', () => pm.expect(typeof _akT.id === 'string' && _akT.id.length > 0).to.eql(true));",
+                  "if (_akT.id) { pm.environment.set('akG11TIssuedId', _akT.id); }"
                 ]
               }
             }
@@ -83941,9 +83985,21 @@
                   "pm.test('KN747-11-ISSUE-OP: ответ 200', () => pm.expect(pm.response.code).to.eql(200));",
                   "pm.test('KN747-11-ISSUE-OP: операция завершена', () => pm.expect(__j.done).to.eql(true));",
                   "pm.test('KN747-11-ISSUE-OP: операция без ошибки и с ответом', () => pm.expect([!!__j.error, !!__j.response]).to.eql([false, true]));",
-                  "const _akT = (__j.response && __j.response.token) || {};",
-                  "pm.test('KN747-11-ISSUE-OP: выпущенный токен назван id', () => pm.expect(typeof _akT.id === 'string' && _akT.id.length > 0).to.eql(true));",
-                  "if (_akT.id) { pm.environment.set('akG11TIssuedId', _akT.id); }"
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('akG11TOp'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "pm.test('the issued key is absent even on the first Get', () => {",
+                  "  const key = pm.environment.get('akG11TIssuedId');",
+                  "  pm.expect(typeof key === 'string' && key.length > 0 && !pm.response.text().includes(key)).to.eql(true);",
+                  "});"
                 ]
               }
             }

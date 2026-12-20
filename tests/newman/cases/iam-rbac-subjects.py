@@ -332,8 +332,8 @@ def mint_user(env_var, ext, auth="jwtAccountAdminA"):
     """Create the membership and wait for the user to commit before binding it.
 
     A binding must reference a real principal (migration 0049). The email is
-    unique to this run, so the accepted candidate must match both the final
-    metadata and the user on the PENDING membership. A membership id cannot
+    unique to this run, so the exact email match must identify the user
+    on the PENDING membership in the same account. A membership id cannot
     serve as a user subject. Only a confirmed unapplied operation may retry.
     """
     return create_subject_fixture(

@@ -499,8 +499,8 @@ const vm = require('node:vm');
 const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const env = new Map();
 const serializationRefusal = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
-const rejected = {id: 'iopfirst', done: true, error: serializationRefusal, metadata: {keyId: 'uocfirst'}};
-const success = {id: 'iopsecond', done: true, response: {}, metadata: {keyId: 'uocsecond'}};
+const rejected = {id: 'iopfirst', done: true, error: serializationRefusal};
+const success = {id: 'iopsecond', done: true, response: {'@type': 'type.googleapis.com/google.protobuf.Empty'}};
 const revocationKey = 'actAsSelfTokenId';
 function send(step, body, code) {
   let time = 0;
@@ -522,7 +522,8 @@ function send(step, body, code) {
   return result;
 }
 function issue(id, keyId) {
-  return send('issue', {id, done: false, metadata: {keyId}}, 200);
+  return send('issue', id === rejected.id ? rejected :
+    {id, done: true, response: {token: {id: keyId}, keyId, clientId: keyId}}, 200);
 }
 assert.deepEqual(issue(rejected.id, 'uocfirst').asserted, [true, true, true]);
 assert.deepEqual(send('poll', {...rejected, done: false}, 200), {next: scripts.pollName, asserted: []});
@@ -532,6 +533,17 @@ assert.equal(env.get('_opOkCount'), '1');
 assert.deepEqual(issue(success.id, 'uocsecond').asserted, [true, true, true]);
 assert.deepEqual(send('poll', success, 200), {next: null, asserted: [true, true, true]});
 assert.equal(env.get(revocationKey), 'uocsecond');
+env.clear();
+issue(success.id, 'uocsecond');
+const disagreement = send('poll', {...rejected, id: success.id}, 200);
+assert.equal(disagreement.next, null);
+assert(disagreement.asserted.includes(false));
+assert(!env.has(revocationKey));
+env.clear();
+issue(success.id, 'uocsecond');
+const leaked = send('poll', {...success, metadata: {keyId: 'uocsecond'}}, 200);
+assert(leaked.asserted.includes(false));
+assert(!env.has(revocationKey));
 for (const [body, code] of [
   [{...rejected, id: 'iopwrong'}, 200],
   [{...rejected, error: {code: 7, message: 'permission denied'}}, 200],
@@ -926,30 +938,31 @@ def test_subject_setup_retries_only_the_matching_unapplied_operation():
 
     driver = r"""
 const assert = require('node:assert/strict');
-const {submit, poll, name, kind, key, value, metadata, response} =
+const {submit, poll, lookup, membership, name, kind, key, value, metadata, response} =
   JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const env = new Map([['accountAId', 'acc1']]);
 const refused = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
 function run(script, body) {
   const result = {next: null, failed: false};
   const pm = {
+    variables: {replaceIn: v => v},
     info: {requestName: name + '-poll'},
     environment: {get: k => env.get(k), set: (k,v) => env.set(k,v), unset: k => env.delete(k)},
     execution: {setNextRequest: n => {result.next = n;}},
     response: {code: 200, json: () => body, text: () => JSON.stringify(body)},
     test: (_, fn) => {try {fn();} catch {result.failed = true;}},
     expect: v => ({to: {eql: w => assert.equal(v,w), match: r => assert.match(v,r),
-                          be: {an: t => assert.equal(typeof v,t)}}}),
+                          be: {a: t => assert.equal(typeof v,t)}}}),
   };
   new Function('pm', script)(pm);
   return result;
 }
 const send = id => {
-  const out = run(submit, {id, done:false, metadata});
+  const out = run(submit, {id, done:false});
   assert.equal(out.failed, false);
   assert.equal(env.has('committedId'), false);
 };
-const complete = (id, fields) => run(poll, {id, done:true, metadata, ...fields});
+const complete = (id, fields) => run(poll, {id, done:true, ...fields});
 const ok = {next:null, failed:false};
 const fail = {next:null, failed:true};
 const retry = {next:name, failed:false};
@@ -975,17 +988,44 @@ for (const bad of [
 send('iop4');
 assert.deepEqual(complete('iop4', {error:refused}), retry);
 send('iop5');
-assert.deepEqual(complete('iop5', {response}), ok);
+const receipt = {'@type': 'type.googleapis.com/google.protobuf.Empty'};
+assert.deepEqual(complete('iop5', {response:receipt}), ok);
+assert.equal(env.has('committedId'),false);
+const groups = [{id:value,name:'fresh',accountId:'acc1'}];
+const users = [{id:value,email:'fresh@example.org'}];
+const good = kind === 'Group' ? {groups} : {users};
+const field = kind === 'Group' ? 'groups' : 'users';
+for(const invalid of [{}, {...good,nextPageToken:'more'}, {[field]:[...good[field],...good[field]]},
+  {groups:[{...groups[0],name:'wrong'}],users:[{...users[0],email:'other@example.org'}]},
+  {groups:[{...groups[0],accountId:'other'}],users:[{...users[0],id:'mbr1'}]}]){
+  assert.deepEqual(run(lookup,invalid),fail);
+  assert.equal(env.has('committedId'),false);
+}
+assert.deepEqual(run(lookup,good),ok);
+if(kind === 'Membership'){
+  assert.equal(env.has('committedId'),false);
+  for(const wrong of [{state:'ACTIVE'}, {userId:'other'}, {accountId:'other'}, {id:''}]){
+    assert.deepEqual(run(membership,{memberships:[{...response,...wrong}]}), fail);
+    assert.equal(env.has('committedId'),false);
+    assert.deepEqual(run(lookup,good),ok);
+  }
+  assert.deepEqual(run(membership,{memberships:[response]}),ok);
+}
 assert.equal(env.get('committedId'),value);
+send('iop6');
+assert.deepEqual(run(lookup,good),fail);
+assert.equal(env.has('committedId'),false);
 """
     for kind, key, value in (("Group", "groupId", "grp1"), ("Membership", "userId", "usr1")):
-        submit, poll = gen.create_subject_fixture(
+        submit, poll, lookup, *extra = gen.create_subject_fixture(
             name="create", poll_name="poll", kind=kind, auth="jwtAccountAdminA", account_var="accountAId",
-            fields={}, op_var="setupOp", result_var="committedId", poll_cap=30,
+            fields={"email": "fresh@example.org"} if kind == "Membership" else {"name": "fresh"},
+            op_var="setupOp", result_var="committedId", poll_cap=30,
         )
         prefix = "type.googleapis.com/kaname.cloud.iam.v1."
         scripts = {
             "submit": "\n".join(submit.pre_script + submit.test_script), "poll": "\n".join(poll.test_script),
+            "lookup": "\n".join(lookup.test_script), "membership": "\n".join(extra[0].test_script) if extra else "",
             "name": submit.name, "kind": kind, "key": key, "value": value,
             "metadata": {"@type": prefix + "Create" + kind + "Metadata", "accountId": "acc1", key: value},
             "response": {"@type": prefix + kind, "accountId": "acc1", "id": value if kind == "Group" else "mbr-1",
@@ -1029,13 +1069,19 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
         if collection == "iam-membership-read" or (collection == "iam-rbac-subjects" and name.startswith("mint-")):
             assert gen._url_raw(steps[0]).endswith("/iam/v1/memberships")
             account = "ceremonyAccountId" if collection == "iam-membership-read" else "accountAId"
-            for script in (_script(steps[0], "test"), matching[0][1]):
-                assert "CreateMembershipMetadata" in script
-                assert f"pm.environment.get('{account}')" in script
+            assert "!j.metadata" in _script(steps[0], "test")
             for receipt in ("j.id === expected && j.id !== retired", "j.response === undefined",
-                            "j.response.accountId === j.metadata.accountId", "j.response.state === 'PENDING'",
-                            "kaname.cloud.iam.v1.Membership'", "j.response.userId"):
+                            "type.googleapis.com/google.protobuf.Empty", "Object.keys(j.response).length === 1"):
                 assert receipt in matching[0][1]
+            lookups = _items(case)
+            subject = lookups[name + "-read-subject"]
+            member = lookups[name + "-read-membership"]
+            assert "/iam/v1/users?accountId={{" + account + "}}" in gen._url_raw(subject)
+            assert "row.email.toLowerCase() === requested.toLowerCase()" in _script(subject, "test")
+            assert "/iam/v1/accounts/{{" + account + "}}/memberships?" in gen._url_raw(member)
+            for receipt in ("row.state === 'PENDING'", "row.accountId === account", "row.userId === candidate",
+                            "rows.length === 1", "operation === pm.environment.get", "row.userId"):
+                assert receipt in _script(member, "test")
         if collection == "iam-membership-mine":
             for receipt in ("CreateMembershipMetadata", "pm.environment.get('accountAId')",
                             "pm.environment.get('ceremonyUserId')", "j.id === expected && j.id !== retired",
