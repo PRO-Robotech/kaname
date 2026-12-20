@@ -438,7 +438,9 @@ function send(code, body, requestName = 'sc06-first') {
 }
 const sendAbort = () => send(409, JSON.stringify(aborted));
 assert.deepEqual(sendAbort(), {retry: true, asserted: []});
-assert.deepEqual(send(200, '{"id":"iop123"}'), {retry: false, asserted: [true]});
+assert.deepEqual(send(200, '{"id":"iop123","metadata":{"accessBindingId":"acb1"}}'),
+  {retry: false, asserted: [true, false]});
+assert.deepEqual(send(200, '{"id":"iop123"}'), {retry: false, asserted: [true, true]});
 assert.equal(env.get('sc06AcbIdOpId'), 'iop123');
 assert.equal(sendAbort().retry, true);
 assert.equal(sendAbort().retry, true);

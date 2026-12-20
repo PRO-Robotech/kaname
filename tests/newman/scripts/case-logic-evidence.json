@@ -145,7 +145,7 @@
       "note": "В JSON ListSubjectPrivileges сравниваются собственная и суженная страницы и отказ постороннему при подтверждённом существовании субъекта. Одному и тому же вызывающему предъявляются существующий и отсутствующий ID. Проверяется текст ошибки и четыре ответа о формате страницы при разных правах. Go проверяет сужение, неразличимость и порядок проверки формата на уровне обработчика. Go — internal/apps/kaname/api/access_binding/list_subject_privileges_narrowing_test.go:150, internal/apps/kaname/api/access_binding/list_subject_privileges_existence_test.go:49, internal/apps/kaname/api/access_binding/list_subject_privileges_narrowing_test.go:340."
     },
     "iam-system-class-subjects.postman_collection.json": {
-      "sha256": "10621268ab20e26ef7acab66ee926ad0be53388c16ccca950216dbc9a15e3a7e",
+      "sha256": "332e9e988465738c6d7a06f04a11654d4c2cadb7c7041b3e620ec092f84c44c6",
       "note": "SC01…09 сравнивают JSON класса, смешанные и одиночные формы, ошибку операции и синхронный отказ с именем поля. SC14/15 сравнивают Check и отказ о говорящем. SC17/40/53 читают выдачи и список администраторов разными методами. SC19…28 различают отказ без операции, повторное чтение, изменение роли и успешное действие служебной учётки. В Go отдельно проверены правила выдачи, изменение роли, конкурентная запись и исходный системный ID. Go — internal/apps/kaname/api/access_binding/system_class_s2_integration_test.go:54, internal/apps/kaname/api/access_binding/system_class_s2_integration_test.go:113, internal/apps/kaname/api/access_binding/system_class_s2_integration_test.go:333, internal/migrations/system_class_rename_integration_test.go:159."
     },
     "iam-system-grant-visibility.postman_collection.json": {
