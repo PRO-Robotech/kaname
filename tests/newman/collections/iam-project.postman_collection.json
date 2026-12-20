@@ -106,6 +106,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('crudProjectId');",
+                  "pm.environment.unset('crudProjectIdConfirmedOperation');",
+                  "pm.environment.unset('crudProjectIdListedCandidate');",
+                  "pm.environment.unset('crudProjectIdReadAttempts');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -145,16 +149,10 @@
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
                   "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.projectId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('crudProjectId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('crudProjectId') === -1) _pv.push('crudProjectId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
-                  "} catch (e) {}"
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -249,9 +247,268 @@
                   "pm.environment.unset('_pollStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (no error)', () => pm.expect(j.error, JSON.stringify(j)).to.not.exist);",
-                  "if (j.response && j.response.id && !pm.environment.get('crudProjectId')) {",
-                  "  pm.environment.set('crudProjectId', j.response.id);",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('opId'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('opId');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('crudProjectIdConfirmedOperation', requested);",
                   "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-CR-CRUD-OK :: create-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22prj-{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "projects?accountId={{accountAId}}&filter=name%3D%22prj-{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22prj-{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('opId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('crudProjectIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('crudProjectIdListedCandidate');",
+                  "const query = {\"accountId\": \"{{accountAId}}\", \"name\": \"prj-{{runId}}\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && true;",
+                  "const rows = (page.projects || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('crudProjectIdReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('crudProjectIdReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('crudProjectIdReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof rows[0].id === 'string' && /^prj[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('crudProjectIdListedCandidate', rows[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-CR-CRUD-OK :: create-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/projects/{{crudProjectIdListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "projects",
+                "{{crudProjectIdListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/projects/{{crudProjectIdListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('crudProjectIdListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('opId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('crudProjectIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('crudProjectIdListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('crudProjectIdListedCandidate');",
+                  "pm.environment.unset('crudProjectIdConfirmedOperation');",
+                  "if (committed) pm.environment.set('crudProjectId', candidate);"
                 ]
               }
             }
@@ -3477,6 +3734,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('childHostProjectId');",
+                  "pm.environment.unset('childHostProjectIdConfirmedOperation');",
+                  "pm.environment.unset('childHostProjectIdListedCandidate');",
+                  "pm.environment.unset('childHostProjectIdReadAttempts');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -3516,16 +3777,10 @@
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
                   "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.projectId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('childHostProjectId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('childHostProjectId') === -1) _pv.push('childHostProjectId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
-                  "} catch (e) {}"
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -3745,7 +4000,269 @@
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('opId'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('opId');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('childHostProjectIdConfirmedOperation', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-NEG-HAS-CHILDREN :: create-child-host-project-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22prjchild-{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "projects?accountId={{accountAId}}&filter=name%3D%22prjchild-{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22prjchild-{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('opId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('childHostProjectIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('childHostProjectIdListedCandidate');",
+                  "const query = {\"accountId\": \"{{accountAId}}\", \"name\": \"prjchild-{{runId}}\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && true;",
+                  "const rows = (page.projects || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('childHostProjectIdReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('childHostProjectIdReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('childHostProjectIdReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof rows[0].id === 'string' && /^prj[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('childHostProjectIdListedCandidate', rows[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-NEG-HAS-CHILDREN :: create-child-host-project-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/projects/{{childHostProjectIdListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "projects",
+                "{{childHostProjectIdListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/projects/{{childHostProjectIdListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('childHostProjectIdListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('opId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('childHostProjectIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('childHostProjectIdListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('childHostProjectIdListedCandidate');",
+                  "pm.environment.unset('childHostProjectIdConfirmedOperation');",
+                  "if (committed) pm.environment.set('childHostProjectId', candidate);"
                 ]
               }
             }
@@ -3930,6 +4447,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('childRoleId');",
+                  "pm.environment.unset('childRoleIdConfirmedOperation');",
+                  "pm.environment.unset('childRoleIdListedCandidate');",
+                  "pm.environment.unset('childRoleIdReadAttempts');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -4005,16 +4526,10 @@
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
                   "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.roleId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('childRoleId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('childRoleId') === -1) _pv.push('childRoleId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
-                  "} catch (e) {}"
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -4234,7 +4749,269 @@
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('opId'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('opId');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('childRoleIdConfirmedOperation', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-NEG-HAS-CHILDREN :: create-project-scoped-child-role-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/roles?filter=name%3D%22prj_child_{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "roles?filter=name%3D%22prj_child_{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/roles?filter=name%3D%22prj_child_{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('opId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('childRoleIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('childRoleIdListedCandidate');",
+                  "const query = {\"projectId\": \"{{childHostProjectId}}\", \"name\": \"prj_child_{{runId}}\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && true;",
+                  "const rows = (page.roles || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('childRoleIdReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('childRoleIdReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('childRoleIdReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof rows[0].id === 'string' && /^rol[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('childRoleIdListedCandidate', rows[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-NEG-HAS-CHILDREN :: create-project-scoped-child-role-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/roles/{{childRoleIdListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "roles",
+                "{{childRoleIdListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/roles/{{childRoleIdListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('childRoleIdListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('opId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('childRoleIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('childRoleIdListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('childRoleIdListedCandidate');",
+                  "pm.environment.unset('childRoleIdConfirmedOperation');",
+                  "if (committed) pm.environment.set('childRoleId', candidate);"
                 ]
               }
             }
@@ -4587,11 +5364,12 @@
                   "pm.environment.unset('_opErrStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('error code 9 (FAILED_PRECONDITION)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(9));",
-                  "pm.test('error carries reason REFERENCE_IN_USE', () => { const ds = (j.error && j.error.details) || []; const rs = ds.map(d => d && d.reason).filter(Boolean); pm.expect(rs, JSON.stringify(j)).to.include('REFERENCE_IN_USE'); });",
-                  "pm.test('operation refusal text is the owner\\'s verbatim tone', () => {",
-                  "  let j; try { j = pm.response.json(); } catch (e) { j = {}; }",
-                  "  const opMsg = (j.error && j.error.message) || '';",
-                  "  pm.expect(opMsg, JSON.stringify(j)).to.eql('Project ' + pm.environment.get('childHostProjectId') + ' is not empty (iam.role: 1)');",
+                  "pm.test('only the author receipt and numeric failure code are visible', () => {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(j.id).to.eql(pm.environment.get('opId'));",
+                  "  pm.expect(!!(j.metadata || j.response || j.description || j.createdBy || j.principalId || j.principalType || j.principalDisplayName)).to.eql(false);",
+                  "  pm.expect(j.error.message || '').to.eql('');",
+                  "  pm.expect(j.error.details || []).to.eql([]);",
                   "});"
                 ]
               }
@@ -6159,6 +6937,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('authzFirstProjectId');",
+                  "pm.environment.unset('authzFirstProjectIdConfirmedOperation');",
+                  "pm.environment.unset('authzFirstProjectIdListedCandidate');",
+                  "pm.environment.unset('authzFirstProjectIdReadAttempts');",
                   "pm.environment.unset('authzFirstProjectOpId');",
                   "pm.environment.unset('authzFirstProjectId');",
                   "(function () {",
@@ -6200,7 +6982,11 @@
                   "  const j = pm.response.json();",
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('authzFirstProjectOpId', String(v));",
-                  "} catch (e) {}"
+                  "} catch (e) {}",
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -6320,12 +7106,268 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "if (!(j.done === true && j.response && !j.error)) return;",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.response.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('authzFirstProjectId', String(v));",
-                  "} catch (e) {}"
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('authzFirstProjectOpId'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('authzFirstProjectOpId');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('authzFirstProjectIdConfirmedOperation', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST :: create-nonempty-host-project-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22prjauthzfirst-{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "projects?accountId={{accountAId}}&filter=name%3D%22prjauthzfirst-{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22prjauthzfirst-{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('authzFirstProjectOpId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('authzFirstProjectIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('authzFirstProjectIdListedCandidate');",
+                  "const query = {\"accountId\": \"{{accountAId}}\", \"name\": \"prjauthzfirst-{{runId}}\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && true;",
+                  "const rows = (page.projects || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('authzFirstProjectIdReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('authzFirstProjectIdReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('authzFirstProjectIdReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof rows[0].id === 'string' && /^prj[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('authzFirstProjectIdListedCandidate', rows[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST :: create-nonempty-host-project-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/projects/{{authzFirstProjectIdListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "projects",
+                "{{authzFirstProjectIdListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/projects/{{authzFirstProjectIdListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('authzFirstProjectIdListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('authzFirstProjectOpId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('authzFirstProjectIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('authzFirstProjectIdListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('authzFirstProjectIdListedCandidate');",
+                  "pm.environment.unset('authzFirstProjectIdConfirmedOperation');",
+                  "if (committed) pm.environment.set('authzFirstProjectId', candidate);"
                 ]
               }
             }
@@ -6509,6 +7551,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('authzFirstRoleId');",
+                  "pm.environment.unset('authzFirstRoleIdConfirmedOperation');",
+                  "pm.environment.unset('authzFirstRoleIdListedCandidate');",
+                  "pm.environment.unset('authzFirstRoleIdReadAttempts');",
                   "if (pm.environment.get('authzFirstRoleUnappliedPending') !== '1') {",
                   "  pm.environment.unset('authzFirstRoleUnapplied');",
                   "  pm.environment.unset('_opOkCount');",
@@ -6516,7 +7562,6 @@
                   "}",
                   "pm.environment.unset('authzFirstRoleUnappliedPending');",
                   "pm.environment.unset('authzFirstRoleOpId');",
-                  "pm.environment.unset('authzFirstRoleCandidateId');",
                   "pm.environment.unset('authzFirstRoleId');",
                   "(function () {",
                   "  var _u = '';",
@@ -6589,14 +7634,13 @@
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
                   "const j = pm.response.json();",
-                  "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-                  "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                  "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
-                  "pm.test('response identifies the accepted CreateRole Operation and candidate', () => pm.expect(accepted).to.eql(true));",
-                  "if (accepted) {",
-                  "  pm.environment.set('authzFirstRoleOpId', j.id);",
-                  "  pm.environment.set('authzFirstRoleCandidateId', j.metadata.roleId);",
-                  "}"
+                  "const accepted = !j.metadata && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
+                  "pm.test('creation accepted without a provisional role', () => pm.expect(accepted).to.eql(true));",
+                  "if (accepted) pm.environment.set('authzFirstRoleOpId', j.id);",
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -6810,10 +7854,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try { const candidate = pm.response.json();",
-                  "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-                  "    candidate.metadata.roleId === pm.environment.get('authzFirstRoleCandidateId');",
-                  "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+                  "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
                   "const retired = pm.environment.get('authzFirstRoleUnapplied');",
                   "const expected = pm.environment.get('authzFirstRoleOpId');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -6846,12 +7887,268 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('authzFirstRoleCandidateId');",
-                  "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
-                  "  j.response.id === j.metadata.roleId && j.response.projectId === pm.environment.get('authzFirstProjectId');",
-                  "pm.test('committed child Role matches the accepted Operation and host project', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('authzFirstRoleId', j.response.id);"
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('authzFirstRoleOpId'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('authzFirstRoleOpId');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('authzFirstRoleIdConfirmedOperation', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST :: create-child-role-for-authz-first-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/roles?filter=name%3D%22prj_authzfirst_{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "roles?filter=name%3D%22prj_authzfirst_{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/roles?filter=name%3D%22prj_authzfirst_{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('authzFirstRoleOpId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('authzFirstRoleIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('authzFirstRoleIdListedCandidate');",
+                  "const query = {\"projectId\": \"{{authzFirstProjectId}}\", \"name\": \"prj_authzfirst_{{runId}}\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && true;",
+                  "const rows = (page.roles || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('authzFirstRoleIdReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('authzFirstRoleIdReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('authzFirstRoleIdReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof rows[0].id === 'string' && /^rol[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('authzFirstRoleIdListedCandidate', rows[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-AUTHZ-NONEMPTY-DENY-FIRST :: create-child-role-for-authz-first-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/roles/{{authzFirstRoleIdListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "roles",
+                "{{authzFirstRoleIdListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/roles/{{authzFirstRoleIdListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('authzFirstRoleIdListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('authzFirstRoleOpId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('authzFirstRoleIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('authzFirstRoleIdListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('authzFirstRoleIdListedCandidate');",
+                  "pm.environment.unset('authzFirstRoleIdConfirmedOperation');",
+                  "if (committed) pm.environment.set('authzFirstRoleId', candidate);"
                 ]
               }
             }
@@ -7246,11 +8543,12 @@
                   "pm.environment.unset('_opErrStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('error code 9 (FAILED_PRECONDITION)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(9));",
-                  "pm.test('error carries reason REFERENCE_IN_USE', () => { const ds = (j.error && j.error.details) || []; const rs = ds.map(d => d && d.reason).filter(Boolean); pm.expect(rs, JSON.stringify(j)).to.include('REFERENCE_IN_USE'); });",
-                  "pm.test('operation refusal text is the owner\\'s verbatim tone', () => {",
-                  "  let j; try { j = pm.response.json(); } catch (e) { j = {}; }",
-                  "  const opMsg = (j.error && j.error.message) || '';",
-                  "  pm.expect(opMsg, JSON.stringify(j)).to.eql('Project ' + pm.environment.get('authzFirstProjectId') + ' is not empty (iam.role: 1)');",
+                  "pm.test('only the author receipt and numeric failure code are visible', () => {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(j.id).to.eql(pm.environment.get('opId'));",
+                  "  pm.expect(!!(j.metadata || j.response || j.description || j.createdBy || j.principalId || j.principalType || j.principalDisplayName)).to.eql(false);",
+                  "  pm.expect(j.error.message || '').to.eql('');",
+                  "  pm.expect(j.error.details || []).to.eql([]);",
                   "});"
                 ]
               }
@@ -8120,6 +9418,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('keepGrantsProjectId');",
+                  "pm.environment.unset('keepGrantsProjectIdConfirmedOperation');",
+                  "pm.environment.unset('keepGrantsProjectIdListedCandidate');",
+                  "pm.environment.unset('keepGrantsProjectIdReadAttempts');",
                   "(function () {",
                   "  var _u = '';",
                   "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
@@ -8159,16 +9461,10 @@
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
                   "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.projectId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('keepGrantsProjectId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('keepGrantsProjectId') === -1) _pv.push('keepGrantsProjectId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
-                  "} catch (e) {}"
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -8388,7 +9684,269 @@
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
-                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));"
+                  "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('opId'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('opId');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('keepGrantsProjectIdConfirmedOperation', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS :: create-grants-host-project-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22prjkeepgrants-{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "projects?accountId={{accountAId}}&filter=name%3D%22prjkeepgrants-{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22prjkeepgrants-{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('opId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('keepGrantsProjectIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('keepGrantsProjectIdListedCandidate');",
+                  "const query = {\"accountId\": \"{{accountAId}}\", \"name\": \"prjkeepgrants-{{runId}}\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && true;",
+                  "const rows = (page.projects || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('keepGrantsProjectIdReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('keepGrantsProjectIdReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('keepGrantsProjectIdReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof rows[0].id === 'string' && /^prj[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('keepGrantsProjectIdListedCandidate', rows[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS :: create-grants-host-project-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/projects/{{keepGrantsProjectIdListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "projects",
+                "{{keepGrantsProjectIdListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/projects/{{keepGrantsProjectIdListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('keepGrantsProjectIdListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('opId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('keepGrantsProjectIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('keepGrantsProjectIdListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('keepGrantsProjectIdListedCandidate');",
+                  "pm.environment.unset('keepGrantsProjectIdConfirmedOperation');",
+                  "if (committed) pm.environment.set('keepGrantsProjectId', candidate);"
                 ]
               }
             }
@@ -8572,6 +10130,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('keepGrantsRoleId');",
+                  "pm.environment.unset('keepGrantsRoleIdConfirmedOperation');",
+                  "pm.environment.unset('keepGrantsRoleIdListedCandidate');",
+                  "pm.environment.unset('keepGrantsRoleIdReadAttempts');",
                   "if (pm.environment.get('keepGrantsRoleUnappliedPending') !== '1') {",
                   "  pm.environment.unset('keepGrantsRoleUnapplied');",
                   "  pm.environment.unset('_opOkCount');",
@@ -8579,7 +10141,6 @@
                   "}",
                   "pm.environment.unset('keepGrantsRoleUnappliedPending');",
                   "pm.environment.unset('keepGrantsRoleOpId');",
-                  "pm.environment.unset('keepGrantsRoleCandidateId');",
                   "pm.environment.unset('keepGrantsRoleId');",
                   "(function () {",
                   "  var _u = '';",
@@ -8652,14 +10213,13 @@
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
                   "const j = pm.response.json();",
-                  "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-                  "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                  "  typeof j.metadata.roleId === 'string' && /^rol[a-z0-9]+$/.test(j.metadata.roleId);",
-                  "pm.test('response identifies the accepted CreateRole Operation and candidate', () => pm.expect(accepted).to.eql(true));",
-                  "if (accepted) {",
-                  "  pm.environment.set('keepGrantsRoleOpId', j.id);",
-                  "  pm.environment.set('keepGrantsRoleCandidateId', j.metadata.roleId);",
-                  "}"
+                  "const accepted = !j.metadata && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
+                  "pm.test('creation accepted without a provisional role', () => pm.expect(accepted).to.eql(true));",
+                  "if (accepted) pm.environment.set('keepGrantsRoleOpId', j.id);",
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -8873,10 +10433,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try { const candidate = pm.response.json();",
-                  "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateRoleMetadata' &&",
-                  "    candidate.metadata.roleId === pm.environment.get('keepGrantsRoleCandidateId');",
-                  "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+                  "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
                   "const retired = pm.environment.get('keepGrantsRoleUnapplied');",
                   "const expected = pm.environment.get('keepGrantsRoleOpId');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -8909,12 +10466,268 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('keepGrantsRoleCandidateId');",
-                  "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role' &&",
-                  "  j.response.id === j.metadata.roleId && j.response.projectId === pm.environment.get('keepGrantsProjectId');",
-                  "pm.test('committed child Role matches the accepted Operation and host project', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('keepGrantsRoleId', j.response.id);"
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('keepGrantsRoleOpId'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('keepGrantsRoleOpId');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('keepGrantsRoleIdConfirmedOperation', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS :: create-child-role-keep-grants-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/roles?filter=name%3D%22prj_keepgrants_{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "roles?filter=name%3D%22prj_keepgrants_{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/roles?filter=name%3D%22prj_keepgrants_{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('keepGrantsRoleOpId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('keepGrantsRoleIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('keepGrantsRoleIdListedCandidate');",
+                  "const query = {\"projectId\": \"{{keepGrantsProjectId}}\", \"name\": \"prj_keepgrants_{{runId}}\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && true;",
+                  "const rows = (page.roles || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('keepGrantsRoleIdReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('keepGrantsRoleIdReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('keepGrantsRoleIdReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof rows[0].id === 'string' && /^rol[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('keepGrantsRoleIdListedCandidate', rows[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS :: create-child-role-keep-grants-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/roles/{{keepGrantsRoleIdListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "roles",
+                "{{keepGrantsRoleIdListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/roles/{{keepGrantsRoleIdListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('keepGrantsRoleIdListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('keepGrantsRoleOpId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('keepGrantsRoleIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('keepGrantsRoleIdListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('keepGrantsRoleIdListedCandidate');",
+                  "pm.environment.unset('keepGrantsRoleIdConfirmedOperation');",
+                  "if (committed) pm.environment.set('keepGrantsRoleId', candidate);"
                 ]
               }
             }
@@ -8979,7 +10792,10 @@
                   "  pm.execution.skipRequest();",
                   "}",
                   "pm.environment.unset('keepGrantsAcbId');",
-                  "pm.environment.unset('keepGrantsCandidateAcbId');",
+                  "pm.environment.unset('keepGrantsAcbIdConfirmedOperation');",
+                  "pm.environment.unset('keepGrantsAcbIdListedCandidate');",
+                  "pm.environment.unset('keepGrantsAcbIdReadAttempts');",
+                  "pm.environment.unset('keepGrantsAcbId');",
                   "pm.environment.unset('opId');",
                   "if (!pm.environment.get('keepGrantsRoleId')) {",
                   "  pm.test('confirmed fixture: keepGrantsRoleId', () => {",
@@ -9062,16 +10878,10 @@
                   "  const v = (j.id);",
                   "  if (v !== undefined && v !== null) pm.environment.set('opId', String(v));",
                   "} catch (e) {}",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.metadata && j.metadata.accessBindingId);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('keepGrantsCandidateAcbId', String(v));",
-                  "} catch (e) {}",
-                  "try {",
-                  "  const _pv = JSON.parse(pm.environment.get('_provisionalIds') || '[]');",
-                  "  if (_pv.indexOf('keepGrantsCandidateAcbId') === -1) _pv.push('keepGrantsCandidateAcbId');",
-                  "  pm.environment.set('_provisionalIds', JSON.stringify(_pv));",
-                  "} catch (e) {}"
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -9292,15 +11102,268 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const b = j.response;",
-                  "const matches = j.id === pm.environment.get('opId') && b.id && b.id === j.metadata?.accessBindingId &&",
-                  "  b.id === pm.environment.get('keepGrantsCandidateAcbId') && b.scopeType === 'iam.project' &&",
-                  "  b.scopeId === pm.environment.get('keepGrantsProjectId') && b.subjectType === 'service_account' &&",
-                  "  b.subjectId === pm.environment.get('svaAId') && b.status === 'ACTIVE' &&",
-                  "  b.roleId === 'rol674f6a6d7e4eeb3b6' && !!b.target?.allInScope;",
-                  "pm.test('committed project grant matches the accepted binding', () => pm.expect(matches).to.eql(true));",
-                  "if (matches) pm.environment.set('keepGrantsAcbId', b.id);"
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('opId'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('opId');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('keepGrantsAcbIdConfirmedOperation', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS :: grant-on-host-project-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaAId}}&pageSize=1000",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings:listBySubject?subjectType=service_account&subjectId={{svaAId}}&pageSize=1000"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{svaAId}}&pageSize=1000');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('opId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('keepGrantsAcbIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('keepGrantsAcbIdListedCandidate');",
+                  "const query = {\"subjectId\": \"{{svaAId}}\", \"subjectType\": \"service_account\", \"roleId\": \"rol674f6a6d7e4eeb3b6\", \"scopeId\": \"{{keepGrantsProjectId}}\", \"scopeType\": \"iam.project\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1;",
+                  "const rows = (page.accessBindings || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('keepGrantsAcbIdReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('keepGrantsAcbIdReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('keepGrantsAcbIdReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof rows[0].id === 'string' && /^acb[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('keepGrantsAcbIdListedCandidate', rows[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-DL-STATE-REFUSAL-KEEPS-GRANTS :: grant-on-host-project-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/accessBindings/{{keepGrantsAcbIdListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "accessBindings",
+                "{{keepGrantsAcbIdListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/accessBindings/{{keepGrantsAcbIdListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('keepGrantsAcbIdListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('opId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('keepGrantsAcbIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('keepGrantsAcbIdListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('keepGrantsAcbIdListedCandidate');",
+                  "pm.environment.unset('keepGrantsAcbIdConfirmedOperation');",
+                  "if (committed) pm.environment.set('keepGrantsAcbId', candidate);"
                 ]
               }
             }
@@ -9666,11 +11729,12 @@
                   "pm.environment.unset('_opErrStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('error code 9 (FAILED_PRECONDITION)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(9));",
-                  "pm.test('error carries reason REFERENCE_IN_USE', () => { const ds = (j.error && j.error.details) || []; const rs = ds.map(d => d && d.reason).filter(Boolean); pm.expect(rs, JSON.stringify(j)).to.include('REFERENCE_IN_USE'); });",
-                  "pm.test('operation refusal text is the owner\\'s verbatim tone', () => {",
-                  "  let j; try { j = pm.response.json(); } catch (e) { j = {}; }",
-                  "  const opMsg = (j.error && j.error.message) || '';",
-                  "  pm.expect(opMsg, JSON.stringify(j)).to.eql('Project ' + pm.environment.get('keepGrantsProjectId') + ' is not empty (iam.role: 1)');",
+                  "pm.test('only the author receipt and numeric failure code are visible', () => {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(j.id).to.eql(pm.environment.get('opId'));",
+                  "  pm.expect(!!(j.metadata || j.response || j.description || j.createdBy || j.principalId || j.principalType || j.principalDisplayName)).to.eql(false);",
+                  "  pm.expect(j.error.message || '').to.eql('');",
+                  "  pm.expect(j.error.details || []).to.eql([]);",
                   "});"
                 ]
               }
@@ -11130,6 +13194,10 @@
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
+                  "pm.environment.unset('lsopPrjId');",
+                  "pm.environment.unset('lsopPrjIdConfirmedOperation');",
+                  "pm.environment.unset('lsopPrjIdListedCandidate');",
+                  "pm.environment.unset('lsopPrjIdReadAttempts');",
                   "if (pm.environment.get('lsopPrjCreateUnappliedPending') !== '1') {",
                   "  pm.environment.unset('lsopPrjCreateUnapplied');",
                   "  pm.environment.unset('_opOkCount');",
@@ -11137,7 +13205,6 @@
                   "}",
                   "pm.environment.unset('lsopPrjCreateUnappliedPending');",
                   "pm.environment.unset('lsopPrjCreateOpId');",
-                  "pm.environment.unset('lsopPrjAcceptedId');",
                   "pm.environment.unset('lsopPrjId');",
                   "(function () {",
                   "  var _u = '';",
@@ -11174,16 +13241,14 @@
                   "  pm.expect(j.done, 'operation.done present').to.be.a('boolean');",
                   "});",
                   "const j = pm.response.json();",
-                  "const typed = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateProjectMetadata' &&",
-                  "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-                  "  j.id !== pm.environment.get('lsopPrjCreateUnapplied') &&",
-                  "  typeof j.metadata.projectId === 'string' && /^prj[a-z0-9]+$/.test(j.metadata.projectId) &&",
-                  "  j.metadata.accountId === pm.environment.get('accountAId');",
-                  "pm.test('response identifies a fresh CreateProject Operation in account A', () => pm.expect(typed).to.eql(true));",
-                  "if (typed) {",
-                  "  pm.environment.set('lsopPrjCreateOpId', j.id);",
-                  "  pm.environment.set('lsopPrjAcceptedId', j.metadata.projectId);",
-                  "}"
+                  "const accepted = !j.metadata && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
+                  "  j.id !== pm.environment.get('lsopPrjCreateUnapplied');",
+                  "pm.test('response identifies a fresh CreateProject operation', () => pm.expect(accepted).to.eql(true));",
+                  "if (accepted) pm.environment.set('lsopPrjCreateOpId', j.id);",
+                  "pm.test('admission has no provisional target', () => {",
+                  "  const issued = pm.response.json();",
+                  "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+                  "});"
                 ]
               }
             }
@@ -11279,11 +13344,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try { const candidate = pm.response.json();",
-                  "  const matches = candidate?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateProjectMetadata' &&",
-                  "    candidate.metadata.projectId === pm.environment.get('lsopPrjAcceptedId') &&",
-                  "    candidate.metadata.accountId === pm.environment.get('accountAId');",
-                  "  return matches ? candidate : undefined; } catch { return undefined; } })();",
+                  "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
                   "const retired = pm.environment.get('lsopPrjCreateUnapplied');",
                   "const expected = pm.environment.get('lsopPrjCreateOpId');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
@@ -11316,12 +13377,268 @@
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "pm.environment.unset('lsopPrjAcceptedId');",
-                  "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Project' &&",
-                  "  j.response.id === j.metadata.projectId && j.response.accountId === j.metadata.accountId;",
-                  "pm.test('committed Project matches the Create Operation metadata and account', () => pm.expect(committed).to.eql(true));",
-                  "if (committed) pm.environment.set('lsopPrjId', j.response.id);"
+                  "pm.test('Get confirms the same operation without any private fields', () => {",
+                  "  const receipt = pm.response.json();",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  pm.expect(receipt.id).to.eql(pm.environment.get('lsopPrjCreateOpId'));",
+                  "  pm.expect(/^iop[a-z0-9]+$/.test(receipt.id)).to.eql(true);",
+                  "  pm.expect(receipt.done).to.eql(true);",
+                  "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
+                  "  const body = receipt.response || {};",
+                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
+                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "});",
+                  "{",
+                  "  const reply = pm.response.json();",
+                  "  const requested = pm.environment.get('lsopPrjCreateOpId');",
+                  "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+                  "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+                  "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "  if (success) pm.environment.set('lsopPrjIdConfirmedOperation', requested);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-LSOP-CRUD-OK :: create-for-lsop-read-created",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22lsop-{{runId}}%22",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "projects?accountId={{accountAId}}&filter=name%3D%22lsop-{{runId}}%22"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22lsop-{{runId}}%22');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const operation = pm.environment.get('lsopPrjCreateOpId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('lsopPrjIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "pm.environment.unset('lsopPrjIdListedCandidate');",
+                  "const query = {\"accountId\": \"{{accountAId}}\", \"name\": \"lsop-{{runId}}\"};",
+                  "const matches = row => Object.keys(query).every(key => {",
+                  "  const value = pm.variables.replaceIn(query[key]);",
+                  "  return !!value && !value.includes('{') && row[key] === value;",
+                  "}) && true;",
+                  "const rows = (page.projects || []).filter(matches);",
+                  "const attempt = Number(pm.environment.get('lsopPrjIdReadAttempts') || 0);",
+                  "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+                  "  pm.environment.set('lsopPrjIdReadAttempts', String(attempt + 1));",
+                  "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('lsopPrjIdReadAttempts');",
+                  "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+                  "  typeof rows[0].id === 'string' && /^prj[a-z0-9]+$/.test(rows[0].id);",
+                  "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+                  "if (found) pm.environment.set('lsopPrjIdListedCandidate', rows[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "IAM-PRJ-LSOP-CRUD-OK :: create-for-lsop-verify-creation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/iam/v1/projects/{{lsopPrjIdListedCandidate}}/operations",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "iam",
+                "v1",
+                "projects",
+                "{{lsopPrjIdListedCandidate}}",
+                "operations"
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// per-step auth: bearer from env 'jwtAccountAdminA'",
+                  "const __t = pm.environment.get('jwtAccountAdminA') || pm.variables.get('jwtAccountAdminA') || '';",
+                  "if (__t) {",
+                  "  pm.request.headers.upsert({key: 'Authorization', value: 'Bearer ' + __t});",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: jwtAccountAdminA is set (subject under test)', () => {",
+                  "    pm.expect.fail('jwtAccountAdminA is not set — the authz-fixture seed (tests/authz-fixtures/setup.sh) did not provide this subject. Running the step anonymously would test a DIFFERENT principal and pass for the wrong reason.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "// HARNESS-CONFIG GUARD — ownRestBaseUrl is injected by the newman runner (--env-var).",
+                  "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
+                  "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
+                  "if (__cfgUrl) {",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/projects/{{lsopPrjIdListedCandidate}}/operations');",
+                  "} else {",
+                  "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у ресурса нет адреса на автономном стенде, и кейс проверял бы край платформы вместо предмета', () => {",
+                  "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "if (!pm.environment.get('lsopPrjIdListedCandidate')) {",
+                  "  pm.test('creation not confirmed', () => {",
+                  "    pm.expect.fail('no unique resource to verify');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "}",
+                  "(function () {",
+                  "  var _u = '';",
+                  "  try { _u = pm.request.url.toString(); } catch (e) { return; }",
+                  "  try {",
+                  "    if (pm.request.body && pm.request.body.raw) { _u = _u + ' ' + pm.request.body.raw; }",
+                  "  } catch (e) { /* тела может не быть — это не находка */ }",
+                  "  var _all = _u.match(/\\{\\{[A-Za-z0-9_]+\\}\\}/g);",
+                  "  if (!_all) { return; }",
+                  "  var _n = null;",
+                  "  for (var _i = 0; _i < _all.length; _i++) {",
+                  "    var _c = _all[_i].slice(2, -2);",
+                  "    if (!pm.variables.has(_c)) { _n = _c; break; }",
+                  "  }",
+                  "  if (_n === null) { return; }",
+                  "  pm.test('предусловие: {{' + _n + '}} не было захвачено — запрос не отправлен', function () {",
+                  "    pm.expect.fail(_n + ' не определена ни в одной области. Мутация, которая должна была её захватить, не вернула Operation (была отвергнута), либо захват не состоялся. Отправка ушла бы литералом и повтор не сошёлся бы никогда.');",
+                  "  });",
+                  "  pm.execution.skipRequest();",
+                  "})();"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// bounded read-your-writes retry over the owner-tuple materialization window",
+                  "// (opgate removed -> eventual-consistency); retries SELF only on 403/404.",
+                  "// ПОЛОСА — синхронный отказ ЭТОГО шага. У асинхронной мутации отказ ВЛАДЕЛЬЦА",
+                  "// приезжает внутри Operation и сюда НЕ попадает: нужен прогрев чтением.",
+                  "",
+                  "// Ждать можно ПРАВА на существующее имя, а не появление самого имени: адрес,",
+                  "// собранный из незахваченной переменной, окно видимости не наполнит никогда.",
+                  "const _rpath = ((pm.request.url && pm.request.url.path) || []).map(function (s) {",
+                  "  return String(s && s.value !== undefined ? s.value : s);",
+                  "});",
+                  "const _rblank = _rpath.some(function (v) {",
+                  "  if (v === '') { return true; }",
+                  "  var _d = v; try { _d = decodeURIComponent(v); } catch (e) { _d = v; }",
+                  "  return /\\{\\{[^}]*\\}\\}/.test(_d);",
+                  "});",
+                  "if (_rblank) {",
+                  "  pm.environment.unset('_authRetryCount');",
+                  "  pm.environment.unset('_authRetryStarted');",
+                  "  pm.test('step addresses a captured variable', function () {",
+                  "    pm.expect.fail('адрес шага собран из НЕЗАХВАЧЕННОЙ переменной (/' + _rpath.join('/') +",
+                  "      '): предыдущий шаг не захватил её, повторять нечего');",
+                  "  });",
+                  "}",
+                  "if (pm.environment.get('_authRetryStarted') !== pm.info.requestName) {",
+                  "  pm.environment.set('_authRetryCount', '0');",
+                  "  pm.environment.set('_authRetryStarted', pm.info.requestName);",
+                  "}",
+                  "const _arc = parseInt(pm.environment.get('_authRetryCount') || '0', 10);",
+                  "if (!_rblank && [403,404].includes(pm.response.code) && _arc < 15) {",
+                  "  pm.environment.set('_authRetryCount', String(_arc + 1));",
+                  "  const _ard = Date.now(); while (Date.now() - _ard < 400) { /* owner-tuple materialization wait */ }",
+                  "  pm.execution.setNextRequest(pm.info.requestName);",
+                  "  return;",
+                  "}",
+                  "pm.environment.unset('_authRetryCount');",
+                  "pm.environment.unset('_authRetryStarted');",
+                  "const operation = pm.environment.get('lsopPrjCreateOpId');",
+                  "const confirmed = !!operation && operation === pm.environment.get('lsopPrjIdConfirmedOperation');",
+                  "const page = pm.response.json();",
+                  "const candidate = pm.environment.get('lsopPrjIdListedCandidate');",
+                  "const rows = (page.operations || []).filter(row => row.id === operation);",
+                  "const record = rows[0] || {};",
+                  "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+                  "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+                  "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+                  "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+                  "pm.environment.unset('lsopPrjIdListedCandidate');",
+                  "pm.environment.unset('lsopPrjIdConfirmedOperation');",
+                  "if (committed) pm.environment.set('lsopPrjId', candidate);"
                 ]
               }
             }

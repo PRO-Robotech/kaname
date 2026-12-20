@@ -1451,6 +1451,141 @@ def assert_op_error(code: int, code_name: str, msg_substr: Optional[str] = None,
                 auth=auth, op_var=op_var, pre_script=_op_id_guard(op_var, True), test_script=body)
 
 
+def assert_private_op_error(code: int, code_name: str, *, op_var: str = "opId",
+                            auth: str = AUTH_INHERIT_OP) -> Step:
+    """A shared login gets the outcome only. Test the exact reason on the internal result."""
+    step = assert_op_error(code, code_name, auth=auth, op_var=op_var)
+    step.test_script += [
+        "pm.test('only the author receipt and numeric failure code are visible', () => {",
+        "  pm.expect(pm.response.code).to.eql(200);",
+        f"  pm.expect(j.id).to.eql(pm.environment.get({js_str(op_var)}));",
+        "  pm.expect(!!(j.metadata || j.response || j.description || j.createdBy || j.principalId || j.principalType || j.principalDisplayName)).to.eql(false);",
+        "  pm.expect(j.error.message || '').to.eql('');",
+        "  pm.expect(j.error.details || []).to.eql([]);",
+        "});",
+    ]
+    return step
+
+
+def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str = "opId") -> List[Step]:
+    """Resolve a generated ID without exposing the target in Operation.Get.
+
+    Look up a single candidate under the creator's own list rights. Prove the
+    binding to this exact operation through the candidate's generation-scoped
+    history. A matching name alone never publishes an ID to a later mutation.
+    """
+    collection = request.path.removeprefix("/iam/v1/")
+    prefix = {"groups": "grp", "projects": "prj", "roles": "rol", "serviceAccounts": "sva",
+              "accessBindings": "acb"}[collection]
+    if (request.method != "POST" or not request.auth or not polls or
+            any(step.method != "GET" or step.path != "/operations/{{" + op_var + "}}" or
+                step.auth not in (request.auth, AUTH_INHERIT_OP) for step in polls)):
+        raise ValueError(f"{request.name}: confirmation requires the creator's own operation")
+    fields = request.body
+    if collection == "accessBindings":
+        if fields.get("target") != {"allInScope": {}} or "subjectId" not in fields:
+            raise ValueError("the binding selector requires one subject and an all-in-scope target")
+        lookup = (request.path + ":listBySubject?subjectType=" + fields["subjectType"]
+                  + "&subjectId=" + fields["subjectId"] + "&pageSize=1000")
+        keys = ["subjectId", "subjectType", "roleId", "scopeId", "scopeType"]
+        condition = "row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1"
+    else:
+        scope = "projectId" if "projectId" in fields else "accountId"
+        if scope == "projectId" and collection != "roles":
+            raise ValueError("only a custom role can have a project parent here")
+        if not re.fullmatch(r"[a-zA-Z0-9_{}.-]+", fields["name"]):
+            raise ValueError(f"{request.name}: use a URL-safe fixture name")
+        # A project role has no account_id. The catalog query is filtered by
+        # exact name and the returned projectId must match independently.
+        query = "" if scope == "projectId" else "accountId=" + fields[scope] + "&"
+        lookup = request.path + "?" + query + "filter=name%3D%22" + fields["name"] + "%22"
+        keys = [scope, "name"]
+        condition = "true"
+    selector = {k: fields[k] for k in keys}
+    var, op = js_str(result_var), js_str(op_var)
+    ready = js_str(result_var + "ConfirmedOperation")
+    candidate = js_str(result_var + "ListedCandidate")
+    wait = js_str(result_var + "ReadAttempts")
+    request = replace(request, pre_script=[
+        *(f"pm.environment.unset({key});" for key in (var, ready, candidate, wait)),
+        *request.pre_script,
+    ], test_script=[
+        *request.test_script,
+        "pm.test('admission has no provisional target', () => {",
+        "  const issued = pm.response.json();",
+        "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.response || issued.error)).to.eql(false);",
+        "});",
+    ])
+    poll = polls[-1]
+    poll = replace(poll, test_script=[
+        *poll.test_script,
+        *assert_empty_operation_receipt(op_var),
+        "{",
+        "  const reply = pm.response.json();",
+        f"  const requested = pm.environment.get({op});",
+        "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
+        "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
+        "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
+        "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+        f"  if (success) pm.environment.set({ready}, requested);",
+        "}",
+    ])
+    evidence = [
+        f"const operation = pm.environment.get({op});",
+        f"const confirmed = !!operation && operation === pm.environment.get({ready});",
+        "const page = pm.response.json();",
+    ]
+    listing = Step(
+        name=request.name + "-read-created", method="GET", path=lookup, auth=request.auth,
+        test_script=[
+            *evidence,
+            f"pm.environment.unset({candidate});",
+            f"const query = {json.dumps(selector, ensure_ascii=False)};",
+            "const matches = row => Object.keys(query).every(key => {",
+            "  const value = pm.variables.replaceIn(query[key]);",
+            "  return !!value && !value.includes('{') && row[key] === value;",
+            f"}}) && {condition};",
+            f"const rows = (page.{collection} || []).filter(matches);",
+            f"const attempt = Number(pm.environment.get({wait}) || 0);",
+            "if (confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 0 && attempt < 30) {",
+            f"  pm.environment.set({wait}, String(attempt + 1));",
+            "  const until = Date.now() + 500; while (Date.now() < until) void 0;",
+            "  pm.execution.setNextRequest(pm.info.requestName);",
+            "  return;",
+            "}",
+            f"pm.environment.unset({wait});",
+            "const found = confirmed && pm.response.code === 200 && !page.nextPageToken && rows.length === 1 &&",
+            f"  typeof rows[0].id === 'string' && /^{prefix}[a-z0-9]+$/.test(rows[0].id);",
+            "pm.test('one visible candidate matches this exact creation request', () => pm.expect(found).to.eql(true));",
+            f"if (found) pm.environment.set({candidate}, rows[0].id);",
+        ],
+    )
+    history = Step(
+        name=request.name + "-verify-creation", method="GET", auth=request.auth,
+        path=request.path + "/{{" + result_var + "ListedCandidate}}/operations",
+        pre_script=[
+            f"if (!pm.environment.get({candidate})) {{",
+            *report_then_skip("creation not confirmed", "no unique resource to verify", indent="  "),
+            "}",
+        ],
+        test_script=[
+            *evidence,
+            f"const candidate = pm.environment.get({candidate});",
+            "const rows = (page.operations || []).filter(row => row.id === operation);",
+            "const record = rows[0] || {};",
+            "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
+            "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
+            "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
+            "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+            "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
+            f"pm.environment.unset({candidate});",
+            f"pm.environment.unset({ready});",
+            f"if (committed) pm.environment.set({var}, candidate);",
+        ],
+    )
+    return [request, *polls[:-1], poll, listing, history]
+
+
 def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, account_var: str,
                            fields: dict, op_var: str, result_var: str, poll_cap: int,
                            poll_delay_ms: int = 500) -> List[Step]:
@@ -2390,6 +2525,8 @@ _INJECTED = {
     "assert_op_error": assert_op_error,
     "assert_op_success": assert_op_success,
     "create_subject_fixture": create_subject_fixture,
+    "confirmed_creation": confirmed_creation,
+    "assert_private_op_error": assert_private_op_error,
     "js_regex_src": js_regex_src,
     "js_name": js_name,
     # СЕРИАЛИЗАТОР СТРОКИ — впрыскивается, потому что без него декларация не

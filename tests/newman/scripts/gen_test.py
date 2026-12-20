@@ -1089,6 +1089,72 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
                 assert receipt in matching[0][1]
 
 
+def test_creation_publishes_only_after_matching_history():
+    import json
+    import subprocess
+
+    request = gen.Step(name="seed", method="POST", path="/iam/v1/projects", auth="jwtAccountAdminA",
+                       body={"accountId": "{{accountAId}}", "name": "new-{{runId}}"})
+    steps = gen.confirmed_creation(request, gen.assert_op_success(auth=request.auth), result_var="projectId")
+    assert len(steps) == 4 and all(s.auth == request.auth for s in steps)
+    assert steps[2].path == "/iam/v1/projects?accountId={{accountAId}}&filter=name%3D%22new-{{runId}}%22"
+    assert steps[3].path == "/iam/v1/projects/{{projectIdListedCandidate}}/operations"
+    scripts = ["\n".join(steps[0].pre_script)] + ["\n".join(s.test_script) for s in steps[1:]]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [start, poll, lookup, history] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['accountAId','acc1'],['runId','123']]);
+function execute(script, data, status=200) {
+  let failed = false;
+  const pm = {
+    info: {requestName:'create'},
+    variables:{replaceIn:v=>v.replace(/\{\{(\w+)\}\}/g,(_,key)=>env.get(key))},
+    response:{code:status,json:()=>data},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.equal(v,w)}}),
+    execution:{setNextRequest:()=>assert.fail('unexpected retry')},
+  };
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const row={id:'prj7',accountId:'acc1',name:'new-123'};
+const created={...ok,description:'Create',createdAt:'2026-01-01T00:00:00Z'};
+const reset=()=>{
+  env.set('projectId','stale');env.set('projectIdListedCandidate','stale');
+  env.set('projectIdConfirmedOperation','iop7');
+  assert(execute(start,{}));env.set('opId','iop7');
+  for(const key of ['projectId','projectIdListedCandidate','projectIdConfirmedOperation']) assert(!env.has(key));
+};
+for(const bad of [{...ok,id:'iop8'},{...ok,metadata:{projectId:'prj7'}},
+                  {...ok,response:{...ok.response,id:'prj7'}},{id:'iop7',done:true,error:{code:9}}]){
+  reset();assert(!execute(poll,bad));assert(!env.has('projectIdConfirmedOperation'));
+  assert(!execute(lookup,{projects:[row]}));assert(!env.has('projectIdListedCandidate'));
+}
+reset();assert(execute(poll,ok));
+for(const [page,status] of [[{projects:[row,row]},200],[{projects:[row],nextPageToken:'more'},200],
+                            [{projects:[row]},403],[{projects:[{...row,id:'usr7'}]},200]]){
+  assert(!execute(lookup,page,status));assert(!env.has('projectIdListedCandidate'));
+}
+for(const wrong of [{...row,name:'not-it'},{...row,accountId:'acc2'}]){
+  env.set('projectIdReadAttempts','30');
+  assert(!execute(lookup,{projects:[wrong]}));assert(!env.has('projectIdListedCandidate'));
+}
+for(const operations of [[],[created,created],[{...created,id:'iop8'}],[{...created,done:false}],
+                         [{...created,description:'Update'}],[{...created,principalId:'usr1'}],
+                         [{...created,metadata:{}}],[{...created,error:{code:9}}],[created]]){
+  reset();assert(execute(poll,ok));assert(execute(lookup,{projects:[row]}));
+  assert.equal(env.get('projectIdListedCandidate'),'prj7');assert(!env.has('projectId'));
+  const good=operations.length===1 && operations[0]===created;
+  assert.equal(execute(history,{operations}),good);
+  assert.equal(env.get('projectId'),good?'prj7':undefined);
+  assert(!env.has('projectIdListedCandidate'));assert(!env.has('projectIdConfirmedOperation'));
+}
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
 def test_refused_project_delete_requires_a_committed_child_and_grant():
     module = gen.load_cases_module(gen.CASES_DIR / "iam-project.py", gen._INJECTED,
                                    before=gen._reset_step_name_counters)
@@ -1097,17 +1163,27 @@ def test_refused_project_delete_requires_a_committed_child_and_grant():
     assert "pm.environment.set('keepGrantsRoleId'" not in create
     receipt = _script(items["assert-op-success #2"], "test")
     for check in ("j.id === expected && j.id !== retired", "!retired", "j.response === undefined",
-                  "j.error.code === 10", "j.response.id === j.metadata.roleId",
-                  "j.response.projectId === pm.environment.get('keepGrantsProjectId')",
-                  "if (committed) pm.environment.set('keepGrantsRoleId'"):
+                  "j.error.code === 10", "type.googleapis.com/google.protobuf.Empty"):
         assert check in receipt
+    for name, result, selection in [
+        ("create-child-role-keep-grants", "keepGrantsRoleId", ('"projectId": "{{keepGrantsProjectId}}"',
+                                                             '"name": "prj_keepgrants_{{runId}}"')),
+        ("grant-on-host-project", "keepGrantsAcbId", ('"scopeId": "{{keepGrantsProjectId}}"',
+                                                     '"subjectId": "{{svaAId}}"', '"scopeType": "iam.project"',
+                                                     '"roleId":', "row.status === 'ACTIVE'", "row.target?.allInScope")),
+    ]:
+        lookup = _script(items[name + "-read-created"], "test")
+        history = _script(items[name + "-verify-creation"], "test")
+        assert all(field in lookup for field in selection)
+        assert "rows.length === 1" in lookup and "!page.nextPageToken" in lookup
+        assert "row.id === operation" in history and "record.description === 'Create'" in history
+        assert f"if (committed) pm.environment.set('{result}', candidate)" in history
     grant = _script(items["grant-on-host-project"], "prerequest")
     delete = _script(items["delete-refused-by-nonempty"], "prerequest")
     for guard in (grant, delete):
         assert guard.index("pm.environment.unset('opId')") < guard.index("if (!pm.environment.get('keepGrantsRoleId'))")
         assert "pm.expect.fail('keepGrantsRoleId was not confirmed')" in guard
     assert "pm.expect.fail('keepGrantsAcbId was not confirmed')" in delete
-    assert "if (matches) pm.environment.set('keepGrantsAcbId'" in _script(items["assert-op-success #3"], "test")
 
 
 def test_visibility_fixtures_retry_only_rolled_back_creates_and_finish_before_parity_bindings():
