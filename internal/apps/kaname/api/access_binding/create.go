@@ -373,7 +373,8 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	parent := domain.ResourceRef{Type: domain.ScopeTypeToDotted(string(b.ResourceType)), ID: b.ResourceID}
+	if err := u.opsRepo.Create(shared.WithOperationParent(ctx, parent), op); err != nil {
 		return nil, err
 	}
 	b.ID = domain.AccessBindingID(abID)

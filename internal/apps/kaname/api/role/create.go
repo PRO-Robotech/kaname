@@ -197,7 +197,7 @@ func (u *CreateRoleUseCase) Execute(ctx context.Context, r domain.Role) (*operat
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	if err := u.opsRepo.Create(shared.WithOperationParent(ctx, shared.OperationRoleParent(r)), op); err != nil {
 		return nil, err
 	}
 	actor := authzguard.PrincipalUserID(ctx)
