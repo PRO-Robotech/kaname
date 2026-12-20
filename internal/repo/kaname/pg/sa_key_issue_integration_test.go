@@ -155,6 +155,7 @@ func TestEnrolledSAKeyIssueRequiresHeldGrantForForeignRegistry(t *testing.T) {
 					}
 					require.Nil(t, done.Error)
 					require.Equal(t, [3]int{1, len(spec.trust), 1}, [3]int{count, trust, audits})
+					requirePublicIssueReads(t, declarerCtx(ctx, editor), ops, done)
 					response := new(iamv1.IssueSAKeyResponse)
 					require.NoError(t, done.Response.UnmarshalTo(response))
 					require.True(t, response.GetSecret() == "" && response.GetPrivateKeyPem() == "" && response.GetClientSecret() == "")

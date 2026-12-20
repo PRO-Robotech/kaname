@@ -28,7 +28,6 @@ import (
 
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/operations"
-	"github.com/PRO-Robotech/corelib/operations/operationspb"
 )
 
 // ownedOpsRepo — фейк, реализующий И общий operations.Repo, И ownership-scoped
@@ -135,7 +134,7 @@ func (r *ownedOpsRepo) ListOwned(_ context.Context, _ operations.ListFilter, _ o
 func TestOperationCancel_ReadFailureDoesNotWaiveOwnership(t *testing.T) {
 	repo := newOwnedOpsRepo(sampleOp())
 	repo.unscopedGetErr = errors.New("read failed: connection reset by peer")
-	h := operationspb.NewHandler(repo)
+	h := PublicOperationHandler(repo)
 
 	ctx := operations.WithPrincipal(context.Background(),
 		operations.Principal{Type: "user", ID: "usr_bob"})
@@ -154,7 +153,7 @@ func TestOperationCancel_ReadFailureDoesNotWaiveOwnership(t *testing.T) {
 // владелец по-прежнему отменяет свою операцию.
 func TestOperationCancel_OwnerStillCancels(t *testing.T) {
 	repo := newOwnedOpsRepo(sampleOp())
-	h := operationspb.NewHandler(repo)
+	h := PublicOperationHandler(repo)
 
 	ctx := operations.WithPrincipal(context.Background(),
 		operations.Principal{Type: "user", ID: "usr_alice"})
@@ -175,7 +174,7 @@ func TestOperationCancel_OwnerStillCancels(t *testing.T) {
 // ничем; проба снова смотрит на факт мутации, а не на код.
 func TestOperationCancel_AnonymousDoesNotCancel(t *testing.T) {
 	repo := newOwnedOpsRepo(sampleOp())
-	h := operationspb.NewHandler(repo)
+	h := PublicOperationHandler(repo)
 
 	ctx := operations.WithPrincipal(context.Background(),
 		operations.Principal{Type: "system", ID: "anonymous"})
@@ -195,7 +194,7 @@ func TestOperationCancel_AnonymousDoesNotCancel(t *testing.T) {
 func TestOperationGet_ResolvedThroughOwnershipScopedPort(t *testing.T) {
 	repo := newOwnedOpsRepo(sampleOp())
 	repo.unscopedGetErr = errors.New("read failed: connection reset by peer")
-	h := operationspb.NewHandler(repo)
+	h := PublicOperationHandler(repo)
 
 	ctx := operations.WithPrincipal(context.Background(),
 		operations.Principal{Type: "user", ID: "usr_alice"})
@@ -213,7 +212,7 @@ func TestOperationGet_ResolvedThroughOwnershipScopedPort(t *testing.T) {
 // ownership-scoped порта (ошибка провязки) не должен превращаться в
 // несуженный доступ: оба метода отказывают.
 func TestOperationHandler_FailsClosedWithoutOwnershipScopedRepo(t *testing.T) {
-	h := operationspb.NewHandler(&fakeOpsRepoW16{store: map[string]*operations.Operation{
+	h := PublicOperationHandler(&fakeOpsRepoW16{store: map[string]*operations.Operation{
 		"iop_alice_op_1234567890ab": sampleOp(),
 	}})
 	ctx := operations.WithPrincipal(context.Background(),

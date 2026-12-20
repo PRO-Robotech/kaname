@@ -105,7 +105,7 @@
       "note": "URG-E1 сверяет GET и List с includeRevoked у той же выдачи после завершённого Revoke. URG-E2 проверяет отсутствие ключа revocationReason у действующей выдачи. Проверка сериализации в Go работает на подготовленном объекте. Публичный сценарий дополнительно проверяет переход состояния и обе формы чтения через слушатель. Go — internal/restfront/revocation_reason_presence_test.go:46, internal/apps/kaname/api/access_binding/revoke_test.go:93."
     },
     "iam-authz-grant-check-propagation.postman_collection.json": {
-      "sha256": "0b3b515f19ef0c10f544771638068b861f3e7d8bc7a62383e596bbb5e2920769",
+      "sha256": "396667c3299b6d8b26b7759c5bd3220b453275afa26b94eaab45038de1a20f7d",
       "note": "Проверяются границы Operation.Get/Cancel, опубликованная форма ключа, отказ поля createdByUserId, точная причина отказа ListBySubject и ListByScope и удаление найденной через список выдачи администратором и посторонним. Два пути Check сравнивают состояние до и после принятой операции. Go проверяет решения об удалении и сужении отдельно от передачи результата между публичными методами. Go — internal/apps/kaname/api/access_binding/delete_anti_leak_test.go:27, internal/apps/kaname/api/access_binding/delete_anti_leak_test.go:70, internal/apps/kaname/api/access_binding/list_by_subject_anti_leak_test.go:125."
     },
     "iam-flat-authz-vbc.postman_collection.json": {

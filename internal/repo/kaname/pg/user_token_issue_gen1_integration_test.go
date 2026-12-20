@@ -110,7 +110,7 @@ VALUES($1,$2,'user',$3,$3)`, domain.NewKac127ID(domain.PrefixClusterAdminGrant),
 					UserId: self, TtlSeconds: 300, CredentialKind: kind,
 				})
 				require.NoError(t, err)
-				response := requireUserTokenDirectIssue(t, issued, awaitOperation(t, asSelf, ops, issued.GetId()), kind)
+				response := requireUserTokenDirectIssue(t, asSelf, ops, issued, kind)
 				presentation.requirePortableHolder(t, r, response, self)
 				expected++
 

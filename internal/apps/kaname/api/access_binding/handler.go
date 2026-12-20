@@ -123,7 +123,7 @@ func (h *Handler) ListOperations(ctx context.Context, req *iamv1.ListAccessBindi
 	}
 	out := make([]*operationpb.Operation, 0, len(ops))
 	for i := range ops {
-		out = append(out, shared.OperationToProto(&ops[i]))
+		out = append(out, shared.HistoryOperationToProto(&ops[i]))
 	}
 	return &iamv1.ListAccessBindingOperationsResponse{Operations: out, NextPageToken: next}, nil
 }
