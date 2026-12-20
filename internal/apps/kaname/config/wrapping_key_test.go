@@ -6,32 +6,66 @@
 // Ручка та же, что была; сменился её смысл, и вместе со смыслом у неё снова
 // появился потребитель — ключница. Проба утверждает обе половины: страж
 // отвергает старт без годной ручки И пропускает с годной.
-// ─────────────────────────────────────────────────────────────────────────────
-// ЗДЕСЬ БЫЛ СОСЕД, СУДИВШИЙ РАЗДЕЛ ДОКУМЕНТАЦИИ О ЧЕКАНКЕ ЭТОГО КЛЮЧА
-//
-// `wrapping_key_readme_test.go` исполнял команду чеканки, напечатанную в
-// разделе «Sealed-secret integration» README подчарта, и требовал, чтобы её
-// вывод принимался ЭТИМ резолвом: документ, обещающий команду, которая даёт
-// негодное значение, дороже отсутствующего документа.
-//
-// Раздел жил в зонтичном чарте стенда ПЛАТФОРМЫ. В этот репозиторий он не
-// входит, и своего раздела о чеканке ключа обёртки у службы нет: `INSTALL.md`
-// называет ручку и формат значения, но команды не приводит. После выноса службы
-// проба не исполнялась ни разу — она спрашивала координату дерева платформы и
-// пропускала себя целиком (kaname#108).
-//
-// Проба снята вместе с предметом. Предмет не исчез: он ждёт своего раздела в
-// доме службы — и вернётся вместе с ним.
+// Команда из инструкции проверяется вместе с рабочим резолвером ниже.
 
 package config
 
 import (
 	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/PRO-Robotech/kaname/internal/keywrap"
+	"github.com/PRO-Robotech/kaname/internal/testsupport/platformtree"
 )
+
+func TestInstallationContractWrappingKey(t *testing.T) {
+	// Инструкцию читаем как данные. Ни одна строка из Markdown не попадает в shell.
+	read := func(t *testing.T, path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(data), "\r\n", "\n")
+	}
+	const command = "openssl rand -hex 32"
+	install := read(t, platformtree.RequirePath(t, "services/iam/INSTALL.md"))
+	if !strings.Contains(install, `export KANAME_JWKS_ENC_KEY="$(`+command+`)"`) {
+		t.Fatal("в INSTALL.md отсутствует команда создания ключа обёртки")
+	}
+	raw, err := exec.CommandContext(t.Context(), "openssl", "rand", "-hex", "32").Output()
+	if err != nil {
+		t.Fatalf("создание временного ключа обёртки: %v", err)
+	}
+	cfg := AuthNConfig{JWKSEncryptionKeyHex: strings.TrimSpace(string(raw))}
+	keys, err := cfg.ResolveJWKSEncryptionKeys()
+	if err != nil || len(keys) != 1 || len(keys[0]) != keywrap.KeySize {
+		t.Fatal("резолвер не принял ключ, созданный по инструкции")
+	}
+
+	if dir, supplied := os.LookupEnv("KANAME_CONSUMER_DIR"); supplied {
+		t.Run("consumer", func(t *testing.T) {
+			if !filepath.IsAbs(dir) {
+				t.Fatal("нужен абсолютный путь к экспорту")
+			}
+			doc := read(t, filepath.Join(dir, "README.md"))
+			header := regexp.MustCompile(`(?m)^#{1,6}[ \t]+Sealed-secret integration[ \t]*$`)
+			section := header.Split(doc, -1)
+			if len(section) != 2 {
+				t.Fatal("ожидается один раздел Sealed-secret integration")
+			}
+			body := regexp.MustCompile(`(?m)^#{1,6}[ \t]+`).Split(section[1], 2)[0]
+			if !regexp.MustCompile(`(?m)^[ \t]*(?:openssl rand -hex 32|(?:export )?KANAME_JWKS_ENC_KEY="\$\(openssl rand -hex 32\)")[ \t]*$`).MatchString(body) {
+				t.Fatal("команда выпуска ключа в инструкции подчарта расходится с INSTALL.md")
+			}
+		})
+	}
+}
 
 func TestF1_09_WrappingKeyGuardRefusesAndAdmits(t *testing.T) {
 	const goodHex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"

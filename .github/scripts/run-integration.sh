@@ -1448,7 +1448,13 @@ if total == 24:
     whole[internal + "subscriptionjournal"] = 19
     # 50604540028, индекс 20 занял 1367 с, из них 87 с в scopesourcecensus.
     whole[internal + "scopesourcecensus"] = 19
-    whole[api + "cluster"] = 15
+    # В 50629195544 задание 12 заняло 1351 с. Оба пакета вместе стоили
+    # 86 с в 50618908679, а получатель (№ 6) занял 909 и 906 с.
+    whole[api + "audit"] = 5
+    whole[api + "bootstrap_token"] = 5
+    # На № 16 в 50618908679 ушло 1307 с. Переносим cluster целиком
+    # на № 22 (806 с), где уже есть запуск неразделённых пакетов.
+    whole[api + "cluster"] = 21
     whole[internal + "authzguard"] = 18
     for k, (i, weight, pkg) in enumerate(owners):
         if pkg in whole:

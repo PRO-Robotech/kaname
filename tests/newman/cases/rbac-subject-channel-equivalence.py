@@ -582,22 +582,12 @@ def teardown(name, acb_var):
 
 
 def create_group(name, group_name, group_var, op_var):
-    """GroupService.Create (имя по единственной форме дерева) + op-poll capturing id."""
-    return [
-        Step(
-            name=name,
-            method="POST",
-            path="/iam/v1/groups",
-            body={"accountId": "{{accountAId}}", "name": group_name, "description": "newman channel-equivalence group"},
-            auth="jwtAccountAdminA",
-            test_script=[
-                *assert_status(200),
-                *save_from_response("j.id", op_var),
-                *save_from_response("j.metadata && j.metadata.groupId", group_var),
-            ],
-        ),
-        poll_op(op_var, out_id_var=group_var),
-    ]
+    return create_subject_fixture(
+        name=name, poll_name=f"poll-{op_var}", kind="Group", auth="jwtAccountAdminA",
+        account_var="accountAId", op_var=op_var, result_var=group_var,
+        fields={"name": group_name, "description": "newman channel-equivalence group"},
+        poll_cap=POLL_CAP, poll_delay_ms=100,
+    )
 
 
 def member_op(name, verb, group_var, member_id_tmpl, op_var):

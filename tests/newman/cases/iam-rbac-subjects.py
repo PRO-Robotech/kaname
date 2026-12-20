@@ -329,96 +329,19 @@ def teardown_group(group_var, member_vars=(), auth="jwtAccountAdminA"):
 
 
 def mint_user(env_var, ext, auth="jwtAccountAdminA"):
-    """Mint a fresh REAL user via the PUBLIC invite flow (UserService.Invite,
-    POST /iam/v1/users:invite), wait for the user row to COMMIT, and stash its id —
-    so it can be an AccessBinding subject.
+    """Create the membership and wait for the user to commit before binding it.
 
-    Returns TWO steps: the invite + a poll of the returned Operation to done.
-
-    WHY REAL (migration 0049 — access_bindings subject_ref_exists trigger): a
-    binding's (subject_type, subject_id) must reference an EXISTING
-    user/service_account/group in the iam DB (a within-service invariant closing the
-    phantom-grant / delete-race holes, hard-rule #10). A synthetic `usr-*-{{runId}}`
-    string that was never created is rejected 23503 → FAILED_PRECONDITION at Create,
-    so subjects can no longer be made up on the fly.
-
-    WHY INVITE: the PUBLIC user-mint path a tenant admin can drive over REST is
-    Invite (the internal provisioning verb is retired, kaname#929): it INSERTs a
-    PENDING user row (invite.go InsertPending) and returns metadata.userId synchronously.
-    The row EXISTS in kaname.users, so the 0049 trigger (existence, status-agnostic)
-    passes and the id is a valid binding subject. email is runId-scoped → a distinct real
-    user per run (unique per-run subject → no active-grant UNIQUE collision) referenced
-    by no other suite (→ no cross-suite pollution — the property the old synthetic ids
-    gave, now with a real principal). Idempotent by (account, email); jwtAccountAdminA
-    can invite into account-A (canInviteUsers editor cascade). The invited id carries the
-    `usr` prefix (domain.PrefixUser). This is the SAME public flow the GREEN
-    iam-user IAM-USR-SETUP-INVITE-INV-TO-B case uses.
-
-    WHY POLL: Invite is async (operations.Run → LRO worker commits the row in a
-    dispatcher goroutine); the response returns before the row is committed. The
-    immediately-following binding Create would race the commit and re-trip the 0049
-    trigger. So we deterministically wait for the mint Operation to report done (not
-    time.Sleep). The accepted metadata names the fresh invite's candidate and the
-    terminal User receipt confirms that ID before it becomes a binding subject.
-    An exact confirmed-unapplied refusal permits one new invite for the same email.
+    A binding must reference a real principal (migration 0049). The email is
+    unique to this run, so the accepted candidate must match both the final
+    metadata and the user on the PENDING membership. A membership id cannot
+    serve as a user subject. Only a confirmed unapplied operation may retry.
     """
-    op_var = f"{env_var}MintOp"
-    name = f"mint-{env_var}"
-    candidate = js_str(f"{env_var}MintCandidate")
-    retired = f"{op_var}Unapplied"
-    pending = js_str(retired + "Pending")
-    request = Step(
-        name=name,
-        method="POST",
-        path="/iam/v1/users:invite",
-        body={
-            "accountId": "{{accountAId}}",
-            "email": f"{ext}-{{{{runId}}}}@kacho.local",
-            "displayName": f"rbac-subjects {ext} {{{{runId}}}}",
-        },
-        auth=auth,
-        pre_script=[
-            f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
-            f"pm.environment.unset({pending});",
-            f"pm.environment.unset({js_str(op_var)});",
-            f"pm.environment.unset({candidate});",
-            f"pm.environment.unset({js_str(env_var)});",
-        ],
-        test_script=[
-            *assert_status(200),
-            "if (pm.response.code !== 200) return;",
-            "const j = pm.response.json();",
-            "const accepted = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
-            "  j.metadata.accountId === pm.environment.get('accountAId') &&",
-            "  typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' &&",
-            "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
-            "pm.test('response identifies the accepted InviteUser Operation and candidate', () => pm.expect(accepted).to.eql(true));",
-            "if (accepted) {",
-            f"  pm.environment.set({js_str(op_var)}, j.id);",
-            f"  pm.environment.set({candidate}, j.metadata.userId);",
-            "}",
-        ],
+    return create_subject_fixture(
+        name=f"mint-{env_var}", poll_name=f"mint-poll-{env_var}", kind="Membership",
+        auth=auth, account_var="accountAId", op_var=f"{env_var}MintOp", result_var=env_var,
+        fields={"email": f"{ext}-{{{{runId}}}}@kacho.local",
+                "displayName": f"rbac-subjects {ext} {{{{runId}}}}"}, poll_cap=POLL_CAP,
     )
-    completion = assert_op_success(auth=auth, op_var=op_var, poll_cap=POLL_CAP,
-                                   retry_unapplied_to=name, retry_once_var=retired)
-    completion.name = f"mint-poll-{env_var}"
-    parse, *checks = completion.test_script
-    assert parse.startswith("const j = ")
-    completion.test_script = [
-        "const j = (() => { try { const result = pm.response.json();",
-        "  const matches = result?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.InviteUserMetadata' &&",
-        "    result.metadata.accountId === pm.environment.get('accountAId') &&",
-        f"    result.metadata.userId === pm.environment.get({candidate});",
-        "  return matches ? result : undefined; } catch { return undefined; } })();",
-        *checks,
-        f"pm.environment.unset({candidate});",
-        "if (!(j.done === true && !j.error && j.response)) return;",
-        "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' &&",
-        "  j.response.id === j.metadata.userId;",
-        "pm.test('committed User matches the InviteUser Operation metadata', () => pm.expect(committed).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(env_var)}, j.response.id);",
-    ]
-    return [request, completion]
 
 
 # ---------------------------------------------------------------------------

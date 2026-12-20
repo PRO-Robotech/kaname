@@ -1098,6 +1098,11 @@ self_test() {
 	openssl verify -CAfile "$pki_tmp/pki/ca.crt" "$pki_tmp/pki/edge.crt" >/dev/null 2>&1 \
 		&& ! openssl x509 -in "$pki_tmp/pki/cli.crt" -noout -ext subjectAltName 2>/dev/null | grep -q "sa/$EDGE_SA" || {
 		fail "самопроба: лист края не проверяется УЦ стенда либо имя края стоит и в листе службы"; rc=1; }
+	san="$(openssl x509 -in "$pki_tmp/pki/cli.crt" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' ' || true)"
+	probe "лист фронта выдан УЦ стенда на учётную запись установленной службы"
+	openssl verify -CAfile "$pki_tmp/pki/ca.crt" "$pki_tmp/pki/cli.crt" >/dev/null 2>&1 \
+		&& [ "$san" = "URI:spiffe://$DOMAIN/ns/$NS/sa/$RELEASE,DNS:$RELEASE" ] || {
+		fail "самопроба: имя фронта расходится с установкой или не подтверждено УЦ"; rc=1; }
 	san="$(openssl x509 -in "$pki_tmp/pki/mail.crt" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' ' || true)"
 	eku="$(openssl x509 -in "$pki_tmp/pki/mail.crt" -noout -ext extendedKeyUsage 2>/dev/null | tail -n +2 | tr -d ' ' || true)"
 	probe "лист приёмника писем выписан УЦ стенда на имя его Service и только серверный"

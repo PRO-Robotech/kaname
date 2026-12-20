@@ -13,8 +13,8 @@
       "note": "Свой вход и роль приглашённого различают invitedBy и владельца. Полный обход курсором на публичном запросе проверяет отсутствие влияния параметра userId и неанонимный близнец для 401. Go internal/apps/kaname/api/membership/list_mine_test.go:87,107,145,178 проверяет переданный principal/аргументы, отказ до store и форму страницы с наблюдением репозитория."
     },
     "iam-membership-read.postman_collection.json": {
-      "sha256": "43094fb92d29bd28980ee3e019972eff0cf20f398302d3d8e4821da41da43436",
-      "note": "Публичный List/Get сравнивает поля строки и видит PENDING под обычной сессией уровня 1 после invite на уровне 2. Паритет чужого и отсутствующего объекта проверяется по телу ответа. Валидация URL, фильтра и токена различает тот же вход под уполномоченным и неуполномоченным Bearer. Go internal/apps/kaname/api/membership/usecase_test.go:100,128,156,185 проверяет аргументы и отказ на уровне use case."
+      "sha256": "b5e46383b2b3ebe6f8a14d72fd37114b9e336ccad9c6fd62d1bc59ab934f50a8",
+      "note": "Публичный List/Get сравнивает поля строки и видит PENDING под обычной сессией уровня 1 после создания членства через MembershipService.Create на уровне 2. Паритет чужого и отсутствующего объекта проверяется по телу ответа. Валидация URL, фильтра и токена различает тот же вход под уполномоченным и неуполномоченным Bearer. Go internal/apps/kaname/api/membership/usecase_test.go:100,128,156,185 проверяет аргументы и отказ на уровне use case."
     },
     "iam-role-rights-stay-named.postman_collection.json": {
       "sha256": "c7690a64d0eb396d5d129ef4619747ef68dbf609e92211798d188c8f3b544d54",
@@ -133,7 +133,7 @@
       "note": "Для административной роли и пары глаголов после принятия реальной выдачи проверяется публичный ответ Check о снятом типе scope_grant. Важны и отрицательное решение, и его причина. Интеграционная проверка Go наблюдает состав фактов после материализации. Go — internal/repo/kaname/pg/reconcile_unified_p4_integration_test.go:59."
     },
     "iam-rbac-subjects.postman_collection.json": {
-      "sha256": "302ae67101712b0678dd96f392c942b50f6ea0cc721ee6dce1d92a7076844f90",
+      "sha256": "8ba422a7e3ea816db8f8ee703bd81b81b1f6d66545b9a679706e6d4e94ab8250",
       "note": "Проверяются ввод массива субъектов и одиночной пары, обе проекции в JSON, границы 0 и 33, поля отказа ListByRole и ExpandAccess. В E31 раскрываются имена двух членов группы. Отдельная цепочка с одним членом проверяет доступ через Check. У иностранного вызывающего проверяется отсутствие списка в отказе. В Go отдельно проверены наборы фактов, одиночная форма и разрешённые пары типа и отношения. Go — internal/apps/kaname/api/access_binding/create_subjects_test.go:31, internal/apps/kaname/api/access_binding/create_subjects_test.go:84, internal/apps/kaname/api/access_binding/expand_access_undeclared_pair_test.go:28."
     },
     "iam-read-authz-vget.postman_collection.json": {
@@ -157,7 +157,7 @@
       "note": "Один сценарий проверяет очистку labels через маску и чтение проекта. Второй наблюдает Check до выдачи, после неё и после очистки. В Go изменение метки ресурса проверяется через регистрацию и проверку материализации. Go — internal/repo/kaname/pg/reconcile_rules_t31_iam_integration_test.go:120."
     },
     "rbac-subject-channel-equivalence.postman_collection.json": {
-      "sha256": "a61a8185f7cf9c321b7007c1bcc622f777218a935f6ea7010e7885b287b21b53",
+      "sha256": "f91f129158f3b89eb71b552b454b0e1be4b2ab137b4bbab7d1540043cca75eb6",
       "note": "GET аккаунта и проекта проверяются у человека, группы и служебной учётки. У групп меняются и членство, и выдача в разных последовательностях. Проверяется отказ участнику вне группы и взаимная изоляция человека и службы. Первичное членство в аккаунте само по себе чтения не даёт. Go проверяет ветви полномочий по каждой поверхности отдельно. Go — internal/apps/kaname/api/readauthz/get_vget_authz_integration_test.go:265, internal/apps/kaname/api/readauthz/get_vget_authz_integration_test.go:296, internal/apps/kaname/api/listvisibility/paths_645_integration_test.go:122."
     },
     "rbac-visibility-set.postman_collection.json": {

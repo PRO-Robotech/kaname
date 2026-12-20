@@ -297,14 +297,14 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/iam/v1/users:invite",
+              "raw": "{{baseUrl}}/iam/v1/memberships",
               "host": [
                 "{{baseUrl}}"
               ],
               "path": [
                 "iam",
                 "v1",
-                "users:invite"
+                "memberships"
               ]
             },
             "body": {
@@ -337,16 +337,17 @@
                   "// Missing value = misconfigured harness, NOT a legal mode: FAIL, then skip.",
                   "const __cfgUrl = pm.environment.get('ownRestBaseUrl') || pm.variables.get('ownRestBaseUrl') || '';",
                   "if (__cfgUrl) {",
-                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/users:invite');",
+                  "  pm.request.url = __cfgUrl + pm.variables.replaceIn('/iam/v1/memberships');",
                   "} else {",
                   "  pm.test('[УСЛОВИЕ НЕ СОЗДАНО] harness config: ownRestBaseUrl is set — собственный публичный REST-фронт службы; без него у волны церемонии нет поверхности, которую она судит', () => {",
                   "    pm.expect.fail('ownRestBaseUrl is not set — the newman runner (deploy/scripts/newman-e2e.sh / newman-parallel.sh --env-var) did not inject it. This step cannot run, and a check that cannot run MUST NOT be silently dropped.');",
                   "  });",
                   "  pm.execution.skipRequest();",
                   "}",
-                  "if (pm.environment.get('mbrInvUnappliedPending') !== '1') pm.environment.unset('mbrInvUnapplied');",
-                  "pm.environment.unset('mbrInvUnappliedPending');",
+                  "if (pm.environment.get('mbrInvOpUnappliedPending') !== '1') pm.environment.unset('mbrInvOpUnapplied');",
+                  "pm.environment.unset('mbrInvOpUnappliedPending');",
                   "pm.environment.unset('mbrInvOp');",
+                  "pm.environment.unset('mbrInvOpCandidate');",
                   "pm.environment.unset('mbrInvUserId');",
                   "(function () {",
                   "  var _u = '';",
@@ -382,15 +383,16 @@
                   "  pm.expect(j.id, 'operation.id').to.match(/^iop[a-z0-9]+$/);",
                   "  pm.expect(j.metadata, 'operation.metadata').to.be.an('object');",
                   "});",
-                  "try {",
-                  "  const j = pm.response.json();",
-                  "  const v = (j.id);",
-                  "  if (v !== undefined && v !== null) pm.environment.set('mbrInvOp', String(v));",
-                  "} catch (e) {}",
-                  "pm.test('приглашение вернуло идентификатор человека', () => {",
-                  "  const j = pm.response.json();",
-                  "  pm.expect(j.metadata && j.metadata.userId, 'invited user id').to.match(/^usr[a-z0-9]+$/);",
-                  "});"
+                  "const j = pm.response.json();",
+                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('ceremonyAccountId') &&",
+                  "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
+                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean';",
+                  "pm.test('accepted operation identifies the account and candidate', () => pm.expect(accepted).to.eql(true));",
+                  "if (accepted) {",
+                  "  pm.environment.set('mbrInvOp', j.id);",
+                  "  pm.environment.set('mbrInvOpCandidate', j.metadata.userId);",
+                  "}"
                 ]
               }
             }
@@ -445,8 +447,8 @@
                   "  pm.execution.skipRequest();",
                   "}",
                   "if (!pm.environment.get('mbrInvOp')) {",
-                  "  pm.environment.unset('mbrInvUnapplied');",
-                  "  pm.environment.unset('mbrInvUnappliedPending');",
+                  "  pm.environment.unset('mbrInvOpUnapplied');",
+                  "  pm.environment.unset('mbrInvOpUnappliedPending');",
                   "  pm.environment.unset('_opOkCount');",
                   "  pm.environment.unset('_opOkStarted');",
                   "}",
@@ -486,15 +488,21 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "const j = (() => { try { return pm.response.json(); } catch { return undefined; } })();",
-                  "const retired = pm.environment.get('mbrInvUnapplied');",
+                  "const j = (() => { try {",
+                  "  const j = pm.response.json();",
+                  "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateMembershipMetadata' &&",
+                  "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' && j.metadata.accountId === pm.environment.get('ceremonyAccountId') &&",
+                  "  typeof j.metadata.userId === 'string' && /^usr[a-z0-9]+$/.test(j.metadata.userId);",
+                  "  return target && j.metadata.userId === pm.environment.get('mbrInvOpCandidate') ? j : undefined;",
+                  "} catch { return undefined; } })();",
+                  "const retired = pm.environment.get('mbrInvOpUnapplied');",
                   "const expected = pm.environment.get('mbrInvOp');",
                   "const matches = pm.response.code === 200 && j && j.id === expected && j.id !== retired;",
                   "if (!matches) {",
                   "  pm.environment.unset('_opOkCount');",
                   "  pm.environment.unset('_opOkStarted');",
-                  "  pm.environment.unset('mbrInvUnapplied');",
-                  "  pm.environment.unset('mbrInvUnappliedPending');",
+                  "  pm.environment.unset('mbrInvOpUnapplied');",
+                  "  pm.environment.unset('mbrInvOpUnappliedPending');",
                   "  pm.test('response identifies the current Operation', () => pm.expect(Boolean(matches)).to.eql(true));",
                   "  return;",
                   "}",
@@ -508,24 +516,25 @@
                   "}",
                   "if (!retired && pc < 60 && j.done === true && j.response === undefined && j.error &&",
                   "    j.error.code === 10 && j.error.message === 'conflicting concurrent change, the operation was not applied; submit a new request') {",
-                  "  pm.environment.set('mbrInvUnapplied', j.id);",
-                  "  pm.environment.set('mbrInvUnappliedPending', '1');",
+                  "  pm.environment.set('mbrInvOpUnapplied', j.id);",
+                  "  pm.environment.set('mbrInvOpUnappliedPending', '1');",
                   "  pm.execution.setNextRequest('IAM-ID2-INVITED-PENDING-OK :: invite-fresh-person');",
                   "  return;",
                   "}",
-                  "pm.environment.unset('mbrInvUnapplied');",
-                  "pm.environment.unset('mbrInvUnappliedPending');",
+                  "pm.environment.unset('mbrInvOpUnapplied');",
+                  "pm.environment.unset('mbrInvOpUnappliedPending');",
                   "pm.environment.unset('_opOkCount');",
                   "pm.environment.unset('_opOkStarted');",
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
-                  "if (!(j.done === true && j.response && !j.error)) return;",
-                  "const invitedUser = j.response.id;",
-                  "const committed = typeof invitedUser === 'string' && /^usr[a-z0-9]+$/.test(invitedUser) &&",
-                  "  j.metadata && j.metadata.userId === invitedUser;",
-                  "pm.test('приглашённый человек совпадает в результате и метаданных операции', () =>",
-                  "  pm.expect(Boolean(committed)).to.eql(true));",
-                  "if (committed) pm.environment.set('mbrInvUserId', invitedUser);"
+                  "pm.environment.unset('mbrInvOpCandidate');",
+                  "if (!(j.done === true && !j.error && j.response)) return;",
+                  "const committed = j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Membership' &&",
+                  "  j.response.accountId === j.metadata.accountId &&",
+                  "  j.response.state === 'PENDING' &&",
+                  "  j.response.userId === j.metadata.userId;",
+                  "pm.test('committed subject matches the operation', () => pm.expect(committed).to.eql(true));",
+                  "if (committed) pm.environment.set('mbrInvUserId', j.response.userId);"
                 ]
               }
             }
