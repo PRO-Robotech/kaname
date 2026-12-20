@@ -8,7 +8,7 @@ import (
 	"errors"
 
 	"github.com/PRO-Robotech/corelib/operations"
-	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/jackc/pgx/v5"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
@@ -27,7 +27,7 @@ func (r *OperationRepo) PublicReads() operations.Repo { return &operationOwnerRe
 var _ operations.OwnedOperationRepo = (*operationOwnerReads)(nil)
 
 func (r *operationOwnerReads) owner(ctx context.Context, id string, owner operations.Owner) (pgx.NamedArgs, error) {
-	login, ok, err := shared.ResolveOperationLogin(ctx, r.sessions)
+	login, ok, err := authzguard.ResolveOperationLogin(ctx, r.sessions)
 	if err != nil {
 		return nil, unavailableOperationProof()
 	}

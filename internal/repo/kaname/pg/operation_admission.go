@@ -74,7 +74,7 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 	if p.ID != caller.ID || p.Type != caller.Type || op.ID == "" || op.Done {
 		return authzguard.PermissionDenied()
 	}
-	login, ok, err := shared.ResolveOperationLogin(ctx, r.sessions)
+	login, ok, err := authzguard.ResolveOperationLogin(ctx, r.sessions)
 	if err != nil {
 		return unavailableOperationProof()
 	}

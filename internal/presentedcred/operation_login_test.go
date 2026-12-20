@@ -15,7 +15,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/credsecret"
 	"github.com/PRO-Robotech/corelib/operations"
-	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
@@ -54,7 +54,7 @@ func TestOperationLogin_RequiresCurrentConfirmedScope(t *testing.T) {
 	p := operations.Principal{Type: "user", ID: testPrincipalID}
 	session := &loginProbe{account: "account-a"}
 	ctx := operationContext(t, s, s.good(t))
-	login, ok, err := shared.ResolveOperationLogin(ctx, session)
+	login, ok, err := authzguard.ResolveOperationLogin(ctx, session)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, domain.HumanSessionID("session-a"), login.Session)
@@ -69,17 +69,17 @@ func TestOperationLogin_RequiresCurrentConfirmedScope(t *testing.T) {
 		operations.WithPrincipal(ctx, operations.Principal{Type: "user", ID: "different"}),
 		callerorigin.WithSessionID(ctx, "other-session"),
 	} {
-		got, allowed, err := shared.ResolveOperationLogin(unproven, session)
+		got, allowed, err := authzguard.ResolveOperationLogin(unproven, session)
 		require.NoError(t, err)
 		require.False(t, allowed)
 		require.Zero(t, got)
 	}
 	session.account = ""
-	_, ok, err = shared.ResolveOperationLogin(ctx, session)
+	_, ok, err = authzguard.ResolveOperationLogin(ctx, session)
 	require.NoError(t, err)
 	require.False(t, ok)
 	session.err = errors.New("source unavailable")
-	_, ok, err = shared.ResolveOperationLogin(ctx, session)
+	_, ok, err = authzguard.ResolveOperationLogin(ctx, session)
 	require.ErrorIs(t, err, session.err)
 	require.False(t, ok)
 }
@@ -106,12 +106,12 @@ func TestOperationLogin_StandingEvidence(t *testing.T) {
 			m.claims[domain.ClaimSAKeyID] = tc.sa
 		}
 		ctx := operationContext(t, s, m.sign(t))
-		login, ok, err := shared.ResolveOperationLogin(ctx, session)
+		login, ok, err := authzguard.ResolveOperationLogin(ctx, session)
 		require.NoError(t, err)
 		require.Equal(t, tc.valid, ok, "%v", tc)
 		require.Equal(t, tc.valid, login.Scope.Global)
 		require.Empty(t, login.Session)
-		_, ok, err = shared.ResolveOperationLogin(callerorigin.WithSessionID(ctx, "session-a"), session)
+		_, ok, err = authzguard.ResolveOperationLogin(callerorigin.WithSessionID(ctx, "session-a"), session)
 		require.NoError(t, err)
 		require.False(t, ok)
 	}
@@ -125,7 +125,7 @@ func TestOperationLogin_ResolvedBasic(t *testing.T) {
 		s := newStand(t, func(c *presentedcred.Config, s *stand) {
 			c.BasicCredentials = &basicAuthorityProbe{credential: domain.BasicCredential{PrincipalType: kind, PrincipalID: testPrincipalID, CredentialID: "sak-direct", ExpiresAt: s.now.Add(time.Hour)}}
 		})
-		login, ok, err := shared.ResolveOperationLogin(operationContext(t, s, raw), nil)
+		login, ok, err := authzguard.ResolveOperationLogin(operationContext(t, s, raw), nil)
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.True(t, login.Scope.Global)

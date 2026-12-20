@@ -19,8 +19,8 @@ import (
 	"github.com/PRO-Robotech/corelib/principalwire"
 	"github.com/PRO-Robotech/corelib/tokenpolicy"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/humansession"
-	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/assurance"
+	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
@@ -93,7 +93,7 @@ func TestOperationSession_DirectCredentialsThroughRevocation(t *testing.T) {
 		presented := metadata.NewIncomingContext(ctx, metadata.Pairs(presentedcred.MetadataKey, "Bearer "+scene.at.Token,
 			"x-session-id", l.second.ctx.SessionID, "x-account-id", string(l.b)))
 		_, err := l.reader.UnaryOver(nil)(presented, nil, &grpc.UnaryServerInfo{FullMethod: "/kaname.cloud.iam.v1.ProjectService/ListOperations"}, func(c context.Context, _ any) (any, error) {
-			login, ok, err := shared.ResolveOperationLogin(c, sessions)
+			login, ok, err := authzguard.ResolveOperationLogin(c, sessions)
 			require.NoError(t, err)
 			require.Equal(t, expected != "", ok)
 			if ok {
@@ -146,7 +146,7 @@ func TestOperationSession_ForwardedProof(t *testing.T) {
 			md.Set(edgecredential.MetaSessionID, tc.sid)
 		}
 		handler := grpc.UnaryHandler(func(c context.Context, _ any) (any, error) {
-			login, ok, err := shared.ResolveOperationLogin(c, sessions)
+			login, ok, err := authzguard.ResolveOperationLogin(c, sessions)
 			require.NoError(t, err)
 			require.Equal(t, tc.want != "", ok)
 			require.Equal(t, tc.want, login.Scope.AccountID)

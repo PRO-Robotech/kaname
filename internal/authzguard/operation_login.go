@@ -1,13 +1,13 @@
 // Copyright (c) PRO-Robotech
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-package shared
+package authzguard
 
 import (
 	"context"
 
 	"github.com/PRO-Robotech/corelib/operations"
-	"github.com/PRO-Robotech/kaname/internal/authzguard"
+
 	"github.com/PRO-Robotech/kaname/internal/callerorigin"
 	"github.com/PRO-Robotech/kaname/internal/domain"
 	"github.com/PRO-Robotech/kaname/internal/presentedcred"
@@ -31,7 +31,7 @@ type OperationLogin struct {
 // its holder's ordinary grants. A shared machine does not identify a person.
 func ResolveOperationLogin(ctx context.Context, sessions OperationSessions) (OperationLogin, bool, error) {
 	var empty OperationLogin
-	p, valid := authzguard.VerifiedPublicPrincipal(ctx)
+	p, valid := VerifiedPublicPrincipal(ctx)
 	if !valid {
 		return empty, false, nil
 	}
