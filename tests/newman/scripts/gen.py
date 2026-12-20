@@ -41,7 +41,7 @@ from pathlib import Path
 from dataclasses import dataclass, field, replace
 from typing import List, Dict, Optional, Tuple
 
-from rid_midrun_public import midrun_read_steps
+from rid_midrun_public import RID_PUBLIC_RECEIPT, midrun_read_steps
 
 # --- общий слой генератора (задача kacho#1367) ------------------------------------
 # Помощники ниже общие для ВСЕХ наборов newman и живут в дереве в одном
@@ -2648,6 +2648,7 @@ _INJECTED = {
     "Step": Step,
     "Case": Case,
     "midrun_read_steps": midrun_read_steps,
+    "RID_PUBLIC_RECEIPT": RID_PUBLIC_RECEIPT,
     "assert_status": assert_status,
     "assert_answered": assert_answered,
     "assert_grpc_code": assert_grpc_code,

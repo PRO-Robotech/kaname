@@ -47,6 +47,7 @@ __MISSING__
 }""".strip()
 _POST = r"""
 const op=pm.response.json();
+pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));
 pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);
 pm.environment.set('rid04ActionOperationId',op.id);
 """.strip()
@@ -57,15 +58,14 @@ pm.test('same real Operation bounded polling',()=>{
  pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid04ActionDeadline')));pm.expect(Number(pm.environment.get('rid04Polls'))).to.be.below(5000);
 });
 pm.environment.set('rid04Polls',String(Number(pm.environment.get('rid04Polls'))+1));
-if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{
- pm.test('done success exact requested response identity',()=>{
-  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;
-  if(e.path==='/iam/v1/accessBindings'){
-   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);
-  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}
- });
- pm.environment.set('rid04ActionResponse',JSON.stringify(op.response));pm.environment.set('rid04ActionResourceId',op.response.id);
-}
+pm.test('exact actor receipt without resource data',()=>{
+ pm.expect(op.error||null).to.eql(null);
+ pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid04ActionOperationId'),op.done===true));
+});
+if(op.done!==true && op.id===pm.environment.get('rid04ActionOperationId') &&
+ Number(pm.environment.get('rid04Polls'))<5000 && Date.now()<Number(pm.environment.get('rid04ActionDeadline'))){
+ pm.execution.setNextRequest(pm.info.requestName);
+}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}
 """.strip()
 _PHASES = [
     ('registry-installation-rid04-S1-BEFORE-RETIREMENT', 'S1', 'BEFORE-RETIREMENT', '', 'READ'),
@@ -104,11 +104,11 @@ for case_id, mode, suffix, scenario, phase in _PHASES:
         steps.append(Step(name='actual-I',method='GET',path='/iam/v1/me',auth='jwtRIDIssuer',
             test_script=[*assert_status(200),"const e=JSON.parse(pm.environment.get('rid04Expected'));",
                 "pm.test('genuine renewed I, not C/O substitute',()=>pm.expect(pm.response.json().subject).to.eql('service_account:'+e.issuerId));"]))
-        result=[*assert_status(403),"pm.test('retired current creator causes synchronous permission refusal',()=>{const j=pm.response.json();pm.expect(j.code).to.eql(7);pm.expect(j.message).to.eql('permission denied');pm.expect(j.id).to.eql(undefined);});"] if denied else [*assert_status(200),*_POST.splitlines()]
+        result=[*assert_status(403),"pm.test('retired current creator causes synchronous permission refusal',()=>{const j=pm.response.json();pm.expect(j.code).to.eql(7);pm.expect(j.message).to.eql('permission denied');pm.expect(j.id).to.eql(undefined);});"] if denied else [*assert_status(200),*RID_PUBLIC_RECEIPT.splitlines(), *_POST.splitlines()]
         steps.append(Step(name='actual-action',method='POST',path='/iam/v1/accessBindings',auth='jwtRIDIssuer',body={},
             pre_script=["const e=JSON.parse(pm.environment.get('rid04Expected'));pm.request.body.update(JSON.stringify(e.request));pm.environment.set('rid04ActionDeadline',String(Date.now()+30000));pm.environment.set('rid04Polls','0');"],test_script=result))
         if not denied:
-            steps.append(Step(name='actual-owner-Operation-Get',method='GET',path='/operations/{{rid04ActionOperationId}}',auth='jwtRIDIssuer',test_script=[*assert_status(200),*_POLL.splitlines()]))
+            steps.append(Step(name='actual-owner-Operation-Get',method='GET',path='/operations/{{rid04ActionOperationId}}',auth='jwtRIDIssuer',test_script=[*assert_status(200),*RID_PUBLIC_RECEIPT.splitlines(), *_POLL.splitlines()]))
     elif phase=='VERIFY' and not denied:
         steps.append(Step(name='independent-primary-Operation-Get',method='GET',path='/operations/{{rid04PrimaryOperationId}}',auth='jwtRIDOperator',test_script=[*assert_status(404),
             "pm.test('O exact owner-hidden Operation refusal without leak',()=>{const j=pm.response.json();pm.expect(j).to.eql({code:5,message:'operation '+JSON.parse(pm.environment.get('rid04Expected')).operation.id+' not found',details:[]});});"]))

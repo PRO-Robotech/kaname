@@ -41,19 +41,19 @@
       "note": "4 публичные фазы до/после перестановки осей в S1 и S2. Во всех фазах просматривается полный Account/List по страницам 2, включая SYS и отличный от него system-tenant в S2, и проверяется JSON всех SYS SA и GD, включая пустой GD вне множества допуска. Независимый Go REST-обход SA/GD использует заранее известный список аккаунтов. rid02 → cmd/kaname/installation_rid_integration_test.go:48 → installation_repeat_draft_test.go:52,82 и installation_newman_repeat_test.go:40."
     },
     "registry-installation-rid03.postman_collection.json": {
-      "sha256": "9e5328846931243522ce06b0162b6b15f09961c471bb21a393a60621c254dd58",
+      "sha256": "cc9b43ead406f89107cfdca544277d795d714d7f555370d2cf5ea5857744ff80",
       "note": "44 фазы ACT/VERIFY в S1/S2. Реальное действие I/C или системного класса в своём мире проверяет отказ без Operation либо точный Operation/Get и материализацию GD/AB, включая delegationId и объект. Ролевой, целевой, субъектный, issuer-only и authenticated/anonymous близнецы сопоставлены с независимым O-чтением. rid03, пять разделов → cmd/kaname/installation_rid_integration_test.go:64 и installation_newman_delegated_grant_test.go:194,394,601."
     },
     "registry-installation-rid04.postman_collection.json": {
-      "sha256": "7848211d50701adf800f8e3ab47bc5049364fdac2aabf8f90d091020480a5d73",
+      "sha256": "069c4f5fd01f73062d67f9b9a7186a4dec5a42c4c3996b17753c334b1c8db3c3",
       "note": "14 фаз S1/S2 до снятия полномочия C, после отказа и явного восстановления. Настоящий I получает 403 без Operation, затем тот же I получает успешный ответ с исходным delegationId, а O получает точный owner-hidden 404 для Operation. Публичный снимок связывает старые G/GD с состояниями до и после. rid04 → cmd/kaname/installation_rid_integration_test.go:74 и installation_newman_retirement_test.go:102,122,434,454."
     },
     "registry-installation-rid05.postman_collection.json": {
-      "sha256": "b8ce5ad36b7ea99947a3cc017c651b904dc4d0fe17bd4a24ce4faa5082a9d4e4",
+      "sha256": "c2f7247b2c98dbc5aead1d9fe27daf8dc72cda27d54196a6217e28507b73024d",
       "note": "30 фаз S1/S2. Пустая полная выдача ключей живого C, публичный 404 исходного C после Delete, старый ключ с /token 401, отдельный C2 с тем же именем. Публичный Delete и его Operation различают активную ссылку и revoke-only близнеца. После явного восстановления проверяются новая выдача и граница владельца операции. rid05 retirement/recovery → cmd/kaname/installation_rid_integration_test.go:80 и installation_newman_deletion_test.go:275,356,486,493."
     },
     "registry-installation-rid06.postman_collection.json": {
-      "sha256": "eda82fbb12b80dbfc44b64bfe5974f64602d529e2e6f36f7c026aae127a82ba5",
+      "sha256": "628644e3d5443bd028809aaed6cfb92301c2c05817805543ef494a6eb903210f",
       "note": "30 фаз S1/S2 вокруг реального барьера перед первой парой. O вызывает Revoke и читает терминал прежде, чем Go отпускает старый запуск. Публичный снимок различает последовательный отказ, no-revoke близнеца и явное восстановление. C/I видят свои результат и Operation, O получает 404 на чужой Operation. rid06 → cmd/kaname/installation_rid_integration_test.go:87, installation_revoke_full_startup_test.go:480,487,502,556 и installation_newman_revoke_test.go:185,207,406."
     },
     "registry-installation-rid07.postman_collection.json": {
@@ -69,7 +69,7 @@
       "note": "32 публичных снимка четырёх осей в обоих порядках поставки и их lawful twins. До и после Newman сверяет полный JSON каталога и List/Get с независимым primary, исчерпывает страницы участников всех групп, включая пустые; Go отдельно доказывает preflight, отсутствие частичной записи и успех законных поставок. rid09-shards → rid09 → cmd/kaname/installation_rid_integration_test.go:199, installation_whole_delivery_native_test.go:230 и installation_newman_whole_phase_test.go:85."
     },
     "registry-installation-rid10.postman_collection.json": {
-      "sha256": "9c00bf91c59dc040f014e6cb7df825ce13279ffd117f867def25ac4d6d57dc2e",
+      "sha256": "bb96a6b376b05e1f9fd6613b0f4dd9323a1841ff7fffb0b508f73c0da2dbab57",
       "note": "6 фаз двух миров fault/retirement: partial, recovered и twin. Обычный O видит полный снимок, а тот же C как владелец получает все inventoried Operation/Get с точным JSON, Any и терминальным INTERNAL internal error только в fault. Фазы разделены реальными точками отказа, снятия полномочия и восстановления. rid10 → cmd/kaname/installation_rid_integration_test.go:224, installation_midrun_runtime_test.go:320,360,416,452 и installation_newman_midrun_test.go:306."
     },
     "registry-installation-rid11.postman_collection.json": {

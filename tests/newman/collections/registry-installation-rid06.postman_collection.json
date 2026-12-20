@@ -1885,7 +1885,17 @@
                 "exec": [
                   "pm.environment.unset('rid06ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid06ActionOperationId',op.id);"
                 ]
@@ -1969,10 +1979,24 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid06Expected')),op=pm.response.json();",
                   "pm.test('actual O-owned Revoke poll is same handle and within clipped deadline',()=>{pm.expect(op.id).to.eql(pm.environment.get('rid06ActionOperationId'));pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid06ActionDeadline')));pm.expect(Number(pm.environment.get('rid06Polls'))).to.be.below(5000);});",
                   "pm.environment.set('rid06Polls',String(Number(pm.environment.get('rid06Polls'))+1));",
-                  "if(!op.done)pm.execution.setNextRequest(pm.info.requestName);else{pm.test('real committed Revoke exact ID/account/status, no replacement',()=>{pm.expect(op.error||null).to.eql(null);pm.expect(op.metadata.grantDelegationId).to.eql(e.oldDelegationId);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.id).to.eql(e.oldDelegationId);pm.expect(op.response.status).to.eql('REVOKED');pm.expect(op.response.accountId).to.eql(e.tenantId);});}"
+                  "pm.test('same minimal Revoke receipt',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline')))pm.execution.setNextRequest(pm.info.requestName);",
+                  "else pm.test('Revoke completed within pause',()=>pm.expect(op.done).to.eql(true));"
                 ]
               }
             }
@@ -3802,7 +3826,27 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('full actual O-owned Operation equals independent primary',()=>pm.expect(pm.response.json()).to.eql(JSON.parse(pm.environment.get('rid06Expected')).operation));"
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
+                  "const e=JSON.parse(pm.environment.get('rid06Expected')),stored=e.operation;",
+                  "pm.test('REVOKED on PRIMARY and successful owner receipt',()=>{",
+                  " pm.expect(stored.done).to.eql(true);",
+                  " pm.expect(stored.error||null).to.eql(null);",
+                  " pm.expect(stored.principalId).to.eql(e.operatorId);",
+                  " pm.expect(stored.metadata.grantDelegationId).to.eql(e.oldDelegationId);",
+                  " pm.expect(stored.metadata.accountId).to.eql(e.tenantId);",
+                  " pm.expect(stored.response.id).to.eql(e.oldDelegationId);",
+                  " pm.expect(stored.response.status).to.eql('REVOKED');",
+                  " pm.expect(stored.response.accountId).to.eql(e.tenantId);",
+                  " pm.expect(pm.response.json()).to.eql(ridReceipt(stored.id,true));",
+                  "});"
                 ]
               }
             }
@@ -17963,7 +18007,17 @@
                 "exec": [
                   "pm.environment.unset('rid06ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid06ActionOperationId',op.id);"
                 ]
@@ -18047,21 +18101,29 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid06Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid06ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid06ActionDeadline')));pm.expect(Number(pm.environment.get('rid06Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid06Polls',String(Number(pm.environment.get('rid06Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid06ActionResponse',JSON.stringify(op.response));pm.environment.set('rid06ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(op.done!==true && op.id===pm.environment.get('rid06ActionOperationId') &&",
+                  " Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
                 ]
               }
             }
@@ -23564,7 +23626,17 @@
                 "exec": [
                   "pm.environment.unset('rid06ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid06ActionOperationId',op.id);"
                 ]
@@ -23648,21 +23720,29 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid06Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid06ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid06ActionDeadline')));pm.expect(Number(pm.environment.get('rid06Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid06Polls',String(Number(pm.environment.get('rid06Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid06ActionResponse',JSON.stringify(op.response));pm.environment.set('rid06ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(op.done!==true && op.id===pm.environment.get('rid06ActionOperationId') &&",
+                  " Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
                 ]
               }
             }
@@ -27362,7 +27442,17 @@
                 "exec": [
                   "pm.environment.unset('rid06ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid06ActionOperationId',op.id);"
                 ]
@@ -27446,10 +27536,24 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid06Expected')),op=pm.response.json();",
                   "pm.test('actual O-owned Revoke poll is same handle and within clipped deadline',()=>{pm.expect(op.id).to.eql(pm.environment.get('rid06ActionOperationId'));pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid06ActionDeadline')));pm.expect(Number(pm.environment.get('rid06Polls'))).to.be.below(5000);});",
                   "pm.environment.set('rid06Polls',String(Number(pm.environment.get('rid06Polls'))+1));",
-                  "if(!op.done)pm.execution.setNextRequest(pm.info.requestName);else{pm.test('real committed Revoke exact ID/account/status, no replacement',()=>{pm.expect(op.error||null).to.eql(null);pm.expect(op.metadata.grantDelegationId).to.eql(e.oldDelegationId);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.id).to.eql(e.oldDelegationId);pm.expect(op.response.status).to.eql('REVOKED');pm.expect(op.response.accountId).to.eql(e.tenantId);});}"
+                  "pm.test('same minimal Revoke receipt',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(!op.done && op.id===pm.environment.get('rid06ActionOperationId') && Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline')))pm.execution.setNextRequest(pm.info.requestName);",
+                  "else pm.test('Revoke completed within pause',()=>pm.expect(op.done).to.eql(true));"
                 ]
               }
             }
@@ -29279,7 +29383,27 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
-                  "pm.test('full actual O-owned Operation equals independent primary',()=>pm.expect(pm.response.json()).to.eql(JSON.parse(pm.environment.get('rid06Expected')).operation));"
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
+                  "const e=JSON.parse(pm.environment.get('rid06Expected')),stored=e.operation;",
+                  "pm.test('REVOKED on PRIMARY and successful owner receipt',()=>{",
+                  " pm.expect(stored.done).to.eql(true);",
+                  " pm.expect(stored.error||null).to.eql(null);",
+                  " pm.expect(stored.principalId).to.eql(e.operatorId);",
+                  " pm.expect(stored.metadata.grantDelegationId).to.eql(e.oldDelegationId);",
+                  " pm.expect(stored.metadata.accountId).to.eql(e.tenantId);",
+                  " pm.expect(stored.response.id).to.eql(e.oldDelegationId);",
+                  " pm.expect(stored.response.status).to.eql('REVOKED');",
+                  " pm.expect(stored.response.accountId).to.eql(e.tenantId);",
+                  " pm.expect(pm.response.json()).to.eql(ridReceipt(stored.id,true));",
+                  "});"
                 ]
               }
             }
@@ -43440,7 +43564,17 @@
                 "exec": [
                   "pm.environment.unset('rid06ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid06ActionOperationId',op.id);"
                 ]
@@ -43524,21 +43658,29 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid06Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid06ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid06ActionDeadline')));pm.expect(Number(pm.environment.get('rid06Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid06Polls',String(Number(pm.environment.get('rid06Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid06ActionResponse',JSON.stringify(op.response));pm.environment.set('rid06ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(op.done!==true && op.id===pm.environment.get('rid06ActionOperationId') &&",
+                  " Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
                 ]
               }
             }
@@ -49041,7 +49183,17 @@
                 "exec": [
                   "pm.environment.unset('rid06ActionOperationId');",
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const op=pm.response.json();",
+                  "pm.test('no provisional identity in the acknowledgement',()=>pm.expect(op).to.eql(ridReceipt(op.id,false)));",
                   "pm.test('actual mutation returns one Operation handle',()=>pm.expect(op.id).to.be.a('string').and.not.empty);",
                   "pm.environment.set('rid06ActionOperationId',op.id);"
                 ]
@@ -49125,21 +49277,29 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.expect(pm.response.code, JSON.stringify(pm.response.text())).to.eql(200));",
+                  "function ridReceipt(id, done, code) {",
+                  " const expected={id,description:'',createdAt:null,createdBy:'',modifiedAt:null,done,metadata:null,",
+                  "   principalType:'',principalId:'',principalDisplayName:''};",
+                  " if(done){",
+                  "  if(code===undefined) expected.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};",
+                  "  else expected.error={code,message:'',details:[]};",
+                  " }",
+                  " return expected;",
+                  "}",
                   "const e=JSON.parse(pm.environment.get('rid06Expected')),op=pm.response.json();",
                   "pm.test('same real Operation bounded polling',()=>{",
                   " pm.expect(op.id).to.eql(pm.environment.get('rid06ActionOperationId'));",
                   " pm.expect(Date.now()).to.be.below(Number(pm.environment.get('rid06ActionDeadline')));pm.expect(Number(pm.environment.get('rid06Polls'))).to.be.below(5000);",
                   "});",
                   "pm.environment.set('rid06Polls',String(Number(pm.environment.get('rid06Polls'))+1));",
-                  "if(!op.done){pm.execution.setNextRequest(pm.info.requestName);}else{",
-                  " pm.test('done success exact requested response identity',()=>{",
-                  "  pm.expect(op.error||null).to.eql(null);pm.expect(op.response.id).to.be.a('string').and.not.empty;",
-                  "  if(e.path==='/iam/v1/accessBindings'){",
-                  "   pm.expect(op.metadata.accessBindingId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.tenantId);pm.expect(op.response.delegationId).to.eql(e.installationDelegationId);",
-                  "  }else{pm.expect(op.metadata.grantDelegationId).to.eql(op.response.id);pm.expect(op.metadata.accountId).to.eql(e.request.accountId);}",
-                  " });",
-                  " pm.environment.set('rid06ActionResponse',JSON.stringify(op.response));pm.environment.set('rid06ActionResourceId',op.response.id);",
-                  "}"
+                  "pm.test('exact actor receipt without resource data',()=>{",
+                  " pm.expect(op.error||null).to.eql(null);",
+                  " pm.expect(op).to.eql(ridReceipt(pm.environment.get('rid06ActionOperationId'),op.done===true));",
+                  "});",
+                  "if(op.done!==true && op.id===pm.environment.get('rid06ActionOperationId') &&",
+                  " Number(pm.environment.get('rid06Polls'))<5000 && Date.now()<Number(pm.environment.get('rid06ActionDeadline'))){",
+                  " pm.execution.setNextRequest(pm.info.requestName);",
+                  "}else{pm.test('command committed within poll budget',()=>pm.expect(op.done).to.eql(true));}"
                 ]
               }
             }

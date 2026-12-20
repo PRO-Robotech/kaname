@@ -66,7 +66,14 @@ function run(code,state,response) {
 function green(out) { assert.deepEqual(out.failures,[]); }
 function red(out,oracle) { assert.ok(out.failures.some(f=>f.name===oracle),'ожидаем ошибку именно предметного pm.test'); }
 const OUT05 = 'exact normal asynchronous Delete outcome';
-const OUT10 = 'actual creator-owned Operation.Get equals full primary row/Any/status projection';
+const OUT10 = 'creator receipt matches the independently verified primary outcome';
+function publicReceipt({id,done,error}){
+  const common={id,done,metadata:null,description:'',createdAt:null,createdBy:'',modifiedAt:null,
+    principalType:'',principalId:'',principalDisplayName:''};
+  if(done && error) common.error={code:error.code,message:'',details:[]};
+  if(done && !error) common.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};
+  return common;
+}
 function fixture05(id) {
   const failed=id.includes('-ACTIVE-DELEGATE-DELETE-ACT');
   const fixed={id:'',description:'Delete service account C',createdAt:null,createdBy:'O',modifiedAt:null,done:true,
@@ -76,11 +83,11 @@ function fixture05(id) {
   else fixed.response={'@type':'type.googleapis.com/google.protobuf.Empty',value:{}};
   const expected={caseId:id,oldCreatorId:'C',operatorId:'O',snapshot:{projection:{serviceAccounts:[{id:'C',accountId:'SYS'}]}},
     deleteContract:{caseId:id,resourceId:'C',accountId:'SYS',operatorId:'O',notBefore:'2026-11-03T12:00:00Z',notAfter:'2026-11-03T12:02:00Z',operation:fixed}};
-  const terminal={...clone(fixed),id:'actual-post-handle',createdAt:'2026-11-03T12:00:01Z',modifiedAt:'2026-11-03T12:00:02Z'};
+  const terminal=publicReceipt({...fixed,id:'actual-post-handle'});
   return {item:subject('05',id),clock:clock(),idVar:'rid05ActionOperationId',terminal,
     env:new Map(Object.entries({rid05Expected:JSON.stringify(expected),rid05ActionOperationId:terminal.id,rid05ActionDeadline:String(EPOCH+30000),rid05Polls:'0'}))};
 }
-function pending05(state) { return {id:state.terminal.id,done:false}; }
+function pending05(state) { return publicReceipt({id:state.terminal.id,done:false}); }
 function probe05Pending(id,code) {
   const s=fixture05(id), out=run(code,s,pending05(s));green(out);
   assert.deepEqual(out.next.map(n=>n.name),[s.item.name]);assert.equal(out.next[0].operationId,s.terminal.id);
@@ -109,7 +116,7 @@ function fixture10(row,prefix='op') {
 function store10(s) { s.env.set('rid10Expected',JSON.stringify(s.expected)); }
 function probe10Pending(row,code,s=fixture10(row)) {
   const index=s.env.get('rid10OperationIndex'), id=s.env.get('rid10OperationId'), seen=s.env.get('rid10OperationsSeen');
-  const out=run(code,s,{id,done:false});green(out);
+  const out=run(code,s,publicReceipt({id,done:false}));green(out);
   assert.deepEqual(out.next.map(n=>[n.name,n.operationId]),[[s.item.name,id]]);assert.ok(out.next[0].elapsed>=500,'нет межопросной паузы');
   assert.equal(s.env.get('rid10OperationIndex'),index);assert.equal(s.env.get('rid10OperationId'),id);assert.equal(s.env.get('rid10OperationsSeen'),seen);
   assert.equal(out.called.includes(OUT10),false);return s;
@@ -117,7 +124,7 @@ function probe10Pending(row,code,s=fixture10(row)) {
 function probe10Cap(row,code) {
   const s=fixture10(row), id=s.operations[0].id;s.env.set('rid10OperationPollId',id);s.env.set('rid10OperationPollCount','49');
   probe10Pending(row,code,s);assert.equal(s.env.get('rid10OperationPollCount'),'50');
-  const out=run(code,s,{id,done:false});red(out,OUT10);assert.equal(out.next.some(n=>n.operationId===id),false);
+  const out=run(code,s,publicReceipt({id,done:false}));red(out,OUT10);assert.equal(out.next.some(n=>n.operationId===id),false);
 }
 function probe10Foreign(row,code,kind) {
   const s=fixture10(row), id=s.operations[0].id,pending={id,done:false};
@@ -161,7 +168,7 @@ for(const row of RID10) {
     const s=probe10Pending(row,subject('10',row.id).code);assert.equal(s.env.get('rid10OperationPollCount'),'1');
     probe10Pending(row,s.item.code,s);assert.equal(s.env.get('rid10OperationPollCount'),'2');
     for(let i=0;i<s.operations.length;i++) {
-      const out=run(s.item.code,s,s.operations[i]);green(out);assert.ok(out.called.includes(OUT10));
+      const out=run(s.item.code,s,publicReceipt(s.operations[i]));green(out);assert.ok(out.called.includes(OUT10));
       assert.deepEqual(JSON.parse(s.env.get('rid10OperationsSeen')),s.operations.slice(0,i+1).map(op=>op.id));
       if(i+1<s.operations.length) {
         assert.equal(s.env.get('rid10OperationIndex'),String(i+1));assert.equal(s.env.get('rid10OperationId'),s.operations[i+1].id);
@@ -174,10 +181,13 @@ for(const row of RID10) {
   });
   test('operation-await/RID10/boundaries/'+row.id,()=>{
     const code=subject('10',row.id).code;probe10Cap(row,code);probe10Foreign(row,code,'got');probe10Foreign(row,code,'expected');
-    for(const kind of ['full-row','owner',...(row.failed?['code13']:[])]) {
-      const s=fixture10(row),got=clone(s.operations[0]);
+    for(const kind of ['full-row','owner','leaked-metadata','leaked-row',...(row.failed?['code13','leaked-message']:[])]) {
+      const s=fixture10(row),got=publicReceipt(s.operations[0]);
+      if(kind==='leaked-row')Object.assign(got,clone(s.operations[0]));
+      if(kind==='leaked-metadata')got.metadata=s.operations[0].metadata;
+      if(kind==='leaked-message')got.error.message='internal error';
       if(kind==='full-row') got.description='foreign description';
-      if(kind==='owner'){got.principalId='foreign';s.expected.snapshot.operations[0].principalId='foreign';store10(s);}
+      if(kind==='owner'){s.expected.snapshot.operations[0].principalId='foreign';store10(s);}
       if(kind==='code13'){got.error.code=7;s.expected.snapshot.operations[0].error.code=7;store10(s);}
       red(run(code,s,got),OUT10);
     }
@@ -195,3 +205,80 @@ for(const row of RID10) {
     killed(code,'  return;\n}',"  pm.environment.set('rid10OperationIndex','999');\n  return;\n}",pending);
   });
 }
+
+// Execute the actual installation scripts against independent public and
+// primary fixtures, including the operator read after a shared-SA receipt.
+function renderedPhase(rid, suffix, name, input, body, extra={}) {
+  const collection=JSON.parse(fs.readFileSync(path.join(__dirname,'../collections/registry-installation-rid'+rid+'.postman_collection.json'),'utf8'));
+  const leafName='registry-installation-rid'+rid+'-S1-'+suffix+' :: '+name;
+  const items=collection.item.flatMap(f=>f.item).filter(i=>i.name===leafName);
+  assert.equal(items.length,1);
+  const item=items[0], code=item.event.filter(e=>e.listen==='test').flatMap(e=>e.script.exec).join('\n');
+  const env=new Map(Object.entries({['rid'+rid+'Expected']:JSON.stringify(input),...extra}));
+  const failures=[];
+  function expect(value) {
+    const chain=expectation(value);
+    chain.a=kind=>{assert.equal(typeof value,kind);return chain;};
+    Object.defineProperty(chain,'empty',{get:()=>assert.ok(value.length>0)});
+    return chain;
+  }
+  const pm={environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},expect,
+    response:{code:200,json:()=>body,text:()=>JSON.stringify(body)},
+    test:(name,fn)=>{try{fn();}catch(err){failures.push({name,err});}}};
+  new vm.Script('(function(){\n'+code+'\n})();',{filename:leafName}).runInNewContext({pm},{timeout:1000});
+  return {env,failures};
+}
+for(const binding of [true,false]) {
+  const suffix=binding?'GRANT-ACT':'CREATOR-GD-TWIN-ACT';
+  test('RID03 operator lookup / '+suffix,()=>{
+    const request=binding?{scopeId:'A',scopeType:'iam.account',roleId:'R',subjectType:'service_account',subjectId:'S'}:
+      {accountId:'A',delegate:{id:'I',type:'service_account'}};
+    const row={...request,id:'NEW',status:'ACTIVE',...(binding?{delegationId:'GD'}:{delegatedBy:{id:'C',type:'service_account'}})};
+    const old={...row,id:'OLD'};
+    const input={request,creatorId:'C',tenantId:'A',installationDelegationId:'GD',
+      path:binding?'/iam/v1/accessBindings':'/iam/v1/grantDelegations',
+      snapshot:{projection:{[binding?'bindings':'delegations']:[old]}}};
+    function select(rows,nextPageToken=''){
+      return renderedPhase('03',suffix,'read-created',input,
+        {[binding?'accessBindings':'grantDelegations']:rows,nextPageToken},{rid03ActionResourceId:'STALE'});
+    }
+    const selected=select([old,row]);
+    assert.deepEqual(selected.failures,[]);
+    assert.equal(selected.env.get('rid03ActionResourceId'),'NEW');
+    for(const bad of [select([old]),select([old,row], 'page2'),select([row,{...row,id:'NEXT'}]),
+        select([{...row,status:'REVOKED'}]),select([{...row,[binding?'scopeId':'accountId']:'B'}]),
+        select([{...row,...(binding?{delegationId:'foreign'}:{delegatedBy:{id:'other',type:'service_account'}})}])]) {
+      assert.equal(bad.failures.length,1);
+      assert.equal(bad.env.has('rid03ActionResourceId'),false);
+      assert.equal(bad.env.has('rid03ActionResponse'),false);
+    }
+    const actual=publicReceipt({id:'iop-1',done:true});
+    const poll=body=>renderedPhase('03',suffix,'actual-action-Operation-Get',input,body,
+      {rid03ActionOperationId:actual.id,rid03ActionDeadline:String(Date.now()+30000),rid03Polls:'0'});
+    assert.deepEqual(poll(actual).failures,[]);
+    for(const patch of [{id:'foreign'},{metadata:{accountId:'A'}},{response:row},{principalId:'C'}])
+      assert.ok(poll({...actual,...patch}).failures.length>0);
+  });
+}
+for(const failure of [true,false])test('RID05 independent outcome / guard '+failure,()=>{
+  const suffix=failure?'ACTIVE-DELEGATE-DELETE-VERIFY':'REVOKE-ONLY-DELETE-TWIN-VERIFY';
+  const operation={id:'OP',done:true,principalId:'O',metadata:{serviceAccountId:'C'}};
+  if(failure)operation.error={code:9,message:'private'};
+  const input={operatorId:'O',oldCreatorId:'C',denied:failure,operation};
+  const check=body=>renderedPhase('05',suffix,'independent-primary-owned-Operation-Get',input,body);
+  const receipt=publicReceipt(operation);
+  assert.deepEqual(check(receipt).failures,[]);
+  for(const body of [operation,{...receipt,id:'other'},{...receipt,principalId:'O'},publicReceipt({id:'OP',done:true,error:failure?undefined:{code:9}})])
+    assert.ok(check(body).failures.length>0);
+});
+test('RID06 independent successful Revoke binds the same grant and actor',()=>{
+  const operation={id:'OP',done:true,principalId:'O',metadata:{accountId:'A',grantDelegationId:'GD'},
+    response:{accountId:'A',id:'GD',status:'REVOKED'}};
+  const check=(op,body=publicReceipt(op))=>renderedPhase('06','AFTER-REVOKE','primary-owned-Operation-Get',
+     {operatorId:'O',tenantId:'A',oldDelegationId:'GD',operation:op},body);
+  assert.deepEqual(check(operation).failures,[]);
+  for(const patch of [{id:'other'},{status:'ACTIVE'},{accountId:'B'}])
+    assert.ok(check({...operation,response:{...operation.response,...patch}}).failures.length>0);
+  assert.ok(check(operation,operation).failures.length>0);
+  assert.ok(check({...operation,principalId:'I'}).failures.length>0);
+});
