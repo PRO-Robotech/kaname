@@ -8,7 +8,9 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/operations/operationspb"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 )
@@ -56,6 +58,14 @@ func (r *publicOperationReads) CancelOwned(ctx context.Context, id string, owner
 // Check the declared pair before interpreting a stored Any. A future type,
 // a partially restored row or an inconsistent result has no public details.
 func projectOwnedRead(op *operations.Operation) *operations.Operation {
+	// A confirmed rollback is a closed outcome, not the free-form cause.
+	// Do not infer it from Aborted alone or expose it in history and Cancel.
+	if op != nil && op.Done && op.Response == nil && op.Error.GetCode() == int32(codes.Aborted) &&
+		op.Error.GetMessage() == iamerr.SerializationConflictTerminalText && len(op.Error.GetDetails()) == 0 {
+		receipt := authorReceipt(op)
+		receipt.Error.Message = iamerr.SerializationConflictTerminalText
+		return receipt
+	}
 	kind, ok := knownOperationKind(op.Metadata, op.Response)
 	if !ok || (!op.Done && (op.Response != nil || op.Error != nil)) || (op.Done && (op.Response == nil) == (op.Error == nil)) {
 		return authorReceipt(op)

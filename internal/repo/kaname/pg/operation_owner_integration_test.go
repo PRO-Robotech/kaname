@@ -25,6 +25,7 @@ import (
 	operationpb "github.com/PRO-Robotech/corelib/api/corelib/operation"
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	"github.com/PRO-Robotech/kaname/internal/restfront"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
@@ -130,6 +131,30 @@ func TestOperationTarget_OwnerBothPublicTransports(t *testing.T) {
 		existing, err := inner.Get(ctx, id)
 		require.NoError(t, err)
 		require.False(t, existing.Done)
+	}
+	// A caller may resubmit only after the exact, confirmed NotApplied
+	// outcome. Preserve the outcome without echoing arbitrary stored text.
+	for _, tc := range []struct {
+		code    codes.Code
+		message string
+		retry   bool
+	}{
+		{codes.Aborted, iamerr.SerializationConflictSyncText, true},
+		{codes.Aborted, iamerr.SerializationConflictTerminalText, true},
+		{codes.Aborted, iamerr.SerializationConflictTerminalText + " private", false},
+		{codes.FailedPrecondition, iamerr.SerializationConflictTerminalText, false},
+	} {
+		cmd := pending(l.first, string(l.a), "prj00000000000000024")
+		cmd.Done = true
+		cmd.Error = status.New(tc.code, tc.message).Proto()
+		require.NoError(t, repo.MarkError(ctx, cmd.ID, cmd.Error))
+		expected := shared.AuthorReceipt(&cmd)
+		require.Empty(t, expected.GetError().Message)
+		if tc.retry {
+			expected.GetError().Message = iamerr.SerializationConflictTerminalText
+		}
+		check(l.first, cmd.ID, false, expected)
+		check(l.second, cmd.ID, false, nil)
 	}
 	first.Done = true
 	first.Error = status.New(codes.Canceled, "not for disclosure").Proto()

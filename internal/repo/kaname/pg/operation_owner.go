@@ -9,6 +9,7 @@ import (
 
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
+	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
 	"github.com/jackc/pgx/v5"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
@@ -52,7 +53,11 @@ const operationOwnerPredicate = `
             (NOT @global AND l.scope_mode='account' AND l.account_id=@account
              AND l.account_id=a.account_id AND l.generation=a.account_generation)))`
 
-const readOwnerReceiptSQL = `SELECT o.done,o.error_code
+// Compare the single retryable outcome in storage. Neither the stored
+// free text nor details are read into this receipt.
+const readOwnerReceiptSQL = `SELECT o.done,o.error_code,
+ coalesce(o.error_code=10 AND o.error_message=@unapplied AND o.error_details IS NULL
+          AND o.response_type IS NULL AND o.response_data IS NULL,false)
  FROM ONLY kaname.operations o JOIN ONLY kaname.operation_admissions a ON a.operation_id=o.id
  WHERE ` + operationOwnerPredicate
 
@@ -67,7 +72,9 @@ func (r *operationOwnerReads) GetOwned(ctx context.Context, id string, owner ope
 func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.NamedArgs) (*operations.Operation, error) {
 	op := &operations.Operation{ID: id}
 	var code *int32
-	err := r.pool.QueryRow(ctx, readOwnerReceiptSQL, args).Scan(&op.Done, &code)
+	var unapplied bool
+	args["unapplied"] = iamerr.SerializationConflictTerminalText
+	err := r.pool.QueryRow(ctx, readOwnerReceiptSQL, args).Scan(&op.Done, &code, &unapplied)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, operations.ErrNotFound
 	}
@@ -77,6 +84,9 @@ func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.N
 	if op.Done {
 		if code != nil {
 			op.Error = &rpcstatus.Status{Code: *code}
+			if unapplied {
+				op.Error.Message = iamerr.SerializationConflictTerminalText
+			}
 		} else {
 			op.Response = &anypb.Any{TypeUrl: "type.googleapis.com/google.protobuf.Empty"}
 		}
