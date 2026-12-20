@@ -83,16 +83,17 @@ func (u *DeleteProjectUseCase) Execute(ctx context.Context, id domain.ProjectID)
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	worker, change, err := admitProjectChange(ctx, u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 
 	actor := authzguard.PrincipalUserID(ctx)
 	accountID := string(proj.AccountID)
 	crudPrincipal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, crudPrincipal)
-		return u.doDelete(ctx, id, actor, accountID)
+		return u.doDelete(ctx, id, actor, accountID, change)
 	})
 	return &op, nil
 }
@@ -146,13 +147,21 @@ func (u *DeleteProjectUseCase) Execute(ctx context.Context, id domain.ProjectID)
 // В ТОЙ ЖЕ транзакции, что и `DELETE` (запрет #10): откатившееся удаление не
 // вправе оставить снятыми права живого проекта, а удавшееся — оставить права
 // снятого.
-func (u *DeleteProjectUseCase) doDelete(ctx context.Context, id domain.ProjectID, actor, accountID string) (*anypb.Any, error) {
+func (u *DeleteProjectUseCase) doDelete(ctx context.Context, id domain.ProjectID, actor, accountID string, change kanamerepo.ProjectChange) (*anypb.Any, error) {
+	reply, err := anypb.New(&emptypb.Empty{})
+	if err != nil {
+		return nil, err
+	}
 	if err := shared.DoWithWriteTxVoid(ctx, u.crudRepo(id),
 		func(ctx context.Context, w Writer) error {
 			// Снятие ВЫДАЧ идёт ПЕРЕД удалением строки: ведомость выпущенных
 			// кортежей читается, пока строки выдач ещё на месте. Отказ дренажа
 			// (область сверх потолка) роняет всю транзакцию — проект остаётся
 			// целым вместе со своими выдачами, а не наполовину снятым.
+			finish, err := change(ctx, w, id, domain.AccountID(accountID))
+			if err != nil {
+				return err
+			}
 			bindingDeletes, _, rerr := shared.RevokeBindingsInScope(
 				ctx, w, domain.ResourceType("project"), string(id), "Project")
 			if rerr != nil {
@@ -179,7 +188,7 @@ func (u *DeleteProjectUseCase) doDelete(ctx context.Context, id domain.ProjectID
 			if rerr := w.EmitReconcileEvent(ctx, shared.ReconcileEventDelete, "iam.project", string(id)); rerr != nil {
 				return rerr
 			}
-			return w.EmitAuditEvent(ctx, service.AuditEvent{
+			if err := w.EmitAuditEvent(ctx, service.AuditEvent{
 				EventType:       auditEventProjectDeleted,
 				TenantAccountID: accountID,
 				Payload: map[string]any{
@@ -188,9 +197,12 @@ func (u *DeleteProjectUseCase) doDelete(ctx context.Context, id domain.ProjectID
 					"resource_id":   string(id),
 					"account_id":    accountID,
 				},
-			})
+			}); err != nil {
+				return err
+			}
+			return finish(ctx, reply)
 		}); err != nil {
 		return nil, err
 	}
-	return anypb.New(&emptypb.Empty{})
+	return reply, nil
 }

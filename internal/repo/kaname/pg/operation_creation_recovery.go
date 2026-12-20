@@ -11,10 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// OperationCreationCommit reads the durable witness on primary. The
+// OperationCommitEvidence reads the durable create witness on primary.
+// A pending project update/delete has no commit and no proposed target. The
 // reconciler holds the operation lock for the whole decision. A worker
 // cannot attach a late result while this operation is being recovered.
-func (r *Repository) OperationCreationCommit(ctx context.Context, op operations.Operation) (admitted, committed bool, err error) {
+func (r *Repository) OperationCommitEvidence(ctx context.Context, op operations.Operation) (admitted, committed bool, err error) {
 	err = r.master.QueryRow(ctx, `SELECT a.proposed AND NOT a.mirror AND a.write_proof IS NULL
     AND a.target_generation IS NOT NULL AND a.issued_at=o.created_at
     AND a.metadata_type=o.metadata_type AND a.metadata_type=$2
@@ -28,7 +29,7 @@ func (r *Repository) OperationCreationCommit(ctx context.Context, op operations.
 		return false, false, nil
 	}
 	if err != nil {
-		return false, false, mapErr(err, "Operation.CreationCommit", op.ID)
+		return false, false, mapErr(err, "Operation.CommitEvidence", op.ID)
 	}
 	return true, committed, nil
 }

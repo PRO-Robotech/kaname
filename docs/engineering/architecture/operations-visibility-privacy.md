@@ -58,6 +58,14 @@ A rollback binds nothing. Orphan recovery consults this commit record and
 does not reconstruct a result from a replacement. Deletion removes the
 live mapping. A new object with a reused ID receives a new generation.
 
+For a public project update or deletion, the worker locks the pending
+operation and the project before the first change, including grant removal.
+It verifies the original project and account generations on primary.
+The typed result commits with the change, including a successful no-op.
+Cancellation uses the same operation lock. An interrupted request still
+pending during recovery has no committed write. The project's current
+existence or absence cannot establish the outcome.
+
 The author can still check the outcome of an unsuccessful creation or a
 completed deletion in the original scope. Resource histories require the
 live target and ancestor generations. Earlier rows without an admission

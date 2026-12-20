@@ -167,7 +167,8 @@ func (u *UpdateProjectUseCase) Execute(ctx context.Context, in UpdateProjectInpu
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(ctx, op); err != nil {
+	worker, change, err := admitProjectChange(ctx, u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 
@@ -185,9 +186,9 @@ func (u *UpdateProjectUseCase) Execute(ctx context.Context, in UpdateProjectInpu
 	}
 	changedCopy := append([]string{}, changed...)
 	principal := operations.PrincipalFromContext(ctx)
-	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+	operations.Run(ctx, worker, op.ID, func(ctx context.Context) (*anypb.Any, error) {
 		ctx = operations.WithPrincipal(ctx, principal)
-		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy)
+		return u.doUpdate(ctx, target, maskCopy, actor, changedCopy, change)
 	})
 	return &op, nil
 }
@@ -213,15 +214,27 @@ func (u *UpdateProjectUseCase) Execute(ctx context.Context, in UpdateProjectInpu
 // that the project row is durable, never that its tuples converged. The co-committed
 // reconcile event above and the periodic sweep stay the at-least-once backstop, so this
 // changes WHEN the revoke is observed, not WHETHER it happens.
-func (u *UpdateProjectUseCase) doUpdate(ctx context.Context, p domain.Project, mask []string, actor string, changed []string) (*anypb.Any, error) {
+func (u *UpdateProjectUseCase) doUpdate(ctx context.Context, p domain.Project, mask []string, actor string, changed []string, change kanamerepo.ProjectChange) (*anypb.Any, error) {
 	// Результат несёт только дельту закоммиченной попытки: prepared executor
 	// вправе повторить тело с другим OLD после отката предыдущей попытки.
 	type updateResult struct {
 		resource domain.Project
+		reply    *anypb.Any
 		changed  []string
 	}
 	updated, err := shared.DoWithWriteTx(ctx, u.metadataRepo(p, mask),
 		func(ctx context.Context, w Writer) (updateResult, error) {
+			finish, err := change(ctx, w, p.ID, p.AccountID)
+			if err != nil {
+				return updateResult{}, err
+			}
+			result := func(value domain.Project, fields []string) (updateResult, error) {
+				reply, err := marshalProject(value)
+				if err != nil {
+					return updateResult{}, err
+				}
+				return updateResult{resource: value, changed: fields, reply: reply}, finish(ctx, reply)
+			}
 			attemptChanged := append([]string(nil), changed...)
 			if u.metadataRequired(mask) {
 				effects, ok := w.(kanamerepo.MetadataUpdateEffects)
@@ -231,7 +244,10 @@ func (u *UpdateProjectUseCase) doUpdate(ctx context.Context, p domain.Project, m
 				attemptChanged = append([]string(nil), effects.MetadataChangedFields()...)
 				if mask != nil && len(mask) == 0 {
 					current, err := w.Projects().Get(ctx, p.ID)
-					return updateResult{resource: current}, err
+					if err != nil {
+						return updateResult{}, err
+					}
+					return result(current, nil)
 				}
 			}
 			upd, uerr := w.ProjectsW().Update(ctx, p, mask)
@@ -239,7 +255,7 @@ func (u *UpdateProjectUseCase) doUpdate(ctx context.Context, p domain.Project, m
 				return updateResult{}, uerr
 			}
 			if len(attemptChanged) == 0 {
-				return updateResult{resource: upd, changed: attemptChanged}, nil
+				return result(upd, attemptChanged)
 			}
 			if aerr := w.EmitAuditEvent(ctx, service.AuditEvent{
 				EventType:       auditEventProjectUpdated,
@@ -265,7 +281,7 @@ func (u *UpdateProjectUseCase) doUpdate(ctx context.Context, p domain.Project, m
 					return updateResult{}, rerr
 				}
 			}
-			return updateResult{resource: upd, changed: attemptChanged}, nil
+			return result(upd, attemptChanged)
 		})
 	if err != nil {
 		return nil, err
@@ -284,5 +300,5 @@ func (u *UpdateProjectUseCase) doUpdate(ctx context.Context, p domain.Project, m
 			}
 		})
 	}
-	return marshalProject(updated.resource)
+	return updated.reply, nil
 }
