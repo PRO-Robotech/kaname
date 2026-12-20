@@ -1,18 +1,8 @@
 // Copyright (c) PRO-Robotech
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package shared — list_operations.go: ListOperationsUseCase backs the
-// per-resource ListOperations RPC of RoleService / GroupService /
-// ProjectService / ServiceAccountService, plus MapOperationsListErr — the
-// single classifier every IAM operations feed uses to decide whether a listing
-// failure belongs to the caller or to the store.
-//
-// All four resources list operations identically — filter the common
-// `operations` table by the denormalized `resource_id` column with
-// (created_at, id) cursor pagination (corelib operations.Repo). The query lives
-// in the repo layer (corelib); this use-case is the thin reuse point so the four
-// handlers stay transport-only (the dependency rule of clean architecture)
-// and the no-op placeholders are replaced by one shared implementation.
+// Package shared provides the seven operation lists and the common
+// classification of failures for resource and administrative feeds.
 package shared
 
 import (
@@ -22,11 +12,28 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/PRO-Robotech/corelib/operations"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // ListOperationsUseCase lists the operations recorded for a single resource id.
+type OperationListChecker interface {
+	Check(context.Context, string, string, string) (bool, error)
+}
+
+// ResourceOperations reads a server-selected type. It may never turn the
+// untrusted string of an ID into an object type or an access decision.
+type ResourceOperations interface {
+	ResourceOperationsPage(context.Context, OperationListChecker, domain.ResourceRef, bool, int64, string) ([]operations.Operation, string, error)
+}
+
 type ListOperationsUseCase struct {
-	opsRepo operations.Repo
+	opsRepo    operations.Repo
+	objectType string
+	checker    OperationListChecker
+}
+
+func NewResourceOperationsUseCase(ops operations.Repo, kind string, checker OperationListChecker) *ListOperationsUseCase {
+	return &ListOperationsUseCase{opsRepo: ops, objectType: kind, checker: checker}
 }
 
 // NewListOperationsUseCase wires the use-case to the operations repo.
@@ -37,6 +44,9 @@ func NewListOperationsUseCase(opsRepo operations.Repo) *ListOperationsUseCase {
 // Execute returns the resource's operations (cursor-paginated) and the
 // next_page_token. Failures are classified by MapOperationsListErr.
 func (u *ListOperationsUseCase) Execute(ctx context.Context, resourceID string, pageSize int64, pageToken string) ([]operations.Operation, string, error) {
+	if u.objectType != "" {
+		return u.ResourcePage(ctx, resourceID, false, pageSize, pageToken)
+	}
 	ops, next, err := operations.ListForCaller(ctx, u.opsRepo, operations.ListFilter{
 		ResourceID: resourceID,
 		PageSize:   pageSize,
@@ -48,6 +58,14 @@ func (u *ListOperationsUseCase) Execute(ctx context.Context, resourceID string, 
 	return ops, next, nil
 }
 
+func (u *ListOperationsUseCase) ResourcePage(ctx context.Context, resourceID string, allAuthors bool, pageSize int64, pageToken string) ([]operations.Operation, string, error) {
+	r, ok := u.opsRepo.(ResourceOperations)
+	if !ok || u.objectType == "" {
+		return nil, "", status.Error(codes.Unavailable, "operation authority unavailable")
+	}
+	return r.ResourceOperationsPage(ctx, u.checker, domain.ResourceRef{Type: u.objectType, ID: resourceID}, allAuthors, pageSize, pageToken)
+}
+
 // MapOperationsListErr classifies a failure of operations.Repo.List by WHAT THE
 // STORE ANSWERED, never by what the caller happened to send.
 //
@@ -55,6 +73,7 @@ func (u *ListOperationsUseCase) Execute(ctx context.Context, resourceID string, 
 // as a gRPC InvalidArgument naming the field — a page_token it could not decode,
 // a page_size outside [0..1000] (corevalidate.PageSize). That classification is
 // authoritative and passes through unchanged, field violations included.
+// A refusal of the current login scope stays a generic denial.
 // Everything else the repo returns is a store failure and gets the fixed
 // INTERNAL text (never the pgx/SQL text).
 //
@@ -70,6 +89,9 @@ func MapOperationsListErr(err error) error {
 	}
 	if st, ok := status.FromError(err); ok && st.Code() == codes.InvalidArgument {
 		return err
+	}
+	if status.Code(err) == codes.PermissionDenied {
+		return status.Error(codes.PermissionDenied, "permission denied")
 	}
 	return status.Error(codes.Internal, "list operations failed")
 }

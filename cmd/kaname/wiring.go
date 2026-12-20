@@ -415,7 +415,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	accountListAllOps := accountapp.NewListAllOperationsUseCase(kanameRepo, opsRepo).
 		WithRelationStore(relationStore, logger)
 	accountHandler := accountapp.NewHandler(accountCreate, accountUpdate, accountDelete, accountGet, accountList).
-		WithListOperations(shared.NewListOperationsUseCase(opsRepo)).
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.account", relationStore)).
 		WithListAllOperations(accountListAllOps)
 
 	// ProjectService.
@@ -443,7 +443,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	projectList := projectapp.NewListProjectsUseCase(kanameRepo).WithRelationStore(relationStore).
 		WithListScanRecorder(listScanRec)
 	projectHandler := projectapp.NewHandler(projectCreate, projectUpdate, projectDelete, projectGet, projectList).
-		WithListOperations(shared.NewListOperationsUseCase(opsRepo))
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.project", relationStore))
 
 	// UserService + InternalUserService.
 	userGet := userapp.NewGetUserUseCase(kanameRepo).WithRelationStore(relationStore)
@@ -484,7 +484,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	userHandler := userapp.NewHandler(userGet, userList, userUpdate, userDelete, userInvite,
 		userBlock, nil, userRemoveFromAccount).
 		WithResendInvite(userResendInvite).
-		WithListOperations(shared.NewListOperationsUseCase(opsRepo))
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.user", relationStore))
 	internalUserHandler := userapp.NewInternalHandler(userGet)
 
 	// ServiceAccountService.
@@ -510,7 +510,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	saDisable := serviceaccountapp.NewDisableServiceAccountUseCase(kanameRepo, opsRepo)
 	saEnable := serviceaccountapp.NewEnableServiceAccountUseCase(kanameRepo, opsRepo)
 	saHandler := serviceaccountapp.NewHandler(saCreate, saUpdate, saDelete, saGet, saList, saDisable, saEnable).
-		WithListOperations(shared.NewListOperationsUseCase(opsRepo))
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.serviceAccount", relationStore))
 
 	// GroupService.
 	groupCreate := groupapp.NewCreateGroupUseCase(kanameRepo, opsRepo).
@@ -541,7 +541,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	groupListMembers := groupapp.NewListMembersUseCase(kanameRepo).WithRelationStore(relationStore)
 	groupHandler := groupapp.NewHandler(groupCreate, groupUpdate, groupDelete, groupGet, groupList,
 		groupAdd, groupRemove, groupListMembers).
-		WithListOperations(shared.NewListOperationsUseCase(opsRepo))
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.group", relationStore))
 
 	// MembershipService — чтение членства на аккаунт-скоупных путях и создание
 	// на плоской коллекции (kaname#181, IAM-ID-1 §4 S3.2).
@@ -619,7 +619,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 		WithListScanRecorder(listScanRec)
 	roleHandler := roleapp.NewHandler(roleCreate, roleUpdate, roleDelete, roleGet, roleList).
 		RequireRoleMutationAuthority().
-		WithListOperations(shared.NewListOperationsUseCase(opsRepo))
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.role", relationStore))
 
 	// AccessBindingService. (rsabReconciler создан выше — общий с
 	// распространением членства Role.Update; тот же экземпляр ведёт Create и воркер.)
@@ -740,7 +740,7 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	abHandler := accessbindingapp.NewHandler(abCreate, abDelete, abGet, abListByScope, abListBySub, abListByAcc,
 		abListSubjPriv).
 		WithUpdate(abUpdate).
-		WithListOperations(shared.NewListOperationsUseCase(opsRepo)).
+		WithListOperations(shared.NewResourceOperationsUseCase(opsRepo, "iam.accessBinding", relationStore)).
 		WithList(abList).
 		WithListAssignableRoles(abListAssignable).
 		WithListByRole(abListByRole).
