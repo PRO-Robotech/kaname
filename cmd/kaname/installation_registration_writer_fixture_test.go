@@ -114,8 +114,8 @@ func ridRegistrationWriterAuthorityTwins(t *testing.T) {
 	require.Len(t, plan.Assignments, 1)
 	originalID := plan.Assignments[0].AssignmentID
 	// Готовим аккаунт вне плана до перезапуска, чтобы его проекция успела сойтись.
-	other := ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/accounts", f.operator.Bearer(), map[string]any{"name": "rid-writer-unassigned"}, 0))
-	otherProject := ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/projects", f.operator.Bearer(), map[string]any{"accountId": other, "name": "rid-writer-unassigned-project"}, 0))
+	other := f.ridOperatorID(t, f.ridOperation(t, "POST", "/iam/v1/accounts", f.operator.Bearer(), map[string]any{"name": "rid-writer-unassigned"}, 0))
+	otherProject := f.ridOperatorID(t, f.ridOperation(t, "POST", "/iam/v1/projects", f.operator.Bearer(), map[string]any{"accountId": other, "name": "rid-writer-unassigned-project"}, 0))
 	// Отрицательный wildcard проходит настоящий полный запуск и не меняет
 	// ни одну строку ранее выданных регистрационных полномочий.
 	writerSnapshot := func() string {

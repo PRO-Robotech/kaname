@@ -270,8 +270,9 @@ type Operation struct {
 	ID    string `json:"id"`
 	Done  bool   `json:"done"`
 	Error *struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
+		Code    int               `json:"code"`
+		Message string            `json:"message"`
+		Details []json.RawMessage `json:"details"`
 	} `json:"error"`
 	Response json.RawMessage `json:"response"`
 	Metadata json.RawMessage `json:"metadata"`

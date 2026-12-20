@@ -57,7 +57,7 @@ func ridNativeIssuerCannotDelegate(t *testing.T) {
 			}
 			require.NotEmpty(t, other, "FIXTURE_NOT_ACCEPTED: existing account census has no other account")
 		} else {
-			other = ridResponseID(t, f.ridOperation(t, "POST", "/iam/v1/accounts", f.operator.Bearer(), map[string]any{"name": "rid-other-account"}, 0))
+			other = f.ridOperatorID(t, f.ridOperation(t, "POST", "/iam/v1/accounts", f.operator.Bearer(), map[string]any{"name": "rid-other-account"}, 0))
 		}
 		require.NotEqual(t, f.tenantID, other)
 		// Свежая штатная SA делает пару отсутствующей даже в S2, где уже
@@ -67,7 +67,7 @@ func ridNativeIssuerCannotDelegate(t *testing.T) {
 		w.denied(t, "/iam/v1/grantDelegations", w.issuerToken, body)
 		token := f.ridToken(t, f.creator)
 		op := f.ridOperation(t, "POST", "/iam/v1/grantDelegations", token, body, 0)
-		id := ridResponseID(t, op)
+		id := ridResponseID(t, f.ridPrimaryOutcome(t, f.given.ctx, op, "service_account", f.creator.ID))
 		found := false
 		for _, gd := range w.delegations(t, other) {
 			if gd.Id == id {

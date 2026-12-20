@@ -240,9 +240,10 @@ func (s nativeUserLabelScene) labelPatchRequest(value string) (string, map[strin
 
 func (s nativeUserLabelScene) requirePatchResult(t *testing.T, op installruntime.Operation, value string) {
 	t.Helper()
+	stored := s.world.ridOperatorPrimary(t, op)
 	var response, metadata anypb.Any
-	require.NoError(t, protojson.Unmarshal(op.Response, &response))
-	require.NoError(t, protojson.Unmarshal(op.Metadata, &metadata))
+	require.NoError(t, protojson.Unmarshal(stored.Response, &response))
+	require.NoError(t, protojson.Unmarshal(stored.Metadata, &metadata))
 	var user iamv1.User
 	var update iamv1.UpdateUserMetadata
 	require.NoError(t, response.UnmarshalTo(&user))
@@ -266,7 +267,7 @@ func (s nativeUserLabelScene) grant(t *testing.T, a, b *nativeAccessLabelReplica
 	var role struct {
 		ID string `json:"roleId"`
 	}
-	require.NoError(t, json.Unmarshal(op.Metadata, &role))
+	require.NoError(t, json.Unmarshal(s.world.ridOperatorPrimary(t, op).Metadata, &role))
 	require.NotEmpty(t, role.ID)
 	targets := make([]map[string]string, 0, len(ids))
 	for _, id := range ids {
@@ -283,7 +284,7 @@ func (s nativeUserLabelScene) grant(t *testing.T, a, b *nativeAccessLabelReplica
 	var binding struct {
 		ID string `json:"accessBindingId"`
 	}
-	require.NoError(t, json.Unmarshal(op.Metadata, &binding))
+	require.NoError(t, json.Unmarshal(s.world.ridOperatorPrimary(t, op).Metadata, &binding))
 	require.NotEmpty(t, binding.ID)
 	return binding.ID
 }

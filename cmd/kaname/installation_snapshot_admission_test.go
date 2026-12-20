@@ -72,7 +72,7 @@ func rid08CreateAccount(t *testing.T, f *installationNativeWorld, name string) s
 	require.True(t, op.Done)
 	require.Nil(t, op.Error)
 	var any anypb.Any
-	require.NoError(t, protojson.Unmarshal(op.Response, &any))
+	require.NoError(t, protojson.Unmarshal(f.ridPrimaryOutcome(t, ctx, op, "user", f.operator.UserID()).Response, &any))
 	var account iamv1.Account
 	require.NoError(t, any.UnmarshalTo(&account))
 	require.NotEmpty(t, account.Id)

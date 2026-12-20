@@ -52,8 +52,9 @@ func rid06RevokeObserved(t *testing.T, w *ridLifecycleWorld, id string, public *
 		code, err = w.f.wire.JSON(ctx, http.MethodPost, "/iam/v1/grantDelegations/"+id+":revoke", w.f.operator.Bearer(), map[string]any{}, &op)
 		require.NoError(t, err)
 		require.Equal(t, http.StatusOK, code)
-		op, err = w.f.wire.AwaitOperation(ctx, w.f.operator.Bearer(), op)
-		require.NoError(t, err)
+		receipt, pollErr := w.f.wire.AwaitOperation(ctx, w.f.operator.Bearer(), op)
+		require.NoError(t, pollErr)
+		op = w.f.ridPrimaryOutcome(t, ctx, receipt, "user", w.f.operator.UserID())
 	}
 	require.True(t, op.Done)
 	require.Nil(t, op.Error)
@@ -568,7 +569,8 @@ func ridNativeRevokeExplicitRecovery(t *testing.T) {
 		_, priorOperations := w.grantIdentityCensus(t)
 		var op ridLifecycleOperation
 		if public == nil {
-			op = w.f.ridOperation(t, "POST", "/iam/v1/grantDelegations", token, w.gdCreateBody(w.f.tenantID, w.issuer.ID), 0)
+			receipt := w.f.ridOperation(t, "POST", "/iam/v1/grantDelegations", token, w.gdCreateBody(w.f.tenantID, w.issuer.ID), 0)
+			op = w.f.ridPrimaryOutcome(t, w.f.given.ctx, receipt, "service_account", w.f.creator.ID)
 		} else {
 			op = public.create(t, w, token)
 		}
@@ -585,7 +587,7 @@ func ridNativeRevokeExplicitRecovery(t *testing.T) {
 		require.NoError(t, protojson.Unmarshal(op.Response, &responseAny))
 		var response iamv1.GrantDelegation
 		require.NoError(t, responseAny.UnmarshalTo(&response))
-		require.True(t, proto.Equal(&response, &next), "explicit Create response and ordinary public Get agree in full")
+		require.True(t, proto.Equal(&response, &next), "committed Create and ordinary public Get agree in full")
 		require.Equal(t, iamv1.GrantDelegation_ACTIVE, next.Status)
 		require.Equal(t, old.AccountId, next.AccountId)
 		require.True(t, proto.Equal(old.Delegate, next.Delegate))
