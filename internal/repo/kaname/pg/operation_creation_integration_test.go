@@ -16,6 +16,7 @@ import (
 	"github.com/PRO-Robotech/corelib/operations"
 	"github.com/PRO-Robotech/corelib/principalwire"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/api/project"
+	"github.com/PRO-Robotech/kaname/internal/apps/kaname/operationresolver"
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
 	"github.com/PRO-Robotech/kaname/internal/authzguard"
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -79,6 +80,9 @@ func TestOperationTarget_CreationCommitsOnlyWithItsWriter(t *testing.T) {
 	require.NoError(t, err)
 	insert(worker, l.a, true, true)
 	check(true)
+	owned := repo.PublicReads().(operations.OwnedOperationRepo)
+	_, err = owned.CancelOwned(a, op.ID, operations.OwnerFromPrincipal(op.Principal))
+	require.ErrorIs(t, err, operations.ErrAlreadyDone, "a committed creation cannot be canceled before MarkDone")
 	page, _, err = list.Execute(a, id, 1, "")
 	require.NoError(t, err)
 	require.Len(t, page, 1)
@@ -90,6 +94,37 @@ func TestOperationTarget_CreationCommitsOnlyWithItsWriter(t *testing.T) {
 	page, _, err = list.Execute(a, id, 1, "")
 	require.NoError(t, err)
 	require.Empty(t, page)
+	// Crash after writing the original, crash before writing the replacement,
+	// and a cancellation that wins before the worker. All reference a live ID.
+	pendingCreate := func() (operations.Operation, context.Context) {
+		t.Helper()
+		cmd := operationFor(t, a, &iamv1.CreateProjectMetadata{ProjectId: id, AccountId: string(l.a)})
+		bind, err := shared.AdmitResourceCreation(a, repo, cmd)
+		require.NoError(t, err)
+		return cmd, bind(operations.WithPrincipal(context.Background(), cmd.Principal))
+	}
+	uncommitted, _ := pendingCreate()
+	canceled, canceledWorker := pendingCreate()
+	_, err = owned.CancelOwned(a, canceled.ID, operations.OwnerFromPrincipal(canceled.Principal))
+	require.NoError(t, err)
+	sweep := operations.NewReconciler(pool, operationresolver.New(storage, nil, nil), operations.ReconcilerConfig{Schema: "kaname", OrphanGrace: time.Nanosecond})
+	n, err := sweep.Sweep(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+	recovered, err := repo.Get(ctx, op.ID)
+	require.NoError(t, err)
+	require.True(t, recovered.Done)
+	require.Nil(t, recovered.Error)
+	require.Empty(t, recovered.Response.GetValue(), "never recover a replacement into an old operation")
+	interrupted, err := repo.Get(ctx, uncommitted.ID)
+	require.NoError(t, err)
+	require.True(t, interrupted.Done)
+	require.NotNil(t, interrupted.Error)
+	require.Nil(t, interrupted.Response)
+	_, err = pool.Exec(ctx, "DELETE FROM kaname.projects WHERE id=$1", id)
+	require.NoError(t, err)
+	insert(canceledWorker, l.a, true, false)
+
 	// Exercise the real asynchronous use case including context detachment.
 	pending, err := project.NewCreateProjectUseCase(storage, repo).Execute(a, domain.Project{AccountID: l.a, Name: "worker-project"})
 	require.NoError(t, err)

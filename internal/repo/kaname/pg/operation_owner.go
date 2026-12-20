@@ -84,20 +84,44 @@ func (r *operationOwnerReads) receipt(ctx context.Context, id string, args pgx.N
 	return op, nil
 }
 
+// The creation trigger takes this same lock before recording a commit.
+// The next command must get a fresh snapshot after any wait, otherwise a
+// creation committed just before cancellation could be labelled canceled.
+const lockOwnerSQL = `SELECT true FROM ONLY kaname.operations o
+ JOIN ONLY kaname.operation_admissions a ON a.operation_id=o.id
+ WHERE ` + operationOwnerPredicate + ` FOR UPDATE OF o`
+
 // Match the Corelib terminal CAS, including idempotence, with admission
 // and scope in the UPDATE itself. A preliminary Get cannot authorize it.
 const cancelOwnerSQL = `UPDATE ONLY kaname.operations AS o
  SET done=true,modified_at=statement_timestamp(),error_code=1,error_message='operation cancelled'
  FROM ONLY kaname.operation_admissions a
- WHERE NOT o.done AND ` + operationOwnerPredicate
+ WHERE NOT o.done AND NOT (a.proposed AND a.target_generation IS NOT NULL)
+ AND ` + operationOwnerPredicate
 
 func (r *operationOwnerReads) CancelOwned(ctx context.Context, id string, owner operations.Owner) (*operations.Operation, error) {
 	args, err := r.owner(ctx, id, owner)
 	if err != nil {
 		return nil, err
 	}
-	tag, err := r.pool.Exec(ctx, cancelOwnerSQL, args)
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
+		return nil, unavailableOperationProof()
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var found bool
+	err = tx.QueryRow(ctx, lockOwnerSQL, args).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, operations.ErrNotFound
+	}
+	if err != nil || !found {
+		return nil, unavailableOperationProof()
+	}
+	tag, err := tx.Exec(ctx, cancelOwnerSQL, args)
+	if err != nil {
+		return nil, unavailableOperationProof()
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return nil, unavailableOperationProof()
 	}
 	if tag.RowsAffected() == 1 {
@@ -110,8 +134,5 @@ func (r *operationOwnerReads) CancelOwned(ctx context.Context, id string, owner 
 	if existing.Done && existing.Error.GetCode() == int32(codes.Canceled) {
 		return existing, nil
 	}
-	if existing.Done {
-		return nil, operations.ErrAlreadyDone
-	}
-	return nil, operations.ErrNotFound
+	return nil, operations.ErrAlreadyDone
 }
