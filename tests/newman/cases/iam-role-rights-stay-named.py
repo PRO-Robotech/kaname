@@ -69,13 +69,77 @@ def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
     followup = [assert_op_success(op_var=operation, retry_unapplied_to=request.name,
                                   retry_once_var=retry_var,
                                   retry_unapplied_delays_ms=retry_unapplied_delays_ms)] if retry_unapplied else done()
-    steps = [request, *followup]
+    if capture and method == "POST":
+        if auth == HUMAN:
+            return delegated_grant(request, followup, capture)
+        return confirmed_creation(request, *followup, result_var=capture, op_var=operation)
     if capture:
-        # Фиксируем только после успешного завершения, из завершённой операции.
-        if retry_unapplied:
-            steps[-1].test_script.append("if (!(j.done === true && j.response && !j.error)) return;")
-        steps[-1].test_script.extend(save_from_response("j.response && j.response.id", capture))
-    return steps
+        # The target of a patch is already known. A receipt cannot select
+        # a different resource for a later mutation.
+        if method != "PATCH" or path != "/iam/v1/roles/{{escRole}}":
+            raise ValueError("only a known role may be captured by this patch")
+        request.pre_script.append(f"pm.environment.unset({js_str(capture)});")
+        followup[-1].test_script += [
+            "const known = pm.environment.get('escRole');",
+            "const ok = !!known && j.id === pm.environment.get('opId') && j.done === true && !j.error &&",
+            "  j.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && !j.metadata;",
+            "pm.test('the receipt confirms the patch', () => pm.expect(ok).to.eql(true));",
+            f"if (ok) pm.environment.set({js_str(capture)}, known);",
+        ]
+    return [request, *followup]
+
+
+def delegated_grant(request, polls, capture):
+    """The grantee can issue this binding without having List or history rights.
+
+    Both resources were minted for this run. The same setup administrator
+    observes the exact transition from no grant to one matching active grant.
+    """
+    if request.body != ve or request.path != "/iam/v1/accessBindings":
+        raise ValueError("only the wildcard control can use this observation")
+    path = "/iam/v1/accessBindings:listBySubject?subjectType=service_account&subjectId={{escSa}}&pageSize=1000"
+    select = [
+        "const page = pm.response.json();",
+        "const subject = pm.environment.get('escSa'), role = pm.environment.get('escGrantRole');",
+        "const project = pm.environment.get('gdRegistryProjectId');",
+        "const scoped = !!subject && !!role && !!project && pm.response.code === 200 && !page.nextPageToken;",
+        "const rows = (page.accessBindings || []).filter(r => r.subjectType === 'service_account' &&",
+        "  r.subjectId === subject && r.roleId === role && r.scopeType === 'iam.project' &&",
+        "  r.scopeId === project && r.status === 'ACTIVE');",
+        "const key = JSON.stringify([subject,role,project]);",
+    ]
+    before = Step(name="wildcard-before-grant", method="GET", path=path, auth=OWNER, pre_script=[
+        f"pm.environment.unset({js_str(capture)});",
+        "pm.environment.unset('escAbsentGrant'); pm.environment.unset('escConfirmedGrant');",
+        "pm.environment.unset('escGrantResultId');",
+    ], test_script=[*select,
+        "pm.test('there is no matching grant', () => pm.expect(scoped && !rows.length).to.eql(true));",
+        "if (scoped && !rows.length) pm.environment.set('escAbsentGrant', key);",
+    ])
+    polls[-1].test_script += [
+        "const minimal = !j.metadata && j.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1;",
+        "const typed = j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata' &&",
+        "  j.response?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
+        "  /^acb[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.accessBindingId &&",
+        "  j.response.scopeType === 'iam.project' && j.response.scopeId === pm.environment.get('gdRegistryProjectId') &&",
+        "  j.response.roleId === pm.environment.get('escGrantRole') && j.response.subjectType === 'service_account' &&",
+        "  j.response.subjectId === pm.environment.get('escSa') && j.response.status === 'ACTIVE';",
+        "const exact = pm.response.code === 200 && j.id === pm.environment.get('opId') && /^iop[a-z0-9]+$/.test(j.id) &&",
+        "  j.done === true && !j.error && !j.description && !j.principalId && !j.createdBy && (minimal || typed);",
+        "pm.test('the issuing login confirms the intended grant', () => pm.expect(exact).to.eql(true));",
+        "if (exact) pm.environment.set('escConfirmedGrant', j.id);",
+        "if (exact && typed) pm.environment.set('escGrantResultId', j.response.id);",
+    ]
+    after = Step(name="wildcard-after-grant", method="GET", path=path, auth=OWNER, test_script=[*select,
+        "const one = scoped && key === pm.environment.get('escAbsentGrant') && rows.length === 1 &&",
+        "  !!pm.environment.get('opId') && pm.environment.get('escConfirmedGrant') === pm.environment.get('opId') &&",
+        "  (!pm.environment.get('escGrantResultId') || rows[0].id === pm.environment.get('escGrantResultId')) &&",
+        "  /^acb[a-z0-9]+$/.test(rows[0].id) && !!rows[0].target?.allInScope && rows[0].subjects?.length === 1 &&",
+        "  rows[0].subjects[0].type === 'SUBJECT_TYPE_SERVICE_ACCOUNT' && rows[0].subjects[0].id === subject;",
+        "pm.test('the matching project grant was issued exactly once', () => pm.expect(one).to.eql(true));",
+        f"if (one) pm.environment.set({js_str(capture)}, rows[0].id);",
+    ])
+    return [before, request, *polls, after]
 
 
 def role_input(key, module, resource, verbs):
@@ -88,7 +152,7 @@ def role_input(key, module, resource, verbs):
 
 def role(key, module, resource, verbs):
     return _create_fixture(key, "/iam/v1/roles", role_input(key, module, resource, verbs),
-                           OWNER, id_field="roleId", id_prefix="rol", resource="role")
+                           OWNER)
 
 
 def grant(key, role_id, subject="humanEscUserId", kind="USER", account=False, *, name=None):
@@ -120,27 +184,17 @@ def empty():
             "});"])]
 
 
-def _create_fixture(key, path, body, auth, *, id_field, id_prefix, resource):
+def _create_fixture(key, path, body, auth):
     """Capture a fixture only from its own successful Create Operation."""
     create_name = "create-" + key
     operation = key + "CreateOpId"
     retired = operation + "Unapplied"
     pending = js_str(retired + "Pending")
     operation_id = ("typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) && typeof j.done === 'boolean' && "
-                    "j.metadata && typeof j.metadata === 'object' && !Array.isArray(j.metadata) ? j.id : undefined")
+                    "!j.metadata ? j.id : undefined")
     completion = assert_op_success(op_var=operation, retry_unapplied_to=create_name,
                                    retry_once_var=retired)
-    completion.test_script += [
-        "if (!(j.done === true && j.response && !j.error)) return;",
-        f"const committedId = j.metadata && j.metadata[{js_str(id_field)}];",
-        f"const prefix = {js_str(id_prefix)};",
-        "const committed = typeof committedId === 'string' && committedId.startsWith(prefix) &&",
-        "  /^[a-z0-9]+$/.test(committedId.slice(prefix.length)) && j.response.id === committedId;",
-        f"pm.test({js_str(f'created {resource} matches the Operation metadata')}, "
-        "() => pm.expect(committed).to.eql(true));",
-        f"if (committed) pm.environment.set({js_str(key)}, committedId);",
-    ]
-    return [
+    return confirmed_creation(
         Step(name=create_name, method="POST", path=path, body=body, auth=auth,
              pre_script=[f"if (pm.environment.get({pending}) !== '1') pm.environment.unset({js_str(retired)});",
                          f"pm.environment.unset({pending});",
@@ -148,20 +202,20 @@ def _create_fixture(key, path, body, auth, *, id_field, id_prefix, resource):
                          f"pm.environment.unset({js_str(key)});"],
              test_script=[*assert_status(200), "if (pm.response.code !== 200) return;",
                           *assert_operation_envelope(), *save_from_response(operation_id, operation)]),
-        completion,
-    ]
+        completion, result_var=key, op_var=operation,
+    )
 
 
 def sa(key, account="A"):
     return _create_fixture(key, "/iam/v1/serviceAccounts", {
         "name": key.lower() + "-{{runId}}", "accountId": var("account" + account + "Id"),
-    }, "jwtAccountAdmin" + account, id_field="serviceAccountId", id_prefix="sva", resource="service account")
+    }, "jwtAccountAdmin" + account)
 
 
 def group(key):
     return _create_fixture(key, "/iam/v1/groups", {
         "accountId": var("accountAId"), "name": key.lower() + "-{{runId}}",
-    }, OWNER, id_field="groupId", id_prefix="grp", resource="group")
+    }, OWNER)
 
 
 def denied(saved=None, same=None):
@@ -235,11 +289,9 @@ def lawful_twin_update():
     operation = "escLawfulTwinOpId"
     retired = js_str(f"_{operation}Unapplied")
     target_scope = [
-        "const target = j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UpdateServiceAccountMetadata' &&",
-        "  typeof j.metadata.serviceAccountId === 'string' && j.metadata.serviceAccountId !== '' &&",
-        "  j.metadata.serviceAccountId === pm.environment.get('escMutationTarget') &&",
-        "  typeof j.metadata.accountId === 'string' && j.metadata.accountId !== '' &&",
-        "  j.metadata.accountId === pm.environment.get('accountAId');",
+        "const target = !!pm.environment.get('escMutationTarget') && !!pm.environment.get('accountAId') &&",
+        "  !j.metadata && !j.description && !j.createdBy && !j.principalId && (!j.response ||",
+        "  (j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1));",
     ]
     completed = assert_op_success(auth=HUMAN, op_var=operation, retry_unapplied_to=name,
                                   retry_unapplied_delays_ms=(1000, 2000))
@@ -273,7 +325,7 @@ def lawful_twin_update():
                  f"const retired = JSON.parse(pm.environment.get({retired}) || '[]');",
                  "const accepted = target && typeof j.id === 'string' && /^iop[a-z0-9]+$/.test(j.id) &&",
                  "  !retired.includes(j.id);",
-                 "pm.test('accepted update Operation names the target service account', () => pm.expect(accepted).to.eql(true));",
+                 "pm.test('the update returned a fresh receipt without private fields', () => pm.expect(accepted).to.eql(true));",
                  f"if (accepted) pm.environment.set({js_str(operation)}, j.id);",
              ]),
         completed,
@@ -312,6 +364,11 @@ case(2, "delete-only and update/delete twin", [
     Step(name="twin-update-is-observable", method="GET",
          path="/iam/v1/serviceAccounts/{{escMutationTarget}}", auth=OWNER,
          test_script=[*assert_status(200),
+             "pm.test('the same account and service account are visible to the owner', () => {",
+             "  const row = pm.response.json();",
+             "  pm.expect(row.id).to.eql(pm.environment.get('escMutationTarget'));",
+             "  pm.expect(row.accountId).to.eql(pm.environment.get('accountAId'));",
+             "});",
              "pm.test('lawful twin changed the persisted target description', () => pm.expect(pm.response.json().description).to.eql(pm.environment.replaceIn('esc-allowed-{{runId}}')));"] ),
     *remove("/iam/v1/accessBindings", "escSaTwinHold"),
     *grant("escSaHold", "escSaDelete", account=True, name="grant-restored-escSaHold"),
@@ -338,13 +395,32 @@ def positive_role_update(name, body, auth):
         "  try {",
         "    const j = pm.response.json();",
         "    const roleId = pm.environment.get('escRole');",
-        "    return roleId && j?.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UpdateRoleMetadata'",
-        "      && j.metadata.roleId === roleId ? j : undefined;",
+        "    const minimal = !j.metadata && (!j.response || (j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1));",
+        "    const typed = j.done === true && !j.error && j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UpdateRoleMetadata'",
+        "      && j.metadata.roleId === roleId && j.response?.id === roleId && j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role';",
+        f"    return roleId && !j.description && !j.createdBy && !j.principalId && (minimal || ({'true' if auth == HUMAN else 'false'} && typed)) ? j : undefined;",
         "  } catch { return undefined; }",
         "})();",
         *checks,
     ]
-    return [request, completed]
+    field = body["updateMask"]
+    proof = Step(name=name + "-read-updated", method="GET", path="/iam/v1/roles/{{escRole}}", auth=OWNER,
+                 test_script=[
+                     *assert_status(200),
+                     "pm.test('the intended role changed', () => {",
+                     "  const role = pm.response.json();",
+                     "  pm.expect(role.id).to.eql(pm.environment.get('escRole'));",
+                     "  pm.expect(role.accountId).to.eql(pm.environment.get('accountAId'));",
+                     *(['  pm.expect(role.description).to.eql(' + js_str(body["description"]) + ');']
+                       if field == "description" else [
+                          "  pm.expect(role.rules).to.have.lengthOf(1);",
+                          "  pm.expect(role.rules[0].module).to.eql('registry');",
+                          "  pm.expect(role.rules[0].resources).to.eql(['registries']);",
+                          "  pm.expect(role.rules[0].verbs).to.eql(['*']);",
+                       ]),
+                     "});",
+                 ])
+    return [request, completed, proof]
 
 
 ur = {"updateMask": "rules", "rules": [{"module": "registry", "resources": ["registries"], "verbs": ["*"]}]}
@@ -389,7 +465,6 @@ def am(group_id, member_id):
 
 am_path, am_body = am("escGroup", "escMemberA")
 control_path, control_body = am("escEmptyGroup", "escMemberA")
-missing_message = "referenced resource does not exist; create it or correct the reference before retrying"
 foreign_steps = []
 for label, member in [("foreign", var("escMemberB")), ("missing", "sva0000000000000ghst")]:
     foreign_steps.extend([
@@ -397,13 +472,15 @@ for label, member in [("foreign", var("escMemberB")), ("missing", "sva0000000000
              body={"memberType": "service_account", "memberId": member}, auth=OWNER,
              test_script=[*assert_status(200), *save_from_response("j.id", "opId")]),
         poll_operation_until_done(),
-        assert_op_error(9, "FAILED_PRECONDITION"),
+        assert_private_op_error(9, "FAILED_PRECONDITION"),
         Step(name=label + "-exact-error", method="GET", path="/operations/{{opId}}", auth=OWNER,
              test_script=[*assert_status(200),
-                "pm.test('done with exact missing-reference refusal', () => {",
+                "pm.test('both missing-reference cases hide details on repeat reads', () => {",
                 "  const j = pm.response.json(); pm.expect(j.done).to.eql(true);",
                 "  pm.expect(j.error.code).to.eql(9);",
-                "  pm.expect(j.error.message).to.eql(" + js_str(missing_message) + ");",
+                "  pm.expect(j.id).to.eql(pm.environment.get('opId'));",
+                "  pm.expect(j.error.message || '').to.eql('');",
+                "  pm.expect(j.error.details || []).to.eql([]);",
                 "});",
                 "pm.environment.set('escMissingForm', JSON.stringify(pm.response.json().error));"
                 if label == "foreign" else

@@ -465,7 +465,7 @@ assert.deepEqual(send(400, JSON.stringify(refusal), 'sc19-project'),
   {retry: false, asserted: [true, true, true, true, true]});
 for (const twin of ['grant-escHold', 'grant-escSaTwinHold', 'grant-escEditHold']) {
   assert.deepEqual(send(409, JSON.stringify(aborted), twin), {retry: true, asserted: []});
-  assert.deepEqual(send(200, '{"id":"ioptwin"}', twin), {retry: false, asserted: [true]});
+  assert.deepEqual(send(200, '{"id":"ioptwin"}', twin), {retry: false, asserted: [true, true]});
   assert.equal(env.get(twin.slice('grant-'.length) + 'OpId'), 'ioptwin');
   assert.deepEqual(send(409, JSON.stringify({...aborted, id: 'iopprior'}), twin), {retry: false, asserted: [false]});
   assert.deepEqual(send(409, JSON.stringify({...aborted, done: true}), twin), {retry: false, asserted: [false]});
@@ -676,11 +676,20 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                     assert f"pm.environment.get({gen.js_str(auth)})" in _script(item, "prerequest")
                     create_pre = _script(items[target[0]], "prerequest")
                     assert f"pm.environment.unset({gen.js_str(resource)})" in create_pre
-                    assert f"j.metadata[{gen.js_str(id_field)}]" in script
-                    assert "j.response.id === committedId" in script
+                    assert "type.googleapis.com/google.protobuf.Empty" in script
+                    assert "j.response.id" not in script
+                    listing = items[name + "-read-created"]
+                    history = items[name + "-verify-creation"]
+                    assert f"pm.environment.get({gen.js_str(auth)})" in _script(listing, "prerequest")
+                    assert f"pm.environment.get({gen.js_str(auth)})" in _script(history, "prerequest")
+                    assert "row.id === operation" in _script(history, "test")
+                    assert "record.description === 'Create'" in _script(history, "test")
+                    assert f"if (committed) pm.environment.set({gen.js_str(resource)}, candidate);" in _script(history, "test")
+                    prefix = {"roleId": "rol", "groupId": "grp", "serviceAccountId": "sva"}[id_field]
+                    assert f"/^{prefix}[a-z0-9]+$/" in _script(listing, "test")
                     if redirect in role_inputs:
                         assert f"pm.environment.get({gen.js_str(auth)})" in create_pre
-                        assert "const prefix = 'rol';" in script
+                        assert "accountId={{accountAId}}" in gen._url_raw(listing)
                         request = items[target[0]]["request"]
                         assert request["method"] == "POST" and request["url"]["raw"].endswith("/iam/v1/roles")
                         module, kind, verbs = role_inputs[redirect]
@@ -692,7 +701,7 @@ def test_esc_fixture_setups_retry_the_terminal_rollback():
                 if redirect == ("IAM-ESC-E2", "lawful-twin-real-update"):
                     assert "/operations/{{escLawfulTwinOpId}}" in item["request"]["url"]["raw"]
                     retired = "JSON.parse(pm.environment.get('_escLawfulTwinOpIdUnapplied') || '[]')"
-                    for receipt in ("UpdateServiceAccountMetadata", "pm.environment.get('escMutationTarget')",
+                    for receipt in ("!j.metadata", "type.googleapis.com/google.protobuf.Empty", "pm.environment.get('escMutationTarget')",
                                     "pm.environment.get('accountAId')", retired,
                                     "j.id === expected && !retired.includes(j.id)", "j.response === undefined",
                                     "retired.length < 2", "[1000, 2000][retired.length]"):
@@ -735,8 +744,9 @@ def test_esc_e3_requires_the_project_binding_to_materialize_before_the_first_ref
     case = next(case for case in _esc_fixture().CASES if case.id == "IAM-ESC-E3")
     items = _items(case)
     before = list(items).index("door-refusal")
-    assert list(items)[before - 3:before] == [
-        "grant-escHold", "assert-op-success", "esc-hold-materialized"]
+    assert list(items)[before - 5:before] == [
+        "grant-escHold", "assert-op-success", "grant-escHold-read-created",
+        "grant-escHold-verify-creation", "esc-hold-materialized"]
     for name in ("door-refusal", "rules-refusal", "admin-rules-twin"):
         assert "setNextRequest" not in _script(items[name], "test")
     read = items["esc-hold-materialized"]
@@ -815,8 +825,8 @@ const env = new Map();
 const role = 'fixture-role';
 const metadata = {'@type': 'type.googleapis.com/kaname.cloud.iam.v1.UpdateRoleMetadata', roleId: role};
 const refusal = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
-const aborted = id => ({id, done: true, error: refusal, metadata});
-const succeeded = id => ({id, done: true, response: {}, metadata});
+const aborted = id => ({id, done: true, error: refusal});
+const succeeded = id => ({id, done: true, response: {'@type':'type.googleapis.com/google.protobuf.Empty'}});
 
 function poll(body, code = 200) {
   let time = 0;
@@ -842,7 +852,7 @@ function start() {
 }
 function twoRollbacks() {
   start();
-  assert.equal(poll({id: 'first', done: false, metadata}).next, scripts.pollName);
+  assert.equal(poll({id: 'first', done: false}).next, scripts.pollName);
   for (const [id, nextId, delay] of [['first', 'second', 1000], ['second', 'third', 2000]]) {
     const retry = poll(aborted(id));
     assert.deepEqual([retry.next, retry.asserted], [scripts.submitName, []]);
@@ -871,7 +881,7 @@ for (const [body, code] of [
   [aborted('wrong-operation'), 200],
   [{...aborted('first'), metadata: {...metadata, roleId: 'other-role'}}, 200],
   [{...aborted('first'), metadata: {...metadata, '@type': 'wrong-metadata'}}, 200],
-  [{...aborted('first'), metadata: undefined}, 200],
+  [{...aborted('first'), metadata}, 200],
   [{...aborted('first'), error: {code: 7, message: 'permission denied'}}, 200],
   [{...aborted('first'), error: {...refusal, message: 'conflicting concurrent change, retry the request'}}, 200],
   [{...aborted('first'), response: null}, 200],
@@ -881,7 +891,7 @@ for (const [body, code] of [
   start();
   assertFinal(poll(body, code));
 }
-for (const body of [aborted('first'), {id: 'first', done: false, metadata}]) {
+for (const body of [aborted('first'), {id: 'first', done: false}]) {
   start();
   env.set('_opOkStarted', scripts.pollName);
   env.set('_opOkCount', String(scripts.cap));
@@ -1413,7 +1423,7 @@ for (const item of input.items) {
     execution: {skipRequest() {skipped = true;}, setNextRequest() {
       throw Error('unexpected retry');}},
     response: {code: 200, json: () => item.request.method === 'GET'
-      ? {id: 'current-op', done: true, response: {id: 'current-resource'}}
+      ? {id: 'current-op', done: true, response: {'@type':'type.googleapis.com/google.protobuf.Empty'}}
       : {id: 'current-op'}, text: () => '{}'},
     test(name, fn) {try {fn(); passed.push(name);} catch (e) {
       failures.push(name);}},
@@ -1478,7 +1488,7 @@ def test_esc_fixture_success_captures_only_its_own_operation_and_resource():
     assert len(result["requests"]) == 3
     assert all("current-op" in url for url in result["requests"][1:])
     assert result["opId"] == "current-op"
-    assert result["captured"] == "current-resource"
+    assert result["captured"] == "current-role"
     assert result["failures"] == []
 
 
@@ -1534,5 +1544,65 @@ for (const members of [[row,row],[{...row,accountId:'acc2'}],[{...row,userId:'us
   assert.equal(env.get('confirmed'),good?'usr1':undefined);
   assert(!env.has('opIdCandidate'));
 }
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)
+
+
+def test_grant_without_list_rights_requires_a_new_binding_observed_by_the_owner():
+    import json
+    import subprocess
+
+    fixture = _esc_fixture()
+    steps = fixture.mutation("wildcard-holder-grants", "/iam/v1/accessBindings", fixture.ve,
+                             fixture.HUMAN, "escGranted")
+    assert [s.auth for s in (steps[0], steps[-1])] == [fixture.OWNER, fixture.OWNER]
+    assert steps[1].auth == fixture.HUMAN
+    assert all(s.auth == gen.AUTH_INHERIT_OP for s in steps[2:-1])
+    assert steps[0].path == steps[-1].path
+    assert steps[0].path.startswith("/iam/v1/accessBindings:listBySubject?subjectType=service_account&")
+    scripts = ["\n".join(steps[0].pre_script)] + ["\n".join(steps[i].test_script) for i in [0, -2, -1]]
+    driver = r"""
+const assert = require('node:assert/strict');
+const [clear, before, poll, after] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const env = new Map([['opId','iop1'],['gdRegistryProjectId','prj2'],['escGrantRole','rol1'],['escSa','sva3']]);
+function execute(script, data) {
+  let failed = false;
+  const pm = {
+    info: {requestName:'control'},
+    response:{code:200,json:()=>data},
+    environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v),unset:k=>env.delete(k)},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.equal(v,w)}}),
+    execution:{setNextRequest:()=>assert.fail('unexpected retry')},
+  };
+  new Function('pm',script)(pm);
+  return !failed;
+}
+const row={id:'acb1',roleId:'rol1',scopeId:'prj2',scopeType:'iam.project',status:'ACTIVE',
+  target:{allInScope:{}}, subjectId:'sva3',subjectType:'service_account',
+  subjects:[{id:'sva3',type:'SUBJECT_TYPE_SERVICE_ACCOUNT'}]};
+const receipt={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const typed={id:'iop1',done:true,response:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding',...row},
+  metadata:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata',accessBindingId:'acb1'}};
+function check(initial, op, final, want) {
+  env.set('escGranted','stale');
+  assert(execute(clear,{}));assert(!env.has('escGranted'));
+  const a=execute(before,initial), b=execute(poll,op);
+  assert(!env.has('escGranted'));
+  const c=execute(after,final);
+  assert.equal(a && b && c,want);
+  assert.equal(env.get('escGranted'),want?'acb1':undefined);
+}
+const empty={accessBindings:[]}, active={accessBindings:[row]};
+for (const op of [receipt,typed]) {
+  check(empty,op,active,true);check(active,op,active,false);
+  check({...empty,nextPageToken:'x'},op,active,false);
+  check(empty,op,{accessBindings:[row,row]},false);
+  check(empty,{...op,id:'iop2'},active,false);
+  for(const delta of [{status:'REVOKED'},{scopeId:'prj3'},{subjectId:'sva2'},{roleId:'rol9'},{subjects:[]},{target:{}}])
+    check(empty,op,{accessBindings:[{...row,...delta}]},false);
+}
+check(empty,typed,{accessBindings:[{...row,id:'acb2'}]},false);
+check(empty,{...typed,response:{...typed.response,roleId:'rol9'}},active,false);
 """
     subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, timeout=15, check=True)

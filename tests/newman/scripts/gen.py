@@ -1503,6 +1503,13 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
         tier = fields["definitionTier"]
         parent = {"iam.account": "accountId", "iam.project": "projectId"}[tier["tierType"]]
         fields = {"name": fields["name"], parent: tier["tierId"]}
+    if collection == "accessBindings" and "subjects" in fields:
+        subjects = fields["subjects"]
+        if len(subjects) != 1 or "subjectId" in fields or "subjectType" in fields:
+            raise ValueError("the binding selector requires one unambiguous subject")
+        subject = subjects[0]
+        kind = {"SUBJECT_TYPE_" + key.upper(): key for key in ("user", "group", "service_account", "system_class")}
+        fields = {**fields, "subjectType": kind[subject["type"]], "subjectId": subject["id"]}
     if collection == "accessBindings":
         if fields.get("target") != {"allInScope": {}} or "subjectId" not in fields:
             raise ValueError("the binding selector requires one subject and an all-in-scope target")
@@ -1510,6 +1517,9 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
                   + "&subjectId=" + fields["subjectId"] + "&pageSize=1000")
         keys = ["subjectId", "subjectType", "roleId", "scopeId", "scopeType"]
         condition = "row.status === 'ACTIVE' && !!row.target?.allInScope && (row.subjects || []).length <= 1"
+        if "subjects" in fields:
+            condition += (" && row.subjects?.length === 1 && row.subjects[0].id === row.subjectId"
+                          " && row.subjects[0].type === 'SUBJECT_TYPE_' + row.subjectType.toUpperCase()")
     else:
         scope = "projectId" if "projectId" in fields else "accountId"
         if scope == "projectId" and collection != "roles":
