@@ -19,8 +19,12 @@ import (
 )
 
 func TestGroupMetadataReadinessRejectsChangedRoutinesAndPartialFacades(t *testing.T) {
-	source := migrationsteps.FS(t)
-	r := writerProtocolRig(t, migrationStage{source: source})
+	t.Run("current verifier", verifyCurrentGroupMetadataRoutines)
+	t.Run("registry downgrade", verifyGroupMetadataDowngrade)
+}
+
+func verifyCurrentGroupMetadataRoutines(t *testing.T) {
+	r := writerProtocolRig(t)
 	full, _ := fullContractActivate(t, r)
 	factory, err := kanamepg.NewMetadataMutationWriters(r.ctx, full, r.bundle)
 	require.NoError(t, err)
@@ -54,6 +58,23 @@ func TestGroupMetadataReadinessRejectsChangedRoutinesAndPartialFacades(t *testin
 			require.False(t, errors.As(err, &serverErr), "изменённое тело было вызвано до проверки")
 		})
 	}
+}
+
+func verifyGroupMetadataDowngrade(t *testing.T) {
+	// RegistryTip ends before the account ID migration. Check that the
+	// original SQL was ready, while this binary refuses its old fingerprints.
+	source := migrationsteps.FS(t)
+	r := writerProtocolRig(t, migrationStage{source: source})
+	full, _ := fullContractActivate(t, r)
+	factory, err := kanamepg.NewMetadataMutationWriters(r.ctx, full, r.bundle)
+	require.NoError(t, err)
+	var ready bool
+	require.NoError(t, r.runtime.QueryRow(r.ctx,
+		"SELECT kaname.authority_metadata_group_access_label_ready_v2()").Scan(&ready))
+	require.True(t, ready)
+	ports, err := factory.WithInstalledGroupAccessLabels(r.ctx)
+	require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+	require.Nil(t, ports)
 
 	// Настоящий Down возвращает все шесть фасадов к закрытому ABI 07000.
 	// Для каждой частичной выдачи проверяем запуск с тем же обычным LOGIN.

@@ -39,14 +39,17 @@ func TestFullPolicyDiscoveryReservationOrdersWaitingWriter(t *testing.T) {
 		return err
 	})
 	require.NoError(t, err)
+	// The role-ID cutover requires a fresh installation. Current writer
+	// readiness is covered by TestServiceAccountCreationRetriesWithReservedFullPolicyCensus.
 	assertWritersReady := func() {
 		t.Helper()
 		writer, err := roles.InstalledUserAccessLabels(r.ctx)
 		require.NoError(t, err)
 		require.NotNil(t, writer)
+		kanamepg.RequireReservationCreationReady(t, r.ctx, roles)
 		creation, err := roles.InstalledServiceAccountCreation(r.ctx)
-		require.NoError(t, err)
-		require.NotNil(t, creation)
+		require.ErrorIs(t, err, kaname.ErrSemanticIdentityUnavailable)
+		require.Nil(t, creation)
 		var installer bool
 		require.NoError(t, seat.QueryRow(r.ctx, `SELECT has_function_privilege(current_user,
 			'kaname.authority_metadata_user_install_v1(regrole,regrole,boolean)','EXECUTE')`).Scan(&installer))
