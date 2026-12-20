@@ -13,8 +13,8 @@ import (
 
 func TestRoleSelectorMoveTakesForeignFocalFromPredicateWithoutDescendants(t *testing.T) {
 	source, _, _ := resourceSourceFixture(t)
-	parent := domain.ResourceRef{Type: "iam.account", ID: "acc-one-------------"}
-	outside := domain.ResourceRef{Type: "iam.account", ID: "acc-two-------------"}
+	parent := domain.ResourceRef{Type: "iam.account", ID: "acc00000000000058013"}
+	outside := domain.ResourceRef{Type: "iam.account", ID: "acc00000000000058018"}
 	metadataKey := func(kind resourceSourceKind, ref domain.ResourceRef) resourceSourceKey {
 		return resourceSourceKey{kind: kind, typ: ref.Type, id: ref.ID}
 	}

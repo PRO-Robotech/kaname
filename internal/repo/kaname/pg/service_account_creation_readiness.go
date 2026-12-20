@@ -114,7 +114,7 @@ SELECT current_user=session_user AND EXISTS(
     AND p.pronargdefaults=0 AND p.provariadic=0 AND p.prosupport=0
     AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
     AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=CASE
-        WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL THEN '57e21eb5a22ca142cfa3ed0c34e7d6b7957c9ee347121c942394115ee52d43ef'
+        WHEN to_regprocedure('kaname._authority_module_seed_creation_v1(oid,jsonb)') IS NOT NULL THEN '813a5c4003edf84288bb3ed0ba84d5a26c7b786fbbeb7f74dda0bb7f38d8a69f'
         ELSE 'e292dcf532087a0016193a7c9ed528ae3d6b0ed54d79250f567223e3426c5b13' END
     AND has_function_privilege(p.oid,'EXECUTE')
     AND NOT EXISTS(SELECT FROM pg_catalog.pg_proc a WHERE a.pronamespace=n.oid AND a.proname=p.proname AND a.oid<>p.oid)

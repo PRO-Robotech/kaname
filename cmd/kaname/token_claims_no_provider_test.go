@@ -93,8 +93,8 @@ func TestOwnLaneClaimsCarryNoProviderAddressWithTheSettingUnset(t *testing.T) {
 	}
 
 	rows := rootClaimsRows{
-		user: domain.User{ID: "usr_own0000000000001", AccountID: "acc_own0000000000001", InviteStatus: domain.InviteStatusActive},
-		sa:   domain.ServiceAccount{ID: "sva_own0000000000001", AccountID: "acc_own0000000000001", Enabled: true},
+		user: domain.User{ID: "usr_own0000000000001", AccountID: "acc00000000000058055", InviteStatus: domain.InviteStatusActive},
+		sa:   domain.ServiceAccount{ID: "sva_own0000000000001", AccountID: "acc00000000000058055", Enabled: true},
 		uoc: domain.UserOAuthClient{ID: "uoc_own0000000000001", UserID: "usr_own0000000000001",
 			CredentialKind: domain.CredentialKindKeypair, CreatedAt: time.Unix(1_700_000_000, 0).UTC()},
 		soc: domain.ServiceAccountOAuthClient{ID: "soc_own0000000000001", SvaID: "sva_own0000000000001",

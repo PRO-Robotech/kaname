@@ -676,13 +676,14 @@ func measureAsk(t *testing.T, ctx context.Context, tx pgx.Tx, capture *verdictCa
 	before := tuplesRead(t, ctx, tx)
 	capture.reset()
 	verdict, _, err := relverdict.Ask(ctx, tx, q)
+	// Сверочный запрос прибора лежит за границей продуктового вызова.
+	res.calls = int64(capture.count())
 	after := tuplesRead(t, ctx, tx)
 	if err != nil {
 		t.Fatalf("вопрос %s в точке %s: %v", mode, p, err)
 	}
 	res.verdict = verdict.String()
 	res.tuples = after - before
-	res.calls = int64(capture.count())
 
 	axis, err := relverdict.LabelAxisForTest(strCatalogType, strModelType)
 	if err != nil {
@@ -768,9 +769,10 @@ func measureList(t *testing.T, ctx context.Context, tx pgx.Tx, capture *verdictC
 	if err != nil {
 		t.Fatalf("перечисление в точке %s: %v", p, err)
 	}
+	// Сверочный запрос прибора лежит за границей продуктового вызова.
+	res.calls = int64(capture.count())
 	after := tuplesRead(t, ctx, tx)
 	res.tuples = after - before
-	res.calls = int64(capture.count())
 	res.listed = len(ids)
 	res.elapsed = elapsed
 	res.verdict = fmt.Sprintf("отдано %d", len(ids))
@@ -1053,6 +1055,10 @@ func strengthAxisTitle(a scalegrid.Axis) string {
 }
 
 func renderVerdictAxis(b *strings.Builder, axis []strPointResult) {
+	if len(axis) == 0 {
+		fmt.Fprintln(b, "  Нет данных для оси вердиктов.")
+		return
+	}
 	w := func(f string, a ...any) { fmt.Fprintf(b, f, a...) }
 	for _, mode := range scalegrid.AskModes() {
 		w("\n  вопрос %s\n", mode)
@@ -1060,6 +1066,10 @@ func renderVerdictAxis(b *strings.Builder, axis []strPointResult) {
 			"значение", "строк", "отброш.", "тронуто", "сканов", "сверочная", "обращ.", "p50", "p99", "вердикт")
 		for _, r := range axis {
 			a := r.ask(mode)
+			if a.invocations <= 0 {
+				w("  %-9d нет данных для вопроса %s\n", r.point.Value(), mode)
+				continue
+			}
 			mark := ""
 			if r.point.Seeded {
 				mark = "*"
@@ -1070,6 +1080,10 @@ func renderVerdictAxis(b *strings.Builder, axis []strPointResult) {
 				a.p50.Round(time.Microsecond), a.p99.Round(time.Microsecond), a.verdict)
 		}
 		lo, hi := axis[0].ask(mode), axis[len(axis)-1].ask(mode)
+		if lo.invocations <= 0 || hi.invocations <= 0 {
+			w("    нет данных для сравнения крайних точек\n")
+			continue
+		}
 		w("    отношение верхней к нижней: тронуто %s · сканов %s\n",
 			ratioText(hi.touched, lo.touched), ratioText(hi.loops, lo.loops))
 	}
@@ -1077,22 +1091,42 @@ func renderVerdictAxis(b *strings.Builder, axis []strPointResult) {
 	w("  %-9s %12s %12s %12s %14s\n", "значение", "allow", "deny(правило)", "дельта", "во сколько раз")
 	for _, r := range axis {
 		al, dn := r.ask(scalegrid.AskAllow), r.ask(scalegrid.AskDenyLabel)
+		if al.invocations <= 0 || dn.invocations <= 0 {
+			w("  %-9d нет данных для дельты\n", r.point.Value())
+			continue
+		}
 		w("  %-9d %12d %12d %+12d %14s\n",
 			r.point.Value(), al.touched, dn.touched, dn.touched-al.touched,
 			ratioText(dn.touched, al.touched))
 	}
-	w("\n  КОНТРОЛЬ ДЕШЁВОГО ОТКАЗА: ddeny(глагол) обязан быть ДЕШЕВЛЕ deny(правило).\n")
-	w("  Без него отчёт сказал бы «отказ дёшев» — и это была бы правда про фикстуру.\n")
+	w("\n  СРАВНЕНИЕ ОТКАЗОВ по числу затронутых строк\n")
 	w("  %-9s %14s %14s\n", "значение", "deny(глагол)", "deny(правило)")
 	for _, r := range axis {
-		w("  %-9d %14d %14d\n", r.point.Value(),
-			r.ask(scalegrid.AskDenyVerb).touched, r.ask(scalegrid.AskDenyLabel).touched)
+		verb, label := r.ask(scalegrid.AskDenyVerb), r.ask(scalegrid.AskDenyLabel)
+		if verb.invocations <= 0 || label.invocations <= 0 {
+			w("  %-9d deny(глагол) — нет данных для сравнения\n", r.point.Value())
+			continue
+		}
+		order := "равно"
+		if verb.touched < label.touched {
+			order = "меньше"
+		} else if verb.touched > label.touched {
+			order = "больше"
+		}
+		w("  %-9d %14d %14d   deny(глагол) — %s\n", r.point.Value(), verb.touched, label.touched, order)
 	}
 	w("\n  план по точкам (отношение двух приборов читается ТОЛЬКО внутри одного плана):\n")
 	for _, r := range axis {
-		w("    %-9d allow [%s]\n", r.point.Value(), r.ask(scalegrid.AskAllow).plan)
-		w("    %-9s deny  [%s]\n", "", r.ask(scalegrid.AskDenyLabel).plan)
+		w("    %-9d allow [%s]\n", r.point.Value(), verdictPlanText(r.ask(scalegrid.AskAllow)))
+		w("    %-9s deny  [%s]\n", "", verdictPlanText(r.ask(scalegrid.AskDenyLabel)))
 	}
+}
+
+func verdictPlanText(a askResult) string {
+	if a.invocations <= 0 || strings.TrimSpace(a.plan) == "" {
+		return "нет данных"
+	}
+	return a.plan
 }
 
 func renderListAxis(b *strings.Builder, axis []strPointResult) {
@@ -1107,6 +1141,10 @@ func renderListAxis(b *strings.Builder, axis []strPointResult) {
 		if a.sweeps == 0 {
 			a = r.ask(scalegrid.AskDenyLabel)
 		}
+		if a.invocations <= 0 || a.sweeps <= 0 {
+			w("  %-7d %d%%  нет данных List\n", r.point.Pg, r.point.AllowedShare)
+			continue
+		}
 		mark := ""
 		if r.point.Seeded {
 			mark = "*"
@@ -1116,8 +1154,8 @@ func renderListAxis(b *strings.Builder, axis []strPointResult) {
 			a.sweeps, a.listed, a.scanned, a.rows, a.touched, a.tuples,
 			a.elapsed.Round(time.Millisecond))
 	}
-	w("\n  «строк*» и «тронуто*» сняты с ПЕРВОГО захода: суммировать планы разных заходов\n")
-	w("  нельзя — это разные исполнения. Стоимость ВЫЗОВА читается по «заходов» × «строк*».\n")
+	w("\n  «строк*» и «тронуто*» относятся только к первому заходу.\n")
+	w("  Сумма по всем заходам не измерялась. Общее время относится к одному вызову List.\n")
 	w("  Колонка «осмотрено<=» — ВЕРХНЯЯ ОЦЕНКА (заходов × страница): последний заход\n")
 	w("  бывает неполон, а числа осмотренных кандидатов `List` наружу не отдаёт вовсе.\n")
 	w("  Точка 5000 помечена «*» и как СВЕРХ КОНТРАКТА: у `List` верхнего предела нет\n")

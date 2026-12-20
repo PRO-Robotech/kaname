@@ -52,7 +52,7 @@ func TestSubjectPrivilegeToProto_DirectDerivationUnchanged(t *testing.T) {
 		BindingID:    "acb0000000000dir01--",
 		RoleID:       "rol0000000000view1--",
 		ResourceType: "account",
-		ResourceID:   "acc-9---------------",
+		ResourceID:   "acc00000000000058002",
 		Scope:        domain.ScopeAccount,
 		Status:       domain.AccessBindingStatusActive,
 		CreatedAt:    time.Now(),
@@ -71,7 +71,7 @@ func TestSubjectPrivilegeToProto_ZeroDerivationReportsDirect(t *testing.T) {
 	got := subjectPrivilegeToProto(domain.SubjectPrivilege{
 		BindingID:    "acb0000000000zer01--",
 		ResourceType: "account",
-		ResourceID:   "acc-0---------------",
+		ResourceID:   "acc00000000000058001",
 		Scope:        domain.ScopeAccount,
 		Status:       domain.AccessBindingStatusActive,
 		CreatedAt:    time.Now(),

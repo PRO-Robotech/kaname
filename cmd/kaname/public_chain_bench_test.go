@@ -50,22 +50,7 @@ func BenchmarkPublicListenerChain_WellFormedID(b *testing.B) {
 	chain := testPublicChain(b, testPublicChainInputs{catalog: catalog, decider: benchAllowAll{}, prodMode: true})
 	ctx := metadata.NewIncomingContext(verifiedCertPeer(b, fwdGatewaySAN), metadata.Pairs(
 		grpcsrv.MDKeyPrincipalType, "service_account", grpcsrv.MDKeyPrincipalID, "sva-benchchain000001"))
-	req := &iamv1.GetProjectRequest{ProjectId: domain.PrefixProject + "00000000000notfnd"}
-	info := &grpc.UnaryServerInfo{FullMethod: "/kaname.cloud.iam.v1.ProjectService/Get"}
-	handler := func(context.Context, any) (any, error) { return nil, nil }
-
-	// Близнец до замера: вызов обязан дойти до обработчика, иначе замерялся
-	// бы отказ, а не путь допущенного.
-	if _, err := chain(ctx, req, info, handler); err != nil {
-		b.Fatalf("допущенный вызов не дошёл до обработчика — замер беспредметен: %v", err)
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, err := chain(ctx, req, info, handler); err != nil {
-			b.Fatal(err)
-		}
-	}
+	benchmarkIDInputs(b, ctx, chain, false)
 }
 
 // BenchmarkFormLink_WellFormedID — звено формы В ОДИНОЧКУ с боевым судьёй на
@@ -83,17 +68,48 @@ func BenchmarkFormLink_WellFormedID(b *testing.B) {
 	}
 	ctx := operations.WithPrincipal(context.Background(),
 		operations.Principal{Type: "service_account", ID: "sva-benchchain000001"})
-	req := &iamv1.GetProjectRequest{ProjectId: domain.PrefixProject + "00000000000notfnd"}
-	info := &grpc.UnaryServerInfo{FullMethod: "/kaname.cloud.iam.v1.ProjectService/Get"}
-	handler := func(context.Context, any) (any, error) { return nil, nil }
-	if _, err := link(ctx, req, info, handler); err != nil {
-		b.Fatalf("правильная форма отвергнута звеном — замер беспредметен: %v", err)
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, err := link(ctx, req, info, handler); err != nil {
-			b.Fatal(err)
-		}
+	benchmarkIDInputs(b, ctx, link, true)
+}
+
+func benchmarkIDInputs(b *testing.B, ctx context.Context, call grpc.UnaryServerInterceptor, checkAllocs bool) {
+	b.Helper()
+	for _, tc := range []struct {
+		name, method string
+		request      any
+	}{
+		{"project", "ProjectService/Get", &iamv1.GetProjectRequest{ProjectId: domain.PrefixProject + "00000000000notfnd"}},
+		{"account/godjee", "AccountService/Get", &iamv1.GetAccountRequest{AccountId: "godjee"}},
+		{"account/dlputi1u", "AccountService/Get", &iamv1.GetAccountRequest{AccountId: "dlputi1u"}},
+		{"account/generated", "AccountService/Get", &iamv1.GetAccountRequest{AccountId: "acc1a18042d81fb438d6"}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			info := &grpc.UnaryServerInfo{FullMethod: "/kaname.cloud.iam.v1." + tc.method}
+			var reached int
+			handler := func(context.Context, any) (any, error) { reached++; return nil, nil }
+			run := func() {
+				if _, err := call(ctx, tc.request, info, handler); err != nil {
+					b.Fatal(err)
+				}
+			}
+			run()
+			if reached != 1 {
+				b.Fatal("вызов не дошёл до обработчика")
+			}
+			if checkAllocs {
+				if n := testing.AllocsPerRun(100, run); n != 0 {
+					b.Fatalf("проверка формы выделяет %g объектов на вызов", n)
+				}
+			}
+			reached = 0
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				run()
+			}
+			b.StopTimer()
+			if reached != b.N {
+				b.Fatalf("обработчик принял %d вызовов из %d", reached, b.N)
+			}
+		})
 	}
 }

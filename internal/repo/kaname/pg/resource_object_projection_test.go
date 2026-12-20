@@ -15,23 +15,23 @@ import (
 func TestResourceObjectProjectionPersonUsesAllMembershipsNotLegacyHome(t *testing.T) {
 	p := parentCaptureFixture(t)
 	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceIAMObject, typ: "iam.user", id: "person"}, map[string]any{"id": "person", "account_id": "legacy-home", "labels": map[string]string{"team": "blue"}})
-	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceUserMemberships, typ: "iam.user", id: "person"}, map[string]any{"user_id": "person", "account_id": "account-b", "status": "PENDING"}, map[string]any{"user_id": "person", "account_id": "account-a-----------", "status": "ACTIVE"})
+	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceUserMemberships, typ: "iam.user", id: "person"}, map[string]any{"user_id": "person", "account_id": "account-b", "status": "PENDING"}, map[string]any{"user_id": "person", "account_id": "acc00000000000058083", "status": "ACTIVE"})
 	object, present, err := p.captureObjectProjection(context.Background(), "iam.user", "person")
 	require.NoError(t, err)
 	require.True(t, present)
-	require.Equal(t, []string{"account-a-----------", "account-b"}, object.ParentAccountIDs)
+	require.Equal(t, []string{"acc00000000000058083", "account-b"}, object.ParentAccountIDs)
 	require.NotContains(t, object.ParentAccountIDs, "legacy-home")
 	require.Equal(t, map[string]string{"team": "blue"}, object.Labels)
 }
 
 func TestResourceObjectProjectionKeepsCreatorAndProjectAccountSemantics(t *testing.T) {
 	p := parentCaptureFixture(t)
-	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceIAMObject, typ: "iam.serviceAccount", id: "child"}, map[string]any{"id": "child", "account_id": "account-------------", "created_by_type": "service_account", "created_by_id": "creator"})
+	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceIAMObject, typ: "iam.serviceAccount", id: "child"}, map[string]any{"id": "child", "account_id": "acc00000000000058081", "created_by_type": "service_account", "created_by_id": "creator"})
 	object, present, err := p.captureObjectProjection(context.Background(), "iam.serviceAccount", "child")
 	require.NoError(t, err)
 	require.True(t, present)
 	require.Equal(t, "service_account:creator", object.CreatedBy)
-	require.Equal(t, []string{"account-------------"}, object.ParentAccountIDs)
+	require.Equal(t, []string{"acc00000000000058081"}, object.ParentAccountIDs)
 	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceIAMObject, typ: "iam.role", id: "role----------------"}, map[string]any{"id": "role----------------", "project_id": "project", "account_id": nil})
 	parentCaptureProject(t, p, "project", "current-account")
 	object, present, err = p.captureObjectProjection(context.Background(), "iam.role", "role----------------")
@@ -44,13 +44,13 @@ func TestResourceObjectProjectionKeepsAccessLabelsSeparate(t *testing.T) {
 	p := parentCaptureFixture(t)
 	ordinary := map[string]string{"team": "ordinary"}
 	protected := map[string]string{"team": "protected"}
-	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceIAMObject, typ: "iam.account", id: "account-------------"}, map[string]any{
-		"id": "account-------------", "labels": ordinary, "access_labels": protected,
+	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceIAMObject, typ: "iam.account", id: "acc00000000000058081"}, map[string]any{
+		"id": "acc00000000000058081", "labels": ordinary, "access_labels": protected,
 	})
 	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceMirror, typ: "vpc.network", id: "network"}, map[string]any{
 		"object_type": "vpc.network", "object_id": "network", "labels": ordinary, "access_labels": protected,
 	})
-	for _, object := range []struct{ typ, id string }{{"iam.account", "account-------------"}, {"vpc.network", "network"}} {
+	for _, object := range []struct{ typ, id string }{{"iam.account", "acc00000000000058081"}, {"vpc.network", "network"}} {
 		projected, present, err := p.captureObjectProjection(context.Background(), object.typ, object.id)
 		require.NoError(t, err)
 		require.True(t, present)

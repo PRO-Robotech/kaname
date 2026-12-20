@@ -259,7 +259,7 @@ echo ""
 # Матрица CI использует только известные тяжёлые TOP и точные дополнения.
 # Неизвестные будущие Test/Example/Fuzz остаются в дополнениях; перечня всего дерева нет.
 partition_units_file=""
-if [ "$shard_total" = 18 ] || [ "$shard_total" = 19 ] || [ "$shard_total" = 23 ]; then
+if [ "$shard_total" = 18 ] || [ "$shard_total" = 19 ] || [ "$shard_total" = 24 ]; then
     printf '%s\n' "$pkgs" > "$work/selected-packages.txt" || exit 2
     python3 - "$work/selected-packages.txt" "$ROOT/.github/integration-shard-weights.txt" "$work/shard-plan.tsv" "$work/execution-plan.tsv" "$DEFAULT_WEIGHT" "$shard_total" <<'PYMATRIX' || exit 2
 import collections, pathlib, re, sys
@@ -1193,7 +1193,7 @@ if any(not any(index == i for index, _, _, _ in rows) for i in shards):
 # Сначала проверяем исходный план. Переносим только полные пакеты и точные
 # имена уже измеренных тестов. У каждого пакета остаётся одно дополнение
 # для всех будущих тестов. Пределы Go и задания не меняются.
-if total == 23:
+if total == 24:
     shards = range(total)
     loads.update(dict.fromkeys(range(19, total), 0))
     named = {(i, p): set(rx[2:-2].split("|")) for i, p, mode, rx in rows if mode == "run"}
@@ -1234,7 +1234,13 @@ if total == 23:
         "TestIntegration_IssuedContextSurvivesAnUpdateOfItsFamily",
         "TestTokenFamilySchema_KN_FRV_07_TheBaseAcceptsTheVocabularyAndRefusesTheRest",
     ])
-    move(12, 1, migration, 93, [
+    # В прогоне 50567795310 индексы 0 и 1 заняли 1385 и 1370 с.
+    # На 22 и 23 добавляем только вызовы уже назначенных пакетов.
+    move(0, 22, ab, 110, [
+        "TestFullBind_FB05_BindBelongsToTheActingSubject",
+        "TestFullBind_FB15_CreateUnusedRoleRequiresDefinitionCoverage",
+    ])
+    move(12, 23, migration, 96, [
         "TestStockSystemAccountClusterFact",
     ])
     move(4, 3, ab, 264, [
@@ -1360,12 +1366,42 @@ if total == 23:
         "TestGrantLockOrderCensusPairsDoNotDeadlock",
     ])
     move(19, 11, pg, 170, ["TestSubjectFilterPlan"])
-    # Миграции заняли 1371 с на индексе 2 и 1317 с на 16. На 1 было 875 с.
-    move(16, 1, migration, 245, [
+    # В прогоне 50549997108 индекс 1 занял 1398 с, индекс 16 — 929 с.
+    # Тест обычного правила (123 с) оставляем на 16. На 1 переносим три других.
+    move(16, 1, migration, 150, [
         "TestBindingGenerationDeletionDownPreservesOutstandingWitness",
-        "TestAccessLabelOrdinaryRuleLayoutKeepsTypedApplySeparate",
         "TestIntegration_LINE_A_1_28_AccessTokenIsIssuedIntoALiveFamilyOnly",
         "TestIntegration_AWI01_ActiveWithoutAWayInIsNotCommitted",
+    ])
+    # kaname#1047. Прогон 50558660442, индексы с нуля. На 2, 6 и 14 ушло
+    # 1413, 1374 и 1373 с. Десять новых проб миграций заняли локально
+    # не меньше 223 с. Собираем их с тяжёлыми пробами схемы и мигратора.
+    move(2, 23, migration, 205, [
+        "TestAccessBindingPairInSet_InsertWithAForeignPairIsRefusedAtCommit",
+        "TestIntegration_IamDropsAreMeasured",
+        "TestAccessBindingPairInSet_WritePathCostIsMeasured",
+        "TestAccessBindingPairInSet_ConcurrentPairMoveAndRowRemovalKeepThePairInTheSet",
+        "TestAccessBindingPairInSet_PairMovesOnlyInsideTheSet",
+    ])
+    move(12, 23, migration, 335, [
+        "TestAccountID33_StringFormMigrationRefusesLoudlyOnAViolator",
+        "TestAccountID33_StringFormMigrationRefusesLoudlyOnAFoldedViolator",
+        "TestAccountID33_StringFormMigrationWidensTheRegistryAndInstallsTheKey",
+        "TestAccountID33_RollbackProtectsEvenDeletedClientIDs",
+        "TestAccountIDOrder6a_AccountCreatedDuringTheRolloutIsHeldByTheKey",
+        "TestAccountIDStringFormInTheSchemaAgreesWithTheRecognizer",
+        "TestAccountHandleFoldInTheSchemaAgreesWithTheRecognizer",
+        "TestIORIRegistrationAuthorityMigrationRoundTrip",
+        "TestIORIRegistrationAuthorityMigrationPreservesHistoryOnDown",
+        "TestIORIRegistrationAuthorityMigrationDownWaitsForScopeWriter",
+    ])
+    move(14, 23, migrator_cli, 300, [
+        "TestRegistrationMigrator_OriginFlagsAreBoundToOriginalDefinitions",
+    ])
+    move(6, 19, pg, 168, [
+        "TestModuleWithdrawalCompletesUnderTenantRolesAtScale",
+        "TestInviteDecisionWholeAttemptRollbackAndCancellation",
+        "TestNativeMutationMaterializedTierAndVerbSources",
     ])
     # В этих пакетах дополнение остаётся у исходного владельца. Точные
     # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
@@ -1395,14 +1431,15 @@ if total == 23:
     whole[api + "listvisibility"] = 8
     whole[api + "session_revocations"] = 8
     whole[api + "user"] = 8
-    whole[internal + "testsupport/accesssnapshot"] = 21
+    # На 21 в том же прогоне ушло 1388 с. Переносим три пакета целиком.
+    whole[internal + "testsupport/accesssnapshot"] = 15
     whole[internal + "moduleseedparity"] = 21
     whole[pg + "/resource_mirror"] = 21
     whole[api + "internal_iam"] = 9
     whole[api + "access_binding/publicreadmodule"] = 9
     whole[internal + "subscriptionjournal"] = 19
-    whole[api + "cluster"] = 21
-    whole[internal + "authzguard"] = 21
+    whole[api + "cluster"] = 15
+    whole[internal + "authzguard"] = 18
     for k, (i, weight, pkg) in enumerate(owners):
         if pkg in whole:
             dest = whole[pkg]
@@ -1425,8 +1462,8 @@ if total == 23:
             len({(i, p) for i, p, _, _ in rows}) != len(rows) or
             collections.Counter(p for _, p, mode, _ in rows if mode == "all") !=
             collections.Counter(set(selected) - partitioned) or
-            len(rows) != len(selected) + 17):
-        raise SystemExit("нарушена полнота плана из 23 заданий")
+            len(rows) != len(selected) + 19):
+        raise SystemExit("нарушена полнота плана из 24 заданий")
 
 owner_file.write_text("".join(f"{i}\t{weight}\t{package}\n" for i, weight, package in owners))
 execution_file.write_text("".join("\t".join(map(str, row)) + "\n" for row in rows))

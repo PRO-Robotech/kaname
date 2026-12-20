@@ -5,6 +5,7 @@ package pg
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 
 	"github.com/PRO-Robotech/kaname/internal/domain"
@@ -27,8 +28,34 @@ type accountCreationReview struct {
 	projected map[domain.RoleID]bool
 }
 
+// Захват CRUD уже содержит точный срез реестра по запрошенному ID.
+// После удаления аккаунта запись в реестре остаётся, а связи с дочерними
+// объектами могут ещё сводиться. Такому ID не готовим новые выдачи.
+// SQL повторно проверяет срез под блокировками, затем после проверки
+// полномочий конфликт определяет обычное ограничение при вставке.
+func capturedAccountIDIssued(sources json.RawMessage, id domain.AccountID) (bool, error) {
+	type entry struct {
+		Row struct {
+			ID domain.AccountID `json:"id"`
+		} `json:"row"`
+	}
+	var image struct {
+		Tables struct {
+			Issued []entry `json:"issued_account_ids"`
+		} `json:"tables"`
+	}
+	if err := json.Unmarshal(sources, &image); err != nil {
+		return false, kaname.ErrSourceUnconfirmed
+	}
+	issued := image.Tables.Issued
+	if issued == nil || len(issued) > 1 || (len(issued) == 1 && issued[0].Row.ID != id) {
+		return false, kaname.ErrSourceUnconfirmed
+	}
+	return len(issued) == 1, nil
+}
+
 func (p *CRUDWriters) captureAccountCreation(ctx context.Context, rr pgx.Tx, life *resourceAttemptLifetime, request kaname.AccountCreateAuthority,
-	actor domain.Subject, budget *relverdict.AdministrativeReadBudget) (*accountCreationReview, error) {
+	actor domain.Subject, budget *relverdict.AdministrativeReadBudget, sources json.RawMessage) (*accountCreationReview, error) {
 	image, err := p.runner.bundle.PrepareAccountCreation(request.Account, request.DefaultProjectID, request.OwnerBindingID, actor)
 	if err != nil {
 		return nil, kaname.ErrSourceUnconfirmed
@@ -43,6 +70,10 @@ func (p *CRUDWriters) captureAccountCreation(ctx context.Context, rr pgx.Tx, lif
 	if err != nil {
 		return nil, err
 	}
+	issued, err := capturedAccountIDIssued(sources, request.Account.ID)
+	if err != nil {
+		return nil, err
+	}
 	refs := []domain.ResourceRef{{Type: "iam.account", ID: string(request.Account.ID)}, {Type: "iam.project", ID: string(request.DefaultProjectID)}, {Type: "iam.accessBinding", ID: string(request.OwnerBindingID)}}
 	models := []string{"account", "project", "iam_access_binding"}
 	for i, ref := range refs {
@@ -50,9 +81,7 @@ func (p *CRUDWriters) captureAccountCreation(ctx context.Context, rr pgx.Tx, lif
 		if err != nil {
 			return nil, err
 		}
-		if len(rows) != 0 {
-			// The native compiler freezes the existing row and selects a
-			// constraint refusal. Its body cannot create any new holder.
+		if len(rows) != 0 || (i == 0 && issued) {
 			if err := source.seal(); err != nil {
 				return nil, err
 			}
@@ -199,8 +228,7 @@ func (c *accountCreationReview) recheck(ctx context.Context, w *authorityWriteTx
 
 func (c *accountCreationReview) authorize(ctx context.Context, w *semanticAuthorityWriteTx) error {
 	if c.occupied != nil {
-		// RR and the held read both observed a conflicting primary row.
-		// Only the native constraint branch remains reachable.
+		// Подтверждена занятая строка объекта или бессрочная запись ID.
 		if !c.occupied.lifetime.valid(w.authorityWriteTx, w.bundle) {
 			return kaname.ErrSourceUnconfirmed
 		}

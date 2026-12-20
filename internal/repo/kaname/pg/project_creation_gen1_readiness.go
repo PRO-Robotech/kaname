@@ -70,7 +70,7 @@ func NewStagedProjectCreation(ctx context.Context, primary, seat *Repository, bu
 
 const projectCreationGen1ReadyDigestSQL = `CASE (` + inviteServiceOriginSchemaSQL + `)
     WHEN false THEN 'c13c805f5d88c66a69e13f3408cea37f64a4aeb7cb782b47f29123925c2d334a'
-    WHEN true THEN '724af29de88db286d5784027160d30d04a3cad184760b270e1517f782d53e9ff'
+    WHEN true THEN 'f7746b5cae1316ed78f7adeb34d9d25bc65c47bcb2570b883715af9d289cefb4'
 END`
 
 const projectCreationGen1ReadinessSQL = `

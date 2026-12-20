@@ -28,7 +28,7 @@ func TestAccessLabelSelectorMoveCarrierCensusKeepsDormantStoredMembers(t *testin
 	makeBinding := func(id string, status domain.AccessBindingStatus, expiry, revoked *time.Time) resourceSourceRow {
 		return makeRow(map[string]any{
 			"id": id, "role_id": role, "status": status, "created_at": at.Add(-time.Hour),
-			"expires_at": expiry, "revoked_at": revoked, "resource_type": "account", "resource_id": "acc-census----------",
+			"expires_at": expiry, "revoked_at": revoked, "resource_type": "account", "resource_id": "acc-census0000000000",
 			"scope": domain.ScopeAccount, "subject_type": "user", "subject_id": "usr-primary---------",
 			"labels": map[string]string{}, "target": map[string]bool{"allInScope": true},
 		})
@@ -50,12 +50,12 @@ func TestAccessLabelSelectorMoveCarrierCensusKeepsDormantStoredMembers(t *testin
 		return resourceSourceKey{kind: k, typ: "binding", id: id}
 	}
 	for _, id := range []string{"active", "expires-now", "pending", "revoked"} {
-		source.entries[bindingKey(resourceSourceBindingSubjects, id)] = []resourceSourceRow{makeSubject(id, "usr-primary---------", "acc-census----------", 1)}
+		source.entries[bindingKey(resourceSourceBindingSubjects, id)] = []resourceSourceRow{makeSubject(id, "usr-primary---------", "acc-census0000000000", 1)}
 		source.entries[bindingKey(resourceSourceBindingMembers, id)] = nil
 		source.entries[bindingKey(resourceSourceBindingLedger, id)] = nil
 	}
 	revokedSubjects := bindingKey(resourceSourceBindingSubjects, "revoked")
-	source.entries[revokedSubjects] = append(source.entries[revokedSubjects], makeSubject("revoked", "usr-other-----------", "acc-census----------", 0))
+	source.entries[revokedSubjects] = append(source.entries[revokedSubjects], makeSubject("revoked", "usr-other-----------", "acc-census0000000000", 0))
 	source.entries[bindingKey(resourceSourceBindingMembers, "revoked")] = []resourceSourceRow{makeRow(map[string]any{
 		"binding_id": "revoked", "role_id": role, "rule_fp": "public_reader:old@authenticated",
 		"object_type": "registry.registries", "object_id": "reg-retained", "verification_status": "ACTIVE",
@@ -81,7 +81,7 @@ func TestAccessLabelSelectorMoveCarrierCensusKeepsDormantStoredMembers(t *testin
 
 	complete := source.entries[revokedSubjects]
 	source.entries[revokedSubjects] = []resourceSourceRow{
-		makeSubject("revoked", "usr-other-----------", "acc-census----------", 0),
+		makeSubject("revoked", "usr-other-----------", "acc-census0000000000", 0),
 	}
 	got, err = readAccessLabelSelectorMoveCarriers(t.Context(), tx, source, role)
 	require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
@@ -139,7 +139,7 @@ func TestAccessLabelSelectorMoveCaptureBindsRequestToRoleVersion(t *testing.T) {
 	rules, err := domain.EncodeRules(declared)
 	require.NoError(t, err)
 	raw, err := json.Marshal(map[string]any{
-		"id": roleID, "account_id": "acc-census----------", "rules": json.RawMessage(rules),
+		"id": roleID, "account_id": "acc-census0000000000", "rules": json.RawMessage(rules),
 		"permissions": []string{}, "labels": map[string]string{}, "live": true,
 	})
 	require.NoError(t, err)
@@ -149,7 +149,7 @@ func TestAccessLabelSelectorMoveCaptureBindsRequestToRoleVersion(t *testing.T) {
 	source.entries[roleKey] = []resourceSourceRow{{state: string(state), value: raw}}
 	source.entries[resourceSourceKey{kind: resourceSourceRoleSelectors, typ: "role", id: string(roleID)}] = nil
 	source.entries[resourceSourceKey{kind: resourceSourceRoleBindings, typ: "role", id: string(roleID)}] = nil
-	scope := domain.ScopeAnchor{Type: "account", ID: "acc-census----------"}
+	scope := domain.ScopeAnchor{Type: "account", ID: "acc-census0000000000"}
 	parentCaptureRows(t, parents, resourceSourceKey{kind: resourceSourceAccount, typ: scope.Type, id: scope.ID}, map[string]string{"id": scope.ID})
 	predicate, err := json.Marshal(resourceSelectorPredicate{
 		RuleFP: declared[0].Fingerprint(), Arm: domain.ArmLabels, Scope: scope, Labels: declared[0].MatchLabels, Targets: []string{},

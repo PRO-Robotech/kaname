@@ -47,7 +47,7 @@ func TestAccessBindingListsRejectOutOfRangePageSizeOnTheRawRequest(t *testing.T)
 		}},
 		{"ListByAccount", func(h *Handler, ctx context.Context, size int64) error {
 			_, err := h.ListByAccount(ctx, &iamv1.ListAccessBindingsByAccountRequest{
-				AccountId: "acc_probe-----------", PageSize: size})
+				AccountId: "acc00000000000058063", PageSize: size})
 			return err
 		}},
 		{"ListByRole", func(h *Handler, ctx context.Context, size int64) error {
@@ -62,7 +62,7 @@ func TestAccessBindingListsRejectOutOfRangePageSizeOnTheRawRequest(t *testing.T)
 		}},
 		{"ListAssignableRoles", func(h *Handler, ctx context.Context, size int64) error {
 			_, err := h.ListAssignableRoles(ctx, &iamv1.ListAssignableRolesRequest{
-				ScopeType: "iam.account", ScopeId: "acc_probe-----------", PageSize: size})
+				ScopeType: "iam.account", ScopeId: "acc00000000000058063", PageSize: size})
 			return err
 		}},
 	}

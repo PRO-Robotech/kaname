@@ -46,7 +46,7 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
 
-// deleteProjectFixture — репозиторий с уже существующим проектом под acc-A000000000000000.
+// deleteProjectFixture — репозиторий с уже существующим проектом под acc00000000000058004.
 func deleteProjectFixture(t *testing.T) (*fakeProjRepo, *DeleteProjectUseCase) {
 	t.Helper()
 	repo := newFakeProjRepo()

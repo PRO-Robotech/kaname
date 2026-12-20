@@ -18,7 +18,7 @@ import (
 
 func selectorMoveGrantScope(id domain.AccessBindingID, role domain.RoleID, status domain.AccessBindingStatus, expiry *time.Time, subjects ...domain.Subject) accessLabelSelectorMoveScope {
 	b := domain.AccessBinding{
-		ID: id, RoleID: role, ResourceType: "account", ResourceID: "acc-one-------------", Scope: domain.ScopeAccount,
+		ID: id, RoleID: role, ResourceType: "account", ResourceID: "acc00000000000058013", Scope: domain.ScopeAccount,
 		Status: status, ExpiresAt: expiry, Subjects: subjects,
 	}
 	scope := reconcile.BindingScope{BindingID: b.ID, RoleID: string(role), Subjects: subjects, Scope: scopeAnchorFor(b)}

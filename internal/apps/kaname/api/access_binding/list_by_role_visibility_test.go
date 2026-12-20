@@ -33,7 +33,7 @@ func TestListByRole_StrangerSeesNothing(t *testing.T) {
 	const (
 		roleID    = domain.SystemAdminRoleID
 		ownerID   = "usr_owner-----------"
-		accountID = "acc_lbr_account-----"
+		accountID = "acc00000000000058049"
 	)
 	repo := newABFakeRepo(ownerID, accountID, accountID, roleID, "viewer",
 		domain.Permissions{"iam.access_bindings.get"})
@@ -63,7 +63,7 @@ func TestListByRole_SubjectOfBindingSeesOwnRow(t *testing.T) {
 	const (
 		roleID    = domain.SystemAdminRoleID
 		ownerID   = "usr_owner-----------"
-		accountID = "acc_lbr_account-----"
+		accountID = "acc00000000000058049"
 		memberID  = "usr_member----------"
 	)
 	repo := newABFakeRepo(ownerID, accountID, accountID, roleID, "viewer",

@@ -865,7 +865,23 @@ func buildServices(pool, slavePool *pgxpool.Pool, opsRepo operations.FullRepo,
 	if basicAuthorityErr != nil {
 		log.Fatalf("basic credential authority: %v", basicAuthorityErr)
 	}
+	// Both Iori readers use the same primary registration authority and
+	// different configured mTLS profiles. Neither inherits writer privileges.
+	ioriProjects, ioriProjectsErr := moduleidentity.ParseIORIProjectGrants(moduleRoster, cfg.AuthN.IORIProjectGrants)
+	if ioriProjectsErr != nil {
+		log.Fatalf("Iori project grants: %v", ioriProjectsErr)
+	}
+	ioriHistoryAuthority, ioriHistoryErr := openIORIHistoryAuthority(cfg.AuthN.IORIHistory)
+	if ioriHistoryErr != nil {
+		log.Fatalf("Iori PostgreSQL history authority: %v", ioriHistoryErr)
+	}
+	ioriRegistration := kanamepg.NewIORIRegistrationReader(pool, ioriHistoryAuthority)
+	ioriReadGate := authzguard.NewIORIReadGate(moduleRoster, ioriProjects, ioriRegistration)
+	checkAuthz = ioriCheckAuthorizer{gate: ioriReadGate, next: checkAuthz, registrations: ioriRegistration, metrics: metricsReg}
 	internalIAMHandler := internaliamapp.NewHandler(lookupSubject, checkAuthz).
+		WithRegistrationReader(ioriRegistration, ioriReadGate).
+		WithRegistryCheck(registryCheck(kanamepg.New(pool, nil), metricsReg)).
+		WithModuleRegistrationReader(kanamepg.New(pool, nil)).
 		// Личности модулей (kaname#987): Check плоскости данных ограничен
 		// доменом её модуля — тот же перечень, что у политик вызывающего.
 		WithModuleRoster(moduleRoster).

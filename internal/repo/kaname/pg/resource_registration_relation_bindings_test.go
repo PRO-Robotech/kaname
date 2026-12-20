@@ -14,7 +14,7 @@ import (
 )
 
 func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
-	const account = "acc-next------------"
+	const account = "acc-next000000000000"
 	scope := resourceSourceKey{kind: resourceSourceRegistrationScopeRelations, typ: "account", id: account}
 	deadline := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
 	binding := func(id, status string) map[string]any {
@@ -105,7 +105,7 @@ func TestInitialRegistrationRolelessScopeCensus(t *testing.T) {
 		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBinding, typ: "binding", id: "acb-wrong-scope-----"}, row)
 		parentCaptureRows(t, p.parents, resourceSourceKey{kind: resourceSourceBindingSubjects, typ: "binding", id: "acb-wrong-scope-----"},
 			map[string]any{"binding_id": "acb-wrong-scope-----", "subject_type": "user", "subject_id": "same-id", "ordinal": 0,
-				"resource_type": "account", "resource_id": "acc-other-----------"})
+				"resource_type": "account", "resource_id": "acc-other00000000000"})
 		c, err := p.captureInitialRegistrationLabels(t.Context())
 		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
 		require.Nil(t, c)

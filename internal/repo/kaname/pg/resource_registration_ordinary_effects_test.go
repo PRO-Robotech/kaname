@@ -37,13 +37,13 @@ func TestOrdinaryRegistrationAbsentGrantDestinationRequiresHeldOwner(t *testing.
 	next.Ancestors[1].Path = []authzmodel.EffectHop{toAccount}
 	require.Empty(t, registrationDestinationAccounts(next, program.After.Scopes))
 	next.Ancestors[1].Path = []authzmodel.EffectHop{toProject, toAccount}
-	next.Ancestors[0].Object.ParentAccountIDs = []string{"acc_other-----------"}
+	next.Ancestors[0].Object.ParentAccountIDs = []string{"acct-other0000000000"}
 	require.Empty(t, registrationDestinationAccounts(next, program.After.Scopes))
 	next.Ancestors[0].Object.ParentAccountIDs = []string{account.ID}
 	next.Object.ParentProjectID = "prj_other-----------"
 	require.Empty(t, registrationDestinationAccounts(next, program.After.Scopes))
 	next.Object.ParentProjectID = ""
-	next.Object.ParentAccountIDs = []string{"acc_other-----------"}
+	next.Object.ParentAccountIDs = []string{"acct-other0000000000"}
 	require.Empty(t, registrationDestinationAccounts(next, program.After.Scopes))
 }
 
@@ -53,7 +53,7 @@ func TestOrdinaryRegistrationGrantRequiresAbsentOrSameScopeOld(t *testing.T) {
 	program.Before.Mirror = json.RawMessage("null")
 	require.True(t, program.absentGrantDestinationEligible())
 
-	program.Before.Scopes[0].Account = "acc_other-----------"
+	program.Before.Scopes[0].Account = "acct-other0000000000"
 	require.False(t, program.absentGrantDestinationEligible())
 	program.Before.Scopes = []registrationProgramScope{}
 	require.False(t, program.absentGrantDestinationEligible(), "an unexplained prior source is not first registration")
@@ -70,7 +70,6 @@ func TestOrdinaryRegistrationDeduplicatesOnlyCoveredRolelessClusterHolder(t *tes
 	at := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
 	until := at.Add(time.Hour)
 	later := until.Add(time.Second)
-	census := &ordinaryRegistrationEffectCensus{at: at}
 	holder := initialRegistrationRelationGrant{
 		source: granteffect.Direct{
 			ObjectType: "cluster", ObjectID: domain.ClusterSingletonID, Relation: "system_admin",
@@ -81,7 +80,7 @@ func TestOrdinaryRegistrationDeduplicatesOnlyCoveredRolelessClusterHolder(t *tes
 		emitted: true,
 	}
 	inherited := map[domain.MembershipTuple]*time.Time{initialRelationTuple(holder.source): &until}
-	require.True(t, census.canonicalClusterEffectCovers(holder, inherited))
+	require.True(t, canonicalClusterEffectCovers(holder, inherited, at))
 	for _, tc := range []struct {
 		name string
 		edit func(*initialRegistrationRelationGrant)
@@ -99,7 +98,7 @@ func TestOrdinaryRegistrationDeduplicatesOnlyCoveredRolelessClusterHolder(t *tes
 		t.Run(tc.name, func(t *testing.T) {
 			twin := holder
 			tc.edit(&twin)
-			require.False(t, census.canonicalClusterEffectCovers(twin, inherited))
+			require.False(t, canonicalClusterEffectCovers(twin, inherited, at))
 		})
 	}
 }

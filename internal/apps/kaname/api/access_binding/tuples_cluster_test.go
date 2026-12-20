@@ -132,11 +132,11 @@ func TestTuplesForBinding_NonCluster_UnchangedRelation(t *testing.T) {
 		SubjectType:  domain.SubjectTypeUser,
 		SubjectID:    "usr_test_sub00000001",
 		ResourceType: "account",
-		ResourceID:   "acc_test_account001-",
+		ResourceID:   "acc00000000000058079",
 	}
 	got := tuplesForBinding(b, soleSubjectOf(b), []authzmap.Relation{"admin"})
 	require.Len(t, got, 1)
 	assert.Equal(t, "admin", got[0].Relation,
 		"account scope must NOT remap admin→system_admin")
-	assert.Equal(t, "account:acc_test_account001-", got[0].Object)
+	assert.Equal(t, "account:acc00000000000058079", got[0].Object)
 }

@@ -79,10 +79,10 @@ func TestOrdinaryRegistrationCustodyUsesCanonicalPathWithOmittedClaims(t *testin
 		Object: domain.MirrorObject{ObjectType: "registry.repository", ObjectID: "r"},
 		Ancestors: []granteffect.RegistrationAncestor{
 			{Path: []authzmodel.EffectHop{project}, Object: domain.MirrorObject{
-				ObjectType: "iam.project", ObjectID: "prj_b---------------", ParentAccountIDs: []string{"acc_b---------------"},
+				ObjectType: "iam.project", ObjectID: "prj_b---------------", ParentAccountIDs: []string{"acct-b00000000000000"},
 			}},
 			{Path: []authzmodel.EffectHop{project, account}, Object: domain.MirrorObject{
-				ObjectType: "iam.account", ObjectID: "acc_b---------------", ParentAccountIDs: []string{"acc_b---------------"},
+				ObjectType: "iam.account", ObjectID: "acct-b00000000000000", ParentAccountIDs: []string{"acct-b00000000000000"},
 			}},
 		},
 	}
@@ -91,7 +91,7 @@ func TestOrdinaryRegistrationCustodyUsesCanonicalPathWithOmittedClaims(t *testin
 	require.Empty(t, image.Object.ParentAccountIDs)
 	require.ErrorIs(t, confirmOrdinaryStoredTopology(nil, image, program, nil), kaname.ErrSourceUnconfirmed)
 
-	image.Ancestors[1].Object.ObjectID = "acc_a---------------"
+	image.Ancestors[1].Object.ObjectID = "acct-a00000000000000"
 	require.ErrorIs(t, confirmOrdinaryStoredTopology(nil, image, program, program.WithdrawalCustody), kaname.ErrSourceUnconfirmed)
 }
 
@@ -100,8 +100,8 @@ func ordinaryRegistrationCustodyFixture(t *testing.T) (*ordinaryRegistrationReci
 	_, tuple, program := registrationSemanticProgramFixture(t)
 	tuple.Relation, tuple.User = "project", "project:prj_b---------------"
 	coordinate := registrationProgramCoordinate{Type: "registry_repository", ID: "r"}
-	oldScope := registrationProgramScope{registrationProgramCoordinate: coordinate, Project: "prj_a---------------", Account: "acc_a---------------"}
-	newScope := registrationProgramScope{registrationProgramCoordinate: coordinate, Project: "prj_b---------------", Account: "acc_b---------------"}
+	oldScope := registrationProgramScope{registrationProgramCoordinate: coordinate, Project: "prj_a---------------", Account: "acct-a00000000000000"}
+	newScope := registrationProgramScope{registrationProgramCoordinate: coordinate, Project: "prj_b---------------", Account: "acct-b00000000000000"}
 	program.WithdrawalCustody = &registrationWithdrawalCustody{
 		registrationProgramCoordinate: coordinate, Project: oldScope.Project, Account: oldScope.Account, CatalogType: "registry.repository",
 		RemovedVersion: "2026-11-27T00:00:00Z", DeleteThrough: "2026-11-27T00:00:01Z",

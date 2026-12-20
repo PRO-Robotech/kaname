@@ -206,6 +206,17 @@ func newLaneWorldWithLookup(t *testing.T, lookup *internal_iam.LookupSubjectUseC
 	return &laneWorld{t: t, ca: ca, grpc: lis.Addr().String(), front: hs.URL, authz: authz, admissions: admissions}
 }
 
+func (w *laneWorld) httpClient(san string) *http.Client {
+	w.t.Helper()
+	transport := &http.Transport{TLSClientConfig: &tls.Config{
+		Certificates: []tls.Certificate{w.ca.leaf(w.t, san)},
+		RootCAs:      w.ca.pool(),
+		MinVersion:   tls.VersionTLS12,
+	}}
+	w.t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport}
+}
+
 // overHTTP — внутренний Check через фронт листом san: код HTTP и тело.
 func (w *laneWorld) overHTTP(san, object string) (int, map[string]any) {
 	w.t.Helper()
@@ -217,12 +228,7 @@ func (w *laneWorld) overHTTP(san, object string) (int, map[string]any) {
 func (w *laneWorld) postJSON(san, path string, body []byte) (int, map[string]any) {
 	t := w.t
 	t.Helper()
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		Certificates: []tls.Certificate{w.ca.leaf(t, san)},
-		RootCAs:      w.ca.pool(),
-		MinVersion:   tls.VersionTLS12,
-	}}}
-	defer client.CloseIdleConnections()
+	client := w.httpClient(san)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, w.front+path, bytes.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
@@ -421,4 +427,22 @@ func (c *laneCA) serverTLS(t *testing.T) *tls.Config {
 func TestInternalFront_RefusesToBuildWithoutAnAdmission(t *testing.T) {
 	_, err := restfront.NewInternal(context.Background(), "127.0.0.1:1", nil, nil)
 	require.EqualError(t, err, "внутренний REST-фронт: допуск предъявителя не назван")
+}
+
+func TestInternalFront_CheckRegistrationHasNoHTTPRoute(t *testing.T) {
+	w := newLaneWorld(t)
+	client := w.httpClient(laneEdgeSAN)
+	for _, path := range []string{
+		iamv1.InternalIAMService_CheckRegistration_FullMethodName,
+		"/kaname.cloud.iam.v1.InternalIAMService/%43heckRegistration",
+		iamv1.InternalIAMService_ListModuleRegistrations_FullMethodName,
+		"/kaname.cloud.iam.v1.InternalIAMService/%4CistModuleRegistrations",
+	} {
+		resp, err := client.Post(w.front+path, "application/json", bytes.NewReader([]byte(`{}`)))
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusNotFound, resp.StatusCode, path)
+	}
+	code, _ := w.overHTTP(laneEdgeSAN, laneForeignObject)
+	require.Equal(t, http.StatusOK, code)
 }

@@ -140,7 +140,7 @@ func validateInstallationInput(input config.ModuleSeedInstallerConfig) error {
 		if *input.TenantAccountID == "" {
 			return shared.InvalidArg("tenantAccountId", "one tenant account ID is required")
 		}
-		return shared.ValidateResourceID(*input.TenantAccountID, domain.PrefixAccount, "account")
+		return shared.ValidateAccountID(*input.TenantAccountID)
 	}
 	return nil
 }

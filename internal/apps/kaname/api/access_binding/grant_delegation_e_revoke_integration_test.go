@@ -244,14 +244,24 @@ func TestGrantDelegation_GD32_ListenerDoorPassesRevokeAndDeleteButNotUpdate(t *t
 	row("e GrantDelegationService.Update", reached && err == nil && len(log) == 0,
 		fmt.Sprintf("обработчик достигнут=%v, отказ=%v, вопросы двери=%v", reached, err, log))
 
+	reached, log, err = call(iamv1.InternalIAMService_CheckRegistration_FullMethodName, &iamv1.CheckRegistrationRequest{})
+	row("f InternalIAMService.CheckRegistration", reached && err == nil && len(log) == 0,
+		fmt.Sprintf("проверку читателя регистрации выполняет обработчик, достигнут=%v, отказ=%v, вопросы двери=%v", reached, err, log))
+
+	reached, log, err = call(iamv1.InternalIAMService_ListModuleRegistrations_FullMethodName, &iamv1.ListModuleRegistrationsRequest{})
+	row("g InternalIAMService.ListModuleRegistrations", reached && err == nil && len(log) == 0,
+		fmt.Sprintf("допуск модуля и проверку области выполняет обработчик, достигнут=%v, отказ=%v, вопросы двери=%v", reached, err, log))
+
 	// База CE-21: 21 метод iam.v1 и 2 operation; kaname#986 добавил шесть.
 	// kaname#1032 добавляет ровно GrantDelegationService.Update, что держит строка e.
 	// kaname#1045 добавляет ChildRegistrationService.Register и InternalIAMService.CloseChildParent.
 	// kaname#1043 добавляет ResourceMetadataService.Get и Update. Полномочия
 	// проверяет обработчик после чтения сохранённой области ресурса.
+	// kaname#1167 добавляет CheckRegistration с собственным прямым mTLS-профилем.
+	// kaname#1060 добавляет ListModuleRegistrations для прямого module-writer.
 	// AccessBinding.Update по-прежнему обязан отказать в строке c; ACR и
 	// бизнес-полномочия нового Update отдельно проверяют GDU-09 и TLS-близнецы.
-	const wantIAM = 21 + 6 + 1 + 2 + 2
+	const wantIAM = 21 + 6 + 1 + 2 + 2 + 1 + 1
 	iamExempt, opExempt := exemptCounts(t)
 	t.Logf("GD-32: освобождённых дверью методов — kaname.cloud.iam.v1 %d, corelib.operation %d (база 21 и 2)", iamExempt, opExempt)
 	row("число освобождённых", iamExempt == wantIAM && opExempt == 2,

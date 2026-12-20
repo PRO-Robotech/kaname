@@ -44,7 +44,7 @@ func TestAccessLabelMoveBindingTargetsReadOldPredicateWithoutGrants(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			p := parentCaptureFixture(t)
 			binding := domain.AccessBinding{ID: "acb-move------------", RoleID: role.ID, Scope: domain.ScopeAccount,
-				ResourceType: "account", ResourceID: "acc-a---------------", Target: tc.target, Status: domain.AccessBindingStatusActive}
+				ResourceType: "account", ResourceID: "acc00000000000058006", Target: tc.target, Status: domain.AccessBindingStatusActive}
 			bs := reconcile.BindingScope{BindingID: binding.ID, RoleID: string(role.ID), Scope: scopeAnchorFor(binding),
 				Target: tc.target, Selectors: sels, Active: true, Subjects: []domain.Subject{{Type: domain.SubjectTypeSystemClass, ID: domain.ClassAnonymous}}}
 			for _, selector := range sels {
@@ -79,15 +79,15 @@ func TestAccessLabelMoveBindingTargetsReadOldPredicateWithoutGrants(t *testing.T
 					map[string]any{"object_type": typ, "object_id": id, "parent_account_id": account, "labels": labels})
 			}
 			for _, id := range tc.parents {
-				account := "acc-a---------------"
+				account := "acc00000000000058006"
 				if id == "outside" {
-					account = "acc-b---------------"
+					account = "acc00000000000058008"
 				}
 				object(parentType, id, account, parentLabels)
 			}
-			object(childType, "child", "acc-a---------------", childLabels)
-			object(childType, "wrong-label", "acc-a---------------", nil)
-			object(childType, "wrong-account", "acc-b---------------", childLabels)
+			object(childType, "child", "acc00000000000058006", childLabels)
+			object(childType, "wrong-label", "acc00000000000058006", nil)
+			object(childType, "wrong-account", "acc00000000000058008", childLabels)
 			for model, dotted := range map[string]string{"vpc_network": parentType, "vpc_subnet": childType} {
 				catalog := &resourceCatalogCapture{rows: []resourceCatalogRow{{live: true, identity: domain.CatalogTypeIdentity{Dotted: dotted, ObjectType: model}}}}
 				p.catalogs[model], p.catalogs[dotted] = catalog, catalog

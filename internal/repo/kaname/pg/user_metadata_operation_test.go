@@ -20,12 +20,12 @@ func TestUserMetadataOperationBindsProtectedMarkerResourceAndPrincipal(t *testin
 	ctx := operations.WithPrincipal(t.Context(), caller)
 	ctx = callerorigin.WithAssurance(callerorigin.With(ctx, callerorigin.PresentedCredential), "1")
 	op, err := operations.NewFromContext(ctx, domain.PrefixOperationIAM, "Update user usrperson-----------",
-		&iamv1.UpdateUserMetadata{UserId: "usrperson-----------", AccountId: "acclisting----------", ProtectedLabels: true})
+		&iamv1.UpdateUserMetadata{UserId: "usrperson-----------", AccountId: "acc00000000000058080", ProtectedLabels: true})
 	require.NoError(t, err)
 	op.ResourceID = "usrperson-----------"
 	accepted, err := newUserMetadataOperation(ctx, op)
 	require.NoError(t, err)
-	require.Equal(t, "acclisting----------", accepted.account)
+	require.Equal(t, "acc00000000000058080", accepted.account)
 	require.Equal(t, domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "svaoperator---------"}, accepted.actor)
 	require.True(t, accepted.protectedLabels)
 	require.NotSame(t, op.Metadata, accepted.pending.Metadata)

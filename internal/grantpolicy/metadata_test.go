@@ -75,8 +75,8 @@ func metadataPolicyBinding(source string, s domain.Subject, labels map[string]st
 }
 
 func metadataPolicyImages() (granteffect.MetadataObject, granteffect.MetadataObject) {
-	return granteffect.MetadataObject{Type: "account", ID: "acc_a", Labels: domain.Labels{"env": "old"}},
-		granteffect.MetadataObject{Type: "account", ID: "acc_a", Labels: domain.Labels{"env": "new"}}
+	return granteffect.MetadataObject{Type: "account", ID: "acc-a", Labels: domain.Labels{"env": "old"}},
+		granteffect.MetadataObject{Type: "account", ID: "acc-a", Labels: domain.Labels{"env": "new"}}
 }
 
 func TestMetadataGrantOldCoverageIsPerRecipientAndTime(t *testing.T) {
@@ -133,7 +133,7 @@ func TestMetadataGrantOldCoverageIsPerRecipientAndTime(t *testing.T) {
 		}))
 	})
 	t.Run("protected-clear-does-not-need-new-grant", func(t *testing.T) {
-		before := granteffect.MetadataObject{Type: "account", ID: "acc_a", AccessLabels: domain.Labels{"env": "old"}}
+		before := granteffect.MetadataObject{Type: "account", ID: "acc-a", AccessLabels: domain.Labels{"env": "old"}}
 		after := before
 		after.AccessLabels = domain.Labels{}
 		binding := metadataPolicyBinding("cleared", target, nil)

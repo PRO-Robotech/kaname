@@ -120,6 +120,8 @@ func (r *ResourceDecisionRunner) runResourceDecisionOnce(ctx context.Context, co
 		cleanup := rollbackResourceAttempt(ctx, active)
 		if err == nil {
 			err = cleanup
+		} else if in.Action == kaname.ResourceDecisionRegister {
+			err = resourceRegistrationAttemptFailure(err, cleanup, commitStarted)
 		} else {
 			err = resourceFailedAttempt(err, cleanup, commitStarted)
 		}
@@ -406,19 +408,27 @@ func rollbackResourceAttempt(ctx context.Context, tx pgx.Tx) error {
 // Checker использует ровно эту RC TX и окончательное время. Исходный gate
 // сохраняет roster; чужие carrier accounts не превращаются в installation scope.
 func (s *resourceRegistrationStage) authorize(ctx context.Context, gate *authzguard.RelationWriteGate, writer *authorityWriteTx) error {
+	_, err := s.authorizeRegistration(ctx, gate, writer, false)
+	return err
+}
+
+func (s *resourceRegistrationStage) authorizeRegistration(ctx context.Context, gate *authzguard.RelationWriteGate, writer *authorityWriteTx, first bool) (bool, error) {
 	if s == nil || s.native == nil || s.installation == nil || gate == nil || !s.source.lifetime.valid(writer, s.source.lifetime.bundle) || len(s.footprint.registration) == 0 {
-		return kaname.ErrSourceUnconfirmed
+		return false, kaname.ErrSourceUnconfirmed
 	}
 	writer.nativeRead = &protectedNativeRead{boundary: s.native.boundary, budget: s.native.budget}
 	checker := &resourceRegistrationChecker{capture: s.installation, writer: writer,
 		native: newLiveAdministrativeChecker(writer, s.source.lifetime.bundle), at: writer.fence.decisionAt}
+	if first && s.installation.scoped {
+		checker.point = s.installation.initial
+	}
 	bound := gate.BindRelationChecker(checker)
 	for _, account := range s.footprint.registration {
 		if err := bound.AuthorizeAccount(ctx, string(account)); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return ctx.Err()
+	return checker.scoped, ctx.Err()
 }
 
 var _ kaname.ResourceDecisionRunner = (*ResourceDecisionRunner)(nil)

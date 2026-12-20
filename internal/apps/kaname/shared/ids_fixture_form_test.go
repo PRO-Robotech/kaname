@@ -19,8 +19,8 @@
 //
 // # ГЕЙТ ЗОВЁТ ПРОВЕРКУ ПРОДУКТА, А НЕ СВОЮ КОПИЮ
 //
-// Вердикт выносит `shared.ValidateResourceID` — та самая функция, которую зовёт
-// прод-код. Копия предиката разошлась бы с продуктом молча, и это был бы ровно
+// Для аккаунтов действует shared.ValidateAccountID. Общие префиксы судит
+// shared.ValidateResourceID, как и в обработчиках. Копия предиката разошлась бы с продуктом молча, и это был бы ровно
 // тот класс, который гейт ловит. Поэтому гейт и живёт в дереве сервиса: из
 // `internal/repohygiene` пакет `services/iam/internal/...` недостижим by
 // construction (правило Go про `internal`), и вердикт пришлось бы выписывать
@@ -89,6 +89,7 @@ import (
 	"github.com/PRO-Robotech/corelib/treecorpus"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // deliberateBadFormMark — пометка намеренно негодного литерала. Текст
@@ -388,7 +389,10 @@ func inspectFixtureForm(prod []sourceFile, tests []testFile, serviceDir string, 
 			// который продукт к этому типу действительно применяет: у
 			// самопроверяющегося newtype своя форма, общий её отвергает.
 			var ok bool
-			if own, has := ownForms[prefix]; has {
+			if prefix == domain.PrefixAccount {
+				ok = shared.ValidateAccountID(lit.Value) == nil
+				c.ByOwnForm++
+			} else if own, has := ownForms[prefix]; has {
 				ok = own.MatchString(lit.Value)
 				c.ByOwnForm++
 			} else {

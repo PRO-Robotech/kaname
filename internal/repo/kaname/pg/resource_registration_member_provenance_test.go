@@ -29,7 +29,7 @@ func registrationMemberBundle(t *testing.T) *granteffect.Bundle {
 func TestRegistrationModernMemberLedgerNeedsExactEmittingMember(t *testing.T) {
 	ctx := t.Context()
 	bundle := registrationMemberBundle(t)
-	scope := domain.ScopeAnchor{Type: "account", ID: "acc-a---------------"}
+	scope := domain.ScopeAnchor{Type: "account", ID: "acc-a000000000000000"}
 	role := domain.Role{ID: "rol-modern----------", Rules: domain.Rules{{Module: "iam", Resources: []string{"account"}, Verbs: []string{"*"}}}, Lifecycle: domain.RoleLifecycle{State: domain.RoleLifecycleDeclared}}
 	holder := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-recipient-------"}
 	b := domain.AccessBinding{ID: "acb-modern----------", RoleID: role.ID, SubjectType: holder.Type, SubjectID: holder.ID, Subjects: []domain.Subject{holder}, Scope: domain.ScopeAccount, ResourceType: "account", ResourceID: scope.ID, Status: domain.AccessBindingStatusActive, Target: domain.AccessTarget{AllInScope: true}}
@@ -81,7 +81,7 @@ func TestRegistrationModernMemberLedgerNeedsExactEmittingMember(t *testing.T) {
 
 func TestRegistrationOwnerScopeSelfNeedsNativeOwnerAndActiveMember(t *testing.T) {
 	bundle := registrationMemberBundle(t)
-	account := domain.ResourceRef{Type: "iam.account", ID: "acc-a---------------"}
+	account := domain.ResourceRef{Type: "iam.account", ID: "acc-a000000000000000"}
 	scope := domain.ScopeAnchor{Type: "account", ID: account.ID}
 	owner := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr-owner-----------"}
 	rule := domain.Rule{Module: "*", Resources: []string{"*"}, Verbs: []string{"*"}}
@@ -133,7 +133,7 @@ func TestRegistrationOwnerScopeSelfNeedsNativeOwnerAndActiveMember(t *testing.T)
 
 func TestRegistrationBuiltinAdminScopeSelfNeedsExactActiveMember(t *testing.T) {
 	bundle := registrationMemberBundle(t)
-	account := domain.ResourceRef{Type: "iam.account", ID: "acc-a---------------"}
+	account := domain.ResourceRef{Type: "iam.account", ID: "acc-a000000000000000"}
 	scope := domain.ScopeAnchor{Type: "account", ID: account.ID}
 	recipient := domain.Subject{Type: domain.SubjectTypeServiceAccount, ID: "sva-account-admin---"}
 	tuple := domain.MembershipTuple{Object: "account:" + account.ID, Relation: "admin", User: "service_account:" + string(recipient.ID)}

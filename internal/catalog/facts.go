@@ -490,6 +490,20 @@ func (f *Facts) HasObjectVerb(dotted, verb string) bool {
 	return i < len(verbs) && verbs[i] == verb
 }
 
+// HasModuleObjectVerb checks a live per-object verb on a model type owned by module.
+func (f *Facts) HasModuleObjectVerb(module, objectType, verb string) bool {
+	first := sort.Search(len(f.resources), func(i int) bool { return f.resources[i].Module >= module })
+	for _, resource := range f.resources[first:] {
+		if resource.Module != module {
+			break
+		}
+		if resource.ObjectType == objectType && f.HasObjectVerb(module+"."+resource.Resource, verb) {
+			return true
+		}
+	}
+	return false
+}
+
 // VerbsOfType — ГЛАГОЛЫ, объявленные ЖИВЫМ типом, отсортированно; nil у типа,
 // чья строка снята либо которого в каталоге нет вовсе (`cluster`).
 //

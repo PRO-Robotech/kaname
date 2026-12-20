@@ -419,12 +419,12 @@ func uniqueText(pgErr *pgconn.PgError, kindHint, idHint string) string {
 	// конфликт идентификатора называет его, и текст один для живого, удалённого
 	// и посеянного: первичный ключ — живой, ключ реестра выданных (его вставляет
 	// триггер на вставку аккаунта) — выданный когда-либо.
-	case "accounts_pkey", "issued_account_ids_pkey":
+	case "accounts_pkey", "issued_account_ids_pkey", "account_handles_pkey", "account_id_unavailable":
 		if id, _ := splitAccountInsertHint(idHint); id != "" {
 			return fmt.Sprintf("Account %s already exists", id)
 		}
 		return "resource with these attributes already exists"
-	case "accounts_name_unique":
+	case "accounts_name_unique", "account_handles_name_key":
 		// Имя формы идентификатора носит только аккаунт с этим самым
 		// идентификатором (Р6, CHECK `accounts_name_is_not_a_foreign_id`), значит
 		// конфликт такого имени — это конфликт идентификатора, и текст тот же.

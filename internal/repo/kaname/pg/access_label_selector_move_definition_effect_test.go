@@ -18,7 +18,7 @@ func TestAccessLabelMoveDefinitionCandidatesUseProposedOwnersAndCopies(t *testin
 	rootFilter := map[string]string{"team": "red", "zone": "west"}
 	childFilter := map[string]string{"stage": "prod"}
 	zone := map[string]string{"zone": "west"}
-	role := domain.Role{ID: "rol-move------------", AccountID: "acc-move------------", Rules: domain.Rules{
+	role := domain.Role{ID: "rol-move------------", AccountID: "acc00000000000058012", Rules: domain.Rules{
 		{Module: "vpc", Resources: []string{"network"}, Verbs: []string{"update"}, MatchLabels: rootFilter,
 			Children: []domain.Rule{{Resources: []string{"subnet"}, Verbs: []string{"get"}, MatchLabels: childFilter}}},
 		{Module: "vpc", Resources: []string{"network"}, Verbs: []string{"get"}, MatchLabels: zone},

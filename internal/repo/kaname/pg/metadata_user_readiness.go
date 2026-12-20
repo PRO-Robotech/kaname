@@ -67,7 +67,7 @@ WITH root AS (
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
-                       WHEN true THEN '693bc46905f36667ebf4b66cdc186c1777a569807bd89e22d84360dee475b4eb'
+                       WHEN true THEN '56bc67069d90a16f2fa98b312c36e3c93ac874e76ce810941ac2211e6899ef48'
                        WHEN false THEN '2232a9561ce0b50424b42f591d0b6674c1cbdbe730a14dde61ec4d77c3725acb' END
                    WHEN 2 THEN '3c51143426d3627eb6ecfa9122d88432dbf904fb557a8493b8b33cad0fa6a9de'
                    WHEN 1 THEN '7048e153f4a5df007c53886e5c4389ab679851be663b2d75fe4451465e4fbcce'
@@ -83,7 +83,7 @@ WITH root AS (
            WHEN true THEN CASE (SELECT installed FROM fact_point_lock)
                WHEN true THEN CASE (SELECT version FROM policy_reservation)
                    WHEN 3 THEN CASE (SELECT installed FROM removal_version)
-                       WHEN true THEN '7f3e5ee13e208629423fd6ed498914b390dca12fb63e0963d4ce71257642e819'
+                       WHEN true THEN '1f8da7ec53b1530ebf3d92566db892485cc42dd5d88708a80bb5e58a647e1d8c'
                        WHEN false THEN '0bfd74c64703dbd515d153e7a57f54c6c42206e016ff4ee8283589177502475c' END
                    WHEN 2 THEN 'dd20c67e13aa76f3dfadc4b1259104c12d871dfda385a9d443d0da33fcffe029'
                    WHEN 1 THEN '0dbb5a83230a1192206cda3662c8b6cbeb242237b7715262e96542fa0db562e9'

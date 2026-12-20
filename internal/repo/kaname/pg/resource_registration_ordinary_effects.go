@@ -34,6 +34,8 @@ type ordinaryRegistrationEffectCensus struct {
 	at                  time.Time
 	effectCount         int
 	effectBytes         int
+	initial             *registrationInitialPoint
+	initialEffects      map[int]bool
 }
 
 type ordinaryRegistrationRoleEffect struct {
@@ -42,15 +44,18 @@ type ordinaryRegistrationRoleEffect struct {
 }
 
 func (c *ordinaryRegistrationRecipients) compileRegistrationEffects(ctx context.Context, w *authorityWriteTx, tuple service.RelationTuple,
-	program registrationSemanticProgram, work *granteffect.ProofBudget,
-) ([]grantpolicy.RegistrationGrantEffect, error) {
+	program registrationSemanticProgram, work *granteffect.ProofBudget, initial *registrationInitialPoint,
+) (*ordinaryRegistrationEffectCensus, error) {
 	if c == nil || c.topology == nil || c.initialRegistrationCapture == nil || c.source == nil || c.source.lifetime == nil ||
 		c.topology.source != c.source || c.heldBy != w || !c.source.lifetime.valid(w, c.source.lifetime.bundle) || work == nil {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
 	flags, err := classifyRegistrationProgram(c.topology.root, tuple, program)
-	if err != nil || flags == 0 {
+	if err != nil {
 		return nil, err
+	}
+	if flags == 0 {
+		return &ordinaryRegistrationEffectCensus{}, nil
 	}
 	custody, err := c.confirmWithdrawalCustody(tuple, program)
 	if err != nil || !sameRegistrationWithdrawalCustody(c.withdrawalCustody, custody) {
@@ -76,6 +81,17 @@ func (c *ordinaryRegistrationRecipients) compileRegistrationEffects(ctx context.
 	}
 	if old == nil && program.absentGrantDestinationEligible() {
 		out.destinationAccounts = registrationDestinationAccounts(next, program.After.Scopes)
+	}
+	if initial != nil && old == nil && c.noIncomingEdges &&
+		slices.Equal(out.destinationAccounts, []domain.ScopeAnchor{{Type: "account", ID: string(initial.account)}}) {
+		first, err := program.provesInitialRegistration(initial, tuple)
+		if err != nil {
+			return nil, err
+		}
+		if first {
+			out.initial = initial
+			out.initialEffects = make(map[int]bool)
+		}
 	}
 	if custody != nil {
 		account, confirmed := custody.destinationAccount(&next, program.After.Scopes[0])
@@ -103,7 +119,7 @@ func (c *ordinaryRegistrationRecipients) compileRegistrationEffects(ctx context.
 	if custody != nil && !out.hasDestinationOwnerGrant() {
 		return nil, kaname.ErrSourceUnconfirmed
 	}
-	return out.effects, ctx.Err()
+	return out, ctx.Err()
 }
 
 func (c *ordinaryRegistrationEffectCensus) hasDestinationOwnerGrant() bool {
@@ -190,6 +206,14 @@ func (c *ordinaryRegistrationEffectCensus) append(effect grantpolicy.Registratio
 }
 
 func (c *ordinaryRegistrationEffectCensus) compileBindingEffects(ctx context.Context) error {
+	var ownerBindings map[string]bool
+	if c.initial != nil {
+		var err error
+		ownerBindings, err = c.recipients.canonicalRegistrationOwnerBindings(c.initial, c.at, c.work)
+		if err != nil {
+			return err
+		}
+	}
 	for _, carrier := range c.recipients.bindings {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -217,8 +241,13 @@ func (c *ordinaryRegistrationEffectCensus) compileBindingEffects(ctx context.Con
 				binding.Role.Rules = carrier.authoredRules
 				authored = c.change.Binding(binding)
 			}
+			index := len(c.effects)
 			if err := c.addRoleEffect(binding, authored, projected, carrier.expiresAt, carrier.pending, same); err != nil {
 				return err
+			}
+			if ownerBindings[binding.SourceID] && recipient == c.recipients.accountOwner.Recipient &&
+				same && !carrier.pending && !carrier.projectionPending {
+				c.initialEffects[index] = true
 			}
 		}
 	}
@@ -254,8 +283,12 @@ func (c *ordinaryRegistrationEffectCensus) compileNativeEffects(ctx context.Cont
 			return kaname.ErrSourceUnconfirmed
 		}
 		scope := domain.ScopeAnchor{Type: owner.ObjectType, ID: owner.ObjectID}
+		index := len(c.effects)
 		if err := c.addDirectEffect(owner, scope, nil, true, true, false); err != nil {
 			return err
+		}
+		if c.initial != nil && len(c.effects) > index && canonicalInitialRegistrationOwner(owner, c.initial.account) {
+			c.initialEffects[index] = true
 		}
 	}
 	admins, _, err := held.clusterAdminSources(ctx, c.work)
@@ -283,8 +316,12 @@ func (c *ordinaryRegistrationEffectCensus) compileNativeEffects(ctx context.Cont
 				// its new effect under the exact destination account's Grant.
 				for _, account := range c.destinationAccounts {
 					effect.Scope = account
+					index := len(c.effects)
 					if err := c.append(effect); err != nil {
 						return err
+					}
+					if c.initial != nil && account == (domain.ScopeAnchor{Type: "account", ID: string(c.initial.account)}) {
+						c.initialEffects[index] = true
 					}
 				}
 				inherited[tuple] = grant.expiresAt
@@ -303,7 +340,7 @@ func (c *ordinaryRegistrationEffectCensus) compileNativeEffects(ctx context.Cont
 		if grant.binding.Status == domain.AccessBindingStatusRevoked {
 			continue
 		}
-		if c.canonicalClusterEffectCovers(grant, inherited) {
+		if canonicalClusterEffectCovers(grant, inherited, c.at) {
 			continue
 		}
 		scope := scopeAnchorFor(grant.binding)
@@ -316,43 +353,39 @@ func (c *ordinaryRegistrationEffectCensus) compileNativeEffects(ctx context.Cont
 }
 
 func (c *ordinaryRegistrationEffectCensus) clusterEffectConfinedToRoot(after granteffect.Set) (bool, error) {
-	count, size, _ := after.Cost()
-	if !c.work.Charge(1 + count + size/64) {
-		return false, kaname.ErrSourceReadLimit
-	}
-	root := c.recipients.topology.coordinate
-	if count == 0 || !after.Complete() {
-		return false, nil
-	}
-	for _, effect := range after.Effects() {
-		if effect.Kind != granteffect.Use || !slices.ContainsFunc(effect.Constraints, func(constraint granteffect.Constraint) bool {
-			objects := constraint.Region.Objects
-			if constraint.Type != root.Type || objects.Kind != grantcoverage.ObjectIDs ||
-				len(objects.IDs) != 1 || objects.IDs[0] != root.ID {
-				return false
-			}
-			if len(constraint.Path) == 0 {
-				return effect.Type == root.Type
-			}
-			// The bundle compiler supplies the admitted model path. A
-			// descendant can reach this root only through its last incoming
-			// pointer, whose absence is held in the same writer.
-			return c.recipients.noIncomingEdges && constraint.Path[len(constraint.Path)-1].To == root.Type
-		}) {
-			return false, nil
-		}
-	}
-	return true, nil
+	return registrationUseConfinedToRoot(c.work, after, c.recipients.topology.coordinate, c.recipients.noIncomingEdges)
 }
 
-func (c *ordinaryRegistrationEffectCensus) canonicalClusterEffectCovers(grant initialRegistrationRelationGrant,
-	inherited map[domain.MembershipTuple]*time.Time,
+func (c *ordinaryRegistrationEffectCensus) effectsRequiringGrant(scoped bool) ([]grantpolicy.RegistrationGrantEffect, error) {
+	if !scoped || c.initial == nil {
+		return c.effects, nil
+	}
+	root := domain.ScopeAnchor{Type: c.initial.modelType, ID: c.initial.objectID}
+	residual := make([]grantpolicy.RegistrationGrantEffect, 0, len(c.effects))
+	for index, effect := range c.effects {
+		before, _, _ := effect.Delta.Before.Cost()
+		if c.initialEffects[index] && before == 0 && !effect.Pending && !effect.Projected {
+			confined, err := registrationUseConfinedToRoot(c.work, effect.Delta.After, root, c.recipients.noIncomingEdges)
+			if err != nil {
+				return nil, err
+			}
+			if confined {
+				continue
+			}
+		}
+		residual = append(residual, effect)
+	}
+	return residual, nil
+}
+
+func canonicalClusterEffectCovers(grant initialRegistrationRelationGrant,
+	inherited map[domain.MembershipTuple]*time.Time, at time.Time,
 ) bool {
 	// A separately pending, authored, conditional, longer-lived or unfolded
 	// carrier keeps its own Grant check.
 	until, found := inherited[initialRelationTuple(grant.source)]
 	return found && grant.binding.RoleID == "" && grant.source.Condition == (granteffect.Condition{}) &&
-		grant.folded && grant.emitted && registrationActiveBinding(grant.binding, c.at) &&
+		grant.folded && grant.emitted && registrationActiveBinding(grant.binding, at) &&
 		(until == nil || (grant.binding.ExpiresAt != nil && !until.Before(*grant.binding.ExpiresAt)))
 }
 

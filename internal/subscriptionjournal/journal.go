@@ -80,6 +80,7 @@ import (
 	"github.com/PRO-Robotech/corelib/subscription"
 
 	"github.com/PRO-Robotech/kaname/internal/authzfilter"
+	"github.com/PRO-Robotech/kaname/internal/domain"
 )
 
 // Table — журнал службы. Имя НЕ на `_outbox`: у службы шесть очередей с таким
@@ -164,7 +165,7 @@ func Journal() subscription.Journal {
 		Channel: resourceJournalChannel,
 		Mapping: subscription.Mapping{
 			Kinds: map[string]subscription.Kind{
-				KindAccount:        {ObjectType: KindAccount, Action: actionAccountList},
+				KindAccount:        {ObjectType: KindAccount, Action: actionAccountList, IDForm: domain.IsAccountID},
 				KindProject:        {ObjectType: KindProject, Action: actionProjectList},
 				KindUser:           {ObjectType: KindUser, Action: actionUserList},
 				KindGroup:          {ObjectType: KindGroup, Action: actionGroupList},

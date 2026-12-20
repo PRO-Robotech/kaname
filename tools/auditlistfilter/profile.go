@@ -243,6 +243,10 @@ var Profile = listfiltergate.Profile{
 		// уже сделано формой запроса, и это сильнее.
 		"identityquota.List": subjectScoped,
 
+		// The authenticated module bounds the query. The reader checks the
+		// project owner and current writer assignment before paging its rows.
+		"internal_iam.ListModuleRegistrations": subjectGate("requireRegistrationWriter"),
+
 		// ListSubjectPrivileges допускает по ДОМАШНЕМУ аккаунту субъекта, а строки
 		// ответа называют области выдач — в том числе в чужих аккаунтах. Допуск
 		// поэтому полнотой защиты не является, и объявлен здесь именно РЯДНЫЙ

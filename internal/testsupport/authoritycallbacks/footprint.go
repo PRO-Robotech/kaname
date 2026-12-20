@@ -161,7 +161,7 @@ func AssertReviewedGraph(t testing.TB, ctx context.Context, q interface {
 		{"_authority_binding_mirror_store_v3", "_authority_binding_mirror_store_v3()", "94398fb5e832f685ced7c84e6975e21e04729db15a39893977cce3dc32809b61", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_aux_statement_v3", "_authority_crud_aux_statement_v3()", "8d2c6a5f46066b400d9c42c158a337eb784a405c895145beedc7205133be7bc6", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_aux_write_v3", "_authority_crud_aux_write_v3()", "5b549be379610152a2c2efc86836606fb82c298d885be0125cee3b535cf8cd32", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
-		{"_authority_crud_intent_v3", "_authority_crud_intent_v3(jsonb)", "ad308ec25a566a91e376feede2ec9ad979c5ff0ee6688ea0b19860576e2407f9", "plpgsql", "i", "search_path=pg_catalog,pg_temp", true},
+		{"_authority_crud_intent_v3", "_authority_crud_intent_v3(jsonb)", "52dbbfd57f64c902fbf089920d3bcdedf45ec2a6c4c1bdf5ac665062cecca809", "plpgsql", "i", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_manifest_domain_v3", "_authority_crud_manifest_domain_v3(jsonb)", "afbe1277600f8ec9aefc282bc668cf98b6d31a865b0c884dbce689b93d44d01e", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_require_completion_v3", "_authority_crud_require_completion_v3(jsonb)", "9a9d56a95bbb255d52eeddf6c07a6f5e5663490ded6d8a558d097848a885d75c", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},
 		{"_authority_crud_step_complete_v3", "_authority_crud_step_complete_v3(jsonb,integer)", "6a1951e0f4eb8b4dcd3a417f68938ac5e4771f04b1cf085938994dc45130e146", "plpgsql", "v", "search_path=pg_catalog,pg_temp", true},

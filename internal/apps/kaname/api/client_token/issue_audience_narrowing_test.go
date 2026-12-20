@@ -73,6 +73,19 @@ func TestDeclaredAudienceNarrowsWithinTheLandingList(t *testing.T) {
 	}
 }
 
+func TestSingletonDeclaredAudienceIsEmittedOnce(t *testing.T) {
+	uc, _ := newUseCase(t)
+
+	out, outcome, err := uc.Issue(t.Context(), client_token.Input{
+		Client:            client(narrowedTo(audRegistry)),
+		RequestedAudience: []string{audRegistry, audRegistry},
+	})
+	require.NoError(t, err)
+	require.Equal(t, clientassertion.OutcomeAccepted, outcome)
+	claims, _ := parse(t, out.AccessToken)
+	require.Equal(t, []string{audRegistry}, audienceStrings(claims["aud"]))
+}
+
 // TestDeclaredAudienceRefusesTheWholeSetWhenOneElementIsOutside — набор, где
 // хотя бы один адресат вне сужения, отвергается ЦЕЛИКОМ.
 //

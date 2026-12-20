@@ -170,7 +170,7 @@ func TestSweepStrandedSecrets_ReadsOnlyCredentialBearingResponses(t *testing.T) 
 		ID: "iop_sweep_other-----", Description: "unrelated",
 		CreatedAt: time.Now().UTC(), ModifiedAt: time.Now().UTC(), Principal: operations.SystemPrincipal(),
 	}))
-	other, err := anypb.New(&iamv1.Account{Id: "acc_sweep_other-----"})
+	other, err := anypb.New(&iamv1.Account{Id: "acc00000000000058072"})
 	require.NoError(t, err)
 	require.NoError(t, opsRepo.MarkDone(ctx, "iop_sweep_other-----", other))
 	_, err = pool.Exec(ctx,

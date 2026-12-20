@@ -18,6 +18,26 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestCapturedAccountIDIssuedRequiresExactRegistryRow(t *testing.T) {
+	const id = "issued-example"
+	const row = `{"row":{"id":"issued-example"},"xmin":"42","ctid":"(0,1)"}`
+	image := func(rows string) []byte { return []byte(`{"tables":{"issued_account_ids":` + rows + `}}`) }
+	for _, bad := range [][]byte{
+		nil, []byte(`{"tables":{}}`), image("null"), image("[null]"),
+		image(`[{"row":{"id":"other-account"}}]`), image("[" + row + "," + row + "]"),
+	} {
+		issued, err := capturedAccountIDIssued(bad, id)
+		require.ErrorIs(t, err, kaname.ErrSourceUnconfirmed)
+		require.False(t, issued)
+	}
+	issued, err := capturedAccountIDIssued(image("[]"), id)
+	require.NoError(t, err)
+	require.False(t, issued)
+	issued, err = capturedAccountIDIssued(image("["+row+"]"), id)
+	require.NoError(t, err)
+	require.True(t, issued)
+}
+
 func TestStagedAccountCreatePreservesPublicRefusals(t *testing.T) {
 	r := kaname.AccountCreateAuthority{Account: domain.Account{ID: "acc00000000000000001", Name: "new-account"}}
 	for _, tc := range []struct {

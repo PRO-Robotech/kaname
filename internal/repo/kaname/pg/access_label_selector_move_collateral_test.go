@@ -19,10 +19,10 @@ func TestAccessLabelMoveCollateralBindingsUnionsCapturedPredicates(t *testing.T)
 	ref := domain.ResourceRef{Type: "iam.serviceAccount", ID: "svc-1"}
 	old := domain.MirrorObject{
 		ObjectType: ref.Type, ObjectID: ref.ID, Labels: map[string]string{"team": "red"},
-		AccessLabels: map[string]string{"zone": "west"}, ParentAccountIDs: []string{"acc-a---------------"},
+		AccessLabels: map[string]string{"zone": "west"}, ParentAccountIDs: []string{"acc00000000000058006"},
 	}
 	parentCaptureRows(t, p, resourceSourceKey{kind: resourceSourceIAMObject, typ: ref.Type, id: ref.ID}, map[string]any{
-		"id": ref.ID, "account_id": "acc-a---------------", "labels": old.Labels, "access_labels": old.AccessLabels,
+		"id": ref.ID, "account_id": "acc00000000000058006", "labels": old.Labels, "access_labels": old.AccessLabels,
 	})
 	next := old
 	next.AccessLabels = map[string]string{"team": "red", "zone": "west"}

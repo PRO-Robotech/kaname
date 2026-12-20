@@ -20,8 +20,8 @@ package relverdict_test
 // Три входа, различающихся РОВНО ОДНИМ фактом от соседа:
 //
 //	часы идут с несущей                раздела о расхождении НЕТ, сказано «не расходятся»;
-//	часы ушли, план тот же              раздел есть, «план не менялся» — сказано;
-//	часы ушли, план сменился            раздел есть, «план не менялся» — НЕ сказано.
+//	часы ушли, сводки совпали           раздел есть, сообщается совпадение сводок;
+//	часы ушли, сводки различаются       раздел есть, совпадение не заявлено.
 //
 // Входы синтетические намеренно: свойство — функция чисел, и снимать ради него
 // матрицу на шесть миллионов строк значило бы судить текст по часу замера.
@@ -36,10 +36,7 @@ import (
 // прочее неподвижно.
 func syntheticMatrix(rowsLo, rowsHi int64, p50Lo, p50Hi time.Duration, planLo, planHi string) []matrixResult {
 	point := func(name string, n int, rows int64, p50 time.Duration, plan string) matrixResult {
-		tables := make([]tableCount, 10)
-		for i := range tables {
-			tables[i] = tableCount{table: "t", rows: int64(n), bytes: int64(n) * 100}
-		}
+		tables := []tableCount{{table: "users", rows: int64(n), bytes: int64(n) * 100}}
 		ops := map[opKind]opResult{}
 		for _, k := range matrixOps() {
 			ops[k] = opResult{
@@ -93,13 +90,13 @@ func TestMatrixReportClaimsClockDivergenceOnlyWhenMeasured(t *testing.T) {
 		}
 	})
 
-	t.Run("часы ушли, план тот же — расхождение и неизменность плана", func(t *testing.T) {
+	t.Run("часы ушли, совпали сводки доступа", func(t *testing.T) {
 		body := matrixBodyOf(t, syntheticMatrix(61, 63, 3*time.Millisecond, 30*time.Millisecond, plan, plan))
 		if !strings.Contains(body, clocksDivergeTitle) {
 			t.Errorf("часы ×10 при несущей ×1.03 — раздел о расхождении НЕ напечатан")
 		}
-		if !strings.Contains(body, "НЕ МЕНЯЛСЯ") {
-			t.Errorf("план одинаков во всех точках, а отчёт этого не говорит")
+		if !strings.Contains(body, "совпали сводки типов доступа и отношений") || strings.Contains(body, "НЕ МЕНЯЛСЯ") {
+			t.Error("отчёт должен подтвердить только совпадение сводок доступа")
 		}
 	})
 
@@ -109,7 +106,7 @@ func TestMatrixReportClaimsClockDivergenceOnlyWhenMeasured(t *testing.T) {
 		if !strings.Contains(body, clocksDivergeTitle) {
 			t.Errorf("часы ×10 при несущей ×1.03 — раздел о расхождении НЕ напечатан")
 		}
-		if strings.Contains(body, "НЕ МЕНЯЛСЯ") {
+		if strings.Contains(body, "НЕ МЕНЯЛСЯ") || strings.Contains(body, "совпали сводки типов доступа и отношений") {
 			t.Errorf("планы по точкам РАЗНЫЕ, а отчёт утверждает «план НЕ МЕНЯЛСЯ» — " +
 				"вывод «разница часов не про алгоритм» опирается на ложную посылку")
 		}

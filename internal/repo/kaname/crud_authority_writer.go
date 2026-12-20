@@ -34,14 +34,11 @@ func NewAccountCreateAuthority(account domain.Account) AccountCreateAuthority {
 
 // HasIssuedIDOrigin verifies the public ID before the command is serialized.
 func (r AccountCreateAuthority) HasIssuedIDOrigin() bool {
-	if !ids.IsValid(string(r.Account.ID), domain.PrefixAccount) {
-		return false
-	}
 	switch r.IDSource {
 	case "generated":
-		return r.generatedID == r.Account.ID
+		return r.generatedID == r.Account.ID && ids.IsValid(string(r.Account.ID), domain.PrefixAccount)
 	case "supplied":
-		return r.generatedID == ""
+		return r.generatedID == "" && domain.IsAccountID(string(r.Account.ID))
 	default:
 		return false
 	}

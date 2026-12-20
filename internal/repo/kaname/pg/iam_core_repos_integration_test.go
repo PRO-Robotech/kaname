@@ -82,7 +82,9 @@ func kac127SeedUserAndAccount(t *testing.T, ctx context.Context, pool *pgxpool.P
 func kac127SeedUserAndAccountWithLabels(t *testing.T, ctx context.Context, pool *pgxpool.Pool, suffix string, labels domain.Labels) (string, string) {
 	t.Helper()
 	uid := padOrTrim20("usr_kac127" + suffix)
-	accID := padOrTrim20("acc_kac127" + suffix)
+	label := strings.NewReplacer("_", "0", "-", "1").Replace(strings.ToLower(suffix))
+	accID := padOrTrim20("acc-kac127" + label)
+	require.True(t, domain.IsAccountID(accID), "недопустимый ID фикстуры %q", accID)
 
 	tx := mustBeginTx(t, ctx, pool)
 	_, err := tx.Exec(ctx, "SET CONSTRAINTS ALL DEFERRED")

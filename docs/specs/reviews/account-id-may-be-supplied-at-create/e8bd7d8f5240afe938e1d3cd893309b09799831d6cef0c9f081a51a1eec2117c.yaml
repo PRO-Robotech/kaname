@@ -1,0 +1,26 @@
+schema_version: 1
+kind: acceptance_review
+subject:
+  repository: PRO-Robotech/kaname
+  path: docs/engineering/acceptance/account-id-may-be-supplied-at-create.md
+  sha256: e8bd7d8f5240afe938e1d3cd893309b09799831d6cef0c9f081a51a1eec2117c
+  base_commit: 5c93fa5b1e0f925bca0b2d1c17be3d7b061cb40e
+  content_commit: b9d476d6b7a12f7784a39fee9d990fda19d3a16b
+  task: PRO-Robotech/kaname#1052
+verdict: APPROVED
+reviewer_role: acceptance-reviewer
+attribution:
+  reviewer_kind: codex_subagent
+  assigned_agent: arch942_grants
+effective_approval:
+  issued: false
+  publication_pending:
+    expected_actor: pointpu
+event:
+  type: issue_comment
+  status: not_performed
+review_scope: Independent technical review of the Kaname account ID contract, reserved historical role IDs, uniqueness, migration safeguards and collision semantics.
+evidence:
+  technical_review: completed
+  production_approval: pending
+  published: false

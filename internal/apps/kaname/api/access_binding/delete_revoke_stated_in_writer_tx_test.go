@@ -77,7 +77,7 @@ func TestDeleteAccessBinding_RevokeSetIsStatedBeforeTheWriterTxCommits(t *testin
 		subjectID  = "usr_sync_subject----"
 		resourceID = "prj_sync_project----"
 		ownerID    = "usr_sync_owner------"
-		accountID  = "acc_sync_account----"
+		accountID  = "acc00000000000058073"
 	)
 
 	perms := domain.Permissions{"iam.access_bindings.get", "iam.access_bindings.list"}

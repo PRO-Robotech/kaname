@@ -5,6 +5,7 @@ package kaname
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,6 +18,10 @@ import (
 // ErrAccessLabelReconcilePending означает, что наблюдаемое поколение отзыва ещё открыто.
 // Очередь повторяет работу отдельной попыткой и сохраняет неснятое событие.
 var ErrAccessLabelReconcilePending = fmt.Errorf("access label generation still pending: %w", iamerr.ErrUnavailable)
+
+// ErrIoriRegistrationRetired marks a mirror write blocked by a retired
+// identity. The owner of the transaction may report a precondition after rollback.
+var ErrIoriRegistrationRetired = errors.New("resource cannot be registered")
 
 // ResourceDecisionAction задаёт закрытый сценарий, а не произвольный TX callback.
 // Все prepared rows, источники и effect footprint вычисляет доверенный runner.

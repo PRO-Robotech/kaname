@@ -18,7 +18,7 @@ func TestAccessLabelMoveCarrierCandidatesExpandNestedFiniteTargetAfterCopy(t *te
 	parent := domain.ResourceRef{Type: parentType, ID: "partial-root"}
 	child := domain.ResourceRef{Type: childType, ID: "new-child"}
 	ledger := domain.ResourceRef{Type: childType, ID: "old-ledger-entry"}
-	account := domain.ResourceRef{Type: "iam.account", ID: "acc-move------------"}
+	account := domain.ResourceRef{Type: "iam.account", ID: "acc00000000000058012"}
 	parentLabels := map[string]string{"team": "red", "zone": "west"}
 	zone := map[string]string{"zone": "west"}
 	childLabels := map[string]string{"stage": "prod"}

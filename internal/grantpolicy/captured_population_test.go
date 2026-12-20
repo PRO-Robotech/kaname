@@ -25,11 +25,11 @@ func TestCapturedCoverageRequiresEntireEffectAndInsufficiencyIsUnknown(t *testin
 	bundle, err := granteffect.NewBundle(context.Background(), authzmodel.DSL, catalog.Halves{Live: catalog.Rows{Modules: []string{"iam"}, Resources: []catalog.ResourceRow{{Module: "iam", Resource: "account", ObjectType: "account"}}, Verbs: []catalog.VerbRow{{Module: "iam", Resource: "account", Verb: "get", PerObject: true}}}}, granteffect.ProjectorVersion)
 	require.NoError(t, err)
 	actor := domain.Subject{Type: domain.SubjectTypeUser, ID: "usr_actor"}
-	binding := granteffect.Binding{SourceID: "proposal", Role: domain.Role{ID: "rol_read", Rules: domain.Rules{{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}}}}, Scope: domain.ScopeAnchor{Type: "account", ID: "acc_a"}, Recipient: actor, Subjects: []domain.Subject{actor}, Target: domain.AccessTarget{AllInScope: true}, CapabilityVersion: 1}
+	binding := granteffect.Binding{SourceID: "proposal", Role: domain.Role{ID: "rol_read", Rules: domain.Rules{{Module: "iam", Resources: []string{"account"}, Verbs: []string{"get"}}}}, Scope: domain.ScopeAnchor{Type: "account", ID: "acc-a"}, Recipient: actor, Subjects: []domain.Subject{actor}, Target: domain.AccessTarget{AllInScope: true}, CapabilityVersion: 1}
 	p := WitnessedLowerBound{bundle: bundle, effects: bundle.Compile(binding)}
 	p.census.ProducerPopulation = capturedPolicyRecord{}
 	require.NoError(t, requireCoverage(p, binding), "complete positive coverage remains usable without claiming complete original population")
-	binding.Scope.ID = "acc_foreign"
+	binding.Scope.ID = "acc-foreign"
 	err = requireCoverage(p, binding)
 	require.ErrorIs(t, err, kaname.ErrCapturedProducerInsufficient)
 	require.ErrorIs(t, err, kaname.ErrAuthorityClassificationChanged)

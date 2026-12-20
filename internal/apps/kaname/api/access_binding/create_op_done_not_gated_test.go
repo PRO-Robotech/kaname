@@ -99,7 +99,7 @@ func TestCreateAccessBinding_OperationDoneNotGatedOnMaterialization(t *testing.T
 		subjectID  = "usr_opgate_subject--"
 		resourceID = "prj_opgate_project--"
 		ownerID    = "usr_opgate_owner----"
-		accountID  = "acc_opgate_account--"
+		accountID  = "acc00000000000058054"
 	)
 	repo := newABFakeRepo(ownerID, accountID, resourceID, roleID, roleName,
 		domain.Permissions{"iam.access_bindings.get", "iam.access_bindings.update"})

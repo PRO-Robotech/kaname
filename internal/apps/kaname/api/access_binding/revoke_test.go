@@ -37,7 +37,7 @@ import (
 
 // IAM-1-28 sync-gate: malformed AB id → INVALID_ARGUMENT first statement (before repo).
 func TestAccessBinding_Revoke_MalformedID_SyncInvalidArgument(t *testing.T) {
-	const ownerID, accountID, roleID = "usr_acct_owner------", "acc_rev_bad---------", "rol_viewer_test_001-"
+	const ownerID, accountID, roleID = "usr_acct_owner------", "acc00000000000058064", "rol_viewer_test_001-"
 	repo := newABFakeRepo(ownerID, accountID, "", roleID, "kaname.view", nil)
 
 	uc := NewRevokeAccessBindingUseCase(repo, newFakeOpsRepo()).WithRelationStore(newRecordingFGA(), nil)
@@ -51,7 +51,7 @@ func TestAccessBinding_Revoke_MalformedID_SyncInvalidArgument(t *testing.T) {
 
 // IAM-1-28 edge (delete-parity): Revoke on a protected binding → sync FAILED_PRECONDITION.
 func TestAccessBinding_Revoke_Protected_SyncFailedPrecondition(t *testing.T) {
-	const ownerID, accountID, roleID = "usr_acct_owner------", "acc_rev_prot--------", "rol_viewer_test_001-"
+	const ownerID, accountID, roleID = "usr_acct_owner------", "acc00000000000058068", "rol_viewer_test_001-"
 	repo := newABFakeRepo(ownerID, accountID, "", roleID, "kaname.view", nil)
 	id := seedAccountBinding(repo, accountID, roleID, true) // protected
 
@@ -70,7 +70,7 @@ func TestAccessBinding_Revoke_Protected_SyncFailedPrecondition(t *testing.T) {
 // (grant-authority runs BEFORE the deletion_protection pre-check; protection-state
 // must not leak to a non-owner). Exact mirror of the Delete anti-leak invariant.
 func TestAccessBinding_Revoke_Protected_Unauthorized_NoLeak(t *testing.T) {
-	const ownerID, accountID, roleID = "usr_acct_owner------", "acc_rev_leak--------", "rol_viewer_test_001-"
+	const ownerID, accountID, roleID = "usr_acct_owner------", "acc00000000000058065", "rol_viewer_test_001-"
 	repo := newABFakeRepo(ownerID, accountID, "", roleID, "kaname.view", nil)
 	id := seedAccountBinding(repo, accountID, roleID, true) // protected
 
@@ -91,7 +91,7 @@ func TestAccessBinding_Revoke_Protected_Unauthorized_NoLeak(t *testing.T) {
 // IAM-1-28 positive: Revoke on an unprotected binding → Operation; after done the
 // row is RETAINED with status=REVOKED (soft), contrast with Delete=hard.
 func TestAccessBinding_Revoke_Unprotected_SoftRevoke_OpDone(t *testing.T) {
-	const ownerID, accountID, roleID = "usr_acct_owner------", "acc_rev_ok----------", "rol_viewer_test_001-"
+	const ownerID, accountID, roleID = "usr_acct_owner------", "acc00000000000058067", "rol_viewer_test_001-"
 	repo := newABFakeRepo(ownerID, accountID, "", roleID, "kaname.view", nil)
 	id := seedAccountBinding(repo, accountID, roleID, false) // unprotected
 
@@ -303,7 +303,7 @@ func (d withdrawalTestDelegation) AccountOf(ctx context.Context, id domain.Grant
 // row is in the snapshot; revoke-then-forward ⇒ the forward re-reads status and
 // no-ops).
 func TestAccessBinding_Revoke_TakesExclusiveBindingLockBeforeLedgerRead(t *testing.T) {
-	const ownerID, accountID, roleID = "usr_acct_owner------", "acc_rev_lock--------", "rol_viewer_test_001-"
+	const ownerID, accountID, roleID = "usr_acct_owner------", "acc00000000000058066", "rol_viewer_test_001-"
 	repo := newABFakeRepo(ownerID, accountID, "", roleID, "kaname.view", nil)
 	id := seedAccountBinding(repo, accountID, roleID, false)
 

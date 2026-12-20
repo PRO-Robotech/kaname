@@ -34,9 +34,9 @@ func TestCreate_E30_MultiSubject_IndependentTupleSets(t *testing.T) {
 		roleName   = "viewer"
 		userID     = "usr_e30_user--------"
 		groupID    = "grp_e30_group-------"
-		resourceID = "acc_e30_account-----"
+		resourceID = "acc00000000000058033"
 		ownerID    = "usr_e30_owner-------"
-		accountID  = "acc_e30_account-----"
+		accountID  = "acc00000000000058033"
 	)
 	perms := domain.Permissions{"iam.access_bindings.get", "iam.access_bindings.list"}
 	repo := newABFakeRepo(ownerID, accountID, resourceID, roleID, roleName, perms)
@@ -86,9 +86,9 @@ func TestCreate_E34_LegacySingle_ProjectsToSubjects(t *testing.T) {
 		roleID     = "rol_e34_test--------"
 		roleName   = "viewer"
 		userID     = "usr_e34_user--------"
-		resourceID = "acc_e34_account-----"
+		resourceID = "acc00000000000058036"
 		ownerID    = "usr_e34_owner-------"
-		accountID  = "acc_e34_account-----"
+		accountID  = "acc00000000000058036"
 	)
 	perms := domain.Permissions{"iam.access_bindings.get"}
 	repo := newABFakeRepo(ownerID, accountID, resourceID, roleID, roleName, perms)
@@ -131,9 +131,9 @@ func TestCreate_E32b_GroupSubject_NoGrantAuthority_Denied(t *testing.T) {
 	const (
 		roleID     = "rol_e32b_test-------"
 		groupID    = "grp_e32b------------"
-		resourceID = "acc_e32b_account----"
+		resourceID = "acc00000000000058035"
 		ownerID    = "usr_e32b_owner------"
-		accountID  = "acc_e32b_account----"
+		accountID  = "acc00000000000058035"
 	)
 	// editor-tier role (write verb) granted to a GROUP — the amplifying case.
 	perms := domain.Permissions{"iam.access_bindings.create"}
@@ -166,9 +166,9 @@ func TestCreate_E32b_GroupSubject_NoGrantAuthority_Denied(t *testing.T) {
 func TestCreate_E32_SubjectsConflict_Rejected(t *testing.T) {
 	const (
 		roleID     = "rol_e32_test--------"
-		resourceID = "acc_e32_account-----"
+		resourceID = "acc00000000000058034"
 		ownerID    = "usr_e32_owner-------"
-		accountID  = "acc_e32_account-----"
+		accountID  = "acc00000000000058034"
 	)
 	repo := newABFakeRepo(ownerID, accountID, resourceID, roleID, "viewer", domain.Permissions{"iam.access_bindings.get"})
 	opsRepo := newFakeOpsRepo()

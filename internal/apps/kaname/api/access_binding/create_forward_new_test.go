@@ -120,7 +120,7 @@ func TestCreateAccessBinding_ObjectPass_UsesProvenNewEntryPoint(t *testing.T) {
 		subjectID  = "usr_fwdnew_subject--"
 		resourceID = "prj_fwdnew_project--"
 		ownerID    = "usr_fwdnew_owner----"
-		accountID  = "acc_fwdnew_account--"
+		accountID  = "acc00000000000058038"
 	)
 	repo := newABFakeRepo(ownerID, accountID, resourceID, roleID, roleName,
 		domain.Permissions{"iam.access_bindings.get", "iam.access_bindings.update"})

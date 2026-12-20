@@ -17,7 +17,7 @@ func initialRegistrationTestEdge(typ, id, parentType, parentID string, depth int
 }
 
 func TestInitialRegistrationClusterPaths(t *testing.T) {
-	const project, account, cluster = "prj-next------------", "acc-next------------", domain.ClusterSingletonID
+	const project, account, cluster = "prj-next------------", "acc-next000000000000", domain.ClusterSingletonID
 	projectAccount := initialRegistrationTestEdge("project", project, "account", account, 1)
 	projectCluster := initialRegistrationTestEdge("project", project, "cluster", cluster, 1)
 	accountCluster := initialRegistrationTestEdge("account", account, "cluster", cluster, 1)

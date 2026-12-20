@@ -65,7 +65,7 @@
 | `IAM-USR-LS-AUTHZ-ANON-DENY` | `AUTHZ-USR-LS-A-ANON` |
 | `IAM-WAI-GT-AUTHZ-ANON-DENY` | `IBT-10-ONLY-FACADE-ISSUED-RS256-IS-ACCEPTED` · `anonymous-is-rejected` |
 
-Всего кейсов: 1312
+Всего кейсов: 1316
 
 ## Перепись по модулям
 
@@ -80,7 +80,7 @@
 | `cases/iam-access-binding-redesign.py` | 19 |
 | `cases/iam-access-binding-revocation-reason.py` | 2 |
 | `cases/iam-account-redesign.py` | 9 |
-| `cases/iam-account.py` | 55 |
+| `cases/iam-account.py` | 59 |
 | `cases/iam-authz-grant-check-propagation.py` | 10 |
 | `cases/iam-flat-authz-vbc.py` | 2 |
 | `cases/iam-grant-delegation.py` | 20 |
@@ -528,7 +528,7 @@
 - `IAM-PRJ-RD-UP-ACCOUNT-IMMUTABLE-NEG`
 - `IAM-PRJ-RD-CR-DUP-NAME-PER-ACCOUNT`
 
-## `cases/iam-account.py` — 55 кейсов
+## `cases/iam-account.py` — 59 кейсов
 
 > В #656 для `IAM-ACC-CR-NEG-OWNER-MISSING` остаётся
 > `IAM-ACC-RD-CR-OWNER-INBODY-ATTACKER-NEG` с тем же переданным владельцем.
@@ -585,6 +585,10 @@
 - `IAM-ACC-ID-15`
 - `IAM-ACC-ID-16`
 - `IAM-ACC-ID-19`
+- `IAM-ACC-ID-28`
+- `IAM-ACC-ID-30`
+- `IAM-ACC-ID-32`
+- `IAM-ACC-ID-37`
 - `IAM-ACC-ID-20`
 - `IAM-ACC-ID-21`
 - `IAM-ACC-ID-22`

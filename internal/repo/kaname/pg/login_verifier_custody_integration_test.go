@@ -35,7 +35,7 @@ var lmCustodyPins = []struct {
 	signature, bodySHA, result, arguments string
 	securityDefiner                       bool
 }{
-	{lmPersonalBootstrapFrontier, "847d3ad5fb794eabf980760e35b38efb406146f033096a1a9898809e63e46071", "void", "p_intent", true},
+	{lmPersonalBootstrapFrontier, "94642272750d2587b19d1a019128aa657f79eff3535fece237a051f497aca377", "void", "p_intent", true},
 	{"kaname._authority_user_unblock_effect_reserve_v1(uuid,text,text)", "7f55e485baffb6d69307dee09f4c1aa54cbeddccd3980d5e78b9ad423f221e84", "void", "p_nonce p_request p_audit", false},
 	{"kaname._authority_reset_second_factor_custody_v1()", "1a8e1c95fce4112da1d03d3f2382490c891cef80cb65fa12033ce03f2b9df1c9", "trigger", "", false},
 	{"kaname._authority_reset_second_factor_preflight_v1(uuid,text,text,text,text,bytea,bigint,text)", "09dda423f76d2639d0afb2eaef66401e234125074831d3de6edb42aa315af9bb", lmTimestampResult, lmResetPreflightArguments, false},

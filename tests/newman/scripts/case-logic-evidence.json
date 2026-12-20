@@ -93,7 +93,7 @@
       "note": "Кейсы различают публичный и внутренний слушатели, маршрутизацию, предъявителей, HTTP-порядок проверок, проволочную форму отказа и доступность операции через тот же фронт."
     },
     "iam-access-binding-account-scope.postman_collection.json": {
-      "sha256": "0d7762090403f6411a7e2e7db2ac8df58312891d0c0dfc0bdfc9dcad998dc86d",
+      "sha256": "9d1eb461376f7b0f53fe8fa1d5f0b4902122017c663ec1a981d00aae3ba83301",
       "note": "SIA-01/02/03/06 связывают ID созданных выдач в аккаунте и проекте с выдачами, видимыми через HTTP с фильтрами субъекта и отзыва. SIA-10/11 сопоставляет полные ответы о чужом и отсутствующем аккаунтах. Для одного и того же неверного accountId SIA-12 проверяет текст для администратора, а SIA-14 и контроль SIA-10/11 проверяют отказ без выдач. SIA-16 использует существующий префикс другого ресурса. Обработчик на фиктивных данных и запрос PostgreSQL по отдельности проверяют сужение выборки. Go — internal/apps/kaname/api/access_binding/list_account_scope_test.go:222, internal/apps/kaname/api/access_binding/list_account_scope_test.go:245, internal/repo/kaname/pg/access_binding_list_account_scope_integration_test.go:146."
     },
     "iam-access-binding-include-revoked.postman_collection.json": {
@@ -173,7 +173,7 @@
       "note": "Проверяются владелец, ID аккаунта и выдачи при чтении REST после операции. Создание с явным владельцем сравнивает собственный и чужой ID. Для чужого проверяется также отсутствие ID операции. PATCH использует имена ownerUserId и accountId, тогда как основной набор проверяет поля с подчёркиваниями. Удаление непустого аккаунта и создание одноимённых проектов под двумя аккаунтами наблюдаются по завершению операций. Для повтора имени в A сохраняются контроль в B и уборка. Go — internal/apps/kaname/api/account/owner_derive_iam1_test.go:38, internal/apps/kaname/api/account/owner_derive_iam1_test.go:60, internal/apps/kaname/api/account/owner_derive_iam1_test.go:83, internal/apps/kaname/api/project/update_immutable_iam1_test.go:25, internal/apps/kaname/api/project/create_duplicate_name_integration_test.go:23."
     },
     "iam-account.postman_collection.json": {
-      "sha256": "018653cb6eeab1101815eb7dbd52edff3c01fc4a87efbeb01bbe13355bb47275",
+      "sha256": "3801cf0d125f364ac68cdac1fcb781b9d9007f81405bf84df0177e192c764a38",
       "note": "Для CRUD сверяются выдача операции, публичные чтения, статусы, формат ошибок и маски. ownerUserId с существующим чужим ID дополняет литерал и собственный ID из redesign. В списках меняются приглашённый администратор, посторонний субъект, размер страницы и токен. AID различает пустой и отсутствующий ID, владельца и служебную учётку, форму до проверки права, занятый и удалённый ID, ответы постороннему, ленту операций и ограничения имени. AID-05 и 07 посылают неверный ID при разных полномочиях. Индивидуальные сравнения отказов и префиксов вынесены отдельно. Go — internal/apps/kaname/api/account/owner_derive_iam1_test.go:60, internal/apps/kaname/api/account/list_authz_test.go:267, internal/apps/kaname/api/account/list_page_size_rejected_test.go:34, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:46, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:88, internal/apps/kaname/api/audit/account_id_supplied_order_integration_test.go:141, internal/apps/kaname/api/account/list_all_operations_test.go:76."
     },
     "iam-group.postman_collection.json": {
@@ -271,7 +271,7 @@
     },
     "shape": {
       "test": "internal/apps/kaname/api/user/create_membership_test.go::TestInvite_KAN181_CreateMembershipMintsCreateMembershipMetadata",
-      "sha256": "fa8f032060ce70a1e6ac3d653eb07e357a327da8a5ffa3c48f0d9bd661f79c8a",
+      "sha256": "b6a66454c933b958fc09ec34dd9523c2a857a85447f3516f332ea691a7a7b60f",
       "declaration_line": 72
     },
     "pending_repo": {
@@ -301,12 +301,12 @@
     },
     "project_invalid_name": {
       "test": "internal/apps/kaname/api/project/create_test.go::TestCreateProject_Sync_InvalidName",
-      "sha256": "d23d5e2cbcd2e528889ee30ab38a15d7073a29fb2752d4bfff83d348a1b145b1",
+      "sha256": "d85db6f66655ae5fc84515804b1fee05f2ff22aec29d51b3536717608e5098dc",
       "declaration_line": 72
     },
     "account_create_operation": {
       "test": "internal/repo/kaname/pg/account_creation_enrolled_integration_test.go::TestAccountCreationEnrolledPublicOperation",
-      "sha256": "f75b7bbc6776345481408e62be31757b23c5ec11fc31a09a9d4b816747189750",
+      "sha256": "142c3b47677ed7b5d1f4e6cfd85265a13afb1a0ba09cbfedc9a56dacf4c66663",
       "declaration_line": 28
     },
     "group_repeat_operation": {
@@ -615,7 +615,7 @@
             "pm.test('error code 6 (ALREADY_EXISTS)', () => pm.expect(j.error && j.error.code, JSON.stringify(j)).to.eql(6));",
             "pm.expect(opMsg, JSON.stringify(j)).to.eql('Account with name crud-' + pm.environment.get('runId') + ' already exists');"
           ],
-          "go": {"account_create_operation": [197, 198, 200, 201, 203, 204, 205]},
+          "go": {"account_create_operation": [201, 202, 204, 205, 207, 208, 209]},
           "note": "Повтор Create с тем же именем завершается отдельной операцией. Проверены завершение, код AlreadyExists и полный текст с исходным именем."
         }
       ]

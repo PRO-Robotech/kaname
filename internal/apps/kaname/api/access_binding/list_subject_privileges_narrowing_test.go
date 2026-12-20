@@ -64,7 +64,7 @@ const (
 	spBindForeign = "acb00000000foreign1"
 )
 
-// spNarrowRepo — субъект usr-MEMBER (дом acc-A---------------) с двумя выдачами: одна в его
+// spNarrowRepo — субъект usr-MEMBER (дом acc00000000000058003) с двумя выдачами: одна в его
 // домашнем аккаунте, вторая в чужом acc-B.
 func spNarrowRepo() *abFakeRepo {
 	repo := spRepo()
@@ -150,13 +150,13 @@ func spVisibleTo(callerID string, bindingIDs ...string) *abQueriesStub {
 func TestListSubjectPrivileges_1354_AccountAdminSeesOnlyAdministeredScopes(t *testing.T) {
 	repo := spNarrowRepo()
 
-	// usr-ADMIN держит `admin` на account:acc-A--------------- — этим он и допущен к чтению
-	// привилегий usr-MEMBER, чей дом — acc-A---------------. Кластерным администратором он НЕ
+	// usr-ADMIN держит `admin` на account:acc00000000000058003 — этим он и допущен к чтению
+	// привилегий usr-MEMBER, чей дом — acc00000000000058003. Кластерным администратором он НЕ
 	// является: иначе сужения не было бы вовсе и проба утверждала бы о другой полосе.
 	relations := &scopedFGA{allow: map[string]bool{
 		"admin|account:" + spAccA: true,
 	}}
-	// Модель прав: `v_get` на выдаче в acc-A--------------- выводится у него через
+	// Модель прав: `v_get` на выдаче в acc00000000000058003 выводится у него через
 	// `super_admin from account`; на выдаче в acc-B — не выводится ниоткуда.
 	queries := newABQueriesStub()
 	queries.set("v_get", "user:"+spAdminID, []string{spBindHome})

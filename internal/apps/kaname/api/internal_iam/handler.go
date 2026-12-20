@@ -99,14 +99,18 @@ type Handler struct {
 
 	lookup        *LookupSubjectUseCase
 	authz         Authorizer
+	registryCheck RegistryCheck
 	subjectChange subjectChanger
 	roleCompiled  roleCompiledReader
 
 	// Страж регистрации ресурсов. Оба поля nil, если стек регистрации
 	// не подключён (деградация/dev): RegisterResource тогда возвращает
 	// Unavailable, закрытый отказ.
-	registrar resourceRegistrar
-	regGate   relationWriteGate
+	registrar              resourceRegistrar
+	regGate                relationWriteGate
+	registrationReader     kaname.RegistrationSnapshotReader
+	moduleRegistrations    kaname.ModuleRegistrationReader
+	registrationReadAccess RegistrationReadAuthorizer
 
 	// Только FULL runner. Незаполненный порт не допускает legacy-закрытия.
 	childParentClose kaname.ChildParentCloseTransactions
@@ -358,18 +362,29 @@ func (h *Handler) Check(ctx context.Context, req *iamv1.CheckRequest) (*iamv1.Ch
 	}
 	// Плоскость данных спрашивает только о типах объектов своего модуля
 	// (kaname#987): вопрос о чужом типе — отказ до решателя.
+	var target authzguard.RegistryTarget
+	var scoped bool
 	if module, recognized := h.readCallerModule(ctx); recognized {
-		if err := h.requireCheckInCallerDomain(module, req.GetObject()); err != nil {
+		scoped = module.Profile == moduleidentity.ProfileRegistryCheck
+		if scoped {
+			var ok bool
+			target, ok = authzguard.RegistryCheckTarget(module, req.GetObject())
+			if !ok {
+				return nil, status.Error(codes.PermissionDenied, "permission denied")
+			}
+		} else if err := h.requireCheckInCallerDomain(module, req.GetObject()); err != nil {
 			return nil, err
 		}
+	} else if h.modules.RestrictsRegistryCheck(ctx) {
+		return nil, status.Error(codes.PermissionDenied, "permission denied")
 	}
-	if h.authz == nil {
+	if (scoped && h.registryCheck == nil) || (!scoped && h.authz == nil) {
 		// Источник вердикта не провязан — fail-closed (интерсептор читает
 		// Unavailable как отказ, а не как «пропустить страж»).
 		return nil, status.Error(codes.Unavailable, "authz unavailable: verdict source not wired")
 	}
 
-	res, err := h.authz.CheckRelation(ctx, service.CheckRelationRequest{
+	question := service.CheckRelationRequest{
 		Subject:  req.GetSubjectId(),
 		Relation: req.GetRelation(),
 		Object:   req.GetObject(),
@@ -382,9 +397,18 @@ func (h *Handler) Check(ctx context.Context, req *iamv1.CheckRequest) (*iamv1.Ch
 		// он — различать требование будет тот, кто его заведёт. Прежде на этом
 		// поле ветвился вызов к чужому хранилищу, отвечавшему со своей копии.
 		HigherConsistency: req.GetConsistency() == iamv1.CheckRequest_HIGHER_CONSISTENCY,
-	})
+	}
+	var res *service.CheckResult
+	var err error
+	if scoped {
+		res, err = h.registryCheck(ctx, target, question)
+	} else {
+		res, err = h.authz.CheckRelation(ctx, question)
+	}
 	if err != nil {
 		switch {
+		case scoped && stderrors.Is(err, iamerr.ErrPermissionDenied):
+			return nil, status.Error(codes.PermissionDenied, "permission denied")
 		case strings.HasPrefix(err.Error(), "Illegal argument"):
 			return nil, status.Error(codes.InvalidArgument, err.Error())
 		case stderrors.Is(err, iamerr.ErrUnavailable):
@@ -423,8 +447,8 @@ func (h *Handler) Check(ctx context.Context, req *iamv1.CheckRequest) (*iamv1.Ch
 	return resp, nil
 }
 
-// readCallerModule читает личность вызывающего на границе RPC Check,
-// которую проверяет internal/check.
+// readCallerModule читает личность вызывающего только в явно объявленных RPC.
+// Границу проверяет internal/check.
 func (h *Handler) readCallerModule(ctx context.Context) (moduleidentity.Identity, bool) {
 	return h.modules.FromContext(ctx)
 }

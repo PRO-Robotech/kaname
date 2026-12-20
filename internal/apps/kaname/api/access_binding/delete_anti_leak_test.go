@@ -27,7 +27,7 @@ import (
 func TestAccessBinding_Delete_OwnerCanRevokeAnyBindingOnOwnResource(t *testing.T) {
 	const (
 		ownerID   = "usr_acct_owner------"
-		accountID = "acc_test_account----"
+		accountID = "acc00000000000058078"
 		projectID = "prj_test_project----"
 		roleID    = "rol_viewer_test_001-"
 		roleName  = "kaname.view"
@@ -70,7 +70,7 @@ func TestAccessBinding_Delete_OwnerCanRevokeAnyBindingOnOwnResource(t *testing.T
 func TestAccessBinding_Delete_StrangerDenied(t *testing.T) {
 	const (
 		ownerID   = "usr_acct_owner------"
-		accountID = "acc_test_account----"
+		accountID = "acc00000000000058078"
 		projectID = "prj_test_project----"
 		roleID    = "rol_viewer_test_001-"
 		roleName  = "kaname.view"
@@ -122,7 +122,7 @@ func TestAccessBinding_Delete_StrangerDenied(t *testing.T) {
 func TestAccessBinding_Delete_SubjectIsOwner_Allowed(t *testing.T) {
 	const (
 		ownerID   = "usr_owner_and_subjec"
-		accountID = "acc_test_account----"
+		accountID = "acc00000000000058078"
 		projectID = "prj_test_project----"
 		roleID    = "rol_viewer_test_001-"
 		roleName  = "kaname.view"

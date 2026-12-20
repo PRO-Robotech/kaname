@@ -55,7 +55,7 @@ func (u *ListGrantDelegationsUseCase) Execute(ctx context.Context, in ListInput)
 	if in.AccountID == "" {
 		return nil, "", shared.InvalidArg("account_id", "account_id: required")
 	}
-	if err := shared.ValidateResourceID(in.AccountID, domain.PrefixAccount, "account"); err != nil {
+	if err := shared.ValidateAccountID(in.AccountID); err != nil {
 		return nil, "", err
 	}
 	account := domain.AccountID(in.AccountID)

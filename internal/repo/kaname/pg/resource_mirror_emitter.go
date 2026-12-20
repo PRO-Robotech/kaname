@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	iamerr "github.com/PRO-Robotech/kaname/internal/errors"
+	kaname "github.com/PRO-Robotech/kaname/internal/repo/kaname"
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg/resource_mirror"
 	"github.com/PRO-Robotech/kaname/internal/service"
 )
@@ -46,6 +47,9 @@ func (e *ResourceMirrorEmitter) UpsertTx(ctx context.Context, tx service.Tx, row
 		Labels:          row.Labels,
 		SourceVersion:   row.SourceVersion,
 	})
+	if refusedByIoriRegistrationRetirement(err) {
+		return false, false, kaname.ErrIoriRegistrationRetired
+	}
 	if refusedByBinding(err) {
 		// Привязку держит база (kaname#983, Р9): отказ триггера записи зеркала
 		// либо цепи — это ОТКАЗ ВХОДУ, а не сбой записи. Он переводится здесь, у
@@ -67,6 +71,12 @@ func refusedByBinding(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "23") &&
 		pgErr.ConstraintName == bindingHoldsConstraint
+}
+
+func refusedByIoriRegistrationRetirement(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23001" &&
+		pgErr.ConstraintName == "iori_registration_identity_retired"
 }
 
 // DeleteTx — implements service.ResourceMirrorEmitter.

@@ -65,6 +65,9 @@ func (publicIDForm) Judges(objectType string) bool {
 // вида хоть одного глагола класса. Ветвь всё же отвечает отказом, а не
 // пропуском: пропуск выдал бы незнакомый вид за годную форму.
 func (publicIDForm) Check(objectType, objectID string) error {
+	if objectType == "account" {
+		return shared.ValidateAccountID(objectID)
+	}
 	prefix, name, ok := idFormOf(objectType)
 	if !ok {
 		return status.Error(codes.Internal, "internal error")

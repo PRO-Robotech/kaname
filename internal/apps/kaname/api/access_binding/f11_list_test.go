@@ -107,9 +107,9 @@ func TestABList_IAM_1_32_FilterWhitelist(t *testing.T) {
 // IAM-1-32: visibility is the read relation applied per-object to the page — a caller
 // sees exactly the bindings it may read by id, not the whole set.
 func TestABList_IAM_1_32_VisibilityFilteredPerObject(t *testing.T) {
-	repo := newABFakeRepo("usr_o", "acc_l32d------------", "", "rol_v---------------", "kaname.view", nil)
-	acbKeep := domain.AccessBinding{ID: "acb000000000000keep1", ResourceType: "account", ResourceID: "acc_l32d------------", SubjectID: "usr_a---------------"}
-	acbHide := domain.AccessBinding{ID: "acb000000000000hide2", ResourceType: "account", ResourceID: "acc_l32d------------", SubjectID: "usr_b---------------"}
+	repo := newABFakeRepo("usr_o", "acc00000000000058044", "", "rol_v---------------", "kaname.view", nil)
+	acbKeep := domain.AccessBinding{ID: "acb000000000000keep1", ResourceType: "account", ResourceID: "acc00000000000058044", SubjectID: "usr_a---------------"}
+	acbHide := domain.AccessBinding{ID: "acb000000000000hide2", ResourceType: "account", ResourceID: "acc00000000000058044", SubjectID: "usr_b---------------"}
 	seedABListByScope(repo, []domain.AccessBinding{acbKeep, acbHide})
 
 	fga := newABQueriesStub()
@@ -129,8 +129,8 @@ func TestABList_IAM_1_32_VisibilityFilteredPerObject(t *testing.T) {
 
 // IAM-1-32: anonymous → empty page (no leak, no error); FGA error → UNAVAILABLE.
 func TestABList_IAM_1_32_AnonEmpty_FGAErrorUnavailable(t *testing.T) {
-	repo := newABFakeRepo("usr_o", "acc_l32e------------", "", "rol_v---------------", "kaname.view", nil)
-	seedABListByScope(repo, []domain.AccessBinding{{ID: "acb0000000000000any1", ResourceType: "account", ResourceID: "acc_l32e------------"}})
+	repo := newABFakeRepo("usr_o", "acc00000000000058045", "", "rol_v---------------", "kaname.view", nil)
+	seedABListByScope(repo, []domain.AccessBinding{{ID: "acb0000000000000any1", ResourceType: "account", ResourceID: "acc00000000000058045"}})
 
 	t.Run("anonymous → empty", func(t *testing.T) {
 		h := newListHandler(repo, newABQueriesStub())
@@ -157,9 +157,9 @@ func TestABList_IAM_1_32_AnonEmpty_FGAErrorUnavailable(t *testing.T) {
 // unified List must carry the same super-gate: the page is UNFILTERED (VisibleIDs
 // push-down dropped, not an empty slice) while the declarative predicates still apply.
 func TestABList_IAM_1_32_ClusterAdminUnfiltered(t *testing.T) {
-	repo := newABFakeRepo("usr_o", "acc_l32f------------", "", "rol_v---------------", "kaname.view", nil)
-	acbA := domain.AccessBinding{ID: "acb00000000000000ca1", ResourceType: "account", ResourceID: "acc_l32f------------", SubjectID: "usr_a---------------"}
-	acbB := domain.AccessBinding{ID: "acb00000000000000ca2", ResourceType: "account", ResourceID: "acc_l32f------------", SubjectID: "usr_b---------------"}
+	repo := newABFakeRepo("usr_o", "acc00000000000058046", "", "rol_v---------------", "kaname.view", nil)
+	acbA := domain.AccessBinding{ID: "acb00000000000000ca1", ResourceType: "account", ResourceID: "acc00000000000058046", SubjectID: "usr_a---------------"}
+	acbB := domain.AccessBinding{ID: "acb00000000000000ca2", ResourceType: "account", ResourceID: "acc00000000000058046", SubjectID: "usr_b---------------"}
 	seedABListByScope(repo, []domain.AccessBinding{acbA, acbB})
 
 	t.Run("cluster-admin without per-object tuples sees the whole page", func(t *testing.T) {
