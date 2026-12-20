@@ -171,6 +171,9 @@ func (s *stagedAccountCreation) execute(ctx context.Context, a *accountCreationA
 	if err = chargeNativePolicyBudget(budget, 1, 1); err != nil {
 		return empty, err
 	}
+	if err = prepareOperationCreation(ctx, a.Tx, budget); err != nil {
+		return empty, err
+	}
 	if len(request.Account.AccessLabels) == 0 {
 		err = a.QueryRow(ctx, `SELECT kaname.authority_account_create_apply_v1($1)`, at).Scan(&out)
 	} else {

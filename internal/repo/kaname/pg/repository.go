@@ -66,6 +66,9 @@ func (r *Repository) Writer(ctx context.Context) (kaname.Writer, error) {
 		}
 		return nil, mapErr(err, "", "")
 	}
+	if err := prepareOperationCreation(ctx, tx, nil); err != nil {
+		return nil, errors.Join(err, policyRollback(ctx, tx))
+	}
 	return &writeTx{readTx: readTx{tx: tx}}, nil
 }
 

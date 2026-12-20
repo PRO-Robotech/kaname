@@ -108,7 +108,7 @@ func (r *OperationRepo) create(ctx context.Context, op operations.Operation, p o
 		"resource_index": resourceIndex, "account_index": accountIndex,
 		"source_type": ref.Type, "source_id": ref.ID,
 		"object_type": command.Object.Type, "object_id": command.Object.ID,
-		"proposed": proposed, "mirror": command.Mirror, "session": string(login.Session),
+		"write_proof": operationCreationDigest(ctx, op.ID), "proposed": proposed, "mirror": command.Mirror, "session": string(login.Session),
 		"global": login.Scope.Global, "account": string(login.Scope.AccountID),
 	})
 	if err != nil {
@@ -188,8 +188,8 @@ WITH source AS (
 )
 INSERT INTO kaname.operation_admissions
  (operation_id,issued_at,principal_type,principal_id,metadata_type,target_type,target_id,
-  target_generation,account_id,account_generation,project_id,project_generation,proposed,mirror)
+  target_generation,account_id,account_generation,project_id,project_generation,proposed,mirror,write_proof)
 SELECT p.id,p.created_at,p.principal_type,p.principal_id,p.metadata_type,@object_type,@object_id,
        CASE WHEN NOT @proposed THEN a.generation END,a.account_id,a.account_generation,
-       a.project_id,a.project_generation,@proposed,@mirror
+       a.project_id,a.project_generation,@proposed,@mirror,@write_proof
   FROM pending p CROSS JOIN allowed a`

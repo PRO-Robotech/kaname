@@ -504,6 +504,9 @@ var checkValueLanes = map[string]*checkTableLanes{
 	},
 	// Операция — вид принципала ставит служба.
 	"operations": nil,
+	// Only Kaname issues a binding to the principal and resource generation.
+	// A constraint violation is a service invariant failure, not a bad field.
+	"operation_admissions": nil,
 	// Проекция посадки, записанная при старте; её величины судит страж старта.
 	"own_ceilings": nil,
 	// Учёт числа ресурсов ведут схема и служба.

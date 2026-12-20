@@ -156,6 +156,9 @@ func (p *enrolledProjectCreation) apply(ctx context.Context, attempt *projectCre
 		DecisionAt  time.Time          `json:"decision_at"`
 		Rows, Reads int
 	}
+	if err := prepareOperationCreation(ctx, write.tx, budget); err != nil {
+		return empty, err
+	}
 	const query = `SELECT kaname.authority_project_create_gen1_apply_v1($1,$2,$3,$4::oid,$5)`
 	if err := write.tx.QueryRow(ctx, query, life.at, budget.RemainingRows(), budget.RemainingReads(),
 		p.login.runtimeOID, p.login.runtimeName).Scan(&applied); err != nil {

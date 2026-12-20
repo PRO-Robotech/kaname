@@ -374,7 +374,8 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 		return nil, err
 	}
 	parent := domain.ResourceRef{Type: domain.ScopeTypeToDotted(string(b.ResourceType)), ID: b.ResourceID}
-	if err := u.opsRepo.Create(shared.WithOperationParent(ctx, parent), op); err != nil {
+	attachOperation, err := shared.AdmitResourceCreation(shared.WithOperationParent(ctx, parent), u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 	b.ID = domain.AccessBindingID(abID)
@@ -389,6 +390,7 @@ func (u *CreateAccessBindingUseCase) Execute(ctx context.Context, b domain.Acces
 	// bounded retry (design-review: eventual-consistency model).
 	principal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (res *anypb.Any, derr error) {
+		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, principal)
 		// The operations worker masks any non-gRPC-status error (including a
 		// panic) from the worker fn as `Internal "internal worker error"` and

@@ -197,7 +197,8 @@ func (u *CreateRoleUseCase) Execute(ctx context.Context, r domain.Role) (*operat
 	if err != nil {
 		return nil, err
 	}
-	if err := u.opsRepo.Create(shared.WithOperationParent(ctx, shared.OperationRoleParent(r)), op); err != nil {
+	attachOperation, err := shared.AdmitResourceCreation(shared.WithOperationParent(ctx, shared.OperationRoleParent(r)), u.opsRepo, op)
+	if err != nil {
 		return nil, err
 	}
 	actor := authzguard.PrincipalUserID(ctx)
@@ -206,6 +207,7 @@ func (u *CreateRoleUseCase) Execute(ctx context.Context, r domain.Role) (*operat
 	// principal, допущенный до принятия операции, для same-TX проверки ссылок.
 	principal := operations.PrincipalFromContext(ctx)
 	operations.Run(ctx, u.opsRepo, op.ID, func(ctx context.Context) (*anypb.Any, error) {
+		ctx = attachOperation(ctx)
 		ctx = operations.WithPrincipal(ctx, principal)
 		return u.doCreate(ctx, r, actor)
 	})

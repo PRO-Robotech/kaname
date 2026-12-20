@@ -110,6 +110,9 @@ func (p *CRUDWriters) openFullProjectCreationAttempt(ctx context.Context, target
 	}
 	writer, err := p.prepareFullProjectCreation(ctx, tx, life, stage, grants, budget)
 	if err == nil {
+		err = prepareOperationCreation(ctx, tx, budget)
+	}
+	if err == nil {
 		err = ctx.Err()
 	}
 	if err != nil {

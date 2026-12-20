@@ -634,6 +634,9 @@ type capabilityBindingWriter struct {
 func (w *capabilityBindingWriter) BindingCapabilityVersion() int { return 1 }
 
 func (w *capabilityBindingWriter) Insert(ctx context.Context, b domain.AccessBinding) (domain.AccessBinding, error) {
+	if err := prepareOperationCreation(ctx, w.tx, preparedAdministrativeReadBudget(ctx)); err != nil {
+		return domain.AccessBinding{}, err
+	}
 	var created domain.AccessBinding
 	var err error
 	if len(b.AccessLabels) != 0 {

@@ -167,6 +167,9 @@ func (w *preparedRoleRowWriter) stamp(ctx context.Context, r domain.Role, create
 	return stamp, image, err
 }
 func (w *preparedRoleRowWriter) Insert(ctx context.Context, r domain.Role) (domain.Role, error) {
+	if err := prepareOperationCreation(ctx, w.owner.tx, preparedAdministrativeReadBudget(ctx)); err != nil {
+		return domain.Role{}, err
+	}
 	stamp, _, err := w.stamp(ctx, r, true, nil, "")
 	if err != nil {
 		return domain.Role{}, err

@@ -134,6 +134,10 @@ func TestProjectCreateGen1SignedPublicHeldGrant(t *testing.T) {
 
 			engine := projectCreationGen1Reconciler(t, r)
 			assertProjectCreationHolder(t, w, engine, bindingID, id, holder)
+			if phase == "active" {
+				w.owner = owner
+				assertEnrolledProjectHistory(t, w, writer)
+			}
 		})
 	}
 }
