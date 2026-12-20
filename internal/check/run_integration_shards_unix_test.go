@@ -976,6 +976,14 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 		require.Len(t, f, 4)
 		i, pkg, mode, rx := f[0], f[1], f[2], f[3]
 		used[i] = true
+		if pkg == "github.com/PRO-Robotech/kaname/internal/testsupport/accesssnapshot" {
+			require.Equal(t, "all", mode)
+			require.Equal(t, "5", i)
+		}
+		if pkg == "github.com/PRO-Robotech/kaname/internal/scopesourcecensus" {
+			require.Equal(t, "all", mode)
+			require.Equal(t, "19", i)
+		}
 		if mode == "all" {
 			after = append(after, pkg)
 			continue
@@ -1010,11 +1018,11 @@ func TestRunIntegrationShardsHostedBudget(t *testing.T) {
 	}
 	slices.Sort(parts)
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\n") + "\n"))
-	require.Equal(t, "8329066e26eddd3a2436ffe6afa7be5c542c2e7bdbab15a38766be2c7ef4a389", fmt.Sprintf("%x", sum))
+	require.Equal(t, "a07b10c15ce619782c21249bc9faf6e81eb28821899db85cacd3e5368fe60527", fmt.Sprintf("%x", sum))
 	require.Len(t, next.calls, 3)
 	require.Contains(t, next.calls[1], verdict)
 	require.Contains(t, next.calls[2], service)
-	for _, shard := range []string{"19/24", "20/24", "21/24", "22/24", "23/24"} {
+	for _, shard := range []string{"17/24", "19/24", "20/24", "21/24", "22/24", "23/24"} {
 		for _, defect := range []string{"run-missing", "run-duplicate", "run-one-skipped", "run-wrong-package"} {
 			o := runShardFixture(t, script, shard, false, false, measured, "FAKE_DEFECT="+defect)
 			require.Equal(t, 2, o.rc, "%s %s\n%s", shard, defect, o.output)

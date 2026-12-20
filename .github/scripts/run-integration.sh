@@ -1348,7 +1348,7 @@ if total == 24:
         "TestUserUnblockGen1SignedEffectSQL",
     ])
     # 50538930264, номера с нуля. На 3 и 13 ушло 1434 и 1528 с,
-    # на 19 — 1576 с. Оставляем FB21 отдельно (разброс 555–863 с).
+    # на 19 — 1576 с. На FB21 в этих замерах ушло 555–863 с.
     # Переносим целые тесты без второго запуска пакета на одном раннере.
     move(3, 22, ab, 471, [
         "TestGrantDelegation_GDU03_NarrowingRejected",
@@ -1403,6 +1403,12 @@ if total == 24:
         "TestInviteDecisionWholeAttemptRollbackAndCancellation",
         "TestNativeMutationMaterializedTierAndVerbSources",
     ])
+    # В 50595123670 индекс 13 занял 1373 с. Две пробы гонок заняли
+    # 104 с. На 17 они идут в том же вызове access_binding, что и FB21.
+    move(13, 17, ab, 104, [
+        "TestServiceAccountCreator_SAC34_RaceCreateAgainstRevoke",
+        "TestServiceAccountCreator_SAC35_RaceCreateAgainstNewGrant",
+    ])
     # В этих пакетах дополнение остаётся у исходного владельца. Точные
     # имена на новом исполнителе также проходят обязательную сверку RUN/PASS.
     for pkg, seconds, names in [
@@ -1426,18 +1432,22 @@ if total == 24:
     whole = dict.fromkeys({
         "github.com/PRO-Robotech/kaname/tools/authzformbench",
         internal + "repo/cursorplan", internal + "repo/kaname/pg/parentedge",
-        internal + "moduleroleparity", internal + "scopesourcecensus", api + "sa_keys",
+        internal + "moduleroleparity", api + "sa_keys",
     }, 20)
     whole[api + "listvisibility"] = 8
     whole[api + "session_revocations"] = 8
     whole[api + "user"] = 8
     # На 21 в том же прогоне ушло 1388 с. Переносим три пакета целиком.
-    whole[internal + "testsupport/accesssnapshot"] = 15
+    # Индекс 15 занял 1338 с в 50604540028. Переносим 48 с на индекс 5,
+    # где уже запускаются целые пакеты и не нужен дополнительный вызов Go.
+    whole[internal + "testsupport/accesssnapshot"] = 5
     whole[internal + "moduleseedparity"] = 21
     whole[pg + "/resource_mirror"] = 21
     whole[api + "internal_iam"] = 9
     whole[api + "access_binding/publicreadmodule"] = 9
     whole[internal + "subscriptionjournal"] = 19
+    # 50604540028, индекс 20 занял 1367 с, из них 87 с в scopesourcecensus.
+    whole[internal + "scopesourcecensus"] = 19
     whole[api + "cluster"] = 15
     whole[internal + "authzguard"] = 18
     for k, (i, weight, pkg) in enumerate(owners):
