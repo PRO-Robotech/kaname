@@ -3,7 +3,8 @@
 
 -- Приёмка #1248, `docs/engineering/acceptance/operation-history-is-scoped-to-its-resource.md`.
 -- OH-05, OH-06, OH-09, OH-12, OH-15, OH-16.
--- Also covers the typed refusal in deletion-refusals-name-the-remainder-and-the-step.md.
+-- Under OH-06 a deletion error can name a blocker only while the right
+-- to see the same relationship is current. The deletion guard is unchanged.
 
 -- +goose Up
 -- Server-only evidence. An absent value includes old refusals and unavailable

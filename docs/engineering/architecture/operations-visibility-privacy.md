@@ -73,6 +73,10 @@ issues. Cleanup of earlier rows is independent.
 
 ### When a refusal may name a remaining object
 
+The [deletion guard](../acceptance/deletion-refusals-name-the-remainder-and-the-step.md)
+continues to choose the first blocker and the next step. The history
+contract governs which of these facts may leave the service.
+
 For an account or user deletion, the worker can record the first blocker
 and the count observed by the deletion guard. Its internal record identifies
 the original target and blocker generations. The terminal error must match
