@@ -586,7 +586,7 @@ class _FakeDoors:
             self.revoked.append(url.rpartition("/")[-1])
             return 200, {}, json.dumps({"id": "iopy", "done": False})
         if url.endswith("/operations/iopy"):
-            return 200, {}, json.dumps({"id": "iopy", "done": True, "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}})
+            return 200, {}, json.dumps({"id": "iopy", "done": True, "response": {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}})
         if url.endswith("/accessKeys"):
             ids = ["ak-x"] + (["unexpected"] if self.extra_key else [])
             rows = [{"id": key_id, "userId": url.split("/")[-2],
@@ -595,7 +595,7 @@ class _FakeDoors:
         if "/operations/" in url:
             if self.op_error:
                 return 200, {}, json.dumps({"id": "iopx", "done": True, "error": self.op_error})
-            return 200, {}, json.dumps({"id": "iopx", "done": True, "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}})
+            return 200, {}, json.dumps({"id": "iopx", "done": True, "response": {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}})
         return 404, {}, "{}"
 
 

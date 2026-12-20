@@ -5,6 +5,8 @@ package pg_test
 
 import (
 	"context"
+	_ "embed"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +28,12 @@ import (
 	"github.com/PRO-Robotech/kaname/internal/repo/kaname/pg"
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 )
+
+// Shared with the Newman generator test. Protobuf equality alone cannot
+// distinguish JSON encodings that a script would handle differently.
+//
+//go:embed testdata/operation_success.json
+var operationSuccessJSON []byte
 
 // OH-05, OH-10 and OH-11. Exercise the actual asynchronous handlers and
 // their public interceptors. The author can write but has no object Get.
@@ -54,7 +62,7 @@ func TestOperationTarget_PublicProjectLifecycle(t *testing.T) {
 	client := operationpb.NewOperationServiceClient(conn)
 	bearer := "Bearer " + l.first.at.Token
 	call := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("authorization", bearer))
-	rest := func(method, path, data string, out proto.Message) {
+	rest := func(method, path, data string, out proto.Message) []byte {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		in := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(data))
@@ -63,6 +71,7 @@ func TestOperationTarget_PublicProjectLifecycle(t *testing.T) {
 		front.ServeHTTP(rec, in)
 		require.Equal(t, 200, rec.Code, "%s", rec.Body.String())
 		require.NoError(t, protojson.Unmarshal(rec.Body.Bytes(), out))
+		return rec.Body.Bytes()
 	}
 	receipt := func(op *operations.Operation) {
 		t.Helper()
@@ -71,7 +80,15 @@ func TestOperationTarget_PublicProjectLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, proto.Equal(expected, got), "only the outcome is public")
 		var body operationpb.Operation
-		rest(http.MethodGet, "/operations/"+op.ID, "", &body)
+		raw := rest(http.MethodGet, "/operations/"+op.ID, "", &body)
+		if op.Error == nil {
+			var expected map[string]any
+			require.NoError(t, json.Unmarshal(operationSuccessJSON, &expected))
+			expected["id"] = op.ID
+			want, err := json.Marshal(expected)
+			require.NoError(t, err)
+			require.JSONEq(t, string(want), string(raw))
+		}
 		require.True(t, proto.Equal(got, &body))
 	}
 	finish := func(initial *operationpb.Operation, code codes.Code) *operations.Operation {

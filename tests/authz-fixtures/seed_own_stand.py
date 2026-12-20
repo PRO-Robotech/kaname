@@ -878,7 +878,7 @@ def issue_keypair(http: Http, public: str, token: str, path: str,
         if not isinstance(issued, dict) or not isinstance(receipt, dict):
             raise Finding(f"{what}: нет ответа выдачи или квитанции")
         key_material(issued, what)
-        if receipt != {"@type": "type.googleapis.com/google.protobuf.Empty"} or saved.get("metadata"):
+        if receipt != {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}} or saved.get("metadata"):
             raise Finding(f"{what}: в квитанции появились данные удостоверения")
         return issued
 
@@ -1933,7 +1933,7 @@ def self_test() -> int:
     # Законный близнец рядом: тот же код, но захват на месте — молчит.
     public_key = {"clientId": "c1", "keyId": "c1"}
     one_time = {**public_key, "privateKeyPem": "unit-only"}
-    empty = {"@type": "type.googleapis.com/google.protobuf.Empty"}
+    empty = {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}
 
     class _Fake:
         def __init__(self, direct, stored):

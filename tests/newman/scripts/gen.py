@@ -682,6 +682,15 @@ def assert_keypair_issue() -> List[str]:
     ]
 
 
+def empty_operation_result(value: str) -> str:
+    """The pinned protobuf JSON codec encodes Any(Empty) with an empty value object."""
+    if not re.fullmatch(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*", value):
+        raise ValueError("expected a JavaScript property path")
+    return (f"{value}?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && "
+            f"Object.keys({value}).length === 2 && {value}.value !== null && "
+            f"typeof {value}.value === 'object' && !Array.isArray({value}.value) && Object.keys({value}.value).length === 0")
+
+
 def assert_empty_operation_receipt(op_var: str) -> List[str]:
     """The repeated result is an acknowledgement, including for shared service accounts."""
     return [
@@ -693,8 +702,7 @@ def assert_empty_operation_receipt(op_var: str) -> List[str]:
         "  pm.expect(receipt.done).to.eql(true);",
         "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
         "  const body = receipt.response || {};",
-        "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-        "  pm.expect(Object.keys(body).length).to.eql(1);",
+        "  pm.expect(" + empty_operation_result("body") + ").to.eql(true);",
         "});",
     ]
 
@@ -1423,7 +1431,7 @@ def confirmed_receipt(poll: Step, op_var: str, ready_var: str) -> Step:
         "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
         "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
         "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-        "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+        "    " + empty_operation_result("reply.response") + ";",
         f"  if (success) pm.environment.set({ready}, requested);",
         "}",
     ])
@@ -1475,10 +1483,11 @@ def _personal_creation_receipt(poll: Step, op_var: str, ready_var: str, collecti
         "  const receipt = pm.response.json();",
         f"  const requested = pm.environment.get({js_str(op_var)});",
         "  const meta = receipt.metadata, result = receipt.response;",
-        "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+        "  const empty = !meta && " + empty_operation_result("result") + ";",
         f"  const typed = meta?.['@type'] === {js_str(ns + 'Create' + kind + 'Metadata')} &&",
         f"    result?.['@type'] === {js_str(ns + kind)} && !!result.id && result.id === meta[{js_str(field)}] &&",
-        f"    Object.keys(meta).every(k => ['@type', 'accountId', {js_str(field)}].includes(k)) &&",
+        f"    Object.keys(meta).every(k => ['@type', 'accountId', {js_str(field)}].includes(k)" +
+        (" || (k === 'defaultProjectId' && meta[k] === '')" if collection == "accounts" else "") + ") &&",
         "    (!meta.accountId || meta.accountId === (result.accountId || result.id));",
         "  const confirmed = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && requested === receipt.id &&",
         "    receipt.done === true && !receipt.error && !receipt.description && !receipt.principalId &&",
@@ -1671,7 +1680,7 @@ def confirmed_creation(request: Step, *polls: Step, result_var: str, op_var: str
             "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
             "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
             "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
-            "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+            "  " + empty_operation_result("record.response") + ";",
             "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
             f"pm.environment.unset({candidate});",
             f"pm.environment.unset({ready});",
@@ -1732,7 +1741,7 @@ def create_subject_fixture(*, name: str, poll_name: str, kind: str, auth: str, a
         "const j = (() => { try { const row = pm.response.json(); return row.metadata ? undefined : row; } catch { return undefined; } })();",
         *checks,
         "if (!(j.done === true && !j.error && j.response)) return;",
-        "const confirmed = j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1;",
+        "const confirmed = " + empty_operation_result("j.response") + ";",
         "pm.test('successful receipt contains no resource', () => pm.expect(confirmed).to.eql(true));",
         f"if (confirmed) pm.environment.set({committed}, j.id);",
     ]
@@ -1764,7 +1773,7 @@ def confirmed_user_change(poll: Step, *, op_var: str, user_var: str, verb: str,
         "  const reply = pm.response.json();",
         f"  const operation = pm.environment.get({op}), user = pm.environment.get({user});",
         "  const result = reply.response, meta = reply.metadata;",
-        "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+        "  const empty = !meta && " + empty_operation_result("result") + ";",
         f"  const current = meta?.['@type'] === {js_str(ns + metadata)} && meta.userId === user &&",
         "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
         f"    result?.['@type'] === {js_str(ns + 'User')} && result.id === user" +
@@ -1817,7 +1826,7 @@ def confirmed_invitation(request: Step, *polls: Step, result_var: str, op_var: s
         "pm.test('the invitation does not disclose a candidate user', () => {",
         "  const issued = pm.response.json();",
         "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
-        "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+        "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
         "  else pm.expect(issued.response).to.not.exist;",
         "});",
     ])
@@ -2651,6 +2660,7 @@ _INJECTED = {
     "assert_operation_envelope": assert_operation_envelope,
     "assert_keypair_issue": assert_keypair_issue,
     "assert_keypair_receipt": assert_keypair_receipt,
+    "empty_operation_result": empty_operation_result,
     "assert_empty_operation_receipt": assert_empty_operation_receipt,
     "assert_created_at_seconds": assert_created_at_seconds,
     "require_env_url": require_env_url,

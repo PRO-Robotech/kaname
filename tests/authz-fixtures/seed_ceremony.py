@@ -1409,6 +1409,13 @@ class _WaveWorld:
 
     # фронт под бутстрапом (перечни для разрешения арендатора)
     def json_ask(self, url, **kw):
+        if "/iam/v1/accessBindings?" in url:
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            if (kw.get("token") != self.base.BOOT_TOKEN or kw.get("method", "GET") != "GET"
+                    or params != {"filter": ['role="rolaccountview"'], "pageSize": ["100"]}):
+                return 400, {"code": 3}
+            return 200, {"accessBindings": [dict(row) for row in self.esc_bindings.values()
+                                            if row.get("roleId") == "rolaccountview"]}
         if "/iam/v1/accessBindings:listBySubject?" in url:
             uid = url.split("subjectId=", 1)[1].split("&", 1)[0]
             if uid not in self.esc_subjects:
@@ -1502,7 +1509,7 @@ class _WaveWorld:
             op_id = url.rsplit("/", 1)[1]
             if op_id not in self.ops:
                 return 404, {}
-            return 200, {"id": op_id, "done": True, "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}}
+            return 200, {"id": op_id, "done": True, "response": {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}}
         if "/iam/v1/serviceAccounts?" in url:
             return 200, {"serviceAccounts": [r for r in self.ops.values() if r.get("id", "").startswith("sva")]}
         if "/iam/v1/users/" in url:

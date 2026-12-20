@@ -265,11 +265,11 @@ class Stand:
                     if outer.operation_carries_secret:
                         return self._send(200, self._issue_response(with_secret=True))
                     return self._send(200, {"id": ISSUE_OP_ID, "done": True,
-                                            "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}})
+                                            "response": {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}})
                 if path == f"/operations/{REVOKE_OP_ID}":
                     op_id = ISSUE_OP_ID if outer.revoke_names_other else REVOKE_OP_ID
                     return self._send(200, {"id": op_id, "done": True,
-                                            "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}})
+                                            "response": {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}})
                 if path == f"/iam/v1/users/{USER_ID}/tokens":
                     shown = not outer.list_omits_issued and (
                         not outer.revoked or not outer.revoke_reaches_list)

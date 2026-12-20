@@ -1984,7 +1984,7 @@ CASES.append(Case(
                           "  pm.expect(j.description || '').to.eql('');",
                           "  const r = j.response || {};",
                           "  if (r['@type'] === 'type.googleapis.com/google.protobuf.Empty') {",
-                          "    pm.expect(Object.keys(r).length).to.eql(1);",
+                          "    pm.expect(" + empty_operation_result("r") + ").to.eql(true);",
                           "    pm.expect(j.metadata).to.not.exist;",
                           "  } else {",
                           "    pm.expect(r['@type']).to.eql('type.googleapis.com/kaname.cloud.iam.v1.Account');",

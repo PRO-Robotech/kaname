@@ -148,7 +148,7 @@ def _op_ok(label):
         f"pm.test({_q(label + ': Operation iop… done без error')}, () => {{",
         "  const j = pm.response.json();",
         "  pm.expect(j.id).to.match(/^iop[a-z0-9]+$/);",
-        "  pm.expect(j.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+        "  pm.expect(j.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
         "  pm.expect(!!(j.metadata || j.description || j.createdBy || j.principalType || j.principalId || j.principalDisplayName)).to.eql(false);",
         "  pm.expect(j.done, JSON.stringify(j)).to.eql(true);",
         "  pm.expect(j.error, JSON.stringify(j)).to.not.exist;",
@@ -529,8 +529,7 @@ def _cap12_disable_steps():
     ]
     poll.test_script += [
         *subject,
-        "const minimal = !j.metadata && j.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' &&",
-        "  Object.keys(j.response).length === 1;",
+        "const minimal = !j.metadata && " + empty_operation_result("j.response") + ";",
         "const detailed = j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.DisableServiceAccountMetadata' &&",
         "  j.metadata.serviceAccountId === subject && j.metadata.accountId === account &&",
         "  j.response?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.ServiceAccount' &&",

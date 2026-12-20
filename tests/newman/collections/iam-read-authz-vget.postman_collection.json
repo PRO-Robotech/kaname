@@ -675,8 +675,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -684,7 +683,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('rdAuthzAcbIdConfirmedOperation', requested);",
                   "}"
                 ]
@@ -924,7 +923,7 @@
                   "const committed = confirmed && !!candidate && pm.response.code === 200 && rows.length === 1 &&",
                   "  record.description === 'Create' && record.done === true && !record.error && !!record.createdAt &&",
                   "  !record.metadata && !record.principalId && !record.createdBy && !record.principalType && !record.principalDisplayName &&",
-                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 1;",
+                  "  record.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(record.response).length === 2 && record.response.value !== null && typeof record.response.value === 'object' && !Array.isArray(record.response.value) && Object.keys(record.response.value).length === 0;",
                   "pm.test('this exact operation created the listed resource', () => pm.expect(committed).to.eql(true));",
                   "pm.environment.unset('rdAuthzAcbIdListedCandidate');",
                   "pm.environment.unset('rdAuthzAcbIdConfirmedOperation');",

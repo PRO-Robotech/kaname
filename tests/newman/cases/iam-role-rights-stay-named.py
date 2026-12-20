@@ -82,7 +82,7 @@ def mutation(name, path, body, auth=OWNER, capture=None, method="POST", *,
         followup[-1].test_script += [
             "const known = pm.environment.get('escRole');",
             "const ok = !!known && j.id === pm.environment.get('opId') && j.done === true && !j.error &&",
-            "  j.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && !j.metadata;",
+            "  " + empty_operation_result("j.response") + " && !j.metadata;",
             "pm.test('the receipt confirms the patch', () => pm.expect(ok).to.eql(true));",
             f"if (ok) pm.environment.set({js_str(capture)}, known);",
         ]
@@ -117,7 +117,7 @@ def delegated_grant(request, polls, capture):
         "if (scoped && !rows.length) pm.environment.set('escAbsentGrant', key);",
     ])
     polls[-1].test_script += [
-        "const minimal = !j.metadata && j.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1;",
+        "const minimal = !j.metadata && " + empty_operation_result("j.response") + ";",
         "const typed = j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata' &&",
         "  j.response?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding' &&",
         "  /^acb[a-z0-9]+$/.test(j.response.id) && j.response.id === j.metadata.accessBindingId &&",
@@ -291,7 +291,7 @@ def lawful_twin_update():
     target_scope = [
         "const target = !!pm.environment.get('escMutationTarget') && !!pm.environment.get('accountAId') &&",
         "  !j.metadata && !j.description && !j.createdBy && !j.principalId && (!j.response ||",
-        "  (j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1));",
+        "  (" + empty_operation_result("j.response") + "));",
     ]
     completed = assert_op_success(auth=HUMAN, op_var=operation, retry_unapplied_to=name,
                                   retry_unapplied_delays_ms=(1000, 2000))
@@ -395,7 +395,7 @@ def positive_role_update(name, body, auth):
         "  try {",
         "    const j = pm.response.json();",
         "    const roleId = pm.environment.get('escRole');",
-        "    const minimal = !j.metadata && (!j.response || (j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1));",
+        "    const minimal = !j.metadata && (!j.response || (" + empty_operation_result("j.response") + "));",
         "    const typed = j.done === true && !j.error && j.metadata?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.UpdateRoleMetadata'",
         "      && j.metadata.roleId === roleId && j.response?.id === roleId && j.response['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.Role';",
         f"    return roleId && !j.description && !j.createdBy && !j.principalId && (minimal || ({'true' if auth == HUMAN else 'false'} && typed)) ? j : undefined;",

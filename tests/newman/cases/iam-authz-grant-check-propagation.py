@@ -1206,7 +1206,7 @@ CASES.append(Case(
                 "    pm.expect(j.error.message || '').to.eql('');",
                 "    pm.expect(j.error.details || []).to.eql([]);",
                 "  } else {",
-                "    pm.expect(j.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+                "    pm.expect(j.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
                 "  }",
                 "});",
             ],

@@ -502,7 +502,7 @@ const scripts = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const env = new Map();
 const serializationRefusal = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
 const rejected = {id: 'iopfirst', done: true, error: serializationRefusal};
-const success = {id: 'iopsecond', done: true, response: {'@type': 'type.googleapis.com/google.protobuf.Empty'}};
+const success = {id: 'iopsecond', done: true, response: {'@type': 'type.googleapis.com/google.protobuf.Empty',value:{}}};
 const revocationKey = 'actAsSelfTokenId';
 function send(step, body, code) {
   let time = 0;
@@ -828,7 +828,7 @@ const role = 'fixture-role';
 const metadata = {'@type': 'type.googleapis.com/kaname.cloud.iam.v1.UpdateRoleMetadata', roleId: role};
 const refusal = {code: 10, message: 'conflicting concurrent change, the operation was not applied; submit a new request'};
 const aborted = id => ({id, done: true, error: refusal});
-const succeeded = id => ({id, done: true, response: {'@type':'type.googleapis.com/google.protobuf.Empty'}});
+const succeeded = id => ({id, done: true, response: {'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}});
 
 function poll(body, code = 200) {
   let time = 0;
@@ -1006,7 +1006,7 @@ for (const bad of [
 send('iop4');
 assert.deepEqual(complete('iop4', {error:refused}), retry);
 send('iop5');
-const receipt = {'@type': 'type.googleapis.com/google.protobuf.Empty'};
+const receipt = {'@type': 'type.googleapis.com/google.protobuf.Empty',value:{}};
 assert.deepEqual(complete('iop5', {response:receipt}), ok);
 assert.equal(env.has('committedId'),false);
 const groups = [{id:value,name:'fresh',accountId:'acc1'}];
@@ -1089,7 +1089,7 @@ def test_standalone_witnessed_rollbacks_resubmit_only_the_failed_request():
             account = "ceremonyAccountId" if collection == "iam-membership-read" else "accountAId"
             assert "!j.metadata" in _script(steps[0], "test")
             for receipt in ("j.id === expected && j.id !== retired", "j.response === undefined",
-                            "type.googleapis.com/google.protobuf.Empty", "Object.keys(j.response).length === 1"):
+                            "type.googleapis.com/google.protobuf.Empty", "Object.keys(j.response).length === 2"):
                 assert receipt in matching[0][1]
             lookups = _items(case)
             subject = lookups[name + "-read-subject"]
@@ -1141,7 +1141,7 @@ function execute(script, data, status=200) {
   new Function('pm',script)(pm);
   return !failed;
 }
-const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
 const row={id:'prj7',accountId:'acc1',name:'new-123'};
 const created={...ok,description:'Create',createdAt:'2026-01-01T00:00:00Z'};
 const reset=()=>{
@@ -1450,7 +1450,7 @@ for (const item of input.items) {
     execution: {skipRequest() {skipped = true;}, setNextRequest() {
       throw Error('unexpected retry');}},
     response: {code: 200, json: () => item.request.method === 'GET'
-      ? {id: 'current-op', done: true, response: {'@type':'type.googleapis.com/google.protobuf.Empty'}}
+      ? {id: 'current-op', done: true, response: {'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}}
       : {id: 'current-op'}, text: () => '{}'},
     test(name, fn) {try {fn(); passed.push(name);} catch (e) {
       failures.push(name);}},
@@ -1547,7 +1547,7 @@ function execute(script, data) {
   new Function('pm',script)(pm);
   return !failed;
 }
-const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
 const user={id:'usr1',email:'invite@example.org',inviteStatus:'ACTIVE',accountId:'other-home'};
 const row={id:'mbr-01',accountId:'acc1',userId:'usr1',state:'ACTIVE'};
 function reset(){
@@ -1608,7 +1608,7 @@ function execute(script, data) {
 const row={id:'acb1',roleId:'rol1',scopeId:'prj2',scopeType:'iam.project',status:'ACTIVE',
   target:{allInScope:{}}, subjectId:'sva3',subjectType:'service_account',
   subjects:[{id:'sva3',type:'SUBJECT_TYPE_SERVICE_ACCOUNT'}]};
-const receipt={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const receipt={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
 const typed={id:'iop1',done:true,response:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.AccessBinding',...row},
   metadata:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.CreateAccessBindingMetadata',accessBindingId:'acb1'}};
 function check(initial, op, final, want) {
@@ -1673,9 +1673,9 @@ function execute(script, data) {
   return !failed;
 }
 const row={id:'acc1',name:'account-123'};
-const receipt={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const receipt={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
 const typed={id:'iop7',done:true,response:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.Account',...row},
-             metadata:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.CreateAccountMetadata',accountId:row.id}};
+             metadata:{'@type':'type.googleapis.com/kaname.cloud.iam.v1.CreateAccountMetadata',accountId:row.id,defaultProjectId:''}};
 const created={...receipt,description:'Create',createdAt:'2026-01-02T03:04:05Z'};
 const project={id:'prj1',accountId:'acc1',name:'default'};
 function reset() {
@@ -1751,7 +1751,7 @@ function execute(script, data, status=200) {
   new Function('pm',script)(pm);
   return !failed;
 }
-const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const ok={id:'iop7',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
 const a={id:'grp3',type:'SUBJECT_TYPE_GROUP'},b={id:'usr2',type:'SUBJECT_TYPE_USER'};
 const target={resources:{resources:[{type:'compute.instance',id:'ins123'}]}};
 const row={id:'acb1',roleId:'rol1',scopeType:'iam.account',scopeId:'acc1',status:'ACTIVE',subjects:[a,b],target};
@@ -1867,7 +1867,7 @@ function run(script,page) {
   return !failed;
 }
 const old={id:'ak-'+'1'.repeat(17),userId:'usr1'}, fresh={...old,id:'ak-'+'2'.repeat(17)};
-const ok={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const ok={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
 const initial={accessKeys:[old]}, current={accessKeys:[fresh,old]};
 function add(first,receipt,last,valid=false) {
   for (const name of ['akAKeyId','akAOp','akAOpCommitted','akABefore']) env.set(name,'stale');
@@ -1936,7 +1936,7 @@ for(const admins of [[],[row,row],[{...row,subjectId:'usr3'}],[{...row,grantedBy
 }
 assert(run(capture,{admins:[row]})); assert(run(same,{admins:[row]}));
 assert(!run(same,{admins:[{...row,clusterAdminGrantId:'grant2'}]}));
-const ok={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty'}};
+const ok={id:'iop1',done:true,response:{'@type':'type.googleapis.com/google.protobuf.Empty',value:{}}};
 const service={id:'sva1',accountId:'acc1',enabled:false};
 const ns='type.googleapis.com/kaname.cloud.iam.v1.';
 const detailed={...ok,metadata:{'@type':ns+'DisableServiceAccountMetadata',accountId:'acc1',serviceAccountId:'sva1'},
@@ -1954,3 +1954,33 @@ for(const bad of [{...ok,id:'iop2'},{...ok,metadata:{}},{...detailed,response:{.
 }
 """
     subprocess.run(["node", "-e", driver], input=json.dumps(scripts), text=True, check=True)
+
+
+def test_public_success_matches_the_pg_rest_fixture_and_forbids_any_payload():
+    import subprocess
+
+    fixture = Path(__file__).resolve().parents[3] / "internal/repo/kaname/pg/testdata/operation_success.json"
+    receipt = json.loads(fixture.read_text())
+    poll = gen.Step(name="poll", method="GET", path="/operations/{{op}}", auth="creator")
+    script = "\n".join(gen.confirmed_receipt(poll, "op", "ready").test_script)
+    driver = r"""
+const assert = require('node:assert/strict');
+const [script,receipt] = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+function run(response,expected) {
+  let failed=false;
+  const env = new Map([['op',receipt.id]]);
+  const pm={environment:{get:k=>env.get(k),set:(k,v)=>env.set(k,v)},
+    response:{code:200,json:()=>({...receipt,response})},
+    test:(_,fn)=>{try {fn();} catch { failed=true; }},
+    expect:v=>({to:{eql:w=>assert.deepEqual(v,w)}})};
+  new Function('pm',script)(pm);
+  assert.equal(!failed,expected);
+  assert.equal(env.has('ready'),expected);
+}
+run(receipt.response,true);
+for (const value of [undefined,null,0,'',[],{keyId:'not-public'},{secret:'not-public'}])
+  run({...receipt.response,value},false);
+run({...receipt.response,keyId:'not-public'},false);
+run({...receipt.response,'@type':'type.googleapis.com/other'},false);
+"""
+    subprocess.run(["node", "-e", driver], input=json.dumps([script, receipt]), text=True, check=True)

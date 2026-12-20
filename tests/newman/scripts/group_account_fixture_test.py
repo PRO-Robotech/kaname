@@ -25,7 +25,7 @@ class Front:
             row[self.field] = "PENDING" if self.field == "state" else "wrong"
         if "/operations/" in url:
             return 200, {"id": "iop-fixture", "done": True,
-                         "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}}
+                         "response": {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}}
         if "/memberships?" in url:
             return 200, {"memberships": [row]}
         return self.read_code, row
@@ -56,7 +56,7 @@ def test_resource_capture_uses_authorized_pages_even_with_an_empty_receipt():
                 return 200, {"id": "iop1"}
             if "/operations/" in url:
                 return 200, {"id": "iop1", "done": True,
-                             "response": {"@type": "type.googleapis.com/google.protobuf.Empty"}}
+                             "response": {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}}
             assert "/projects?accountId=acc-a" in url
             if "pageToken=next%2B" not in url:
                 return 200, {"projects": [{"accountId": "acc-b", "name": "same", "id": "other"}],
@@ -75,7 +75,7 @@ def test_failed_capture_does_not_publish_an_id(failure):
             if kw.get("method") == "POST":
                 return 200, {"id": "iop1"}
             if "/operations/" in url:
-                response = {"@type": "type.googleapis.com/google.protobuf.Empty"}
+                response = {"@type": "type.googleapis.com/google.protobuf.Empty", "value": {}}
                 if failure == "bad-result":
                     response = {"@type": "type.googleapis.com/kaname.cloud.iam.v1.Group", "id": "unrelated"}
                 return 200, {"id": "other" if failure == "wrong-op" else "iop1", "done": True,

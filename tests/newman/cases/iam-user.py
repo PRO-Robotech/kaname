@@ -3009,7 +3009,7 @@ def _assert_self_token_issue():
         "if (!(j.done === true && j.response && !j.error)) return;",
         "const keyId = pm.environment.get('actAsSelfIssuedId');",
         "const validKey = typeof keyId === 'string' && keyId.startsWith('uoc') &&",
-        "  j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1 && !j.metadata;",
+        "  " + empty_operation_result("j.response") + " && !j.metadata;",
         "pm.test('выпуск того же токена подтверждён без повторной выдачи', () => pm.expect(validKey).to.eql(true));",
         "if (validKey) pm.environment.set('actAsSelfTokenId', keyId);",
         "pm.environment.unset('actAsSelfIssuedId');",

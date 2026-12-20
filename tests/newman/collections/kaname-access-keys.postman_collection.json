@@ -3995,8 +3995,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -4004,7 +4003,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akK1OpCommitted', requested);",
                   "}"
                 ]
@@ -7136,8 +7135,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -7145,7 +7143,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akK2OpCommitted', requested);",
                   "}"
                 ]
@@ -11644,8 +11642,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -11653,7 +11650,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akKBOpCommitted', requested);",
                   "}"
                 ]
@@ -14442,8 +14439,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -14451,7 +14447,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akFOpCommitted', requested);",
                   "}"
                 ]
@@ -15933,8 +15929,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -15942,7 +15937,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akKB2OpCommitted', requested);",
                   "}"
                 ]
@@ -16802,8 +16797,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -16811,7 +16805,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akK37bOpCommitted', requested);",
                   "}"
                 ]
@@ -19050,8 +19044,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -19059,7 +19052,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akKB3OpCommitted', requested);",
                   "}"
                 ]
@@ -22229,8 +22222,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});"
                 ]
               }
@@ -28478,8 +28470,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -28487,7 +28478,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akC1OpCommitted', requested);",
                   "}"
                 ]
@@ -47709,8 +47700,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -47718,7 +47708,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akD1OpCommitted', requested);",
                   "}"
                 ]
@@ -60608,8 +60598,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -60617,7 +60606,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akF2OpCommitted', requested);",
                   "}"
                 ]
@@ -66196,8 +66185,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -66205,7 +66193,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akC21OpCommitted', requested);",
                   "}"
                 ]
@@ -68887,8 +68875,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -68896,7 +68883,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akC21bOpCommitted', requested);",
                   "}"
                 ]
@@ -70621,8 +70608,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -70630,7 +70616,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akC6OpCommitted', requested);",
                   "}"
                 ]
@@ -80715,8 +80701,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -80724,7 +80709,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akG1OpCommitted', requested);",
                   "}"
                 ]
@@ -81947,8 +81932,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "pm.test('the issued key is absent even on the first Get', () => {",
                   "  const key = pm.environment.get('akG01TIssuedId');",
@@ -84765,8 +84749,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -84774,7 +84757,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akH1OpCommitted', requested);",
                   "}"
                 ]
@@ -85938,8 +85921,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -85947,7 +85929,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akG2OpCommitted', requested);",
                   "}"
                 ]
@@ -88421,8 +88403,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "pm.test('the issued key is absent even on the first Get', () => {",
                   "  const key = pm.environment.get('akG11TIssuedId');",
@@ -90685,8 +90666,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -90694,7 +90674,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akG3OpCommitted', requested);",
                   "}"
                 ]
@@ -94872,8 +94852,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -94881,7 +94860,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akQ1OpCommitted', requested);",
                   "}"
                 ]
@@ -100442,8 +100421,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -100451,7 +100429,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akU1OpCommitted', requested);",
                   "}"
                 ]
@@ -110895,8 +110873,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -110904,7 +110881,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akLK1OpCommitted', requested);",
                   "}"
                 ]
@@ -111661,8 +111638,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -111670,7 +111646,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akLK2OpCommitted', requested);",
                   "}"
                 ]
@@ -112954,7 +112930,7 @@
                   "  const reply = pm.response.json();",
                   "  const operation = pm.environment.get('akLR1Op'), user = pm.environment.get('akL1UserId');",
                   "  const result = reply.response, meta = reply.metadata;",
-                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 2 && result.value !== null && typeof result.value === 'object' && !Array.isArray(result.value) && Object.keys(result.value).length === 0;",
                   "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.ResetAccessKeysMetadata' && meta.userId === user &&",
                   "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
                   "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user;",
@@ -115269,8 +115245,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -115278,7 +115253,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akLK4OpCommitted', requested);",
                   "}"
                 ]
@@ -116237,7 +116212,7 @@
                   "  const reply = pm.response.json();",
                   "  const operation = pm.environment.get('akLR4Op'), user = pm.environment.get('akL4UserId');",
                   "  const result = reply.response, meta = reply.metadata;",
-                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 2 && result.value !== null && typeof result.value === 'object' && !Array.isArray(result.value) && Object.keys(result.value).length === 0;",
                   "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.ResetAccessKeysMetadata' && meta.userId === user &&",
                   "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
                   "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user;",
@@ -116893,7 +116868,7 @@
                   "pm.test('the invitation does not disclose a candidate user', () => {",
                   "  const issued = pm.response.json();",
                   "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
-                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
                   "  else pm.expect(issued.response).to.not.exist;",
                   "});"
                 ]
@@ -117011,8 +116986,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -117020,7 +116994,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akakL4vIOpCommitted', requested);",
                   "}"
                 ]
@@ -119253,8 +119227,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -119262,7 +119235,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akLK5OpCommitted', requested);",
                   "}"
                 ]
@@ -120221,7 +120194,7 @@
                   "  const reply = pm.response.json();",
                   "  const operation = pm.environment.get('akLR5Op'), user = pm.environment.get('akL5UserId');",
                   "  const result = reply.response, meta = reply.metadata;",
-                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 2 && result.value !== null && typeof result.value === 'object' && !Array.isArray(result.value) && Object.keys(result.value).length === 0;",
                   "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.ResetAccessKeysMetadata' && meta.userId === user &&",
                   "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
                   "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user;",
@@ -122664,8 +122637,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -122673,7 +122645,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akLK5nOpCommitted', requested);",
                   "}"
                 ]
@@ -124721,7 +124693,7 @@
                   "pm.test('the invitation does not disclose a candidate user', () => {",
                   "  const issued = pm.response.json();",
                   "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
-                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
                   "  else pm.expect(issued.response).to.not.exist;",
                   "});"
                 ]
@@ -124839,8 +124811,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -124848,7 +124819,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akakMuIOpCommitted', requested);",
                   "}"
                 ]
@@ -126947,8 +126918,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -126956,7 +126926,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akLM3OpCommitted', requested);",
                   "}"
                 ]
@@ -127280,7 +127250,7 @@
                   "pm.test('the invitation does not disclose a candidate user', () => {",
                   "  const issued = pm.response.json();",
                   "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
-                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
                   "  else pm.expect(issued.response).to.not.exist;",
                   "});"
                 ]
@@ -127398,8 +127368,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -127407,7 +127376,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akakMd2IOpCommitted', requested);",
                   "}"
                 ]
@@ -130681,7 +130650,7 @@
                   "pm.test('the invitation does not disclose a candidate user', () => {",
                   "  const issued = pm.response.json();",
                   "  pm.expect(!!(issued.metadata || issued.createdBy || issued.principalId || issued.description || issued.principalType || issued.principalDisplayName)).to.eql(false);",
-                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty'});",
+                  "  if (issued.done && !issued.error) pm.expect(issued.response).to.eql({'@type':'type.googleapis.com/google.protobuf.Empty',value:{}});",
                   "  else pm.expect(issued.response).to.not.exist;",
                   "});"
                 ]
@@ -130799,8 +130768,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "{",
                   "  const reply = pm.response.json();",
@@ -130808,7 +130776,7 @@
                   "  const success = pm.response.code === 200 && /^iop[a-z0-9]+$/.test(requested) && reply.id === requested &&",
                   "    reply.done === true && !reply.error && !reply.metadata && !reply.description && !reply.createdBy &&",
                   "    !reply.principalType && !reply.principalDisplayName && !reply.principalId &&",
-                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 1;",
+                  "    reply.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(reply.response).length === 2 && reply.response.value !== null && typeof reply.response.value === 'object' && !Array.isArray(reply.response.value) && Object.keys(reply.response.value).length === 0;",
                   "  if (success) pm.environment.set('akakMvIOpCommitted', requested);",
                   "}"
                 ]
@@ -134534,7 +134502,7 @@
                   "  const reply = pm.response.json();",
                   "  const operation = pm.environment.get('akMR3Op'), user = pm.environment.get('akMuUserId');",
                   "  const result = reply.response, meta = reply.metadata;",
-                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 2 && result.value !== null && typeof result.value === 'object' && !Array.isArray(result.value) && Object.keys(result.value).length === 0;",
                   "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.ResetAccessKeysMetadata' && meta.userId === user &&",
                   "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
                   "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user;",
@@ -136101,7 +136069,7 @@
                   "  const reply = pm.response.json();",
                   "  const operation = pm.environment.get('akMR12Op'), user = pm.environment.get('akMuUserId');",
                   "  const result = reply.response, meta = reply.metadata;",
-                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 1;",
+                  "  const empty = !meta && result?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(result).length === 2 && result.value !== null && typeof result.value === 'object' && !Array.isArray(result.value) && Object.keys(result.value).length === 0;",
                   "  const current = meta?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.ResetSecondFactorMetadata' && meta.userId === user &&",
                   "    Object.keys(meta).every(k => ['@type', 'userId', 'accountId'].includes(k)) && !meta.accountId &&",
                   "    result?.['@type'] === 'type.googleapis.com/kaname.cloud.iam.v1.User' && result.id === user;",

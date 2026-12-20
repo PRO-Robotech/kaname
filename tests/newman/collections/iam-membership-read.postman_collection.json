@@ -497,7 +497,7 @@
                   "pm.test('operation done', () => pm.expect(j.done, JSON.stringify(j)).to.eql(true));",
                   "pm.test('operation succeeded (response, no error)', () => pm.expect(Boolean(j.response) && !j.error, JSON.stringify(j)).to.eql(true));",
                   "if (!(j.done === true && !j.error && j.response)) return;",
-                  "const confirmed = j.response['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 1;",
+                  "const confirmed = j.response?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(j.response).length === 2 && j.response.value !== null && typeof j.response.value === 'object' && !Array.isArray(j.response.value) && Object.keys(j.response.value).length === 0;",
                   "pm.test('successful receipt contains no resource', () => pm.expect(confirmed).to.eql(true));",
                   "if (confirmed) pm.environment.set('mbrInvOpCommitted', j.id);"
                 ]

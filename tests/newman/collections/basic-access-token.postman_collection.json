@@ -622,8 +622,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});"
                 ]
               }
@@ -1012,8 +1011,7 @@
                   "  pm.expect(receipt.done).to.eql(true);",
                   "  pm.expect(!!(receipt.error || receipt.metadata || receipt.description || receipt.createdBy || receipt.principalId || receipt.principalType || receipt.principalDisplayName)).to.eql(false);",
                   "  const body = receipt.response || {};",
-                  "  pm.expect(body['@type']).to.eql('type.googleapis.com/google.protobuf.Empty');",
-                  "  pm.expect(Object.keys(body).length).to.eql(1);",
+                  "  pm.expect(body?.['@type'] === 'type.googleapis.com/google.protobuf.Empty' && Object.keys(body).length === 2 && body.value !== null && typeof body.value === 'object' && !Array.isArray(body.value) && Object.keys(body.value).length === 0).to.eql(true);",
                   "});",
                   "pm.test('закрытые сведения отзыва отсутствуют', () => {",
                   "  const id = pm.environment.get('batCredId');",
