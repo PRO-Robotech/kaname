@@ -63,8 +63,8 @@ type AccountServiceClient interface {
 	// is the first step of a self-registered tenant leaving the platform: delete
 	// the projects, then the Account, then the identity (`UserService.Delete`).
 	Delete(ctx context.Context, in *DeleteAccountRequest, opts ...grpc.CallOption) (*operation.Operation, error)
-	// Lists operations for the specified account (operations on the account
-	// resource itself, filtered by resource_id=account_id).
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(ctx context.Context, in *ListAccountOperationsRequest, opts ...grpc.CallOption) (*ListAccountOperationsResponse, error)
 	// Lists ALL IAM operations whose owning resource belongs to the specified
 	// account — the module-level account-scoped operations feed. Aggregates
@@ -184,8 +184,8 @@ type AccountServiceServer interface {
 	// is the first step of a self-registered tenant leaving the platform: delete
 	// the projects, then the Account, then the identity (`UserService.Delete`).
 	Delete(context.Context, *DeleteAccountRequest) (*operation.Operation, error)
-	// Lists operations for the specified account (operations on the account
-	// resource itself, filtered by resource_id=account_id).
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(context.Context, *ListAccountOperationsRequest) (*ListAccountOperationsResponse, error)
 	// Lists ALL IAM operations whose owning resource belongs to the specified
 	// account — the module-level account-scoped operations feed. Aggregates

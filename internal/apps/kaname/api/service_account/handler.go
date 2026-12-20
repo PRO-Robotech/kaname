@@ -170,7 +170,7 @@ func (h *Handler) ListOperations(ctx context.Context, req *iamv1.ListServiceAcco
 	if err := shared.ValidateResourceID(req.GetServiceAccountId(), domain.PrefixServiceAccount, "service account"); err != nil {
 		return nil, err
 	}
-	ops, next, err := h.listOp.Execute(ctx, req.GetServiceAccountId(), req.GetPageSize(), req.GetPageToken())
+	ops, next, err := shared.ScopedOperationPage(ctx, h.listOp, req.GetServiceAccountId(), req.GetAllAuthors(), req.GetPageSize(), req.GetPageToken())
 	if err != nil {
 		return nil, err
 	}

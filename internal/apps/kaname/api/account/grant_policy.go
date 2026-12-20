@@ -27,7 +27,7 @@ func GrantDeclarations() []grantpolicy.CatalogDeclaration {
 		},
 		{
 			// Handler.ListOperations (handler.go) вызывает
-			// shared.ListOperationsUseCase.Execute (operations.ListForCaller).
+			// shared.ScopedOperationPage с проверкой каждой страницы.
 			FullMethod: iamv1.AccountService_ListOperations_FullMethodName,
 			Effect:     grantpolicy.UnchangedAccess,
 		},

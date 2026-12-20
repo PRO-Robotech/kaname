@@ -3026,8 +3026,8 @@ func publicListenerChain(
 // пары о доверенном отправителе и своего не заводит, поэтому стоит ПОСЛЕ неё и
 // внутри этого сборщика: цепочка, собранная мимо сборщика, потеряла бы его
 // молча, а пробы размещения (`edge_credential_chain_test.go`) собирают её им.
-// Внутреннему слушателю он не нужен: глагол, читающий текущую сессию (снятие
-// ключа доступа), там не смонтирован.
+// Во внутренней цепочке привязку сессии читает только обработчик
+// InternalOperationsService.ListIamOperations.
 func publicIdentityUnary(cfg config.Config, presented *presentedcred.Reader) []grpc.UnaryServerInterceptor {
 	pair := identityUnary(cfg)
 	if presented == nil {

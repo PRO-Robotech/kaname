@@ -110,7 +110,8 @@ type ServiceAccountServiceClient interface {
 	// Same shape throughout: action not field, Operation, step-up, idempotent
 	// (enabling an enabled account succeeds).
 	Enable(ctx context.Context, in *EnableServiceAccountRequest, opts ...grpc.CallOption) (*operation.Operation, error)
-	// Lists operations for the specified service account.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(ctx context.Context, in *ListServiceAccountOperationsRequest, opts ...grpc.CallOption) (*ListServiceAccountOperationsResponse, error)
 }
 
@@ -279,7 +280,8 @@ type ServiceAccountServiceServer interface {
 	// Same shape throughout: action not field, Operation, step-up, idempotent
 	// (enabling an enabled account succeeds).
 	Enable(context.Context, *EnableServiceAccountRequest) (*operation.Operation, error)
-	// Lists operations for the specified service account.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(context.Context, *ListServiceAccountOperationsRequest) (*ListServiceAccountOperationsResponse, error)
 	mustEmbedUnimplementedServiceAccountServiceServer()
 }

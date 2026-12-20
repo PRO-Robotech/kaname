@@ -195,7 +195,7 @@ func isCallerScopedRead(call *ast.CallExpr) bool {
 
 // pageNarrowingMatcher — распознаватель сужения страницы построчно.
 //
-// Форм ЧЕТЫРЕ, и каждая названа: сужение общим фильтром страницы (две записи
+// Формы сужения страницы перечислены явно: вызов фильтра (записи
 // перечня), прямой вопрос к порту отношений, чтение, суженное вызывающим.
 func pageNarrowingMatcher(call *ast.CallExpr) string {
 	if name, isQualified := qualifiedCallName(call.Fun); isQualified {

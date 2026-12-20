@@ -267,7 +267,8 @@ type AccessBindingServiceClient interface {
 	//   - `subject_type_filter` — `List` narrows a subject by its exact id, not by
 	//     its class.
 	ListByAccount(ctx context.Context, in *ListAccessBindingsByAccountRequest, opts ...grpc.CallOption) (*ListAccessBindingsResponse, error)
-	// Lists operations for the specified access binding.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(ctx context.Context, in *ListAccessBindingOperationsRequest, opts ...grpc.CallOption) (*ListAccessBindingOperationsResponse, error)
 	// Soft-revokes the specified access binding (redesign-2026 F10 IAM-1-28).
 	//
@@ -665,7 +666,8 @@ type AccessBindingServiceServer interface {
 	//   - `subject_type_filter` — `List` narrows a subject by its exact id, not by
 	//     its class.
 	ListByAccount(context.Context, *ListAccessBindingsByAccountRequest) (*ListAccessBindingsResponse, error)
-	// Lists operations for the specified access binding.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(context.Context, *ListAccessBindingOperationsRequest) (*ListAccessBindingOperationsResponse, error)
 	// Soft-revokes the specified access binding (redesign-2026 F10 IAM-1-28).
 	//

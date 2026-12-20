@@ -142,15 +142,12 @@ service ProjectService {
     option (corelib.authz.v1.required_acr_min)  = "2";
   }
 
-  // Lists operations for the specified project.
+  // Lists short operation outcomes for the current resource instance.
+  // Kaname checks list access and authorship or a separate history grant.
   rpc ListOperations (ListProjectOperationsRequest) returns (ListProjectOperationsResponse) {
     option (google.api.http) = { get: "/iam/v1/projects/{project_id}/operations" };
     option (corelib.authz.v1.permission)        = "iam.project_operationses.listOperations";
-    option (corelib.authz.v1.required_relation) = "v_list";
-    option (corelib.authz.v1.scope_extractor)   = {
-      object_type:        "project"
-      from_request_field: "project_id"
-    };
+    option (corelib.authz.v1.scope_filtered) = true;
     option (corelib.authz.v1.required_acr_min) = "1";
   }
 }
@@ -258,6 +255,9 @@ message ListProjectOperationsRequest {
 
   // Page token.
   string page_token = 3;
+
+  // Require an explicit grant on this resource to include other authors.
+  bool all_authors = 4;
 }
 
 message ListProjectOperationsResponse {

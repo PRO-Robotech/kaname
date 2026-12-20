@@ -107,7 +107,13 @@ func (u *ListAllOperationsUseCase) Execute(ctx context.Context, accountID string
 // Mirrors access_binding.requireAccountAdmin. Missing account → PermissionDenied
 // (existence-leak prevention: a stranger cannot distinguish missing vs forbidden).
 func (u *ListAllOperationsUseCase) requireAccountViewAuthority(ctx context.Context, accountID string) error {
-	rd, err := u.repo.Reader(ctx)
+	open := u.repo.Reader
+	if primary, ok := u.repo.(interface {
+		ReaderFromPrimary(context.Context) (Reader, error)
+	}); ok {
+		open = primary.ReaderFromPrimary
+	}
+	rd, err := open(ctx)
 	if err != nil {
 		return shared.MapRepoErr(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -140,17 +141,34 @@ func TestOperationTarget_CreationCommitsOnlyWithItsWriter(t *testing.T) {
 
 func operationOwnerLogin(t *testing.T, w sevenCRUDPublicWorld) context.Context {
 	t.Helper()
-	session := hsSession(domain.UserID(w.owner), ceremonyPad("wn21"), time.Now().UTC().Add(-time.Minute))
+	return globalOperationLogin(t, w.ctx, w.r.admin, w.r.runtime, w.owner, "wn21")
+}
+
+func globalOperationLogin(t *testing.T, base context.Context, admin, runtime *pgxpool.Pool, user, tag string) context.Context {
+	t.Helper()
+	raw, session := forwardedOperationLogin(t, base, admin, user, tag)
+	verified := edgecredential.From(raw)
+	login, ok, err := authzguard.ResolveOperationLogin(verified, pg.NewHumanSessionRepo(runtime))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, session.ID, login.Session)
+	require.True(t, login.Scope.Global)
+	return verified
+}
+
+func forwardedOperationLogin(t *testing.T, base context.Context, admin *pgxpool.Pool, user, tag string) (context.Context, domain.HumanSession) {
+	t.Helper()
+	session := hsSession(domain.UserID(user), ceremonyPad(tag), time.Now().UTC().Add(-time.Minute))
 	session.OperationScope = domain.OperationScope{Global: true}
-	hsIssue(t, pg.NewHumanSessionRepo(w.r.admin), session)
-	ctx := metadata.NewIncomingContext(w.ctx, metadata.Pairs(principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, w.owner,
+	hsIssue(t, pg.NewHumanSessionRepo(admin), session)
+	ctx := metadata.NewIncomingContext(base, metadata.Pairs(principalwire.MetaPrincipalType, "user", principalwire.MetaPrincipalID, user,
 		edgecredential.MetaSessionID, string(session.ID)))
 	var verified context.Context
 	handler := grpc.UnaryHandler(func(c context.Context, _ any) (any, error) {
 		verified = c
 		return nil, nil
 	})
-	chain := append(grpcsrv.PrincipalExtractUnary(grpcsrv.NewTrustDomain(""), grpcsrv.NewTrustedForwarders()), edgecredential.Unary())
+	chain := grpcsrv.PrincipalExtractUnary(grpcsrv.NewTrustDomain(""), grpcsrv.NewTrustedForwarders())
 	for i := len(chain) - 1; i >= 0; i-- {
 		ic, next := chain[i], handler
 		handler = func(c context.Context, r any) (any, error) {
@@ -160,12 +178,7 @@ func operationOwnerLogin(t *testing.T, w sevenCRUDPublicWorld) context.Context {
 	_, err := handler(ctx, nil)
 	require.NoError(t, err)
 	require.NotNil(t, verified)
-	login, ok, err := authzguard.ResolveOperationLogin(verified, pg.NewHumanSessionRepo(w.r.runtime))
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Equal(t, session.ID, login.Session)
-	require.True(t, login.Scope.Global)
-	return verified
+	return verified, session
 }
 
 func TestOperationTarget_FullProjectCreationCommitsGeneration(t *testing.T) {

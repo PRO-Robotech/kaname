@@ -740,7 +740,9 @@ type ListUserOperationsRequest struct {
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Page token.
-	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Require an explicit grant on this resource to include other authors.
+	AllAuthors    bool `protobuf:"varint,4,opt,name=all_authors,json=allAuthors,proto3" json:"all_authors,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -794,6 +796,13 @@ func (x *ListUserOperationsRequest) GetPageToken() string {
 		return x.PageToken
 	}
 	return ""
+}
+
+func (x *ListUserOperationsRequest) GetAllAuthors() bool {
+	if x != nil {
+		return x.AllAuthors
+	}
+	return false
 }
 
 type ListUserOperationsResponse struct {
@@ -904,17 +913,19 @@ const file_kaname_cloud_iam_v1_user_service_proto_rawDesc = "" +
 	"\x18ResetSecondFactorRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\"1\n" +
 	"\x16ResetAccessKeysRequest\x12\x17\n" +
-	"\auser_id\x18\x01 \x01(\tR\x06userId\"p\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\"\x91\x01\n" +
 	"\x19ListUserOperationsRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x03R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\"\x82\x01\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\x12\x1f\n" +
+	"\vall_authors\x18\x04 \x01(\bR\n" +
+	"allAuthors\"\x82\x01\n" +
 	"\x1aListUserOperationsResponse\x12<\n" +
 	"\n" +
 	"operations\x18\x01 \x03(\v2\x1c.corelib.operation.OperationR\n" +
 	"operations\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\x92\x15\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xf5\x14\n" +
 	"\vUserService\x12\x9c\x01\n" +
 	"\x03Get\x12#.kaname.cloud.iam.v1.GetUserRequest\x1a\x19.kaname.cloud.iam.v1.User\"U\x8a\xb5\x18\riam.users.get\x92\xb5\x18\x05v_get\x9a\xb5\x18\x13\n" +
 	"\biam_user\x12\auser_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02\x19\x12\x17/iam/v1/users/{user_id}\x12\x82\x01\n" +
@@ -948,9 +959,8 @@ const file_kaname_cloud_iam_v1_user_service_proto_rawDesc = "" +
 	"\x19ResetSecondFactorMetadata\x12\x04User\x82\xd3\xe4\x93\x02.:\x01*\")/iam/v1/users/{user_id}:resetSecondFactor\x12\x83\x02\n" +
 	"\x0fResetAccessKeys\x12+.kaname.cloud.iam.v1.ResetAccessKeysRequest\x1a\x1c.corelib.operation.Operation\"\xa4\x01\x8a\xb5\x18\x19iam.users.resetAccessKeys\x92\xb5\x18\x12identity_suspender\x9a\xb5\x18\x13\n" +
 	"\biam_user\x12\auser_id\xa2\xb5\x18\x012\xb2\xd2*\x1f\n" +
-	"\x17ResetAccessKeysMetadata\x12\x04User\x82\xd3\xe4\x93\x02,:\x01*\"'/iam/v1/users/{user_id}:resetAccessKeys\x12\xeb\x01\n" +
-	"\x0eListOperations\x12..kaname.cloud.iam.v1.ListUserOperationsRequest\x1a/.kaname.cloud.iam.v1.ListUserOperationsResponse\"x\x8a\xb5\x18$iam.user_operationses.listOperations\x92\xb5\x18\x06v_list\x9a\xb5\x18\x13\n" +
-	"\biam_user\x12\auser_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02$\x12\"/iam/v1/users/{user_id}/operationsBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
+	"\x17ResetAccessKeysMetadata\x12\x04User\x82\xd3\xe4\x93\x02,:\x01*\"'/iam/v1/users/{user_id}:resetAccessKeys\x12\xce\x01\n" +
+	"\x0eListOperations\x12..kaname.cloud.iam.v1.ListUserOperationsRequest\x1a/.kaname.cloud.iam.v1.ListUserOperationsResponse\"[\x8a\xb5\x18$iam.user_operationses.listOperations\xa2\xb5\x18\x011\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x02$\x12\"/iam/v1/users/{user_id}/operationsBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
 
 var (
 	file_kaname_cloud_iam_v1_user_service_proto_rawDescOnce sync.Once

@@ -293,6 +293,7 @@ const formProbeCatalogPath = "../../internal/apps/kaname/seed/embedded/permissio
 const formProbeExempt = "<exempt>"
 
 // formProbeClassCensus — перепись класса по видам объекта, §11.2 приёмки:
+// Включает семь ListOperations с отдельной проверкой в обработчике (kaname#1248).
 // 16 · 15 · 9 · 7 · 5 · 3 · 3, сумма 58. Число ТОЧНОЕ, а не потолок: новый
 // глагол класса меняет эту таблицу вместе с приёмкой, а выпавший краснит пробу.
 var formProbeClassCensus = map[string]int{
@@ -566,12 +567,13 @@ func TestIAM_PNE_1_21_A_FormIsAnsweredBeforeTheDoorOnEveryObjectScopedRPC(t *tes
 		t.Fatal("второй вывод класса (каталог прав) пуст — сверять не с чем, это не зелёное")
 	}
 	disagreement := formProbeDisagreement(class, catalogClass)
+	history := formProbeOperationLists(t)
 	var census []string
 	for _, side := range []struct {
 		name string
 		vs   []formProbeVerb
 	}{{"функция класса ступени", class}, {"каталог прав", catalogClass}} {
-		for _, m := range formProbeCensusMismatch(side.vs) {
+		for _, m := range formProbeCensusMismatch(formProbeUnion(side.vs, history)) {
 			census = append(census, side.name+": "+m)
 		}
 	}

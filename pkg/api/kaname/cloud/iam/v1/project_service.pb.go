@@ -448,7 +448,9 @@ type ListProjectOperationsRequest struct {
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Page token.
-	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Require an explicit grant on this resource to include other authors.
+	AllAuthors    bool `protobuf:"varint,4,opt,name=all_authors,json=allAuthors,proto3" json:"all_authors,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -502,6 +504,13 @@ func (x *ListProjectOperationsRequest) GetPageToken() string {
 		return x.PageToken
 	}
 	return ""
+}
+
+func (x *ListProjectOperationsRequest) GetAllAuthors() bool {
+	if x != nil {
+		return x.AllAuthors
+	}
+	return false
 }
 
 type ListProjectOperationsResponse struct {
@@ -606,18 +615,20 @@ const file_kaname_cloud_iam_v1_project_service_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"5\n" +
 	"\x14DeleteProjectRequest\x12\x1d\n" +
 	"\n" +
-	"project_id\x18\x01 \x01(\tR\tprojectId\"y\n" +
+	"project_id\x18\x01 \x01(\tR\tprojectId\"\x9a\x01\n" +
 	"\x1cListProjectOperationsRequest\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x03R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\"\x85\x01\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\x12\x1f\n" +
+	"\vall_authors\x18\x04 \x01(\bR\n" +
+	"allAuthors\"\x85\x01\n" +
 	"\x1dListProjectOperationsResponse\x12<\n" +
 	"\n" +
 	"operations\x18\x01 \x03(\v2\x1c.corelib.operation.OperationR\n" +
 	"operations\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xf8\t\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xd8\t\n" +
 	"\x0eProjectService\x12\xad\x01\n" +
 	"\x03Get\x12&.kaname.cloud.iam.v1.GetProjectRequest\x1a\x1c.kaname.cloud.iam.v1.Project\"`\x8a\xb5\x18\x10iam.projects.get\x92\xb5\x18\x05v_get\x9a\xb5\x18\x15\n" +
 	"\aproject\x12\n" +
@@ -634,10 +645,8 @@ const file_kaname_cloud_iam_v1_project_service_proto_rawDesc = "" +
 	"\x06Delete\x12).kaname.cloud.iam.v1.DeleteProjectRequest\x1a\x1c.corelib.operation.Operation\"\x98\x01\x8a\xb5\x18\x13iam.projects.delete\x92\xb5\x18\bv_delete\x9a\xb5\x18\x15\n" +
 	"\aproject\x12\n" +
 	"project_id\xa2\xb5\x18\x012\xb2\xd2*.\n" +
-	"\x15DeleteProjectMetadata\x12\x15google.protobuf.Empty\x82\xd3\xe4\x93\x02\x1f*\x1d/iam/v1/projects/{project_id}\x12\xfd\x01\n" +
-	"\x0eListOperations\x121.kaname.cloud.iam.v1.ListProjectOperationsRequest\x1a2.kaname.cloud.iam.v1.ListProjectOperationsResponse\"\x83\x01\x8a\xb5\x18'iam.project_operationses.listOperations\x92\xb5\x18\x06v_list\x9a\xb5\x18\x15\n" +
-	"\aproject\x12\n" +
-	"project_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02*\x12(/iam/v1/projects/{project_id}/operationsBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
+	"\x15DeleteProjectMetadata\x12\x15google.protobuf.Empty\x82\xd3\xe4\x93\x02\x1f*\x1d/iam/v1/projects/{project_id}\x12\xdd\x01\n" +
+	"\x0eListOperations\x121.kaname.cloud.iam.v1.ListProjectOperationsRequest\x1a2.kaname.cloud.iam.v1.ListProjectOperationsResponse\"d\x8a\xb5\x18'iam.project_operationses.listOperations\xa2\xb5\x18\x011\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x02*\x12(/iam/v1/projects/{project_id}/operationsBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
 
 var (
 	file_kaname_cloud_iam_v1_project_service_proto_rawDescOnce sync.Once

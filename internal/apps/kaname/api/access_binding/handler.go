@@ -109,15 +109,12 @@ func (h *Handler) WithRevoke(uc *RevokeAccessBindingUseCase) *Handler {
 	return h
 }
 
-// ListOperations — sync read of the operations recorded for the access binding
-// (resource_id=acb-…: Create + Delete ops). Malformed id → InvalidArgument
-// (first statement); well-formed-but-no-ops → empty list, not NotFound (parity).
-// Viewer-tier authz is enforced by the api-gateway permission-catalog.
+// ListOperations checks the current author or observer permission on every page.
 func (h *Handler) ListOperations(ctx context.Context, req *iamv1.ListAccessBindingOperationsRequest) (*iamv1.ListAccessBindingOperationsResponse, error) {
 	if err := shared.ValidateResourceID(req.GetAccessBindingId(), domain.PrefixAccessBinding, "access binding"); err != nil {
 		return nil, err
 	}
-	ops, next, err := h.listOp.Execute(ctx, req.GetAccessBindingId(), req.GetPageSize(), req.GetPageToken())
+	ops, next, err := shared.ScopedOperationPage(ctx, h.listOp, req.GetAccessBindingId(), req.GetAllAuthors(), req.GetPageSize(), req.GetPageToken())
 	if err != nil {
 		return nil, err
 	}

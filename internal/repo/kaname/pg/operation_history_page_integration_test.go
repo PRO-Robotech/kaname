@@ -96,18 +96,22 @@ func TestOperationTarget_ListBeforePagingAndScopeOnEveryRequest(t *testing.T) {
 	checker := &operationListCheck{}
 	list := shared.NewResourceOperationsUseCase(repo, "iam.project", checker)
 	conn, front := operationWire(t, l, repo, func(s *grpc.Server) {
-		iamv1.RegisterProjectServiceServer(s, project.NewHandler(nil, nil, nil, nil, nil).WithListOperations(list))
+		iamv1.RegisterProjectServiceServer(s, project.NewHandler(nil, nil, nil, project.NewGetProjectUseCase(pg.New(pool, nil)), nil).WithListOperations(list))
 	})
 	client := iamv1.NewProjectServiceClient(conn)
-	wire := func(scene codeScene, id, token string, want codes.Code) *iamv1.ListProjectOperationsResponse {
+	wire := func(scene codeScene, id, token string, want codes.Code, history ...bool) *iamv1.ListProjectOperationsResponse {
 		t.Helper()
 		c, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		gc := metadata.NewOutgoingContext(c, metadata.Pairs("authorization", "Bearer "+scene.at.Token))
-		response, err := client.ListOperations(gc, &iamv1.ListProjectOperationsRequest{ProjectId: id, PageSize: 2, PageToken: token})
+		allAuthors := len(history) > 0 && history[0]
+		response, err := client.ListOperations(gc, &iamv1.ListProjectOperationsRequest{AllAuthors: allAuthors, ProjectId: id, PageSize: 2, PageToken: token})
 		require.Equal(t, want, status.Code(err), "gRPC %s: %v", id, err)
 		rec := httptest.NewRecorder()
 		path := "/iam/v1/projects/" + id + "/operations?pageSize=2&pageToken=" + url.QueryEscape(token)
+		if allAuthors {
+			path += "&allAuthors=true"
+		}
 		request := httptest.NewRequestWithContext(c, http.MethodGet, path, nil)
 		request.Header.Set("Authorization", "Bearer "+scene.at.Token)
 		front.ServeHTTP(rec, request)
@@ -165,6 +169,58 @@ func TestOperationTarget_ListBeforePagingAndScopeOnEveryRequest(t *testing.T) {
 		_, err = own.Cancel(gc, &operationpb.CancelOperationRequest{OperationId: id})
 		require.Equal(t, codes.NotFound, status.Code(err))
 	}
+	observer := l.otherPerson(t, "pa25xx", 0x6a80)
+	operator := historyMaintenance(t, pool, string(l.a))
+	history := func(scene codeScene, id, cursor string, want codes.Code) *iamv1.ListProjectOperationsResponse {
+		t.Helper()
+		return wire(scene, id, cursor, want, true)
+	}
+	history(l.first, p, "", codes.PermissionDenied)
+	history(observer, p, "", codes.PermissionDenied)
+	proposal := observerProposal(t, operator, "iam.project", p, observer.ctx.UserID)
+	grant := issueObservation(t, operator, proposal)
+	checker.deny.Store(true)
+	wire(observer, p, "", codes.PermissionDenied)
+	observed := history(observer, p, "", codes.OK)
+	require.Len(t, observed.Operations, 2)
+	require.NotEmpty(t, observed.NextPageToken)
+	seen := map[string]bool{}
+	for part := observed; ; part = history(observer, p, part.NextPageToken, codes.OK) {
+		for _, o := range part.Operations {
+			require.False(t, seen[o.Id])
+			seen[o.Id] = true
+			require.Empty(t, o.GetPrincipalId())
+			require.Nil(t, o.Metadata)
+			require.Nil(t, o.GetResponse())
+			require.Equal(t, "Update", o.Description)
+			require.Empty(t, o.GetError().Message)
+			require.Equal(t, int32(codes.Aborted), o.GetError().GetCode())
+		}
+		if part.NextPageToken == "" {
+			break
+		}
+	}
+	require.Len(t, seen, 5)
+	require.True(t, seen[first.ID] && seen[foreign.ID])
+	for _, id := range []string{q, r} {
+		history(observer, id, "", codes.PermissionDenied)
+	}
+	ogc := metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer "+observer.at.Token))
+	_, err = client.Get(ogc, &iamv1.GetProjectRequest{ProjectId: p})
+	require.Equal(t, codes.NotFound, status.Code(err))
+	_, err = own.Get(ogc, &operationpb.GetOperationRequest{OperationId: foreign.ID})
+	require.Equal(t, codes.NotFound, status.Code(err))
+	_, err = own.Cancel(ogc, &operationpb.CancelOperationRequest{OperationId: foreign.ID})
+	require.Equal(t, codes.NotFound, status.Code(err))
+	_, err = operator.Exec(ctx, "SELECT kaname_history.withdraw($1::uuid)", grant)
+	require.NoError(t, err)
+	history(observer, p, observed.NextPageToken, codes.PermissionDenied)
+	var audits int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(DISTINCT event_type) FROM kaname.audit_outbox
+ WHERE event_payload->>'grant_id'=$1 AND event_payload->>'actor'= $2 AND tenant_account_id=$3`, grant, operator.Config().ConnConfig.User, string(l.a)).Scan(&audits))
+	require.Equal(t, 2, audits)
+	issueObservation(t, operator, proposal)
+	checker.deny.Store(false)
 	// Account authority is granted by the account use case. Its storage
 	// still filters by proven account, ignoring the historical index.
 	all, next, err := repo.List(a, operations.ListFilter{AccountID: string(l.a)})
@@ -181,4 +237,13 @@ func TestOperationTarget_ListBeforePagingAndScopeOnEveryRequest(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, wire(l.first, p, "", codes.OK).Operations)
 	wire(l.first, p, token, codes.InvalidArgument)
+	fresh := issue(a, p)
+	history(observer, p, "", codes.PermissionDenied)
+	_, err = operator.Exec(ctx, "SELECT kaname_history.issue($1::jsonb,now()+interval '1 hour')", proposal)
+	requireAccessDefinitionSQLState(t, err, "42501")
+	issueObservation(t, operator, observerProposal(t, operator, "iam.project", p, observer.ctx.UserID))
+	actual := history(observer, p, "", codes.OK)
+	require.Len(t, actual.Operations, 1)
+	require.Equal(t, fresh.ID, actual.Operations[0].Id)
+	history(observer, p, observed.NextPageToken, codes.InvalidArgument)
 }

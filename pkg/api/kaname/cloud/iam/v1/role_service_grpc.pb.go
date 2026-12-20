@@ -65,7 +65,8 @@ type RoleServiceClient interface {
 	// System role → FailedPrecondition.
 	// Custom role с активными AccessBinding'ами → FailedPrecondition.
 	Delete(ctx context.Context, in *DeleteRoleRequest, opts ...grpc.CallOption) (*operation.Operation, error)
-	// Lists operations for the specified role.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(ctx context.Context, in *ListRoleOperationsRequest, opts ...grpc.CallOption) (*ListRoleOperationsResponse, error)
 }
 
@@ -171,7 +172,8 @@ type RoleServiceServer interface {
 	// System role → FailedPrecondition.
 	// Custom role с активными AccessBinding'ами → FailedPrecondition.
 	Delete(context.Context, *DeleteRoleRequest) (*operation.Operation, error)
-	// Lists operations for the specified role.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(context.Context, *ListRoleOperationsRequest) (*ListRoleOperationsResponse, error)
 	mustEmbedUnimplementedRoleServiceServer()
 }

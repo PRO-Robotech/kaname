@@ -208,7 +208,7 @@ func (h *Handler) ListOperations(ctx context.Context, req *iamv1.ListGroupOperat
 	if err := shared.ValidateResourceID(req.GetGroupId(), domain.PrefixGroup, "group"); err != nil {
 		return nil, err
 	}
-	ops, next, err := h.listOp.Execute(ctx, req.GetGroupId(), req.GetPageSize(), req.GetPageToken())
+	ops, next, err := shared.ScopedOperationPage(ctx, h.listOp, req.GetGroupId(), req.GetAllAuthors(), req.GetPageSize(), req.GetPageToken())
 	if err != nil {
 		return nil, err
 	}

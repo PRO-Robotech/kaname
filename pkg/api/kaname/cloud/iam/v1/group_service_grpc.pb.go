@@ -73,7 +73,8 @@ type GroupServiceClient interface {
 	RemoveMember(ctx context.Context, in *RemoveGroupMemberRequest, opts ...grpc.CallOption) (*operation.Operation, error)
 	// Lists members of the specified group.
 	ListMembers(ctx context.Context, in *ListGroupMembersRequest, opts ...grpc.CallOption) (*ListGroupMembersResponse, error)
-	// Lists operations for the specified group.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(ctx context.Context, in *ListGroupOperationsRequest, opts ...grpc.CallOption) (*ListGroupOperationsResponse, error)
 }
 
@@ -214,7 +215,8 @@ type GroupServiceServer interface {
 	RemoveMember(context.Context, *RemoveGroupMemberRequest) (*operation.Operation, error)
 	// Lists members of the specified group.
 	ListMembers(context.Context, *ListGroupMembersRequest) (*ListGroupMembersResponse, error)
-	// Lists operations for the specified group.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(context.Context, *ListGroupOperationsRequest) (*ListGroupOperationsResponse, error)
 	mustEmbedUnimplementedGroupServiceServer()
 }

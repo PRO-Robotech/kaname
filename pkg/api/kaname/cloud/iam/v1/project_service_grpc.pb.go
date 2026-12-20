@@ -96,7 +96,8 @@ type ProjectServiceClient interface {
 	// (The decision was taken under kacho#1594, which is closed — a reader sent there
 	// would read "closed" as "done".)
 	Delete(ctx context.Context, in *DeleteProjectRequest, opts ...grpc.CallOption) (*operation.Operation, error)
-	// Lists operations for the specified project.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(ctx context.Context, in *ListProjectOperationsRequest, opts ...grpc.CallOption) (*ListProjectOperationsResponse, error)
 }
 
@@ -233,7 +234,8 @@ type ProjectServiceServer interface {
 	// (The decision was taken under kacho#1594, which is closed — a reader sent there
 	// would read "closed" as "done".)
 	Delete(context.Context, *DeleteProjectRequest) (*operation.Operation, error)
-	// Lists operations for the specified project.
+	// Lists short operation outcomes for the current resource instance.
+	// Kaname checks list access and authorship or a separate history grant.
 	ListOperations(context.Context, *ListProjectOperationsRequest) (*ListProjectOperationsResponse, error)
 	mustEmbedUnimplementedProjectServiceServer()
 }

@@ -92,7 +92,10 @@ func (r *OperationRepo) ResourceOperationsPage(ctx context.Context, checker shar
 		return nil, "", err
 	}
 	if allAuthors {
-		return nil, "", authzguard.PermissionDenied()
+		if p.login.Principal.Type != "user" {
+			return nil, "", authzguard.PermissionDenied()
+		}
+		return r.readOperationPage(ctx, p, size, token)
 	}
 	if checker == nil {
 		return nil, "", unavailableOperationProof()
@@ -169,7 +172,8 @@ func (p operationPage) decode(raw string) (*pagetoken.Cursor, error) {
 const operationPageSQL = `
 WITH permitted AS MATERIALIZED (
  SELECT true AS valid WHERE
-  (@mode='cluster' OR EXISTS (
+  (@mode<>'history' OR (@kind='user' AND kaname.operation_history_allowed(@type,@target,@person)))
+  AND (@mode='cluster' OR EXISTS (
    SELECT FROM kaname.operation_live_target(@type,@target) t
     WHERE t.generation::text=@generation AND coalesce(t.account_generation::text,'')=@ag
       AND coalesce(t.project_generation::text,'')=@pg))
@@ -187,7 +191,7 @@ SELECT x.id,x.issued_at,x.modified_at,x.done,x.error_code,x.metadata_type,x.resp
   WHERE p.valid AND (
       @mode='cluster' OR
       (@mode='account' AND a.account_id=@account AND a.account_generation=nullif(@ag,'')::uuid) OR
-      (@mode='own' AND a.principal_type=@kind AND a.principal_id=@person
+      ((@mode='history' OR (@mode='own' AND a.principal_type=@kind AND a.principal_id=@person))
         AND a.target_type=@type AND a.target_id=@target AND a.target_generation=nullif(@generation,'')::uuid
         AND a.account_generation IS NOT DISTINCT FROM nullif(@ag,'')::uuid
         AND a.project_generation IS NOT DISTINCT FROM nullif(@pg,'')::uuid))

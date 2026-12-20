@@ -1068,7 +1068,9 @@ type ListAccessBindingOperationsRequest struct {
 	// [0..1000] is rejected with INVALID_ARGUMENT rather than clamped.
 	PageSize int64 `protobuf:"varint,2,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// Page token.
-	PageToken     string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	PageToken string `protobuf:"bytes,3,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Require an explicit grant on this resource to include other authors.
+	AllAuthors    bool `protobuf:"varint,4,opt,name=all_authors,json=allAuthors,proto3" json:"all_authors,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1122,6 +1124,13 @@ func (x *ListAccessBindingOperationsRequest) GetPageToken() string {
 		return x.PageToken
 	}
 	return ""
+}
+
+func (x *ListAccessBindingOperationsRequest) GetAllAuthors() bool {
+	if x != nil {
+		return x.AllAuthors
+	}
+	return false
 }
 
 type ListAccessBindingOperationsResponse struct {
@@ -2131,12 +2140,14 @@ const file_kaname_cloud_iam_v1_access_binding_service_proto_rawDesc = "" +
 	"\x0faccess_bindings\x18\x01 \x03(\v2\".kaname.cloud.iam.v1.AccessBindingR\x0eaccessBindings\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\x12A\n" +
 	"\arecords\x18\x03 \x03(\v2'.kaname.cloud.iam.v1.GrantSurfaceRecordR\arecords\x12E\n" +
-	"\x1fincomplete_membership_group_ids\x18\x04 \x03(\tR\x1cincompleteMembershipGroupIds\"\x8c\x01\n" +
+	"\x1fincomplete_membership_group_ids\x18\x04 \x03(\tR\x1cincompleteMembershipGroupIds\"\xad\x01\n" +
 	"\"ListAccessBindingOperationsRequest\x12*\n" +
 	"\x11access_binding_id\x18\x01 \x01(\tR\x0faccessBindingId\x12\x1b\n" +
 	"\tpage_size\x18\x02 \x01(\x03R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x03 \x01(\tR\tpageToken\"\x8b\x01\n" +
+	"page_token\x18\x03 \x01(\tR\tpageToken\x12\x1f\n" +
+	"\vall_authors\x18\x04 \x01(\bR\n" +
+	"allAuthors\"\x8b\x01\n" +
 	"#ListAccessBindingOperationsResponse\x12<\n" +
 	"\n" +
 	"operations\x18\x01 \x03(\v2\x1c.corelib.operation.OperationR\n" +
@@ -2233,7 +2244,7 @@ const file_kaname_cloud_iam_v1_access_binding_service_proto_rawDesc = "" +
 	"\n" +
 	"\x06SYSTEM\x10\x01\x12\v\n" +
 	"\aACCOUNT\x10\x02\x12\v\n" +
-	"\aPROJECT\x10\x032\xcd\x1a\n" +
+	"\aPROJECT\x10\x032\x9b\x1a\n" +
 	"\x14AccessBindingService\x12\xe0\x01\n" +
 	"\x03Get\x12,.kaname.cloud.iam.v1.GetAccessBindingRequest\x1a\".kaname.cloud.iam.v1.AccessBinding\"\x86\x01\x8a\xb5\x18\x17iam.access_bindings.get\x92\xb5\x18\x05v_get\x9a\xb5\x18'\n" +
 	"\x12iam_access_binding\x12\x11access_binding_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02,\x12*/iam/v1/accessBindings/{access_binding_id}\x12\xce\x01\n" +
@@ -2256,9 +2267,8 @@ const file_kaname_cloud_iam_v1_access_binding_service_proto_rawDesc = "" +
 	"\fExpandAccess\x12(.kaname.cloud.iam.v1.ExpandAccessRequest\x1a).kaname.cloud.iam.v1.ExpandAccessResponse\"e\x8a\xb5\x18-iam.access_bindings_by_resources.expandAccess\xa2\xb5\x18\x011\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x02%\x12#/iam/v1/accessBindings:expandAccess\x12\xff\x01\n" +
 	"\rListByAccount\x127.kaname.cloud.iam.v1.ListAccessBindingsByAccountRequest\x1a/.kaname.cloud.iam.v1.ListAccessBindingsResponse\"\x83\x01\x8a\xb5\x18#iam.access_bindings_by_account.list\x92\xb5\x18\x06v_list\x9a\xb5\x18\x15\n" +
 	"\aaccount\x12\n" +
-	"account_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02.\x12,/iam/v1/accounts/{account_id}/accessBindings\x12\xaf\x02\n" +
-	"\x0eListOperations\x127.kaname.cloud.iam.v1.ListAccessBindingOperationsRequest\x1a8.kaname.cloud.iam.v1.ListAccessBindingOperationsResponse\"\xa9\x01\x8a\xb5\x18.iam.access_binding_operationses.listOperations\x92\xb5\x18\x06v_list\x9a\xb5\x18'\n" +
-	"\x12iam_access_binding\x12\x11access_binding_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x027\x125/iam/v1/accessBindings/{access_binding_id}/operations\x12\xea\x01\n" +
+	"account_id\xa2\xb5\x18\x011\x82\xd3\xe4\x93\x02.\x12,/iam/v1/accounts/{account_id}/accessBindings\x12\xfd\x01\n" +
+	"\x0eListOperations\x127.kaname.cloud.iam.v1.ListAccessBindingOperationsRequest\x1a8.kaname.cloud.iam.v1.ListAccessBindingOperationsResponse\"x\x8a\xb5\x18.iam.access_binding_operationses.listOperations\xa2\xb5\x18\x011\xb0\xb5\x18\x01\x82\xd3\xe4\x93\x027\x125/iam/v1/accessBindings/{access_binding_id}/operations\x12\xea\x01\n" +
 	"\x06Revoke\x12/.kaname.cloud.iam.v1.RevokeAccessBindingRequest\x1a\x1c.corelib.operation.Operation\"\x90\x01\x8a\xb5\x18\b<exempt>\xa2\xb5\x18\x012\xba\xb5\x18\x0fHANDLER_DECIDES\xb2\xd2*,\n" +
 	"\x1bRevokeAccessBindingMetadata\x12\rAccessBinding\x82\xd3\xe4\x93\x026:\x01*\"1/iam/v1/accessBindings/{access_binding_id}:revokeBBZ@github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1;iamv1b\x06proto3"
 

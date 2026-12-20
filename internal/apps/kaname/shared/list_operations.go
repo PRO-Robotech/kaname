@@ -44,9 +44,10 @@ func NewListOperationsUseCase(opsRepo operations.Repo) *ListOperationsUseCase {
 // Execute returns the resource's operations (cursor-paginated) and the
 // next_page_token. Failures are classified by MapOperationsListErr.
 func (u *ListOperationsUseCase) Execute(ctx context.Context, resourceID string, pageSize int64, pageToken string) ([]operations.Operation, string, error) {
-	if u.objectType != "" {
-		return u.ResourcePage(ctx, resourceID, false, pageSize, pageToken)
-	}
+	return ScopedOperationPage(ctx, u, resourceID, false, pageSize, pageToken)
+}
+
+func (u *ListOperationsUseCase) ownPage(ctx context.Context, resourceID string, pageSize int64, pageToken string) ([]operations.Operation, string, error) {
 	ops, next, err := operations.ListForCaller(ctx, u.opsRepo, operations.ListFilter{
 		ResourceID: resourceID,
 		PageSize:   pageSize,
@@ -58,8 +59,17 @@ func (u *ListOperationsUseCase) Execute(ctx context.Context, resourceID string, 
 	return ops, next, nil
 }
 
-func (u *ListOperationsUseCase) ResourcePage(ctx context.Context, resourceID string, allAuthors bool, pageSize int64, pageToken string) ([]operations.Operation, string, error) {
+// ScopedOperationPage selects an authorized view, never an unfiltered repository listing.
+// The service uses a resource-specific port. Legacy author-only adapters cannot opt in
+// to the observer view.
+func ScopedOperationPage(ctx context.Context, u *ListOperationsUseCase, resourceID string, allAuthors bool, pageSize int64, pageToken string) ([]operations.Operation, string, error) {
+	if u == nil {
+		return nil, "", status.Error(codes.Unavailable, "operation authority unavailable")
+	}
 	r, ok := u.opsRepo.(ResourceOperations)
+	if !ok && u.objectType == "" && !allAuthors {
+		return u.ownPage(ctx, resourceID, pageSize, pageToken)
+	}
 	if !ok || u.objectType == "" {
 		return nil, "", status.Error(codes.Unavailable, "operation authority unavailable")
 	}

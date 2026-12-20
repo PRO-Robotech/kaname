@@ -85,6 +85,12 @@ func (p verbPair) String() string { return p.Type + "#" + p.Relation }
 // Координата обязательна: без неё запись неотличима от отговорки, и следующий
 // читатель не может проверить, что энфорс на месте.
 var handlerEnforcedPairs = map[verbPair]string{
+	// Ordinary operation pages require v_list on the specific object before paging.
+	{Type: "iam_access_binding", Relation: "v_list"}: "internal/repo/kaname/pg/operation_history_page.go (ResourceOperationsPage)",
+	{Type: "iam_role", Relation: "v_list"}:           "internal/repo/kaname/pg/operation_history_page.go (ResourceOperationsPage)",
+	{Type: "iam_user", Relation: "v_list"}:           "internal/repo/kaname/pg/operation_history_page.go (ResourceOperationsPage)",
+	{Type: "project", Relation: "v_list"}:            "internal/repo/kaname/pg/operation_history_page.go (ResourceOperationsPage)",
+
 	// CreateRepository / RenameRepository — namespace-гейт «создать репозиторий в
 	// этом реестре» (`registryGate(..., relationVCreate)`), плюс data-plane docker:
 	// push в НОВЫЙ repo, mount в новый dst, и раскрытие собственного свежего блоба.

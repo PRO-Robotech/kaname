@@ -154,15 +154,12 @@ service GroupService {
     option (corelib.authz.v1.required_acr_min) = "1";
   }
 
-  // Lists operations for the specified group.
+  // Lists short operation outcomes for the current resource instance.
+  // Kaname checks list access and authorship or a separate history grant.
   rpc ListOperations (ListGroupOperationsRequest) returns (ListGroupOperationsResponse) {
     option (google.api.http) = { get: "/iam/v1/groups/{group_id}/operations" };
     option (corelib.authz.v1.permission)        = "iam.group_operationses.listOperations";
-    option (corelib.authz.v1.required_relation) = "v_list";
-    option (corelib.authz.v1.scope_extractor)   = {
-      object_type:        "iam_group"
-      from_request_field: "group_id"
-    };
+    option (corelib.authz.v1.scope_filtered) = true;
     option (corelib.authz.v1.required_acr_min) = "1";
   }
 }
@@ -302,6 +299,9 @@ message ListGroupOperationsRequest {
 
   // Page token.
   string page_token = 3;
+
+  // Require an explicit grant on this resource to include other authors.
+  bool all_authors = 4;
 }
 
 message ListGroupOperationsResponse {

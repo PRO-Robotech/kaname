@@ -130,16 +130,12 @@ service AccountService {
     option (corelib.authz.v1.required_acr_min)  = "2";
   }
 
-  // Lists operations for the specified account (operations on the account
-  // resource itself, filtered by resource_id=account_id).
+  // Lists short operation outcomes for the current resource instance.
+  // Kaname checks list access and authorship or a separate history grant.
   rpc ListOperations (ListAccountOperationsRequest) returns (ListAccountOperationsResponse) {
     option (google.api.http) = { get: "/iam/v1/accounts/{account_id}/operations" };
     option (corelib.authz.v1.permission)        = "iam.account_operationses.listOperations";
-    option (corelib.authz.v1.required_relation) = "v_list";
-    option (corelib.authz.v1.scope_extractor)   = {
-      object_type:        "account"
-      from_request_field: "account_id"
-    };
+    option (corelib.authz.v1.scope_filtered) = true;
     option (corelib.authz.v1.required_acr_min) = "1";
   }
 
@@ -305,6 +301,9 @@ message ListAccountOperationsRequest {
   // Page token. To get the next page of results, set [page_token] to the
   // [ListAccountOperationsResponse.next_page_token] returned by a previous list request.
   string page_token = 3;
+
+  // Require an explicit grant on this resource to include other authors.
+  bool all_authors = 4;
 }
 
 message ListAccountOperationsResponse {

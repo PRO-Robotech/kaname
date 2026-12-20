@@ -16,6 +16,7 @@ import (
 	iamv1 "github.com/PRO-Robotech/kaname/pkg/api/kaname/cloud/iam/v1"
 
 	"github.com/PRO-Robotech/kaname/internal/apps/kaname/shared"
+	"github.com/PRO-Robotech/kaname/internal/edgecredential"
 )
 
 // Handler implements iamv1.InternalOperationsServiceServer.
@@ -32,7 +33,10 @@ func NewHandler(list *ListIamOperationsUseCase) *Handler {
 
 // ListIamOperations — cluster-wide admin feed (optional account_id filter).
 func (h *Handler) ListIamOperations(ctx context.Context, req *iamv1.ListIamOperationsRequest) (*iamv1.ListIamOperationsResponse, error) {
-	ops, next, err := h.list.Execute(ctx, req.GetAccountId(), req.GetPageSize(), req.GetPageToken())
+	// The internal listener authenticates trusted forwarding but does not
+	// install the public session interceptor. Apply its same verification
+	// here so the feed can confirm a live login on primary.
+	ops, next, err := h.list.Execute(edgecredential.From(ctx), req.GetAccountId(), req.GetPageSize(), req.GetPageToken())
 	if err != nil {
 		return nil, err
 	}
